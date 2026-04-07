@@ -1,3 +1,5 @@
+> Personal Note: In production or real world multiple GPUs are used in the with something called `Pipeline Parallelism` (Research about it), block of layers can be run in specific GPU, we need to try to simulate it.
+
 # Decentralized Shareable Compute Protocol (DSCP)
 
 ## Abstract
