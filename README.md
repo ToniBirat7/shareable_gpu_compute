@@ -1,5 +1,7 @@
 > Personal Note: In production or real world multiple GPUs are used in the with something called `Pipeline Parallelism` (Research about it), block of layers can be run in specific GPU, we need to try to simulate it.
 
+> Note: If Wifi is not feasible, connect the PCs in a University or Similar via Fiber Optics cable USB for the PC
+
 # Decentralized Shareable Compute Protocol (DSCP)
 
 ## Abstract
