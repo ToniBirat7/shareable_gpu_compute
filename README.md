@@ -106,4 +106,4 @@ The white papers in this repository describe the intended long-term architecture
 Contributions are welcome as the research prototype matures. If you’re interested in distributed ML systems, GPU scheduling, or decentralized networking, feel free to open issues or PRs.
 
 ## License
-No license file is currently included in this repository. Please consult the repository owner for current licensing.
+No license is currently declared in this repository (no `LICENSE` file is present). Please consult the repository owner for current licensing.
