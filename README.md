@@ -1,119 +1,106 @@
-> Personal Note: In production or real world multiple GPUs are used in the with something called `Pipeline Parallelism` (Research about it), block of layers can be run in specific GPU, we need to try to simulate it.
+# Shareable GPU Compute (DSCP / “NeuroMesh”)
 
-> Note: If Wifi is not feasible, connect the PCs in a University or Similar via Fiber Optics cable USB for the PC
+**Status:** Research prototype / feasibility phase.
 
-# Decentralized Shareable Compute Protocol (DSCP)
+The Decentralized Shareable Compute Protocol (DSCP) explores how to turn idle consumer GPUs into a collaborative, fault-tolerant pool for large-model training and inference. The project is motivated by the growing compute gap: cutting-edge LLMs require expensive, centralized clusters while millions of consumer GPUs sit idle. DSCP’s goal is to democratize access to AI compute by forming a peer-to-peer “virtual GPU cluster” across the public internet.
 
-## Abstract
-The Decentralized Shareable Compute Protocol (DSCP) is an open-source initiative designed to address the growing disparity between the demand for high-performance AI compute and the availability of centralized infrastructure. By utilizing a hybrid architecture of Swarm Parallelism and Pipeline Parallelism, DSCP aggregates idle consumer-grade GPUs into a unified, fault-tolerant training cluster capable of fine-tuning and training Large Language Models (LLMs) over high-latency Wide Area Networks (WAN).
+## Problem Statement
+Modern LLMs demand enormous GPU fleets with low-latency interconnects. Academic labs, students, and indie developers rarely have access to such infrastructure. At the same time, consumer GPUs are abundant but fragmented and geographically distributed. Traditional data-parallel training breaks down on high-latency WANs, and single consumer GPUs often lack sufficient VRAM to host large models.
 
-## Table of Contents
-- [Abstract](#abstract)
-- [Architecture Overview](#architecture-overview)
-- [System Requirements](#system-requirements)
-- [Installation and Setup](#installation-and-setup)
-- [Usage](#usage)
-- [Roadmap](#roadmap)
-- [Contributing](#contributing)
-- [License](#license)
+## Proposed Solution (Research Vision)
+DSCP proposes a hybrid strategy that combines:
+- **Swarm Parallelism (Hivemind-style):** Asynchronous gradient averaging via a DHT-based mesh to tolerate node churn.
+- **Pipeline Parallelism:** Model layers are sharded across peers so large models can be executed across many small GPUs.
+- **Quantization / Parameter-Efficient Training (e.g., LoRA):** Reduce memory footprint and communication overhead.
+- **Redundancy & Validation:** Replicate tasks across nodes and validate results to mitigate unreliable peers.
 
-## Internal Architecture
+The platform is conceived as a decentralized marketplace where contributors volunteer GPU/RAM for credits, and researchers submit training or inference jobs that are automatically partitioned and scheduled.
 
-The DSCP platform utilizes a decentralized architecture designed for asynchronous, distributed training of large-scale models across heterogeneous consumer hardware.
+## What’s Implemented in This Repository
+This repo contains a **proof-of-concept** focused on peer discovery and basic distributed training primitives:
 
-### 1. Peer-to-Peer (P2P) Networking Core
-The system is built upon **Hivemind**, which utilizes **libp2p** for its underlying networking stack. 
-- **Distributed Hash Table (DHT):** Nodes participate in a Kademlia-based DHT. This decentralized ledger tracks the location of all participants, their current computational state, and the training parameters they are managing.
-- **Multi-protocol Support:** Nodes communicate over TCP/UDP and utilize QUIC for efficient, low-latency data transfer.
+### Backend (Compute Daemon)
+- **`src/backend/engine.py`**: A FastAPI service that boots a Hivemind DHT node and exposes a `/status` endpoint.
+- Logs its **visible multiaddresses** so peers can bootstrap against it.
+- Detects CUDA availability and reports device information.
 
-### 2. Computational Coordination (Swarm Parallelism)
-The DSCP network bypasses the limitations of traditional Data Parallelism (which requires high bandwidth) by employing **Swarm Parallelism**:
-- **Gradient Averaging:** Peers compute gradients locally on their shard of the data. These gradients are synchronized asynchronously across the DHT using a decentralized averager.
-- **Fault Tolerance:** If a peer disconnects, the DHT automatically re-routes tasks. This is critical for consumer environments (e.g., a friend closing their laptop).
+### Distributed Training Test
+- **`shared_training_test.py`**: A simple two-peer demo using `hivemind.Optimizer` to synchronize gradients across a DHT mesh.
 
-### 3. Local Swarm Coordination (LAN)
-When two nodes are on the same local network (LAN):
-- **Peer Discovery:** The primary node initializes a listener on the DHT. The secondary node joins the swarm by connecting to the primary node's local IP address (`192.168.x.x`).
-- **High Bandwidth Exchange:** Because the nodes are on the same LAN, gradient exchange occurs at gigabit speeds (1Gbps+), significantly increasing training efficiency compared to Wide Area Network (WAN) coordination.
-- **Local Dashboard Access:** The local frontend dashboard (Next.js) polls the daemon's FastAPI server (`localhost:8000`) for real-time hardware metrics and DHT peer data.
+### Frontend Dashboard (Prototype)
+- **`src/frontend/`**: Vite + React UI for local node visibility and metrics (early-stage).
 
-## Implementation Details: Multi-Node Configuration
+### Setup Scripts
+- **`setup_env.sh`**: Linux/WSL setup script for Miniconda + PyTorch + Hivemind.
+- **`setup_node.ps1`**: Windows PowerShell automation for provisioning a secondary peer in WSL.
+- **`verify_env.py`**: Quick CUDA + Hivemind sanity check.
 
-To enable peer communication on the same network:
-1.  **Listener Configuration:** The primary node daemon must listen on all interfaces (`0.0.0.0`).
-2.  **Bootstrap Address:** The primary node logs its "Visible multiaddresses". The secondary peer uses this address to target the primary node's internal IP.
-3.  **Firewall Transparency:** Windows Defender or local firewalls must permit inbound and outbound traffic on Port 31337 (DHT) and Port 8000 (API, optional).
+## Getting Started (Research Prototype)
 
-## System Requirements
+### Prerequisites
+- Windows 10/11 with **WSL 2**
+- NVIDIA GPU (RTX 30-series or newer recommended, 6 GB+ VRAM)
+- CUDA-capable drivers
 
-### Hardware
--   **GPU:** Nvidia GeForce RTX 30-series or newer (Minimum 6GB VRAM required for quantization support).
--   **RAM:** Minimum 16GB system memory.
--   **Storage:** 50GB free space on an SSD (External SSDs are supported via WSL mounting).
-
-### Software
--   **Operating System:** Windows 10 (Build 19044+) or Windows 11.
--   **Virtualization:** Windows Subsystem for Linux 2 (WSL 2) enabled.
--   **Drivers:** Latest Nvidia Game Ready or Studio Drivers with CUDA 11.8+ support.
-
-## Installation and Setup
-
-### 1. Repository Cloning
-Clone the repository to your local machine:
+### Option A: Primary Node (WSL)
 ```bash
-git clone https://github.com/ToniBirat7/Shareable_GPU.git
-cd Shareable_GPU
-```
-
-### 2. Environment Initialization
-The project requires a specific Linux environment to handle distributed training dependencies. We recommend using the provided automated script which handles Miniconda installation, Python 3.10 configuration, and PyTorch setup.
-
-Open your WSL terminal and navigate to the project root:
-```bash
-# Execute the setup script
 bash setup_env.sh
-```
-
-### 3. Backend Configuration
-The backend daemon defaults to joining the public Hivemind swarm. To configure a private mesh or adjust specific parameters (port, network interface), modify `src/backend/engine.py`.
-
-## Usage
-
-### Starting the Compute Daemon
-To begin sharing your compute resources:
-```bash
-# Inside WSL environment
 conda activate shareable_gpu
+python verify_env.py
 python src/backend/engine.py
 ```
 
-### Launching the Dashboard
-Open a separate terminal (PowerShell or WSL) to start the visualization interface:
+### Option B: Secondary Peer (Automated)
+Run in **Administrator PowerShell**:
+```powershell
+.\setup_node.ps1 -InstallDir "F:\WSL_DSCP"
+```
+
+Once installed, open WSL:
+```bash
+conda activate shareable_gpu
+python src/backend/engine.py --peers "PRIMARY_BOOTSTRAP_ADDRESS"
+```
+
+### Distributed Training Test
+```bash
+python shared_training_test.py
+# Share the printed bootstrap command with a peer:
+# python shared_training_test.py --peers "MULTIADDRESS"
+```
+
+### Frontend Dashboard
 ```bash
 cd src/frontend
 npm install
 npm run dev
 ```
-Navigate to `http://localhost:3000` in your web browser.
+Visit `http://localhost:3000`.
 
-## Roadmap
+### Default Ports
+- **DHT / Hivemind:** `31337`
+- **Backend API:** `8000`
+- **Frontend dev server:** `3000`
 
-### Phase 1: MVP & Feasibility (Current)
--   [x] Establish WSL infrastructure on external storage.
--   [x] Validate Hivemind synchronization between two consumer nodes.
--   [ ] Implement basic Dashboard for node status.
+## Architecture (Target Design)
+The white papers in this repository describe the intended long-term architecture:
+- **Contributor nodes** advertise GPU capabilities and accept tasks in sandboxed containers.
+- A **scheduler/dispatcher** partitions jobs into fine-grained tasks and routes them to eligible peers.
+- **Aggregation** stitches partial outputs or gradients, with redundancy and checkpointing for fault tolerance.
+- A **credit or token system** rewards reliable contributors.
 
-### Phase 2: Core Platform
--   [ ] Implement private peer discovery (bootstrap nodes).
--   [ ] specific model fine-tuning support (e.g., Llama-2-7b).
--   [ ] Wallet integration for contribution tracking.
+## Documentation
+- **`PROJECT_WHITE_PAPER.pdf`**: Original DSCP vision and feasibility outline.
+- **`PROJECT_WHITE_PAPER_V2.pdf`**: Expanded architecture, related work, and roadmap.
+- **`Second_Peer_Guide.md`**: Step-by-step onboarding for a secondary peer.
 
-### Phase 3: Public Beta
--   [ ] One-click Windows Installer (.exe).
--   [ ] Incentive mechanism and tokenomics integration.
+## Roadmap (High-Level)
+1. **Feasibility & MVP (Current)**: Validate multi-node connectivity and basic synchronization.
+2. **Core Platform**: Robust scheduler, private peer discovery, dashboard maturation.
+3. **Public Beta**: Packaging, installer, incentives, and larger-scale testing.
 
 ## Contributing
-We welcome contributions from the community. Please read our `CONTRIBUTING.md` (coming soon) for details on our code of conduct and the process for submitting pull requests.
+Contributions are welcome as the research prototype matures. If you’re interested in distributed ML systems, GPU scheduling, or decentralized networking, feel free to open issues or PRs.
 
 ## License
-This project is licensed under the MIT License - see the `LICENSE` file for details.
+MIT License (see `LICENSE` if present).
