@@ -2,7 +2,9 @@
 
 **Status:** Research prototype / feasibility phase.
 
-The Decentralized Shareable Compute Protocol (DSCP) explores how to turn idle consumer GPUs into a collaborative, fault-tolerant pool for large-model training and inference. The project is motivated by the growing compute gap: cutting-edge LLMs require expensive, centralized clusters while millions of consumer GPUs sit idle. DSCP’s goal is to democratize access to AI compute by forming a peer-to-peer “virtual GPU cluster” across the public internet. The extended white paper also refers to this concept by the codename **NeuroMesh**.
+The Decentralized Shareable Compute Protocol (DSCP) explores how to turn idle consumer GPUs into a collaborative, fault-tolerant pool for large-model training and inference. The project is motivated by the growing compute gap: cutting-edge LLMs require expensive, centralized clusters while millions of consumer GPUs sit idle.
+
+DSCP’s goal is to democratize access to AI compute by forming a peer-to-peer “virtual GPU cluster” across the public internet. The extended white paper also refers to this concept by the codename **NeuroMesh**.
 
 ## Problem Statement
 Modern LLMs demand enormous GPU fleets with low-latency interconnects. Academic labs, students, and indie developers rarely have access to such infrastructure. At the same time, consumer GPUs are abundant but fragmented and geographically distributed. Traditional data-parallel training breaks down on high-latency WANs, and single consumer GPUs often lack sufficient VRAM to host large models.
@@ -28,7 +30,7 @@ This repo contains a **proof-of-concept** focused on peer discovery and basic di
 - **`shared_training_test.py`**: A simple two-peer demo using `hivemind.Optimizer` to synchronize gradients across a DHT mesh.
 
 ### Frontend Dashboard (Prototype)
-- **`src/frontend/`**: Vite + React UI for local node visibility and metrics (early-stage), configured via `src/frontend/package.json`.
+- **`src/frontend/`**: Vite + React UI for local node visibility and metrics (early-stage).
 
 ### Setup Scripts
 - **`setup_env.sh`**: Linux/WSL setup script for Miniconda + PyTorch + Hivemind.
