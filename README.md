@@ -94,7 +94,7 @@ The white papers in this repository describe the intended long-term architecture
 
 ## Documentation
 - **`PROJECT_WHITE_PAPER.pdf`** (repo root): Original DSCP vision and feasibility outline.
-- **`PROJECT_WHITE_PAPER_V2.pdf`** (repo root): Expanded architecture, related work, and roadmap.
+- **`PROJECT_WHITE_PAPER_V2.pdf`** (repo root, exact filename): Expanded architecture, related work, and roadmap.
 - **`Second_Peer_Guide.md`**: Step-by-step onboarding for a secondary peer.
 
 ## Roadmap (High-Level)
