@@ -53,8 +53,9 @@ python src/backend/engine.py
 ### Option B: Secondary Peer (Automated)
 Run in **Administrator PowerShell**:
 ```powershell
-.\setup_node.ps1 -InstallDir "F:\WSL_DSCP"
+.\setup_node.ps1 -InstallDir "D:\WSL_DSCP"
 ```
+Adjust the drive letter and path to a location with sufficient disk space.
 
 Once installed, open WSL:
 ```bash
