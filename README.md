@@ -94,7 +94,7 @@ The white papers in this repository describe the intended long-term architecture
 
 ## Documentation
 - **`PROJECT_WHITE_PAPER.pdf`** (repo root): Original DSCP vision and feasibility outline.
-- **`PROJECT_WHITE_PAPER_V2.pdf`** (repo root, exact filename): Expanded architecture, related work, and roadmap.
+- **`PROJECT_WHITE_PAPER_V2.pdf`** (repo root): Expanded architecture, related work, and roadmap.
 - **`Second_Peer_Guide.md`**: Step-by-step onboarding for a secondary peer.
 
 ## Roadmap (High-Level)
@@ -106,4 +106,4 @@ The white papers in this repository describe the intended long-term architecture
 Contributions are welcome as the research prototype matures. If you’re interested in distributed ML systems, GPU scheduling, or decentralized networking, feel free to open issues or PRs.
 
 ## License
-No license is currently declared in this repository (no `LICENSE` file is present). Until a license is added, assume all rights are reserved and consult the repository owner for usage terms.
+No `LICENSE` file is currently present in this repository; licensing information is pending. Please consult the repository owner for usage terms.
