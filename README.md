@@ -93,8 +93,8 @@ The white papers in this repository describe the intended long-term architecture
 - A **credit or token system** rewards reliable contributors.
 
 ## Documentation
-- **`PROJECT_WHITE_PAPER.pdf`**: Original DSCP vision and feasibility outline.
-- **`PROJECT_WHITE_PAPER_V2.pdf`**: Expanded architecture, related work, and roadmap.
+- **`PROJECT_WHITE_PAPER.pdf`** (repo root): Original DSCP vision and feasibility outline.
+- **`PROJECT_WHITE_PAPER_V2.pdf`** (repo root): Expanded architecture, related work, and roadmap.
 - **`Second_Peer_Guide.md`**: Step-by-step onboarding for a secondary peer.
 
 ## Roadmap (High-Level)
@@ -106,4 +106,4 @@ The white papers in this repository describe the intended long-term architecture
 Contributions are welcome as the research prototype matures. If you’re interested in distributed ML systems, GPU scheduling, or decentralized networking, feel free to open issues or PRs.
 
 ## License
-MIT License (see `LICENSE` if present).
+No license file is currently included in this repository. Please consult the repository owner for licensing details.
