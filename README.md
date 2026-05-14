@@ -28,7 +28,7 @@ This repo contains a **proof-of-concept** focused on peer discovery and basic di
 - **`shared_training_test.py`**: A simple two-peer demo using `hivemind.Optimizer` to synchronize gradients across a DHT mesh.
 
 ### Frontend Dashboard (Prototype)
-- **`src/frontend/`**: Vite + React UI for local node visibility and metrics (early-stage).
+- **`src/frontend/`**: Vite + React UI for local node visibility and metrics (early-stage). Some older notes reference Next.js, but the current implementation uses Vite.
 
 ### Setup Scripts
 - **`setup_env.sh`**: Linux/WSL setup script for Miniconda + PyTorch + Hivemind.
@@ -55,7 +55,7 @@ Run in **Administrator PowerShell**:
 ```powershell
 .\setup_node.ps1 -InstallDir "D:\WSL_DSCP"
 ```
-Adjust the drive letter and path to a location with sufficient disk space.
+Adjust the drive letter and path to a location with sufficient disk space. PowerShell also accepts forward slashes (for example, `D:/WSL_DSCP`).
 
 Once installed, open WSL:
 ```bash
