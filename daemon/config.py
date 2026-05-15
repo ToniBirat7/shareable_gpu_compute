@@ -1,0 +1,63 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="DSCP_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+    )
+
+    # Identity
+    node_id: str = ""
+
+    # Network
+    port: int = 31337
+    api_port: int = 8000
+    dashboard_port: int = 3000
+    bootstrap_peers: list[str] = []
+
+    # Model settings
+    model_cache_dir: Path = Path("~/.cache/dscp/models").expanduser()
+    max_vram_gb: float = 5.5
+    quantization: Literal["4bit", "8bit", "none"] = "4bit"
+
+    # Storage
+    db_path: Path = Path("./dscp_ledger.db")
+
+    # Logging
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    @field_validator("node_id", mode="before")
+    @classmethod
+    def generate_node_id(cls, v: str) -> str:
+        return v or str(uuid4())
+
+    @field_validator("bootstrap_peers", mode="before")
+    @classmethod
+    def parse_peers(cls, v: object) -> list[str]:
+        if isinstance(v, str):
+            return [p.strip() for p in v.split(",") if p.strip()]
+        return list(v) if v else []
+
+    @field_validator("model_cache_dir", mode="before")
+    @classmethod
+    def expand_cache_dir(cls, v: object) -> Path:
+        return Path(str(v)).expanduser()
+
+    def ensure_dirs(self) -> None:
+        self.model_cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.model_cache_dir / "checkpoints").mkdir(exist_ok=True)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

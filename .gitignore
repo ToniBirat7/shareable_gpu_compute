@@ -6,7 +6,12 @@ __pycache__/
 .Python
 env/
 venv/
+.venv/
 .env
+
+# uv
+uv.lock
+.python-version
 
 # Node.js
 node_modules/
@@ -14,6 +19,7 @@ node_modules/
 dist/
 out/
 build/
+.pnpm-store/
 
 # IDEs
 .vscode/
@@ -22,12 +28,15 @@ build/
 # System
 Thumbs.db
 Desktop.ini
+.DS_Store
 
 # Project Specific
 *.log
 *.tmp
-F:\WSL
-ubuntu.zip
-ubuntu_extracted/
+dscp_ledger.db
 
-node_modules/
+# CI / test artifacts
+.pytest_cache/
+htmlcov/
+.coverage
+*.egg-info/

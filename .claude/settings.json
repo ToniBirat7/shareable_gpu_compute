@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Grep",
+      "Glob",
+      "Bash(cd src/frontend && npm run test*)",
+      "Bash(cd src/frontend && npm run lint*)",
+      "Bash(cd src/frontend && npm run build*)",
+      "Bash(cd src/frontend && npm run dev*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git status*)"
+    ],
+    "deny": [
+      "Bash(rm -rf *)",
+      "Bash(git push*)",
+      "Bash(npm publish*)",
+      "Bash(*SECRET*)",
+      "Bash(*PASSWORD*)",
+      "Bash(*API_KEY*)"
+    ]
+  }
+}
