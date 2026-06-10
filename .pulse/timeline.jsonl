@@ -1,2 +1,26 @@
 {"id": "commit:8e76bef", "type": "commit", "at": "2026-05-15T10:05:44+00:00", "summary": "feat: claude begin"}
 {"id": "ci:default:8e76bef:failure", "type": "ci", "at": "2026-06-10T09:17:35.356687+00:00", "summary": "CI failure on master"}
+{"id": "commit:1565f18", "type": "commit", "at": "2026-06-10T09:31:40+00:00", "summary": "chore(pulse): track .pulse/ project state"}
+{"id": "commit:3567763", "type": "commit", "at": "2026-05-14T05:58:53+00:00", "summary": "docs: simplify license and white paper notes"}
+{"id": "commit:2de3d8b", "type": "commit", "at": "2026-05-14T05:58:24+00:00", "summary": "docs: clarify unlicensed status"}
+{"id": "commit:e897aaf", "type": "commit", "at": "2026-05-14T05:58:02+00:00", "summary": "docs: note exact white paper filename"}
+{"id": "commit:08bb1c6", "type": "commit", "at": "2026-05-14T05:57:36+00:00", "summary": "docs: clarify license status"}
+{"id": "commit:febe312", "type": "commit", "at": "2026-05-14T05:57:10+00:00", "summary": "docs: simplify documentation and license wording"}
+{"id": "commit:1df4539", "type": "commit", "at": "2026-05-14T05:56:46+00:00", "summary": "docs: clarify documentation availability and license note"}
+{"id": "commit:2701864", "type": "commit", "at": "2026-05-14T05:56:22+00:00", "summary": "docs: clarify documentation and license status"}
+{"id": "commit:4878e85", "type": "commit", "at": "2026-05-14T05:55:50+00:00", "summary": "docs: streamline README overview text"}
+{"id": "commit:4b809bf", "type": "commit", "at": "2026-05-14T05:55:25+00:00", "summary": "docs: clarify project naming and frontend stack"}
+{"id": "commit:f3dcedb", "type": "commit", "at": "2026-05-14T05:54:57+00:00", "summary": "docs: simplify README notes"}
+{"id": "commit:d5393f4", "type": "commit", "at": "2026-05-14T05:54:34+00:00", "summary": "docs: refine README notes for clarity"}
+{"id": "commit:75c7479", "type": "commit", "at": "2026-05-14T05:54:09+00:00", "summary": "docs: clarify frontend framework and path notation"}
+{"id": "commit:85840b1", "type": "commit", "at": "2026-05-14T05:53:43+00:00", "summary": "docs: clarify secondary peer install path"}
+{"id": "commit:4ce5710", "type": "commit", "at": "2026-05-14T05:53:14+00:00", "summary": "docs: rewrite root README with project overview"}
+{"id": "commit:fa9ed46", "type": "commit", "at": "2026-04-07T10:02:19+00:00", "summary": "chore: minor update"}
+{"id": "commit:b756a01", "type": "commit", "at": "2026-04-07T09:57:57+00:00", "summary": "chore: minor update"}
+{"id": "commit:8573eb7", "type": "commit", "at": "2026-03-17T18:49:11+00:00", "summary": "Project White Paper Updated"}
+{"id": "commit:a910f2c", "type": "commit", "at": "2026-03-10T17:09:14+00:00", "summary": "docs: updated"}
+{"id": "commit:ddadc39", "type": "commit", "at": "2026-01-20T10:05:49+00:00", "summary": "Update"}
+{"id": "commit:f5d3045", "type": "commit", "at": "2026-01-20T09:48:47+00:00", "summary": "Update"}
+{"id": "commit:6657585", "type": "commit", "at": "2026-01-20T08:36:06+00:00", "summary": "Update"}
+{"id": "commit:ac8f7ba", "type": "commit", "at": "2026-01-20T08:33:02+00:00", "summary": "Update"}
+{"id": "commit:1cd21e6", "type": "commit", "at": "2026-01-20T08:19:21+00:00", "summary": "Update"}

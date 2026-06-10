@@ -1,4 +1,35 @@
 {
   "schemaVersion": 1,
-  "tasks": []
+  "tasks": [
+    {
+      "id": "m:white-paper-licensing-groundwork",
+      "title": "White paper + licensing groundwork",
+      "status": "done",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-10T11:00:59.990683+00:00",
+      "updatedAt": "2026-06-10T11:01:12.238265+00:00",
+      "note": null
+    },
+    {
+      "id": "m:feasibility-prototype",
+      "title": "Feasibility prototype",
+      "status": "doing",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-10T11:00:59.990709+00:00",
+      "updatedAt": "2026-06-10T11:01:12.238291+00:00",
+      "note": null
+    },
+    {
+      "id": "m:gpu-sharing-architecture-spike",
+      "title": "GPU sharing architecture spike",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-10T11:00:59.990722+00:00",
+      "updatedAt": "2026-06-10T11:01:12.238301+00:00",
+      "note": null
+    }
+  ]
 }
