@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "id": "shareable-gpu",
+  "name": "Shareable GPU",
+  "description": "Status: Research prototype / feasibility phase.",
+  "status": "active",
+  "statusReason": null,
+  "currentFeature": "claude begin",
+  "currentPhase": "implementation",
+  "milestones": [],
+  "links": [],
+  "prs": [],
+  "_conflicts": [],
+  "repo": {
+    "hasGit": true,
+    "defaultBranch": "master",
+    "currentBranch": "master",
+    "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
+    "githubSlug": "ToniBirat7/shareable_gpu_compute",
+    "lastCommit": {
+      "sha": "8e76bef",
+      "subject": "feat: claude begin",
+      "authoredAt": "2026-05-15T10:05:44+00:00",
+      "ageDays": 26.0
+    },
+    "dirty": false,
+    "ahead": 0,
+    "behind": 0,
+    "ci": "failure"
+  },
+  "branches": [
+    {
+      "name": "master",
+      "lastCommitAt": "2026-05-15T10:05:44+00:00",
+      "ageDays": 26.0,
+      "isCurrent": true,
+      "merged": false,
+      "linkedPrNumber": null
+    }
+  ],
+  "techStack": {
+    "languages": [
+      "Python"
+    ],
+    "runtimes": [],
+    "frameworks": [
+      "FastAPI"
+    ],
+    "packageManager": "uv",
+    "detectedFrom": [
+      "pyproject.toml"
+    ]
+  },
+  "wikiRef": {
+    "present": false,
+    "path": "wiki/",
+    "pages": null,
+    "lastIndexedAt": null
+  },
+  "architecture": {
+    "components": [
+      "daemon",
+      "docs",
+      "scripts",
+      "src",
+      "tests"
+    ],
+    "summary": null,
+    "overviewDoc": "overview.md"
+  },
+  "human": {
+    "name": null,
+    "description": null,
+    "architectureSummary": null,
+    "techStackExtra": {
+      "languages": [],
+      "runtimes": [],
+      "frameworks": []
+    },
+    "notes": null,
+    "pinned": false
+  },
+  "metrics": {
+    "openTasks": 0,
+    "doingTasks": 0,
+    "doneTasks": 0,
+    "openPrs": 0,
+    "staleBranches": 0,
+    "commitsLast7d": 0,
+    "commitsLast30d": 16
+  },
+  "generatedAt": "2026-06-10T09:17:35.356797+00:00",
+  "generatedBy": "pulse-bulk@0.1.0"
+}
