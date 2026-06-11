@@ -225,6 +225,7 @@ def create_app() -> FastAPI:
         role: str
         network_id: str
         model_loaded: bool
+        readiness: str
         peer_count: int
         active_tasks: int
         hardware: HardwareProfile
@@ -239,6 +240,7 @@ def create_app() -> FastAPI:
             role="bootstrap" if not cfg.bootstrap_peers else "peer",
             network_id=cfg.network_id,
             model_loaded=_state.model is not None,
+            readiness=_state.readiness,
             peer_count=peer_count,
             active_tasks=_state.active_tasks,
             hardware=_state.hardware or get_hardware_profile(),
@@ -276,6 +278,53 @@ def create_app() -> FastAPI:
             total_credits=get_total_credits(cfg.db_path),
             readiness=_state.readiness,
         )
+
+    @app.get("/metrics/prometheus")
+    async def metrics_prometheus(cfg: Settings = Depends(get_settings)) -> Any:
+        """Prometheus text exposition format for scraping by Prometheus/Grafana."""
+        from fastapi.responses import PlainTextResponse
+
+        hw = refresh_gpu_stats(_state.hardware or get_hardware_profile())
+        _state.hardware = hw
+        vram_used = round(hw.vram_total_gb - hw.vram_free_gb, 3)
+        ram_used = round(hw.ram_total_gb - hw.ram_free_gb, 3)
+        total_credits = get_total_credits(cfg.db_path)
+        total_tasks = get_task_count(cfg.db_path)
+        uptime = round(time.time() - _state.start_time, 1)
+
+        lines = [
+            "# HELP dscp_gpu_utilization_pct GPU utilization percentage",
+            "# TYPE dscp_gpu_utilization_pct gauge",
+            f"dscp_gpu_utilization_pct {hw.gpu_utilization_pct}",
+            "# HELP dscp_vram_used_gb VRAM used in GB",
+            "# TYPE dscp_vram_used_gb gauge",
+            f"dscp_vram_used_gb {vram_used}",
+            "# HELP dscp_vram_free_gb VRAM free in GB",
+            "# TYPE dscp_vram_free_gb gauge",
+            f"dscp_vram_free_gb {hw.vram_free_gb}",
+            "# HELP dscp_vram_total_gb VRAM total in GB",
+            "# TYPE dscp_vram_total_gb gauge",
+            f"dscp_vram_total_gb {hw.vram_total_gb}",
+            "# HELP dscp_cpu_utilization_pct CPU utilization percentage",
+            "# TYPE dscp_cpu_utilization_pct gauge",
+            f"dscp_cpu_utilization_pct {hw.cpu_utilization_pct}",
+            "# HELP dscp_ram_used_gb RAM used in GB",
+            "# TYPE dscp_ram_used_gb gauge",
+            f"dscp_ram_used_gb {ram_used}",
+            "# HELP dscp_active_tasks Current in-flight inference tasks",
+            "# TYPE dscp_active_tasks gauge",
+            f"dscp_active_tasks {_state.active_tasks}",
+            "# HELP dscp_total_tasks Total inference tasks completed",
+            "# TYPE dscp_total_tasks counter",
+            f"dscp_total_tasks {total_tasks}",
+            "# HELP dscp_total_credits DSCP credits earned",
+            "# TYPE dscp_total_credits counter",
+            f"dscp_total_credits {total_credits}",
+            "# HELP dscp_uptime_seconds Node uptime in seconds",
+            "# TYPE dscp_uptime_seconds counter",
+            f"dscp_uptime_seconds {uptime}",
+        ]
+        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
     @app.get("/peers")
     async def peers(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:

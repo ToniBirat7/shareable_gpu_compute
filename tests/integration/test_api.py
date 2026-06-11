@@ -52,11 +52,24 @@ async def test_health(client):
     assert "uptime_seconds" in data
     assert "network_id" in data
     assert "model_loaded" in data
+    assert "readiness" in data
     assert "peer_count" in data
     assert "active_tasks" in data
     assert data["role"] in ("bootstrap", "peer")
     assert data["model_loaded"] is False  # DSCP_LOAD_MODEL=0
     assert isinstance(data["peer_count"], int)
+
+
+async def test_metrics_prometheus(client):
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    assert "text/plain" in resp.headers["content-type"]
+    body = resp.text
+    assert "dscp_gpu_utilization_pct" in body
+    assert "dscp_vram_used_gb" in body
+    assert "dscp_active_tasks" in body
+    assert "dscp_total_credits" in body
+    assert "# TYPE" in body
 
 
 async def test_metrics(client):
