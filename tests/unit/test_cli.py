@@ -41,6 +41,7 @@ def test_status_prints_node_info():
         "network_id": "dscp-testnet",
         "uptime_seconds": 42.0,
         "model_loaded": True,
+        "readiness": "ready",
         "peer_count": 2,
         "active_tasks": 0,
         "hardware": {"gpu_name": "RTX 3060", "vram_free_gb": 5.2},
@@ -51,7 +52,7 @@ def test_status_prints_node_info():
     assert "abc123" in out
     assert "bootstrap" in out
     assert "42.0s" in out
-    assert "loaded" in out
+    assert "ready" in out
     assert "RTX 3060" in out
 
 

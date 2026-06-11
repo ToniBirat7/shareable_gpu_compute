@@ -36,7 +36,7 @@ def _status(args: argparse.Namespace) -> None:
     print(f"role      : {data['role']}")
     print(f"network   : {data['network_id']}")
     print(f"uptime    : {data['uptime_seconds']:.1f}s")
-    print(f"model     : {'loaded' if data['model_loaded'] else 'not loaded'}")
+    print(f"readiness : {data.get('readiness', 'loaded' if data['model_loaded'] else 'not loaded')}")
     print(f"peers     : {data['peer_count']}")
     print(f"tasks     : {data['active_tasks']}")
     if hw:
