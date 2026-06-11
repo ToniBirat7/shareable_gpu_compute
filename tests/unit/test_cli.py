@@ -205,6 +205,12 @@ def test_credits_shows_totals():
     assert "inference" in out
 
 
+def test_version_flag():
+    out, _ = _run("--version")
+    assert "dscp" in out
+    assert "0.1.0" in out
+
+
 def test_node_stop_prints_status():
     with patch("httpx.post", return_value=_mock_response({"status": "stopping"})):
         out, _ = _run("node-stop")
