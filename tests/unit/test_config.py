@@ -1,5 +1,4 @@
 """Tests for daemon/config.py."""
-import os
 from uuid import UUID
 
 import pytest

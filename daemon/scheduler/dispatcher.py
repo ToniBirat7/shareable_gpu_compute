@@ -7,7 +7,7 @@ import logging
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -39,7 +39,7 @@ class InferenceResult:
     latency_ms: float
     node_path: list[str]  # node_ids that handled each stage
     output_hash: str = ""
-    spot_check_passed: Optional[bool] = None
+    spot_check_passed: bool | None = None
 
 
 class Dispatcher:
@@ -142,7 +142,7 @@ class Dispatcher:
         text = tokenizer.decode(new_tokens, skip_special_tokens=True)
         output_hash = _hash_output(text)
 
-        spot_check_passed: Optional[bool] = None
+        spot_check_passed: bool | None = None
         if random.random() < _SPOT_CHECK_RATE:
             check_ids = await loop.run_in_executor(
                 None,

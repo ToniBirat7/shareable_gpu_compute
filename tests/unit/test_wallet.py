@@ -9,7 +9,6 @@ import daemon.accounting.ledger as ledger_mod
 from daemon.accounting.ledger import (
     get_credit_statement,
     get_credits_by_caller,
-    get_total_credits,
     record_task,
 )
 

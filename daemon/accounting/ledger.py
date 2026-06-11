@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime
 from pathlib import Path
-from typing import Optional
 from uuid import uuid4
 
 from sqlmodel import Field, Session, SQLModel, col, create_engine, select
@@ -25,7 +24,7 @@ def _get_engine(db_path: Path):  # type: ignore[return]
 
 
 class TaskRecord(SQLModel, table=True):
-    id: Optional[str] = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    id: str | None = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     task_type: str  # "inference" | "training"
     model_name: str
     gpu_seconds: float
@@ -33,10 +32,10 @@ class TaskRecord(SQLModel, table=True):
     completed_at: datetime = Field(default_factory=datetime.utcnow)
     validated: bool = False
     # Spot-check fields (null when no spot-check was performed for this task)
-    output_hash: Optional[str] = Field(default=None)
-    spot_check_passed: Optional[bool] = Field(default=None)
+    output_hash: str | None = Field(default=None)
+    spot_check_passed: bool | None = Field(default=None)
     # Caller identity for per-node accounting
-    caller_node_id: Optional[str] = Field(default=None)
+    caller_node_id: str | None = Field(default=None)
 
 
 def init_ledger(db_path: Path) -> None:
@@ -49,9 +48,9 @@ def record_task(
     model_name: str,
     gpu_seconds: float,
     db_path: Path,
-    output_hash: Optional[str] = None,
-    spot_check_passed: Optional[bool] = None,
-    caller_node_id: Optional[str] = None,
+    output_hash: str | None = None,
+    spot_check_passed: bool | None = None,
+    caller_node_id: str | None = None,
     price_per_gpu_second: float = _DEFAULT_PRICE_PER_GPU_SECOND,
 ) -> TaskRecord:
     record = TaskRecord(

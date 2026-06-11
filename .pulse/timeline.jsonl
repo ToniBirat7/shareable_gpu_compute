@@ -32,3 +32,18 @@
 {"id": "commit:72733f7", "type": "commit", "at": "2026-06-11T06:24:12+00:00", "summary": "chore(pulse): commit tracked .pulse/ project state"}
 {"id": "commit:a30fddb", "type": "commit", "at": "2026-06-11T06:43:12+00:00", "summary": "research: feasibility study complete — GO verdict"}
 {"id": "ci:default:a30fddb:failure", "type": "ci", "at": "2026-06-11T06:43:51.027749+00:00", "summary": "CI failure on master"}
+{"id": "commit:8de4324", "type": "commit", "at": "2026-06-11T06:43:57+00:00", "summary": "chore(pulse): sync state — research complete, phase=implementation"}
+{"id": "commit:bf3bb0b", "type": "commit", "at": "2026-06-11T06:50:39+00:00", "summary": "fix(sprint1): apply 3 pre-requisite bug fixes before Phase 1 Core"}
+{"id": "commit:79e4e44", "type": "commit", "at": "2026-06-11T06:56:48+00:00", "summary": "feat(sprint2): wire /inference endpoint with real model dispatch"}
+{"id": "commit:04d5ad3", "type": "commit", "at": "2026-06-11T07:00:33+00:00", "summary": "feat(sprint3): integration tests + fix InferenceRequest module-level scope"}
+{"id": "commit:846d11d", "type": "commit", "at": "2026-06-11T07:12:03+00:00", "summary": "feat(docker): containerize everything — no local deps required"}
+{"id": "commit:9e908b7", "type": "commit", "at": "2026-06-11T07:24:42+00:00", "summary": "refactor(docker): lightweight test image — move ML deps to gpu optional"}
+{"id": "commit:bccada9", "type": "commit", "at": "2026-06-11T08:26:39+00:00", "summary": "feat(sprint4): Next.js 14 dashboard — NodeCard, GpuSparkline, PeerList"}
+{"id": "commit:5b36399", "type": "commit", "at": "2026-06-11T08:37:35+00:00", "summary": "feat(sprint5): ledger spot-check — output_hash + 5% re-execution verification"}
+{"id": "commit:3b520e0", "type": "commit", "at": "2026-06-11T08:56:30+00:00", "summary": "feat(private-peers): network isolation and trusted-peers allowlist"}
+{"id": "commit:ac60c19", "type": "commit", "at": "2026-06-11T09:00:28+00:00", "summary": "feat(wallet): off-chain credit accounting with configurable rate and caller tracking"}
+{"id": "commit:d0c4871", "type": "commit", "at": "2026-06-11T09:13:03+00:00", "summary": "feat(beta): rate limiting, inference timeout, enriched health endpoint"}
+{"id": "commit:bc5a3d7", "type": "commit", "at": "2026-06-11T09:13:22+00:00", "summary": "docs(claude): update status — public beta complete, 65 tests passing"}
+{"id": "commit:07ea186", "type": "commit", "at": "2026-06-11T09:24:02+00:00", "summary": "feat(sprint6): /shard endpoint + capability enrichment"}
+{"id": "commit:27072e0", "type": "commit", "at": "2026-06-11T09:26:18+00:00", "summary": "feat(sprint6b): request-level peer routing in dispatcher"}
+{"id": "commit:dc80b6e", "type": "commit", "at": "2026-06-11T09:43:15+00:00", "summary": "feat(sprint7): DHT directory-based peer discovery + remote_peers in inference"}

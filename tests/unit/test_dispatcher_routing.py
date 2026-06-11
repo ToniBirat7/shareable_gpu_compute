@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from daemon.scheduler.dispatcher import Dispatcher, InferenceJob, InferenceResult
 
 

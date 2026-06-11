@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 import io
 import logging
-import time
 from typing import Any
 
 from pydantic import BaseModel
@@ -39,7 +38,6 @@ def encode_tensor(tensor: Any) -> str:
 
 def decode_tensor(b64: str) -> Any:
     import safetensors.torch as st
-    import torch
 
     buf = io.BytesIO(base64.b64decode(b64))
     tensors = st.load(buf.read())

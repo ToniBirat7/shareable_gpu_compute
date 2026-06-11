@@ -61,20 +61,20 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "a30fddb",
-      "subject": "research: feasibility study complete — GO verdict",
-      "authoredAt": "2026-06-11T06:43:12+00:00",
+      "sha": "dc80b6e",
+      "subject": "feat(sprint7): DHT directory-based peer discovery + remote_peers in inference",
+      "authoredAt": "2026-06-11T09:43:15+00:00",
       "ageDays": 0.0
     },
     "dirty": true,
-    "ahead": 6,
+    "ahead": 21,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-11T06:43:12+00:00",
+      "lastCommitAt": "2026-06-11T09:43:15+00:00",
       "ageDays": 0.0,
       "isCurrent": true,
       "merged": false,
@@ -83,7 +83,7 @@
     {
       "name": "research/dashboard-ux",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -91,7 +91,7 @@
     {
       "name": "research/incentive-design",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -99,7 +99,7 @@
     {
       "name": "research/security-model",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -107,7 +107,7 @@
     {
       "name": "research/fault-tolerance",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -115,7 +115,7 @@
     {
       "name": "research/hardware-benchmarks",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -123,7 +123,7 @@
     {
       "name": "research/p2p-networking",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -131,7 +131,7 @@
     {
       "name": "research/pipeline-parallelism",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -139,7 +139,7 @@
     {
       "name": "research/prior-art",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -147,7 +147,7 @@
     {
       "name": "research/quantization",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -155,7 +155,7 @@
     {
       "name": "research/tensor-transport",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.0,
+      "ageDays": 0.1,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -163,15 +163,23 @@
   ],
   "techStack": {
     "languages": [
-      "Python"
+      "Python",
+      "JavaScript",
+      "TypeScript"
     ],
-    "runtimes": [],
+    "runtimes": [
+      "node"
+    ],
     "frameworks": [
+      "Next.js",
+      "React",
+      "Tailwind",
       "FastAPI"
     ],
     "packageManager": "uv",
     "detectedFrom": [
-      "pyproject.toml"
+      "pyproject.toml",
+      "dashboard/package.json"
     ]
   },
   "wikiRef": {
@@ -183,6 +191,7 @@
   "architecture": {
     "components": [
       "daemon",
+      "dashboard",
       "docs",
       "scripts",
       "src",
@@ -209,8 +218,8 @@
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 6,
-    "commitsLast30d": 22,
+    "commitsLast7d": 21,
+    "commitsLast30d": 37,
     "progress": 28,
     "activityDaily": [
       0,
@@ -302,11 +311,15 @@
       0,
       0,
       2,
-      4
+      19
     ],
     "activityFrom": "2026-03-14",
-    "activityTotal90d": 25,
+    "activityTotal90d": 40,
     "contributors": [
+      {
+        "name": "ToniBirat7",
+        "commits": 25
+      },
       {
         "name": "Birat",
         "commits": 20
@@ -316,26 +329,172 @@
         "commits": 14
       },
       {
-        "name": "ToniBirat7",
-        "commits": 10
-      },
-      {
         "name": "root",
         "commits": 1
       }
     ]
   },
-  "generatedAt": "2026-06-11T06:43:51.027965+00:00",
-  "generatedBy": "pulse-skill@0.1.0",
+  "generatedAt": "2026-06-11T09:46:17.471392+00:00",
+  "generatedBy": "pulse-autosync@0.1.0",
   "commitGraph": [
+    {
+      "sha": "dc80b6e",
+      "parents": [
+        "27072e0"
+      ],
+      "refs": [
+        "master"
+      ],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint7): DHT directory-based peer discovery + remote_peers in inference",
+      "at": "2026-06-11T09:43:15+00:00"
+    },
+    {
+      "sha": "27072e0",
+      "parents": [
+        "07ea186"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint6b): request-level peer routing in dispatcher",
+      "at": "2026-06-11T09:26:18+00:00"
+    },
+    {
+      "sha": "07ea186",
+      "parents": [
+        "bc5a3d7"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint6): /shard endpoint + capability enrichment",
+      "at": "2026-06-11T09:24:02+00:00"
+    },
+    {
+      "sha": "bc5a3d7",
+      "parents": [
+        "d0c4871"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs(claude): update status — public beta complete, 65 tests passing",
+      "at": "2026-06-11T09:13:22+00:00"
+    },
+    {
+      "sha": "d0c4871",
+      "parents": [
+        "ac60c19"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(beta): rate limiting, inference timeout, enriched health endpoint",
+      "at": "2026-06-11T09:13:03+00:00"
+    },
+    {
+      "sha": "ac60c19",
+      "parents": [
+        "3b520e0"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(wallet): off-chain credit accounting with configurable rate and caller tracking",
+      "at": "2026-06-11T09:00:28+00:00"
+    },
+    {
+      "sha": "3b520e0",
+      "parents": [
+        "5b36399"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(private-peers): network isolation and trusted-peers allowlist",
+      "at": "2026-06-11T08:56:30+00:00"
+    },
+    {
+      "sha": "5b36399",
+      "parents": [
+        "bccada9"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint5): ledger spot-check — output_hash + 5% re-execution verification",
+      "at": "2026-06-11T08:37:35+00:00"
+    },
+    {
+      "sha": "bccada9",
+      "parents": [
+        "9e908b7"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint4): Next.js 14 dashboard — NodeCard, GpuSparkline, PeerList",
+      "at": "2026-06-11T08:26:39+00:00"
+    },
+    {
+      "sha": "9e908b7",
+      "parents": [
+        "846d11d"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "refactor(docker): lightweight test image — move ML deps to gpu optional",
+      "at": "2026-06-11T07:24:42+00:00"
+    },
+    {
+      "sha": "846d11d",
+      "parents": [
+        "04d5ad3"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(docker): containerize everything — no local deps required",
+      "at": "2026-06-11T07:12:03+00:00"
+    },
+    {
+      "sha": "04d5ad3",
+      "parents": [
+        "79e4e44"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint3): integration tests + fix InferenceRequest module-level scope",
+      "at": "2026-06-11T07:00:33+00:00"
+    },
+    {
+      "sha": "79e4e44",
+      "parents": [
+        "bf3bb0b"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint2): wire /inference endpoint with real model dispatch",
+      "at": "2026-06-11T06:56:48+00:00"
+    },
+    {
+      "sha": "bf3bb0b",
+      "parents": [
+        "8de4324"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(sprint1): apply 3 pre-requisite bug fixes before Phase 1 Core",
+      "at": "2026-06-11T06:50:39+00:00"
+    },
+    {
+      "sha": "8de4324",
+      "parents": [
+        "a30fddb"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore(pulse): sync state — research complete, phase=implementation",
+      "at": "2026-06-11T06:43:57+00:00"
+    },
     {
       "sha": "a30fddb",
       "parents": [
         "72733f7"
       ],
-      "refs": [
-        "master"
-      ],
+      "refs": [],
       "author": "ToniBirat7",
       "subject": "research: feasibility study complete — GO verdict",
       "at": "2026-06-11T06:43:12+00:00"
@@ -825,156 +984,6 @@
       "author": "ToniBirat7",
       "subject": "Project White Paper Updated",
       "at": "2026-03-17T18:49:11+00:00"
-    },
-    {
-      "sha": "a910f2c",
-      "parents": [
-        "ddadc39"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "docs: updated",
-      "at": "2026-03-10T17:09:14+00:00"
-    },
-    {
-      "sha": "ddadc39",
-      "parents": [
-        "f5d3045"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "Update",
-      "at": "2026-01-20T10:05:49+00:00"
-    },
-    {
-      "sha": "f5d3045",
-      "parents": [
-        "6657585"
-      ],
-      "refs": [],
-      "author": "root",
-      "subject": "Update",
-      "at": "2026-01-20T09:48:47+00:00"
-    },
-    {
-      "sha": "6657585",
-      "parents": [
-        "ac8f7ba"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "Update",
-      "at": "2026-01-20T08:36:06+00:00"
-    },
-    {
-      "sha": "ac8f7ba",
-      "parents": [
-        "1cd21e6"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "Update",
-      "at": "2026-01-20T08:33:02+00:00"
-    },
-    {
-      "sha": "1cd21e6",
-      "parents": [
-        "59fcef6"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "Update",
-      "at": "2026-01-20T08:19:21+00:00"
-    },
-    {
-      "sha": "59fcef6",
-      "parents": [
-        "fe53869"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "fix: correct Write-Object typo to Write-Host in setup_node.ps1",
-      "at": "2026-01-19T08:51:20+00:00"
-    },
-    {
-      "sha": "fe53869",
-      "parents": [
-        "925d2ab"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "feat: add -SourceDir to setup_node.ps1 for zero-download local installation",
-      "at": "2026-01-19T08:44:11+00:00"
-    },
-    {
-      "sha": "925d2ab",
-      "parents": [
-        "27902ef"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "fix: explicitly accept conda tos in setup_node.ps1",
-      "at": "2026-01-19T08:37:10+00:00"
-    },
-    {
-      "sha": "27902ef",
-      "parents": [
-        "8b31a20"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "fix: correct wsl user flag and cleanup logic in setup_node.ps1",
-      "at": "2026-01-19T08:32:12+00:00"
-    },
-    {
-      "sha": "8b31a20",
-      "parents": [
-        "7edcb7e"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "perf: optimization to skip download if ubuntu rootfs already exists",
-      "at": "2026-01-19T08:27:29+00:00"
-    },
-    {
-      "sha": "7edcb7e",
-      "parents": [
-        "2ced19c"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "fix: use curl for robust download and add retry logic in setup_node.ps1",
-      "at": "2026-01-19T08:06:39+00:00"
-    },
-    {
-      "sha": "2ced19c",
-      "parents": [
-        "d88605b"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "fix: rename .appx to .zip for PowerShell Expand-Archive compatibility",
-      "at": "2026-01-19T07:36:03+00:00"
-    },
-    {
-      "sha": "d88605b",
-      "parents": [
-        "eac93bf"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "fix: resolve WSL import path and bash line encoding in setup_node.ps1",
-      "at": "2026-01-19T07:08:12+00:00"
-    },
-    {
-      "sha": "eac93bf",
-      "parents": [
-        "77ca999"
-      ],
-      "refs": [],
-      "author": "Birat",
-      "subject": "Testing for Another Peer",
-      "at": "2026-01-18T07:02:22+00:00"
     }
   ]
 }

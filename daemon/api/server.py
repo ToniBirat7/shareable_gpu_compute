@@ -5,8 +5,9 @@ import asyncio
 import logging
 import os
 import time
-from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
+from typing import Any
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -27,10 +28,9 @@ from daemon.execution.runner import TaskRequest, TaskResult, run_shard
 from daemon.node.hardware import HardwareProfile, get_hardware_profile, refresh_gpu_stats
 from daemon.node.heartbeat import start_heartbeat
 from daemon.node.registry import create_dht_node, discover_peers
-
-_PEER_REFRESH_INTERVAL = 30  # seconds — matches heartbeat cadence
 from daemon.scheduler.dispatcher import Dispatcher, InferenceJob
 
+_PEER_REFRESH_INTERVAL = 30  # seconds — matches heartbeat cadence
 _VERSION = "0.1.0"
 
 logger = logging.getLogger(__name__)
@@ -109,10 +109,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     peer_refresh_task.cancel()
-    try:
+    with suppress(asyncio.CancelledError):
         await peer_refresh_task
-    except asyncio.CancelledError:
-        pass
 
     logger.info("Shutting down DSCP daemon...")
     if _state.dht:
@@ -275,8 +273,8 @@ def create_app() -> FastAPI:
                 ),
                 timeout=cfg.inference_timeout_s,
             )
-        except asyncio.TimeoutError:
-            raise HTTPException(
+        except TimeoutError:
+            raise HTTPException(  # noqa: B904
                 status_code=504,
                 detail=f"Inference timeout after {cfg.inference_timeout_s}s",
             )
@@ -327,8 +325,8 @@ def create_app() -> FastAPI:
                 run_shard(req, _state.model, cfg.node_id),
                 timeout=cfg.inference_timeout_s,
             )
-        except asyncio.TimeoutError:
-            raise HTTPException(
+        except TimeoutError:
+            raise HTTPException(  # noqa: B904
                 status_code=504,
                 detail=f"Shard timeout after {cfg.inference_timeout_s}s",
             )

@@ -1,8 +1,6 @@
 """Tests for sliding-window rate limiter."""
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from daemon.api.rate_limiter import RateLimiter

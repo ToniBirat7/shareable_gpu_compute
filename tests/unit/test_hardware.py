@@ -33,14 +33,16 @@ def test_cpu_only_node_graceful():
     # Stub out torch so this test runs in the CPU-only test image (no torch installed).
     fake_cuda = types.SimpleNamespace(is_available=lambda: False)
     fake_torch = types.SimpleNamespace(cuda=fake_cuda, version=types.SimpleNamespace(cuda=None))
-    with mock.patch.dict(sys.modules, {"torch": fake_torch}):
-        with mock.patch("daemon.node.hardware.psutil") as mp:
-            mp.cpu_count.return_value = 4
-            mp.virtual_memory.return_value = mock.MagicMock(
-                total=16_000_000_000, available=8_000_000_000
-            )
-            with mock.patch("GPUtil.getGPUs", return_value=[]):
-                profile = get_hardware_profile()
-                assert profile.gpu_name == "CPU-only"
-                assert profile.vram_total_gb == 0.0
-                assert profile.vram_free_gb == 0.0
+    with (
+        mock.patch.dict(sys.modules, {"torch": fake_torch}),
+        mock.patch("daemon.node.hardware.psutil") as mp,
+        mock.patch("GPUtil.getGPUs", return_value=[]),
+    ):
+        mp.cpu_count.return_value = 4
+        mp.virtual_memory.return_value = mock.MagicMock(
+            total=16_000_000_000, available=8_000_000_000
+        )
+        profile = get_hardware_profile()
+        assert profile.gpu_name == "CPU-only"
+        assert profile.vram_total_gb == 0.0
+        assert profile.vram_free_gb == 0.0

@@ -32,7 +32,11 @@ def load_quantized_model(
     Returns (model, tokenizer). Caches to cache_dir to avoid re-downloads.
     """
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig  # type: ignore[import]
+    from transformers import (  # type: ignore[import]
+        AutoModelForCausalLM,
+        AutoTokenizer,
+        BitsAndBytesConfig,
+    )
 
     if model_name not in SUPPORTED_MODELS:
         raise ValueError(f"Unsupported model: {model_name}. Supported: {list(SUPPORTED_MODELS)}")

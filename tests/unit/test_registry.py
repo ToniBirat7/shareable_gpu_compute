@@ -4,15 +4,12 @@ from __future__ import annotations
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from daemon.node.registry import (
     _caps_key,
     _directory_key,
     discover_peers,
     get_peer_capabilities,
 )
-
 
 # ── _directory_key ───────────────────────────────────────────────────────────
 

@@ -1,10 +1,7 @@
 """Tests for private peer discovery — network_id key scoping and trusted_peers filter."""
 from __future__ import annotations
 
-import pytest
-
 from daemon.node.registry import _caps_key, filter_trusted
-
 
 # ── _caps_key ────────────────────────────────────────────────────────────────
 
