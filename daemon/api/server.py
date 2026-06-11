@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 class InferenceRequest(BaseModel):
     model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
-    prompt: str
+    prompt: str = Field(min_length=1)
     max_tokens: int = Field(default=256, ge=1, le=4096)
     # Caller's node_id — checked against trusted_peers allowlist when non-empty
     caller_node_id: str = ""
