@@ -172,13 +172,33 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 15: /ready healthcheck in docker-compose (liveness vs readiness separation); DSCP_MIN_PEERS in compose; scripts/demo.sh; CI mypy flag deduplication
 - Sprint 16: GET /live liveness probe; POST /node/stop wired to SIGTERM; /inference/stream readiness check parity; dscp credits CLI subcommand
 - Sprint 17: Retry-After headers (429/503); X-Request-ID middleware; DSCP_MAX_CONCURRENT_TASKS cap (prevents VRAM OOM); check order: trust→rate→readiness→concurrency→model
-- Quality: ruff + mypy strict — 0 warnings, 0 type errors in 25 source files
+- Sprint 18: .env.example + docker-compose updated (DSCP_MAX_CONCURRENT_TASKS, DSCP_MIN_PEERS); scripts/demo.sh; CI mypy dedup
+- Sprint 19: SSE error events (structured error frame on exception); dscp node-stop CLI; max_tokens Field(ge=1,le=4096)
+- Sprint 20: Dashboard credits+role fields; GpuSparkline WS auto-reconnect; fix next.config.ts→.mjs (Next.js 14); fix Dockerfile COPY public/
+- Sprint 21: GET /metrics/prometheus (Prometheus text exposition, 10 gauges/counters); GET /health includes readiness field
+- Fix: /inference/stream missing concurrent task cap (parity with /inference); IP-based rate limit fallback for anonymous callers
+- Quality: ruff + mypy strict — 0 warnings, 0 type errors in 25 source files; 127 tests passing, 1 skipped
 
 **Ready to start:**
-- Push 39 local commits to origin/master (requires user approval)
+- Push 46 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
-**Dashboard layout:** NodeCard (SWR 2s → /metrics) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
+**API surface (complete):**
+- `GET /health` — node info + readiness + hardware
+- `GET /live` — liveness probe (always 200)
+- `GET /ready` — readiness probe (200 when model loaded + peers met)
+- `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks)
+- `GET /metrics/prometheus` — Prometheus text format (scrape endpoint)
+- `GET /peers` — DHT peer list with routing_score
+- `GET /models` — supported models + VRAM/layer info
+- `GET /credits` — ledger statement + by-caller breakdown
+- `POST /inference` — single-turn inference (rate-limited, concurrent-capped, timeout)
+- `POST /inference/stream` — SSE token streaming
+- `POST /shard` — raw layer execution (pipeline dispatch)
+- `POST /node/stop` — graceful SIGTERM
+- `WS /ws/metrics` — live GPU metrics (2s frames)
+
+**Dashboard layout:** NodeCard (SWR 2s → /metrics, SWR 10s → /health) | GpuSparkline (WS → /ws/metrics, auto-reconnect, Recharts) | PeerList (SWR 5s → /peers)
 
 ## Gotchas
 - `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
