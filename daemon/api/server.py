@@ -24,6 +24,23 @@ from daemon.scheduler.dispatcher import Dispatcher, InferenceJob
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
+# Request / response models (module-level so get_type_hints() resolves them)
+# ---------------------------------------------------------------------------
+
+
+class InferenceRequest(BaseModel):
+    model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+    prompt: str
+    max_tokens: int = 256
+
+
+class InferenceResponse(BaseModel):
+    text: str
+    latency_ms: float
+    model_name: str
+
+
+# ---------------------------------------------------------------------------
 # Shared application state
 # ---------------------------------------------------------------------------
 
@@ -133,16 +150,6 @@ def create_app() -> FastAPI:
     async def peers() -> dict[str, Any]:
         peer_list = await discover_peers(_state.dht) if _state.dht else []
         return {"count": len(peer_list), "peers": peer_list}
-
-    class InferenceRequest(BaseModel):
-        model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
-        prompt: str
-        max_tokens: int = 256
-
-    class InferenceResponse(BaseModel):
-        text: str
-        latency_ms: float
-        model_name: str
 
     @app.post("/inference", response_model=InferenceResponse)
     async def inference(

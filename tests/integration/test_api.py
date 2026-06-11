@@ -1,0 +1,150 @@
+"""Integration tests — no GPU or Hivemind required (DSCP_LOAD_MODEL=0)."""
+from __future__ import annotations
+
+import os
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_model_env(monkeypatch):
+    monkeypatch.setenv("DSCP_LOAD_MODEL", "0")
+    from daemon.config import get_settings
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+async def client():
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    mock_dht.shutdown = MagicMock()
+
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.server import create_app
+
+        app = create_app()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            yield c
+
+
+async def test_health(client):
+    resp = await client.get("/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "node_id" in data
+    assert "uptime_seconds" in data
+    assert data["role"] in ("bootstrap", "peer")
+
+
+async def test_metrics(client):
+    resp = await client.get("/metrics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["active_tasks"] == 0
+    assert data["vram_free_gb"] >= 0
+    assert data["total_credits"] >= 0
+
+
+async def test_peers(client):
+    resp = await client.get("/peers")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "count" in body
+    assert "peers" in body
+    assert isinstance(body["peers"], list)
+
+
+async def test_inference_no_model_returns_503(client):
+    resp = await client.post(
+        "/inference",
+        json={
+            "prompt": "Hello world",
+            "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+            "max_tokens": 10,
+        },
+    )
+    assert resp.status_code == 503
+
+
+@pytest.mark.skipif(
+    os.getenv("DSCP_GPU_TEST") != "1",
+    reason="Requires 2x RTX 3060 (6 GB): set DSCP_GPU_TEST=1",
+)
+async def test_two_node_tinyllama():
+    """Full 2-node subprocess integration test — requires actual GPU hardware."""
+    import asyncio
+    import subprocess
+    import sys
+    import time
+
+    procs: list[subprocess.Popen] = []
+
+    async def wait_for_health(url: str, timeout: float = 60.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                resp = httpx.get(f"{url}/health", timeout=2)
+                if resp.status_code == 200:
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(1)
+        pytest.fail(f"{url} did not become healthy within {timeout}s")
+
+    try:
+        env_base = {**os.environ}
+
+        p0 = subprocess.Popen(
+            [sys.executable, "-m", "daemon.main", "--role=bootstrap"],
+            env={**env_base, "DSCP_PORT": "31400", "DSCP_API_PORT": "18000"},
+        )
+        procs.append(p0)
+        await wait_for_health("http://localhost:18000")
+
+        p1 = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "daemon.main",
+                "--role=peer",
+                "--bootstrap=/ip4/127.0.0.1/tcp/31400",
+            ],
+            env={**env_base, "DSCP_PORT": "31401", "DSCP_API_PORT": "18001"},
+        )
+        procs.append(p1)
+        await wait_for_health("http://localhost:18001")
+
+        resp = httpx.post(
+            "http://localhost:18000/inference",
+            json={
+                "prompt": "Hello, my name is",
+                "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                "max_tokens": 20,
+            },
+            timeout=120,
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["text"]) > 0, "Expected non-empty inference output"
+        assert data["latency_ms"] > 0
+
+        metrics = httpx.get("http://localhost:18000/metrics").json()
+        assert metrics["active_tasks"] == 0
+        assert metrics["vram_used_gb"] > 0
+
+    finally:
+        for p in procs:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
