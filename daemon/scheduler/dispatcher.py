@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 
+from daemon.scheduler.peer_tracker import PeerTracker
 from daemon.scheduler.pipeline import LayerAllocation, allocate_layers, build_pipeline
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ class InferenceResult:
 class Dispatcher:
     def __init__(self, max_retries: int = 3) -> None:
         self.max_retries = max_retries
+        self.tracker = PeerTracker()
 
     def plan(
         self,
@@ -104,23 +106,27 @@ class Dispatcher:
         node_path = [node_id for node_id, _ in pipeline]
         logger.info("Dispatching job %s via %d stage(s): %s", job.job_id, len(pipeline), node_path)
 
-        # Request-level routing: if a remote peer has more VRAM, proxy there.
-        best_peer = max(peers, key=lambda p: float(str(p.get("vram_free_gb", 0))))
-        if (
-            best_peer.get("api_url")
-            and str(best_peer.get("node_id", "")) != local_node_id
-        ):
+        # Request-level routing: proxy to best-scored remote peer if available.
+        best_peer = self.tracker.best_remote(peers, local_node_id)
+        if best_peer is not None:
+            t_remote = time.time()
             try:
                 logger.info(
-                    "Routing job %s to remote peer %s (%s GB free)",
+                    "Routing job %s to remote peer %s (score=%.2f)",
                     job.job_id,
                     best_peer.get("node_id"),
-                    best_peer.get("vram_free_gb"),
+                    self.tracker.score(best_peer),
                 )
-                return await self._proxy_to_peer(job, best_peer)
+                result = await self._proxy_to_peer(job, best_peer)
+                self.tracker.record_success(
+                    str(best_peer.get("node_id", "")),
+                    (time.time() - t_remote) * 1000,
+                )
+                return result
             except Exception as exc:
+                self.tracker.record_failure(str(best_peer.get("node_id", "")))
                 logger.warning(
-                    "Remote dispatch to %s failed, falling back to local: %s",
+                    "Remote dispatch to %s failed (score now penalised), falling back: %s",
                     best_peer.get("api_url"),
                     exc,
                 )
@@ -194,13 +200,19 @@ class Dispatcher:
         _, pipeline = self.plan(model_info, peers)
         logger.info("Stream dispatch job %s via %d stage(s)", job.job_id, len(pipeline))
 
-        best_peer = max(peers, key=lambda p: float(str(p.get("vram_free_gb", 0))))
-        if best_peer.get("api_url") and str(best_peer.get("node_id", "")) != local_node_id:
+        best_peer = self.tracker.best_remote(peers, local_node_id)
+        if best_peer is not None:
+            t_remote = time.time()
             try:
                 result = await self._proxy_to_peer(job, best_peer)
+                self.tracker.record_success(
+                    str(best_peer.get("node_id", "")),
+                    (time.time() - t_remote) * 1000,
+                )
                 yield result.text
                 return
             except Exception as exc:
+                self.tracker.record_failure(str(best_peer.get("node_id", "")))
                 logger.warning("Remote stream proxy failed, falling back to local: %s", exc)
 
         # Local streaming: TextIteratorStreamer bridges generate thread → asyncio queue
