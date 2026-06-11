@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -191,6 +191,13 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def _request_id_middleware(request: Request, call_next: Any) -> Any:
+        req_id = request.headers.get("X-Request-ID") or str(uuid4())[:8]
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        return response
+
     @app.exception_handler(Exception)
     async def _global_handler(request: Any, exc: Exception) -> JSONResponse:
         return JSONResponse(
@@ -332,10 +339,21 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 status_code=429,
                 detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
+                headers={"Retry-After": "60"},
             )
 
         if _state.readiness != "ready":
-            raise HTTPException(status_code=503, detail=f"Node not ready: {_state.readiness}")
+            raise HTTPException(
+                status_code=503,
+                detail=f"Node not ready: {_state.readiness}",
+                headers={"Retry-After": "5"},
+            )
+        if cfg.max_concurrent_tasks > 0 and _state.active_tasks >= cfg.max_concurrent_tasks:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Server busy: {_state.active_tasks}/{cfg.max_concurrent_tasks} tasks in flight",
+                headers={"Retry-After": "10"},
+            )
         if _state.dispatcher is None or _state.model is None:
             raise HTTPException(status_code=503, detail="Model not loaded")
 
@@ -403,10 +421,15 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 status_code=429,
                 detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
+                headers={"Retry-After": "60"},
             )
 
         if _state.readiness != "ready":
-            raise HTTPException(status_code=503, detail=f"Node not ready: {_state.readiness}")
+            raise HTTPException(
+                status_code=503,
+                detail=f"Node not ready: {_state.readiness}",
+                headers={"Retry-After": "5"},
+            )
         if _state.dispatcher is None or _state.model is None:
             raise HTTPException(status_code=503, detail="Model not loaded")
 
@@ -457,10 +480,18 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 status_code=429,
                 detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
+                headers={"Retry-After": "60"},
             )
 
         if _state.model is None:
             raise HTTPException(status_code=503, detail="Model not loaded")
+
+        if cfg.max_concurrent_tasks > 0 and _state.active_tasks >= cfg.max_concurrent_tasks:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Server busy: {_state.active_tasks}/{cfg.max_concurrent_tasks} tasks in flight",
+                headers={"Retry-After": "10"},
+            )
 
         _state.active_tasks += 1
         try:

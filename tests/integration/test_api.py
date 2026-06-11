@@ -90,6 +90,57 @@ async def test_credits(client):
     assert data["price_per_gpu_second"] > 0
 
 
+async def test_inference_rate_limited_has_retry_after(client):
+    """429 response includes Retry-After header."""
+    from daemon.api.rate_limiter import RateLimiter
+    from daemon.api.server import _state
+
+    _state.rate_limiter = RateLimiter(max_requests=1)
+    await client.post(
+        "/inference",
+        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+    )
+    resp = await client.post(
+        "/inference",
+        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+    )
+    assert resp.status_code == 429
+    assert "retry-after" in resp.headers
+
+
+async def test_inference_busy_returns_503_with_retry_after(client):
+    """When active_tasks >= max_concurrent_tasks, return 503 with Retry-After."""
+    from daemon.api.server import _state
+    from daemon.config import Settings, get_settings
+
+    restricted = Settings(max_concurrent_tasks=1)  # type: ignore[arg-type]
+    from daemon.api.server import create_app
+
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    mock_dht.shutdown = MagicMock()
+
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        app = create_app()
+        app.dependency_overrides[get_settings] = lambda: restricted
+        _state.active_tasks = 1  # simulate 1 task already running
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            resp = await c.post(
+                "/inference",
+                json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+            )
+
+    assert resp.status_code == 503
+    assert "busy" in resp.json()["detail"]
+    assert "retry-after" in resp.headers
+
+
 async def test_inference_rate_limited_returns_429():
     """When max_requests_per_minute=1 the second call from the same caller gets 429."""
     mock_dht = MagicMock()
@@ -244,6 +295,17 @@ async def test_inference_untrusted_caller_returns_403():
             )
     assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
     assert "trusted_peers" in resp.json()["detail"]
+
+
+async def test_request_id_echoed_in_response(client):
+    resp = await client.get("/health", headers={"X-Request-ID": "test-req-123"})
+    assert resp.headers.get("x-request-id") == "test-req-123"
+
+
+async def test_request_id_auto_generated(client):
+    resp = await client.get("/health")
+    assert "x-request-id" in resp.headers
+    assert len(resp.headers["x-request-id"]) > 0
 
 
 async def test_live_returns_200(client):
