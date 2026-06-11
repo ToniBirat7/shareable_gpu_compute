@@ -27,3 +27,5 @@
 {"id": "session-end:2026-06-11T05:40:06.021469+00:00", "type": "session-end", "at": "2026-06-11T05:40:06.021469+00:00", "summary": "Claude session ended"}
 {"id": "commit:06614a4", "type": "commit", "at": "2026-06-10T18:15:08+00:00", "summary": "chore(pulse): commit tracked .pulse/ project state"}
 {"id": "ci:default:06614a4:failure", "type": "ci", "at": "2026-06-11T05:40:10.198429+00:00", "summary": "CI failure on master"}
+{"id": "commit:e363dda", "type": "commit", "at": "2026-06-11T06:07:22+00:00", "summary": "chore(wiki): init .wiki-shareable-gpu research base — SCHEMA, domain-index, pulse research phase"}
+{"id": "commit:f6b0403", "type": "commit", "at": "2026-06-11T06:12:59+00:00", "summary": "feat: add project skills, agents, and update CLAUDE.md for research phase"}
