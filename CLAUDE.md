@@ -63,6 +63,43 @@ DSCP_LOG_LEVEL=INFO
 - `tests/unit/`: 20 passing tests (config, hardware, pipeline, scheduler)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
 - `.env.example`: Template for all env vars
+- `.wiki-shareable-gpu/wiki/index.md`: Research wiki entry point
+- `.claude/skills/`: Project-scoped skills (dscp-run, dscp-test, research-ingest, wiki-merge, inference-pipeline)
+- `.claude/agents/`: Project-scoped agents (dscp-node-monitor, research-synthesizer)
+
+## Research Phase (Active — June 2026)
+
+**PAUSED on Phase 1 Core.** Running deep feasibility study before wiring /inference.
+
+### Research Wiki
+
+- **Master wiki:** `.wiki-shareable-gpu/wiki/index.md` — start here
+- **Domain map:** `.wiki-shareable-gpu/wiki/synthesis/domain-index.md`
+- **Domain branches:** `research/<domain>` → `.wiki-branch-<domain>/wiki/`
+- **Entry skill:** `/research-ingest` — add a source to active domain wiki
+- **Merge skill:** `/wiki-merge` — pull domain findings into master wiki
+
+### 10 Research Domains
+
+| Domain | Branch | Priority | Status |
+|--------|--------|----------|--------|
+| Prior Art | `research/prior-art` | 1 | pending |
+| Pipeline Parallelism | `research/pipeline-parallelism` | 2 | pending |
+| Hardware Benchmarks | `research/hardware-benchmarks` | 3 | pending |
+| P2P Networking | `research/p2p-networking` | 4 | pending |
+| Quantization | `research/quantization` | 5 | pending |
+| Tensor Transport | `research/tensor-transport` | 6 | pending |
+| Fault Tolerance | `research/fault-tolerance` | 7 | pending |
+| Security Model | `research/security-model` | 8 | pending |
+| Incentive Design | `research/incentive-design` | 9 | pending |
+| Dashboard UX | `research/dashboard-ux` | 10 | pending |
+
+### Feasibility Gate (must answer before resuming Phase 1 Core)
+
+1. Can TTFT stay < 5 seconds for 2-node TinyLlama on LAN?
+2. Do TinyLlama layers 0–10 fit in ≤5.5 GB VRAM at 4-bit NF4?
+3. Can Hivemind DHT connect across NAT without manual port config?
+4. Is 4-bit NF4 TinyLlama output coherent enough for interactive chat?
 
 ## Current Status
 **Done (Phase 1 Foundation — May 2026):**
@@ -70,10 +107,15 @@ DSCP_LOG_LEVEL=INFO
 - Full daemon/ scaffold: all modules implemented
 - 20 unit tests passing
 - CI pipeline (.github/workflows/ci.yml), pre-commit (ruff + ruff-format)
-- AGENTS.md, SKILLS.md updated
+- AGENTS.md, SKILLS.md, CLAUDE.md updated
+- Research wiki infrastructure: 10 domain branches + master wiki
 
-**In Progress (Phase 1 Core):**
-- Wire real model execution into /inference (issues #7/#8)
+**In Progress (Research Phase — June 2026):**
+- 10-domain feasibility study (see Research Phase section above)
+- `.wiki-shareable-gpu/` master wiki (consolidated findings)
+
+**Blocked until research complete (Phase 1 Core):**
+- Wire real model execution into /inference (issues #7/#8) — use `/inference-pipeline` skill
 - Integration test: 2-node TinyLlama inference (issue #16)
 - Next.js dashboard/ setup (issue #13)
 
