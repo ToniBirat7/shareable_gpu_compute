@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 from uuid import uuid4
 
+import httpx
+
 from daemon.scheduler.pipeline import LayerAllocation, allocate_layers, build_pipeline
 
 logger = logging.getLogger(__name__)
@@ -56,12 +58,38 @@ class Dispatcher:
         logger.info("Pipeline planned: %d stage(s) for %d layer(s)", len(pipeline), total_layers)
         return allocations, pipeline
 
+    async def _proxy_to_peer(
+        self, job: InferenceJob, peer: dict[str, object]
+    ) -> InferenceResult:
+        """Forward inference job to a remote peer's /inference endpoint."""
+        api_url = str(peer["api_url"])
+        payload = {
+            "prompt": job.prompt,
+            "model_name": job.model_name,
+            "max_tokens": job.max_tokens,
+            "caller_node_id": "",
+        }
+        async with httpx.AsyncClient(timeout=300.0) as http:
+            resp = await http.post(f"{api_url}/inference", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+
+        text: str = str(data.get("text", ""))
+        return InferenceResult(
+            job_id=job.job_id,
+            text=text,
+            latency_ms=float(data.get("latency_ms", 0.0)),
+            node_path=[str(peer.get("node_id", ""))],
+            output_hash=_hash_output(text),
+        )
+
     async def dispatch(
         self,
         job: InferenceJob,
         model: Any,
         tokenizer: Any,
         peers: list[dict[str, object]],
+        local_node_id: str = "",
     ) -> InferenceResult:
         from daemon.models.loader import SUPPORTED_MODELS
 
@@ -74,6 +102,28 @@ class Dispatcher:
         node_path = [node_id for node_id, _ in pipeline]
         logger.info("Dispatching job %s via %d stage(s): %s", job.job_id, len(pipeline), node_path)
 
+        # Request-level routing: if a remote peer has more VRAM, proxy there.
+        best_peer = max(peers, key=lambda p: float(str(p.get("vram_free_gb", 0))))
+        if (
+            best_peer.get("api_url")
+            and str(best_peer.get("node_id", "")) != local_node_id
+        ):
+            try:
+                logger.info(
+                    "Routing job %s to remote peer %s (%s GB free)",
+                    job.job_id,
+                    best_peer.get("node_id"),
+                    best_peer.get("vram_free_gb"),
+                )
+                return await self._proxy_to_peer(job, best_peer)
+            except Exception as exc:
+                logger.warning(
+                    "Remote dispatch to %s failed, falling back to local: %s",
+                    best_peer.get("api_url"),
+                    exc,
+                )
+
+        # Local execution path
         device = next(model.parameters()).device
         input_ids = tokenizer(job.prompt, return_tensors="pt")["input_ids"].to(device)
 

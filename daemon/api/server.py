@@ -226,7 +226,10 @@ def create_app() -> FastAPI:
         _state.active_tasks += 1
         try:
             result = await asyncio.wait_for(
-                _state.dispatcher.dispatch(job, _state.model, _state.tokenizer, peers),
+                _state.dispatcher.dispatch(
+                    job, _state.model, _state.tokenizer, peers,
+                    local_node_id=cfg.node_id,
+                ),
                 timeout=cfg.inference_timeout_s,
             )
         except asyncio.TimeoutError:
