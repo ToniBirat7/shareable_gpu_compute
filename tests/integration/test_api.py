@@ -19,8 +19,10 @@ def _no_model_env(monkeypatch):
     from daemon.api.server import _state
     _state.rate_limiter = None
     _state.readiness = "ready"
+    _state.active_tasks = 0
     yield
     _state.readiness = "ready"
+    _state.active_tasks = 0
     get_settings.cache_clear()
 
 
