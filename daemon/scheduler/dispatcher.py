@@ -2,15 +2,23 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import random
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 from uuid import uuid4
 
 from daemon.scheduler.pipeline import LayerAllocation, allocate_layers, build_pipeline
 
 logger = logging.getLogger(__name__)
+
+_SPOT_CHECK_RATE = 0.05  # 5% of inferences are re-executed and hash-verified
+
+
+def _hash_output(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 @dataclass
@@ -28,6 +36,8 @@ class InferenceResult:
     text: str
     latency_ms: float
     node_path: list[str]  # node_ids that handled each stage
+    output_hash: str = ""
+    spot_check_passed: Optional[bool] = None
 
 
 class Dispatcher:
@@ -80,10 +90,36 @@ class Dispatcher:
 
         new_tokens = output_ids[0][input_ids.shape[1]:]
         text = tokenizer.decode(new_tokens, skip_special_tokens=True)
+        output_hash = _hash_output(text)
+
+        spot_check_passed: Optional[bool] = None
+        if random.random() < _SPOT_CHECK_RATE:
+            check_ids = await loop.run_in_executor(
+                None,
+                lambda: model.generate(
+                    input_ids,
+                    max_new_tokens=job.max_tokens,
+                    do_sample=False,
+                    pad_token_id=tokenizer.eos_token_id,
+                ),
+            )
+            check_text = tokenizer.decode(check_ids[0][input_ids.shape[1]:], skip_special_tokens=True)
+            spot_check_passed = _hash_output(check_text) == output_hash
+            if not spot_check_passed:
+                logger.warning(
+                    "Spot-check FAILED job %s: hash mismatch (%s vs %s)",
+                    job.job_id,
+                    output_hash,
+                    _hash_output(check_text),
+                )
+            else:
+                logger.debug("Spot-check passed for job %s", job.job_id)
 
         return InferenceResult(
             job_id=job.job_id,
             text=text,
             latency_ms=round((time.time() - t0) * 1000, 1),
             node_path=node_path,
+            output_hash=output_hash,
+            spot_check_passed=spot_check_passed,
         )

@@ -32,6 +32,9 @@ class TaskRecord(SQLModel, table=True):
     credits_earned: float
     completed_at: datetime = Field(default_factory=datetime.utcnow)
     validated: bool = False
+    # Spot-check fields (null when no spot-check was performed for this task)
+    output_hash: Optional[str] = Field(default=None)
+    spot_check_passed: Optional[bool] = Field(default=None)
 
 
 def init_ledger(db_path: Path) -> None:
@@ -44,12 +47,16 @@ def record_task(
     model_name: str,
     gpu_seconds: float,
     db_path: Path,
+    output_hash: Optional[str] = None,
+    spot_check_passed: Optional[bool] = None,
 ) -> TaskRecord:
     record = TaskRecord(
         task_type=task_type,
         model_name=model_name,
         gpu_seconds=gpu_seconds,
         credits_earned=round(gpu_seconds * _CREDITS_PER_GPU_SECOND, 6),
+        output_hash=output_hash,
+        spot_check_passed=spot_check_passed,
     )
     with Session(_get_engine(db_path)) as session:
         session.add(record)

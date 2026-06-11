@@ -184,6 +184,8 @@ def create_app() -> FastAPI:
             model_name=req.model_name,
             gpu_seconds=result.latency_ms / 1000.0,
             db_path=cfg.db_path,
+            output_hash=result.output_hash or None,
+            spot_check_passed=result.spot_check_passed,
         )
         return InferenceResponse(
             text=result.text,

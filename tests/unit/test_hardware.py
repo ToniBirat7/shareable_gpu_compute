@@ -25,16 +25,21 @@ def test_gpu_utilization_range():
 
 
 def test_cpu_only_node_graceful():
-    """If GPUtil returns no GPUs and torch has no CUDA, profile is CPU-only."""
+    """If GPUtil returns no GPUs and torch is absent, profile is CPU-only."""
+    import sys
+    import types
     import unittest.mock as mock
 
-    with mock.patch("daemon.node.hardware.psutil") as mp:
-        mp.cpu_count.return_value = 4
-        mp.virtual_memory.return_value = mock.MagicMock(
-            total=16_000_000_000, available=8_000_000_000
-        )
-        with mock.patch("GPUtil.getGPUs", return_value=[]):
-            with mock.patch("torch.cuda.is_available", return_value=False):
+    # Stub out torch so this test runs in the CPU-only test image (no torch installed).
+    fake_cuda = types.SimpleNamespace(is_available=lambda: False)
+    fake_torch = types.SimpleNamespace(cuda=fake_cuda, version=types.SimpleNamespace(cuda=None))
+    with mock.patch.dict(sys.modules, {"torch": fake_torch}):
+        with mock.patch("daemon.node.hardware.psutil") as mp:
+            mp.cpu_count.return_value = 4
+            mp.virtual_memory.return_value = mock.MagicMock(
+                total=16_000_000_000, available=8_000_000_000
+            )
+            with mock.patch("GPUtil.getGPUs", return_value=[]):
                 profile = get_hardware_profile()
                 assert profile.gpu_name == "CPU-only"
                 assert profile.vram_total_gb == 0.0
