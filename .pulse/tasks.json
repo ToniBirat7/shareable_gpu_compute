@@ -80,6 +80,66 @@
       "createdAt": "2026-06-11T05:55:58.891313+00:00",
       "updatedAt": "2026-06-11T05:55:58.891314+00:00",
       "note": null
+    },
+    {
+      "id": "m:fix-use-auto-relay-true-in-daemon-node-registry-",
+      "title": "Fix use_auto_relay=True in daemon/node/registry.py",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T06:43:51.022881+00:00",
+      "updatedAt": "2026-06-11T06:43:51.022889+00:00",
+      "note": null
+    },
+    {
+      "id": "m:fix-coroutine-leak-in-daemon-scheduler-fault-py-",
+      "title": "Fix coroutine leak in daemon/scheduler/fault.py run_with_redundancy()",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T06:43:51.022898+00:00",
+      "updatedAt": "2026-06-11T06:43:51.022900+00:00",
+      "note": null
+    },
+    {
+      "id": "m:add-tier-1-sandbox-hardening-to-daemon-execution",
+      "title": "Add Tier 1 sandbox hardening to daemon/execution/sandbox.py",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T06:43:51.022906+00:00",
+      "updatedAt": "2026-06-11T06:43:51.022907+00:00",
+      "note": null
+    },
+    {
+      "id": "m:wire-dispatcher-dispatch-connect-inference-to-ru",
+      "title": "Wire Dispatcher.dispatch() — connect /inference to run_shard() pipeline (issues #7/#8)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T06:43:51.022915+00:00",
+      "updatedAt": "2026-06-11T06:43:51.022916+00:00",
+      "note": null
+    },
+    {
+      "id": "m:write-integration-test-2-node-tinyllama-subproce",
+      "title": "Write integration test: 2-node TinyLlama subprocess test (issue #16)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T06:43:51.022921+00:00",
+      "updatedAt": "2026-06-11T06:43:51.022923+00:00",
+      "note": null
+    },
+    {
+      "id": "m:build-next-js-dashboard-nodecard-gpusparkline-pe",
+      "title": "Build Next.js dashboard: NodeCard + GpuSparkline + PeerList (issue #13)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T06:43:51.022927+00:00",
+      "updatedAt": "2026-06-11T06:43:51.022928+00:00",
+      "note": null
     }
   ]
 }

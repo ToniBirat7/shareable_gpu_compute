@@ -5,8 +5,8 @@
   "description": "Decentralized Shareable Compute Protocol — idle consumer GPUs serve distributed LLM inference (BitTorrent for GPU compute)",
   "status": "active",
   "statusReason": null,
-  "currentFeature": "research/feasibility-study",
-  "currentPhase": "design",
+  "currentFeature": "phase-1-core",
+  "currentPhase": "implementation",
   "milestones": [
     {
       "id": "m:feasibility-verdict",
@@ -28,6 +28,27 @@
       "due": null,
       "status": "planned",
       "source": "machine"
+    },
+    {
+      "id": "m:research-phase-complete-go-verdict-issued",
+      "title": "Research phase complete — GO verdict issued",
+      "due": null,
+      "status": "completed",
+      "source": "machine"
+    },
+    {
+      "id": "m:phase-1-core-inference-wired-2-node-test-passing",
+      "title": "Phase 1 Core: /inference wired + 2-node test passing",
+      "due": null,
+      "status": "active",
+      "source": "machine"
+    },
+    {
+      "id": "m:next-js-dashboard-with-real-metrics",
+      "title": "Next.js dashboard with real metrics",
+      "due": null,
+      "status": "planned",
+      "source": "machine"
     }
   ],
   "links": [],
@@ -40,20 +61,20 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "f6b0403",
-      "subject": "feat: add project skills, agents, and update CLAUDE.md for research phase",
-      "authoredAt": "2026-06-11T06:12:59+00:00",
+      "sha": "a30fddb",
+      "subject": "research: feasibility study complete — GO verdict",
+      "authoredAt": "2026-06-11T06:43:12+00:00",
       "ageDays": 0.0
     },
     "dirty": true,
-    "ahead": 4,
+    "ahead": 6,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-11T06:12:59+00:00",
+      "lastCommitAt": "2026-06-11T06:43:12+00:00",
       "ageDays": 0.0,
       "isCurrent": true,
       "merged": false,
@@ -61,7 +82,7 @@
     },
     {
       "name": "research/dashboard-ux",
-      "lastCommitAt": "2026-06-11T06:07:04+00:00",
+      "lastCommitAt": "2026-06-11T06:39:31+00:00",
       "ageDays": 0.0,
       "isCurrent": false,
       "merged": false,
@@ -69,7 +90,7 @@
     },
     {
       "name": "research/incentive-design",
-      "lastCommitAt": "2026-06-11T06:07:00+00:00",
+      "lastCommitAt": "2026-06-11T06:39:31+00:00",
       "ageDays": 0.0,
       "isCurrent": false,
       "merged": false,
@@ -77,7 +98,7 @@
     },
     {
       "name": "research/security-model",
-      "lastCommitAt": "2026-06-11T06:06:57+00:00",
+      "lastCommitAt": "2026-06-11T06:39:31+00:00",
       "ageDays": 0.0,
       "isCurrent": false,
       "merged": false,
@@ -85,31 +106,7 @@
     },
     {
       "name": "research/fault-tolerance",
-      "lastCommitAt": "2026-06-11T06:06:53+00:00",
-      "ageDays": 0.0,
-      "isCurrent": false,
-      "merged": false,
-      "linkedPrNumber": null
-    },
-    {
-      "name": "research/tensor-transport",
-      "lastCommitAt": "2026-06-11T06:06:49+00:00",
-      "ageDays": 0.0,
-      "isCurrent": false,
-      "merged": false,
-      "linkedPrNumber": null
-    },
-    {
-      "name": "research/quantization",
-      "lastCommitAt": "2026-06-11T06:06:45+00:00",
-      "ageDays": 0.0,
-      "isCurrent": false,
-      "merged": false,
-      "linkedPrNumber": null
-    },
-    {
-      "name": "research/p2p-networking",
-      "lastCommitAt": "2026-06-11T06:06:42+00:00",
+      "lastCommitAt": "2026-06-11T06:39:30+00:00",
       "ageDays": 0.0,
       "isCurrent": false,
       "merged": false,
@@ -117,7 +114,15 @@
     },
     {
       "name": "research/hardware-benchmarks",
-      "lastCommitAt": "2026-06-11T06:06:38+00:00",
+      "lastCommitAt": "2026-06-11T06:39:30+00:00",
+      "ageDays": 0.0,
+      "isCurrent": false,
+      "merged": false,
+      "linkedPrNumber": null
+    },
+    {
+      "name": "research/p2p-networking",
+      "lastCommitAt": "2026-06-11T06:39:30+00:00",
       "ageDays": 0.0,
       "isCurrent": false,
       "merged": false,
@@ -125,7 +130,7 @@
     },
     {
       "name": "research/pipeline-parallelism",
-      "lastCommitAt": "2026-06-11T06:06:34+00:00",
+      "lastCommitAt": "2026-06-11T06:39:30+00:00",
       "ageDays": 0.0,
       "isCurrent": false,
       "merged": false,
@@ -133,7 +138,23 @@
     },
     {
       "name": "research/prior-art",
-      "lastCommitAt": "2026-06-11T06:06:30+00:00",
+      "lastCommitAt": "2026-06-11T06:39:30+00:00",
+      "ageDays": 0.0,
+      "isCurrent": false,
+      "merged": false,
+      "linkedPrNumber": null
+    },
+    {
+      "name": "research/quantization",
+      "lastCommitAt": "2026-06-11T06:39:30+00:00",
+      "ageDays": 0.0,
+      "isCurrent": false,
+      "merged": false,
+      "linkedPrNumber": null
+    },
+    {
+      "name": "research/tensor-transport",
+      "lastCommitAt": "2026-06-11T06:39:30+00:00",
       "ageDays": 0.0,
       "isCurrent": false,
       "merged": false,
@@ -167,7 +188,7 @@
       "src",
       "tests"
     ],
-    "summary": "P2P daemon (pipeline parallelism + Hivemind DHT) distributing LLM inference shards across consumer GPU nodes",
+    "summary": "P2P daemon (pipeline parallelism + Hivemind DHT) distributing LLM inference shards across consumer GPU nodes. Research phase complete, GO verdict.",
     "overviewDoc": "overview.md"
   },
   "human": {
@@ -183,14 +204,14 @@
     "pinned": false
   },
   "metrics": {
-    "openTasks": 6,
+    "openTasks": 12,
     "doingTasks": 1,
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 4,
-    "commitsLast30d": 20,
-    "progress": 17,
+    "commitsLast7d": 6,
+    "commitsLast30d": 22,
+    "progress": 28,
     "activityDaily": [
       0,
       0,
@@ -281,10 +302,10 @@
       0,
       0,
       2,
-      2
+      4
     ],
     "activityFrom": "2026-03-14",
-    "activityTotal90d": 23,
+    "activityTotal90d": 25,
     "contributors": [
       {
         "name": "Birat",
@@ -296,7 +317,7 @@
       },
       {
         "name": "ToniBirat7",
-        "commits": 8
+        "commits": 10
       },
       {
         "name": "root",
@@ -304,6 +325,656 @@
       }
     ]
   },
-  "generatedAt": "2026-06-11T06:23:35.363382+00:00",
-  "generatedBy": "pulse-autosync@0.1.0"
+  "generatedAt": "2026-06-11T06:43:51.027965+00:00",
+  "generatedBy": "pulse-skill@0.1.0",
+  "commitGraph": [
+    {
+      "sha": "a30fddb",
+      "parents": [
+        "72733f7"
+      ],
+      "refs": [
+        "master"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research: feasibility study complete — GO verdict",
+      "at": "2026-06-11T06:43:12+00:00"
+    },
+    {
+      "sha": "db322c1",
+      "parents": [
+        "47606ee"
+      ],
+      "refs": [
+        "research/dashboard-ux"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(dashboard-ux): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:31+00:00"
+    },
+    {
+      "sha": "f708149",
+      "parents": [
+        "c054b64"
+      ],
+      "refs": [
+        "research/incentive-design"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(incentive-design): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:31+00:00"
+    },
+    {
+      "sha": "0b3d152",
+      "parents": [
+        "8122323"
+      ],
+      "refs": [
+        "research/security-model"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(security-model): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:31+00:00"
+    },
+    {
+      "sha": "4041345",
+      "parents": [
+        "fb6d527"
+      ],
+      "refs": [
+        "research/fault-tolerance"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(fault-tolerance): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:30+00:00"
+    },
+    {
+      "sha": "45c5e69",
+      "parents": [
+        "018b7e8"
+      ],
+      "refs": [
+        "research/hardware-benchmarks"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(hardware-benchmarks): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:30+00:00"
+    },
+    {
+      "sha": "00fb80e",
+      "parents": [
+        "b3b25ee"
+      ],
+      "refs": [
+        "research/p2p-networking"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(p2p-networking): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:30+00:00"
+    },
+    {
+      "sha": "8a41913",
+      "parents": [
+        "3e6acb3"
+      ],
+      "refs": [
+        "research/pipeline-parallelism"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(pipeline-parallelism): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:30+00:00"
+    },
+    {
+      "sha": "4416278",
+      "parents": [
+        "d7cca71"
+      ],
+      "refs": [
+        "research/prior-art"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(prior-art): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:30+00:00"
+    },
+    {
+      "sha": "56bcd85",
+      "parents": [
+        "7bd689e"
+      ],
+      "refs": [
+        "research/quantization"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(quantization): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:30+00:00"
+    },
+    {
+      "sha": "a12cc47",
+      "parents": [
+        "65337d1"
+      ],
+      "refs": [
+        "research/tensor-transport"
+      ],
+      "author": "ToniBirat7",
+      "subject": "research(tensor-transport): populate wiki from deep research findings",
+      "at": "2026-06-11T06:39:30+00:00"
+    },
+    {
+      "sha": "72733f7",
+      "parents": [
+        "f6b0403"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore(pulse): commit tracked .pulse/ project state",
+      "at": "2026-06-11T06:24:12+00:00"
+    },
+    {
+      "sha": "f6b0403",
+      "parents": [
+        "e363dda"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: add project skills, agents, and update CLAUDE.md for research phase",
+      "at": "2026-06-11T06:12:59+00:00"
+    },
+    {
+      "sha": "e363dda",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore(wiki): init .wiki-shareable-gpu research base — SCHEMA, domain-index, pulse research phase",
+      "at": "2026-06-11T06:07:22+00:00"
+    },
+    {
+      "sha": "47606ee",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/dashboard-ux"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-dashboard-ux — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:07:04+00:00"
+    },
+    {
+      "sha": "c054b64",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/incentive-design"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-incentive-design — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:07:00+00:00"
+    },
+    {
+      "sha": "8122323",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/security-model"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-security-model — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:06:57+00:00"
+    },
+    {
+      "sha": "fb6d527",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/fault-tolerance"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-fault-tolerance — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:06:53+00:00"
+    },
+    {
+      "sha": "65337d1",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/tensor-transport"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-tensor-transport — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:06:49+00:00"
+    },
+    {
+      "sha": "7bd689e",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/quantization"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-quantization — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:06:45+00:00"
+    },
+    {
+      "sha": "b3b25ee",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/p2p-networking"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-p2p-networking — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:06:42+00:00"
+    },
+    {
+      "sha": "018b7e8",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/hardware-benchmarks"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-hardware-benchmarks — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:06:38+00:00"
+    },
+    {
+      "sha": "3e6acb3",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/pipeline-parallelism"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-pipeline-parallelism — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:06:34+00:00"
+    },
+    {
+      "sha": "d7cca71",
+      "parents": [
+        "06614a4"
+      ],
+      "refs": [
+        "origin/research/prior-art"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(research): scaffold .wiki-branch-prior-art — domain SCHEMA + synthesis placeholder",
+      "at": "2026-06-11T06:06:30+00:00"
+    },
+    {
+      "sha": "06614a4",
+      "parents": [
+        "1565f18"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore(pulse): commit tracked .pulse/ project state",
+      "at": "2026-06-10T18:15:08+00:00"
+    },
+    {
+      "sha": "1565f18",
+      "parents": [
+        "8e76bef"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore(pulse): track .pulse/ project state",
+      "at": "2026-06-10T09:31:40+00:00"
+    },
+    {
+      "sha": "8e76bef",
+      "parents": [
+        "0be8b5b"
+      ],
+      "refs": [
+        "origin/master",
+        "origin/HEAD"
+      ],
+      "author": "ToniBirat7",
+      "subject": "feat: claude begin",
+      "at": "2026-05-15T10:05:44+00:00"
+    },
+    {
+      "sha": "0be8b5b",
+      "parents": [
+        "fa9ed46",
+        "3567763"
+      ],
+      "refs": [],
+      "author": "Birat Gautam",
+      "subject": "Merge pull request #8 from ToniBirat7/copilot/create-detailed-readme-file",
+      "at": "2026-05-14T06:00:22+00:00"
+    },
+    {
+      "sha": "3567763",
+      "parents": [
+        "2de3d8b"
+      ],
+      "refs": [
+        "origin/copilot/create-detailed-readme-file"
+      ],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: simplify license and white paper notes",
+      "at": "2026-05-14T05:58:53+00:00"
+    },
+    {
+      "sha": "2de3d8b",
+      "parents": [
+        "e897aaf"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: clarify unlicensed status",
+      "at": "2026-05-14T05:58:24+00:00"
+    },
+    {
+      "sha": "e897aaf",
+      "parents": [
+        "08bb1c6"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: note exact white paper filename",
+      "at": "2026-05-14T05:58:02+00:00"
+    },
+    {
+      "sha": "08bb1c6",
+      "parents": [
+        "febe312"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: clarify license status",
+      "at": "2026-05-14T05:57:36+00:00"
+    },
+    {
+      "sha": "febe312",
+      "parents": [
+        "1df4539"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: simplify documentation and license wording",
+      "at": "2026-05-14T05:57:10+00:00"
+    },
+    {
+      "sha": "1df4539",
+      "parents": [
+        "2701864"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: clarify documentation availability and license note",
+      "at": "2026-05-14T05:56:46+00:00"
+    },
+    {
+      "sha": "2701864",
+      "parents": [
+        "4878e85"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: clarify documentation and license status",
+      "at": "2026-05-14T05:56:22+00:00"
+    },
+    {
+      "sha": "4878e85",
+      "parents": [
+        "4b809bf"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: streamline README overview text",
+      "at": "2026-05-14T05:55:50+00:00"
+    },
+    {
+      "sha": "4b809bf",
+      "parents": [
+        "f3dcedb"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: clarify project naming and frontend stack",
+      "at": "2026-05-14T05:55:25+00:00"
+    },
+    {
+      "sha": "f3dcedb",
+      "parents": [
+        "d5393f4"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: simplify README notes",
+      "at": "2026-05-14T05:54:57+00:00"
+    },
+    {
+      "sha": "d5393f4",
+      "parents": [
+        "75c7479"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: refine README notes for clarity",
+      "at": "2026-05-14T05:54:34+00:00"
+    },
+    {
+      "sha": "75c7479",
+      "parents": [
+        "85840b1"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: clarify frontend framework and path notation",
+      "at": "2026-05-14T05:54:09+00:00"
+    },
+    {
+      "sha": "85840b1",
+      "parents": [
+        "4ce5710"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: clarify secondary peer install path",
+      "at": "2026-05-14T05:53:43+00:00"
+    },
+    {
+      "sha": "4ce5710",
+      "parents": [
+        "fa9ed46"
+      ],
+      "refs": [],
+      "author": "copilot-swe-agent[bot]",
+      "subject": "docs: rewrite root README with project overview",
+      "at": "2026-05-14T05:53:14+00:00"
+    },
+    {
+      "sha": "fa9ed46",
+      "parents": [
+        "b756a01"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore: minor update",
+      "at": "2026-04-07T10:02:19+00:00"
+    },
+    {
+      "sha": "b756a01",
+      "parents": [
+        "8573eb7"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore: minor update",
+      "at": "2026-04-07T09:57:57+00:00"
+    },
+    {
+      "sha": "8573eb7",
+      "parents": [
+        "a910f2c"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "Project White Paper Updated",
+      "at": "2026-03-17T18:49:11+00:00"
+    },
+    {
+      "sha": "a910f2c",
+      "parents": [
+        "ddadc39"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "docs: updated",
+      "at": "2026-03-10T17:09:14+00:00"
+    },
+    {
+      "sha": "ddadc39",
+      "parents": [
+        "f5d3045"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "Update",
+      "at": "2026-01-20T10:05:49+00:00"
+    },
+    {
+      "sha": "f5d3045",
+      "parents": [
+        "6657585"
+      ],
+      "refs": [],
+      "author": "root",
+      "subject": "Update",
+      "at": "2026-01-20T09:48:47+00:00"
+    },
+    {
+      "sha": "6657585",
+      "parents": [
+        "ac8f7ba"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "Update",
+      "at": "2026-01-20T08:36:06+00:00"
+    },
+    {
+      "sha": "ac8f7ba",
+      "parents": [
+        "1cd21e6"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "Update",
+      "at": "2026-01-20T08:33:02+00:00"
+    },
+    {
+      "sha": "1cd21e6",
+      "parents": [
+        "59fcef6"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "Update",
+      "at": "2026-01-20T08:19:21+00:00"
+    },
+    {
+      "sha": "59fcef6",
+      "parents": [
+        "fe53869"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "fix: correct Write-Object typo to Write-Host in setup_node.ps1",
+      "at": "2026-01-19T08:51:20+00:00"
+    },
+    {
+      "sha": "fe53869",
+      "parents": [
+        "925d2ab"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "feat: add -SourceDir to setup_node.ps1 for zero-download local installation",
+      "at": "2026-01-19T08:44:11+00:00"
+    },
+    {
+      "sha": "925d2ab",
+      "parents": [
+        "27902ef"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "fix: explicitly accept conda tos in setup_node.ps1",
+      "at": "2026-01-19T08:37:10+00:00"
+    },
+    {
+      "sha": "27902ef",
+      "parents": [
+        "8b31a20"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "fix: correct wsl user flag and cleanup logic in setup_node.ps1",
+      "at": "2026-01-19T08:32:12+00:00"
+    },
+    {
+      "sha": "8b31a20",
+      "parents": [
+        "7edcb7e"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "perf: optimization to skip download if ubuntu rootfs already exists",
+      "at": "2026-01-19T08:27:29+00:00"
+    },
+    {
+      "sha": "7edcb7e",
+      "parents": [
+        "2ced19c"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "fix: use curl for robust download and add retry logic in setup_node.ps1",
+      "at": "2026-01-19T08:06:39+00:00"
+    },
+    {
+      "sha": "2ced19c",
+      "parents": [
+        "d88605b"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "fix: rename .appx to .zip for PowerShell Expand-Archive compatibility",
+      "at": "2026-01-19T07:36:03+00:00"
+    },
+    {
+      "sha": "d88605b",
+      "parents": [
+        "eac93bf"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "fix: resolve WSL import path and bash line encoding in setup_node.ps1",
+      "at": "2026-01-19T07:08:12+00:00"
+    },
+    {
+      "sha": "eac93bf",
+      "parents": [
+        "77ca999"
+      ],
+      "refs": [],
+      "author": "Birat",
+      "subject": "Testing for Another Peer",
+      "at": "2026-01-18T07:02:22+00:00"
+    }
+  ]
 }
