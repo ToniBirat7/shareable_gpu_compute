@@ -250,6 +250,18 @@ async def test_node_stop_returns_200(client):
     assert resp.json() == {"status": "stopping"}
 
 
+async def test_inference_stream_no_model_returns_503(client):
+    resp = await client.post(
+        "/inference/stream",
+        json={
+            "prompt": "Hello",
+            "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+            "max_tokens": 10,
+        },
+    )
+    assert resp.status_code == 503
+
+
 def test_ws_metrics_sends_payload():
     """WebSocket /ws/metrics emits at least one valid metrics frame."""
     mock_dht = MagicMock()

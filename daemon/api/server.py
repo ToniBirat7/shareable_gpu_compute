@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -12,7 +13,7 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from daemon.accounting.ledger import (
@@ -302,6 +303,58 @@ def create_app() -> FastAPI:
             latency_ms=result.latency_ms,
             model_name=req.model_name,
         )
+
+    @app.post("/inference/stream")
+    async def inference_stream(
+        req: InferenceRequest, cfg: Settings = Depends(get_settings)
+    ) -> StreamingResponse:
+        """Stream inference tokens via Server-Sent Events.
+
+        Each event: ``data: {"token": "...", "done": false}``
+        Final event: ``data: {"token": "", "done": true, "latency_ms": ...}``
+        """
+        if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
+            raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
+
+        rate_key = req.caller_node_id or "anonymous"
+        if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
+            )
+
+        if _state.dispatcher is None or _state.model is None:
+            raise HTTPException(status_code=503, detail="Model not loaded")
+
+        job = InferenceJob(
+            job_id=str(uuid4()),
+            prompt=req.prompt,
+            model_name=req.model_name,
+            max_tokens=req.max_tokens,
+        )
+        hw = _state.hardware or get_hardware_profile()
+        local_peer: dict[str, object] = {
+            "node_id": cfg.node_id,
+            "vram_free_gb": hw.vram_free_gb,
+            "api_url": _state.api_url,
+        }
+        peers: list[dict[str, object]] = [local_peer] + list(_state.remote_peers)
+        t0 = time.time()
+
+        async def _sse() -> AsyncGenerator[str, None]:
+            _state.active_tasks += 1
+            try:
+                async for token in _state.dispatcher.dispatch_stream(  # type: ignore[union-attr]
+                    job, _state.model, _state.tokenizer, peers, local_node_id=cfg.node_id
+                ):
+                    yield f"data: {json.dumps({'token': token, 'done': False})}\n\n"
+            finally:
+                _state.active_tasks -= 1
+
+            latency_ms = round((time.time() - t0) * 1000, 1)
+            yield f"data: {json.dumps({'token': '', 'done': True, 'latency_ms': latency_ms})}\n\n"
+
+        return StreamingResponse(_sse(), media_type="text/event-stream")
 
     @app.post("/shard", response_model=TaskResult)
     async def shard(

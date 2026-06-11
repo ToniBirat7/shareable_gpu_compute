@@ -6,7 +6,9 @@ import hashlib
 import logging
 import random
 import time
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
+from threading import Thread
 from typing import Any
 from uuid import uuid4
 
@@ -173,3 +175,67 @@ class Dispatcher:
             output_hash=output_hash,
             spot_check_passed=spot_check_passed,
         )
+
+    async def dispatch_stream(
+        self,
+        job: InferenceJob,
+        model: Any,
+        tokenizer: Any,
+        peers: list[dict[str, object]],
+        local_node_id: str = "",
+    ) -> AsyncGenerator[str, None]:
+        """Yield text tokens as they're generated (local) or as a single chunk (remote)."""
+        from daemon.models.loader import SUPPORTED_MODELS
+
+        model_info = SUPPORTED_MODELS.get(
+            job.model_name,
+            {"total_layers": 22, "bytes_per_layer_gb": 0.05, "min_vram_gb": 1.2},
+        )
+        _, pipeline = self.plan(model_info, peers)
+        logger.info("Stream dispatch job %s via %d stage(s)", job.job_id, len(pipeline))
+
+        best_peer = max(peers, key=lambda p: float(str(p.get("vram_free_gb", 0))))
+        if best_peer.get("api_url") and str(best_peer.get("node_id", "")) != local_node_id:
+            try:
+                result = await self._proxy_to_peer(job, best_peer)
+                yield result.text
+                return
+            except Exception as exc:
+                logger.warning("Remote stream proxy failed, falling back to local: %s", exc)
+
+        # Local streaming: TextIteratorStreamer bridges generate thread → asyncio queue
+        from transformers import TextIteratorStreamer  # lazy: gpu optional dep
+
+        device = next(model.parameters()).device
+        input_ids = tokenizer(job.prompt, return_tensors="pt")["input_ids"].to(device)
+
+        streamer: Any = TextIteratorStreamer(
+            tokenizer, skip_prompt=True, skip_special_tokens=True, timeout=60.0
+        )
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        def _enqueue() -> None:
+            try:
+                for token in streamer:
+                    loop.call_soon_threadsafe(queue.put_nowait, token)
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        Thread(
+            target=lambda: model.generate(
+                input_ids,
+                max_new_tokens=job.max_tokens,
+                do_sample=False,
+                pad_token_id=tokenizer.eos_token_id,
+                streamer=streamer,
+            ),
+            daemon=True,
+        ).start()
+        Thread(target=_enqueue, daemon=True).start()
+
+        while True:
+            token = await queue.get()
+            if token is None:
+                break
+            yield token
