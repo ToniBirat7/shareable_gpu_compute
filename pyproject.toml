@@ -44,6 +44,7 @@ dev = [
 
 [project.scripts]
 dscp-daemon = "daemon.main:main"
+dscp = "daemon.cli:main"
 
 [build-system]
 requires = ["hatchling"]

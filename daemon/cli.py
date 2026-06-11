@@ -1,0 +1,157 @@
+"""DSCP client CLI — interact with a running daemon node."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any
+
+import httpx
+
+_DEFAULT_URL = "http://localhost:8000"
+_TIMEOUT = 10.0
+_INFER_TIMEOUT = 300.0
+
+
+def _base(args: argparse.Namespace) -> str:
+    return str(args.url).rstrip("/")
+
+
+def _die(msg: str) -> None:
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+# ── subcommand handlers ──────────────────────────────────────────────────────
+
+
+def _status(args: argparse.Namespace) -> None:
+    try:
+        data: dict[str, Any] = httpx.get(f"{_base(args)}/health", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    hw = data.get("hardware", {})
+    print(f"node_id   : {data['node_id']}")
+    print(f"version   : {data['version']}")
+    print(f"role      : {data['role']}")
+    print(f"network   : {data['network_id']}")
+    print(f"uptime    : {data['uptime_seconds']:.1f}s")
+    print(f"model     : {'loaded' if data['model_loaded'] else 'not loaded'}")
+    print(f"peers     : {data['peer_count']}")
+    print(f"tasks     : {data['active_tasks']}")
+    if hw:
+        print(f"gpu       : {hw.get('gpu_name', '?')} — {hw.get('vram_free_gb', '?'):.1f} GB free")
+
+
+def _peers(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/peers", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"peers: {data['count']}")
+    for p in data["peers"]:
+        addr = p.get("api_url") or p.get("multiaddr") or "?"
+        vram = p.get("vram_free_gb")
+        vram_str = f"{vram:.1f} GB free" if vram is not None else ""
+        print(f"  {p.get('node_id', '?'):<40} {addr}  {vram_str}")
+
+
+def _metrics(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/metrics", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"gpu_util  : {data['gpu_utilization_pct']:.1f}%")
+    print(f"vram_used : {data['vram_used_gb']:.2f} GB")
+    print(f"vram_free : {data['vram_free_gb']:.2f} GB")
+    print(f"tasks     : {data['active_tasks']}")
+    print(f"credits   : {data['total_credits']:.6f}")
+
+
+def _infer(args: argparse.Namespace) -> None:
+    payload = {
+        "prompt": args.prompt,
+        "model_name": args.model,
+        "max_tokens": args.max_tokens,
+    }
+
+    if args.stream:
+        try:
+            with httpx.stream(
+                "POST",
+                f"{_base(args)}/inference/stream",
+                json=payload,
+                timeout=_INFER_TIMEOUT,
+            ) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    event: dict[str, Any] = json.loads(line[6:])
+                    if event.get("done"):
+                        print()
+                        print(f"[{event.get('latency_ms', 0):.0f} ms]", file=sys.stderr)
+                    else:
+                        print(event.get("token", ""), end="", flush=True)
+        except Exception as exc:
+            _die(str(exc))
+    else:
+        try:
+            data = (
+                httpx.post(f"{_base(args)}/inference", json=payload, timeout=_INFER_TIMEOUT)
+                .raise_for_status()
+                .json()
+            )
+        except Exception as exc:
+            _die(str(exc))
+        print(data["text"])
+        print(f"[{data['latency_ms']:.0f} ms  model: {data['model_name']}]", file=sys.stderr)
+
+
+# ── entry point ──────────────────────────────────────────────────────────────
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="dscp",
+        description="DSCP client — talk to a running daemon node",
+    )
+    parser.add_argument(
+        "--url",
+        default=_DEFAULT_URL,
+        metavar="URL",
+        help=f"Daemon base URL (default: {_DEFAULT_URL})",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("status", help="Show node health and hardware info")
+    sub.add_parser("peers", help="List peers discovered via DHT")
+    sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
+
+    p_infer = sub.add_parser("infer", help="Run inference against a loaded model")
+    p_infer.add_argument("prompt", help="Input prompt")
+    p_infer.add_argument(
+        "--model",
+        default="TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+        help="Model name (default: TinyLlama-1.1B)",
+    )
+    p_infer.add_argument(
+        "--max-tokens", type=int, default=256, dest="max_tokens", help="Max tokens to generate"
+    )
+    p_infer.add_argument(
+        "--stream", action="store_true", help="Stream tokens via SSE (POST /inference/stream)"
+    )
+
+    args = parser.parse_args()
+
+    dispatch = {
+        "status": _status,
+        "peers": _peers,
+        "metrics": _metrics,
+        "infer": _infer,
+    }
+    dispatch[args.command](args)
+
+
+if __name__ == "__main__":
+    main()

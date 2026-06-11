@@ -1,0 +1,145 @@
+"""Unit tests for daemon/cli.py — mock httpx, check stdout/exit."""
+from __future__ import annotations
+
+import contextlib
+import sys
+from io import StringIO
+from unittest.mock import MagicMock, patch
+
+import daemon.cli as cli
+
+
+def _run(*argv: str, capture_stderr: bool = False) -> tuple[str, str]:
+    """Run CLI with the given argv, return (stdout, stderr)."""
+    stdout = StringIO()
+    stderr = StringIO()
+    with (
+        patch.object(sys, "argv", ["dscp"] + list(argv)),
+        patch("sys.stdout", stdout),
+        patch("sys.stderr", stderr),
+        contextlib.suppress(SystemExit),
+    ):
+        cli.main()
+    return stdout.getvalue(), stderr.getvalue()
+
+
+def _mock_response(data: object, status: int = 200) -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = status
+    resp.json.return_value = data
+    resp.raise_for_status.return_value = resp
+    return resp
+
+
+# ── status ───────────────────────────────────────────────────────────────────
+
+def test_status_prints_node_info():
+    data = {
+        "node_id": "abc123",
+        "version": "0.1.0",
+        "role": "bootstrap",
+        "network_id": "dscp-testnet",
+        "uptime_seconds": 42.0,
+        "model_loaded": True,
+        "peer_count": 2,
+        "active_tasks": 0,
+        "hardware": {"gpu_name": "RTX 3060", "vram_free_gb": 5.2},
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("status")
+
+    assert "abc123" in out
+    assert "bootstrap" in out
+    assert "42.0s" in out
+    assert "loaded" in out
+    assert "RTX 3060" in out
+
+
+def test_status_exits_on_error():
+    with patch("httpx.get", side_effect=httpx_import_error()):
+        _, err = _run("status")
+    assert "error" in err.lower()
+
+
+# ── peers ─────────────────────────────────────────────────────────────────────
+
+def test_peers_lists_nodes():
+    data = {
+        "count": 2,
+        "peers": [
+            {"node_id": "peer-1", "api_url": "http://peer1:8001", "vram_free_gb": 4.5},
+            {"node_id": "peer-2", "multiaddr": "/ip4/1.2.3.4/tcp/31337"},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("peers")
+
+    assert "peer-1" in out
+    assert "http://peer1:8001" in out
+    assert "4.5 GB" in out
+    assert "peer-2" in out
+
+
+# ── metrics ───────────────────────────────────────────────────────────────────
+
+def test_metrics_shows_gpu_stats():
+    data = {
+        "gpu_utilization_pct": 72.5,
+        "vram_used_gb": 3.1,
+        "vram_free_gb": 2.9,
+        "active_tasks": 1,
+        "total_credits": 0.004200,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("metrics")
+
+    assert "72.5%" in out
+    assert "3.10 GB" in out
+    assert "0.004200" in out
+
+
+# ── infer ────────────────────────────────────────────────────────────────────
+
+def test_infer_prints_text():
+    data = {
+        "text": "Hello! How can I help?",
+        "latency_ms": 123.4,
+        "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+    }
+    with patch("httpx.post", return_value=_mock_response(data)):
+        out, err = _run("infer", "Hi there")
+
+    assert "Hello! How can I help?" in out
+    assert "123 ms" in err
+
+
+def test_infer_stream_prints_tokens():
+    events = [
+        "data: {\"token\": \"Hello\", \"done\": false}\n",
+        "data: {\"token\": \" world\", \"done\": false}\n",
+        "data: {\"token\": \"\", \"done\": true, \"latency_ms\": 55.0}\n",
+    ]
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status.return_value = mock_resp
+    mock_resp.iter_lines.return_value = iter(
+        [line.rstrip("\n") for line in events]
+    )
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__ = MagicMock(return_value=mock_resp)
+    mock_ctx.__exit__ = MagicMock(return_value=False)
+
+    with patch("httpx.stream", return_value=mock_ctx):
+        out, err = _run("infer", "--stream", "Hello")
+
+    assert "Hello" in out
+    assert " world" in out
+    assert "55 ms" in err
+
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+def httpx_import_error():
+    """Return an exception that simulates a network error."""
+    import httpx as _httpx
+    return _httpx.ConnectError("connection refused")
