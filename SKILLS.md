@@ -195,3 +195,88 @@ def decode_tensor(b64: str):
     buf = io.BytesIO(base64.b64decode(b64))
     return st.load(buf.read())["t"]
 ```
+
+## SKILL: SSE Streaming (asyncio.Queue + TextIteratorStreamer bridge)
+```python
+# daemon/scheduler/dispatcher.py pattern
+from threading import Thread
+from transformers import TextIteratorStreamer
+import asyncio
+
+async def stream_tokens(model, tokenizer, input_ids, max_new_tokens):
+    streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True, timeout=60.0)
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+    def _enqueue():
+        try:
+            for token in streamer:
+                loop.call_soon_threadsafe(queue.put_nowait, token)
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    Thread(target=lambda: model.generate(input_ids, max_new_tokens=max_new_tokens, streamer=streamer), daemon=True).start()
+    Thread(target=_enqueue, daemon=True).start()
+
+    while True:
+        token = await queue.get()
+        if token is None:
+            break
+        yield token
+```
+
+## SKILL: PeerTracker — latency+reliability routing
+```python
+# daemon/scheduler/peer_tracker.py pattern
+from collections import deque
+
+class PeerTracker:
+    def score(self, peer: dict) -> float:
+        node_id = str(peer.get("node_id", ""))
+        vram = float(peer.get("vram_free_gb", 0))
+        failures = self._failures.get(node_id, 0)
+        reliability = 0.5 ** min(failures, 5)
+        lats = self._latencies.get(node_id)
+        avg = (sum(lats) / len(lats)) if lats else None
+        latency_factor = max(0.0, 1.0 - avg / 500.0) if avg is not None else 0.8
+        return vram * reliability * latency_factor
+
+    def best_remote(self, peers, local_node_id) -> dict | None:
+        local = next((p for p in peers if str(p.get("node_id","")) == local_node_id), None)
+        local_score = self.score(local) if local is not None else 0.0
+        remote = [p for p in peers if str(p.get("node_id","")) != local_node_id and p.get("api_url")]
+        if not remote: return None
+        best = max(remote, key=self.score)
+        return best if self.score(best) > local_score else None
+```
+
+## SKILL: FastAPI Readiness + Liveness Probes
+```python
+# daemon/api/server.py pattern — Kubernetes-compatible probes
+@app.get("/live")
+async def live() -> JSONResponse:
+    return JSONResponse({"status": "alive"})  # always 200 while process is up
+
+@app.get("/ready")
+async def ready() -> JSONResponse:
+    state = _state.readiness
+    if state == "ready":
+        return JSONResponse({"status": "ready"})
+    return JSONResponse({"status": state}, status_code=503)
+
+# State machine: "starting" → "loading" → "ready" | "waiting-for-peers" | "error:<msg>"
+```
+
+## SKILL: Prometheus Text Exposition
+```python
+# daemon/api/server.py — GET /metrics/prometheus
+from fastapi.responses import PlainTextResponse
+
+lines = [
+    "# HELP dscp_gpu_utilization_pct GPU utilization percentage",
+    "# TYPE dscp_gpu_utilization_pct gauge",
+    f"dscp_gpu_utilization_pct {hw.gpu_utilization_pct}",
+    # ... more metrics
+]
+return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+```
