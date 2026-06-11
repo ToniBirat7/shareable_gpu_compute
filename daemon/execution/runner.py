@@ -18,6 +18,7 @@ class TaskRequest(BaseModel):
     layer_start: int
     layer_end: int
     input_tensor_b64: str  # safetensors bytes, base64-encoded
+    caller_node_id: str = ""
 
 
 class TaskResult(BaseModel):

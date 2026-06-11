@@ -13,6 +13,10 @@ def _no_model_env(monkeypatch):
     monkeypatch.setenv("DSCP_LOAD_MODEL", "0")
     from daemon.config import get_settings
     get_settings.cache_clear()
+    # httpx.ASGITransport doesn't trigger FastAPI lifespan, so _state is shared
+    # across tests. Reset mutable state here to prevent test pollution.
+    from daemon.api.server import _state
+    _state.rate_limiter = None
     yield
     get_settings.cache_clear()
 
@@ -127,6 +131,78 @@ async def test_inference_no_model_returns_503(client):
         },
     )
     assert resp.status_code == 503
+
+
+_DUMMY_SHARD_PAYLOAD = {
+    "task_id": "t1",
+    "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+    "layer_start": 0,
+    "layer_end": 1,
+    "input_tensor_b64": "aGVsbG8=",  # "hello" — invalid tensor, but 503 fires before decode
+    "caller_node_id": "",
+}
+
+
+async def test_shard_no_model_returns_503(client):
+    resp = await client.post("/shard", json=_DUMMY_SHARD_PAYLOAD)
+    assert resp.status_code == 503
+
+
+async def test_shard_rate_limited_returns_429():
+    """Second /shard call from same caller within 1-req window gets 429."""
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    mock_dht.shutdown = MagicMock()
+
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.rate_limiter import RateLimiter
+        from daemon.api.server import _state, create_app
+
+        app = create_app()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            _state.rate_limiter = RateLimiter(max_requests=1)
+            payload = {**_DUMMY_SHARD_PAYLOAD, "caller_node_id": "peer-abc"}
+            first = await c.post("/shard", json=payload)
+            second = await c.post("/shard", json=payload)
+
+    assert first.status_code == 503   # no model, but passes rate check
+    assert second.status_code == 429  # rate limited before model check
+
+
+async def test_shard_untrusted_caller_returns_403():
+    """When trusted_peers is set, unknown shard callers get 403."""
+    from daemon.config import Settings, get_settings
+
+    restricted = Settings(trusted_peers=["trusted-peer-456"])  # type: ignore[arg-type]
+
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    mock_dht.shutdown = MagicMock()
+
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.server import create_app
+
+        app = create_app()
+        app.dependency_overrides[get_settings] = lambda: restricted
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            resp = await c.post(
+                "/shard",
+                json={**_DUMMY_SHARD_PAYLOAD, "caller_node_id": "unknown-peer"},
+            )
+
+    assert resp.status_code == 403
+    assert "trusted_peers" in resp.json()["detail"]
 
 
 async def test_inference_untrusted_caller_returns_403():

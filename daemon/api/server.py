@@ -23,6 +23,7 @@ from daemon.accounting.ledger import (
 )
 from daemon.api.rate_limiter import RateLimiter
 from daemon.config import Settings, get_settings
+from daemon.execution.runner import TaskRequest, TaskResult, run_shard
 from daemon.node.hardware import HardwareProfile, get_hardware_profile, refresh_gpu_stats
 from daemon.node.heartbeat import start_heartbeat
 from daemon.node.registry import create_dht_node, discover_peers
@@ -64,6 +65,7 @@ class AppState:
     rate_limiter: RateLimiter | None = None
     active_tasks: int = 0
     start_time: float = 0.0
+    api_url: str = ""
 
 
 _state = AppState()
@@ -82,10 +84,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Hardware: %s", _state.hardware)
 
     _state.rate_limiter = RateLimiter(cfg.max_requests_per_minute)
+    _state.api_url = f"http://0.0.0.0:{cfg.api_port}"
 
     role = "peer" if cfg.bootstrap_peers else "bootstrap"
     _state.dht = await create_dht_node(cfg.bootstrap_peers, cfg.port, role)
-    start_heartbeat(_state.dht, cfg.node_id, network_id=cfg.network_id)
+    start_heartbeat(_state.dht, cfg.node_id, api_url=_state.api_url, network_id=cfg.network_id)
 
     _state.dispatcher = Dispatcher()
     if os.getenv("DSCP_LOAD_MODEL", "1") != "0":
@@ -249,6 +252,44 @@ def create_app() -> FastAPI:
             latency_ms=result.latency_ms,
             model_name=req.model_name,
         )
+
+    @app.post("/shard", response_model=TaskResult)
+    async def shard(
+        req: TaskRequest, cfg: Settings = Depends(get_settings)
+    ) -> TaskResult:
+        """Execute a layer-range forward pass and return encoded activations.
+
+        Called by peer nodes during pipeline-parallel inference. Runs layers
+        [layer_start, layer_end) of the loaded model on the given input tensor.
+        """
+        if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
+            raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
+
+        rate_key = req.caller_node_id or "anonymous"
+        if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
+            )
+
+        if _state.model is None:
+            raise HTTPException(status_code=503, detail="Model not loaded")
+
+        _state.active_tasks += 1
+        try:
+            result = await asyncio.wait_for(
+                run_shard(req, _state.model, cfg.node_id),
+                timeout=cfg.inference_timeout_s,
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Shard timeout after {cfg.inference_timeout_s}s",
+            )
+        finally:
+            _state.active_tasks -= 1
+
+        return result
 
     @app.post("/node/stop")
     async def stop_node() -> dict[str, str]:

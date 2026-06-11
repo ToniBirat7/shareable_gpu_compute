@@ -62,11 +62,13 @@ async def advertise_capabilities(
     node_id: str,
     profile: HardwareProfile,
     network_id: str = _DEFAULT_NETWORK_ID,
+    api_url: str = "",
 ) -> None:
     import hivemind  # lazy
 
     payload: dict[str, Any] = {
         "node_id": node_id,
+        "api_url": api_url,
         **profile.model_dump(),
     }
     key = _caps_key(node_id, network_id)
@@ -83,8 +85,9 @@ async def discover_peers(
 ) -> list[dict[str, Any]]:
     """Return capability records visible in the DHT (best-effort).
 
-    When trusted_peers is provided and non-empty, only peers in that allowlist
-    are returned — unknown peers are silently dropped.
+    Returns raw multiaddrs for now; capability records (node_id, api_url,
+    vram_free_gb) require knowing the peer's DSCP node_id in advance.
+    Sprint 7 will add proper DHT directory-based discovery.
     """
     results: list[dict[str, Any]] = []
     try:
@@ -99,15 +102,38 @@ async def discover_peers(
     return results
 
 
+async def get_peer_capabilities(
+    dht: Any,
+    node_id: str,
+    network_id: str = _DEFAULT_NETWORK_ID,
+) -> dict[str, Any] | None:
+    """Fetch a specific peer's capability record by DSCP node_id."""
+    try:
+        key = _caps_key(node_id, network_id)
+        result = await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: dht.get(key),
+        )
+        if result is not None:
+            value, _ = result
+            return json.loads(value)
+    except Exception as exc:
+        logger.warning("get_peer_capabilities(%s) error: %s", node_id, exc)
+    return None
+
+
 async def heartbeat_loop(
     dht: Any,
     node_id: str,
     network_id: str = _DEFAULT_NETWORK_ID,
+    api_url: str = "",
 ) -> None:
     profile = get_hardware_profile()
     while True:
         try:
-            await advertise_capabilities(dht, node_id, profile, network_id=network_id)
+            await advertise_capabilities(
+                dht, node_id, profile, network_id=network_id, api_url=api_url
+            )
             logger.debug("Capability heartbeat sent for node %s", node_id)
         except Exception as exc:
             logger.warning("Heartbeat failed: %s", exc)
