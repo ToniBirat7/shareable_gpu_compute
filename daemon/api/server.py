@@ -27,6 +27,8 @@ from daemon.execution.runner import TaskRequest, TaskResult, run_shard
 from daemon.node.hardware import HardwareProfile, get_hardware_profile, refresh_gpu_stats
 from daemon.node.heartbeat import start_heartbeat
 from daemon.node.registry import create_dht_node, discover_peers
+
+_PEER_REFRESH_INTERVAL = 30  # seconds — matches heartbeat cadence
 from daemon.scheduler.dispatcher import Dispatcher, InferenceJob
 
 _VERSION = "0.1.0"
@@ -66,6 +68,7 @@ class AppState:
     active_tasks: int = 0
     start_time: float = 0.0
     api_url: str = ""
+    remote_peers: list[dict[str, Any]] = []
 
 
 _state = AppState()
@@ -99,11 +102,50 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             cache_dir=cfg.model_cache_dir,
         )
 
+    peer_refresh_task = asyncio.create_task(
+        _peer_refresh_loop(cfg.node_id, cfg.network_id, cfg.trusted_peers or None)
+    )
+
     yield
+
+    peer_refresh_task.cancel()
+    try:
+        await peer_refresh_task
+    except asyncio.CancelledError:
+        pass
 
     logger.info("Shutting down DSCP daemon...")
     if _state.dht:
         _state.dht.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Background peer discovery refresh
+# ---------------------------------------------------------------------------
+
+async def _peer_refresh_loop(
+    local_node_id: str,
+    network_id: str,
+    trusted_peers: list[str] | None,
+) -> None:
+    """Refresh _state.remote_peers from DHT directory every 30 seconds."""
+    while True:
+        await asyncio.sleep(_PEER_REFRESH_INTERVAL)
+        if _state.dht is None:
+            continue
+        try:
+            discovered = await discover_peers(
+                _state.dht, trusted_peers=trusted_peers, network_id=network_id
+            )
+            _state.remote_peers = [
+                p for p in discovered if p.get("node_id") != local_node_id and p.get("api_url")
+            ]
+            if _state.remote_peers:
+                logger.info(
+                    "Peer discovery: %d remote peer(s) available", len(_state.remote_peers)
+                )
+        except Exception as exc:
+            logger.warning("Peer refresh error: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -220,8 +262,9 @@ def create_app() -> FastAPI:
         local_peer: dict[str, object] = {
             "node_id": cfg.node_id,
             "vram_free_gb": hw.vram_free_gb,
+            "api_url": _state.api_url,
         }
-        peers = [local_peer]
+        peers: list[dict[str, object]] = [local_peer] + list(_state.remote_peers)
 
         _state.active_tasks += 1
         try:

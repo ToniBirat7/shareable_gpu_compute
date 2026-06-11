@@ -11,6 +11,7 @@ from daemon.node.hardware import HardwareProfile, get_hardware_profile
 logger = logging.getLogger(__name__)
 
 _CAPABILITY_TTL = 60  # seconds
+_DIRECTORY_TTL = 90  # seconds — outlives capability TTL to tolerate missed heartbeats
 _HEARTBEAT_INTERVAL = 30  # seconds
 _DEFAULT_NETWORK_ID = "dscp-mainnet"
 
@@ -18,6 +19,11 @@ _DEFAULT_NETWORK_ID = "dscp-mainnet"
 def _caps_key(node_id: str, network_id: str = _DEFAULT_NETWORK_ID) -> str:
     """DHT key for a node's capability record. Scoped by network_id for isolation."""
     return f"{network_id}:node:{node_id}:caps"
+
+
+def _directory_key(network_id: str = _DEFAULT_NETWORK_ID) -> str:
+    """Well-known DHT key listing all active node_ids in this network."""
+    return f"{network_id}:directory"
 
 
 def filter_trusted(
@@ -66,36 +72,77 @@ async def advertise_capabilities(
 ) -> None:
     import hivemind  # lazy
 
+    loop = asyncio.get_event_loop()
+    now = hivemind.get_dht_time()
+
+    # Write per-node capability record
     payload: dict[str, Any] = {
         "node_id": node_id,
         "api_url": api_url,
         **profile.model_dump(),
     }
-    key = _caps_key(node_id, network_id)
-    expiry = hivemind.get_dht_time() + _CAPABILITY_TTL
-    await asyncio.get_event_loop().run_in_executor(
+    caps_key = _caps_key(node_id, network_id)
+    caps_expiry = now + _CAPABILITY_TTL
+    await loop.run_in_executor(
         None,
-        lambda: dht.store(key=key, value=json.dumps(payload), expiration_time=expiry),
+        lambda: dht.store(key=caps_key, value=json.dumps(payload), expiration_time=caps_expiry),
+    )
+
+    # Update network directory (best-effort; races are benign for Phase 1)
+    dir_key = _directory_key(network_id)
+    dir_expiry = now + _DIRECTORY_TTL
+    dir_result = await loop.run_in_executor(None, lambda: dht.get(dir_key))
+    entries: list[dict[str, str]] = []
+    if dir_result is not None:
+        try:
+            entries = json.loads(dir_result[0])
+        except Exception:
+            entries = []
+    entries = [e for e in entries if e.get("node_id") != node_id]
+    entries.append({"node_id": node_id, "api_url": api_url})
+    await loop.run_in_executor(
+        None,
+        lambda: dht.store(key=dir_key, value=json.dumps(entries), expiration_time=dir_expiry),
     )
 
 
 async def discover_peers(
     dht: Any,
     trusted_peers: list[str] | None = None,
+    network_id: str = _DEFAULT_NETWORK_ID,
 ) -> list[dict[str, Any]]:
-    """Return capability records visible in the DHT (best-effort).
+    """Return capability records for peers in this network (best-effort).
 
-    Returns raw multiaddrs for now; capability records (node_id, api_url,
-    vram_free_gb) require knowing the peer's DSCP node_id in advance.
-    Sprint 7 will add proper DHT directory-based discovery.
+    Reads the DHT directory to enumerate node_ids, then fetches each
+    node's capability record (node_id, api_url, vram_free_gb, ...).
+    Falls back to raw multiaddrs if the directory is empty.
     """
+    loop = asyncio.get_event_loop()
     results: list[dict[str, Any]] = []
+
+    # Try directory-based discovery
     try:
-        peers_info = dht.get_visible_maddrs()
-        for addr in peers_info:
-            results.append({"multiaddr": str(addr)})
+        dir_key = _directory_key(network_id)
+        dir_result = await loop.run_in_executor(None, lambda: dht.get(dir_key))
+        if dir_result is not None:
+            entries: list[dict[str, str]] = json.loads(dir_result[0])
+            for entry in entries:
+                nid = entry.get("node_id", "")
+                caps = await get_peer_capabilities(dht, nid, network_id)
+                if caps:
+                    results.append(caps)
+                elif entry.get("api_url"):
+                    results.append(entry)
     except Exception as exc:
-        logger.warning("discover_peers error: %s", exc)
+        logger.warning("discover_peers (directory) error: %s", exc)
+
+    # Fallback: visible multiaddrs (no capability data, useful for /peers display)
+    if not results:
+        try:
+            for addr in dht.get_visible_maddrs():
+                results.append({"multiaddr": str(addr)})
+        except Exception as exc:
+            logger.warning("discover_peers (maddrs fallback) error: %s", exc)
 
     if trusted_peers is not None:
         results = filter_trusted(results, trusted_peers)
