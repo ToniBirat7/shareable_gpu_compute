@@ -378,12 +378,14 @@ def create_app() -> FastAPI:
 
     @app.post("/inference", response_model=InferenceResponse)
     async def inference(
-        req: InferenceRequest, cfg: Settings = Depends(get_settings)
+        req: InferenceRequest, request: Request, cfg: Settings = Depends(get_settings)
     ) -> InferenceResponse:
         if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
             raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
 
-        rate_key = req.caller_node_id or "anonymous"
+        # Use caller_node_id for peers, IP for anonymous web callers
+        client_ip = request.client.host if request.client else "unknown"
+        rate_key = req.caller_node_id or f"ip:{client_ip}"
         if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
             raise HTTPException(
                 status_code=429,
@@ -455,7 +457,7 @@ def create_app() -> FastAPI:
 
     @app.post("/inference/stream")
     async def inference_stream(
-        req: InferenceRequest, cfg: Settings = Depends(get_settings)
+        req: InferenceRequest, request: Request, cfg: Settings = Depends(get_settings)
     ) -> StreamingResponse:
         """Stream inference tokens via Server-Sent Events.
 
@@ -465,7 +467,8 @@ def create_app() -> FastAPI:
         if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
             raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
 
-        rate_key = req.caller_node_id or "anonymous"
+        client_ip = request.client.host if request.client else "unknown"
+        rate_key = req.caller_node_id or f"ip:{client_ip}"
         if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
             raise HTTPException(
                 status_code=429,
@@ -524,7 +527,7 @@ def create_app() -> FastAPI:
 
     @app.post("/shard", response_model=TaskResult)
     async def shard(
-        req: TaskRequest, cfg: Settings = Depends(get_settings)
+        req: TaskRequest, request: Request, cfg: Settings = Depends(get_settings)
     ) -> TaskResult:
         """Execute a layer-range forward pass and return encoded activations.
 
@@ -534,7 +537,8 @@ def create_app() -> FastAPI:
         if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
             raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
 
-        rate_key = req.caller_node_id or "anonymous"
+        client_ip = request.client.host if request.client else "unknown"
+        rate_key = req.caller_node_id or f"ip:{client_ip}"
         if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
             raise HTTPException(
                 status_code=429,
