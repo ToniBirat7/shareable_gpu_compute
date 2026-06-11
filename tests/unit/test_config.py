@@ -45,3 +45,18 @@ def test_defaults():
     assert s.port == 31337
     assert s.api_port == 8000
     assert s.max_vram_gb == 5.5
+    assert s.max_requests_per_minute == 60
+    assert s.max_concurrent_tasks == 4
+    assert s.min_peers == 0
+    assert s.inference_timeout_s == 120.0
+
+
+def test_rate_limiting_defaults():
+    s = Settings(max_requests_per_minute=0, max_concurrent_tasks=0)
+    assert s.max_requests_per_minute == 0  # 0 = unlimited
+    assert s.max_concurrent_tasks == 0      # 0 = unlimited
+
+
+def test_min_peers_configurable():
+    s = Settings(min_peers=2)
+    assert s.min_peers == 2
