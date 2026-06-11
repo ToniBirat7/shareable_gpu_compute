@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     bootstrap_peers: list[str] = []
 
     # Model settings
+    model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
     model_cache_dir: Path = Path("~/.cache/dscp/models").expanduser()
     max_vram_gb: float = 5.5
     quantization: Literal["4bit", "8bit", "none"] = "4bit"

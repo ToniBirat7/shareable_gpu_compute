@@ -3,20 +3,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator
+from uuid import uuid4
 
-from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from daemon.accounting.ledger import get_task_history, get_total_credits, init_ledger
+from daemon.accounting.ledger import get_total_credits, init_ledger, record_task
 from daemon.config import Settings, get_settings
 from daemon.node.hardware import HardwareProfile, get_hardware_profile, refresh_gpu_stats
 from daemon.node.heartbeat import start_heartbeat
 from daemon.node.registry import create_dht_node, discover_peers
+from daemon.scheduler.dispatcher import Dispatcher, InferenceJob
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +30,10 @@ logger = logging.getLogger(__name__)
 class AppState:
     dht: Any = None
     hardware: HardwareProfile | None = None
+    model: Any = None
+    tokenizer: Any = None
+    dispatcher: Dispatcher | None = None
+    active_tasks: int = 0
     start_time: float = 0.0
 
 
@@ -48,6 +55,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     role = "peer" if cfg.bootstrap_peers else "bootstrap"
     _state.dht = await create_dht_node(cfg.bootstrap_peers, cfg.port, role)
     start_heartbeat(_state.dht, cfg.node_id)
+
+    _state.dispatcher = Dispatcher()
+    if os.getenv("DSCP_LOAD_MODEL", "1") != "0":
+        from daemon.models.loader import load_quantized_model
+        _state.model, _state.tokenizer = load_quantized_model(
+            model_name=cfg.model_name,
+            quantization=cfg.quantization,
+            cache_dir=cfg.model_cache_dir,
+        )
 
     yield
 
@@ -109,7 +125,7 @@ def create_app() -> FastAPI:
             gpu_utilization_pct=hw.gpu_utilization_pct,
             vram_used_gb=round(hw.vram_total_gb - hw.vram_free_gb, 2),
             vram_free_gb=hw.vram_free_gb,
-            active_tasks=0,  # TODO: wire real task counter
+            active_tasks=_state.active_tasks,
             total_credits=get_total_credits(cfg.db_path),
         )
 
@@ -129,13 +145,42 @@ def create_app() -> FastAPI:
         model_name: str
 
     @app.post("/inference", response_model=InferenceResponse)
-    async def inference(req: InferenceRequest) -> InferenceResponse:
-        # Phase 1 stub — full pipeline dispatch in issue #7/#8
-        t0 = time.time()
-        await asyncio.sleep(0.1)  # placeholder
+    async def inference(
+        req: InferenceRequest, cfg: Settings = Depends(get_settings)
+    ) -> InferenceResponse:
+        if _state.dispatcher is None or _state.model is None:
+            raise HTTPException(status_code=503, detail="Model not loaded")
+
+        job = InferenceJob(
+            job_id=str(uuid4()),
+            prompt=req.prompt,
+            model_name=req.model_name,
+            max_tokens=req.max_tokens,
+        )
+        hw = _state.hardware or get_hardware_profile()
+        local_peer: dict[str, object] = {
+            "node_id": cfg.node_id,
+            "vram_free_gb": hw.vram_free_gb,
+        }
+        peers = [local_peer]
+
+        _state.active_tasks += 1
+        try:
+            result = await _state.dispatcher.dispatch(
+                job, _state.model, _state.tokenizer, peers
+            )
+        finally:
+            _state.active_tasks -= 1
+
+        record_task(
+            task_type="inference",
+            model_name=req.model_name,
+            gpu_seconds=result.latency_ms / 1000.0,
+            db_path=cfg.db_path,
+        )
         return InferenceResponse(
-            text=f"[stub] prompt='{req.prompt[:40]}...'",
-            latency_ms=round((time.time() - t0) * 1000, 1),
+            text=result.text,
+            latency_ms=result.latency_ms,
             model_name=req.model_name,
         )
 

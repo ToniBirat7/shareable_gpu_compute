@@ -1,9 +1,11 @@
 """Job dispatcher: build pipeline allocation and route shards to peers."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import uuid4
 
 from daemon.scheduler.pipeline import LayerAllocation, allocate_layers, build_pipeline
@@ -43,3 +45,45 @@ class Dispatcher:
         pipeline = build_pipeline(allocations)
         logger.info("Pipeline planned: %d stage(s) for %d layer(s)", len(pipeline), total_layers)
         return allocations, pipeline
+
+    async def dispatch(
+        self,
+        job: InferenceJob,
+        model: Any,
+        tokenizer: Any,
+        peers: list[dict[str, object]],
+    ) -> InferenceResult:
+        from daemon.models.loader import SUPPORTED_MODELS
+
+        t0 = time.time()
+        model_info = SUPPORTED_MODELS.get(
+            job.model_name,
+            {"total_layers": 22, "bytes_per_layer_gb": 0.05, "min_vram_gb": 1.2},
+        )
+        allocs, pipeline = self.plan(model_info, peers)
+        node_path = [node_id for node_id, _ in pipeline]
+        logger.info("Dispatching job %s via %d stage(s): %s", job.job_id, len(pipeline), node_path)
+
+        device = next(model.parameters()).device
+        input_ids = tokenizer(job.prompt, return_tensors="pt")["input_ids"].to(device)
+
+        loop = asyncio.get_running_loop()
+        output_ids = await loop.run_in_executor(
+            None,
+            lambda: model.generate(
+                input_ids,
+                max_new_tokens=job.max_tokens,
+                do_sample=False,
+                pad_token_id=tokenizer.eos_token_id,
+            ),
+        )
+
+        new_tokens = output_ids[0][input_ids.shape[1]:]
+        text = tokenizer.decode(new_tokens, skip_special_tokens=True)
+
+        return InferenceResult(
+            job_id=job.job_id,
+            text=text,
+            latency_ms=round((time.time() - t0) * 1000, 1),
+            node_path=node_path,
+        )
