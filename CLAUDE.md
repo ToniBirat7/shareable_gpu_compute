@@ -76,9 +76,10 @@ DSCP_LOG_LEVEL=INFO
 - `daemon/config.py`: All configuration via pydantic-settings
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
-- `daemon/api/server.py`: REST + WebSocket + SSE API, FastAPI lifespan wiring
-- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/infer --stream)
-- `tests/unit/`: 95 passing tests (config, hardware, pipeline, scheduler, streaming, CLI)
+- `daemon/api/server.py`: REST + WebSocket + SSE API, /ready probe, FastAPI lifespan wiring
+- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/models/infer --stream)
+- `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores
+- `tests/unit/`: 110 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
 - `.env.example`: Template for all env vars
 - `.wiki-shareable-gpu/wiki/index.md`: Research wiki entry point
@@ -160,11 +161,14 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 7: DHT directory-based peer discovery, AppState.remote_peers refresh loop
 - Sprint 7B: Graceful /node/stop + WebSocket /ws/metrics integration test
 - Sprint 8: SSE token streaming — POST /inference/stream (TextIteratorStreamer + asyncio.Queue bridge)
-- Sprint 9: `dscp` client CLI — status/peers/metrics/infer subcommands, --stream flag
-- Quality: ruff + mypy strict — 0 warnings, 0 type errors in 24 source files
+- Sprint 9: `dscp` client CLI — status/peers/metrics/models/infer subcommands, --stream flag
+- Sprint 10: PeerTracker — latency+reliability scoring replaces raw VRAM routing
+- Sprint 11: GET /models endpoint + routing_score annotation on GET /peers
+- Sprint 12: GET /ready readiness probe (Kubernetes-compatible), AppState.readiness lifecycle
+- Quality: ruff + mypy strict — 0 warnings, 0 type errors in 25 source files
 
 **Ready to start:**
-- Push 27 local commits to origin/master
+- Push 32 local commits to origin/master
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **Dashboard layout:** NodeCard (SWR 2s → /metrics) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
