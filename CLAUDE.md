@@ -147,16 +147,20 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 **Done (Phase 1 Core — June 2026):**
 - Sprint 1: 3 bug fixes applied (registry.py NAT relay, fault.py coroutine leak, sandbox.py Tier 1)
 - Sprint 2: /inference endpoint wired (real model dispatch via Dispatcher)
-- Sprint 3: Integration tests (65 passing, 1 skipped — GPU hardware)
+- Sprint 3: Integration tests (83 passing, 1 skipped — GPU hardware)
 - Docker: multi-stage Dockerfile (test ~300MB, runtime ~5GB), docker-compose, CI updated
 - Sprint 4: Next.js 14 dashboard (NodeCard + GpuSparkline + PeerList, dark mode, standalone Docker)
 - Sprint 5: Ledger spot-check (output_hash + 5% re-execution, mismatch warning)
 - Private peer discovery: DHT key namespacing by network_id, trusted-peers allowlist (403 gate)
 - Wallet/incentives: configurable credits rate, per-caller ledger, /credits endpoint, credit statement
 - Public beta hardening: sliding-window RateLimiter (429), asyncio timeout (504), enriched /health
+- Sprint 6: POST /shard endpoint (raw layer execution for pipeline dispatch)
+- Sprint 6B: Request-level peer routing — dispatcher proxies to best-VRAM remote peer
+- Sprint 7: DHT directory-based peer discovery, AppState.remote_peers refresh loop
+- Quality: ruff + mypy strict — 0 warnings, 0 type errors in 23 source files
 
 **Ready to start:**
-- Push 17 local commits to origin/master (requires user approval)
+- Push 23 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **Dashboard layout:** NodeCard (SWR 2s → /metrics) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
