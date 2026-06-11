@@ -70,6 +70,7 @@ DSCP_MAX_VRAM_GB=5.5
 DSCP_QUANTIZATION=4bit  # 4bit | 8bit | none
 DSCP_DB_PATH=./dscp_ledger.db
 DSCP_LOG_LEVEL=INFO
+DSCP_MIN_PEERS=0        # hold inference until N remote peers join DHT (0=no wait)
 ```
 
 ## Key Files
@@ -77,9 +78,9 @@ DSCP_LOG_LEVEL=INFO
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
 - `daemon/api/server.py`: REST + WebSocket + SSE API, /ready probe, FastAPI lifespan wiring
-- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/models/infer --stream)
+- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/models/infer/wait-ready)
 - `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores
-- `tests/unit/`: 110 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker)
+- `tests/unit/`: 113 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
 - `.env.example`: Template for all env vars
 - `.wiki-shareable-gpu/wiki/index.md`: Research wiki entry point
@@ -165,10 +166,12 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 10: PeerTracker — latency+reliability scoring replaces raw VRAM routing
 - Sprint 11: GET /models endpoint + routing_score annotation on GET /peers
 - Sprint 12: GET /ready readiness probe (Kubernetes-compatible), AppState.readiness lifecycle
+- Sprint 13: Enrich /metrics (vram_total, cpu_util, ram, total_tasks, readiness); fix NodeCard/GpuSparkline field names
+- Sprint 14: DSCP_MIN_PEERS peer readiness gate; /inference checks readiness before model; dscp wait-ready CLI
 - Quality: ruff + mypy strict — 0 warnings, 0 type errors in 25 source files
 
 **Ready to start:**
-- Push 32 local commits to origin/master
+- Push 34 local commits to origin/master
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **Dashboard layout:** NodeCard (SWR 2s → /metrics) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
