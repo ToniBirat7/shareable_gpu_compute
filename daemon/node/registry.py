@@ -6,8 +6,6 @@ import json
 import logging
 from typing import Any
 
-import hivemind
-
 from daemon.node.hardware import HardwareProfile, get_hardware_profile
 
 logger = logging.getLogger(__name__)
@@ -20,7 +18,9 @@ async def create_dht_node(
     initial_peers: list[str],
     port: int = 31337,
     role: str = "bootstrap",
-) -> hivemind.DHT:
+) -> Any:
+    import hivemind  # lazy: only needed when GPU stack is installed
+
     host_maddrs = [
         f"/ip4/0.0.0.0/tcp/{port}",
         f"/ip4/0.0.0.0/udp/{port}/quic",
@@ -38,10 +38,12 @@ async def create_dht_node(
 
 
 async def advertise_capabilities(
-    dht: hivemind.DHT,
+    dht: Any,
     node_id: str,
     profile: HardwareProfile,
 ) -> None:
+    import hivemind  # lazy
+
     payload: dict[str, Any] = {
         "node_id": node_id,
         **profile.model_dump(),
