@@ -181,6 +181,44 @@ def test_infer_stream_prints_tokens():
     assert "55 ms" in err
 
 
+# ── credits ──────────────────────────────────────────────────────────────────
+
+def test_credits_shows_totals():
+    data = {
+        "node_id": "node-abc",
+        "total_credits": 0.012300,
+        "price_per_gpu_second": 0.001,
+        "by_caller": [
+            {"caller_node_id": "peer-xyz", "total_credits": 0.012300},
+        ],
+        "statement": [
+            {"task_id": "aabbccdd-1234", "task_type": "inference", "gpu_seconds": 12.3, "credits_earned": 0.0123},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("credits")
+
+    assert "node-abc" in out
+    assert "0.012300" in out
+    assert "peer-xyz" in out
+    assert "inference" in out
+
+
+def test_credits_empty_ledger():
+    data = {
+        "node_id": "node-empty",
+        "total_credits": 0.0,
+        "price_per_gpu_second": 0.001,
+        "by_caller": [],
+        "statement": [],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("credits")
+
+    assert "node-empty" in out
+    assert "0.000000" in out
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 def httpx_import_error():

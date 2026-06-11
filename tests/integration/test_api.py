@@ -246,8 +246,15 @@ async def test_inference_untrusted_caller_returns_403():
     assert "trusted_peers" in resp.json()["detail"]
 
 
+async def test_live_returns_200(client):
+    resp = await client.get("/live")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "alive"
+
+
 async def test_node_stop_returns_200(client):
-    resp = await client.post("/node/stop")
+    with patch("os.kill"):
+        resp = await client.post("/node/stop")
     assert resp.status_code == 200
     assert resp.json() == {"status": "stopping"}
 
@@ -305,6 +312,17 @@ async def test_inference_stream_no_model_returns_503(client):
         },
     )
     assert resp.status_code == 503
+
+
+async def test_inference_stream_waiting_for_peers_returns_503(client):
+    from daemon.api.server import _state
+    _state.readiness = "waiting-for-peers"
+    resp = await client.post(
+        "/inference/stream",
+        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+    )
+    assert resp.status_code == 503
+    assert "waiting-for-peers" in resp.json()["detail"]
 
 
 def test_ws_metrics_sends_payload():

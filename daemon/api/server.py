@@ -405,6 +405,8 @@ def create_app() -> FastAPI:
                 detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
             )
 
+        if _state.readiness != "ready":
+            raise HTTPException(status_code=503, detail=f"Node not ready: {_state.readiness}")
         if _state.dispatcher is None or _state.model is None:
             raise HTTPException(status_code=503, detail="Model not loaded")
 
@@ -476,11 +478,20 @@ def create_app() -> FastAPI:
 
         return result
 
+    @app.get("/live")
+    async def live() -> JSONResponse:
+        """Kubernetes-style liveness probe. Always 200 while the process is up."""
+        return JSONResponse({"status": "alive"})
+
     @app.post("/node/stop")
     async def stop_node() -> dict[str, str]:
+        import os
+        import signal
+
         logger.info("Node stop requested via API")
         if _state.shutdown_event is not None:
             _state.shutdown_event.set()
+        os.kill(os.getpid(), signal.SIGTERM)
         return {"status": "stopping"}
 
     # ── WebSocket metrics stream ─────────────────────────────────────────────

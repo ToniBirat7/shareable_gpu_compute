@@ -84,6 +84,29 @@ def _models(args: argparse.Namespace) -> None:
         )
 
 
+def _credits(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/credits", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"node_id   : {data['node_id']}")
+    print(f"total     : {data['total_credits']:.6f} DSCP")
+    print(f"rate      : {data['price_per_gpu_second']:.4f} DSCP/GPU-sec")
+    callers = data.get("by_caller") or []
+    if callers:
+        print(f"\nby caller ({len(callers)}):")
+        for row in callers:
+            print(f"  {row.get('caller_node_id', 'anonymous'):<40} {row['total_credits']:.6f}")
+    stmt = data.get("statement") or []
+    if stmt:
+        print(f"\nlast {min(len(stmt), 5)} tasks:")
+        for row in stmt[-5:]:
+            print(
+                f"  {row.get('task_id', '?')[:8]}  {row.get('task_type','?'):<12}"
+                f"  {row.get('gpu_seconds', 0):.2f}s  {row.get('credits_earned', 0):.6f}"
+            )
+
+
 def _wait_ready(args: argparse.Namespace) -> None:
     """Poll GET /ready until 200 or timeout. Exits 0 on ready, 1 on timeout."""
     import time as _time
@@ -169,6 +192,7 @@ def main() -> None:
     sub.add_parser("peers", help="List peers discovered via DHT")
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
     sub.add_parser("models", help="List supported models and load status")
+    sub.add_parser("credits", help="Show earned DSCP credits and ledger statement")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument("--timeout", type=float, default=120.0, help="Max seconds to wait (default: 120)")
@@ -195,6 +219,7 @@ def main() -> None:
         "peers": _peers,
         "metrics": _metrics,
         "models": _models,
+        "credits": _credits,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }
