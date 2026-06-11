@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from starlette.testclient import TestClient
 
 
 @pytest.fixture(autouse=True)
@@ -241,6 +242,35 @@ async def test_inference_untrusted_caller_returns_403():
             )
     assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
     assert "trusted_peers" in resp.json()["detail"]
+
+
+async def test_node_stop_returns_200(client):
+    resp = await client.post("/node/stop")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "stopping"}
+
+
+def test_ws_metrics_sends_payload():
+    """WebSocket /ws/metrics emits at least one valid metrics frame."""
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    mock_dht.shutdown = MagicMock()
+
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.server import create_app
+
+        app = create_app()
+        with TestClient(app) as tc, tc.websocket_connect("/ws/metrics") as ws:
+            frame = ws.receive_json()
+
+    assert "gpu_utilization_pct" in frame
+    assert "vram_used_gb" in frame
+    assert "vram_free_gb" in frame
+    assert "total_credits" in frame
+    assert "uptime_seconds" in frame
 
 
 @pytest.mark.skipif(

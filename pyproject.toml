@@ -89,6 +89,10 @@ ignore_missing_imports = true
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+filterwarnings = [
+    "ignore::starlette.testclient.StarletteDeprecationWarning",
+    "ignore::DeprecationWarning:GPUtil",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["daemon"]

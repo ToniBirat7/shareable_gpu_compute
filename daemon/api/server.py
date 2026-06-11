@@ -69,6 +69,7 @@ class AppState:
     start_time: float = 0.0
     api_url: str = ""
     remote_peers: list[dict[str, Any]] = []
+    shutdown_event: asyncio.Event | None = None
 
 
 _state = AppState()
@@ -88,6 +89,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     _state.rate_limiter = RateLimiter(cfg.max_requests_per_minute)
     _state.api_url = f"http://0.0.0.0:{cfg.api_port}"
+    _state.shutdown_event = asyncio.Event()
 
     role = "peer" if cfg.bootstrap_peers else "bootstrap"
     _state.dht = await create_dht_node(cfg.bootstrap_peers, cfg.port, role)
@@ -217,7 +219,11 @@ def create_app() -> FastAPI:
     @app.get("/peers")
     async def peers(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         peer_list = (
-            await discover_peers(_state.dht, trusted_peers=cfg.trusted_peers or None)
+            await discover_peers(
+                _state.dht,
+                trusted_peers=cfg.trusted_peers or None,
+                network_id=cfg.network_id,
+            )
             if _state.dht
             else []
         )
@@ -338,6 +344,8 @@ def create_app() -> FastAPI:
     @app.post("/node/stop")
     async def stop_node() -> dict[str, str]:
         logger.info("Node stop requested via API")
+        if _state.shutdown_event is not None:
+            _state.shutdown_event.set()
         return {"status": "stopping"}
 
     # ── WebSocket metrics stream ─────────────────────────────────────────────
