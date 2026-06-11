@@ -19,6 +19,7 @@ _HEARTBEAT_INTERVAL = 30  # seconds
 async def create_dht_node(
     initial_peers: list[str],
     port: int = 31337,
+    role: str = "bootstrap",
 ) -> hivemind.DHT:
     host_maddrs = [
         f"/ip4/0.0.0.0/tcp/{port}",
@@ -27,6 +28,8 @@ async def create_dht_node(
     dht = hivemind.DHT(
         initial_peers=initial_peers or [],
         host_maddrs=host_maddrs,
+        use_auto_relay=True,
+        client_mode=(role == "peer"),
         start=True,
     )
     logger.info("DHT started. Peer ID: %s", dht.peer_id)

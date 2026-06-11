@@ -29,6 +29,7 @@ async def run_with_redundancy(
 
     for t in pending:
         t.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
 
     if not done:
         raise TimeoutError(

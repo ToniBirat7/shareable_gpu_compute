@@ -45,7 +45,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Starting DSCP daemon | node_id=%s", cfg.node_id)
     logger.info("Hardware: %s", _state.hardware)
 
-    _state.dht = await create_dht_node(cfg.bootstrap_peers, cfg.port)
+    role = "peer" if cfg.bootstrap_peers else "bootstrap"
+    _state.dht = await create_dht_node(cfg.bootstrap_peers, cfg.port, role)
     start_heartbeat(_state.dht, cfg.node_id)
 
     yield
