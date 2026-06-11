@@ -228,7 +228,34 @@ def create_app() -> FastAPI:
             if _state.dht
             else []
         )
+        # Annotate each peer with its current routing score if tracker is available
+        if _state.dispatcher is not None:
+            tracker = _state.dispatcher.tracker
+            for p in peer_list:
+                p["routing_score"] = round(tracker.score(p), 3)
         return {"count": len(peer_list), "peers": peer_list}
+
+    @app.get("/models")
+    async def models(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        from daemon.models.loader import SUPPORTED_MODELS
+
+        model_list = []
+        for name, info in SUPPORTED_MODELS.items():
+            model_list.append(
+                {
+                    "name": name,
+                    "total_layers": info["total_layers"],
+                    "min_vram_gb": info["min_vram_gb"],
+                    "bytes_per_layer_gb": info["bytes_per_layer_gb"],
+                    "loaded": _state.model is not None and cfg.model_name == name,
+                }
+            )
+        return {
+            "configured": cfg.model_name,
+            "loaded": _state.model is not None,
+            "quantization": cfg.quantization,
+            "models": model_list,
+        }
 
     @app.get("/credits")
     async def credits(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:

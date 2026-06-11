@@ -68,6 +68,22 @@ def _metrics(args: argparse.Namespace) -> None:
     print(f"credits   : {data['total_credits']:.6f}")
 
 
+def _models(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/models", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"configured : {data['configured']} ({'loaded' if data['loaded'] else 'not loaded'})")
+    print(f"quantization: {data['quantization']}")
+    print()
+    for m in data["models"]:
+        marker = "▶" if m.get("loaded") else " "
+        print(
+            f"  {marker} {m['name']:<45} "
+            f"{m['min_vram_gb']:.1f} GB min  {m['total_layers']} layers"
+        )
+
+
 def _infer(args: argparse.Namespace) -> None:
     payload = {
         "prompt": args.prompt,
@@ -127,6 +143,7 @@ def main() -> None:
     sub.add_parser("status", help="Show node health and hardware info")
     sub.add_parser("peers", help="List peers discovered via DHT")
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
+    sub.add_parser("models", help="List supported models and load status")
 
     p_infer = sub.add_parser("infer", help="Run inference against a loaded model")
     p_infer.add_argument("prompt", help="Input prompt")
@@ -148,6 +165,7 @@ def main() -> None:
         "status": _status,
         "peers": _peers,
         "metrics": _metrics,
+        "models": _models,
         "infer": _infer,
     }
     dispatch[args.command](args)

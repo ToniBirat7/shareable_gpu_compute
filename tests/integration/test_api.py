@@ -250,6 +250,22 @@ async def test_node_stop_returns_200(client):
     assert resp.json() == {"status": "stopping"}
 
 
+async def test_models_lists_supported(client):
+    resp = await client.get("/models")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "configured" in data
+    assert "loaded" in data
+    assert "quantization" in data
+    assert isinstance(data["models"], list)
+    assert len(data["models"]) > 0
+    names = [m["name"] for m in data["models"]]
+    assert "TinyLlama/TinyLlama-1.1B-Chat-v1.0" in names
+    for m in data["models"]:
+        assert "total_layers" in m
+        assert "min_vram_gb" in m
+
+
 async def test_inference_stream_no_model_returns_503(client):
     resp = await client.post(
         "/inference/stream",

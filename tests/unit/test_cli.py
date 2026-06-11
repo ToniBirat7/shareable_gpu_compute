@@ -100,6 +100,24 @@ def test_metrics_shows_gpu_stats():
 
 # ── infer ────────────────────────────────────────────────────────────────────
 
+def test_models_lists_entries():
+    data = {
+        "configured": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+        "loaded": False,
+        "quantization": "4bit",
+        "models": [
+            {"name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "min_vram_gb": 1.2, "total_layers": 22, "loaded": False},
+            {"name": "meta-llama/Llama-2-7b-hf", "min_vram_gb": 4.5, "total_layers": 32, "loaded": False},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("models")
+
+    assert "TinyLlama" in out
+    assert "Llama-2-7b" in out
+    assert "4bit" in out
+
+
 def test_infer_prints_text():
     data = {
         "text": "Hello! How can I help?",
