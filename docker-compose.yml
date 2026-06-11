@@ -1,0 +1,92 @@
+name: dscp
+
+# Prerequisites for daemon-bootstrap / daemon-peer:
+#   - NVIDIA Container Toolkit installed on host
+#   - `nvidia-smi` shows available GPU(s)
+#
+# Quick-start:
+#   docker compose build
+#   docker compose run --rm test          # run all tests (no GPU needed)
+#   docker compose up daemon-bootstrap    # single-node inference
+#   docker compose up                     # 2-node pipeline stack
+
+services:
+  # ── Test runner (no GPU required) ───────────────────────────────────────────
+  test:
+    build:
+      context: .
+      target: test
+    image: dscp-test
+    environment:
+      DSCP_LOAD_MODEL: "0"
+
+  # ── Bootstrap node — DHT coordinator + first pipeline stage ─────────────────
+  daemon-bootstrap:
+    build:
+      context: .
+      target: runtime
+    image: dscp-daemon
+    command: ["uv", "run", "daemon/main.py", "--role=bootstrap"]
+    ports:
+      - "8000:8000"    # REST API
+      - "31337:31337"  # Hivemind DHT (TCP + QUIC)
+    environment:
+      DSCP_PORT: "31337"
+      DSCP_API_PORT: "8000"
+      DSCP_DB_PATH: /app/data/dscp_ledger.db
+      DSCP_QUANTIZATION: "4bit"
+      DSCP_LOG_LEVEL: INFO
+    volumes:
+      - model-cache:/root/.cache/dscp/models
+      - ledger-bootstrap:/app/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  # ── Peer node — second pipeline stage ───────────────────────────────────────
+  daemon-peer:
+    build:
+      context: .
+      target: runtime
+    image: dscp-daemon
+    command: ["uv", "run", "daemon/main.py", "--role=peer"]
+    ports:
+      - "8001:8000"    # REST API
+      - "31338:31337"  # Hivemind DHT
+    environment:
+      DSCP_PORT: "31337"
+      DSCP_API_PORT: "8000"
+      DSCP_BOOTSTRAP_PEERS: /dns4/daemon-bootstrap/tcp/31337
+      DSCP_DB_PATH: /app/data/dscp_ledger.db
+      DSCP_QUANTIZATION: "4bit"
+      DSCP_LOG_LEVEL: INFO
+    volumes:
+      - model-cache:/root/.cache/dscp/models
+      - ledger-peer:/app/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    depends_on:
+      daemon-bootstrap:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  model-cache:       # shared HuggingFace model weights across nodes
+  ledger-bootstrap:
+  ledger-peer:

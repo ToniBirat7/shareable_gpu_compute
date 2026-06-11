@@ -7,14 +7,30 @@ Think BitTorrent for GPU compute.
 Python 3.11+ (uv) · FastAPI · Uvicorn · Hivemind · PyTorch · bitsandbytes · SQLModel
 Next.js 14 · TypeScript 5 · Tailwind CSS · shadcn/ui · SWR · Recharts
 
-## Commands
-- `uv sync --extra dev`: Install all Python deps
-- `uv run daemon/main.py --role=bootstrap`: Start bootstrap node (DHT + API on port 8000)
-- `uv run daemon/main.py --role=peer --bootstrap=<multiaddr>`: Start peer node
-- `uv run pytest tests/unit/ -v`: Run unit tests (20 passing)
-- `uv run pytest tests/integration/ -v`: Run integration tests
-- `uv run ruff check daemon/ tests/`: Lint
-- `cd dashboard && npm run dev`: Start Next.js dashboard (port 3000)
+## Commands (Docker — no local deps required)
+- `docker compose build`: Build daemon images (test + runtime targets)
+- `docker compose run --rm test`: Run all tests — unit + integration (no GPU needed)
+- `docker compose run --rm test uv run pytest tests/unit/ -v`: Unit tests only
+- `docker compose run --rm test uv run ruff check daemon/ tests/`: Lint
+- `docker compose run --rm test uv run mypy daemon/`: Type check
+- `docker compose up daemon-bootstrap`: Start bootstrap node (DHT + API on port 8000)
+- `docker compose up daemon-peer`: Start peer node (API on port 8001, joins bootstrap)
+- `docker compose up`: Full 2-node pipeline stack (requires 2× GPU + NVIDIA Container Toolkit)
+
+**Prerequisites for GPU services:** NVIDIA Container Toolkit installed on host (`nvidia-smi` must work).
+**No local Python/Node deps needed** — everything runs inside Docker.
+
+## Development workflow
+```bash
+# First-time setup
+docker compose build
+
+# Iterative test loop (source is baked into image; rebuild on code change)
+docker compose run --rm test
+
+# Live-reload testing (mount source over image copy)
+docker compose run --rm -v $(pwd)/daemon:/app/daemon:ro -v $(pwd)/tests:/app/tests:ro test
+```
 
 ## Architecture
 ```
