@@ -1,4 +1,5 @@
 """Thin wrapper that starts the heartbeat coroutine as a background asyncio task."""
+
 from __future__ import annotations
 
 import asyncio

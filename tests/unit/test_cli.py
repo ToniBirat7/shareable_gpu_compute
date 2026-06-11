@@ -1,4 +1,5 @@
 """Unit tests for daemon/cli.py — mock httpx, check stdout/exit."""
+
 from __future__ import annotations
 
 import contextlib
@@ -33,6 +34,7 @@ def _mock_response(data: object, status: int = 200) -> MagicMock:
 
 # ── status ───────────────────────────────────────────────────────────────────
 
+
 def test_status_prints_node_info():
     data = {
         "node_id": "abc123",
@@ -64,6 +66,7 @@ def test_status_exits_on_error():
 
 # ── peers ─────────────────────────────────────────────────────────────────────
 
+
 def test_peers_lists_nodes():
     data = {
         "count": 2,
@@ -83,6 +86,7 @@ def test_peers_lists_nodes():
 
 # ── metrics ───────────────────────────────────────────────────────────────────
 
+
 def test_metrics_shows_gpu_stats():
     data = {
         "gpu_utilization_pct": 72.5,
@@ -100,6 +104,7 @@ def test_metrics_shows_gpu_stats():
 
 
 # ── infer ────────────────────────────────────────────────────────────────────
+
 
 def test_wait_ready_succeeds_when_ready():
     def fake_get(url, timeout=None):
@@ -133,8 +138,18 @@ def test_models_lists_entries():
         "loaded": False,
         "quantization": "4bit",
         "models": [
-            {"name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "min_vram_gb": 1.2, "total_layers": 22, "loaded": False},
-            {"name": "meta-llama/Llama-2-7b-hf", "min_vram_gb": 4.5, "total_layers": 32, "loaded": False},
+            {
+                "name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                "min_vram_gb": 1.2,
+                "total_layers": 22,
+                "loaded": False,
+            },
+            {
+                "name": "meta-llama/Llama-2-7b-hf",
+                "min_vram_gb": 4.5,
+                "total_layers": 32,
+                "loaded": False,
+            },
         ],
     }
     with patch("httpx.get", return_value=_mock_response(data)):
@@ -160,16 +175,14 @@ def test_infer_prints_text():
 
 def test_infer_stream_prints_tokens():
     events = [
-        "data: {\"token\": \"Hello\", \"done\": false}\n",
-        "data: {\"token\": \" world\", \"done\": false}\n",
-        "data: {\"token\": \"\", \"done\": true, \"latency_ms\": 55.0}\n",
+        'data: {"token": "Hello", "done": false}\n',
+        'data: {"token": " world", "done": false}\n',
+        'data: {"token": "", "done": true, "latency_ms": 55.0}\n',
     ]
 
     mock_resp = MagicMock()
     mock_resp.raise_for_status.return_value = mock_resp
-    mock_resp.iter_lines.return_value = iter(
-        [line.rstrip("\n") for line in events]
-    )
+    mock_resp.iter_lines.return_value = iter([line.rstrip("\n") for line in events])
     mock_ctx = MagicMock()
     mock_ctx.__enter__ = MagicMock(return_value=mock_resp)
     mock_ctx.__exit__ = MagicMock(return_value=False)
@@ -184,6 +197,7 @@ def test_infer_stream_prints_tokens():
 
 # ── credits ──────────────────────────────────────────────────────────────────
 
+
 def test_credits_shows_totals():
     data = {
         "node_id": "node-abc",
@@ -193,7 +207,12 @@ def test_credits_shows_totals():
             {"caller_node_id": "peer-xyz", "total_credits": 0.012300},
         ],
         "statement": [
-            {"task_id": "aabbccdd-1234", "task_type": "inference", "gpu_seconds": 12.3, "credits_earned": 0.0123},
+            {
+                "task_id": "aabbccdd-1234",
+                "task_type": "inference",
+                "gpu_seconds": 12.3,
+                "credits_earned": 0.0123,
+            },
         ],
     }
     with patch("httpx.get", return_value=_mock_response(data)):
@@ -234,7 +253,9 @@ def test_credits_empty_ledger():
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
+
 def httpx_import_error():
     """Return an exception that simulates a network error."""
     import httpx as _httpx
+
     return _httpx.ConnectError("connection refused")

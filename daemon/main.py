@@ -1,4 +1,5 @@
 """DSCP daemon entry point."""
+
 from __future__ import annotations
 
 import argparse

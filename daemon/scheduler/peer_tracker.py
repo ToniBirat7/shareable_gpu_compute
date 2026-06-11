@@ -1,11 +1,12 @@
 """Track per-peer latency history and failure counts for routing decisions."""
+
 from __future__ import annotations
 
 from collections import deque
 from typing import Any
 
-_HISTORY = 10       # rolling window size
-_MAX_FAILURES = 5   # cap failure penalty at this count
+_HISTORY = 10  # rolling window size
+_MAX_FAILURES = 5  # cap failure penalty at this count
 _UNKNOWN_FACTOR = 0.8  # discount for peers with no history
 _LAT_BASELINE = 500.0  # ms: 500 ms → factor=0.0; 0 ms → factor=1.0
 
@@ -36,7 +37,7 @@ class PeerTracker:
 
         # Exponential penalty per consecutive failure; capped.
         failures = min(self._failures.get(node_id, 0), _MAX_FAILURES)
-        reliability = 0.5 ** failures
+        reliability = 0.5**failures
 
         lats = self._latencies.get(node_id)
         if lats:
@@ -61,8 +62,7 @@ class PeerTracker:
         local_score = self.score(local) if local is not None else 0.0
 
         remote = [
-            p for p in peers
-            if str(p.get("node_id", "")) != local_node_id and p.get("api_url")
+            p for p in peers if str(p.get("node_id", "")) != local_node_id and p.get("api_url")
         ]
         if not remote:
             return None

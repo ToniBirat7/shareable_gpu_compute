@@ -1,4 +1,5 @@
 """Tests for ledger spot-check fields and dispatcher hash helper."""
+
 from __future__ import annotations
 
 import hashlib
@@ -24,6 +25,7 @@ def tmp_db(tmp_path: Path) -> Path:
 
 # ── _hash_output ─────────────────────────────────────────────────────────────
 
+
 def test_hash_output_deterministic():
     assert _hash_output("hello") == _hash_output("hello")
 
@@ -42,6 +44,7 @@ def test_hash_output_matches_sha256_prefix():
 
 
 # ── record_task spot-check fields ────────────────────────────────────────────
+
 
 def test_record_task_no_spot_check(tmp_db: Path):
     rec = record_task("inference", "TinyLlama", 1.0, tmp_db)

@@ -1,4 +1,5 @@
 """Unit tests for DHT registry — directory key, discover_peers, get_peer_capabilities."""
+
 from __future__ import annotations
 
 import json
@@ -12,6 +13,7 @@ from daemon.node.registry import (
 )
 
 # ── _directory_key ───────────────────────────────────────────────────────────
+
 
 def test_directory_key_default():
     assert _directory_key() == "dscp-mainnet:directory"
@@ -133,6 +135,7 @@ async def test_discover_peers_returns_directory_entry_when_caps_missing():
 
 
 # ── get_peer_capabilities ─────────────────────────────────────────────────────
+
 
 async def test_get_peer_capabilities_returns_parsed_record():
     dht = MagicMock()

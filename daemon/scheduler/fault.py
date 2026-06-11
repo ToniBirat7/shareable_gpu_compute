@@ -1,4 +1,5 @@
 """Fault-tolerant task execution: race replicas, take first valid result."""
+
 from __future__ import annotations
 
 import asyncio
@@ -33,9 +34,7 @@ async def run_with_redundancy(
     await asyncio.gather(*pending, return_exceptions=True)
 
     if not done:
-        raise TimeoutError(
-            f"All {len(targets)} replica(s) timed out after {timeout_seconds}s"
-        )
+        raise TimeoutError(f"All {len(targets)} replica(s) timed out after {timeout_seconds}s")
 
     # Propagate the first completed task's result (or exception)
     return done.pop().result()

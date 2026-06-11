@@ -1,4 +1,5 @@
 """Tests for wallet/incentive accounting — credit statement, per-caller, configurable rate."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,6 +26,7 @@ def db(tmp_path: Path) -> Path:
 
 # ── Configurable price ────────────────────────────────────────────────────────
 
+
 def test_custom_price_applied(db: Path):
     rec = record_task("inference", "TinyLlama", 10.0, db, price_per_gpu_second=0.005)
     assert rec.credits_earned == pytest.approx(0.05)
@@ -37,6 +39,7 @@ def test_default_price(db: Path):
 
 # ── caller_node_id stored ─────────────────────────────────────────────────────
 
+
 def test_caller_node_id_stored(db: Path):
     rec = record_task("inference", "TinyLlama", 1.0, db, caller_node_id="node-alice")
     assert rec.caller_node_id == "node-alice"
@@ -48,6 +51,7 @@ def test_anonymous_caller_stored_as_none(db: Path):
 
 
 # ── get_credit_statement ──────────────────────────────────────────────────────
+
 
 def test_credit_statement_empty(db: Path):
     assert get_credit_statement(db) == []
@@ -71,6 +75,7 @@ def test_credit_statement_has_date_key(db: Path):
 
 
 # ── get_credits_by_caller ─────────────────────────────────────────────────────
+
 
 def test_credits_by_caller_empty(db: Path):
     assert get_credits_by_caller(db) == []

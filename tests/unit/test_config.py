@@ -1,4 +1,5 @@
 """Tests for daemon/config.py."""
+
 from uuid import UUID
 
 import pytest
@@ -54,7 +55,7 @@ def test_defaults():
 def test_rate_limiting_defaults():
     s = Settings(max_requests_per_minute=0, max_concurrent_tasks=0)
     assert s.max_requests_per_minute == 0  # 0 = unlimited
-    assert s.max_concurrent_tasks == 0      # 0 = unlimited
+    assert s.max_concurrent_tasks == 0  # 0 = unlimited
 
 
 def test_min_peers_configurable():

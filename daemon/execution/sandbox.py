@@ -1,4 +1,5 @@
 """Process isolation wrapper — runs untrusted model code in a subprocess."""
+
 from __future__ import annotations
 
 import logging

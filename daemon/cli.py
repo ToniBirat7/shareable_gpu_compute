@@ -1,4 +1,5 @@
 """DSCP client CLI — interact with a running daemon node."""
+
 from __future__ import annotations
 
 import argparse
@@ -27,7 +28,9 @@ def _die(msg: str) -> None:
 
 def _status(args: argparse.Namespace) -> None:
     try:
-        data: dict[str, Any] = httpx.get(f"{_base(args)}/health", timeout=_TIMEOUT).raise_for_status().json()
+        data: dict[str, Any] = (
+            httpx.get(f"{_base(args)}/health", timeout=_TIMEOUT).raise_for_status().json()
+        )
     except Exception as exc:
         _die(str(exc))
     hw = data.get("hardware", {})
@@ -36,7 +39,9 @@ def _status(args: argparse.Namespace) -> None:
     print(f"role      : {data['role']}")
     print(f"network   : {data['network_id']}")
     print(f"uptime    : {data['uptime_seconds']:.1f}s")
-    print(f"readiness : {data.get('readiness', 'loaded' if data['model_loaded'] else 'not loaded')}")
+    print(
+        f"readiness : {data.get('readiness', 'loaded' if data['model_loaded'] else 'not loaded')}"
+    )
     print(f"peers     : {data['peer_count']}")
     print(f"tasks     : {data['active_tasks']}")
     if hw:
@@ -79,8 +84,7 @@ def _models(args: argparse.Namespace) -> None:
     for m in data["models"]:
         marker = "▶" if m.get("loaded") else " "
         print(
-            f"  {marker} {m['name']:<45} "
-            f"{m['min_vram_gb']:.1f} GB min  {m['total_layers']} layers"
+            f"  {marker} {m['name']:<45} {m['min_vram_gb']:.1f} GB min  {m['total_layers']} layers"
         )
 
 
@@ -110,7 +114,7 @@ def _credits(args: argparse.Namespace) -> None:
         print(f"\nlast {min(len(stmt), 5)} tasks:")
         for row in stmt[-5:]:
             print(
-                f"  {row.get('task_id', '?')[:8]}  {row.get('task_type','?'):<12}"
+                f"  {row.get('task_id', '?')[:8]}  {row.get('task_type', '?'):<12}"
                 f"  {row.get('gpu_seconds', 0):.2f}s  {row.get('credits_earned', 0):.6f}"
             )
 
@@ -208,8 +212,12 @@ def main() -> None:
     sub.add_parser("node-stop", help="Gracefully stop the running daemon")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
-    p_wait.add_argument("--timeout", type=float, default=120.0, help="Max seconds to wait (default: 120)")
-    p_wait.add_argument("--interval", type=float, default=2.0, help="Poll interval in seconds (default: 2)")
+    p_wait.add_argument(
+        "--timeout", type=float, default=120.0, help="Max seconds to wait (default: 120)"
+    )
+    p_wait.add_argument(
+        "--interval", type=float, default=2.0, help="Poll interval in seconds (default: 2)"
+    )
 
     p_infer = sub.add_parser("infer", help="Run inference against a loaded model")
     p_infer.add_argument("prompt", help="Input prompt")

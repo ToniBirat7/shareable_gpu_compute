@@ -1,4 +1,5 @@
 """Sliding-window rate limiter keyed by caller identity."""
+
 from __future__ import annotations
 
 import time

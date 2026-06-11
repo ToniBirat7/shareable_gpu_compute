@@ -1,4 +1,5 @@
 """Execute a forward-pass shard on this node and return activations."""
+
 from __future__ import annotations
 
 import base64

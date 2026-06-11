@@ -1,4 +1,5 @@
 """Pipeline parallelism: allocate model layers across available nodes."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

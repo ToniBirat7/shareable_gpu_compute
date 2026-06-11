@@ -1,4 +1,5 @@
 """FastAPI server: metrics, control, inference, and WebSocket live feed."""
+
 from __future__ import annotations
 
 import asyncio
@@ -60,6 +61,7 @@ class InferenceResponse(BaseModel):
 # Shared application state
 # ---------------------------------------------------------------------------
 
+
 class AppState:
     dht: Any = None
     hardware: HardwareProfile | None = None
@@ -104,6 +106,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _state.readiness = "loading"
         try:
             from daemon.models.loader import load_quantized_model
+
             _state.model, _state.tokenizer = load_quantized_model(
                 model_name=cfg.model_name,
                 quantization=cfg.quantization,
@@ -111,7 +114,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
             if cfg.min_peers > 0:
                 _state.readiness = "waiting-for-peers"
-                logger.info("Model loaded; waiting for %d peer(s) before accepting requests", cfg.min_peers)
+                logger.info(
+                    "Model loaded; waiting for %d peer(s) before accepting requests", cfg.min_peers
+                )
             else:
                 _state.readiness = "ready"
         except Exception as exc:
@@ -139,6 +144,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 # Background peer discovery refresh
 # ---------------------------------------------------------------------------
 
+
 async def _peer_refresh_loop(
     local_node_id: str,
     network_id: str,
@@ -158,9 +164,7 @@ async def _peer_refresh_loop(
                 p for p in discovered if p.get("node_id") != local_node_id and p.get("api_url")
             ]
             if _state.remote_peers:
-                logger.info(
-                    "Peer discovery: %d remote peer(s) available", len(_state.remote_peers)
-                )
+                logger.info("Peer discovery: %d remote peer(s) available", len(_state.remote_peers))
             # Unblock inference when min_peers threshold is met
             if (
                 min_peers > 0
@@ -180,6 +184,7 @@ async def _peer_refresh_loop(
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
+
 
 def create_app() -> FastAPI:
     app = FastAPI(title="DSCP Daemon", version="0.1.0", lifespan=lifespan)
@@ -426,7 +431,10 @@ def create_app() -> FastAPI:
         try:
             result = await asyncio.wait_for(
                 _state.dispatcher.dispatch(
-                    job, _state.model, _state.tokenizer, peers,
+                    job,
+                    _state.model,
+                    _state.tokenizer,
+                    peers,
                     local_node_id=cfg.node_id,
                 ),
                 timeout=cfg.inference_timeout_s,
@@ -591,9 +599,7 @@ def create_app() -> FastAPI:
     # ── WebSocket metrics stream ─────────────────────────────────────────────
 
     @app.websocket("/ws/metrics")
-    async def ws_metrics(
-        websocket: WebSocket, cfg: Settings = Depends(get_settings)
-    ) -> None:
+    async def ws_metrics(websocket: WebSocket, cfg: Settings = Depends(get_settings)) -> None:
         await websocket.accept()
         try:
             while True:

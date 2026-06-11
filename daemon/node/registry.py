@@ -1,4 +1,5 @@
 """DHT peer discovery and capability advertisement via Hivemind."""
+
 from __future__ import annotations
 
 import asyncio

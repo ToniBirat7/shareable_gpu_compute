@@ -1,4 +1,5 @@
 """Task ledger — SQLite-backed credit accounting via SQLModel."""
+
 from __future__ import annotations
 
 import logging
@@ -83,11 +84,7 @@ def get_task_count(db_path: Path) -> int:
 
 def get_task_history(db_path: Path, limit: int = 50) -> list[TaskRecord]:
     with Session(_get_engine(db_path)) as session:
-        statement = (
-            select(TaskRecord)
-            .order_by(col(TaskRecord.completed_at).desc())
-            .limit(limit)
-        )
+        statement = select(TaskRecord).order_by(col(TaskRecord.completed_at).desc()).limit(limit)
         return list(session.exec(statement).all())
 
 
@@ -98,7 +95,12 @@ def get_credit_statement(db_path: Path, limit_days: int = 30) -> list[dict[str, 
     for r in records:
         d = r.completed_at.date()
         if d not in daily:
-            daily[d] = {"date": d.isoformat(), "task_count": 0, "gpu_seconds": 0.0, "credits_earned": 0.0}
+            daily[d] = {
+                "date": d.isoformat(),
+                "task_count": 0,
+                "gpu_seconds": 0.0,
+                "credits_earned": 0.0,
+            }
         daily[d]["task_count"] += 1
         daily[d]["gpu_seconds"] = round(daily[d]["gpu_seconds"] + r.gpu_seconds, 4)
         daily[d]["credits_earned"] = round(daily[d]["credits_earned"] + r.credits_earned, 6)

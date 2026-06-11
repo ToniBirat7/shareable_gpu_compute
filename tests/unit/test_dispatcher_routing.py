@@ -1,4 +1,5 @@
 """Unit tests for dispatcher request-level routing."""
+
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -68,7 +69,9 @@ async def test_single_local_peer_runs_locally():
 
                         def __getitem__(self, s):
                             return []
+
                     return FakeTensor()
+
             return FakeIds()
 
         loop = asyncio.get_event_loop()
@@ -111,14 +114,11 @@ async def test_remote_peer_worse_vram_runs_locally():
     """When local has more VRAM than remote, run locally."""
     dispatcher = Dispatcher()
 
-    with patch.object(
-        dispatcher, "_proxy_to_peer", new_callable=AsyncMock
-    ) as mock_proxy, patch(
-        "daemon.scheduler.dispatcher.asyncio.get_running_loop"
-    ) as mock_loop:
-        mock_loop.return_value.run_in_executor = AsyncMock(
-            return_value=_fake_output_ids()
-        )
+    with (
+        patch.object(dispatcher, "_proxy_to_peer", new_callable=AsyncMock) as mock_proxy,
+        patch("daemon.scheduler.dispatcher.asyncio.get_running_loop") as mock_loop,
+    ):
+        mock_loop.return_value.run_in_executor = AsyncMock(return_value=_fake_output_ids())
         with patch("daemon.scheduler.dispatcher.random.random", return_value=1.0):
             await dispatcher.dispatch(
                 _make_job(),
@@ -135,17 +135,16 @@ async def test_remote_dispatch_failure_falls_back_locally():
     """If remote /inference call fails, fall back to local execution."""
     dispatcher = Dispatcher()
 
-    with patch.object(
-        dispatcher,
-        "_proxy_to_peer",
-        new_callable=AsyncMock,
-        side_effect=Exception("connection refused"),
-    ) as mock_proxy, patch(
-        "daemon.scheduler.dispatcher.asyncio.get_running_loop"
-    ) as mock_loop:
-        mock_loop.return_value.run_in_executor = AsyncMock(
-            return_value=_fake_output_ids()
-        )
+    with (
+        patch.object(
+            dispatcher,
+            "_proxy_to_peer",
+            new_callable=AsyncMock,
+            side_effect=Exception("connection refused"),
+        ) as mock_proxy,
+        patch("daemon.scheduler.dispatcher.asyncio.get_running_loop") as mock_loop,
+    ):
+        mock_loop.return_value.run_in_executor = AsyncMock(return_value=_fake_output_ids())
         with patch("daemon.scheduler.dispatcher.random.random", return_value=1.0):
             result = await dispatcher.dispatch(
                 _make_job(),
@@ -191,13 +190,18 @@ async def test_proxy_to_peer_posts_correctly():
 
 # ── helpers ─────────────────────────────────────────────────────────────────
 
+
 def _fake_output_ids():
     class FakeIds:
         def __getitem__(self, _):
             class Inner:
                 shape = [1, 3]
-                def __getitem__(self, s): return []
+
+                def __getitem__(self, s):
+                    return []
+
             return Inner()
+
     return FakeIds()
 
 

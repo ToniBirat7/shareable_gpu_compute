@@ -1,9 +1,11 @@
 """Tests for private peer discovery — network_id key scoping and trusted_peers filter."""
+
 from __future__ import annotations
 
 from daemon.node.registry import _caps_key, filter_trusted
 
 # ── _caps_key ────────────────────────────────────────────────────────────────
+
 
 def test_caps_key_default_network():
     assert _caps_key("abc123") == "dscp-mainnet:node:abc123:caps"

@@ -1,4 +1,5 @@
 """Integration tests — no GPU or Hivemind required (DSCP_LOAD_MODEL=0)."""
+
 from __future__ import annotations
 
 import os
@@ -13,10 +14,12 @@ from starlette.testclient import TestClient
 def _no_model_env(monkeypatch):
     monkeypatch.setenv("DSCP_LOAD_MODEL", "0")
     from daemon.config import get_settings
+
     get_settings.cache_clear()
     # httpx.ASGITransport doesn't trigger FastAPI lifespan, so _state is shared
     # across tests. Reset mutable state here to prevent test pollution.
     from daemon.api.server import _state
+
     _state.rate_limiter = None
     _state.readiness = "ready"
     _state.active_tasks = 0
@@ -148,7 +151,11 @@ async def test_inference_busy_returns_503_with_retry_after(client):
         ) as c:
             resp = await c.post(
                 "/inference",
-                json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+                json={
+                    "prompt": "Hi",
+                    "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                    "max_tokens": 5,
+                },
             )
 
     assert resp.status_code == 503
@@ -239,7 +246,7 @@ async def test_shard_rate_limited_returns_429():
             first = await c.post("/shard", json=payload)
             second = await c.post("/shard", json=payload)
 
-    assert first.status_code == 503   # no model, but passes rate check
+    assert first.status_code == 503  # no model, but passes rate check
     assert second.status_code == 429  # rate limited before model check
 
 
@@ -294,6 +301,7 @@ async def test_inference_untrusted_caller_returns_403():
         # Override the FastAPI dependency so get_settings() returns our restricted config.
         # We use dependency_overrides instead of patching to avoid MagicMock signature issues.
         from daemon.config import get_settings
+
         app.dependency_overrides[get_settings] = lambda: restricted
 
         async with httpx.AsyncClient(
@@ -338,6 +346,7 @@ async def test_node_stop_returns_200(client):
 
 async def test_ready_returns_503_when_model_not_loaded(client):
     from daemon.api.server import _state
+
     _state.readiness = "starting"
     resp = await client.get("/ready")
     assert resp.status_code == 503
@@ -346,6 +355,7 @@ async def test_ready_returns_503_when_model_not_loaded(client):
 
 async def test_ready_returns_200_when_ready(client):
     from daemon.api.server import _state
+
     _state.readiness = "ready"
     resp = await client.get("/ready")
     assert resp.status_code == 200
@@ -370,6 +380,7 @@ async def test_models_lists_supported(client):
 
 async def test_inference_waiting_for_peers_returns_503(client):
     from daemon.api.server import _state
+
     _state.readiness = "waiting-for-peers"
     resp = await client.post(
         "/inference",
@@ -390,7 +401,11 @@ async def test_inference_empty_prompt_returns_422(client):
 async def test_inference_max_tokens_too_large_returns_422(client):
     resp = await client.post(
         "/inference",
-        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 9999},
+        json={
+            "prompt": "Hi",
+            "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+            "max_tokens": 9999,
+        },
     )
     assert resp.status_code == 422
 
@@ -417,6 +432,7 @@ async def test_inference_stream_no_model_returns_503(client):
 
 async def test_inference_stream_waiting_for_peers_returns_503(client):
     from daemon.api.server import _state
+
     _state.readiness = "waiting-for-peers"
     resp = await client.post(
         "/inference/stream",

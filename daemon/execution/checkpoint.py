@@ -1,4 +1,5 @@
 """Save and restore intermediate job state using safetensors."""
+
 from __future__ import annotations
 
 import json

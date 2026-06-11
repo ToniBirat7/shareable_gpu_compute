@@ -1,4 +1,5 @@
 """Tests for daemon/scheduler/pipeline.py."""
+
 import pytest
 
 from daemon.scheduler.pipeline import LayerAllocation, allocate_layers, build_pipeline

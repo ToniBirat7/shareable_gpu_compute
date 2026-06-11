@@ -1,4 +1,5 @@
 """Job dispatcher: build pipeline allocation and route shards to peers."""
+
 from __future__ import annotations
 
 import asyncio
@@ -62,9 +63,7 @@ class Dispatcher:
         logger.info("Pipeline planned: %d stage(s) for %d layer(s)", len(pipeline), total_layers)
         return allocations, pipeline
 
-    async def _proxy_to_peer(
-        self, job: InferenceJob, peer: dict[str, object]
-    ) -> InferenceResult:
+    async def _proxy_to_peer(self, job: InferenceJob, peer: dict[str, object]) -> InferenceResult:
         """Forward inference job to a remote peer's /inference endpoint."""
         api_url = str(peer["api_url"])
         payload = {
@@ -146,7 +145,7 @@ class Dispatcher:
             ),
         )
 
-        new_tokens = output_ids[0][input_ids.shape[1]:]
+        new_tokens = output_ids[0][input_ids.shape[1] :]
         text = tokenizer.decode(new_tokens, skip_special_tokens=True)
         output_hash = _hash_output(text)
 
@@ -161,7 +160,9 @@ class Dispatcher:
                     pad_token_id=tokenizer.eos_token_id,
                 ),
             )
-            check_text = tokenizer.decode(check_ids[0][input_ids.shape[1]:], skip_special_tokens=True)
+            check_text = tokenizer.decode(
+                check_ids[0][input_ids.shape[1] :], skip_special_tokens=True
+            )
             spot_check_passed = _hash_output(check_text) == output_hash
             if not spot_check_passed:
                 logger.warning(

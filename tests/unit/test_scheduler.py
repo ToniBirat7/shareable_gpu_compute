@@ -1,4 +1,5 @@
 """Tests for daemon/scheduler/fault.py."""
+
 import asyncio
 
 import pytest

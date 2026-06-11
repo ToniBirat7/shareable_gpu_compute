@@ -1,4 +1,5 @@
 """Tests for daemon/node/hardware.py."""
+
 from daemon.node.hardware import HardwareProfile, get_hardware_profile
 
 

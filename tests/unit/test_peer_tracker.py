@@ -1,4 +1,5 @@
 """Unit tests for PeerTracker — scoring, failure penalty, routing selection."""
+
 from __future__ import annotations
 
 from daemon.scheduler.peer_tracker import PeerTracker
@@ -40,7 +41,7 @@ def test_success_resets_failure_count():
 def test_low_latency_boosts_score():
     t = PeerTracker()
     p = _peer("a", 4.0)
-    t.record_success("a", 50.0)   # fast
+    t.record_success("a", 50.0)  # fast
     fast_score = t.score(p)
 
     t2 = PeerTracker()
@@ -109,6 +110,8 @@ def test_zero_vram_scores_zero():
 
 # ── helper ────────────────────────────────────────────────────────────────────
 
+
 def pytest_approx(v: float, rel: float = 1e-6) -> object:
     import pytest
+
     return pytest.approx(v, rel=rel)

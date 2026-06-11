@@ -1,4 +1,5 @@
 """Quantized model loading — Phase 1 stub, full impl in issue #5."""
+
 from __future__ import annotations
 
 import logging
