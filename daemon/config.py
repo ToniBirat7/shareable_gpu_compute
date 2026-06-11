@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     def parse_peers(cls, v: object) -> list[str]:
         if isinstance(v, str):
             return [p.strip() for p in v.split(",") if p.strip()]
-        return list(v) if v else []
+        return [str(x) for x in v] if isinstance(v, (list, tuple)) else []
 
     @field_validator("model_cache_dir", mode="before")
     @classmethod

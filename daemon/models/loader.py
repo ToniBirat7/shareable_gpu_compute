@@ -32,7 +32,7 @@ def load_quantized_model(
     Returns (model, tokenizer). Caches to cache_dir to avoid re-downloads.
     """
     import torch
-    from transformers import (  # type: ignore[import]
+    from transformers import (
         AutoModelForCausalLM,
         AutoTokenizer,
         BitsAndBytesConfig,

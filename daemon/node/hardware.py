@@ -20,7 +20,7 @@ def get_hardware_profile() -> HardwareProfile:
     vm = psutil.virtual_memory()
 
     try:
-        import GPUtil  # type: ignore[import]
+        import GPUtil
 
         gpus = GPUtil.getGPUs()
         gpu = gpus[0] if gpus else None

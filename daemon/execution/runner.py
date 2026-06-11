@@ -28,11 +28,11 @@ class TaskResult(BaseModel):
 
 
 def encode_tensor(tensor: Any) -> str:
-    import safetensors.torch as st  # type: ignore[import]
+    import safetensors.torch as st
     import torch
 
     buf = io.BytesIO()
-    st.save({"t": tensor.cpu() if isinstance(tensor, torch.Tensor) else tensor}, buf)
+    st.save({"t": tensor.cpu() if isinstance(tensor, torch.Tensor) else tensor}, buf)  # type: ignore[arg-type]
     return base64.b64encode(buf.getvalue()).decode()
 
 

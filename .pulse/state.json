@@ -61,20 +61,20 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "dc80b6e",
-      "subject": "feat(sprint7): DHT directory-based peer discovery + remote_peers in inference",
-      "authoredAt": "2026-06-11T09:43:15+00:00",
+      "sha": "cb8f916",
+      "subject": "chore(lint): fix all ruff warnings — 33 auto-fixed + 4 manual",
+      "authoredAt": "2026-06-11T09:46:19+00:00",
       "ageDays": 0.0
     },
     "dirty": true,
-    "ahead": 21,
+    "ahead": 22,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-11T09:43:15+00:00",
+      "lastCommitAt": "2026-06-11T09:46:19+00:00",
       "ageDays": 0.0,
       "isCurrent": true,
       "merged": false,
@@ -218,8 +218,8 @@
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 21,
-    "commitsLast30d": 37,
+    "commitsLast7d": 22,
+    "commitsLast30d": 38,
     "progress": 28,
     "activityDaily": [
       0,
@@ -311,14 +311,14 @@
       0,
       0,
       2,
-      19
+      20
     ],
     "activityFrom": "2026-03-14",
-    "activityTotal90d": 40,
+    "activityTotal90d": 41,
     "contributors": [
       {
         "name": "ToniBirat7",
-        "commits": 25
+        "commits": 26
       },
       {
         "name": "Birat",
@@ -334,17 +334,27 @@
       }
     ]
   },
-  "generatedAt": "2026-06-11T09:46:17.471392+00:00",
+  "generatedAt": "2026-06-11T09:50:21.874610+00:00",
   "generatedBy": "pulse-autosync@0.1.0",
   "commitGraph": [
+    {
+      "sha": "cb8f916",
+      "parents": [
+        "dc80b6e"
+      ],
+      "refs": [
+        "master"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(lint): fix all ruff warnings — 33 auto-fixed + 4 manual",
+      "at": "2026-06-11T09:46:19+00:00"
+    },
     {
       "sha": "dc80b6e",
       "parents": [
         "27072e0"
       ],
-      "refs": [
-        "master"
-      ],
+      "refs": [],
       "author": "ToniBirat7",
       "subject": "feat(sprint7): DHT directory-based peer discovery + remote_peers in inference",
       "at": "2026-06-11T09:43:15+00:00"
@@ -974,16 +984,6 @@
       "author": "ToniBirat7",
       "subject": "chore: minor update",
       "at": "2026-04-07T09:57:57+00:00"
-    },
-    {
-      "sha": "8573eb7",
-      "parents": [
-        "a910f2c"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "Project White Paper Updated",
-      "at": "2026-03-17T18:49:11+00:00"
     }
   ]
 }

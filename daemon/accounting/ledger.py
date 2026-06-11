@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from sqlmodel import Field, Session, SQLModel, col, create_engine, select
@@ -15,7 +16,7 @@ _DEFAULT_PRICE_PER_GPU_SECOND = 0.001
 _engine = None
 
 
-def _get_engine(db_path: Path):  # type: ignore[return]
+def _get_engine(db_path: Path) -> Any:
     global _engine
     if _engine is None:
         _engine = create_engine(f"sqlite:///{db_path}", echo=False)
@@ -79,16 +80,16 @@ def get_task_history(db_path: Path, limit: int = 50) -> list[TaskRecord]:
     with Session(_get_engine(db_path)) as session:
         statement = (
             select(TaskRecord)
-            .order_by(col(TaskRecord.completed_at).desc())  # type: ignore[arg-type]
+            .order_by(col(TaskRecord.completed_at).desc())
             .limit(limit)
         )
         return list(session.exec(statement).all())
 
 
-def get_credit_statement(db_path: Path, limit_days: int = 30) -> list[dict]:
+def get_credit_statement(db_path: Path, limit_days: int = 30) -> list[dict[str, Any]]:
     """Daily credit summary: date, task_count, gpu_seconds, credits_earned."""
     records = get_task_history(db_path, limit=10_000)
-    daily: dict[date, dict] = {}
+    daily: dict[date, dict[str, Any]] = {}
     for r in records:
         d = r.completed_at.date()
         if d not in daily:
@@ -100,10 +101,10 @@ def get_credit_statement(db_path: Path, limit_days: int = 30) -> list[dict]:
     return sorted_days[:limit_days]
 
 
-def get_credits_by_caller(db_path: Path) -> list[dict]:
+def get_credits_by_caller(db_path: Path) -> list[dict[str, Any]]:
     """Per-caller credit totals, sorted descending by credits earned."""
     records = get_task_history(db_path, limit=10_000)
-    by_caller: dict[str, dict] = {}
+    by_caller: dict[str, dict[str, Any]] = {}
     for r in records:
         key = r.caller_node_id or "anonymous"
         if key not in by_caller:

@@ -47,3 +47,4 @@
 {"id": "commit:07ea186", "type": "commit", "at": "2026-06-11T09:24:02+00:00", "summary": "feat(sprint6): /shard endpoint + capability enrichment"}
 {"id": "commit:27072e0", "type": "commit", "at": "2026-06-11T09:26:18+00:00", "summary": "feat(sprint6b): request-level peer routing in dispatcher"}
 {"id": "commit:dc80b6e", "type": "commit", "at": "2026-06-11T09:43:15+00:00", "summary": "feat(sprint7): DHT directory-based peer discovery + remote_peers in inference"}
+{"id": "commit:cb8f916", "type": "commit", "at": "2026-06-11T09:46:19+00:00", "summary": "chore(lint): fix all ruff warnings — 33 auto-fixed + 4 manual"}

@@ -163,7 +163,7 @@ async def get_peer_capabilities(
         )
         if result is not None:
             value, _ = result
-            return json.loads(value)
+            return dict(json.loads(value))
     except Exception as exc:
         logger.warning("get_peer_capabilities(%s) error: %s", node_id, exc)
     return None
