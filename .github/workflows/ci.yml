@@ -36,7 +36,7 @@ jobs:
         run: docker run --rm dscp-test:ci uv run ruff format --check daemon/ tests/
 
       - name: Mypy
-        run: docker run --rm dscp-test:ci uv run mypy daemon/ --ignore-missing-imports
+        run: docker run --rm dscp-test:ci uv run mypy daemon/
 
       - name: Unit tests
         run: docker run --rm dscp-test:ci uv run pytest tests/unit/ -v --tb=short
