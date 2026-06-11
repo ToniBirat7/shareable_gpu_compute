@@ -479,6 +479,12 @@ def create_app() -> FastAPI:
                 detail=f"Node not ready: {_state.readiness}",
                 headers={"Retry-After": "5"},
             )
+        if cfg.max_concurrent_tasks > 0 and _state.active_tasks >= cfg.max_concurrent_tasks:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Server busy: {_state.active_tasks}/{cfg.max_concurrent_tasks} tasks in flight",
+                headers={"Retry-After": "10"},
+            )
         if _state.dispatcher is None or _state.model is None:
             raise HTTPException(status_code=503, detail="Model not loaded")
 
