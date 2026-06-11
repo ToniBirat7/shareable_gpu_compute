@@ -84,6 +84,14 @@ def _models(args: argparse.Namespace) -> None:
         )
 
 
+def _node_stop(args: argparse.Namespace) -> None:
+    try:
+        resp = httpx.post(f"{_base(args)}/node/stop", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"status: {resp['status']}")
+
+
 def _credits(args: argparse.Namespace) -> None:
     try:
         data = httpx.get(f"{_base(args)}/credits", timeout=_TIMEOUT).raise_for_status().json()
@@ -193,6 +201,7 @@ def main() -> None:
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
     sub.add_parser("models", help="List supported models and load status")
     sub.add_parser("credits", help="Show earned DSCP credits and ledger statement")
+    sub.add_parser("node-stop", help="Gracefully stop the running daemon")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument("--timeout", type=float, default=120.0, help="Max seconds to wait (default: 120)")
@@ -220,6 +229,7 @@ def main() -> None:
         "metrics": _metrics,
         "models": _models,
         "credits": _credits,
+        "node-stop": _node_stop,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }

@@ -14,7 +14,7 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from daemon.accounting.ledger import (
     get_credit_statement,
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 class InferenceRequest(BaseModel):
     model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
     prompt: str
-    max_tokens: int = 256
+    max_tokens: int = Field(default=256, ge=1, le=4096)
     # Caller's node_id — checked against trusted_peers allowlist when non-empty
     caller_node_id: str = ""
 
@@ -455,6 +455,10 @@ def create_app() -> FastAPI:
                     job, _state.model, _state.tokenizer, peers, local_node_id=cfg.node_id
                 ):
                     yield f"data: {json.dumps({'token': token, 'done': False})}\n\n"
+            except Exception as exc:
+                logger.error("SSE stream error job=%s: %s", job.job_id, exc)
+                yield f"data: {json.dumps({'error': str(exc), 'done': True})}\n\n"
+                return
             finally:
                 _state.active_tasks -= 1
 

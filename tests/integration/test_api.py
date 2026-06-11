@@ -364,6 +364,22 @@ async def test_inference_waiting_for_peers_returns_503(client):
     assert "waiting-for-peers" in resp.json()["detail"]
 
 
+async def test_inference_max_tokens_too_large_returns_422(client):
+    resp = await client.post(
+        "/inference",
+        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 9999},
+    )
+    assert resp.status_code == 422
+
+
+async def test_inference_max_tokens_zero_returns_422(client):
+    resp = await client.post(
+        "/inference",
+        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 0},
+    )
+    assert resp.status_code == 422
+
+
 async def test_inference_stream_no_model_returns_503(client):
     resp = await client.post(
         "/inference/stream",
