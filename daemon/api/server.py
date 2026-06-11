@@ -71,6 +71,8 @@ class AppState:
     api_url: str = ""
     remote_peers: list[dict[str, Any]] = []
     shutdown_event: asyncio.Event | None = None
+    # Readiness: set to "loading" → "ready" → "error:<msg>"
+    readiness: str = "starting"
 
 
 _state = AppState()
@@ -98,12 +100,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     _state.dispatcher = Dispatcher()
     if os.getenv("DSCP_LOAD_MODEL", "1") != "0":
-        from daemon.models.loader import load_quantized_model
-        _state.model, _state.tokenizer = load_quantized_model(
-            model_name=cfg.model_name,
-            quantization=cfg.quantization,
-            cache_dir=cfg.model_cache_dir,
-        )
+        _state.readiness = "loading"
+        try:
+            from daemon.models.loader import load_quantized_model
+            _state.model, _state.tokenizer = load_quantized_model(
+                model_name=cfg.model_name,
+                quantization=cfg.quantization,
+                cache_dir=cfg.model_cache_dir,
+            )
+            _state.readiness = "ready"
+        except Exception as exc:
+            _state.readiness = f"error:{exc}"
+            logger.error("Model load failed: %s", exc)
+    else:
+        _state.readiness = "ready"
 
     peer_refresh_task = asyncio.create_task(
         _peer_refresh_loop(cfg.node_id, cfg.network_id, cfg.trusted_peers or None)
@@ -171,6 +181,17 @@ def create_app() -> FastAPI:
         )
 
     # ── Routes ──────────────────────────────────────────────────────────────
+
+    @app.get("/ready")
+    async def ready() -> JSONResponse:
+        """Kubernetes-style readiness probe. Returns 200 only when model is loaded."""
+        state = _state.readiness
+        if state == "ready":
+            return JSONResponse({"status": "ready"})
+        if state.startswith("error:"):
+            return JSONResponse({"status": state}, status_code=503)
+        # "starting" or "loading"
+        return JSONResponse({"status": state}, status_code=503)
 
     class HealthResponse(BaseModel):
         node_id: str

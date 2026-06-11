@@ -18,6 +18,7 @@ def _no_model_env(monkeypatch):
     # across tests. Reset mutable state here to prevent test pollution.
     from daemon.api.server import _state
     _state.rate_limiter = None
+    _state.readiness = "starting"
     yield
     get_settings.cache_clear()
 
@@ -248,6 +249,22 @@ async def test_node_stop_returns_200(client):
     resp = await client.post("/node/stop")
     assert resp.status_code == 200
     assert resp.json() == {"status": "stopping"}
+
+
+async def test_ready_returns_503_when_model_not_loaded(client):
+    from daemon.api.server import _state
+    _state.readiness = "starting"
+    resp = await client.get("/ready")
+    assert resp.status_code == 503
+    assert resp.json()["status"] == "starting"
+
+
+async def test_ready_returns_200_when_ready(client):
+    from daemon.api.server import _state
+    _state.readiness = "ready"
+    resp = await client.get("/ready")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ready"
 
 
 async def test_models_lists_supported(client):
