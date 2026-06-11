@@ -2,15 +2,29 @@
   "schemaVersion": 1,
   "id": "shareable-gpu",
   "name": "Shareable GPU",
-  "description": "Status: Research prototype / feasibility phase.",
+  "description": "Decentralized Shareable Compute Protocol — idle consumer GPUs serve distributed LLM inference (BitTorrent for GPU compute)",
   "status": "active",
   "statusReason": null,
-  "currentFeature": "claude begin",
-  "currentPhase": "implementation",
+  "currentFeature": "research/feasibility-study",
+  "currentPhase": "design",
   "milestones": [
     {
       "id": "m:feasibility-verdict",
       "title": "Feasibility verdict",
+      "due": null,
+      "status": "planned",
+      "source": "machine"
+    },
+    {
+      "id": "m:all-10-domain-wikis-populated-feasibility-report",
+      "title": "All 10 domain wikis populated + feasibility report written",
+      "due": null,
+      "status": "planned",
+      "source": "machine"
+    },
+    {
+      "id": "m:resume-phase-1-core-wire-inference-endpoint",
+      "title": "Resume Phase 1 Core — wire /inference endpoint",
       "due": null,
       "status": "planned",
       "source": "machine"
@@ -26,21 +40,21 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "1565f18",
-      "subject": "chore(pulse): track .pulse/ project state",
-      "authoredAt": "2026-06-10T09:31:40+00:00",
-      "ageDays": 0.1
+      "sha": "06614a4",
+      "subject": "chore(pulse): commit tracked .pulse/ project state",
+      "authoredAt": "2026-06-10T18:15:08+00:00",
+      "ageDays": 0.5
     },
     "dirty": true,
-    "ahead": 1,
+    "ahead": 2,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-10T09:31:40+00:00",
-      "ageDays": 0.1,
+      "lastCommitAt": "2026-06-10T18:15:08+00:00",
+      "ageDays": 0.5,
       "isCurrent": true,
       "merged": false,
       "linkedPrNumber": null
@@ -73,7 +87,7 @@
       "src",
       "tests"
     ],
-    "summary": "Research prototype exploring shareable GPU compute (feasibility phase); Python/FastAPI groundwork, white paper + licensing.",
+    "summary": "P2P daemon (pipeline parallelism + Hivemind DHT) distributing LLM inference shards across consumer GPU nodes",
     "overviewDoc": "overview.md"
   },
   "human": {
@@ -89,16 +103,15 @@
     "pinned": false
   },
   "metrics": {
-    "openTasks": 1,
+    "openTasks": 6,
     "doingTasks": 1,
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 1,
-    "commitsLast30d": 17,
-    "progress": 48,
+    "commitsLast7d": 2,
+    "commitsLast30d": 18,
+    "progress": 17,
     "activityDaily": [
-      0,
       0,
       0,
       0,
@@ -187,10 +200,11 @@
       0,
       0,
       0,
-      1
+      2,
+      0
     ],
-    "activityFrom": "2026-03-13",
-    "activityTotal90d": 20,
+    "activityFrom": "2026-03-14",
+    "activityTotal90d": 21,
     "contributors": [
       {
         "name": "Birat",
@@ -202,7 +216,7 @@
       },
       {
         "name": "ToniBirat7",
-        "commits": 5
+        "commits": 6
       },
       {
         "name": "root",
@@ -210,6 +224,6 @@
       }
     ]
   },
-  "generatedAt": "2026-06-10T11:01:12.238974+00:00",
-  "generatedBy": "pulse-deep@0.1.0"
+  "generatedAt": "2026-06-11T05:55:58.891768+00:00",
+  "generatedBy": "pulse-skill@0.1.0"
 }

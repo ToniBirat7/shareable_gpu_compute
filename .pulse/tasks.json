@@ -30,6 +30,56 @@
       "createdAt": "2026-06-10T11:00:59.990722+00:00",
       "updatedAt": "2026-06-10T11:01:12.238301+00:00",
       "note": null
+    },
+    {
+      "id": "m:init-10-research-domain-wiki-branches",
+      "title": "Init 10 research-domain wiki branches",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T05:55:58.891276+00:00",
+      "updatedAt": "2026-06-11T05:55:58.891286+00:00",
+      "note": null
+    },
+    {
+      "id": "m:research-hivemind-dht-feasibility-and-nat-traver",
+      "title": "Research Hivemind DHT feasibility and NAT traversal limits",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T05:55:58.891295+00:00",
+      "updatedAt": "2026-06-11T05:55:58.891296+00:00",
+      "note": null
+    },
+    {
+      "id": "m:model-tinyllama-1-1b-2-node-pipeline-latency-the",
+      "title": "Model TinyLlama-1.1B 2-node pipeline latency (theoretical)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T05:55:58.891302+00:00",
+      "updatedAt": "2026-06-11T05:55:58.891304+00:00",
+      "note": null
+    },
+    {
+      "id": "m:survey-prior-art-petals-exo-llama-cpp-distribute",
+      "title": "Survey prior art: Petals, Exo, llama.cpp distributed",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T05:55:58.891308+00:00",
+      "updatedAt": "2026-06-11T05:55:58.891309+00:00",
+      "note": null
+    },
+    {
+      "id": "m:write-feasibility-verdict-in-wiki-shareable-gpu-",
+      "title": "Write feasibility verdict in .wiki-shareable-gpu synthesis",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T05:55:58.891313+00:00",
+      "updatedAt": "2026-06-11T05:55:58.891314+00:00",
+      "note": null
     }
   ]
 }
