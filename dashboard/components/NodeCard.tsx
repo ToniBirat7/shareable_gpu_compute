@@ -79,6 +79,16 @@ export function NodeCard({ daemonUrl }: { daemonUrl: string }) {
                   {data.active_tasks} active / {data.total_tasks} total
                 </p>
               </div>
+              <div>
+                <p className="text-muted-foreground text-xs mb-1">Role</p>
+                <p className="font-medium capitalize">{health?.role ?? "—"}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground text-xs mb-1">Credits</p>
+                <p className="font-medium font-mono">
+                  {data.total_credits.toFixed(6)} DSCP
+                </p>
+              </div>
             </div>
 
             <div className="space-y-2">

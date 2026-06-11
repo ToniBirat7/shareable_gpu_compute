@@ -1,6 +1,5 @@
 "use client";
 
-import { useCallback, useRef } from "react";
 import useSWRSubscription, { type SWRSubscriptionOptions } from "swr/subscription";
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -12,6 +11,7 @@ interface WsMetric {
 }
 
 const MAX_POINTS = 60;
+const RECONNECT_DELAY_MS = 3000;
 
 export function GpuSparkline({ daemonUrl }: { daemonUrl: string }) {
   const wsUrl = daemonUrl.replace(/^http/, "ws") + "/ws/metrics";
@@ -19,27 +19,47 @@ export function GpuSparkline({ daemonUrl }: { daemonUrl: string }) {
   const { data: points = [] } = useSWRSubscription(
     wsUrl,
     (key: string, { next }: SWRSubscriptionOptions<WsMetric[], Error>) => {
-      const ws = new WebSocket(key);
       const buf: WsMetric[] = [];
+      let ws: WebSocket;
+      let closed = false;
+      let retryHandle: ReturnType<typeof setTimeout> | null = null;
 
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data as string) as Partial<WsMetric>;
-          buf.push({
-            gpu_utilization_pct: msg.gpu_utilization_pct ?? 0,
-            vram_used_gb: msg.vram_used_gb ?? 0,
-            ts: Date.now(),
-          });
-          if (buf.length > MAX_POINTS) buf.shift();
-          next(null, [...buf]);
-        } catch {
-          // ignore malformed frames
-        }
+      function connect() {
+        ws = new WebSocket(key);
+
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data as string) as Partial<WsMetric>;
+            buf.push({
+              gpu_utilization_pct: msg.gpu_utilization_pct ?? 0,
+              vram_used_gb: msg.vram_used_gb ?? 0,
+              ts: Date.now(),
+            });
+            if (buf.length > MAX_POINTS) buf.shift();
+            next(null, [...buf]);
+          } catch {
+            // ignore malformed frames
+          }
+        };
+
+        ws.onclose = () => {
+          if (!closed) {
+            retryHandle = setTimeout(connect, RECONNECT_DELAY_MS);
+          }
+        };
+
+        ws.onerror = () => {
+          ws.close();
+        };
+      }
+
+      connect();
+
+      return () => {
+        closed = true;
+        if (retryHandle !== null) clearTimeout(retryHandle);
+        ws.close();
       };
-
-      ws.onerror = () => next(new Error("WebSocket error"));
-
-      return () => ws.close();
     }
   );
 
