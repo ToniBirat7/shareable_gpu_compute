@@ -12,6 +12,26 @@ logger = logging.getLogger(__name__)
 
 _CAPABILITY_TTL = 60  # seconds
 _HEARTBEAT_INTERVAL = 30  # seconds
+_DEFAULT_NETWORK_ID = "dscp-mainnet"
+
+
+def _caps_key(node_id: str, network_id: str = _DEFAULT_NETWORK_ID) -> str:
+    """DHT key for a node's capability record. Scoped by network_id for isolation."""
+    return f"{network_id}:node:{node_id}:caps"
+
+
+def filter_trusted(
+    peers: list[dict[str, Any]],
+    trusted_peers: list[str],
+) -> list[dict[str, Any]]:
+    """Return only peers whose node_id appears in trusted_peers.
+
+    When trusted_peers is empty every peer is allowed (open network).
+    """
+    if not trusted_peers:
+        return peers
+    allowed = set(trusted_peers)
+    return [p for p in peers if p.get("node_id") in allowed]
 
 
 async def create_dht_node(
@@ -41,6 +61,7 @@ async def advertise_capabilities(
     dht: Any,
     node_id: str,
     profile: HardwareProfile,
+    network_id: str = _DEFAULT_NETWORK_ID,
 ) -> None:
     import hivemind  # lazy
 
@@ -48,7 +69,7 @@ async def advertise_capabilities(
         "node_id": node_id,
         **profile.model_dump(),
     }
-    key = f"dscp:node:{node_id}:caps"
+    key = _caps_key(node_id, network_id)
     expiry = hivemind.get_dht_time() + _CAPABILITY_TTL
     await asyncio.get_event_loop().run_in_executor(
         None,
@@ -56,24 +77,37 @@ async def advertise_capabilities(
     )
 
 
-async def discover_peers(dht: hivemind.DHT) -> list[dict[str, Any]]:
-    """Return all capability records visible in the DHT (best-effort)."""
+async def discover_peers(
+    dht: Any,
+    trusted_peers: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return capability records visible in the DHT (best-effort).
+
+    When trusted_peers is provided and non-empty, only peers in that allowlist
+    are returned — unknown peers are silently dropped.
+    """
     results: list[dict[str, Any]] = []
     try:
-        # Hivemind DHT does not expose a global scan; we collect from routing table.
         peers_info = dht.get_visible_maddrs()
         for addr in peers_info:
             results.append({"multiaddr": str(addr)})
     except Exception as exc:
         logger.warning("discover_peers error: %s", exc)
+
+    if trusted_peers is not None:
+        results = filter_trusted(results, trusted_peers)
     return results
 
 
-async def heartbeat_loop(dht: hivemind.DHT, node_id: str) -> None:
+async def heartbeat_loop(
+    dht: Any,
+    node_id: str,
+    network_id: str = _DEFAULT_NETWORK_ID,
+) -> None:
     profile = get_hardware_profile()
     while True:
         try:
-            await advertise_capabilities(dht, node_id, profile)
+            await advertise_capabilities(dht, node_id, profile, network_id=network_id)
             logger.debug("Capability heartbeat sent for node %s", node_id)
         except Exception as exc:
             logger.warning("Heartbeat failed: %s", exc)

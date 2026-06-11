@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     api_port: int = 8000
     dashboard_port: int = 3000
     bootstrap_peers: list[str] = []
+    # Shared ID prefixes DHT keys — separate network_ids don't cross-discover
+    network_id: str = "dscp-mainnet"
+    # node_id allowlist for pipeline participation (empty = open, allow all)
+    trusted_peers: list[str] = []
 
     # Model settings
     model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
@@ -41,7 +45,7 @@ class Settings(BaseSettings):
     def generate_node_id(cls, v: str) -> str:
         return v or str(uuid4())
 
-    @field_validator("bootstrap_peers", mode="before")
+    @field_validator("bootstrap_peers", "trusted_peers", mode="before")
     @classmethod
     def parse_peers(cls, v: object) -> list[str]:
         if isinstance(v, str):

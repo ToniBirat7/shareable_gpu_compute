@@ -75,6 +75,44 @@ async def test_inference_no_model_returns_503(client):
     assert resp.status_code == 503
 
 
+async def test_inference_untrusted_caller_returns_403():
+    """When trusted_peers is non-empty, callers not in the list get 403."""
+    from daemon.config import Settings, get_settings
+
+    restricted = Settings(trusted_peers=["trusted-node-id-123"])  # type: ignore[arg-type]
+
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    mock_dht.shutdown = MagicMock()
+
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.server import create_app
+
+        app = create_app()
+        # Override the FastAPI dependency so get_settings() returns our restricted config.
+        # We use dependency_overrides instead of patching to avoid MagicMock signature issues.
+        from daemon.config import get_settings
+        app.dependency_overrides[get_settings] = lambda: restricted
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            resp = await c.post(
+                "/inference",
+                json={
+                    "prompt": "Hello",
+                    "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                    "max_tokens": 10,
+                    "caller_node_id": "unknown-node",
+                },
+            )
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    assert "trusted_peers" in resp.json()["detail"]
+
+
 @pytest.mark.skipif(
     os.getenv("DSCP_GPU_TEST") != "1",
     reason="Requires 2x RTX 3060 (6 GB): set DSCP_GPU_TEST=1",

@@ -32,6 +32,8 @@ class InferenceRequest(BaseModel):
     model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
     prompt: str
     max_tokens: int = 256
+    # Caller's node_id — checked against trusted_peers allowlist when non-empty
+    caller_node_id: str = ""
 
 
 class InferenceResponse(BaseModel):
@@ -71,7 +73,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     role = "peer" if cfg.bootstrap_peers else "bootstrap"
     _state.dht = await create_dht_node(cfg.bootstrap_peers, cfg.port, role)
-    start_heartbeat(_state.dht, cfg.node_id)
+    start_heartbeat(_state.dht, cfg.node_id, network_id=cfg.network_id)
 
     _state.dispatcher = Dispatcher()
     if os.getenv("DSCP_LOAD_MODEL", "1") != "0":
@@ -147,14 +149,21 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/peers")
-    async def peers() -> dict[str, Any]:
-        peer_list = await discover_peers(_state.dht) if _state.dht else []
+    async def peers(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        peer_list = (
+            await discover_peers(_state.dht, trusted_peers=cfg.trusted_peers or None)
+            if _state.dht
+            else []
+        )
         return {"count": len(peer_list), "peers": peer_list}
 
     @app.post("/inference", response_model=InferenceResponse)
     async def inference(
         req: InferenceRequest, cfg: Settings = Depends(get_settings)
     ) -> InferenceResponse:
+        if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
+            raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
+
         if _state.dispatcher is None or _state.model is None:
             raise HTTPException(status_code=503, detail="Model not loaded")
 
