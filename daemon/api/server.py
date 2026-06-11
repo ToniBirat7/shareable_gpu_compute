@@ -21,11 +21,14 @@ from daemon.accounting.ledger import (
     init_ledger,
     record_task,
 )
+from daemon.api.rate_limiter import RateLimiter
 from daemon.config import Settings, get_settings
 from daemon.node.hardware import HardwareProfile, get_hardware_profile, refresh_gpu_stats
 from daemon.node.heartbeat import start_heartbeat
 from daemon.node.registry import create_dht_node, discover_peers
 from daemon.scheduler.dispatcher import Dispatcher, InferenceJob
+
+_VERSION = "0.1.0"
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +61,7 @@ class AppState:
     model: Any = None
     tokenizer: Any = None
     dispatcher: Dispatcher | None = None
+    rate_limiter: RateLimiter | None = None
     active_tasks: int = 0
     start_time: float = 0.0
 
@@ -76,6 +80,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger.info("Starting DSCP daemon | node_id=%s", cfg.node_id)
     logger.info("Hardware: %s", _state.hardware)
+
+    _state.rate_limiter = RateLimiter(cfg.max_requests_per_minute)
 
     role = "peer" if cfg.bootstrap_peers else "bootstrap"
     _state.dht = await create_dht_node(cfg.bootstrap_peers, cfg.port, role)
@@ -122,16 +128,27 @@ def create_app() -> FastAPI:
 
     class HealthResponse(BaseModel):
         node_id: str
+        version: str
         uptime_seconds: float
         role: str
+        network_id: str
+        model_loaded: bool
+        peer_count: int
+        active_tasks: int
         hardware: HardwareProfile
 
     @app.get("/health", response_model=HealthResponse)
     async def health(cfg: Settings = Depends(get_settings)) -> HealthResponse:
+        peer_count = len(_state.dht.get_visible_maddrs()) if _state.dht else 0
         return HealthResponse(
             node_id=cfg.node_id,
+            version=_VERSION,
             uptime_seconds=round(time.time() - _state.start_time, 1),
             role="bootstrap" if not cfg.bootstrap_peers else "peer",
+            network_id=cfg.network_id,
+            model_loaded=_state.model is not None,
+            peer_count=peer_count,
+            active_tasks=_state.active_tasks,
             hardware=_state.hardware or get_hardware_profile(),
         )
 
@@ -180,6 +197,13 @@ def create_app() -> FastAPI:
         if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
             raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
 
+        rate_key = req.caller_node_id or "anonymous"
+        if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
+            )
+
         if _state.dispatcher is None or _state.model is None:
             raise HTTPException(status_code=503, detail="Model not loaded")
 
@@ -198,8 +222,14 @@ def create_app() -> FastAPI:
 
         _state.active_tasks += 1
         try:
-            result = await _state.dispatcher.dispatch(
-                job, _state.model, _state.tokenizer, peers
+            result = await asyncio.wait_for(
+                _state.dispatcher.dispatch(job, _state.model, _state.tokenizer, peers),
+                timeout=cfg.inference_timeout_s,
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Inference timeout after {cfg.inference_timeout_s}s",
             )
         finally:
             _state.active_tasks -= 1

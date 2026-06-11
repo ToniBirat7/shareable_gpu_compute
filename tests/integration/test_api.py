@@ -41,8 +41,15 @@ async def test_health(client):
     assert resp.status_code == 200
     data = resp.json()
     assert "node_id" in data
+    assert "version" in data
     assert "uptime_seconds" in data
+    assert "network_id" in data
+    assert "model_loaded" in data
+    assert "peer_count" in data
+    assert "active_tasks" in data
     assert data["role"] in ("bootstrap", "peer")
+    assert data["model_loaded"] is False  # DSCP_LOAD_MODEL=0
+    assert isinstance(data["peer_count"], int)
 
 
 async def test_metrics(client):
@@ -74,6 +81,40 @@ async def test_credits(client):
     assert isinstance(data["by_caller"], list)
     assert data["total_credits"] >= 0
     assert data["price_per_gpu_second"] > 0
+
+
+async def test_inference_rate_limited_returns_429():
+    """When max_requests_per_minute=1 the second call from the same caller gets 429."""
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    mock_dht.shutdown = MagicMock()
+
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.rate_limiter import RateLimiter
+        from daemon.api.server import _state, create_app
+
+        app = create_app()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            # Override the rate limiter AFTER lifespan runs (lifespan uses default settings).
+            _state.rate_limiter = RateLimiter(max_requests=1)
+
+            payload = {
+                "prompt": "Hello",
+                "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                "max_tokens": 10,
+                "caller_node_id": "caller-xyz",
+            }
+            first = await c.post("/inference", json=payload)
+            second = await c.post("/inference", json=payload)
+
+    # First hits 503 (no model), second hits 429 (rate limited before model check)
+    assert first.status_code == 503
+    assert second.status_code == 429
 
 
 async def test_inference_no_model_returns_503(client):

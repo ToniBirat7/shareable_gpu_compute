@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     # Incentives
     price_per_gpu_second: float = 0.001  # DSCP credits earned per GPU-second served
 
+    # Rate limiting / timeouts
+    max_requests_per_minute: int = 60  # per caller_node_id; 0 = unlimited
+    inference_timeout_s: float = 120.0  # server-side wall-clock limit per request
+
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
