@@ -17,16 +17,16 @@ sources: []
 
 | # | Domain | Branch | Wiki Folder | Status | Key Question |
 |---|--------|--------|-------------|--------|--------------|
-| 1 | Prior Art | `research/prior-art` | `.wiki-branch-prior-art/` | ☐ pending | What has already been proven to work in P2P LLM inference? |
-| 2 | Pipeline Parallelism | `research/pipeline-parallelism` | `.wiki-branch-pipeline-parallelism/` | ☐ pending | What is the realistic activation-tensor overhead for a 2-node TinyLlama split? |
-| 3 | Hardware Benchmarks | `research/hardware-benchmarks` | `.wiki-branch-hardware-benchmarks/` | ☐ pending | Can RTX 3060 (6 GB VRAM) serve 11-layer TinyLlama shard at interactive speed? |
-| 4 | P2P Networking | `research/p2p-networking` | `.wiki-branch-p2p-networking/` | ☐ pending | Can Hivemind DHT work across NAT without manual port forwarding? |
-| 5 | Quantization | `research/quantization` | `.wiki-branch-quantization/` | ☐ pending | Does 4-bit NF4 preserve chat quality + fit TinyLlama in 3 GB per node? |
-| 6 | Tensor Transport | `research/tensor-transport` | `.wiki-branch-tensor-transport/` | ☐ pending | What is the per-token bandwidth cost of the inter-node activation pass? |
-| 7 | Fault Tolerance | `research/fault-tolerance` | `.wiki-branch-fault-tolerance/` | ☐ pending | How do we recover from mid-inference node failure without full restart? |
-| 8 | Security Model | `research/security-model` | `.wiki-branch-security-model/` | ☐ pending | Can a malicious peer corrupt inference output via adversarial activations? |
-| 9 | Incentive Design | `research/incentive-design` | `.wiki-branch-incentive-design/` | ☐ pending | What proof-of-computation scheme works without re-running inference? |
-| 10 | Dashboard UX | `research/dashboard-ux` | `.wiki-branch-dashboard-ux/` | ☐ pending | What is the minimum viable Next.js 14 swarm monitoring dashboard? |
+| 1 | Prior Art | `research/prior-art` | `.wiki-branch-prior-art/` | ✓ researched | Petals proves P2P LLM viable; greedy routing + activation caching are the key patterns |
+| 2 | Pipeline Parallelism | `research/pipeline-parallelism` | `.wiki-branch-pipeline-parallelism/` | ✓ researched | 4 KB activation at seq=1, ~5.4 ms/token decode latency, LAN transfer negligible |
+| 3 | Hardware Benchmarks | `research/hardware-benchmarks` | `.wiki-branch-hardware-benchmarks/` | ✓ researched | 408 MB VRAM for 11-layer shard; 250-400 tok/s; 5.1 GB headroom in 6 GB |
+| 4 | P2P Networking | `research/p2p-networking` | `.wiki-branch-p2p-networking/` | ✓ researched | Add `use_auto_relay=True` to fix 30% NAT failure; DCUtR covers 70% |
+| 5 | Quantization | `research/quantization` | `.wiki-branch-quantization/` | ✓ researched | NF4+dq: 0.175 GB/shard, MMLU within 0.8% of BF16; AWQ Phase 2 |
+| 6 | Tensor Transport | `research/tensor-transport` | `.wiki-branch-tensor-transport/` | ✓ researched | base64+33% OK at seq=1 (4 KB); gRPC Phase 2; HTTP sufficient Phase 1 |
+| 7 | Fault Tolerance | `research/fault-tolerance` | `.wiki-branch-fault-tolerance/` | ✓ researched | Fix coroutine leak in fault.py; client-side activation caching (Petals model) |
+| 8 | Security Model | `research/security-model` | `.wiki-branch-security-model/` | ✓ researched | Tier 1 sandbox needed; trusted-peers-only Phase 1; TOPLOC Phase 2 |
+| 9 | Incentive Design | `research/incentive-design` | `.wiki-branch-incentive-design/` | ✓ researched | Output hash + 5% spot-check; SQLite ledger sufficient; zkML infeasible |
+| 10 | Dashboard UX | `research/dashboard-ux` | `.wiki-branch-dashboard-ux/` | ✓ researched | SWR 2s + useSWRSubscription; shadcn/ui + Recharts; 3-panel MVP |
 
 ---
 
@@ -41,6 +41,16 @@ These four questions must be answered by the research before implementation resu
 
 ---
 
+## Feasibility Gate Results (all answered ✅)
+
+1. **Latency:** YES — ~5.4 ms/token decode, prefill << 5s on LAN
+2. **VRAM:** YES — 408 MB for 11-layer shard; 5.1 GB headroom in 6 GB
+3. **NAT:** YES (with fix) — `use_auto_relay=True` covers 100% of NAT scenarios
+4. **Quality:** YES — NF4+dq within 0.8% of BF16 on MMLU/HellaSwag
+
+**Verdict: GO** — see [[feasibility-report.md]] for full analysis.
+
 ## Merge Log
 
-*(Each domain PR merged into master gets a one-line entry here)*
+- 2026-06-11: All 10 domains researched via deep-research workflows, wiki branches populated
+- 2026-06-11: Synthesis pages written: feasibility-report.md, architecture-decisions.md, implementation-roadmap.md

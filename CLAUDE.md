@@ -67,39 +67,57 @@ DSCP_LOG_LEVEL=INFO
 - `.claude/skills/`: Project-scoped skills (dscp-run, dscp-test, research-ingest, wiki-merge, inference-pipeline)
 - `.claude/agents/`: Project-scoped agents (dscp-node-monitor, research-synthesizer)
 
-## Research Phase (Active — June 2026)
+## Research Phase — COMPLETE (June 2026)
 
-**PAUSED on Phase 1 Core.** Running deep feasibility study before wiring /inference.
+**Verdict: GO** — 2-node TinyLlama-1.1B pipeline parallelism is feasible.  
+Research wiki: `.wiki-shareable-gpu/wiki/synthesis/feasibility-report.md`
 
-### Research Wiki
+### Feasibility Gate — All Answered ✅
 
-- **Master wiki:** `.wiki-shareable-gpu/wiki/index.md` — start here
-- **Domain map:** `.wiki-shareable-gpu/wiki/synthesis/domain-index.md`
-- **Domain branches:** `research/<domain>` → `.wiki-branch-<domain>/wiki/`
-- **Entry skill:** `/research-ingest` — add a source to active domain wiki
-- **Merge skill:** `/wiki-merge` — pull domain findings into master wiki
+1. **TTFT < 5s on LAN?** YES — ~5.4 ms/token decode; prefill << 5s
+2. **VRAM fits 11-layer NF4 shard?** YES — 408 MB (5.1 GB headroom in 6 GB)
+3. **Hivemind NAT traversal?** YES (with fix) — add `use_auto_relay=True` to registry.py
+4. **NF4 quality sufficient?** YES — MMLU within 0.8% of BF16
 
-### 10 Research Domains
+### Research Wiki Navigation
 
-| Domain | Branch | Priority | Status |
-|--------|--------|----------|--------|
-| Prior Art | `research/prior-art` | 1 | pending |
-| Pipeline Parallelism | `research/pipeline-parallelism` | 2 | pending |
-| Hardware Benchmarks | `research/hardware-benchmarks` | 3 | pending |
-| P2P Networking | `research/p2p-networking` | 4 | pending |
-| Quantization | `research/quantization` | 5 | pending |
-| Tensor Transport | `research/tensor-transport` | 6 | pending |
-| Fault Tolerance | `research/fault-tolerance` | 7 | pending |
-| Security Model | `research/security-model` | 8 | pending |
-| Incentive Design | `research/incentive-design` | 9 | pending |
-| Dashboard UX | `research/dashboard-ux` | 10 | pending |
+| File | Purpose |
+|------|---------|
+| `.wiki-shareable-gpu/wiki/synthesis/feasibility-report.md` | Full go/no-go + risk register |
+| `.wiki-shareable-gpu/wiki/synthesis/architecture-decisions.md` | 7 ADRs (quantization, transport, DHT, fault, security, incentive, dashboard) |
+| `.wiki-shareable-gpu/wiki/synthesis/implementation-roadmap.md` | Sprint-by-sprint implementation order |
+| `.wiki-shareable-gpu/wiki/synthesis/domain-index.md` | 10 domains → branches → key findings |
 
-### Feasibility Gate (must answer before resuming Phase 1 Core)
+### 10 Research Domains (all complete)
 
-1. Can TTFT stay < 5 seconds for 2-node TinyLlama on LAN?
-2. Do TinyLlama layers 0–10 fit in ≤5.5 GB VRAM at 4-bit NF4?
-3. Can Hivemind DHT connect across NAT without manual port config?
-4. Is 4-bit NF4 TinyLlama output coherent enough for interactive chat?
+| Domain | Branch | Key finding |
+|--------|--------|-------------|
+| Prior Art | `research/prior-art` | Petals proves P2P LLM viable; adopt greedy routing + activation caching |
+| Pipeline Parallelism | `research/pipeline-parallelism` | 4 KB activation at seq=1; ~5.4 ms/token; 50% bubble acceptable |
+| Hardware Benchmarks | `research/hardware-benchmarks` | RTX 3060 6GB: 408 MB for 11-layer shard, 250-400 tok/s |
+| P2P Networking | `research/p2p-networking` | Add `use_auto_relay=True` to fix 30% NAT failure |
+| Quantization | `research/quantization` | NF4+dq: 0.175 GB/shard, MMLU within 0.8% BF16 |
+| Tensor Transport | `research/tensor-transport` | base64+33% OK at seq=1 (4 KB); gRPC Phase 2 |
+| Fault Tolerance | `research/fault-tolerance` | Fix coroutine leak in fault.py; adopt Petals activation caching |
+| Security Model | `research/security-model` | Tier 1 sandbox + trusted-peers-only for Phase 1 |
+| Incentive Design | `research/incentive-design` | Output hash + 5% spot-check; zkML infeasible Phase 1 |
+| Dashboard UX | `research/dashboard-ux` | SWR 2s + useSWRSubscription; shadcn/ui + Recharts |
+
+### Immediate Bug Fixes (before Phase 1 Core)
+
+```python
+# Fix 1: daemon/node/registry.py — add to create_dht_node()
+dht = hivemind.DHT(initial_peers=..., use_auto_relay=True, client_mode=(role=="peer"), start=True)
+
+# Fix 2: daemon/scheduler/fault.py — cancel losing tasks
+winner, *pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+for t in pending: t.cancel()
+await asyncio.gather(*pending, return_exceptions=True)
+
+# Fix 3: daemon/execution/sandbox.py — Tier 1 hardening
+resource.setrlimit(resource.RLIMIT_CPU, (30, 60))
+resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
+```
 
 ## Current Status
 **Done (Phase 1 Foundation — May 2026):**
@@ -107,17 +125,13 @@ DSCP_LOG_LEVEL=INFO
 - Full daemon/ scaffold: all modules implemented
 - 20 unit tests passing
 - CI pipeline (.github/workflows/ci.yml), pre-commit (ruff + ruff-format)
-- AGENTS.md, SKILLS.md, CLAUDE.md updated
-- Research wiki infrastructure: 10 domain branches + master wiki
+- Research phase: 10 domain wikis + feasibility report + 7 ADRs + roadmap
 
-**In Progress (Research Phase — June 2026):**
-- 10-domain feasibility study (see Research Phase section above)
-- `.wiki-shareable-gpu/` master wiki (consolidated findings)
-
-**Blocked until research complete (Phase 1 Core):**
-- Wire real model execution into /inference (issues #7/#8) — use `/inference-pipeline` skill
-- Integration test: 2-node TinyLlama inference (issue #16)
-- Next.js dashboard/ setup (issue #13)
+**Ready to start (Phase 1 Core):**
+- Sprint 1: Apply 3 bug fixes (registry.py, fault.py, sandbox.py) — ~1 hour
+- Sprint 2: Wire /inference endpoint (issues #7/#8) — use `/inference-pipeline` skill
+- Sprint 3: Integration test 2-node TinyLlama (issue #16)
+- Sprint 4: Next.js dashboard/ (issue #13) — use `/dashboard-ux` patterns from wiki
 
 **Not Started:**
 - Private peer discovery, wallet/incentives, public beta
