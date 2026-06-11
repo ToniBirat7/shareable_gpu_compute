@@ -38,6 +38,7 @@ services:
       DSCP_QUANTIZATION: "4bit"
       DSCP_LOG_LEVEL: INFO
       DSCP_MIN_PEERS: "0"
+      DSCP_MAX_CONCURRENT_TASKS: "4"
     volumes:
       - model-cache:/root/.cache/dscp/models
       - ledger-bootstrap:/app/data
@@ -74,6 +75,7 @@ services:
       DSCP_QUANTIZATION: "4bit"
       DSCP_LOG_LEVEL: INFO
       DSCP_MIN_PEERS: "0"
+      DSCP_MAX_CONCURRENT_TASKS: "4"
     volumes:
       - model-cache:/root/.cache/dscp/models
       - ledger-peer:/app/data

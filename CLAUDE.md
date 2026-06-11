@@ -71,16 +71,17 @@ DSCP_QUANTIZATION=4bit  # 4bit | 8bit | none
 DSCP_DB_PATH=./dscp_ledger.db
 DSCP_LOG_LEVEL=INFO
 DSCP_MIN_PEERS=0        # hold inference until N remote peers join DHT (0=no wait)
+DSCP_MAX_CONCURRENT_TASKS=4  # cap in-flight tasks to prevent VRAM OOM (0=unlimited)
 ```
 
 ## Key Files
 - `daemon/config.py`: All configuration via pydantic-settings
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
-- `daemon/api/server.py`: REST + WebSocket + SSE API, /ready probe, FastAPI lifespan wiring
-- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/models/infer/wait-ready)
+- `daemon/api/server.py`: REST + WebSocket + SSE API, /ready + /live probes, X-Request-ID, FastAPI lifespan
+- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/models/credits/infer/wait-ready)
 - `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores
-- `tests/unit/`: 113 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker)
+- `tests/unit/`: 100+ passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker, rate_limiter, ledger, wallet, trusted_peers)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
 - `.env.example`: Template for all env vars
 - `.wiki-shareable-gpu/wiki/index.md`: Research wiki entry point
@@ -168,10 +169,13 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 12: GET /ready readiness probe (Kubernetes-compatible), AppState.readiness lifecycle
 - Sprint 13: Enrich /metrics (vram_total, cpu_util, ram, total_tasks, readiness); fix NodeCard/GpuSparkline field names
 - Sprint 14: DSCP_MIN_PEERS peer readiness gate; /inference checks readiness before model; dscp wait-ready CLI
+- Sprint 15: /ready healthcheck in docker-compose (liveness vs readiness separation); DSCP_MIN_PEERS in compose; scripts/demo.sh; CI mypy flag deduplication
+- Sprint 16: GET /live liveness probe; POST /node/stop wired to SIGTERM; /inference/stream readiness check parity; dscp credits CLI subcommand
+- Sprint 17: Retry-After headers (429/503); X-Request-ID middleware; DSCP_MAX_CONCURRENT_TASKS cap (prevents VRAM OOM); check order: trust→rate→readiness→concurrency→model
 - Quality: ruff + mypy strict — 0 warnings, 0 type errors in 25 source files
 
 **Ready to start:**
-- Push 34 local commits to origin/master
+- Push 39 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **Dashboard layout:** NodeCard (SWR 2s → /metrics) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
