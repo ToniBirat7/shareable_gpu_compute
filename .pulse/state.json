@@ -5,7 +5,7 @@
   "description": "Decentralized Shareable Compute Protocol — idle consumer GPUs serve distributed LLM inference (BitTorrent for GPU compute)",
   "status": "active",
   "statusReason": null,
-  "currentFeature": "phase-1-core",
+  "currentFeature": "phase1-core-complete",
   "currentPhase": "implementation",
   "milestones": [
     {
@@ -49,6 +49,27 @@
       "due": null,
       "status": "planned",
       "source": "machine"
+    },
+    {
+      "id": "m:phase-1-core-all-sprints-done-127-tests-push-to-",
+      "title": "Phase 1 Core: all sprints done, 127 tests, push to origin",
+      "due": null,
+      "status": "in_progress",
+      "source": "machine"
+    },
+    {
+      "id": "m:phase-2-grpc-transport-activation-caching",
+      "title": "Phase 2: gRPC transport + activation caching",
+      "due": null,
+      "status": "planned",
+      "source": "machine"
+    },
+    {
+      "id": "m:public-beta-real-2-node-gpu-test-published-to-gi",
+      "title": "Public beta: real 2-node GPU test, published to GitHub",
+      "due": null,
+      "status": "planned",
+      "source": "machine"
     }
   ],
   "links": [],
@@ -61,20 +82,20 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "cb8f916",
-      "subject": "chore(lint): fix all ruff warnings — 33 auto-fixed + 4 manual",
-      "authoredAt": "2026-06-11T09:46:19+00:00",
+      "sha": "6218968",
+      "subject": "docs(claude): update status — sprints 18-21 complete, 127 tests, full API surface documented",
+      "authoredAt": "2026-06-11T10:54:23+00:00",
       "ageDays": 0.0
     },
     "dirty": true,
-    "ahead": 22,
+    "ahead": 47,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-11T09:46:19+00:00",
+      "lastCommitAt": "2026-06-11T10:54:23+00:00",
       "ageDays": 0.0,
       "isCurrent": true,
       "merged": false,
@@ -83,7 +104,7 @@
     {
       "name": "research/dashboard-ux",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -91,7 +112,7 @@
     {
       "name": "research/incentive-design",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -99,7 +120,7 @@
     {
       "name": "research/security-model",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -107,7 +128,7 @@
     {
       "name": "research/fault-tolerance",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -115,7 +136,7 @@
     {
       "name": "research/hardware-benchmarks",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -123,7 +144,7 @@
     {
       "name": "research/p2p-networking",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -131,7 +152,7 @@
     {
       "name": "research/pipeline-parallelism",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -139,7 +160,7 @@
     {
       "name": "research/prior-art",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -147,7 +168,7 @@
     {
       "name": "research/quantization",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -155,7 +176,7 @@
     {
       "name": "research/tensor-transport",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.1,
+      "ageDays": 0.2,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -197,7 +218,7 @@
       "src",
       "tests"
     ],
-    "summary": "P2P daemon (pipeline parallelism + Hivemind DHT) distributing LLM inference shards across consumer GPU nodes. Research phase complete, GO verdict.",
+    "summary": "P2P daemon (pipeline parallelism + Hivemind DHT) distributing LLM inference shards across consumer GPU nodes — Phase 1 Core complete with 127 tests, full API surface, Prometheus metrics, dashboard, and dscp CLI",
     "overviewDoc": "overview.md"
   },
   "human": {
@@ -213,14 +234,14 @@
     "pinned": false
   },
   "metrics": {
-    "openTasks": 12,
+    "openTasks": 17,
     "doingTasks": 1,
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 22,
-    "commitsLast30d": 38,
-    "progress": 28,
+    "commitsLast7d": 47,
+    "commitsLast30d": 63,
+    "progress": 26,
     "activityDaily": [
       0,
       0,
@@ -311,14 +332,14 @@
       0,
       0,
       2,
-      20
+      45
     ],
     "activityFrom": "2026-03-14",
-    "activityTotal90d": 41,
+    "activityTotal90d": 66,
     "contributors": [
       {
         "name": "ToniBirat7",
-        "commits": 26
+        "commits": 51
       },
       {
         "name": "Birat",
@@ -334,17 +355,267 @@
       }
     ]
   },
-  "generatedAt": "2026-06-11T09:50:21.874610+00:00",
+  "generatedAt": "2026-06-11T10:56:14.770914+00:00",
   "generatedBy": "pulse-autosync@0.1.0",
   "commitGraph": [
+    {
+      "sha": "6218968",
+      "parents": [
+        "da061c8"
+      ],
+      "refs": [
+        "master"
+      ],
+      "author": "ToniBirat7",
+      "subject": "docs(claude): update status — sprints 18-21 complete, 127 tests, full API surface documented",
+      "at": "2026-06-11T10:54:23+00:00"
+    },
+    {
+      "sha": "da061c8",
+      "parents": [
+        "e1a35a8"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix: rate limit by IP fallback when caller_node_id is empty",
+      "at": "2026-06-11T10:53:51+00:00"
+    },
+    {
+      "sha": "e1a35a8",
+      "parents": [
+        "8c60fa6"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix: add concurrent task cap to /inference/stream (parity with /inference)",
+      "at": "2026-06-11T10:51:57+00:00"
+    },
+    {
+      "sha": "8c60fa6",
+      "parents": [
+        "f513ffe"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(cli): dscp status shows readiness state instead of model_loaded bool",
+      "at": "2026-06-11T10:51:13+00:00"
+    },
+    {
+      "sha": "f513ffe",
+      "parents": [
+        "1700e25"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint21): Prometheus metrics endpoint, /health readiness field",
+      "at": "2026-06-11T10:50:26+00:00"
+    },
+    {
+      "sha": "1700e25",
+      "parents": [
+        "6f7e877"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint20): dashboard credits, WS reconnect, fix next.config + Dockerfile",
+      "at": "2026-06-11T10:48:11+00:00"
+    },
+    {
+      "sha": "6f7e877",
+      "parents": [
+        "791f3b7"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint19): SSE error events, dscp node-stop CLI, max_tokens validation",
+      "at": "2026-06-11T10:42:53+00:00"
+    },
+    {
+      "sha": "791f3b7",
+      "parents": [
+        "fd47b1a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "test: add config coverage for max_concurrent_tasks, min_peers, rate limit defaults",
+      "at": "2026-06-11T10:40:56+00:00"
+    },
+    {
+      "sha": "fd47b1a",
+      "parents": [
+        "4325566"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs(sprint18): update .env.example, docker-compose, CLAUDE.md for sprints 15-17",
+      "at": "2026-06-11T10:40:18+00:00"
+    },
+    {
+      "sha": "4325566",
+      "parents": [
+        "0acfbc0"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint17): Retry-After headers, X-Request-ID, concurrent task cap",
+      "at": "2026-06-11T10:39:03+00:00"
+    },
+    {
+      "sha": "0acfbc0",
+      "parents": [
+        "8ad3fd9"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint16): /live probe, dscp credits CLI, stop_node SIGTERM, stream readiness",
+      "at": "2026-06-11T10:36:01+00:00"
+    },
+    {
+      "sha": "8ad3fd9",
+      "parents": [
+        "9c258c4"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore(sprint15): /ready healthcheck, DSCP_MIN_PEERS in compose, demo script",
+      "at": "2026-06-11T10:33:44+00:00"
+    },
+    {
+      "sha": "9c258c4",
+      "parents": [
+        "5461f4a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs(claude): update status — sprints 8-14 complete, 113 tests, DSCP_MIN_PEERS env",
+      "at": "2026-06-11T10:27:05+00:00"
+    },
+    {
+      "sha": "5461f4a",
+      "parents": [
+        "cf75c74"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint14): DSCP_MIN_PEERS readiness gate + dscp wait-ready CLI",
+      "at": "2026-06-11T10:26:36+00:00"
+    },
+    {
+      "sha": "cf75c74",
+      "parents": [
+        "79fd64f"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint13): enrich /metrics + fix dashboard field name mismatches",
+      "at": "2026-06-11T10:22:06+00:00"
+    },
+    {
+      "sha": "79fd64f",
+      "parents": [
+        "fd0ce90"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs(claude): update status — sprints 8-12 complete, 110 tests, 25 sources",
+      "at": "2026-06-11T10:18:06+00:00"
+    },
+    {
+      "sha": "fd0ce90",
+      "parents": [
+        "5b1df87"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint12): GET /ready readiness probe + AppState.readiness tracking",
+      "at": "2026-06-11T10:17:40+00:00"
+    },
+    {
+      "sha": "5b1df87",
+      "parents": [
+        "1aafeec"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint11): GET /models endpoint + dscp models CLI + peer routing scores",
+      "at": "2026-06-11T10:16:35+00:00"
+    },
+    {
+      "sha": "1aafeec",
+      "parents": [
+        "510c933"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint10): PeerTracker — latency+reliability scoring for peer routing",
+      "at": "2026-06-11T10:15:08+00:00"
+    },
+    {
+      "sha": "510c933",
+      "parents": [
+        "c559cc7"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs(claude): update status — sprints 7B/8/9 complete, 95 tests, 24 sources",
+      "at": "2026-06-11T10:11:49+00:00"
+    },
+    {
+      "sha": "c559cc7",
+      "parents": [
+        "802b7a7"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint9): dscp client CLI — status, peers, metrics, infer [--stream]",
+      "at": "2026-06-11T10:11:11+00:00"
+    },
+    {
+      "sha": "802b7a7",
+      "parents": [
+        "a8f93c2"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(sprint8): SSE token streaming via POST /inference/stream",
+      "at": "2026-06-11T10:08:28+00:00"
+    },
+    {
+      "sha": "a8f93c2",
+      "parents": [
+        "7b738f2"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(api): graceful /node/stop + WebSocket /ws/metrics test",
+      "at": "2026-06-11T09:59:38+00:00"
+    },
+    {
+      "sha": "7b738f2",
+      "parents": [
+        "75db8f5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs(claude): update status — sprint 6/7 complete, 83 tests, lint+types clean",
+      "at": "2026-06-11T09:50:57+00:00"
+    },
+    {
+      "sha": "75db8f5",
+      "parents": [
+        "cb8f916"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore(types): fix all mypy strict errors — 0 issues in 23 files",
+      "at": "2026-06-11T09:50:34+00:00"
+    },
     {
       "sha": "cb8f916",
       "parents": [
         "dc80b6e"
       ],
-      "refs": [
-        "master"
-      ],
+      "refs": [],
       "author": "ToniBirat7",
       "subject": "chore(lint): fix all ruff warnings — 33 auto-fixed + 4 manual",
       "at": "2026-06-11T09:46:19+00:00"
@@ -718,272 +989,6 @@
       "author": "ToniBirat7",
       "subject": "chore(research): scaffold .wiki-branch-tensor-transport — domain SCHEMA + synthesis placeholder",
       "at": "2026-06-11T06:06:49+00:00"
-    },
-    {
-      "sha": "7bd689e",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/quantization"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-quantization — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:06:45+00:00"
-    },
-    {
-      "sha": "b3b25ee",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/p2p-networking"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-p2p-networking — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:06:42+00:00"
-    },
-    {
-      "sha": "018b7e8",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/hardware-benchmarks"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-hardware-benchmarks — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:06:38+00:00"
-    },
-    {
-      "sha": "3e6acb3",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/pipeline-parallelism"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-pipeline-parallelism — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:06:34+00:00"
-    },
-    {
-      "sha": "d7cca71",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/prior-art"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-prior-art — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:06:30+00:00"
-    },
-    {
-      "sha": "06614a4",
-      "parents": [
-        "1565f18"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): commit tracked .pulse/ project state",
-      "at": "2026-06-10T18:15:08+00:00"
-    },
-    {
-      "sha": "1565f18",
-      "parents": [
-        "8e76bef"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): track .pulse/ project state",
-      "at": "2026-06-10T09:31:40+00:00"
-    },
-    {
-      "sha": "8e76bef",
-      "parents": [
-        "0be8b5b"
-      ],
-      "refs": [
-        "origin/master",
-        "origin/HEAD"
-      ],
-      "author": "ToniBirat7",
-      "subject": "feat: claude begin",
-      "at": "2026-05-15T10:05:44+00:00"
-    },
-    {
-      "sha": "0be8b5b",
-      "parents": [
-        "fa9ed46",
-        "3567763"
-      ],
-      "refs": [],
-      "author": "Birat Gautam",
-      "subject": "Merge pull request #8 from ToniBirat7/copilot/create-detailed-readme-file",
-      "at": "2026-05-14T06:00:22+00:00"
-    },
-    {
-      "sha": "3567763",
-      "parents": [
-        "2de3d8b"
-      ],
-      "refs": [
-        "origin/copilot/create-detailed-readme-file"
-      ],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: simplify license and white paper notes",
-      "at": "2026-05-14T05:58:53+00:00"
-    },
-    {
-      "sha": "2de3d8b",
-      "parents": [
-        "e897aaf"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: clarify unlicensed status",
-      "at": "2026-05-14T05:58:24+00:00"
-    },
-    {
-      "sha": "e897aaf",
-      "parents": [
-        "08bb1c6"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: note exact white paper filename",
-      "at": "2026-05-14T05:58:02+00:00"
-    },
-    {
-      "sha": "08bb1c6",
-      "parents": [
-        "febe312"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: clarify license status",
-      "at": "2026-05-14T05:57:36+00:00"
-    },
-    {
-      "sha": "febe312",
-      "parents": [
-        "1df4539"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: simplify documentation and license wording",
-      "at": "2026-05-14T05:57:10+00:00"
-    },
-    {
-      "sha": "1df4539",
-      "parents": [
-        "2701864"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: clarify documentation availability and license note",
-      "at": "2026-05-14T05:56:46+00:00"
-    },
-    {
-      "sha": "2701864",
-      "parents": [
-        "4878e85"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: clarify documentation and license status",
-      "at": "2026-05-14T05:56:22+00:00"
-    },
-    {
-      "sha": "4878e85",
-      "parents": [
-        "4b809bf"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: streamline README overview text",
-      "at": "2026-05-14T05:55:50+00:00"
-    },
-    {
-      "sha": "4b809bf",
-      "parents": [
-        "f3dcedb"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: clarify project naming and frontend stack",
-      "at": "2026-05-14T05:55:25+00:00"
-    },
-    {
-      "sha": "f3dcedb",
-      "parents": [
-        "d5393f4"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: simplify README notes",
-      "at": "2026-05-14T05:54:57+00:00"
-    },
-    {
-      "sha": "d5393f4",
-      "parents": [
-        "75c7479"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: refine README notes for clarity",
-      "at": "2026-05-14T05:54:34+00:00"
-    },
-    {
-      "sha": "75c7479",
-      "parents": [
-        "85840b1"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: clarify frontend framework and path notation",
-      "at": "2026-05-14T05:54:09+00:00"
-    },
-    {
-      "sha": "85840b1",
-      "parents": [
-        "4ce5710"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: clarify secondary peer install path",
-      "at": "2026-05-14T05:53:43+00:00"
-    },
-    {
-      "sha": "4ce5710",
-      "parents": [
-        "fa9ed46"
-      ],
-      "refs": [],
-      "author": "copilot-swe-agent[bot]",
-      "subject": "docs: rewrite root README with project overview",
-      "at": "2026-05-14T05:53:14+00:00"
-    },
-    {
-      "sha": "fa9ed46",
-      "parents": [
-        "b756a01"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore: minor update",
-      "at": "2026-04-07T10:02:19+00:00"
-    },
-    {
-      "sha": "b756a01",
-      "parents": [
-        "8573eb7"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore: minor update",
-      "at": "2026-04-07T09:57:57+00:00"
     }
   ]
 }

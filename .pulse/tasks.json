@@ -140,6 +140,56 @@
       "createdAt": "2026-06-11T06:43:51.022927+00:00",
       "updatedAt": "2026-06-11T06:43:51.022928+00:00",
       "note": null
+    },
+    {
+      "id": "m:push-46-local-commits-to-origin-master-user-appr",
+      "title": "Push 46 local commits to origin/master (user approval needed)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T10:56:09.483608+00:00",
+      "updatedAt": "2026-06-11T10:56:09.483618+00:00",
+      "note": null
+    },
+    {
+      "id": "m:real-2-node-gpu-integration-test-dscp-gpu-test-1",
+      "title": "Real 2-node GPU integration test (DSCP_GPU_TEST=1)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T10:56:09.483630+00:00",
+      "updatedAt": "2026-06-11T10:56:09.483632+00:00",
+      "note": null
+    },
+    {
+      "id": "m:phase-2-grpc-tensor-transport-replace-base64-res",
+      "title": "Phase 2: gRPC tensor transport (replace base64 REST)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T10:56:09.483640+00:00",
+      "updatedAt": "2026-06-11T10:56:09.483642+00:00",
+      "note": null
+    },
+    {
+      "id": "m:phase-2-activation-caching-petals-approach",
+      "title": "Phase 2: activation caching (Petals approach)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T10:56:09.483647+00:00",
+      "updatedAt": "2026-06-11T10:56:09.483648+00:00",
+      "note": null
+    },
+    {
+      "id": "m:phase-2-on-chain-credit-settlement",
+      "title": "Phase 2: on-chain credit settlement",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-11T10:56:09.483653+00:00",
+      "updatedAt": "2026-06-11T10:56:09.483655+00:00",
+      "note": null
     }
   ]
 }

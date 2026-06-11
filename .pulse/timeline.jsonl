@@ -48,3 +48,29 @@
 {"id": "commit:27072e0", "type": "commit", "at": "2026-06-11T09:26:18+00:00", "summary": "feat(sprint6b): request-level peer routing in dispatcher"}
 {"id": "commit:dc80b6e", "type": "commit", "at": "2026-06-11T09:43:15+00:00", "summary": "feat(sprint7): DHT directory-based peer discovery + remote_peers in inference"}
 {"id": "commit:cb8f916", "type": "commit", "at": "2026-06-11T09:46:19+00:00", "summary": "chore(lint): fix all ruff warnings — 33 auto-fixed + 4 manual"}
+{"id": "commit:7b738f2", "type": "commit", "at": "2026-06-11T09:50:57+00:00", "summary": "docs(claude): update status — sprint 6/7 complete, 83 tests, lint+types clean"}
+{"id": "commit:75db8f5", "type": "commit", "at": "2026-06-11T09:50:34+00:00", "summary": "chore(types): fix all mypy strict errors — 0 issues in 23 files"}
+{"id": "commit:a8f93c2", "type": "commit", "at": "2026-06-11T09:59:38+00:00", "summary": "feat(api): graceful /node/stop + WebSocket /ws/metrics test"}
+{"id": "commit:802b7a7", "type": "commit", "at": "2026-06-11T10:08:28+00:00", "summary": "feat(sprint8): SSE token streaming via POST /inference/stream"}
+{"id": "commit:c559cc7", "type": "commit", "at": "2026-06-11T10:11:11+00:00", "summary": "feat(sprint9): dscp client CLI — status, peers, metrics, infer [--stream]"}
+{"id": "commit:510c933", "type": "commit", "at": "2026-06-11T10:11:49+00:00", "summary": "docs(claude): update status — sprints 7B/8/9 complete, 95 tests, 24 sources"}
+{"id": "commit:1aafeec", "type": "commit", "at": "2026-06-11T10:15:08+00:00", "summary": "feat(sprint10): PeerTracker — latency+reliability scoring for peer routing"}
+{"id": "commit:5b1df87", "type": "commit", "at": "2026-06-11T10:16:35+00:00", "summary": "feat(sprint11): GET /models endpoint + dscp models CLI + peer routing scores"}
+{"id": "commit:79fd64f", "type": "commit", "at": "2026-06-11T10:18:06+00:00", "summary": "docs(claude): update status — sprints 8-12 complete, 110 tests, 25 sources"}
+{"id": "commit:fd0ce90", "type": "commit", "at": "2026-06-11T10:17:40+00:00", "summary": "feat(sprint12): GET /ready readiness probe + AppState.readiness tracking"}
+{"id": "commit:cf75c74", "type": "commit", "at": "2026-06-11T10:22:06+00:00", "summary": "feat(sprint13): enrich /metrics + fix dashboard field name mismatches"}
+{"id": "commit:9c258c4", "type": "commit", "at": "2026-06-11T10:27:05+00:00", "summary": "docs(claude): update status — sprints 8-14 complete, 113 tests, DSCP_MIN_PEERS env"}
+{"id": "commit:5461f4a", "type": "commit", "at": "2026-06-11T10:26:36+00:00", "summary": "feat(sprint14): DSCP_MIN_PEERS readiness gate + dscp wait-ready CLI"}
+{"id": "commit:8ad3fd9", "type": "commit", "at": "2026-06-11T10:33:44+00:00", "summary": "chore(sprint15): /ready healthcheck, DSCP_MIN_PEERS in compose, demo script"}
+{"id": "commit:0acfbc0", "type": "commit", "at": "2026-06-11T10:36:01+00:00", "summary": "feat(sprint16): /live probe, dscp credits CLI, stop_node SIGTERM, stream readiness"}
+{"id": "commit:4325566", "type": "commit", "at": "2026-06-11T10:39:03+00:00", "summary": "feat(sprint17): Retry-After headers, X-Request-ID, concurrent task cap"}
+{"id": "commit:791f3b7", "type": "commit", "at": "2026-06-11T10:40:56+00:00", "summary": "test: add config coverage for max_concurrent_tasks, min_peers, rate limit defaults"}
+{"id": "commit:fd47b1a", "type": "commit", "at": "2026-06-11T10:40:18+00:00", "summary": "docs(sprint18): update .env.example, docker-compose, CLAUDE.md for sprints 15-17"}
+{"id": "commit:6f7e877", "type": "commit", "at": "2026-06-11T10:42:53+00:00", "summary": "feat(sprint19): SSE error events, dscp node-stop CLI, max_tokens validation"}
+{"id": "commit:1700e25", "type": "commit", "at": "2026-06-11T10:48:11+00:00", "summary": "feat(sprint20): dashboard credits, WS reconnect, fix next.config + Dockerfile"}
+{"id": "commit:8c60fa6", "type": "commit", "at": "2026-06-11T10:51:13+00:00", "summary": "fix(cli): dscp status shows readiness state instead of model_loaded bool"}
+{"id": "commit:f513ffe", "type": "commit", "at": "2026-06-11T10:50:26+00:00", "summary": "feat(sprint21): Prometheus metrics endpoint, /health readiness field"}
+{"id": "commit:e1a35a8", "type": "commit", "at": "2026-06-11T10:51:57+00:00", "summary": "fix: add concurrent task cap to /inference/stream (parity with /inference)"}
+{"id": "commit:da061c8", "type": "commit", "at": "2026-06-11T10:53:51+00:00", "summary": "fix: rate limit by IP fallback when caller_node_id is empty"}
+{"id": "commit:6218968", "type": "commit", "at": "2026-06-11T10:54:23+00:00", "summary": "docs(claude): update status — sprints 18-21 complete, 127 tests, full API surface documented"}
+{"id": "ci:default:6218968:failure", "type": "ci", "at": "2026-06-11T10:56:09.484098+00:00", "summary": "CI failure on master"}
