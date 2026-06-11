@@ -183,11 +183,15 @@ def _infer(args: argparse.Namespace) -> None:
 # ── entry point ──────────────────────────────────────────────────────────────
 
 
+_VERSION = "0.1.0"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="dscp",
         description="DSCP client — talk to a running daemon node",
     )
+    parser.add_argument("--version", action="version", version=f"dscp {_VERSION}")
     parser.add_argument(
         "--url",
         default=_DEFAULT_URL,
