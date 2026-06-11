@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     # Rate limiting / timeouts
     max_requests_per_minute: int = 60  # per caller_node_id; 0 = unlimited
     inference_timeout_s: float = 120.0  # server-side wall-clock limit per request
+    # Peer readiness: hold inference requests until at least N peers join (0 = no wait)
+    min_peers: int = 0
 
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"

@@ -109,7 +109,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 quantization=cfg.quantization,
                 cache_dir=cfg.model_cache_dir,
             )
-            _state.readiness = "ready"
+            if cfg.min_peers > 0:
+                _state.readiness = "waiting-for-peers"
+                logger.info("Model loaded; waiting for %d peer(s) before accepting requests", cfg.min_peers)
+            else:
+                _state.readiness = "ready"
         except Exception as exc:
             _state.readiness = f"error:{exc}"
             logger.error("Model load failed: %s", exc)
@@ -117,7 +121,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _state.readiness = "ready"
 
     peer_refresh_task = asyncio.create_task(
-        _peer_refresh_loop(cfg.node_id, cfg.network_id, cfg.trusted_peers or None)
+        _peer_refresh_loop(cfg.node_id, cfg.network_id, cfg.trusted_peers or None, cfg.min_peers)
     )
 
     yield
@@ -139,6 +143,7 @@ async def _peer_refresh_loop(
     local_node_id: str,
     network_id: str,
     trusted_peers: list[str] | None,
+    min_peers: int = 0,
 ) -> None:
     """Refresh _state.remote_peers from DHT directory every 30 seconds."""
     while True:
@@ -155,6 +160,18 @@ async def _peer_refresh_loop(
             if _state.remote_peers:
                 logger.info(
                     "Peer discovery: %d remote peer(s) available", len(_state.remote_peers)
+                )
+            # Unblock inference when min_peers threshold is met
+            if (
+                min_peers > 0
+                and _state.readiness == "waiting-for-peers"
+                and len(_state.remote_peers) >= min_peers
+            ):
+                _state.readiness = "ready"
+                logger.info(
+                    "Min peers reached (%d/%d) — node is now ready",
+                    len(_state.remote_peers),
+                    min_peers,
                 )
         except Exception as exc:
             logger.warning("Peer refresh error: %s", exc)
@@ -317,6 +334,8 @@ def create_app() -> FastAPI:
                 detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
             )
 
+        if _state.readiness != "ready":
+            raise HTTPException(status_code=503, detail=f"Node not ready: {_state.readiness}")
         if _state.dispatcher is None or _state.model is None:
             raise HTTPException(status_code=503, detail="Model not loaded")
 

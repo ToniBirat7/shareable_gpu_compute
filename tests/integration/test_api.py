@@ -18,8 +18,9 @@ def _no_model_env(monkeypatch):
     # across tests. Reset mutable state here to prevent test pollution.
     from daemon.api.server import _state
     _state.rate_limiter = None
-    _state.readiness = "starting"
+    _state.readiness = "ready"
     yield
+    _state.readiness = "ready"
     get_settings.cache_clear()
 
 
@@ -281,6 +282,17 @@ async def test_models_lists_supported(client):
     for m in data["models"]:
         assert "total_layers" in m
         assert "min_vram_gb" in m
+
+
+async def test_inference_waiting_for_peers_returns_503(client):
+    from daemon.api.server import _state
+    _state.readiness = "waiting-for-peers"
+    resp = await client.post(
+        "/inference",
+        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+    )
+    assert resp.status_code == 503
+    assert "waiting-for-peers" in resp.json()["detail"]
 
 
 async def test_inference_stream_no_model_returns_503(client):

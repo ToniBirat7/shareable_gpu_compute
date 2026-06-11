@@ -84,6 +84,31 @@ def _models(args: argparse.Namespace) -> None:
         )
 
 
+def _wait_ready(args: argparse.Namespace) -> None:
+    """Poll GET /ready until 200 or timeout. Exits 0 on ready, 1 on timeout."""
+    import time as _time
+
+    deadline = _time.monotonic() + args.timeout
+    interval = args.interval
+    url = f"{_base(args)}/ready"
+
+    while _time.monotonic() < deadline:
+        try:
+            resp = httpx.get(url, timeout=min(interval, 5.0))
+            if resp.status_code == 200:
+                print(f"ready ({resp.json().get('status', 'ok')})")
+                return
+            status = resp.json().get("status", "?")
+        except Exception as exc:
+            status = str(exc)
+
+        remaining = round(deadline - _time.monotonic())
+        print(f"not ready ({status}) — retrying ({remaining}s left)", file=sys.stderr)
+        _time.sleep(interval)
+
+    _die(f"timed out after {args.timeout}s waiting for {url}")
+
+
 def _infer(args: argparse.Namespace) -> None:
     payload = {
         "prompt": args.prompt,
@@ -145,6 +170,10 @@ def main() -> None:
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
     sub.add_parser("models", help="List supported models and load status")
 
+    p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
+    p_wait.add_argument("--timeout", type=float, default=120.0, help="Max seconds to wait (default: 120)")
+    p_wait.add_argument("--interval", type=float, default=2.0, help="Poll interval in seconds (default: 2)")
+
     p_infer = sub.add_parser("infer", help="Run inference against a loaded model")
     p_infer.add_argument("prompt", help="Input prompt")
     p_infer.add_argument(
@@ -166,6 +195,7 @@ def main() -> None:
         "peers": _peers,
         "metrics": _metrics,
         "models": _models,
+        "wait-ready": _wait_ready,
         "infer": _infer,
     }
     dispatch[args.command](args)

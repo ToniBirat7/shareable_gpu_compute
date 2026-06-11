@@ -100,6 +100,32 @@ def test_metrics_shows_gpu_stats():
 
 # ── infer ────────────────────────────────────────────────────────────────────
 
+def test_wait_ready_succeeds_when_ready():
+    def fake_get(url, timeout=None):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"status": "ready"}
+        return resp
+
+    with patch("httpx.get", side_effect=fake_get):
+        out, _ = _run("wait-ready", "--timeout", "5")
+
+    assert "ready" in out
+
+
+def test_wait_ready_times_out():
+    def fake_get(url, timeout=None):
+        resp = MagicMock()
+        resp.status_code = 503
+        resp.json.return_value = {"status": "loading"}
+        return resp
+
+    with patch("httpx.get", side_effect=fake_get):
+        _, err = _run("wait-ready", "--timeout", "1", "--interval", "0.1")
+
+    assert "error" in err.lower() or "timed out" in err.lower()
+
+
 def test_models_lists_entries():
     data = {
         "configured": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
