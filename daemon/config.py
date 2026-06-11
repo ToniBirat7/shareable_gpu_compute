@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     # Storage
     db_path: Path = Path("./dscp_ledger.db")
 
+    # Incentives
+    price_per_gpu_second: float = 0.001  # DSCP credits earned per GPU-second served
+
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 

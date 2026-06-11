@@ -14,7 +14,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from daemon.accounting.ledger import get_total_credits, init_ledger, record_task
+from daemon.accounting.ledger import (
+    get_credit_statement,
+    get_credits_by_caller,
+    get_total_credits,
+    init_ledger,
+    record_task,
+)
 from daemon.config import Settings, get_settings
 from daemon.node.hardware import HardwareProfile, get_hardware_profile, refresh_gpu_stats
 from daemon.node.heartbeat import start_heartbeat
@@ -157,6 +163,16 @@ def create_app() -> FastAPI:
         )
         return {"count": len(peer_list), "peers": peer_list}
 
+    @app.get("/credits")
+    async def credits(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        return {
+            "node_id": cfg.node_id,
+            "total_credits": get_total_credits(cfg.db_path),
+            "price_per_gpu_second": cfg.price_per_gpu_second,
+            "statement": get_credit_statement(cfg.db_path),
+            "by_caller": get_credits_by_caller(cfg.db_path),
+        }
+
     @app.post("/inference", response_model=InferenceResponse)
     async def inference(
         req: InferenceRequest, cfg: Settings = Depends(get_settings)
@@ -195,6 +211,8 @@ def create_app() -> FastAPI:
             db_path=cfg.db_path,
             output_hash=result.output_hash or None,
             spot_check_passed=result.spot_check_passed,
+            caller_node_id=req.caller_node_id or None,
+            price_per_gpu_second=cfg.price_per_gpu_second,
         )
         return InferenceResponse(
             text=result.text,

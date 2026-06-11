@@ -63,6 +63,19 @@ async def test_peers(client):
     assert isinstance(body["peers"], list)
 
 
+async def test_credits(client):
+    resp = await client.get("/credits")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "node_id" in data
+    assert "total_credits" in data
+    assert "price_per_gpu_second" in data
+    assert isinstance(data["statement"], list)
+    assert isinstance(data["by_caller"], list)
+    assert data["total_credits"] >= 0
+    assert data["price_per_gpu_second"] > 0
+
+
 async def test_inference_no_model_returns_503(client):
     resp = await client.post(
         "/inference",
