@@ -10,6 +10,7 @@ class HardwareProfile(BaseModel):
     vram_free_gb: float
     gpu_utilization_pct: float
     cpu_cores: int
+    cpu_utilization_pct: float
     ram_total_gb: float
     ram_free_gb: float
     cuda_version: str | None
@@ -50,12 +51,15 @@ def get_hardware_profile() -> HardwareProfile:
     except Exception:
         pass
 
+    cpu_util = round(psutil.cpu_percent(interval=None), 1)
+
     return HardwareProfile(
         gpu_name=gpu_name,
         vram_total_gb=vram_total,
         vram_free_gb=vram_free,
         gpu_utilization_pct=gpu_util,
         cpu_cores=cpu_cores,
+        cpu_utilization_pct=cpu_util,
         ram_total_gb=round(vm.total / 1e9, 2),
         ram_free_gb=round(vm.available / 1e9, 2),
         cuda_version=cuda_version,

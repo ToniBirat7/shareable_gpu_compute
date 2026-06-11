@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from daemon.accounting.ledger import (
     get_credit_statement,
     get_credits_by_caller,
+    get_task_count,
     get_total_credits,
     init_ledger,
     record_task,
@@ -223,8 +224,15 @@ def create_app() -> FastAPI:
         gpu_utilization_pct: float
         vram_used_gb: float
         vram_free_gb: float
+        vram_total_gb: float
+        cpu_utilization_pct: float
+        cpu_cores: int
+        ram_used_gb: float
+        ram_total_gb: float
         active_tasks: int
+        total_tasks: int
         total_credits: float
+        readiness: str
 
     @app.get("/metrics", response_model=MetricsResponse)
     async def metrics(cfg: Settings = Depends(get_settings)) -> MetricsResponse:
@@ -234,8 +242,15 @@ def create_app() -> FastAPI:
             gpu_utilization_pct=hw.gpu_utilization_pct,
             vram_used_gb=round(hw.vram_total_gb - hw.vram_free_gb, 2),
             vram_free_gb=hw.vram_free_gb,
+            vram_total_gb=hw.vram_total_gb,
+            cpu_utilization_pct=hw.cpu_utilization_pct,
+            cpu_cores=hw.cpu_cores,
+            ram_used_gb=round(hw.ram_total_gb - hw.ram_free_gb, 2),
+            ram_total_gb=hw.ram_total_gb,
             active_tasks=_state.active_tasks,
+            total_tasks=get_task_count(cfg.db_path),
             total_credits=get_total_credits(cfg.db_path),
+            readiness=_state.readiness,
         )
 
     @app.get("/peers")

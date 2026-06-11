@@ -6,7 +6,7 @@ import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "rec
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 
 interface WsMetric {
-  gpu_util_pct: number;
+  gpu_utilization_pct: number;
   vram_used_gb: number;
   ts: number;
 }
@@ -26,7 +26,7 @@ export function GpuSparkline({ daemonUrl }: { daemonUrl: string }) {
         try {
           const msg = JSON.parse(ev.data as string) as Partial<WsMetric>;
           buf.push({
-            gpu_util_pct: msg.gpu_util_pct ?? 0,
+            gpu_utilization_pct: msg.gpu_utilization_pct ?? 0,
             vram_used_gb: msg.vram_used_gb ?? 0,
             ts: Date.now(),
           });
@@ -75,7 +75,7 @@ export function GpuSparkline({ daemonUrl }: { daemonUrl: string }) {
               />
               <Area
                 type="monotone"
-                dataKey="gpu_util_pct"
+                dataKey="gpu_utilization_pct"
                 stroke="hsl(var(--primary))"
                 fill="url(#gpuGrad)"
                 strokeWidth={1.5}

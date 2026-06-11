@@ -6,16 +6,25 @@ import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 
 interface Metrics {
-  node_id: string;
-  uptime_seconds: number;
-  active_tasks: number;
-  total_tasks: number;
-  gpu_util_pct: number;
+  gpu_utilization_pct: number;
   vram_used_gb: number;
+  vram_free_gb: number;
   vram_total_gb: number;
-  cpu_util_pct: number;
+  cpu_utilization_pct: number;
+  cpu_cores: number;
   ram_used_gb: number;
   ram_total_gb: number;
+  active_tasks: number;
+  total_tasks: number;
+  total_credits: number;
+  readiness: string;
+}
+
+interface Health {
+  node_id: string;
+  uptime_seconds: number;
+  role: string;
+  model_loaded: boolean;
 }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -34,6 +43,9 @@ export function NodeCard({ daemonUrl }: { daemonUrl: string }) {
   const { data, error } = useSWR<Metrics>(`${daemonUrl}/metrics`, fetcher, {
     refreshInterval: 2000,
   });
+  const { data: health } = useSWR<Health>(`${daemonUrl}/health`, fetcher, {
+    refreshInterval: 10000,
+  });
 
   const online = !error && !!data;
 
@@ -42,20 +54,24 @@ export function NodeCard({ daemonUrl }: { daemonUrl: string }) {
       <CardHeader className="flex flex-row items-center justify-between pb-2">
         <CardTitle className="text-base">Node Status</CardTitle>
         <Badge variant={online ? "default" : "destructive"}>
-          {online ? "online" : "offline"}
+          {online ? data?.readiness ?? "online" : "offline"}
         </Badge>
       </CardHeader>
       <CardContent className="space-y-4">
         {data ? (
           <>
-            <div className="text-xs text-muted-foreground font-mono truncate">
-              {data.node_id}
-            </div>
+            {health && (
+              <div className="text-xs text-muted-foreground font-mono truncate">
+                {health.node_id}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-4 text-sm">
               <div>
                 <p className="text-muted-foreground text-xs mb-1">Uptime</p>
-                <p className="font-medium">{uptimeStr(data.uptime_seconds)}</p>
+                <p className="font-medium">
+                  {health ? uptimeStr(health.uptime_seconds) : "—"}
+                </p>
               </div>
               <div>
                 <p className="text-muted-foreground text-xs mb-1">Tasks</p>
@@ -68,9 +84,9 @@ export function NodeCard({ daemonUrl }: { daemonUrl: string }) {
             <div className="space-y-2">
               <div className="flex justify-between text-xs">
                 <span className="text-muted-foreground">GPU</span>
-                <span>{fmt(data.gpu_util_pct)}%</span>
+                <span>{fmt(data.gpu_utilization_pct)}%</span>
               </div>
-              <Progress value={data.gpu_util_pct} />
+              <Progress value={data.gpu_utilization_pct} />
             </div>
 
             <div className="space-y-2">
@@ -88,9 +104,9 @@ export function NodeCard({ daemonUrl }: { daemonUrl: string }) {
             <div className="space-y-2">
               <div className="flex justify-between text-xs">
                 <span className="text-muted-foreground">CPU</span>
-                <span>{fmt(data.cpu_util_pct)}%</span>
+                <span>{fmt(data.cpu_utilization_pct)}%</span>
               </div>
-              <Progress value={data.cpu_util_pct} />
+              <Progress value={data.cpu_utilization_pct} />
             </div>
 
             <div className="space-y-2">

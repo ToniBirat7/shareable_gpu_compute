@@ -76,6 +76,11 @@ def get_total_credits(db_path: Path) -> float:
         return round(sum(r.credits_earned for r in records), 6)
 
 
+def get_task_count(db_path: Path) -> int:
+    with Session(_get_engine(db_path)) as session:
+        return len(session.exec(select(TaskRecord)).all())
+
+
 def get_task_history(db_path: Path, limit: int = 50) -> list[TaskRecord]:
     with Session(_get_engine(db_path)) as session:
         statement = (
