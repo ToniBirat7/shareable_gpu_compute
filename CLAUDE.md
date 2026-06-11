@@ -16,6 +16,7 @@ Next.js 14 · TypeScript 5 · Tailwind CSS · shadcn/ui · SWR · Recharts
 - `docker compose up daemon-bootstrap`: Start bootstrap node (DHT + API on port 8000)
 - `docker compose up daemon-peer`: Start peer node (API on port 8001, joins bootstrap)
 - `docker compose up`: Full 2-node pipeline stack (requires 2× GPU + NVIDIA Container Toolkit)
+- `docker compose up dashboard`: Start Next.js dashboard on port 3000 (no GPU needed)
 
 **Prerequisites for GPU services:** NVIDIA Container Toolkit installed on host (`nvidia-smi` must work).
 **No local Python/Node deps needed** — everything runs inside Docker.
@@ -143,19 +144,23 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - CI pipeline (.github/workflows/ci.yml), pre-commit (ruff + ruff-format)
 - Research phase: 10 domain wikis + feasibility report + 7 ADRs + roadmap
 
-**Ready to start (Phase 1 Core):**
-- Sprint 1: Apply 3 bug fixes (registry.py, fault.py, sandbox.py) — ~1 hour
-- Sprint 2: Wire /inference endpoint (issues #7/#8) — use `/inference-pipeline` skill
-- Sprint 3: Integration test 2-node TinyLlama (issue #16)
-- Sprint 4: Next.js dashboard/ (issue #13) — use `/dashboard-ux` patterns from wiki
+**Done (Phase 1 Core — June 2026):**
+- Sprint 1: 3 bug fixes applied (registry.py NAT relay, fault.py coroutine leak, sandbox.py Tier 1)
+- Sprint 2: /inference endpoint wired (real model dispatch via Dispatcher)
+- Sprint 3: Integration tests (24 passing, 1 skipped — GPU hardware)
+- Docker: multi-stage Dockerfile (test ~300MB, runtime ~5GB), docker-compose, CI updated
+- Sprint 4: Next.js 14 dashboard (NodeCard + GpuSparkline + PeerList, dark mode, standalone Docker)
 
-**Not Started:**
+**Ready to start:**
+- Sprint 5: Ledger spot-check (extend TaskRecord with output_hash + 5% re-execution)
 - Private peer discovery, wallet/incentives, public beta
+
+**Dashboard layout:** NodeCard (SWR 2s → /metrics) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
 
 ## Gotchas
 - `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
 - `get_settings()` is `lru_cache`'d — env vars must be set before first import.
-- `/inference` is a stub; full pipeline dispatch arrives in issues #7/#8.
+- `/inference` wired in Sprint 2; `DSCP_LOAD_MODEL=0` skips GPU load in tests.
 - Old `src/` directory is the pre-migration skeleton; safe to remove after verification.
 - `tool.uv.dev-dependencies` is deprecated; move to `dependency-groups.dev` in future.
 

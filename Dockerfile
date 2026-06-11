@@ -2,8 +2,8 @@
 #
 # Two build targets:
 #
-#   test    — python:3.11-slim, CPU torch (PyPI), all dev deps.
-#             No GPU required. Used by CI and `docker compose run --rm test`.
+#   test    — python:3.11-slim, core + dev deps only (no torch/hivemind/transformers).
+#             No ML packages; no GPU required. Used by CI and `docker compose run --rm test`.
 #
 #   runtime — python:3.11-slim, CUDA torch (pytorch-cu124 via uv.lock).
 #             Requires NVIDIA Container Toolkit + `--gpus all` at runtime.

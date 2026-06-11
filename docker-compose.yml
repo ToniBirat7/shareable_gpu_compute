@@ -9,6 +9,7 @@ name: dscp
 #   docker compose run --rm test          # run all tests (no GPU needed)
 #   docker compose up daemon-bootstrap    # single-node inference
 #   docker compose up                     # 2-node pipeline stack
+#   docker compose up dashboard           # dashboard only (no GPU needed)
 
 services:
   # ── Test runner (no GPU required) ───────────────────────────────────────────
@@ -81,6 +82,23 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+    depends_on:
+      daemon-bootstrap:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── Dashboard (no GPU required) ─────────────────────────────────────────────
+  dashboard:
+    build:
+      context: ./dashboard
+    image: dscp-dashboard
+    ports:
+      - "3000:3000"
+    environment:
+      # server-side rewrite target (Next.js → daemon)
+      DAEMON_URL: http://daemon-bootstrap:8000
+      # browser-side WS / SWR target
+      NEXT_PUBLIC_DAEMON_URL: http://localhost:8000
     depends_on:
       daemon-bootstrap:
         condition: service_healthy

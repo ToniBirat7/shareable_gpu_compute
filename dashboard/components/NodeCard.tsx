@@ -1,0 +1,116 @@
+"use client";
+
+import useSWR from "swr";
+import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { Badge } from "@/components/ui/badge";
+
+interface Metrics {
+  node_id: string;
+  uptime_seconds: number;
+  active_tasks: number;
+  total_tasks: number;
+  gpu_util_pct: number;
+  vram_used_gb: number;
+  vram_total_gb: number;
+  cpu_util_pct: number;
+  ram_used_gb: number;
+  ram_total_gb: number;
+}
+
+const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+function fmt(n: number, decimals = 1) {
+  return n.toFixed(decimals);
+}
+
+function uptimeStr(seconds: number) {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+export function NodeCard({ daemonUrl }: { daemonUrl: string }) {
+  const { data, error } = useSWR<Metrics>(`${daemonUrl}/metrics`, fetcher, {
+    refreshInterval: 2000,
+  });
+
+  const online = !error && !!data;
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between pb-2">
+        <CardTitle className="text-base">Node Status</CardTitle>
+        <Badge variant={online ? "default" : "destructive"}>
+          {online ? "online" : "offline"}
+        </Badge>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {data ? (
+          <>
+            <div className="text-xs text-muted-foreground font-mono truncate">
+              {data.node_id}
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 text-sm">
+              <div>
+                <p className="text-muted-foreground text-xs mb-1">Uptime</p>
+                <p className="font-medium">{uptimeStr(data.uptime_seconds)}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground text-xs mb-1">Tasks</p>
+                <p className="font-medium">
+                  {data.active_tasks} active / {data.total_tasks} total
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">GPU</span>
+                <span>{fmt(data.gpu_util_pct)}%</span>
+              </div>
+              <Progress value={data.gpu_util_pct} />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">VRAM</span>
+                <span>
+                  {fmt(data.vram_used_gb)} / {fmt(data.vram_total_gb)} GB
+                </span>
+              </div>
+              <Progress
+                value={data.vram_total_gb > 0 ? (data.vram_used_gb / data.vram_total_gb) * 100 : 0}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">CPU</span>
+                <span>{fmt(data.cpu_util_pct)}%</span>
+              </div>
+              <Progress value={data.cpu_util_pct} />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">RAM</span>
+                <span>
+                  {fmt(data.ram_used_gb)} / {fmt(data.ram_total_gb)} GB
+                </span>
+              </div>
+              <Progress
+                value={data.ram_total_gb > 0 ? (data.ram_used_gb / data.ram_total_gb) * 100 : 0}
+              />
+            </div>
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {error ? "Cannot reach daemon" : "Loading…"}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

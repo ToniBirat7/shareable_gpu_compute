@@ -43,3 +43,13 @@ jobs:
 
       - name: Integration tests
         run: docker run --rm dscp-test:ci uv run pytest tests/integration/ -v --tb=short
+
+      # Dashboard — verify the Next.js build succeeds (no GPU, no daemon needed).
+      - name: Build dashboard image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./dashboard
+          load: true
+          tags: dscp-dashboard:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
