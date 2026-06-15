@@ -8,7 +8,7 @@ import json as _json
 import logging
 import random
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from threading import Thread
 from typing import Any
@@ -20,6 +20,18 @@ from daemon.scheduler.peer_tracker import PeerTracker
 from daemon.scheduler.pipeline import LayerAllocation, allocate_layers, build_pipeline
 
 _INFER_TIMEOUT = 300.0
+_TOKEN_IDLE_TIMEOUT = 30.0  # max seconds between tokens from a remote SSE stream
+
+
+async def _timeout_aiter(it: AsyncIterator[str], timeout_s: float) -> AsyncGenerator[str, None]:
+    """Yield from async iterator; raise asyncio.TimeoutError if idle > timeout_s."""
+    while True:
+        async with asyncio.timeout(timeout_s):
+            try:
+                item = await it.__anext__()
+            except StopAsyncIteration:
+                return
+        yield item
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +120,7 @@ class Dispatcher:
         }
         async with self._http.stream("POST", f"{api_url}/inference/stream", json=payload) as resp:
             resp.raise_for_status()
-            async for line in resp.aiter_lines():
+            async for line in _timeout_aiter(resp.aiter_lines(), _TOKEN_IDLE_TIMEOUT):
                 if not line.startswith("data: "):
                     continue
                 event: dict[str, object] = _json.loads(line[6:])

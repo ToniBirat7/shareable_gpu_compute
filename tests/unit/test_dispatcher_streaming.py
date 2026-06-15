@@ -116,6 +116,71 @@ async def test_proxy_to_peer_stream_parses_sse():
     assert call_kwargs[1]["json"]["prompt"] == "Hello"
 
 
+async def test_timeout_aiter_raises_on_idle():
+    """_timeout_aiter raises asyncio.TimeoutError when source stalls beyond timeout."""
+    import pytest
+
+    from daemon.scheduler.dispatcher import _timeout_aiter
+
+    async def _slow():
+        yield "first"
+        await asyncio.sleep(9999)  # stall
+        yield "never"
+
+    collected: list[str] = []
+    with pytest.raises((asyncio.TimeoutError, TimeoutError)):
+        async for item in _timeout_aiter(_slow(), 0.01):
+            collected.append(item)
+
+    assert collected == ["first"]
+
+
+async def test_proxy_to_peer_stream_timeout_triggers_fallback():
+    """asyncio.TimeoutError from _proxy_to_peer_stream → dispatch_stream falls back to local."""
+    dispatcher = Dispatcher()
+
+    async def _timeout_stream(*args, **kwargs):
+        if False:
+            yield  # makes it an async generator
+        raise TimeoutError("stalled peer")
+
+    class FakeStreamer:
+        def __iter__(self):
+            yield "fallback"
+
+    fake_xfm = _make_fake_transformers(FakeStreamer())
+    started: list = []
+
+    def _fake_thread(target=None, daemon=False, **_kwargs):
+        t = MagicMock()
+        t.start = lambda: started.append(target)
+        return t
+
+    with (
+        patch.object(dispatcher, "_proxy_to_peer_stream", _timeout_stream),
+        patch.dict(sys.modules, {"transformers": fake_xfm}),
+        patch("daemon.scheduler.dispatcher.Thread", side_effect=_fake_thread),
+    ):
+        gen = dispatcher.dispatch_stream(
+            _make_job(),
+            _fake_model(),
+            _fake_tokenizer(),
+            [LOCAL_PEER, REMOTE_PEER],
+            local_node_id="local",
+        )
+
+        async def drain():
+            task = asyncio.create_task(_collect_stream(gen))
+            await asyncio.sleep(0)
+            if len(started) >= 2:
+                started[1]()
+            return await task
+
+        collected = await drain()
+
+    assert "fallback" in collected
+
+
 async def test_proxy_to_peer_stream_stops_on_done_flag():
     """_proxy_to_peer_stream stops when it receives done=true even if more lines follow."""
     dispatcher = Dispatcher()
