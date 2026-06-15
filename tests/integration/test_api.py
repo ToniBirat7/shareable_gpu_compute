@@ -378,6 +378,26 @@ async def test_models_lists_supported(client):
         assert "min_vram_gb" in m
 
 
+async def test_config_returns_node_settings(client):
+    """GET /config returns sanitized node configuration."""
+    resp = await client.get("/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "node_id" in data
+    assert "network_id" in data
+    assert "model_name" in data
+    assert "quantization" in data
+    assert "max_requests_per_minute" in data
+    assert "max_concurrent_tasks" in data
+    assert "trusted_peers_count" in data
+    assert "bootstrap_peers_count" in data
+    # Sensitive fields must NOT be present
+    assert "bootstrap_peers" not in data
+    assert "trusted_peers" not in data
+    assert "db_path" not in data
+    assert "model_cache_dir" not in data
+
+
 async def test_inference_waiting_for_peers_returns_503(client):
     from daemon.api.server import _state
 

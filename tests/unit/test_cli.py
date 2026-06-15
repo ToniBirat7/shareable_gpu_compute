@@ -224,6 +224,26 @@ def test_credits_shows_totals():
     assert "inference" in out
 
 
+def test_config_prints_settings():
+    data = {
+        "node_id": "node-xyz",
+        "network_id": "dscp-testnet",
+        "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+        "quantization": "4bit",
+        "max_requests_per_minute": 60,
+        "max_concurrent_tasks": 4,
+        "trusted_peers_count": 0,
+        "bootstrap_peers_count": 1,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("config")
+
+    assert "node-xyz" in out
+    assert "dscp-testnet" in out
+    assert "TinyLlama" in out
+    assert "4bit" in out
+
+
 def test_version_flag():
     out, _ = _run("--version")
     assert "dscp" in out

@@ -381,6 +381,27 @@ def create_app() -> FastAPI:
             "models": model_list,
         }
 
+    @app.get("/config")
+    async def config(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """Return sanitized node configuration (no secrets, no private keys)."""
+        return {
+            "node_id": cfg.node_id,
+            "network_id": cfg.network_id,
+            "api_port": cfg.api_port,
+            "port": cfg.port,
+            "model_name": cfg.model_name,
+            "quantization": cfg.quantization,
+            "max_vram_gb": cfg.max_vram_gb,
+            "max_requests_per_minute": cfg.max_requests_per_minute,
+            "max_concurrent_tasks": cfg.max_concurrent_tasks,
+            "inference_timeout_s": cfg.inference_timeout_s,
+            "min_peers": cfg.min_peers,
+            "price_per_gpu_second": cfg.price_per_gpu_second,
+            "log_level": cfg.log_level,
+            "trusted_peers_count": len(cfg.trusted_peers),
+            "bootstrap_peers_count": len(cfg.bootstrap_peers),
+        }
+
     @app.get("/credits")
     async def credits(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         return {
