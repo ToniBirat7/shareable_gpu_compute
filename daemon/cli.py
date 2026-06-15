@@ -216,6 +216,14 @@ def _history(args: argparse.Namespace) -> None:
         for key, val in j.items():
             print(f"{key:<25} {val}")
         return
+    if getattr(args, "export", False):
+        try:
+            resp = httpx.get(f"{_base(args)}/inference/history/export", timeout=_TIMEOUT)
+            resp.raise_for_status()
+        except Exception as exc:
+            _die(str(exc))
+        print(resp.text, end="")
+        return
     try:
         data = (
             httpx.get(f"{_base(args)}/inference/history", params={"limit": args.limit}, timeout=_TIMEOUT)
@@ -396,6 +404,7 @@ def main() -> None:
     p_hist = sub.add_parser("history", help="Show recent inference job history")
     p_hist.add_argument("--limit", type=int, default=20, help="Number of jobs to show (max 100, default 20)")
     p_hist.add_argument("--job-id", dest="job_id", default=None, help="Look up a single job by job_id")
+    p_hist.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")
