@@ -661,6 +661,49 @@ async def test_patch_config_invalid_log_level_returns_422(client):
     assert resp.status_code == 422
 
 
+# ── Sprint 33: DELETE /peers/{node_id} ──────────────────────────────────────
+
+
+async def test_delete_peer_evicts_from_tracker(client):
+    """DELETE /peers/{node_id} removes peer from tracker and returns evicted=True/False."""
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    tracker = PeerTracker()
+    tracker.record_success("peer-to-evict", 50.0)
+    mock_disp.tracker = tracker
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.delete("/peers/peer-to-evict")
+    finally:
+        _state.dispatcher = orig_disp
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["node_id"] == "peer-to-evict"
+    assert data["evicted"] is True
+
+
+async def test_delete_peer_unknown_returns_evicted_false(client):
+    """DELETE /peers/unknown → evicted=False (no history to clear)."""
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    mock_disp.tracker = PeerTracker()
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.delete("/peers/no-history-node")
+    finally:
+        _state.dispatcher = orig_disp
+
+    assert resp.status_code == 200
+    assert resp.json()["evicted"] is False
+
+
 # ── Sprint 30: GET /peers/{node_id} ─────────────────────────────────────────
 
 

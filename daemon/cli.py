@@ -145,6 +145,19 @@ def _peer(args: argparse.Namespace) -> None:
         print(f"{key:<30} {val}")
 
 
+def _peer_evict(args: argparse.Namespace) -> None:
+    try:
+        data = (
+            httpx.delete(f"{_base(args)}/peers/{args.node_id}", timeout=_TIMEOUT)
+            .raise_for_status()
+            .json()
+        )
+    except Exception as exc:
+        _die(str(exc))
+    evicted = data.get("evicted", False)
+    print(f"{'evicted' if evicted else 'not found (no history)'}: {data.get('node_id')}")
+
+
 def _config_set(args: argparse.Namespace) -> None:
     payload: dict[str, Any] = {}
     for kv in args.assignments:
@@ -267,6 +280,11 @@ def main() -> None:
     p_peer = sub.add_parser("peer", help="Show info for a specific peer by node_id")
     p_peer.add_argument("node_id", help="Target peer node_id")
 
+    p_peer_evict = sub.add_parser(
+        "peer-evict", help="Evict a peer from the routing tracker (removes latency/failure history)"
+    )
+    p_peer_evict.add_argument("node_id", help="node_id to evict")
+
     p_cfg_set = sub.add_parser(
         "config-set", help="Live-update tunable node settings (key=value pairs)"
     )
@@ -311,6 +329,7 @@ def main() -> None:
         "config-set": _config_set,
         "node-stop": _node_stop,
         "peer": _peer,
+        "peer-evict": _peer_evict,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }

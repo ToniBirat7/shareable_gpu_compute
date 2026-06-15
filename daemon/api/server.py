@@ -389,6 +389,17 @@ def create_app() -> FastAPI:
             peer["routing_score"] = round(_state.dispatcher.tracker.score(peer), 3)
         return peer
 
+    @app.delete("/peers/{node_id}")
+    async def evict_peer(node_id: str) -> dict[str, Any]:
+        """Evict a peer from the routing tracker (removes latency/failure history).
+
+        The peer may be re-discovered and re-scored on the next DHT refresh.
+        """
+        if _state.dispatcher is None:
+            raise HTTPException(status_code=503, detail="Dispatcher not initialised")
+        evicted = _state.dispatcher.tracker.evict(node_id)
+        return {"node_id": node_id, "evicted": evicted}
+
     @app.get("/models")
     async def models(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         from daemon.models.loader import SUPPORTED_MODELS

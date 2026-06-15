@@ -52,6 +52,13 @@ class PeerTracker:
         """Return peers ordered from highest to lowest score."""
         return sorted(peers, key=self.score, reverse=True)
 
+    def evict(self, node_id: str) -> bool:
+        """Remove all history for node_id. Returns True if it existed."""
+        had = node_id in self._latencies or node_id in self._failures
+        self._latencies.pop(node_id, None)
+        self._failures.pop(node_id, None)
+        return had
+
     def best_remote(
         self,
         peers: list[dict[str, Any]],

@@ -301,6 +301,14 @@ def test_config_set_updates_and_prints():
     assert "8" in out
 
 
+def test_peer_evict_prints_result():
+    data = {"node_id": "peer-abc", "evicted": True}
+    with patch("httpx.delete", return_value=_mock_response(data)):
+        out, _ = _run("peer-evict", "peer-abc")
+    assert "evicted" in out
+    assert "peer-abc" in out
+
+
 def test_config_set_invalid_assignment_exits():
     _, err = _run("config-set", "badvalue", capture_stderr=True)
     assert "error" in err or "invalid" in err

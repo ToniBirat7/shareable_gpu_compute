@@ -108,6 +108,33 @@ def test_zero_vram_scores_zero():
     assert t.score(p) == 0.0
 
 
+def test_evict_removes_history():
+    t = PeerTracker()
+    t.record_success("a", 50.0)
+    t.record_failure("a")
+    assert t.evict("a") is True
+    # After eviction, peer scores as unknown (no history)
+    assert t._latencies.get("a") is None
+    assert t._failures.get("a") is None
+
+
+def test_evict_unknown_peer_returns_false():
+    t = PeerTracker()
+    assert t.evict("ghost") is False
+
+
+def test_evict_resets_score_to_unknown():
+    t = PeerTracker()
+    p = _peer("a", 4.0)
+    # Give it many failures so score drops near zero
+    for _ in range(5):
+        t.record_failure("a")
+    penalised_score = t.score(p)
+    t.evict("a")
+    # Score should now be _UNKNOWN_FACTOR × vram (0.8 × 4.0 = 3.2) — above penalised
+    assert t.score(p) > penalised_score
+
+
 # ── helper ────────────────────────────────────────────────────────────────────
 
 
