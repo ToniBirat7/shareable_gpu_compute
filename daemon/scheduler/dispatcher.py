@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json as _json
 import logging
 import random
 import time
@@ -17,6 +18,8 @@ import httpx
 
 from daemon.scheduler.peer_tracker import PeerTracker
 from daemon.scheduler.pipeline import LayerAllocation, allocate_layers, build_pipeline
+
+_INFER_TIMEOUT = 300.0
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +75,7 @@ class Dispatcher:
             "max_tokens": job.max_tokens,
             "caller_node_id": "",
         }
-        async with httpx.AsyncClient(timeout=300.0) as http:
+        async with httpx.AsyncClient(timeout=_INFER_TIMEOUT) as http:
             resp = await http.post(f"{api_url}/inference", json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -85,6 +88,32 @@ class Dispatcher:
             node_path=[str(peer.get("node_id", ""))],
             output_hash=_hash_output(text),
         )
+
+    async def _proxy_to_peer_stream(
+        self, job: InferenceJob, peer: dict[str, object]
+    ) -> AsyncGenerator[str, None]:
+        """Stream tokens from a remote peer's /inference/stream SSE endpoint."""
+        api_url = str(peer["api_url"])
+        payload = {
+            "prompt": job.prompt,
+            "model_name": job.model_name,
+            "max_tokens": job.max_tokens,
+            "caller_node_id": "",
+        }
+        async with (
+            httpx.AsyncClient(timeout=_INFER_TIMEOUT) as http,
+            http.stream("POST", f"{api_url}/inference/stream", json=payload) as resp,
+        ):
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                event: dict[str, object] = _json.loads(line[6:])
+                if event.get("done"):
+                    return
+                token = str(event.get("token", ""))
+                if token:
+                    yield token
 
     async def dispatch(
         self,
@@ -205,12 +234,12 @@ class Dispatcher:
         if best_peer is not None:
             t_remote = time.time()
             try:
-                result = await self._proxy_to_peer(job, best_peer)
+                async for token in self._proxy_to_peer_stream(job, best_peer):
+                    yield token
                 self.tracker.record_success(
                     str(best_peer.get("node_id", "")),
                     (time.time() - t_remote) * 1000,
                 )
-                yield result.text
                 return
             except Exception as exc:
                 self.tracker.record_failure(str(best_peer.get("node_id", "")))
@@ -248,7 +277,7 @@ class Dispatcher:
         Thread(target=_enqueue, daemon=True).start()
 
         while True:
-            token = await queue.get()
-            if token is None:
+            item: str | None = await queue.get()
+            if item is None:
                 break
-            yield token
+            yield item

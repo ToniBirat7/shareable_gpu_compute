@@ -53,21 +53,18 @@ async def _collect_stream(gen) -> list[str]:
     return out
 
 
-async def test_stream_remote_yields_single_chunk():
-    """Remote peer with more VRAM → proxy to remote, yield full text as one chunk."""
+# ── remote proxy ─────────────────────────────────────────────────────────────
+
+
+async def test_stream_remote_proxies_tokens():
+    """Remote peer with more VRAM → SSE stream proxy; tokens arrive individually."""
     dispatcher = Dispatcher()
 
-    proxy_result = InferenceResult(
-        job_id="stream-test",
-        text="remote response",
-        latency_ms=30.0,
-        node_path=["remote"],
-        output_hash="abc",
-    )
+    async def _fake_stream(*args, **kwargs):
+        yield "remote"
+        yield " response"
 
-    with patch.object(
-        dispatcher, "_proxy_to_peer", new_callable=AsyncMock, return_value=proxy_result
-    ):
+    with patch.object(dispatcher, "_proxy_to_peer_stream", _fake_stream):
         collected = await _collect_stream(
             dispatcher.dispatch_stream(
                 _make_job(),
@@ -78,7 +75,86 @@ async def test_stream_remote_yields_single_chunk():
             )
         )
 
-    assert collected == ["remote response"]
+    assert collected == ["remote", " response"]
+
+
+async def test_proxy_to_peer_stream_parses_sse():
+    """_proxy_to_peer_stream parses SSE data frames and yields only non-empty tokens."""
+    dispatcher = Dispatcher()
+    job = _make_job()
+
+    sse_lines = [
+        'data: {"token": "Hello", "done": false}',
+        'data: {"token": " world", "done": false}',
+        'data: {"token": "", "done": true, "latency_ms": 55.0}',
+    ]
+
+    async def _alines():
+        for line in sse_lines:
+            yield line
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.aiter_lines = MagicMock(return_value=_alines())
+
+    mock_stream_ctx = AsyncMock()
+    mock_stream_ctx.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_stream_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    mock_http = AsyncMock()
+    mock_http.__aenter__ = AsyncMock(return_value=mock_http)
+    mock_http.__aexit__ = AsyncMock(return_value=False)
+    mock_http.stream = MagicMock(return_value=mock_stream_ctx)
+
+    with patch("daemon.scheduler.dispatcher.httpx.AsyncClient", return_value=mock_http):
+        tokens: list[str] = []
+        async for token in dispatcher._proxy_to_peer_stream(job, REMOTE_PEER):
+            tokens.append(token)
+
+    assert tokens == ["Hello", " world"]
+    call_kwargs = mock_http.stream.call_args
+    assert call_kwargs[0][0] == "POST"
+    assert call_kwargs[0][1] == "http://remote:8001/inference/stream"
+    assert call_kwargs[1]["json"]["prompt"] == "Hello"
+
+
+async def test_proxy_to_peer_stream_stops_on_done_flag():
+    """_proxy_to_peer_stream stops when it receives done=true even if more lines follow."""
+    dispatcher = Dispatcher()
+
+    sse_lines = [
+        'data: {"token": "first", "done": false}',
+        'data: {"token": "", "done": true}',
+        'data: {"token": "should-not-appear", "done": false}',
+    ]
+
+    async def _alines():
+        for line in sse_lines:
+            yield line
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.aiter_lines = MagicMock(return_value=_alines())
+
+    mock_stream_ctx = AsyncMock()
+    mock_stream_ctx.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_stream_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    mock_http = AsyncMock()
+    mock_http.__aenter__ = AsyncMock(return_value=mock_http)
+    mock_http.__aexit__ = AsyncMock(return_value=False)
+    mock_http.stream = MagicMock(return_value=mock_stream_ctx)
+
+    with patch("daemon.scheduler.dispatcher.httpx.AsyncClient", return_value=mock_http):
+        tokens: list[str] = []
+        async for token in dispatcher._proxy_to_peer_stream(_make_job(), REMOTE_PEER):
+            tokens.append(token)
+
+    assert tokens == ["first"]
+    assert "should-not-appear" not in tokens
+
+
+# ── local streaming ──────────────────────────────────────────────────────────
 
 
 async def test_stream_local_only_yields_tokens():
@@ -123,7 +199,7 @@ async def test_stream_local_only_yields_tokens():
 
 
 async def test_stream_falls_back_to_local_on_remote_error():
-    """Remote proxy failure → fall back to local streaming."""
+    """Remote stream proxy failure → fall back to local streaming."""
     dispatcher = Dispatcher()
 
     class FakeStreamer:
@@ -141,8 +217,7 @@ async def test_stream_falls_back_to_local_on_remote_error():
     with (
         patch.object(
             dispatcher,
-            "_proxy_to_peer",
-            new_callable=AsyncMock,
+            "_proxy_to_peer_stream",
             side_effect=Exception("refused"),
         ),
         patch.dict(sys.modules, {"transformers": fake_xfm}),
@@ -168,3 +243,37 @@ async def test_stream_falls_back_to_local_on_remote_error():
         collected = await drain()
 
     assert "fallback" in collected
+
+
+# ── non-streaming remote path (dispatch, not dispatch_stream) ─────────────────
+
+
+async def test_dispatch_remote_still_uses_non_streaming_proxy():
+    """dispatch() (non-streaming) still uses _proxy_to_peer, not _proxy_to_peer_stream."""
+    dispatcher = Dispatcher()
+
+    proxy_result = InferenceResult(
+        job_id="stream-test",
+        text="remote response",
+        latency_ms=30.0,
+        node_path=["remote"],
+        output_hash="abc",
+    )
+
+    with (
+        patch.object(
+            dispatcher, "_proxy_to_peer", new_callable=AsyncMock, return_value=proxy_result
+        ) as mock_proxy,
+        patch.object(dispatcher, "_proxy_to_peer_stream") as mock_stream_proxy,
+    ):
+        result = await dispatcher.dispatch(
+            _make_job(),
+            MagicMock(),
+            MagicMock(),
+            [LOCAL_PEER, REMOTE_PEER],
+            local_node_id="local",
+        )
+
+    mock_proxy.assert_awaited_once()
+    mock_stream_proxy.assert_not_called()
+    assert result.text == "remote response"
