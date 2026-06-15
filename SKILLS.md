@@ -280,3 +280,95 @@ lines = [
 ]
 return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 ```
+
+## SKILL: Security Response Headers Middleware
+```python
+# daemon/api/server.py — add X-Content-Type-Options + X-Frame-Options to every response
+@app.middleware("http")
+async def _security_middleware(request: Request, call_next: Any) -> Any:
+    req_id = request.headers.get("X-Request-ID") or str(uuid4())[:8]
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
+```
+
+## SKILL: Live-Mutable Config via AppState
+```python
+# Pattern for settings that need live updates without clearing lru_cache
+# In AppState: add mutable field
+class AppState:
+    max_concurrent_tasks: int = 0   # 0 = unlimited
+    rate_limiter: RateLimiter | None = None
+
+# In lifespan: initialise from cfg
+_state.max_concurrent_tasks = cfg.max_concurrent_tasks
+
+# In PATCH /config endpoint (ConfigPatch must be module-level — inner-function models
+# get misclassified as query params by FastAPI's get_type_hints() resolution):
+class ConfigPatch(BaseModel):
+    max_requests_per_minute: int | None = None
+    max_concurrent_tasks: int | None = None
+    log_level: str | None = None
+
+@app.patch("/config")
+async def patch_config(patch: ConfigPatch) -> dict:
+    if patch.max_requests_per_minute is not None:
+        _state.rate_limiter = RateLimiter(patch.max_requests_per_minute)
+    if patch.max_concurrent_tasks is not None:
+        _state.max_concurrent_tasks = patch.max_concurrent_tasks
+    if patch.log_level is not None:
+        logging.getLogger().setLevel(logging.getLevelName(patch.log_level.upper()))
+    ...
+```
+
+## SKILL: Per-Token Idle Timeout (SSE proxy guard)
+```python
+# daemon/scheduler/dispatcher.py — prevent stalled remote SSE from hanging forever
+from collections.abc import AsyncIterator, AsyncGenerator
+
+async def _timeout_aiter(it: AsyncIterator[str], timeout_s: float) -> AsyncGenerator[str, None]:
+    """Yield from async iterator; raise asyncio.TimeoutError if idle > timeout_s."""
+    while True:
+        async with asyncio.timeout(timeout_s):  # Python 3.11+
+            try:
+                item = await it.__anext__()
+            except StopAsyncIteration:
+                return
+        yield item
+
+# Usage in _proxy_to_peer_stream:
+async for line in _timeout_aiter(resp.aiter_lines(), _TOKEN_IDLE_TIMEOUT):
+    ...
+```
+
+## SKILL: PeerTracker.evict() + Diagnostics
+```python
+# daemon/scheduler/peer_tracker.py
+
+def evict(self, node_id: str) -> bool:
+    """Remove all history for node_id. Returns True if it existed."""
+    had = node_id in self._latencies or node_id in self._failures
+    self._latencies.pop(node_id, None)
+    self._failures.pop(node_id, None)
+    return had
+
+def dump(self) -> list[dict]:
+    """All known nodes with avg_latency_ms, failures, reliability, sample_count."""
+    node_ids = set(self._latencies) | set(self._failures)
+    rows = []
+    for nid in sorted(node_ids):
+        lats = self._latencies.get(nid)
+        failures = self._failures.get(nid, 0)
+        rows.append({
+            "node_id": nid,
+            "failures": failures,
+            "avg_latency_ms": round(sum(lats)/len(lats), 1) if lats else None,
+            "sample_count": len(lats) if lats else 0,
+            "reliability": round(0.5 ** min(failures, 5), 4),
+        })
+    return rows
+
+# Exposed via GET /tracker/scores in server.py
+```
