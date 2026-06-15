@@ -400,6 +400,21 @@ def create_app() -> FastAPI:
         evicted = _state.dispatcher.tracker.evict(node_id)
         return {"node_id": node_id, "evicted": evicted}
 
+    @app.post("/peers/refresh")
+    async def peers_refresh(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """Force an immediate DHT peer discovery — does not wait for the 30s background loop."""
+        if _state.dht is None:
+            return {"count": 0, "peers_updated": False}
+        discovered = await discover_peers(
+            _state.dht,
+            trusted_peers=cfg.trusted_peers or None,
+            network_id=cfg.network_id,
+        )
+        _state.remote_peers = [
+            p for p in discovered if p.get("node_id") != cfg.node_id and p.get("api_url")
+        ]
+        return {"count": len(_state.remote_peers), "peers_updated": True}
+
     @app.get("/models")
     async def models(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         from daemon.models.loader import SUPPORTED_MODELS

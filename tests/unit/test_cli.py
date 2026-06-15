@@ -301,6 +301,14 @@ def test_config_set_updates_and_prints():
     assert "8" in out
 
 
+def test_peers_refresh_prints_count():
+    data = {"count": 3, "peers_updated": True}
+    with patch("httpx.post", return_value=_mock_response(data)):
+        out, _ = _run("peers-refresh")
+    assert "3" in out
+    assert "refresh" in out
+
+
 def test_peer_evict_prints_result():
     data = {"node_id": "peer-abc", "evicted": True}
     with patch("httpx.delete", return_value=_mock_response(data)):

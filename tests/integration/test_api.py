@@ -661,6 +661,38 @@ async def test_patch_config_invalid_log_level_returns_422(client):
     assert resp.status_code == 422
 
 
+# ── Sprint 34: POST /peers/refresh ──────────────────────────────────────────
+
+
+async def test_peers_refresh_no_dht_returns_zero(client):
+    """POST /peers/refresh with no DHT returns count=0, peers_updated=False."""
+    from daemon.api.server import _state
+
+    orig_dht = _state.dht
+    _state.dht = None
+    try:
+        resp = await client.post("/peers/refresh")
+    finally:
+        _state.dht = orig_dht
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 0
+    assert data["peers_updated"] is False
+
+
+async def test_peers_refresh_updates_remote_peers(client):
+    """POST /peers/refresh with mocked DHT → count=1, updates _state.remote_peers."""
+    fake_peer = {"node_id": "remote-abc", "vram_free_gb": 5.0, "api_url": "http://remote:8001"}
+    with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[fake_peer])):
+        resp = await client.post("/peers/refresh")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["peers_updated"] is True
+
+
 # ── Sprint 33: DELETE /peers/{node_id} ──────────────────────────────────────
 
 

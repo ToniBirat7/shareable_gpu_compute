@@ -158,6 +158,14 @@ def _peer_evict(args: argparse.Namespace) -> None:
     print(f"{'evicted' if evicted else 'not found (no history)'}: {data.get('node_id')}")
 
 
+def _peers_refresh(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.post(f"{_base(args)}/peers/refresh", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"peers refreshed: {data['count']} remote peer(s) discovered")
+
+
 def _config_set(args: argparse.Namespace) -> None:
     payload: dict[str, Any] = {}
     for kv in args.assignments:
@@ -280,6 +288,8 @@ def main() -> None:
     p_peer = sub.add_parser("peer", help="Show info for a specific peer by node_id")
     p_peer.add_argument("node_id", help="Target peer node_id")
 
+    sub.add_parser("peers-refresh", help="Force immediate DHT peer discovery (skip 30s background loop)")
+
     p_peer_evict = sub.add_parser(
         "peer-evict", help="Evict a peer from the routing tracker (removes latency/failure history)"
     )
@@ -330,6 +340,7 @@ def main() -> None:
         "node-stop": _node_stop,
         "peer": _peer,
         "peer-evict": _peer_evict,
+        "peers-refresh": _peers_refresh,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }
