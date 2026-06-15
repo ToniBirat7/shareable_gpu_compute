@@ -692,6 +692,18 @@ def create_app() -> FastAPI:
                 _state.active_tasks -= 1
 
             latency_ms = round((time.time() - t0) * 1000, 1)
+            _state.inference_history.append(
+                {
+                    "job_id": job.job_id,
+                    "model_name": req.model_name,
+                    "latency_ms": latency_ms,
+                    "node_path": [],
+                    "output_hash": None,
+                    "spot_check_passed": None,
+                    "completed_at": time.time(),
+                    "streaming": True,
+                }
+            )
             yield f"data: {json.dumps({'token': '', 'done': True, 'latency_ms': latency_ms})}\n\n"
 
         return StreamingResponse(
