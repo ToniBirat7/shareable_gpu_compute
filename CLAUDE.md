@@ -203,10 +203,14 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 43: dscp rate-limit + dscp history --job-id CLI subcommands
 - Sprint 44: GET /shard/stats — shard execution counter + avg latency (for pipeline-worker nodes)
 - Sprint 45: Prometheus endpoint adds dscp_shards_served_total + dscp_inference_history_count
-- Quality: 176 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 46: dscp shard-stats CLI subcommand
+- Sprint 47: Dashboard InferenceHistory panel (SWR 5s → GET /inference/history?limit=10, table with spot-check badges)
+- Sprint 48: Dashboard TrackerPanel (SWR 10s → GET /tracker/scores, reliability progress bar per peer)
+- Sprint 49: page.tsx 2-row grid layout — row 1: NodeCard+GpuSparkline+PeerList, row 2: InferenceHistory+TrackerPanel
+- Quality: 177 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 80 local commits to origin/master (requires user approval)
+- Push 84 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -234,7 +238,9 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `POST /node/stop` — graceful SIGTERM
 - `WS /ws/metrics` — live GPU metrics (2s frames)
 
-**Dashboard layout:** NodeCard (SWR 2s → /metrics, SWR 10s → /health) | GpuSparkline (WS → /ws/metrics, auto-reconnect, Recharts) | PeerList (SWR 5s → /peers)
+**Dashboard layout (2-row grid):**
+- Row 1: NodeCard (SWR 2s → /metrics, SWR 10s → /health) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
+- Row 2: InferenceHistory (SWR 5s → /inference/history?limit=10, spot-check badges) | TrackerPanel (SWR 10s → /tracker/scores, reliability progress bars)
 
 ## Gotchas
 - `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
