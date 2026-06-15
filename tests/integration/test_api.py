@@ -626,3 +626,35 @@ async def test_two_node_tinyllama():
                 p.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 p.kill()
+
+
+# ── Sprint 30: GET /peers/{node_id} ─────────────────────────────────────────
+
+
+async def test_peer_by_id_returns_404_for_unknown(client):
+    """GET /peers/{node_id} → 404 when no peer matches node_id."""
+    with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[])):
+        resp = await client.get("/peers/no-such-node")
+    assert resp.status_code == 404
+    assert "no-such-node" in resp.json()["detail"]
+
+
+async def test_peer_by_id_returns_peer_with_routing_score(client):
+    """GET /peers/{node_id} → 200 with peer dict and routing_score annotation."""
+    from daemon.api.server import _state
+
+    fake_peer = {"node_id": "peer-abc", "vram_free_gb": 4.0, "api_url": "http://peer:8001"}
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    mock_disp.tracker.score = MagicMock(return_value=0.75)
+    _state.dispatcher = mock_disp
+    try:
+        with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[fake_peer])):
+            resp = await client.get("/peers/peer-abc")
+    finally:
+        _state.dispatcher = orig_disp
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["node_id"] == "peer-abc"
+    assert data["routing_score"] == 0.75

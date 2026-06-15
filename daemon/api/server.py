@@ -362,6 +362,25 @@ def create_app() -> FastAPI:
                 p["routing_score"] = round(tracker.score(p), 3)
         return {"count": len(peer_list), "peers": peer_list}
 
+    @app.get("/peers/{node_id}")
+    async def peer_by_id(node_id: str, cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """Return a single peer's info and routing score, or 404 if not found."""
+        peer_list = (
+            await discover_peers(
+                _state.dht,
+                trusted_peers=cfg.trusted_peers or None,
+                network_id=cfg.network_id,
+            )
+            if _state.dht
+            else []
+        )
+        peer = next((p for p in peer_list if p.get("node_id") == node_id), None)
+        if peer is None:
+            raise HTTPException(status_code=404, detail=f"Peer {node_id!r} not found")
+        if _state.dispatcher is not None:
+            peer["routing_score"] = round(_state.dispatcher.tracker.score(peer), 3)
+        return peer
+
     @app.get("/models")
     async def models(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         from daemon.models.loader import SUPPORTED_MODELS
