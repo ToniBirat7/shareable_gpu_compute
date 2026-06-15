@@ -24,11 +24,15 @@ def _no_model_env(monkeypatch):
     _state.readiness = "ready"
     _state.active_tasks = 0
     _state.max_concurrent_tasks = 0
+    _state.shard_count = 0
+    _state.shard_total_latency_ms = 0.0
     _state.inference_history.clear()
     yield
     _state.readiness = "ready"
     _state.active_tasks = 0
     _state.max_concurrent_tasks = 0
+    _state.shard_count = 0
+    _state.shard_total_latency_ms = 0.0
     _state.inference_history.clear()
     get_settings.cache_clear()
 
@@ -661,6 +665,30 @@ async def test_patch_config_invalid_log_level_returns_422(client):
     """PATCH /config with invalid log_level → 422."""
     resp = await client.patch("/config", json={"log_level": "NONSENSE"})
     assert resp.status_code == 422
+
+
+# ── Sprint 44: GET /shard/stats ─────────────────────────────────────────────
+
+
+async def test_shard_stats_initially_zero(client):
+    """GET /shard/stats → zero counts before any shards served."""
+    resp = await client.get("/shard/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_shards_served"] == 0
+    assert data["avg_latency_ms"] is None
+
+
+async def test_shard_stats_counts_after_manual_increment(client):
+    """GET /shard/stats reflects shard_count set directly on _state."""
+    from daemon.api.server import _state
+
+    _state.shard_count = 3
+    _state.shard_total_latency_ms = 300.0
+    resp = await client.get("/shard/stats")
+    data = resp.json()
+    assert data["total_shards_served"] == 3
+    assert data["avg_latency_ms"] == 100.0
 
 
 # ── Sprint 42: GET /rate-limit/status ───────────────────────────────────────

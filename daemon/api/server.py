@@ -95,6 +95,9 @@ class AppState:
     readiness: str = "starting"
     # Ring buffer: last 100 completed inference jobs (newest last)
     inference_history: Any = None
+    # Shard execution counters (updated by POST /shard)
+    shard_count: int = 0
+    shard_total_latency_ms: float = 0.0
 
 
 _state = AppState()
@@ -412,6 +415,20 @@ def create_app() -> FastAPI:
             return {"count": 0, "nodes": []}
         rows = _state.dispatcher.tracker.dump()
         return {"count": len(rows), "nodes": rows}
+
+    @app.get("/shard/stats")
+    async def shard_stats() -> dict[str, Any]:
+        """Return shard execution statistics (total requests served as a pipeline worker)."""
+        avg = (
+            round(_state.shard_total_latency_ms / _state.shard_count, 1)
+            if _state.shard_count > 0
+            else None
+        )
+        return {
+            "total_shards_served": _state.shard_count,
+            "avg_latency_ms": avg,
+            "total_latency_ms": round(_state.shard_total_latency_ms, 1),
+        }
 
     @app.get("/rate-limit/status")
     async def rate_limit_status(
@@ -782,6 +799,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=503, detail="Model not loaded")
 
         _state.active_tasks += 1
+        t_shard = time.time()
         try:
             result = await asyncio.wait_for(
                 run_shard(req, _state.model, cfg.node_id),
@@ -795,6 +813,8 @@ def create_app() -> FastAPI:
         finally:
             _state.active_tasks -= 1
 
+        _state.shard_count += 1
+        _state.shard_total_latency_ms += (time.time() - t_shard) * 1000
         return result
 
     @app.get("/live")
