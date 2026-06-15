@@ -61,6 +61,7 @@ class InferenceRequest(BaseModel):
 
 
 class InferenceResponse(BaseModel):
+    job_id: str
     text: str
     latency_ms: float
     model_name: str
@@ -613,6 +614,7 @@ def create_app() -> FastAPI:
             }
         )
         return InferenceResponse(
+            job_id=result.job_id,
             text=result.text,
             latency_ms=result.latency_ms,
             model_name=req.model_name,
