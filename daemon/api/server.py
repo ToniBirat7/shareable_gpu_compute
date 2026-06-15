@@ -420,6 +420,16 @@ def create_app() -> FastAPI:
         history = list(_state.inference_history)[-cap:][::-1]
         return {"count": len(history), "jobs": history}
 
+    @app.get("/inference/history/{job_id}")
+    async def inference_history_by_id(job_id: str) -> dict[str, Any]:
+        """Look up a single past inference job by job_id, or 404 if not in ring buffer."""
+        job: dict[str, Any] | None = next(
+            (j for j in _state.inference_history if j.get("job_id") == job_id), None
+        )
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job {job_id!r} not in history (may have expired)")
+        return job
+
     @app.post("/peers/refresh")
     async def peers_refresh(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Force an immediate DHT peer discovery — does not wait for the 30s background loop."""

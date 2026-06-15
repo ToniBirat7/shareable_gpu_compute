@@ -675,6 +675,32 @@ async def test_inference_history_empty(client):
     assert data["jobs"] == []
 
 
+async def test_inference_history_by_id_found(client):
+    """GET /inference/history/{job_id} → 200 with job dict when present."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append(
+        {
+            "job_id": "findme",
+            "model_name": "TinyLlama",
+            "latency_ms": 50.0,
+            "node_path": ["local"],
+            "output_hash": "abc",
+            "spot_check_passed": None,
+            "completed_at": 999.0,
+        }
+    )
+    resp = await client.get("/inference/history/findme")
+    assert resp.status_code == 200
+    assert resp.json()["job_id"] == "findme"
+
+
+async def test_inference_history_by_id_not_found(client):
+    """GET /inference/history/{job_id} → 404 when not in ring buffer."""
+    resp = await client.get("/inference/history/no-such-job")
+    assert resp.status_code == 404
+
+
 async def test_inference_history_returns_jobs(client):
     """GET /inference/history → returns appended jobs newest-first."""
     from daemon.api.server import _state
