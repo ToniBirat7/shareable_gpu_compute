@@ -3,6 +3,7 @@ import { GpuSparkline } from "@/components/GpuSparkline";
 import { PeerList } from "@/components/PeerList";
 import { InferenceHistory } from "@/components/InferenceHistory";
 import { TrackerPanel } from "@/components/TrackerPanel";
+import { DiagnosticsPanel } from "@/components/DiagnosticsPanel";
 
 const DAEMON_URL = process.env.NEXT_PUBLIC_DAEMON_URL ?? "http://localhost:8000";
 
@@ -22,9 +23,10 @@ export default function Dashboard() {
         <PeerList daemonUrl={DAEMON_URL} />
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         <InferenceHistory daemonUrl={DAEMON_URL} />
         <TrackerPanel daemonUrl={DAEMON_URL} />
+        <DiagnosticsPanel daemonUrl={DAEMON_URL} />
       </div>
     </main>
   );

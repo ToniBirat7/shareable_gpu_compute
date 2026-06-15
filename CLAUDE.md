@@ -207,10 +207,19 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 47: Dashboard InferenceHistory panel (SWR 5s → GET /inference/history?limit=10, table with spot-check badges)
 - Sprint 48: Dashboard TrackerPanel (SWR 10s → GET /tracker/scores, reliability progress bar per peer)
 - Sprint 49: page.tsx 2-row grid layout — row 1: NodeCard+GpuSparkline+PeerList, row 2: InferenceHistory+TrackerPanel
-- Quality: 177 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 50: GET /peers + GET /peers/{node_id} enriched with failures/avg_latency_ms/reliability from PeerTracker.dump()
+- Sprint 51: GET /diagnostics — consolidated snapshot (version, uptime, readiness, model, tasks, peers, shards, history)
+- Sprint 52: dscp diagnostics CLI subcommand
+- Sprint 53: SKILLS.md — peer enrichment + diagnostics patterns
+- Sprint 54: GET /inference/history/export — NDJSON ring buffer dump (oldest first); registered before /{job_id}
+- Sprint 55: Prometheus adds dscp_peer_count + dscp_tracker_node_count gauges (14 metrics total)
+- Sprint 56: dscp history --export flag (NDJSON dump to stdout)
+- Sprint 57: Dashboard DiagnosticsPanel (SWR 30s → /diagnostics, uptime/role/tasks/peers/shards)
+- Sprint 58: page.tsx 2-row grid row 2 → 3-col (InferenceHistory + TrackerPanel + DiagnosticsPanel)
+- Quality: 182 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 84 local commits to origin/master (requires user approval)
+- Push 90 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -230,7 +239,9 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
 - `GET /shard/stats` — total shards served + avg latency as pipeline worker
+- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, history)
 - `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, newest first)
+- `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
@@ -240,7 +251,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 
 **Dashboard layout (2-row grid):**
 - Row 1: NodeCard (SWR 2s → /metrics, SWR 10s → /health) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
-- Row 2: InferenceHistory (SWR 5s → /inference/history?limit=10, spot-check badges) | TrackerPanel (SWR 10s → /tracker/scores, reliability progress bars)
+- Row 2: InferenceHistory (SWR 5s → /inference/history?limit=10, spot-check badges) | TrackerPanel (SWR 10s → /tracker/scores, reliability progress bars) | DiagnosticsPanel (SWR 30s → /diagnostics, uptime/role/tasks/peers)
 
 ## Gotchas
 - `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
