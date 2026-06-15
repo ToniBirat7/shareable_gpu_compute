@@ -411,6 +411,29 @@ def test_shard_stats_prints_result():
     assert "120.5" in out
 
 
+def test_diagnostics_prints_snapshot():
+    data = {
+        "version": "0.1.0",
+        "node_id": "node-diag",
+        "network_id": "dscp-testnet",
+        "role": "bootstrap",
+        "uptime_seconds": 99.0,
+        "readiness": "ready",
+        "model_loaded": False,
+        "active_tasks": 0,
+        "max_concurrent_tasks": 4,
+        "peer_count": 2,
+        "tracker_node_count": 1,
+        "shard_count": 3,
+        "inference_history_count": 5,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("diagnostics")
+    assert "node-diag" in out
+    assert "0.1.0" in out
+    assert "ready" in out
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 

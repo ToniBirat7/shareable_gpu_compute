@@ -285,6 +285,15 @@ def _config_set(args: argparse.Namespace) -> None:
         print(f"  {key:<30} {val}")
 
 
+def _diagnostics(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/diagnostics", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    for key, val in data.items():
+        print(f"{key:<30} {val}")
+
+
 def _wait_ready(args: argparse.Namespace) -> None:
     """Poll GET /ready until 200 or timeout. Exits 0 on ready, 1 on timeout."""
     import time as _time
@@ -407,6 +416,7 @@ def main() -> None:
     )
 
     sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
+    sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(
@@ -448,6 +458,7 @@ def main() -> None:
         "history": _history,
         "rate-limit": _rate_limit,
         "shard-stats": _shard_stats,
+        "diagnostics": _diagnostics,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }

@@ -933,6 +933,7 @@ async def test_peer_by_id_returns_peer_with_routing_score(client):
     orig_disp = _state.dispatcher
     mock_disp = MagicMock()
     mock_disp.tracker.score = MagicMock(return_value=0.75)
+    mock_disp.tracker.dump = MagicMock(return_value=[])
     _state.dispatcher = mock_disp
     try:
         with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[fake_peer])):
@@ -944,3 +945,42 @@ async def test_peer_by_id_returns_peer_with_routing_score(client):
     data = resp.json()
     assert data["node_id"] == "peer-abc"
     assert data["routing_score"] == 0.75
+
+
+async def test_peer_by_id_includes_tracker_diagnostics(client):
+    """GET /peers/{node_id} → failures/avg_latency_ms/reliability merged from tracker.dump()."""
+    from daemon.api.server import _state
+
+    fake_peer = {"node_id": "peer-abc", "vram_free_gb": 4.0, "api_url": "http://peer:8001"}
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    mock_disp.tracker.score = MagicMock(return_value=0.8)
+    mock_disp.tracker.dump = MagicMock(
+        return_value=[
+            {"node_id": "peer-abc", "failures": 1, "avg_latency_ms": 55.0, "reliability": 0.5, "sample_count": 3}
+        ]
+    )
+    _state.dispatcher = mock_disp
+    try:
+        with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[fake_peer])):
+            resp = await client.get("/peers/peer-abc")
+    finally:
+        _state.dispatcher = orig_disp
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["failures"] == 1
+    assert data["avg_latency_ms"] == 55.0
+    assert data["reliability"] == 0.5
+
+
+async def test_diagnostics_returns_snapshot(client):
+    """GET /diagnostics → consolidated health dict with required keys."""
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    for key in ("version", "node_id", "uptime_seconds", "readiness", "model_loaded",
+                "active_tasks", "peer_count", "shard_count", "inference_history_count"):
+        assert key in data, f"missing key: {key}"
+    assert data["version"] == "0.1.0"
+    assert data["readiness"] == "ready"
