@@ -413,6 +413,22 @@ def create_app() -> FastAPI:
         rows = _state.dispatcher.tracker.dump()
         return {"count": len(rows), "nodes": rows}
 
+    @app.get("/rate-limit/status")
+    async def rate_limit_status(
+        caller: str | None = None, cfg: Settings = Depends(get_settings)
+    ) -> dict[str, Any]:
+        """Return current rate-limit slot usage. ?caller= shows one caller; omit for all active callers."""
+        if _state.rate_limiter is None:
+            return {"enabled": False, "limit": cfg.max_requests_per_minute}
+        if caller is not None:
+            return {"enabled": True, **_state.rate_limiter.caller_status(caller)}
+        return {
+            "enabled": True,
+            "limit": _state.rate_limiter.max_requests,
+            "window_seconds": _state.rate_limiter.window,
+            "callers": _state.rate_limiter.all_callers(),
+        }
+
     @app.get("/inference/history")
     async def inference_history(limit: int = 20) -> dict[str, Any]:
         """Return recent completed inference jobs (newest first, max 100)."""

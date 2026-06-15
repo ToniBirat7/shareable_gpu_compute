@@ -43,3 +43,39 @@ class RateLimiter:
         now = time.monotonic()
         q = self._trim(key, now)
         return max(0, self.max_requests - len(q))
+
+    def caller_status(self, key: str) -> dict[str, object]:
+        """Return slot usage for a caller without consuming a slot."""
+        now = time.monotonic()
+        q = self._trim(key, now)
+        used = len(q)
+        limit = self.max_requests
+        return {
+            "caller": key,
+            "limit": limit,
+            "used": used,
+            "remaining": max(0, limit - used) if limit > 0 else None,
+            "window_seconds": self.window,
+            "unlimited": limit == 0,
+        }
+
+    def all_callers(self) -> list[dict[str, object]]:
+        """Return caller_status for every tracked caller (trims stale calls first)."""
+        now = time.monotonic()
+        rows: list[dict[str, object]] = []
+        for key in list(self._calls):
+            q = self._trim(key, now)
+            if not q:
+                continue  # skip callers with no calls in window
+            limit = self.max_requests
+            rows.append(
+                {
+                    "caller": key,
+                    "limit": limit,
+                    "used": len(q),
+                    "remaining": max(0, limit - len(q)) if limit > 0 else None,
+                    "window_seconds": self.window,
+                    "unlimited": limit == 0,
+                }
+            )
+        return rows

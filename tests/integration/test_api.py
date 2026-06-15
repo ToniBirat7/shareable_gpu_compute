@@ -663,6 +663,51 @@ async def test_patch_config_invalid_log_level_returns_422(client):
     assert resp.status_code == 422
 
 
+# ── Sprint 42: GET /rate-limit/status ───────────────────────────────────────
+
+
+async def test_rate_limit_status_disabled_when_no_limiter(client):
+    """GET /rate-limit/status → enabled=False when rate_limiter is None."""
+    resp = await client.get("/rate-limit/status")
+    assert resp.status_code == 200
+    assert resp.json()["enabled"] is False
+
+
+async def test_rate_limit_status_caller_shows_usage(client):
+    """GET /rate-limit/status?caller=x shows used/remaining for that caller."""
+    from daemon.api.rate_limiter import RateLimiter
+    from daemon.api.server import _state
+
+    _state.rate_limiter = RateLimiter(max_requests=5)
+    _state.rate_limiter.is_allowed("test-caller")  # consume 1 slot
+
+    resp = await client.get("/rate-limit/status", params={"caller": "test-caller"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["enabled"] is True
+    assert data["used"] == 1
+    assert data["remaining"] == 4
+    assert data["limit"] == 5
+
+
+async def test_rate_limit_status_all_callers(client):
+    """GET /rate-limit/status without caller → lists all active callers."""
+    from daemon.api.rate_limiter import RateLimiter
+    from daemon.api.server import _state
+
+    _state.rate_limiter = RateLimiter(max_requests=10)
+    _state.rate_limiter.is_allowed("caller-a")
+    _state.rate_limiter.is_allowed("caller-b")
+
+    resp = await client.get("/rate-limit/status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["enabled"] is True
+    caller_ids = {c["caller"] for c in data["callers"]}
+    assert "caller-a" in caller_ids
+    assert "caller-b" in caller_ids
+
+
 # ── Sprint 38: GET /inference/history ───────────────────────────────────────
 
 
