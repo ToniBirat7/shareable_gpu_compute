@@ -661,6 +661,33 @@ async def test_patch_config_invalid_log_level_returns_422(client):
     assert resp.status_code == 422
 
 
+# ── Sprint 36: GET /tracker/scores ──────────────────────────────────────────
+
+
+async def test_tracker_scores_returns_node_history(client):
+    """GET /tracker/scores → returns known node entries from PeerTracker."""
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    tracker = PeerTracker()
+    tracker.record_success("node-x", 80.0)
+    tracker.record_failure("node-y")
+    mock_disp.tracker = tracker
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/tracker/scores")
+    finally:
+        _state.dispatcher = orig_disp
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    node_ids = {n["node_id"] for n in data["nodes"]}
+    assert node_ids == {"node-x", "node-y"}
+
+
 # ── Sprint 34: POST /peers/refresh ──────────────────────────────────────────
 
 

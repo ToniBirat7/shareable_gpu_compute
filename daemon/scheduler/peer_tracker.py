@@ -59,6 +59,30 @@ class PeerTracker:
         self._failures.pop(node_id, None)
         return had
 
+    def dump(self) -> list[dict[str, Any]]:
+        """Return all known nodes with their raw latency/failure history and score.
+
+        Score is computed without a peer dict (vram=0), so it captures the
+        reliability × latency component only. Useful for diagnostics.
+        """
+        node_ids = set(self._latencies) | set(self._failures)
+        rows: list[dict[str, Any]] = []
+        for nid in sorted(node_ids):
+            lats = self._latencies.get(nid)
+            failures = self._failures.get(nid, 0)
+            avg_latency = round(sum(lats) / len(lats), 1) if lats else None
+            reliability = round(0.5 ** min(failures, _MAX_FAILURES), 4)
+            rows.append(
+                {
+                    "node_id": nid,
+                    "failures": failures,
+                    "avg_latency_ms": avg_latency,
+                    "sample_count": len(lats) if lats else 0,
+                    "reliability": reliability,
+                }
+            )
+        return rows
+
     def best_remote(
         self,
         peers: list[dict[str, Any]],

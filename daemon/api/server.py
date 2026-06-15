@@ -400,6 +400,14 @@ def create_app() -> FastAPI:
         evicted = _state.dispatcher.tracker.evict(node_id)
         return {"node_id": node_id, "evicted": evicted}
 
+    @app.get("/tracker/scores")
+    async def tracker_scores() -> dict[str, Any]:
+        """Return PeerTracker state: all known nodes with latency history, failures, and reliability."""
+        if _state.dispatcher is None:
+            return {"count": 0, "nodes": []}
+        rows = _state.dispatcher.tracker.dump()
+        return {"count": len(rows), "nodes": rows}
+
     @app.post("/peers/refresh")
     async def peers_refresh(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Force an immediate DHT peer discovery — does not wait for the 30s background loop."""

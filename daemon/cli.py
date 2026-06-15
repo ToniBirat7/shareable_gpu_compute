@@ -158,6 +158,21 @@ def _peer_evict(args: argparse.Namespace) -> None:
     print(f"{'evicted' if evicted else 'not found (no history)'}: {data.get('node_id')}")
 
 
+def _tracker(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/tracker/scores", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    nodes = data.get("nodes", [])
+    print(f"tracker: {data['count']} node(s) with history")
+    for n in nodes:
+        lat = f"{n['avg_latency_ms']:.1f} ms" if n["avg_latency_ms"] is not None else "no data"
+        print(
+            f"  {n['node_id']:<40}  "
+            f"fail={n['failures']}  reliability={n['reliability']:.3f}  lat={lat}  samples={n['sample_count']}"
+        )
+
+
 def _peers_refresh(args: argparse.Namespace) -> None:
     try:
         data = httpx.post(f"{_base(args)}/peers/refresh", timeout=_TIMEOUT).raise_for_status().json()
@@ -289,6 +304,7 @@ def main() -> None:
     p_peer.add_argument("node_id", help="Target peer node_id")
 
     sub.add_parser("peers-refresh", help="Force immediate DHT peer discovery (skip 30s background loop)")
+    sub.add_parser("tracker", help="Show PeerTracker routing state (latency, failures, reliability)")
 
     p_peer_evict = sub.add_parser(
         "peer-evict", help="Evict a peer from the routing tracker (removes latency/failure history)"
@@ -341,6 +357,7 @@ def main() -> None:
         "peer": _peer,
         "peer-evict": _peer_evict,
         "peers-refresh": _peers_refresh,
+        "tracker": _tracker,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }

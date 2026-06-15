@@ -108,6 +108,29 @@ def test_zero_vram_scores_zero():
     assert t.score(p) == 0.0
 
 
+def test_dump_returns_empty_when_no_history():
+    t = PeerTracker()
+    assert t.dump() == []
+
+
+def test_dump_includes_all_known_nodes():
+    t = PeerTracker()
+    t.record_success("a", 100.0)
+    t.record_success("a", 200.0)
+    t.record_failure("b")
+    rows = t.dump()
+    assert len(rows) == 2
+    node_ids = {r["node_id"] for r in rows}
+    assert node_ids == {"a", "b"}
+    row_a = next(r for r in rows if r["node_id"] == "a")
+    assert row_a["avg_latency_ms"] == 150.0
+    assert row_a["sample_count"] == 2
+    assert row_a["failures"] == 0
+    row_b = next(r for r in rows if r["node_id"] == "b")
+    assert row_b["failures"] == 1
+    assert row_b["avg_latency_ms"] is None
+
+
 def test_evict_removes_history():
     t = PeerTracker()
     t.record_success("a", 50.0)

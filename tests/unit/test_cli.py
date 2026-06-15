@@ -301,6 +301,26 @@ def test_config_set_updates_and_prints():
     assert "8" in out
 
 
+def test_tracker_prints_node_history():
+    data = {
+        "count": 1,
+        "nodes": [
+            {
+                "node_id": "peer-abc",
+                "failures": 2,
+                "avg_latency_ms": 120.5,
+                "sample_count": 5,
+                "reliability": 0.25,
+            }
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("tracker")
+    assert "peer-abc" in out
+    assert "fail=2" in out
+    assert "120.5" in out
+
+
 def test_peers_refresh_prints_count():
     data = {"count": 3, "peers_updated": True}
     with patch("httpx.post", return_value=_mock_response(data)):
