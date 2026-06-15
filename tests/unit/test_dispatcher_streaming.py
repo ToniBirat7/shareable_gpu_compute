@@ -101,12 +101,10 @@ async def test_proxy_to_peer_stream_parses_sse():
     mock_stream_ctx.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_stream_ctx.__aexit__ = AsyncMock(return_value=False)
 
-    mock_http = AsyncMock()
-    mock_http.__aenter__ = AsyncMock(return_value=mock_http)
-    mock_http.__aexit__ = AsyncMock(return_value=False)
+    mock_http = MagicMock()
     mock_http.stream = MagicMock(return_value=mock_stream_ctx)
 
-    with patch("daemon.scheduler.dispatcher.httpx.AsyncClient", return_value=mock_http):
+    with patch.object(dispatcher, "_http", mock_http):
         tokens: list[str] = []
         async for token in dispatcher._proxy_to_peer_stream(job, REMOTE_PEER):
             tokens.append(token)
@@ -140,12 +138,10 @@ async def test_proxy_to_peer_stream_stops_on_done_flag():
     mock_stream_ctx.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_stream_ctx.__aexit__ = AsyncMock(return_value=False)
 
-    mock_http = AsyncMock()
-    mock_http.__aenter__ = AsyncMock(return_value=mock_http)
-    mock_http.__aexit__ = AsyncMock(return_value=False)
+    mock_http = MagicMock()
     mock_http.stream = MagicMock(return_value=mock_stream_ctx)
 
-    with patch("daemon.scheduler.dispatcher.httpx.AsyncClient", return_value=mock_http):
+    with patch.object(dispatcher, "_http", mock_http):
         tokens: list[str] = []
         async for token in dispatcher._proxy_to_peer_stream(_make_job(), REMOTE_PEER):
             tokens.append(token)

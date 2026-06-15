@@ -53,6 +53,13 @@ class Dispatcher:
     def __init__(self, max_retries: int = 3) -> None:
         self.max_retries = max_retries
         self.tracker = PeerTracker()
+        self._http = httpx.AsyncClient(
+            timeout=_INFER_TIMEOUT,
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        )
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
 
     def plan(
         self,
@@ -75,10 +82,9 @@ class Dispatcher:
             "max_tokens": job.max_tokens,
             "caller_node_id": "",
         }
-        async with httpx.AsyncClient(timeout=_INFER_TIMEOUT) as http:
-            resp = await http.post(f"{api_url}/inference", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        resp = await self._http.post(f"{api_url}/inference", json=payload)
+        resp.raise_for_status()
+        data = resp.json()
 
         text: str = str(data.get("text", ""))
         return InferenceResult(
@@ -100,10 +106,7 @@ class Dispatcher:
             "max_tokens": job.max_tokens,
             "caller_node_id": "",
         }
-        async with (
-            httpx.AsyncClient(timeout=_INFER_TIMEOUT) as http,
-            http.stream("POST", f"{api_url}/inference/stream", json=payload) as resp,
-        ):
+        async with self._http.stream("POST", f"{api_url}/inference/stream", json=payload) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
                 if not line.startswith("data: "):

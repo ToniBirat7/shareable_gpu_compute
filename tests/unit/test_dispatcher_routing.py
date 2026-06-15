@@ -172,11 +172,9 @@ async def test_proxy_to_peer_posts_correctly():
     mock_response.raise_for_status = MagicMock()
 
     mock_http = AsyncMock()
-    mock_http.__aenter__ = AsyncMock(return_value=mock_http)
-    mock_http.__aexit__ = AsyncMock(return_value=False)
     mock_http.post = AsyncMock(return_value=mock_response)
 
-    with patch("daemon.scheduler.dispatcher.httpx.AsyncClient", return_value=mock_http):
+    with patch.object(dispatcher, "_http", mock_http):
         result = await dispatcher._proxy_to_peer(job, REMOTE_PEER_BETTER)
 
     mock_http.post.assert_awaited_once()

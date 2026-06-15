@@ -136,6 +136,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await peer_refresh_task
 
     logger.info("Shutting down DSCP daemon...")
+    if _state.dispatcher is not None:
+        await _state.dispatcher.aclose()
     if _state.dht:
         _state.dht.shutdown()
 
