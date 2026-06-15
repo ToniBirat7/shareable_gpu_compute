@@ -65,6 +65,12 @@ class InferenceResponse(BaseModel):
     model_name: str
 
 
+class ConfigPatch(BaseModel):
+    max_requests_per_minute: int | None = None
+    max_concurrent_tasks: int | None = None
+    log_level: str | None = None
+
+
 # ---------------------------------------------------------------------------
 # Shared application state
 # ---------------------------------------------------------------------------
@@ -78,6 +84,7 @@ class AppState:
     dispatcher: Dispatcher | None = None
     rate_limiter: RateLimiter | None = None
     active_tasks: int = 0
+    max_concurrent_tasks: int = 0  # 0 = unlimited; updated from cfg at startup
     start_time: float = 0.0
     api_url: str = ""
     remote_peers: list[dict[str, Any]] = []
@@ -102,6 +109,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Hardware: %s", _state.hardware)
 
     _state.rate_limiter = RateLimiter(cfg.max_requests_per_minute)
+    _state.max_concurrent_tasks = cfg.max_concurrent_tasks
     _state.api_url = f"http://0.0.0.0:{cfg.api_port}"
     _state.shutdown_event = asyncio.Event()
 
@@ -406,6 +414,7 @@ def create_app() -> FastAPI:
     @app.get("/config")
     async def config(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Return sanitized node configuration (no secrets, no private keys)."""
+        rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         return {
             "node_id": cfg.node_id,
             "network_id": cfg.network_id,
@@ -414,14 +423,37 @@ def create_app() -> FastAPI:
             "model_name": cfg.model_name,
             "quantization": cfg.quantization,
             "max_vram_gb": cfg.max_vram_gb,
-            "max_requests_per_minute": cfg.max_requests_per_minute,
-            "max_concurrent_tasks": cfg.max_concurrent_tasks,
+            "max_requests_per_minute": rl_max,
+            "max_concurrent_tasks": _state.max_concurrent_tasks,
             "inference_timeout_s": cfg.inference_timeout_s,
             "min_peers": cfg.min_peers,
             "price_per_gpu_second": cfg.price_per_gpu_second,
             "log_level": cfg.log_level,
             "trusted_peers_count": len(cfg.trusted_peers),
             "bootstrap_peers_count": len(cfg.bootstrap_peers),
+        }
+
+    @app.patch("/config")
+    async def patch_config(patch: ConfigPatch, cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """Live-update tunable node settings without restart."""
+        if patch.max_requests_per_minute is not None:
+            _state.rate_limiter = RateLimiter(patch.max_requests_per_minute)
+            logger.info("rate_limiter updated to %d req/min", patch.max_requests_per_minute)
+        if patch.max_concurrent_tasks is not None:
+            _state.max_concurrent_tasks = patch.max_concurrent_tasks
+            logger.info("max_concurrent_tasks updated to %d", patch.max_concurrent_tasks)
+        if patch.log_level is not None:
+            level = logging.getLevelName(patch.log_level.upper())
+            if not isinstance(level, int):
+                raise HTTPException(status_code=422, detail=f"Invalid log_level: {patch.log_level!r}")
+            logging.getLogger().setLevel(level)
+            logger.info("log_level updated to %s", patch.log_level.upper())
+
+        rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
+        return {
+            "max_requests_per_minute": rl_max,
+            "max_concurrent_tasks": _state.max_concurrent_tasks,
+            "log_level": logging.getLevelName(logging.getLogger().level),
         }
 
     @app.get("/credits")
@@ -471,10 +503,10 @@ def create_app() -> FastAPI:
                 detail=f"Node not ready: {_state.readiness}",
                 headers={"Retry-After": "5"},
             )
-        if cfg.max_concurrent_tasks > 0 and _state.active_tasks >= cfg.max_concurrent_tasks:
+        if _state.max_concurrent_tasks > 0 and _state.active_tasks >= _state.max_concurrent_tasks:
             raise HTTPException(
                 status_code=503,
-                detail=f"Server busy: {_state.active_tasks}/{cfg.max_concurrent_tasks} tasks in flight",
+                detail=f"Server busy: {_state.active_tasks}/{_state.max_concurrent_tasks} tasks in flight",
                 headers={"Retry-After": "10"},
             )
         if _state.dispatcher is None or _state.model is None:
@@ -565,10 +597,10 @@ def create_app() -> FastAPI:
                 detail=f"Node not ready: {_state.readiness}",
                 headers={"Retry-After": "5"},
             )
-        if cfg.max_concurrent_tasks > 0 and _state.active_tasks >= cfg.max_concurrent_tasks:
+        if _state.max_concurrent_tasks > 0 and _state.active_tasks >= _state.max_concurrent_tasks:
             raise HTTPException(
                 status_code=503,
-                detail=f"Server busy: {_state.active_tasks}/{cfg.max_concurrent_tasks} tasks in flight",
+                detail=f"Server busy: {_state.active_tasks}/{_state.max_concurrent_tasks} tasks in flight",
                 headers={"Retry-After": "10"},
             )
         if _state.dispatcher is None or _state.model is None:
@@ -643,10 +675,10 @@ def create_app() -> FastAPI:
                 },
             )
 
-        if cfg.max_concurrent_tasks > 0 and _state.active_tasks >= cfg.max_concurrent_tasks:
+        if _state.max_concurrent_tasks > 0 and _state.active_tasks >= _state.max_concurrent_tasks:
             raise HTTPException(
                 status_code=503,
-                detail=f"Server busy: {_state.active_tasks}/{cfg.max_concurrent_tasks} tasks in flight",
+                detail=f"Server busy: {_state.active_tasks}/{_state.max_concurrent_tasks} tasks in flight",
                 headers={"Retry-After": "10"},
             )
 

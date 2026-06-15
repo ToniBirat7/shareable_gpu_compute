@@ -23,9 +23,11 @@ def _no_model_env(monkeypatch):
     _state.rate_limiter = None
     _state.readiness = "ready"
     _state.active_tasks = 0
+    _state.max_concurrent_tasks = 0
     yield
     _state.readiness = "ready"
     _state.active_tasks = 0
+    _state.max_concurrent_tasks = 0
     get_settings.cache_clear()
 
 
@@ -144,6 +146,7 @@ async def test_inference_busy_returns_503_with_retry_after(client):
     ):
         app = create_app()
         app.dependency_overrides[get_settings] = lambda: restricted
+        _state.max_concurrent_tasks = 1  # enforce cap via _state (cfg override not used)
         _state.active_tasks = 1  # simulate 1 task already running
 
         async with httpx.AsyncClient(
@@ -626,6 +629,36 @@ async def test_two_node_tinyllama():
                 p.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 p.kill()
+
+
+# ── Sprint 31: PATCH /config (live config updates) ──────────────────────────
+
+
+async def test_patch_config_updates_rate_limit(client):
+    """PATCH /config max_requests_per_minute → reflected in GET /config."""
+    resp = await client.patch("/config", json={"max_requests_per_minute": 999})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["max_requests_per_minute"] == 999
+
+    resp2 = await client.get("/config")
+    assert resp2.json()["max_requests_per_minute"] == 999
+
+
+async def test_patch_config_updates_concurrency_cap(client):
+    """PATCH /config max_concurrent_tasks → reflected in _state and GET /config."""
+    from daemon.api.server import _state
+
+    resp = await client.patch("/config", json={"max_concurrent_tasks": 7})
+    assert resp.status_code == 200
+    assert resp.json()["max_concurrent_tasks"] == 7
+    assert _state.max_concurrent_tasks == 7
+
+
+async def test_patch_config_invalid_log_level_returns_422(client):
+    """PATCH /config with invalid log_level → 422."""
+    resp = await client.patch("/config", json={"log_level": "NONSENSE"})
+    assert resp.status_code == 422
 
 
 # ── Sprint 30: GET /peers/{node_id} ─────────────────────────────────────────
