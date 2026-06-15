@@ -54,7 +54,7 @@ daemon/
 │   ├── checkpoint.py  ← save/load/prune job checkpoints (safetensors)
 │   └── sandbox.py     ← subprocess isolation for model code
 ├── api/
-│   └── server.py      ← FastAPI: /health /metrics /peers /inference /ws/metrics
+│   └── server.py      ← FastAPI: REST + WebSocket + SSE — full API surface (see below)
 └── accounting/
     └── ledger.py      ← SQLite: TaskRecord, record_task(), get_total_credits()
 ```
@@ -79,9 +79,9 @@ DSCP_MAX_CONCURRENT_TASKS=4  # cap in-flight tasks to prevent VRAM OOM (0=unlimi
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
 - `daemon/api/server.py`: REST + WebSocket + SSE API, /ready + /live probes, X-Request-ID, FastAPI lifespan
-- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/models/credits/config/infer/wait-ready/node-stop)
-- `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores
-- `tests/unit/`: 100+ passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker, rate_limiter, ledger, wallet, trusted_peers)
+- `daemon/cli.py`: `dscp` client CLI (status/peers/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/infer/wait-ready/node-stop)
+- `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores + evict()
+- `tests/unit/`: 159 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker, rate_limiter, ledger, wallet, trusted_peers)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
 - `.env.example`: Template for all env vars
 - `.wiki-shareable-gpu/wiki/index.md`: Research wiki entry point
@@ -184,9 +184,18 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 25: X-RateLimit-Limit/Remaining/Reset headers on /inference and /inference/stream (200 and 429 responses)
 - Sprint 26: GET /config endpoint (sanitized config, no secrets/paths) + dscp config CLI subcommand
 - Quality: 136 tests passing, 1 skipped; 0 ruff/mypy errors throughout
+- Sprint 27: DSCP_CORS_ORIGINS configurable (replaces hardcoded `*`); security headers middleware (X-Content-Type-Options: nosniff, X-Frame-Options: DENY on every response)
+- Sprint 28: X-RateLimit-* on /shard 429; /shard check order parity (concurrent before model); 3 integration tests added
+- Sprint 29: Per-token idle timeout in _proxy_to_peer_stream (asyncio.timeout, 30s) — prevents stalled remote peer hanging SSE forever; _timeout_aiter() helper + 2 new streaming tests
+- Sprint 30: GET /peers/{node_id} — look up single peer by node_id, 404 on miss; 2 integration tests
+- Sprint 31: PATCH /config — live-update max_requests_per_minute, max_concurrent_tasks, log_level without restart; max_concurrent_tasks moved from lru_cache'd cfg to _state; ConfigPatch Pydantic model at module-level; 3 integration + fix busy test
+- Sprint 32: dscp peer <node_id> (GET /peers/{node_id}) + dscp config-set key=value (PATCH /config); 4 CLI unit tests
+- Sprint 33: PeerTracker.evict(node_id) + DELETE /peers/{node_id} (force-evict from tracker, returns evicted=True/False) + dscp peer-evict; 3 tracker unit + 2 integration + 1 CLI tests
+- Sprint 34: POST /peers/refresh — force immediate DHT discovery, updates _state.remote_peers, skips 30s background loop; dscp peers-refresh CLI; 2 integration + 1 CLI tests
+- Quality: 159 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 62 local commits to origin/master (requires user approval)
+- Push 70+ local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -196,11 +205,15 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks)
 - `GET /metrics/prometheus` — Prometheus text format (scrape endpoint)
 - `GET /peers` — DHT peer list with routing_score
+- `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
+- `DELETE /peers/{node_id}` — evict peer from routing tracker
+- `POST /peers/refresh` — force immediate DHT peer discovery
 - `GET /models` — supported models + VRAM/layer info
-- `GET /config` — sanitized node configuration (no secrets/paths)
+- `GET /config` — sanitized node configuration (no secrets/paths); shows live effective values
+- `PATCH /config` — live-update max_requests_per_minute, max_concurrent_tasks, log_level
 - `GET /credits` — ledger statement + by-caller breakdown
 - `POST /inference` — single-turn inference (rate-limited, concurrent-capped, timeout)
-- `POST /inference/stream` — SSE token streaming
+- `POST /inference/stream` — SSE token streaming (per-token idle timeout)
 - `POST /shard` — raw layer execution (pipeline dispatch)
 - `POST /node/stop` — graceful SIGTERM
 - `WS /ws/metrics` — live GPU metrics (2s frames)
@@ -213,6 +226,9 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `/inference` wired in Sprint 2; `DSCP_LOAD_MODEL=0` skips GPU load in tests.
 - Old `src/` directory is the pre-migration skeleton; safe to remove after verification.
 - `tool.uv.dev-dependencies` is deprecated; move to `dependency-groups.dev` in future.
+- `max_concurrent_tasks` is stored in `_state.max_concurrent_tasks` (not cfg) — PATCH /config updates it live; autouse fixture resets it to 0 between tests.
+- Pydantic models used as FastAPI body params must be module-level — inner-function models get misclassified as query params (hit in Sprint 31 with ConfigPatch).
+- `_timeout_aiter()` uses `asyncio.timeout()` (Python 3.11+); raises `TimeoutError` (not `asyncio.TimeoutError` directly) — caught by `except Exception` in dispatch_stream fallback.
 
 ## Compaction Rules
 When compacting, always preserve: full list of modified files, failing test output,
