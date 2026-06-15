@@ -403,6 +403,14 @@ def test_config_set_invalid_assignment_exits():
     assert "error" in err or "invalid" in err
 
 
+def test_shard_stats_prints_result():
+    data = {"total_shards_served": 5, "avg_latency_ms": 120.5, "total_latency_ms": 602.5}
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("shard-stats")
+    assert "5" in out
+    assert "120.5" in out
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 

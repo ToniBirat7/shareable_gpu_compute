@@ -158,6 +158,17 @@ def _peer_evict(args: argparse.Namespace) -> None:
     print(f"{'evicted' if evicted else 'not found (no history)'}: {data.get('node_id')}")
 
 
+def _shard_stats(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/shard/stats", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    avg = data.get("avg_latency_ms")
+    print(f"shards served : {data.get('total_shards_served', 0)}")
+    print(f"avg latency   : {f'{avg:.1f} ms' if avg is not None else 'no data'}")
+    print(f"total latency : {data.get('total_latency_ms', 0):.1f} ms")
+
+
 def _rate_limit(args: argparse.Namespace) -> None:
     params: dict[str, str] = {}
     if args.caller:
@@ -395,6 +406,8 @@ def main() -> None:
         help="One or more key=value pairs: max_requests_per_minute, max_concurrent_tasks, log_level",
     )
 
+    sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
+
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(
         "--timeout", type=float, default=120.0, help="Max seconds to wait (default: 120)"
@@ -434,6 +447,7 @@ def main() -> None:
         "tracker": _tracker,
         "history": _history,
         "rate-limit": _rate_limit,
+        "shard-stats": _shard_stats,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }
