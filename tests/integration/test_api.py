@@ -248,6 +248,9 @@ async def test_shard_rate_limited_returns_429():
 
     assert first.status_code == 503  # no model, but passes rate check
     assert second.status_code == 429  # rate limited before model check
+    assert second.headers.get("x-ratelimit-remaining") == "0"
+    assert second.headers.get("x-ratelimit-limit") == "1"
+    assert second.headers.get("x-ratelimit-reset") == "60"
 
 
 async def test_shard_untrusted_caller_returns_403():

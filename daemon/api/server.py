@@ -608,15 +608,18 @@ def create_app() -> FastAPI:
 
         client_ip = request.client.host if request.client else "unknown"
         rate_key = req.caller_node_id or f"ip:{client_ip}"
+        rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
             raise HTTPException(
                 status_code=429,
-                detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
-                headers={"Retry-After": "60"},
+                detail=f"Rate limit exceeded: {rl_max} req/min per caller",
+                headers={
+                    "Retry-After": "60",
+                    "X-RateLimit-Limit": str(rl_max),
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": "60",
+                },
             )
-
-        if _state.model is None:
-            raise HTTPException(status_code=503, detail="Model not loaded")
 
         if cfg.max_concurrent_tasks > 0 and _state.active_tasks >= cfg.max_concurrent_tasks:
             raise HTTPException(
@@ -624,6 +627,9 @@ def create_app() -> FastAPI:
                 detail=f"Server busy: {_state.active_tasks}/{cfg.max_concurrent_tasks} tasks in flight",
                 headers={"Retry-After": "10"},
             )
+
+        if _state.model is None:
+            raise HTTPException(status_code=503, detail="Model not loaded")
 
         _state.active_tasks += 1
         try:
