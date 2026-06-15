@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     # Peer readiness: hold inference requests until at least N peers join (0 = no wait)
     min_peers: int = 0
 
+    # API security
+    # Comma-separated origins for CORS; "*" allows all (open for LAN use)
+    cors_origins: list[str] = ["*"]
+
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
@@ -55,7 +59,7 @@ class Settings(BaseSettings):
     def generate_node_id(cls, v: str) -> str:
         return v or str(uuid4())
 
-    @field_validator("bootstrap_peers", "trusted_peers", mode="before")
+    @field_validator("bootstrap_peers", "trusted_peers", "cors_origins", mode="before")
     @classmethod
     def parse_peers(cls, v: object) -> list[str]:
         if isinstance(v, str):

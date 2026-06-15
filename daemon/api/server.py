@@ -197,20 +197,23 @@ async def _peer_refresh_loop(
 
 
 def create_app() -> FastAPI:
+    cfg = get_settings()
     app = FastAPI(title="DSCP Daemon", version="0.1.0", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=cfg.cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
     @app.middleware("http")
-    async def _request_id_middleware(request: Request, call_next: Any) -> Any:
+    async def _security_middleware(request: Request, call_next: Any) -> Any:
         req_id = request.headers.get("X-Request-ID") or str(uuid4())[:8]
         response = await call_next(request)
         response.headers["X-Request-ID"] = req_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
         return response
 
     @app.exception_handler(Exception)

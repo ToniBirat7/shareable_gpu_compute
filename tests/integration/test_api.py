@@ -381,6 +381,14 @@ async def test_models_lists_supported(client):
         assert "min_vram_gb" in m
 
 
+async def test_security_headers_on_every_response(client):
+    """Every response carries X-Content-Type-Options and X-Frame-Options."""
+    for path in ["/health", "/live", "/ready", "/metrics", "/config"]:
+        resp = await client.get(path)
+        assert resp.headers.get("x-content-type-options") == "nosniff", path
+        assert resp.headers.get("x-frame-options") == "DENY", path
+
+
 async def test_config_returns_node_settings(client):
     """GET /config returns sanitized node configuration."""
     resp = await client.get("/config")

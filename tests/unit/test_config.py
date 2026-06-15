@@ -61,3 +61,13 @@ def test_rate_limiting_defaults():
 def test_min_peers_configurable():
     s = Settings(min_peers=2)
     assert s.min_peers == 2
+
+
+def test_cors_origins_default_wildcard():
+    s = Settings()
+    assert s.cors_origins == ["*"]
+
+
+def test_cors_origins_from_comma_string():
+    s = Settings(cors_origins="https://dashboard.example.com,https://admin.example.com")  # type: ignore[arg-type]
+    assert s.cors_origins == ["https://dashboard.example.com", "https://admin.example.com"]
