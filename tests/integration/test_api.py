@@ -84,6 +84,8 @@ async def test_metrics_prometheus(client):
     assert "dscp_total_credits" in body
     assert "dscp_shards_served_total" in body
     assert "dscp_inference_history_count" in body
+    assert "dscp_peer_count" in body
+    assert "dscp_tracker_node_count" in body
     assert "# TYPE" in body
 
 
@@ -810,6 +812,23 @@ async def test_inference_history_returns_jobs(client):
     # Newest first: job-2 should be index 0
     assert data["jobs"][0]["job_id"] == "job-2"
     assert data["jobs"][1]["job_id"] == "job-1"
+
+
+async def test_inference_history_export_ndjson(client):
+    """GET /inference/history/export → NDJSON, one line per job, oldest first."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "exp-1", "latency_ms": 50.0})
+    _state.inference_history.append({"job_id": "exp-2", "latency_ms": 70.0})
+
+    resp = await client.get("/inference/history/export")
+    assert resp.status_code == 200
+    assert "ndjson" in resp.headers["content-type"]
+    lines = [line for line in resp.text.strip().splitlines() if line]
+    assert len(lines) == 2
+    import json as _json
+    assert _json.loads(lines[0])["job_id"] == "exp-1"
+    assert _json.loads(lines[1])["job_id"] == "exp-2"
 
 
 # ── Sprint 36: GET /tracker/scores ──────────────────────────────────────────

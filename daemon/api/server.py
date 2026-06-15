@@ -363,6 +363,12 @@ def create_app() -> FastAPI:
             "# HELP dscp_inference_history_count Jobs in the inference ring buffer",
             "# TYPE dscp_inference_history_count gauge",
             f"dscp_inference_history_count {len(_state.inference_history)}",
+            "# HELP dscp_peer_count Current DHT peer count",
+            "# TYPE dscp_peer_count gauge",
+            f"dscp_peer_count {len(_state.remote_peers)}",
+            "# HELP dscp_tracker_node_count Nodes with routing history in PeerTracker",
+            "# TYPE dscp_tracker_node_count gauge",
+            f"dscp_tracker_node_count {len(_state.dispatcher.tracker.dump()) if _state.dispatcher else 0}",
         ]
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
@@ -494,6 +500,18 @@ def create_app() -> FastAPI:
         cap = min(max(1, limit), 100)
         history = list(_state.inference_history)[-cap:][::-1]
         return {"count": len(history), "jobs": history}
+
+    @app.get("/inference/history/export")
+    async def inference_history_export() -> StreamingResponse:
+        """Export full ring buffer as NDJSON (oldest first). For log ingestion."""
+        rows = list(_state.inference_history)
+
+        lines = (json.dumps(row) + "\n" for row in rows)
+        return StreamingResponse(
+            lines,
+            media_type="application/x-ndjson",
+            headers={"Content-Disposition": "inline; filename=inference_history.ndjson"},
+        )
 
     @app.get("/inference/history/{job_id}")
     async def inference_history_by_id(job_id: str) -> dict[str, Any]:
