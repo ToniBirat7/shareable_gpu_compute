@@ -158,6 +158,27 @@ def _peer_evict(args: argparse.Namespace) -> None:
     print(f"{'evicted' if evicted else 'not found (no history)'}: {data.get('node_id')}")
 
 
+def _history(args: argparse.Namespace) -> None:
+    try:
+        data = (
+            httpx.get(f"{_base(args)}/inference/history", params={"limit": args.limit}, timeout=_TIMEOUT)
+            .raise_for_status()
+            .json()
+        )
+    except Exception as exc:
+        _die(str(exc))
+    jobs = data.get("jobs", [])
+    print(f"inference history: {data['count']} job(s)")
+    for j in jobs:
+        path = " → ".join(j.get("node_path") or ["local"])
+        sc = j.get("spot_check_passed")
+        sc_str = " ✓" if sc is True else (" ✗" if sc is False else "")
+        print(
+            f"  {j.get('job_id', '?')[:8]}  {j.get('model_name', '?'):<30}"
+            f"  {j.get('latency_ms', 0):.0f} ms  {path}{sc_str}"
+        )
+
+
 def _tracker(args: argparse.Namespace) -> None:
     try:
         data = httpx.get(f"{_base(args)}/tracker/scores", timeout=_TIMEOUT).raise_for_status().json()
@@ -306,6 +327,9 @@ def main() -> None:
     sub.add_parser("peers-refresh", help="Force immediate DHT peer discovery (skip 30s background loop)")
     sub.add_parser("tracker", help="Show PeerTracker routing state (latency, failures, reliability)")
 
+    p_hist = sub.add_parser("history", help="Show recent inference job history")
+    p_hist.add_argument("--limit", type=int, default=20, help="Number of jobs to show (max 100, default 20)")
+
     p_peer_evict = sub.add_parser(
         "peer-evict", help="Evict a peer from the routing tracker (removes latency/failure history)"
     )
@@ -358,6 +382,7 @@ def main() -> None:
         "peer-evict": _peer_evict,
         "peers-refresh": _peers_refresh,
         "tracker": _tracker,
+        "history": _history,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }

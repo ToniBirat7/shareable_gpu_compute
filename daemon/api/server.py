@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from collections import deque
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from typing import Any
@@ -91,9 +92,12 @@ class AppState:
     shutdown_event: asyncio.Event | None = None
     # Readiness: set to "loading" → "ready" → "error:<msg>"
     readiness: str = "starting"
+    # Ring buffer: last 100 completed inference jobs (newest last)
+    inference_history: Any = None
 
 
 _state = AppState()
+_state.inference_history = deque(maxlen=100)
 
 
 @asynccontextmanager
@@ -408,6 +412,13 @@ def create_app() -> FastAPI:
         rows = _state.dispatcher.tracker.dump()
         return {"count": len(rows), "nodes": rows}
 
+    @app.get("/inference/history")
+    async def inference_history(limit: int = 20) -> dict[str, Any]:
+        """Return recent completed inference jobs (newest first, max 100)."""
+        cap = min(max(1, limit), 100)
+        history = list(_state.inference_history)[-cap:][::-1]
+        return {"count": len(history), "jobs": history}
+
     @app.post("/peers/refresh")
     async def peers_refresh(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Force an immediate DHT peer discovery — does not wait for the 30s background loop."""
@@ -589,6 +600,17 @@ def create_app() -> FastAPI:
             spot_check_passed=result.spot_check_passed,
             caller_node_id=req.caller_node_id or None,
             price_per_gpu_second=cfg.price_per_gpu_second,
+        )
+        _state.inference_history.append(
+            {
+                "job_id": result.job_id,
+                "model_name": req.model_name,
+                "latency_ms": result.latency_ms,
+                "node_path": result.node_path,
+                "output_hash": result.output_hash,
+                "spot_check_passed": result.spot_check_passed,
+                "completed_at": time.time(),
+            }
         )
         return InferenceResponse(
             text=result.text,

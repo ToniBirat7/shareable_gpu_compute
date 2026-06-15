@@ -301,6 +301,26 @@ def test_config_set_updates_and_prints():
     assert "8" in out
 
 
+def test_history_prints_jobs():
+    data = {
+        "count": 1,
+        "jobs": [
+            {
+                "job_id": "abc12345",
+                "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                "latency_ms": 350.0,
+                "node_path": ["local"],
+                "spot_check_passed": True,
+            }
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("history")
+    assert "abc123" in out
+    assert "350" in out
+    assert "local" in out
+
+
 def test_tracker_prints_node_history():
     data = {
         "count": 1,

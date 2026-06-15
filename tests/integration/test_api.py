@@ -24,10 +24,12 @@ def _no_model_env(monkeypatch):
     _state.readiness = "ready"
     _state.active_tasks = 0
     _state.max_concurrent_tasks = 0
+    _state.inference_history.clear()
     yield
     _state.readiness = "ready"
     _state.active_tasks = 0
     _state.max_concurrent_tasks = 0
+    _state.inference_history.clear()
     get_settings.cache_clear()
 
 
@@ -659,6 +661,54 @@ async def test_patch_config_invalid_log_level_returns_422(client):
     """PATCH /config with invalid log_level → 422."""
     resp = await client.patch("/config", json={"log_level": "NONSENSE"})
     assert resp.status_code == 422
+
+
+# ── Sprint 38: GET /inference/history ───────────────────────────────────────
+
+
+async def test_inference_history_empty(client):
+    """GET /inference/history → count=0 when no jobs have completed."""
+    resp = await client.get("/inference/history")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 0
+    assert data["jobs"] == []
+
+
+async def test_inference_history_returns_jobs(client):
+    """GET /inference/history → returns appended jobs newest-first."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append(
+        {
+            "job_id": "job-1",
+            "model_name": "TinyLlama",
+            "latency_ms": 120.0,
+            "node_path": ["local"],
+            "output_hash": "abc123",
+            "spot_check_passed": True,
+            "completed_at": 1000.0,
+        }
+    )
+    _state.inference_history.append(
+        {
+            "job_id": "job-2",
+            "model_name": "TinyLlama",
+            "latency_ms": 80.0,
+            "node_path": ["remote"],
+            "output_hash": "def456",
+            "spot_check_passed": None,
+            "completed_at": 2000.0,
+        }
+    )
+
+    resp = await client.get("/inference/history", params={"limit": 10})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    # Newest first: job-2 should be index 0
+    assert data["jobs"][0]["job_id"] == "job-2"
+    assert data["jobs"][1]["job_id"] == "job-1"
 
 
 # ── Sprint 36: GET /tracker/scores ──────────────────────────────────────────
