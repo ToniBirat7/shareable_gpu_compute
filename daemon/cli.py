@@ -128,6 +128,49 @@ def _credits(args: argparse.Namespace) -> None:
             )
 
 
+def _peer(args: argparse.Namespace) -> None:
+    try:
+        data = (
+            httpx.get(f"{_base(args)}/peers/{args.node_id}", timeout=_TIMEOUT)
+            .raise_for_status()
+            .json()
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            _die(f"peer not found: {args.node_id!r}")
+        _die(str(exc))
+    except Exception as exc:
+        _die(str(exc))
+    for key, val in data.items():
+        print(f"{key:<30} {val}")
+
+
+def _config_set(args: argparse.Namespace) -> None:
+    payload: dict[str, Any] = {}
+    for kv in args.assignments:
+        if "=" not in kv:
+            _die(f"invalid assignment {kv!r} — expected key=value")
+        key, _, raw = kv.partition("=")
+        # coerce to int if possible, else keep as string
+        try:
+            payload[key] = int(raw)
+        except ValueError:
+            payload[key] = raw
+    if not payload:
+        _die("no assignments given — usage: dscp config-set key=value ...")
+    try:
+        data = (
+            httpx.patch(f"{_base(args)}/config", json=payload, timeout=_TIMEOUT)
+            .raise_for_status()
+            .json()
+        )
+    except Exception as exc:
+        _die(str(exc))
+    print("updated config:")
+    for key, val in data.items():
+        print(f"  {key:<30} {val}")
+
+
 def _wait_ready(args: argparse.Namespace) -> None:
     """Poll GET /ready until 200 or timeout. Exits 0 on ready, 1 on timeout."""
     import time as _time
@@ -221,6 +264,19 @@ def main() -> None:
     sub.add_parser("config", help="Show running node configuration")
     sub.add_parser("node-stop", help="Gracefully stop the running daemon")
 
+    p_peer = sub.add_parser("peer", help="Show info for a specific peer by node_id")
+    p_peer.add_argument("node_id", help="Target peer node_id")
+
+    p_cfg_set = sub.add_parser(
+        "config-set", help="Live-update tunable node settings (key=value pairs)"
+    )
+    p_cfg_set.add_argument(
+        "assignments",
+        nargs="+",
+        metavar="key=value",
+        help="One or more key=value pairs: max_requests_per_minute, max_concurrent_tasks, log_level",
+    )
+
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(
         "--timeout", type=float, default=120.0, help="Max seconds to wait (default: 120)"
@@ -252,7 +308,9 @@ def main() -> None:
         "models": _models,
         "credits": _credits,
         "config": _config,
+        "config-set": _config_set,
         "node-stop": _node_stop,
+        "peer": _peer,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }

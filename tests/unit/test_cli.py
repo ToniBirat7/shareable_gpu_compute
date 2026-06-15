@@ -271,6 +271,41 @@ def test_credits_empty_ledger():
     assert "0.000000" in out
 
 
+# ── Sprint 32: dscp peer + dscp config-set ───────────────────────────────────
+
+
+def test_peer_prints_peer_info():
+    data = {"node_id": "peer-xyz", "vram_free_gb": 4.0, "api_url": "http://peer:8001", "routing_score": 0.85}
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("peer", "peer-xyz")
+    assert "peer-xyz" in out
+    assert "0.85" in out
+
+
+def test_peer_exits_on_404():
+    import httpx as _httpx
+
+    err_resp = MagicMock()
+    err_resp.status_code = 404
+    exc = _httpx.HTTPStatusError("not found", request=MagicMock(), response=err_resp)
+    with patch("httpx.get", side_effect=exc):
+        _, err = _run("peer", "no-such-node", capture_stderr=True)
+    assert "not found" in err or "error" in err
+
+
+def test_config_set_updates_and_prints():
+    patch_resp = {"max_requests_per_minute": 200, "max_concurrent_tasks": 8, "log_level": "INFO"}
+    with patch("httpx.patch", return_value=_mock_response(patch_resp)):
+        out, _ = _run("config-set", "max_requests_per_minute=200", "max_concurrent_tasks=8")
+    assert "200" in out
+    assert "8" in out
+
+
+def test_config_set_invalid_assignment_exits():
+    _, err = _run("config-set", "badvalue", capture_stderr=True)
+    assert "error" in err or "invalid" in err
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 
