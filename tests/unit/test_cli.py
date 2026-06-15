@@ -301,6 +301,47 @@ def test_config_set_updates_and_prints():
     assert "8" in out
 
 
+def test_rate_limit_prints_callers():
+    data = {
+        "enabled": True,
+        "limit": 60,
+        "window_seconds": 60.0,
+        "callers": [{"caller": "peer-abc", "used": 3, "remaining": 57}],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("rate-limit")
+    assert "peer-abc" in out
+    assert "used=3" in out
+
+
+def test_rate_limit_single_caller():
+    data = {
+        "enabled": True,
+        "caller": "peer-abc",
+        "limit": 60,
+        "used": 5,
+        "remaining": 55,
+        "window_seconds": 60.0,
+        "unlimited": False,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("rate-limit", "--caller", "peer-abc")
+    assert "peer-abc" in out
+    assert "55" in out
+
+
+def test_history_by_job_id():
+    job = {
+        "job_id": "abc-1234",
+        "model_name": "TinyLlama",
+        "latency_ms": 100.0,
+        "node_path": ["local"],
+    }
+    with patch("httpx.get", return_value=_mock_response(job)):
+        out, _ = _run("history", "--job-id", "abc-1234")
+    assert "abc-1234" in out
+
+
 def test_history_prints_jobs():
     data = {
         "count": 1,

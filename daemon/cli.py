@@ -158,7 +158,53 @@ def _peer_evict(args: argparse.Namespace) -> None:
     print(f"{'evicted' if evicted else 'not found (no history)'}: {data.get('node_id')}")
 
 
+def _rate_limit(args: argparse.Namespace) -> None:
+    params: dict[str, str] = {}
+    if args.caller:
+        params["caller"] = args.caller
+    try:
+        data = (
+            httpx.get(f"{_base(args)}/rate-limit/status", params=params, timeout=_TIMEOUT)
+            .raise_for_status()
+            .json()
+        )
+    except Exception as exc:
+        _die(str(exc))
+    if not data.get("enabled"):
+        print("rate limiting: disabled")
+        return
+    if "caller" in data:
+        # single caller response
+        lim = data["limit"]
+        unlimited_str = " (unlimited)" if data.get("unlimited") else ""
+        print(
+            f"caller     : {data['caller']}\n"
+            f"limit      : {lim}{unlimited_str}\n"
+            f"used       : {data['used']}\n"
+            f"remaining  : {data['remaining'] if data['remaining'] is not None else 'unlimited'}\n"
+            f"window     : {data.get('window_seconds', 60):.0f}s"
+        )
+    else:
+        callers = data.get("callers", [])
+        print(f"rate limiting: {data['limit']} req/{data.get('window_seconds', 60):.0f}s")
+        print(f"active callers: {len(callers)}")
+        for c in callers:
+            print(f"  {c['caller']:<45}  used={c['used']}  remaining={c['remaining']}")
+
+
 def _history(args: argparse.Namespace) -> None:
+    if getattr(args, "job_id", None):
+        try:
+            j = (
+                httpx.get(f"{_base(args)}/inference/history/{args.job_id}", timeout=_TIMEOUT)
+                .raise_for_status()
+                .json()
+            )
+        except Exception as exc:
+            _die(str(exc))
+        for key, val in j.items():
+            print(f"{key:<25} {val}")
+        return
     try:
         data = (
             httpx.get(f"{_base(args)}/inference/history", params={"limit": args.limit}, timeout=_TIMEOUT)
@@ -329,6 +375,10 @@ def main() -> None:
 
     p_hist = sub.add_parser("history", help="Show recent inference job history")
     p_hist.add_argument("--limit", type=int, default=20, help="Number of jobs to show (max 100, default 20)")
+    p_hist.add_argument("--job-id", dest="job_id", default=None, help="Look up a single job by job_id")
+
+    p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
+    p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")
 
     p_peer_evict = sub.add_parser(
         "peer-evict", help="Evict a peer from the routing tracker (removes latency/failure history)"
@@ -383,6 +433,7 @@ def main() -> None:
         "peers-refresh": _peers_refresh,
         "tracker": _tracker,
         "history": _history,
+        "rate-limit": _rate_limit,
         "wait-ready": _wait_ready,
         "infer": _infer,
     }
