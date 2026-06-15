@@ -372,3 +372,46 @@ def dump(self) -> list[dict]:
 
 # Exposed via GET /tracker/scores in server.py
 ```
+
+## SKILL: Enrich peer list with tracker diagnostics
+```python
+# GET /peers — merge PeerTracker.dump() keyed by node_id into each peer dict
+if _state.dispatcher is not None:
+    tracker = _state.dispatcher.tracker
+    tracker_by_id = {d["node_id"]: d for d in tracker.dump()}
+    for p in peer_list:
+        nid = p.get("node_id", "")
+        p["routing_score"] = round(tracker.score(p), 3)
+        if nid in tracker_by_id:
+            td = tracker_by_id[nid]
+            p["failures"] = td["failures"]
+            p["avg_latency_ms"] = td["avg_latency_ms"]
+            p["reliability"] = td["reliability"]
+# New fields appear automatically in GET /peers/{node_id} (all-keys print in CLI)
+```
+
+## SKILL: Consolidated diagnostics endpoint
+```python
+# GET /diagnostics — one-call snapshot for external monitoring / dashboards
+@app.get("/diagnostics")
+async def diagnostics(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    uptime = round(time.time() - _state.start_time, 2) if _state.start_time else 0.0
+    hist_count = len(_state.inference_history) if _state.inference_history else 0
+    tracker_count = len(_state.dispatcher.tracker.dump()) if _state.dispatcher else 0
+    return {
+        "version": _VERSION,
+        "node_id": cfg.node_id,
+        "network_id": cfg.network_id,
+        "role": "bootstrap" if not cfg.bootstrap_peers else "peer",
+        "uptime_seconds": uptime,
+        "readiness": _state.readiness,
+        "model_loaded": _state.model is not None,
+        "active_tasks": _state.active_tasks,
+        "max_concurrent_tasks": _state.max_concurrent_tasks,
+        "peer_count": len(_state.remote_peers),
+        "tracker_node_count": tracker_count,
+        "shard_count": _state.shard_count,
+        "inference_history_count": hist_count,
+    }
+# dscp diagnostics → prints all key:value pairs
+```
