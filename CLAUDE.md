@@ -79,7 +79,7 @@ DSCP_MAX_CONCURRENT_TASKS=4  # cap in-flight tasks to prevent VRAM OOM (0=unlimi
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
 - `daemon/api/server.py`: REST + WebSocket + SSE API, /ready + /live probes, X-Request-ID, FastAPI lifespan
-- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/models/credits/infer/wait-ready)
+- `daemon/cli.py`: `dscp` client CLI (status/peers/metrics/models/credits/config/infer/wait-ready/node-stop)
 - `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores
 - `tests/unit/`: 100+ passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker, rate_limiter, ledger, wallet, trusted_peers)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
@@ -178,9 +178,15 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 21: GET /metrics/prometheus (Prometheus text exposition, 10 gauges/counters); GET /health includes readiness field
 - Fix: /inference/stream missing concurrent task cap (parity with /inference); IP-based rate limit fallback for anonymous callers
 - Quality: ruff + mypy strict — 0 warnings, 0 type errors in 25 source files; 127 tests passing, 1 skipped
+- Sprint 22: SSE stream proxy for remote dispatch — _proxy_to_peer_stream() yields tokens token-by-token from remote /inference/stream (was single-chunk)
+- Sprint 23: Remove duplicate [tool.uv.dev-dependencies] from pyproject.toml (Dockerfile already uses --extra dev)
+- Sprint 24: Persistent HTTP connection pool in Dispatcher (shared AsyncClient, 10 keepalive connections, aclose() in lifespan shutdown)
+- Sprint 25: X-RateLimit-Limit/Remaining/Reset headers on /inference and /inference/stream (200 and 429 responses)
+- Sprint 26: GET /config endpoint (sanitized config, no secrets/paths) + dscp config CLI subcommand
+- Quality: 136 tests passing, 1 skipped; 0 ruff/mypy errors throughout
 
 **Ready to start:**
-- Push 46 local commits to origin/master (requires user approval)
+- Push 62 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -191,6 +197,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /metrics/prometheus` — Prometheus text format (scrape endpoint)
 - `GET /peers` — DHT peer list with routing_score
 - `GET /models` — supported models + VRAM/layer info
+- `GET /config` — sanitized node configuration (no secrets/paths)
 - `GET /credits` — ledger statement + by-caller breakdown
 - `POST /inference` — single-turn inference (rate-limited, concurrent-capped, timeout)
 - `POST /inference/stream` — SSE token streaming
