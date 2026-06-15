@@ -191,11 +191,22 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 31: PATCH /config — live-update max_requests_per_minute, max_concurrent_tasks, log_level without restart; max_concurrent_tasks moved from lru_cache'd cfg to _state; ConfigPatch Pydantic model at module-level; 3 integration + fix busy test
 - Sprint 32: dscp peer <node_id> (GET /peers/{node_id}) + dscp config-set key=value (PATCH /config); 4 CLI unit tests
 - Sprint 33: PeerTracker.evict(node_id) + DELETE /peers/{node_id} (force-evict from tracker, returns evicted=True/False) + dscp peer-evict; 3 tracker unit + 2 integration + 1 CLI tests
-- Sprint 34: POST /peers/refresh — force immediate DHT discovery, updates _state.remote_peers, skips 30s background loop; dscp peers-refresh CLI; 2 integration + 1 CLI tests
-- Quality: 159 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 34: POST /peers/refresh — force immediate DHT discovery; dscp peers-refresh CLI
+- Sprint 35: CLAUDE.md + SKILLS.md + memory update (sprints 27-34)
+- Sprint 36: GET /tracker/scores + PeerTracker.dump() + dscp tracker CLI
+- Sprint 37: SKILLS.md update (security headers, live config, timeout_aiter, evict/dump patterns)
+- Sprint 38: GET /inference/history ring buffer (last 100 jobs, newest first, ?limit=N) + dscp history CLI
+- Sprint 39: /inference/stream records completions to inference_history (streaming=True flag)
+- Sprint 40: job_id added to InferenceResponse
+- Sprint 41: GET /inference/history/{job_id} — single job lookup (404 if expired from ring buffer)
+- Sprint 42: GET /rate-limit/status?caller= — inspect slot usage; RateLimiter.caller_status() + all_callers()
+- Sprint 43: dscp rate-limit + dscp history --job-id CLI subcommands
+- Sprint 44: GET /shard/stats — shard execution counter + avg latency (for pipeline-worker nodes)
+- Sprint 45: Prometheus endpoint adds dscp_shards_served_total + dscp_inference_history_count
+- Quality: 176 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 70+ local commits to origin/master (requires user approval)
+- Push 80 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -203,16 +214,21 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks)
-- `GET /metrics/prometheus` — Prometheus text format (scrape endpoint)
+- `GET /metrics/prometheus` — Prometheus text format (12 gauges/counters including shard + history)
 - `GET /peers` — DHT peer list with routing_score
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
 - `DELETE /peers/{node_id}` — evict peer from routing tracker
 - `POST /peers/refresh` — force immediate DHT peer discovery
+- `GET /tracker/scores` — PeerTracker diagnostics (latency, failures, reliability per node)
 - `GET /models` — supported models + VRAM/layer info
 - `GET /config` — sanitized node configuration (no secrets/paths); shows live effective values
 - `PATCH /config` — live-update max_requests_per_minute, max_concurrent_tasks, log_level
 - `GET /credits` — ledger statement + by-caller breakdown
-- `POST /inference` — single-turn inference (rate-limited, concurrent-capped, timeout)
+- `GET /rate-limit/status` — slot usage per caller or all active callers
+- `GET /shard/stats` — total shards served + avg latency as pipeline worker
+- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, newest first)
+- `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
+- `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
 - `POST /shard` — raw layer execution (pipeline dispatch)
 - `POST /node/stop` — graceful SIGTERM
@@ -227,6 +243,10 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Old `src/` directory is the pre-migration skeleton; safe to remove after verification.
 - `tool.uv.dev-dependencies` is deprecated; move to `dependency-groups.dev` in future.
 - `max_concurrent_tasks` is stored in `_state.max_concurrent_tasks` (not cfg) — PATCH /config updates it live; autouse fixture resets it to 0 between tests.
+- `_state.inference_history` is `deque(maxlen=100)` initialized on the singleton after class definition — not a class attribute; autouse fixture calls `.clear()` between tests.
+- `_state.shard_count` and `shard_total_latency_ms` are int/float on the class — also reset by autouse fixture.
+- Pydantic models for request bodies (e.g. ConfigPatch) must be at module level — inner-function models get classified as query params by FastAPI's `get_type_hints()`.
+- `dscp history --job-id X` calls GET /inference/history/{job_id}; without --job-id calls GET /inference/history?limit=N.
 - Pydantic models used as FastAPI body params must be module-level — inner-function models get misclassified as query params (hit in Sprint 31 with ConfigPatch).
 - `_timeout_aiter()` uses `asyncio.timeout()` (Python 3.11+); raises `TimeoutError` (not `asyncio.TimeoutError` directly) — caught by `except Exception` in dispatch_stream fallback.
 
