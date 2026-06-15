@@ -442,6 +442,63 @@ async def test_inference_stream_waiting_for_peers_returns_503(client):
     assert "waiting-for-peers" in resp.json()["detail"]
 
 
+async def test_inference_rate_limit_headers_on_200(client):
+    """200 /inference includes X-RateLimit-* headers."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from daemon.api.server import _state
+    from daemon.scheduler.dispatcher import InferenceResult
+
+    mock_result = InferenceResult(
+        job_id="t1", text="hi", latency_ms=10.0, node_path=[], output_hash="abc"
+    )
+    orig_model = _state.model
+    orig_tokenizer = _state.tokenizer
+    orig_disp = _state.dispatcher
+    _state.model = MagicMock()
+    _state.tokenizer = MagicMock()
+    mock_disp = MagicMock()
+    mock_disp.dispatch = AsyncMock(return_value=mock_result)
+    mock_disp.tracker = MagicMock()
+    mock_disp.tracker.best_remote = MagicMock(return_value=None)
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.post(
+            "/inference",
+            json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+        )
+    finally:
+        _state.model = orig_model
+        _state.tokenizer = orig_tokenizer
+        _state.dispatcher = orig_disp
+
+    assert resp.status_code == 200
+    assert "x-ratelimit-limit" in resp.headers
+    assert "x-ratelimit-remaining" in resp.headers
+    assert resp.headers["x-ratelimit-reset"] == "60"
+
+
+async def test_inference_rate_limit_headers_on_429(client):
+    """429 /inference includes X-RateLimit-Remaining: 0 and correct limit."""
+    from daemon.api.rate_limiter import RateLimiter
+    from daemon.api.server import _state
+
+    _state.rate_limiter = RateLimiter(max_requests=1)
+    # Consume the one allowed slot
+    await client.post(
+        "/inference",
+        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+    )
+    resp = await client.post(
+        "/inference",
+        json={"prompt": "Hi", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "max_tokens": 5},
+    )
+    assert resp.status_code == 429
+    assert resp.headers.get("x-ratelimit-remaining") == "0"
+    assert resp.headers.get("x-ratelimit-limit") == "1"
+    assert resp.headers.get("x-ratelimit-reset") == "60"
+
+
 def test_ws_metrics_sends_payload():
     """WebSocket /ws/metrics emits at least one valid metrics frame."""
     mock_dht = MagicMock()

@@ -12,7 +12,15 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -385,7 +393,10 @@ def create_app() -> FastAPI:
 
     @app.post("/inference", response_model=InferenceResponse)
     async def inference(
-        req: InferenceRequest, request: Request, cfg: Settings = Depends(get_settings)
+        req: InferenceRequest,
+        request: Request,
+        response: Response,
+        cfg: Settings = Depends(get_settings),
     ) -> InferenceResponse:
         if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
             raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
@@ -393,12 +404,23 @@ def create_app() -> FastAPI:
         # Use caller_node_id for peers, IP for anonymous web callers
         client_ip = request.client.host if request.client else "unknown"
         rate_key = req.caller_node_id or f"ip:{client_ip}"
+        rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
             raise HTTPException(
                 status_code=429,
-                detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
-                headers={"Retry-After": "60"},
+                detail=f"Rate limit exceeded: {rl_max} req/min per caller",
+                headers={
+                    "Retry-After": "60",
+                    "X-RateLimit-Limit": str(rl_max),
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": "60",
+                },
             )
+
+        rl_remaining = _state.rate_limiter.remaining(rate_key) if _state.rate_limiter else rl_max
+        response.headers["X-RateLimit-Limit"] = str(rl_max)
+        response.headers["X-RateLimit-Remaining"] = str(rl_remaining)
+        response.headers["X-RateLimit-Reset"] = "60"
 
         if _state.readiness != "ready":
             raise HTTPException(
@@ -479,12 +501,20 @@ def create_app() -> FastAPI:
 
         client_ip = request.client.host if request.client else "unknown"
         rate_key = req.caller_node_id or f"ip:{client_ip}"
+        rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         if _state.rate_limiter and not _state.rate_limiter.is_allowed(rate_key):
             raise HTTPException(
                 status_code=429,
-                detail=f"Rate limit exceeded: {cfg.max_requests_per_minute} req/min per caller",
-                headers={"Retry-After": "60"},
+                detail=f"Rate limit exceeded: {rl_max} req/min per caller",
+                headers={
+                    "Retry-After": "60",
+                    "X-RateLimit-Limit": str(rl_max),
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": "60",
+                },
             )
+
+        rl_remaining = _state.rate_limiter.remaining(rate_key) if _state.rate_limiter else rl_max
 
         if _state.readiness != "ready":
             raise HTTPException(
@@ -533,7 +563,15 @@ def create_app() -> FastAPI:
             latency_ms = round((time.time() - t0) * 1000, 1)
             yield f"data: {json.dumps({'token': '', 'done': True, 'latency_ms': latency_ms})}\n\n"
 
-        return StreamingResponse(_sse(), media_type="text/event-stream")
+        return StreamingResponse(
+            _sse(),
+            media_type="text/event-stream",
+            headers={
+                "X-RateLimit-Limit": str(rl_max),
+                "X-RateLimit-Remaining": str(rl_remaining),
+                "X-RateLimit-Reset": "60",
+            },
+        )
 
     @app.post("/shard", response_model=TaskResult)
     async def shard(
