@@ -82,6 +82,8 @@ async def test_metrics_prometheus(client):
     assert "dscp_vram_used_gb" in body
     assert "dscp_active_tasks" in body
     assert "dscp_total_credits" in body
+    assert "dscp_shards_served_total" in body
+    assert "dscp_inference_history_count" in body
     assert "# TYPE" in body
 
 

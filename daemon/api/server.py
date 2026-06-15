@@ -357,6 +357,12 @@ def create_app() -> FastAPI:
             "# HELP dscp_uptime_seconds Node uptime in seconds",
             "# TYPE dscp_uptime_seconds counter",
             f"dscp_uptime_seconds {uptime}",
+            "# HELP dscp_shards_served_total Total shard requests served as pipeline worker",
+            "# TYPE dscp_shards_served_total counter",
+            f"dscp_shards_served_total {_state.shard_count}",
+            "# HELP dscp_inference_history_count Jobs in the inference ring buffer",
+            "# TYPE dscp_inference_history_count gauge",
+            f"dscp_inference_history_count {len(_state.inference_history)}",
         ]
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
