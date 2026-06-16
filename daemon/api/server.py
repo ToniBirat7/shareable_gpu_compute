@@ -459,6 +459,17 @@ def create_app() -> FastAPI:
             "total_latency_ms": round(_state.shard_total_latency_ms, 1),
         }
 
+    @app.get("/shard/history/export")
+    async def shard_history_export() -> StreamingResponse:
+        """Export full shard ring buffer as NDJSON (oldest first). For log ingestion."""
+        rows = list(_state.shard_history)
+        lines = (json.dumps(row) + "\n" for row in rows)
+        return StreamingResponse(
+            lines,
+            media_type="application/x-ndjson",
+            headers={"Content-Disposition": "inline; filename=shard_history.ndjson"},
+        )
+
     @app.get("/shard/history")
     async def shard_history(limit: int = 50) -> dict[str, Any]:
         """Ring buffer of recent shard executions (newest first). ?limit=N to cap results."""

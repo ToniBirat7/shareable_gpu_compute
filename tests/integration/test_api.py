@@ -1033,3 +1033,20 @@ async def test_shard_history_records_execution(client):
     # Newest first
     assert data["shards"][0]["shard_id"] == "s2"
     assert data["shards"][1]["shard_id"] == "s1"
+
+
+async def test_shard_history_export_ndjson(client):
+    """GET /shard/history/export returns NDJSON oldest-first."""
+    import json as _json
+
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "exp-s1", "latency_ms": 30.0})
+    _state.shard_history.append({"shard_id": "exp-s2", "latency_ms": 40.0})
+    resp = await client.get("/shard/history/export")
+    assert resp.status_code == 200
+    assert "ndjson" in resp.headers["content-type"]
+    lines = [line for line in resp.text.strip().splitlines() if line]
+    assert len(lines) == 2
+    assert _json.loads(lines[0])["shard_id"] == "exp-s1"
+    assert _json.loads(lines[1])["shard_id"] == "exp-s2"

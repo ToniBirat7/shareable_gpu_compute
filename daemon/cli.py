@@ -294,6 +294,14 @@ def _config_set(args: argparse.Namespace) -> None:
 
 
 def _shard_history(args: argparse.Namespace) -> None:
+    if getattr(args, "export", False):
+        try:
+            resp = httpx.get(f"{_base(args)}/shard/history/export", timeout=_TIMEOUT)
+            resp.raise_for_status()
+        except Exception as exc:
+            _die(str(exc))
+        print(resp.text, end="")
+        return
     try:
         data = (
             httpx.get(
@@ -453,6 +461,7 @@ def main() -> None:
 
     p_sh = sub.add_parser("shard-history", help="Show recent shard execution history (pipeline worker view)")
     p_sh.add_argument("--limit", type=int, default=20, help="Number of shards to show (max 50, default 20)")
+    p_sh.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(

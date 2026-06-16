@@ -426,6 +426,21 @@ def test_history_export_prints_ndjson():
     assert _json.loads(lines[0])["job_id"] == "abc"
 
 
+def test_shard_history_export_prints_ndjson():
+    import json as _json
+
+    ndjson = '{"shard_id": "s1", "latency_ms": 30.0}\n{"shard_id": "s2", "latency_ms": 40.0}\n'
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.raise_for_status.return_value = mock_resp
+    mock_resp.text = ndjson
+    with patch("httpx.get", return_value=mock_resp):
+        out, _ = _run("shard-history", "--export")
+    lines = [line for line in out.strip().splitlines() if line]
+    assert len(lines) == 2
+    assert _json.loads(lines[0])["shard_id"] == "s1"
+
+
 def test_shard_history_prints_records():
     data = {
         "count": 2,
