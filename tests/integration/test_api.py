@@ -716,6 +716,8 @@ async def test_shard_stats_initially_zero(client):
     data = resp.json()
     assert data["total_shards_served"] == 0
     assert data["avg_latency_ms"] is None
+    assert data["recent_avg_latency_ms"] is None
+    assert data["recent_window"] == 0
 
 
 async def test_shard_stats_counts_after_manual_increment(client):
@@ -724,10 +726,14 @@ async def test_shard_stats_counts_after_manual_increment(client):
 
     _state.shard_count = 3
     _state.shard_total_latency_ms = 300.0
+    _state.shard_history.append({"latency_ms": 80.0})
+    _state.shard_history.append({"latency_ms": 120.0})
     resp = await client.get("/shard/stats")
     data = resp.json()
     assert data["total_shards_served"] == 3
     assert data["avg_latency_ms"] == 100.0
+    assert data["recent_avg_latency_ms"] == 100.0
+    assert data["recent_window"] == 2
 
 
 # ── Sprint 42: GET /rate-limit/status ───────────────────────────────────────

@@ -164,8 +164,11 @@ def _shard_stats(args: argparse.Namespace) -> None:
     except Exception as exc:
         _die(str(exc))
     avg = data.get("avg_latency_ms")
+    recent_avg = data.get("recent_avg_latency_ms")
+    window = data.get("recent_window", 0)
     print(f"shards served : {data.get('total_shards_served', 0)}")
-    print(f"avg latency   : {f'{avg:.1f} ms' if avg is not None else 'no data'}")
+    print(f"avg latency   : {_fmt_latency(avg)}")
+    print(f"recent avg    : {_fmt_latency(recent_avg)} (last {window} shards)")
     print(f"total latency : {data.get('total_latency_ms', 0):.1f} ms")
 
 
