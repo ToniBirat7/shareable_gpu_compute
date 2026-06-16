@@ -223,9 +223,17 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 62: GET /inference/stats (count, avg/p50/p95 latency, jobs_by_model over ring buffer); dscp infer-stats CLI
 - Sprint 63: Prometheus adds dscp_inference_p95_latency_ms + dscp_shard_history_count gauges (emitted when non-empty)
 - Quality: 191 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 64: CLAUDE.md docs update (Sprints 59-63)
+- Sprint 65: Prometheus dscp_inference_avg_latency_ms always-on gauge (0 when empty); dscp_shard_history_count moved to always-on block
+- Sprint 66: PATCH /config supports min_peers live-update; _state.min_peers initialized from cfg; peer refresh loop reads _state.min_peers each cycle
+- Sprint 67: Dashboard InferenceStats panel (SWR 10s → /inference/stats; avg/p50/p95 Progress bars; by-model breakdown; row 3 in page.tsx)
+- Sprint 68: GET /shard/stats adds recent_avg_latency_ms + recent_window (sliding window from ring buffer); dscp shard-stats updated
+- Sprint 69: ConfigPatch Pydantic Field bounds (max_requests_per_minute ge=1, max_concurrent_tasks ge=0, min_peers ge=0); removes silent clamp; 3 new 422 tests
+- Sprint 70: GET /diagnostics adds min_peers + inference_avg_latency_ms + shard_recent_avg_latency_ms; DiagnosticsPanel shows 3 new rows
+- Quality: 195 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 95 local commits to origin/master (requires user approval)
+- Push 103 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -233,21 +241,21 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks)
-- `GET /metrics/prometheus` — Prometheus text format (14+ gauges/counters; p95 + shard_history_count emitted when non-empty)
-- `GET /peers` — DHT peer list with routing_score
+- `GET /metrics/prometheus` — Prometheus text format (16+ gauges/counters; avg always-on; p95 emitted when non-empty)
+- `GET /peers` — DHT peer list with routing_score + tracker diagnostics
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
 - `DELETE /peers/{node_id}` — evict peer from routing tracker
 - `POST /peers/refresh` — force immediate DHT peer discovery
 - `GET /tracker/scores` — PeerTracker diagnostics (latency, failures, reliability per node)
 - `GET /models` — supported models + VRAM/layer info
-- `GET /config` — sanitized node configuration (no secrets/paths); shows live effective values
-- `PATCH /config` — live-update max_requests_per_minute, max_concurrent_tasks, log_level
+- `GET /config` — sanitized node configuration; shows live _state values (min_peers, max_concurrent_tasks)
+- `PATCH /config` — live-update max_requests_per_minute (ge=1), max_concurrent_tasks (ge=0), min_peers (ge=0), log_level
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
-- `GET /shard/stats` — total shards served + avg latency as pipeline worker
+- `GET /shard/stats` — total shards served + all-time avg + recent_avg_latency_ms + recent_window
 - `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, newest first)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
-- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, history)
+- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs)
 - `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, newest first)
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
@@ -258,9 +266,10 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `POST /node/stop` — graceful SIGTERM
 - `WS /ws/metrics` — live GPU metrics (2s frames)
 
-**Dashboard layout (2-row grid):**
+**Dashboard layout (3-row grid):**
 - Row 1: NodeCard (SWR 2s → /metrics, SWR 10s → /health) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
-- Row 2: InferenceHistory (SWR 5s → /inference/history?limit=10, spot-check badges) | TrackerPanel (SWR 10s → /tracker/scores, reliability progress bars) | DiagnosticsPanel (SWR 30s → /diagnostics, uptime/role/tasks/peers)
+- Row 2: InferenceHistory (SWR 5s → /inference/history?limit=10, spot-check badges) | TrackerPanel (SWR 10s → /tracker/scores, reliability progress bars) | DiagnosticsPanel (SWR 30s → /diagnostics, uptime/role/tasks/peers/latency avgs)
+- Row 3: InferenceStats (SWR 10s → /inference/stats; avg/p50/p95 bars; by-model breakdown)
 
 ## Gotchas
 - `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
@@ -269,6 +278,8 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Old `src/` directory is the pre-migration skeleton; safe to remove after verification.
 - `tool.uv.dev-dependencies` is deprecated; move to `dependency-groups.dev` in future.
 - `max_concurrent_tasks` is stored in `_state.max_concurrent_tasks` (not cfg) — PATCH /config updates it live; autouse fixture resets it to 0 between tests.
+- `min_peers` is stored in `_state.min_peers` (not cfg) — PATCH /config updates it live; autouse fixture resets it to 0; _peer_refresh_loop reads _state.min_peers each cycle so patches take effect on next DHT tick.
+- ConfigPatch uses `Field(ge=...)` bounds: max_requests_per_minute ge=1, max_concurrent_tasks ge=0, min_peers ge=0 — negative values return 422 automatically.
 - `_state.inference_history` is `deque(maxlen=100)` initialized on the singleton after class definition — not a class attribute; autouse fixture calls `.clear()` between tests.
 - `_state.shard_history` is `deque(maxlen=50)` initialized the same way; autouse fixture calls `.clear()` between tests.
 - `_state.shard_count` and `shard_total_latency_ms` are int/float on the class — also reset by autouse fixture.
