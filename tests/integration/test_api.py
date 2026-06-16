@@ -123,6 +123,10 @@ async def test_metrics(client):
     assert data["active_tasks"] == 0
     assert data["vram_free_gb"] >= 0
     assert data["total_credits"] >= 0
+    assert "shard_count" in data
+    assert "inference_history_count" in data
+    assert data["shard_count"] == 0
+    assert data["inference_history_count"] == 0
 
 
 async def test_peers(client):

@@ -18,6 +18,8 @@ interface Metrics {
   total_tasks: number;
   total_credits: number;
   readiness: string;
+  shard_count: number;
+  inference_history_count: number;
 }
 
 interface Health {

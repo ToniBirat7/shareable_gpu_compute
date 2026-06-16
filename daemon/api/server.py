@@ -305,6 +305,8 @@ def create_app() -> FastAPI:
         total_tasks: int
         total_credits: float
         readiness: str
+        shard_count: int
+        inference_history_count: int
 
     @app.get("/metrics", response_model=MetricsResponse)
     async def metrics(cfg: Settings = Depends(get_settings)) -> MetricsResponse:
@@ -323,6 +325,8 @@ def create_app() -> FastAPI:
             total_tasks=get_task_count(cfg.db_path),
             total_credits=get_total_credits(cfg.db_path),
             readiness=_state.readiness,
+            shard_count=_state.shard_count,
+            inference_history_count=len(_state.inference_history),
         )
 
     @app.get("/metrics/prometheus")
