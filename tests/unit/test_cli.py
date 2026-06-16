@@ -426,6 +426,21 @@ def test_history_export_prints_ndjson():
     assert _json.loads(lines[0])["job_id"] == "abc"
 
 
+def test_config_schema_prints_fields():
+    data = {
+        "fields": [
+            {"name": "max_requests_per_minute", "type": "integer", "minimum": 1, "current": 60, "description": "Rate limit"},
+            {"name": "log_level", "type": "string", "enum": ["DEBUG", "INFO", "WARNING", "ERROR"], "current": "INFO", "description": "Log verbosity"},
+        ]
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("config-schema")
+    assert "max_requests_per_minute" in out
+    assert "≥1" in out
+    assert "log_level" in out
+    assert "DEBUG|INFO" in out
+
+
 def test_infer_stats_prints_aggregates():
     data = {
         "count": 10,

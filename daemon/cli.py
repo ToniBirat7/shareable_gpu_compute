@@ -300,6 +300,25 @@ def _fmt_latency(v: float | None) -> str:
     return f"{v:.1f} ms" if v is not None else "no data"
 
 
+def _config_schema(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/config/schema", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"{'field':<30} {'type':<10} {'bounds':<15} {'current':<15} description")
+    print("-" * 90)
+    for f in data.get("fields", []):
+        bounds = ""
+        if "minimum" in f:
+            bounds = f"≥{f['minimum']}"
+        elif "enum" in f:
+            bounds = "|".join(f["enum"])
+        print(
+            f"  {f['name']:<28} {f.get('type', '?'):<10} {bounds:<15}"
+            f" {str(f.get('current', '')):<15} {f.get('description', '')}"
+        )
+
+
 def _infer_stats(args: argparse.Namespace) -> None:
     try:
         data = httpx.get(f"{_base(args)}/inference/stats", timeout=_TIMEOUT).raise_for_status().json()
@@ -505,6 +524,7 @@ def main() -> None:
 
     sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
     sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
+    sub.add_parser("config-schema", help="Show patchable config fields with types, bounds, and current values")
     p_diag = sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
     p_diag.add_argument(
         "--watch", type=float, default=0.0, metavar="N",
@@ -556,6 +576,7 @@ def main() -> None:
         "rate-limit": _rate_limit,
         "shard-stats": _shard_stats,
         "infer-stats": _infer_stats,
+        "config-schema": _config_schema,
         "shard-history": _shard_history,
         "diagnostics": _diagnostics,
         "wait-ready": _wait_ready,
