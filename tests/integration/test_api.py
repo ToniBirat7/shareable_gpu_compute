@@ -1173,6 +1173,7 @@ async def test_inference_stats_empty(client):
     assert data["avg_latency_ms"] is None
     assert data["p50_latency_ms"] is None
     assert data["p95_latency_ms"] is None
+    assert data["p99_latency_ms"] is None
     assert data["jobs_by_model"] == {}
     assert data["spot_check_count"] == 0
     assert data["spot_check_pass_rate"] is None
@@ -1193,6 +1194,7 @@ async def test_inference_stats_with_jobs(client):
     assert data["avg_latency_ms"] == 300.0
     assert data["p50_latency_ms"] == 300.0
     assert data["p95_latency_ms"] == 500.0
+    assert data["p99_latency_ms"] == 500.0
     assert data["jobs_by_model"]["TinyLlama"] == 5
     assert data["spot_check_count"] == 0
     assert data["spot_check_pass_rate"] is None

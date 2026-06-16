@@ -470,6 +470,7 @@ def test_infer_stats_prints_aggregates():
         "avg_latency_ms": 250.0,
         "p50_latency_ms": 230.0,
         "p95_latency_ms": 490.0,
+        "p99_latency_ms": 498.0,
         "jobs_by_model": {"TinyLlama/TinyLlama-1.1B-Chat-v1.0": 10},
     }
     with patch("httpx.get", return_value=_mock_response(data)):
@@ -477,6 +478,7 @@ def test_infer_stats_prints_aggregates():
     assert "10" in out
     assert "250.0" in out
     assert "490.0" in out
+    assert "498.0" in out
     assert "TinyLlama" in out
 
 

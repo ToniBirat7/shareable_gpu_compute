@@ -673,6 +673,7 @@ def create_app() -> FastAPI:
                 "avg_latency_ms": None,
                 "p50_latency_ms": None,
                 "p95_latency_ms": None,
+                "p99_latency_ms": None,
                 "jobs_by_model": {},
                 "spot_check_count": 0,
                 "spot_check_pass_rate": None,
@@ -682,6 +683,7 @@ def create_app() -> FastAPI:
         avg = round(sum(latencies) / n, 1) if n else None
         p50 = round(latencies[int(n * 0.5)], 1) if n else None
         p95 = round(latencies[min(int(n * 0.95), n - 1)], 1) if n else None
+        p99 = round(latencies[min(int(n * 0.99), n - 1)], 1) if n else None
         by_model: dict[str, int] = {}
         for j in jobs:
             mname = j.get("model_name") or "unknown"
@@ -695,6 +697,7 @@ def create_app() -> FastAPI:
             "avg_latency_ms": avg,
             "p50_latency_ms": p50,
             "p95_latency_ms": p95,
+            "p99_latency_ms": p99,
             "jobs_by_model": by_model,
             "spot_check_count": len(checked),
             "spot_check_pass_rate": pass_rate,

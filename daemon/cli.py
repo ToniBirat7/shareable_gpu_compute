@@ -411,6 +411,7 @@ def _infer_stats(args: argparse.Namespace) -> None:
     print(f"avg latency   : {_fmt_latency(data.get('avg_latency_ms'))}")
     print(f"p50 latency   : {_fmt_latency(data.get('p50_latency_ms'))}")
     print(f"p95 latency   : {_fmt_latency(data.get('p95_latency_ms'))}")
+    print(f"p99 latency   : {_fmt_latency(data.get('p99_latency_ms'))}")
     print(f"spot-check    : {sc_str}")
     by_model = data.get("jobs_by_model") or {}
     if by_model:
