@@ -490,13 +490,21 @@ def create_app() -> FastAPI:
         return {"node_id": node_id, "evicted": evicted}
 
     @app.get("/tracker/scores")
-    async def tracker_scores(min_reliability: float | None = None) -> dict[str, Any]:
-        """Return PeerTracker state. ?min_reliability=0.8 filters to reliable nodes only."""
+    async def tracker_scores(min_reliability: float | None = None, sort: str = "reliability") -> dict[str, Any]:
+        """Return PeerTracker state. ?sort=reliability|latency|failures (default: reliability desc)."""
+        if sort not in ("reliability", "latency", "failures"):
+            raise HTTPException(status_code=422, detail="sort must be one of: reliability, latency, failures")
         if _state.dispatcher is None:
             return {"count": 0, "nodes": []}
         rows = _state.dispatcher.tracker.dump()
         if min_reliability is not None:
             rows = [r for r in rows if (r.get("reliability") or 0.0) >= min_reliability]
+        if sort == "reliability":
+            rows = sorted(rows, key=lambda r: r.get("reliability") or 0.0, reverse=True)
+        elif sort == "latency":
+            rows = sorted(rows, key=lambda r: r.get("avg_latency_ms") or float("inf"))
+        elif sort == "failures":
+            rows = sorted(rows, key=lambda r: r.get("failures") or 0, reverse=True)
         return {"count": len(rows), "nodes": rows}
 
     @app.get("/shard/stats")

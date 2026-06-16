@@ -1442,3 +1442,37 @@ async def test_inference_stats_model_filter(client):
     assert data["avg_latency_ms"] == 150.0
     assert "TinyLlama" in data["jobs_by_model"]
     assert "Llama-2-7b" not in data["jobs_by_model"]
+
+
+# ── Sprint 92: GET /tracker/scores ?sort= parameter ──────────────────────────
+
+
+async def test_tracker_scores_sort_by_failures(client):
+    """GET /tracker/scores?sort=failures returns nodes sorted by failures desc."""
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    tracker = PeerTracker()
+    tracker.record_success("low-fail", 50.0)
+    for _ in range(3):
+        tracker.record_failure("high-fail")
+    tracker.record_success("high-fail", 200.0)
+    mock_disp.tracker = tracker
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/tracker/scores", params={"sort": "failures"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["nodes"]) >= 2
+        node_ids = [n["node_id"] for n in data["nodes"]]
+        assert node_ids.index("high-fail") < node_ids.index("low-fail")
+    finally:
+        _state.dispatcher = orig_disp
+
+
+async def test_tracker_scores_sort_invalid(client):
+    """GET /tracker/scores?sort=bogus returns 422."""
+    resp = await client.get("/tracker/scores", params={"sort": "bogus"})
+    assert resp.status_code == 422
