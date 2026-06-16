@@ -385,6 +385,12 @@ def create_app() -> FastAPI:
         _n = len(hist_latencies)
         avg_latency = round(sum(hist_latencies) / _n, 1) if _n else 0.0
         lines += [
+            "# HELP dscp_min_peers Live min_peers config value",
+            "# TYPE dscp_min_peers gauge",
+            f"dscp_min_peers {_state.min_peers}",
+            "# HELP dscp_max_concurrent_tasks Live max_concurrent_tasks config value (0=unlimited)",
+            "# TYPE dscp_max_concurrent_tasks gauge",
+            f"dscp_max_concurrent_tasks {_state.max_concurrent_tasks}",
             "# HELP dscp_inference_avg_latency_ms Mean inference latency over ring buffer (0 when empty)",
             "# TYPE dscp_inference_avg_latency_ms gauge",
             f"dscp_inference_avg_latency_ms {avg_latency}",

@@ -92,6 +92,8 @@ async def test_metrics_prometheus(client):
     assert "dscp_tracker_node_count" in body
     assert "dscp_inference_avg_latency_ms" in body
     assert "dscp_shard_history_count" in body
+    assert "dscp_min_peers" in body
+    assert "dscp_max_concurrent_tasks" in body
     assert "# TYPE" in body
 
 
