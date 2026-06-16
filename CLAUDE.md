@@ -253,14 +253,21 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 88: GET /peers ?min_vram= filter (vram_free_gb >= N); 1 test
 - Sprint 89: GET /tracker/scores ?min_reliability= filter + dscp tracker --min-reliability; 1 test
 - Quality: 215 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 90: CLAUDE.md docs update (Sprints 85-89)
+- Sprint 91: GET /inference/stats ?model= scoping (aggregates for model subset); model_filter in response; fix variable shadowing (loop var model → mname)
+- Sprint 92: GET /tracker/scores ?sort= (reliability|latency|failures, default reliability desc); dscp tracker --sort; invalid sort returns 422; 2 tests
+- Sprint 93: GET /health adds avg_inference_latency_ms (live mean latency from ring buffer, null when empty)
+- Sprint 94: GET /diagnostics adds rate_limit_enabled + rate_limit_max (avoids extra /config call for monitoring)
+- Sprint 95: GET /shard/stats adds recent_p95_latency_ms; dscp shard-stats shows p95 row
+- Quality: 218 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 124 local commits to origin/master (requires user approval)
+- Push 131 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
 - `GET /version` — machine-readable build info (version, python, api_endpoints count)
-- `GET /health` — node info + readiness + hardware + shard_count + inference_history_count
+- `GET /health` — node info + readiness + hardware + shard_count + inference_history_count + avg_inference_latency_ms
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks/shard_count/inference_history_count)
@@ -269,22 +276,22 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
 - `DELETE /peers/{node_id}` — evict peer from routing tracker
 - `POST /peers/refresh` — force immediate DHT peer discovery
-- `GET /tracker/scores` — PeerTracker diagnostics; ?min_reliability=R filters to nodes with reliability >= R
+- `GET /tracker/scores` — PeerTracker diagnostics; ?min_reliability=R filters; ?sort=reliability|latency|failures (default reliability desc)
 - `GET /models` — supported models + VRAM/layer info
 - `GET /config` — sanitized node configuration; shows live _state values (min_peers, max_concurrent_tasks)
 - `GET /config/schema` — JSON array: patchable fields with type, minimum/enum, description, current live value
 - `PATCH /config` — live-update max_requests_per_minute (ge=1), max_concurrent_tasks (ge=0), min_peers (ge=0), log_level
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
-- `GET /shard/stats` — total shards served + all-time avg + recent_avg_latency_ms + recent_window
+- `GET /shard/stats` — total shards served + all-time avg + recent_avg_latency_ms + recent_p95_latency_ms + recent_window
 - `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, newest first)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
-- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs, min_peers)
+- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs, min_peers, rate_limit_enabled, rate_limit_max)
 - `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready flag
 - `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, newest first)
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
-- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95, spot_check_pass_rate, jobs_by_model)
+- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95, spot_check_pass_rate, jobs_by_model); ?model= scopes to model subset
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
 - `POST /shard` — raw layer execution (pipeline dispatch); records to shard_history
@@ -312,6 +319,9 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `dscp history --job-id X` calls GET /inference/history/{job_id}; without --job-id calls GET /inference/history?limit=N.
 - `dscp history --model SUBSTR` passes ?model= filter; `--since TS` passes ?since= timestamp; both can combine with --limit.
 - `_state.remote_peers` is also reset to `[]` in the autouse fixture (added Sprint 81 after test ordering bug).
+- In `/inference/stats`, the `by_model` loop uses `mname` not `model` — avoid shadowing the `model` query param (found Sprint 91).
+- `GET /tracker/scores ?sort=` validated against enum: reliability|latency|failures; invalid → 422 (same pattern as `?status=` on /inference/history).
+- `GET /inference/stats ?model=` returns `model_filter` field in response so callers can confirm what filter was applied.
 - Pydantic models used as FastAPI body params must be module-level — inner-function models get misclassified as query params (hit in Sprint 31 with ConfigPatch).
 - `_timeout_aiter()` uses `asyncio.timeout()` (Python 3.11+); raises `TimeoutError` (not `asyncio.TimeoutError` directly) — caught by `except Exception` in dispatch_stream fallback.
 
