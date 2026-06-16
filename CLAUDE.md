@@ -247,9 +247,15 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 83: GET /version (machine-readable build info: version, python, api_endpoints); dscp version CLI; 2 tests
 - Sprint 84: ruff I001 fix in test_network_summary_with_peers; 0 ruff/mypy errors in 25 source files
 - Quality: 209 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 85: CLAUDE.md docs update (Sprints 79-84)
+- Sprint 86: GET /inference/history ?status= filter (passed|failed|unchecked) + dscp history --status; invalid status returns 422; 3 tests
+- Sprint 87: GET /shard/history ?caller= filter (caller_node_id substring); dscp shard-history --caller; 1 test
+- Sprint 88: GET /peers ?min_vram= filter (vram_free_gb >= N); 1 test
+- Sprint 89: GET /tracker/scores ?min_reliability= filter + dscp tracker --min-reliability; 1 test
+- Quality: 215 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 118 local commits to origin/master (requires user approval)
+- Push 124 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -259,11 +265,11 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks/shard_count/inference_history_count)
 - `GET /metrics/prometheus` — 18+ gauges/counters; avg always-on; p95 emitted when non-empty; live config gauges
-- `GET /peers` — DHT peer list with routing_score + tracker diagnostics
+- `GET /peers` — DHT peer list with routing_score + tracker diagnostics; ?min_vram=N filters to peers with vram_free_gb >= N
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
 - `DELETE /peers/{node_id}` — evict peer from routing tracker
 - `POST /peers/refresh` — force immediate DHT peer discovery
-- `GET /tracker/scores` — PeerTracker diagnostics (latency, failures, reliability per node)
+- `GET /tracker/scores` — PeerTracker diagnostics; ?min_reliability=R filters to nodes with reliability >= R
 - `GET /models` — supported models + VRAM/layer info
 - `GET /config` — sanitized node configuration; shows live _state values (min_peers, max_concurrent_tasks)
 - `GET /config/schema` — JSON array: patchable fields with type, minimum/enum, description, current live value
@@ -271,11 +277,11 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
 - `GET /shard/stats` — total shards served + all-time avg + recent_avg_latency_ms + recent_window
-- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, newest first)
+- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, newest first)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs, min_peers)
 - `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready flag
-- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, newest first)
+- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, newest first)
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
 - `GET /inference/stats` — aggregate analytics (count, avg/p50/p95, spot_check_pass_rate, jobs_by_model)
