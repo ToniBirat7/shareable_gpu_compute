@@ -445,6 +445,23 @@ async def test_config_returns_node_settings(client):
     assert "model_cache_dir" not in data
 
 
+async def test_config_schema_returns_patchable_fields(client):
+    """GET /config/schema returns all patchable fields with type + bounds + current value."""
+    resp = await client.get("/config/schema")
+    assert resp.status_code == 200
+    data = resp.json()
+    fields = {f["name"]: f for f in data["fields"]}
+    assert "max_requests_per_minute" in fields
+    assert "max_concurrent_tasks" in fields
+    assert "min_peers" in fields
+    assert "log_level" in fields
+    assert fields["max_requests_per_minute"]["minimum"] == 1
+    assert fields["max_concurrent_tasks"]["minimum"] == 0
+    assert fields["min_peers"]["minimum"] == 0
+    assert "enum" in fields["log_level"]
+    assert "current" in fields["max_requests_per_minute"]
+
+
 async def test_inference_waiting_for_peers_returns_503(client):
     from daemon.api.server import _state
 

@@ -709,6 +709,43 @@ def create_app() -> FastAPI:
             "log_level": logging.getLevelName(logging.getLogger().level),
         }
 
+    @app.get("/config/schema")
+    async def config_schema(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """JSON Schema of patchable config fields with bounds and live effective values."""
+        rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
+        return {
+            "fields": [
+                {
+                    "name": "max_requests_per_minute",
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Rate-limit window: max requests per 60s per caller",
+                    "current": rl_max,
+                },
+                {
+                    "name": "max_concurrent_tasks",
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Max in-flight inference tasks (0 = unlimited)",
+                    "current": _state.max_concurrent_tasks,
+                },
+                {
+                    "name": "min_peers",
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Min remote peers required before accepting inference requests (0 = no gate)",
+                    "current": _state.min_peers,
+                },
+                {
+                    "name": "log_level",
+                    "type": "string",
+                    "enum": ["DEBUG", "INFO", "WARNING", "ERROR"],
+                    "description": "Daemon log verbosity",
+                    "current": logging.getLevelName(logging.getLogger().level),
+                },
+            ]
+        }
+
     @app.get("/credits")
     async def credits(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         return {
