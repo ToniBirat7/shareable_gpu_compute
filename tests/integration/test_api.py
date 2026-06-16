@@ -1121,6 +1121,7 @@ async def test_diagnostics_returns_snapshot(client):
         "version", "node_id", "uptime_seconds", "readiness", "model_loaded",
         "active_tasks", "peer_count", "shard_count", "inference_history_count",
         "min_peers", "inference_avg_latency_ms", "shard_recent_avg_latency_ms",
+        "rate_limit_enabled", "rate_limit_max",
     ):
         assert key in data, f"missing key: {key}"
     assert data["version"] == "0.1.0"
@@ -1128,6 +1129,7 @@ async def test_diagnostics_returns_snapshot(client):
     assert data["min_peers"] == 0
     assert data["inference_avg_latency_ms"] is None
     assert data["shard_recent_avg_latency_ms"] is None
+    assert data["rate_limit_enabled"] is False  # _state.rate_limiter = None in autouse
 
 
 async def test_inference_stats_empty(client):

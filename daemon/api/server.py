@@ -562,6 +562,8 @@ def create_app() -> FastAPI:
         infer_avg = round(sum(infer_lats) / len(infer_lats), 1) if infer_lats else None
         shard_lats = [s["latency_ms"] for s in _state.shard_history if "latency_ms" in s]
         shard_avg = round(sum(shard_lats) / len(shard_lats), 1) if shard_lats else None
+        rl_enabled = _state.rate_limiter is not None
+        rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         return {
             "version": _VERSION,
             "node_id": cfg.node_id,
@@ -573,6 +575,8 @@ def create_app() -> FastAPI:
             "active_tasks": _state.active_tasks,
             "max_concurrent_tasks": _state.max_concurrent_tasks,
             "min_peers": _state.min_peers,
+            "rate_limit_enabled": rl_enabled,
+            "rate_limit_max": rl_max,
             "peer_count": len(_state.remote_peers),
             "tracker_node_count": tracker_count,
             "shard_count": _state.shard_count,
