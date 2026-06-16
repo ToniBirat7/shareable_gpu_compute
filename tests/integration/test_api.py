@@ -1515,3 +1515,27 @@ async def test_inference_history_by_hour_empty(client):
     data = resp.json()
     assert data["buckets"] == 0
     assert data["hours"] == []
+
+
+# ── Sprint 98: GET /peers ?sort= ─────────────────────────────────────────────
+
+
+async def test_peers_sort_by_vram(client):
+    """GET /peers?sort=vram returns peers sorted by vram_free_gb desc."""
+    with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[
+        {"node_id": "low-vram", "vram_free_gb": 1.0},
+        {"node_id": "high-vram", "vram_free_gb": 5.0},
+        {"node_id": "mid-vram", "vram_free_gb": 3.0},
+    ])):
+        resp = await client.get("/peers", params={"sort": "vram"})
+    assert resp.status_code == 200
+    data = resp.json()
+    node_ids = [p["node_id"] for p in data["peers"]]
+    assert node_ids[0] == "high-vram"
+    assert node_ids[-1] == "low-vram"
+
+
+async def test_peers_sort_invalid(client):
+    """GET /peers?sort=bogus returns 422."""
+    resp = await client.get("/peers", params={"sort": "bogus"})
+    assert resp.status_code == 422
