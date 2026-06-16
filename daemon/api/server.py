@@ -373,20 +373,26 @@ def create_app() -> FastAPI:
             "# TYPE dscp_tracker_node_count gauge",
             f"dscp_tracker_node_count {len(_state.dispatcher.tracker.dump()) if _state.dispatcher else 0}",
         ]
-        # Compute p95 latency from ring buffer (NaN sentinel when empty)
+        # Latency analytics from ring buffer (always-on: 0 when empty)
         hist_latencies = sorted(
             j["latency_ms"] for j in _state.inference_history if "latency_ms" in j
         )
+        _n = len(hist_latencies)
+        avg_latency = round(sum(hist_latencies) / _n, 1) if _n else 0.0
+        lines += [
+            "# HELP dscp_inference_avg_latency_ms Mean inference latency over ring buffer (0 when empty)",
+            "# TYPE dscp_inference_avg_latency_ms gauge",
+            f"dscp_inference_avg_latency_ms {avg_latency}",
+            "# HELP dscp_shard_history_count Shards in the shard ring buffer",
+            "# TYPE dscp_shard_history_count gauge",
+            f"dscp_shard_history_count {len(_state.shard_history)}",
+        ]
         if hist_latencies:
-            _n = len(hist_latencies)
             p95_val = hist_latencies[min(int(_n * 0.95), _n - 1)]
             lines += [
                 "# HELP dscp_inference_p95_latency_ms 95th-percentile inference latency (ring buffer)",
                 "# TYPE dscp_inference_p95_latency_ms gauge",
                 f"dscp_inference_p95_latency_ms {round(p95_val, 1)}",
-                "# HELP dscp_shard_history_count Shards in the shard ring buffer",
-                "# TYPE dscp_shard_history_count gauge",
-                f"dscp_shard_history_count {len(_state.shard_history)}",
             ]
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 

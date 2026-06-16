@@ -88,11 +88,13 @@ async def test_metrics_prometheus(client):
     assert "dscp_inference_history_count" in body
     assert "dscp_peer_count" in body
     assert "dscp_tracker_node_count" in body
+    assert "dscp_inference_avg_latency_ms" in body
+    assert "dscp_shard_history_count" in body
     assert "# TYPE" in body
 
 
 async def test_prometheus_p95_latency_gauge(client):
-    """dscp_inference_p95_latency_ms appears when ring buffer has jobs."""
+    """dscp_inference_p95_latency_ms appears when ring buffer has jobs; avg is always present."""
     from daemon.api.server import _state
 
     for lat in [100.0, 200.0, 300.0, 400.0, 500.0]:
@@ -102,7 +104,8 @@ async def test_prometheus_p95_latency_gauge(client):
     assert resp.status_code == 200
     body = resp.text
     assert "dscp_inference_p95_latency_ms" in body
-    assert "dscp_shard_history_count" in body
+    assert "dscp_inference_avg_latency_ms 300.0" in body
+    assert "dscp_shard_history_count 1" in body
 
 
 async def test_metrics(client):
