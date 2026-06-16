@@ -91,6 +91,20 @@ async def test_metrics_prometheus(client):
     assert "# TYPE" in body
 
 
+async def test_prometheus_p95_latency_gauge(client):
+    """dscp_inference_p95_latency_ms appears when ring buffer has jobs."""
+    from daemon.api.server import _state
+
+    for lat in [100.0, 200.0, 300.0, 400.0, 500.0]:
+        _state.inference_history.append({"latency_ms": lat})
+    _state.shard_history.append({"shard_id": "x"})
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "dscp_inference_p95_latency_ms" in body
+    assert "dscp_shard_history_count" in body
+
+
 async def test_metrics(client):
     resp = await client.get("/metrics")
     assert resp.status_code == 200
