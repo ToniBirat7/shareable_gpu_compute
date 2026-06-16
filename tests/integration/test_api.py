@@ -27,6 +27,7 @@ def _no_model_env(monkeypatch):
     _state.min_peers = 0
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
+    _state.remote_peers = []
     _state.inference_history.clear()
     _state.shard_history.clear()
     yield
@@ -36,6 +37,7 @@ def _no_model_env(monkeypatch):
     _state.min_peers = 0
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
+    _state.remote_peers = []
     _state.inference_history.clear()
     _state.shard_history.clear()
     get_settings.cache_clear()
@@ -1217,3 +1219,47 @@ async def test_shard_history_export_ndjson(client):
     assert len(lines) == 2
     assert _json.loads(lines[0])["shard_id"] == "exp-s1"
     assert _json.loads(lines[1])["shard_id"] == "exp-s2"
+
+
+# ── Sprint 81: GET /network/summary ─────────────────────────────────────────
+
+
+async def test_network_summary_no_peers(client):
+    """GET /network/summary → returns swarm snapshot with zero peers."""
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    for key in ("node_id", "network_id", "role", "peer_count", "min_peers", "network_ready", "best_peer", "peers"):
+        assert key in data, f"missing key: {key}"
+    assert data["peer_count"] == 0
+    assert data["peers"] == []
+    assert data["best_peer"] is None
+    assert data["network_ready"] is True  # min_peers=0 → always ready
+
+
+async def test_network_summary_with_peers(client):
+    """GET /network/summary with seeded remote_peers returns enriched peer list."""
+    from unittest.mock import MagicMock
+    from daemon.api.server import _state
+
+    _state.remote_peers = [
+        {"node_id": "peer-alpha", "vram_free_gb": 4.0},
+        {"node_id": "peer-beta", "vram_free_gb": 2.5},
+    ]
+    mock_disp = MagicMock()
+    mock_disp.tracker.dump.return_value = [
+        {"node_id": "peer-alpha", "avg_latency_ms": 50.0, "failures": 0, "reliability": 1.0, "sample_count": 3},
+    ]
+    mock_disp.tracker.score.return_value = 0.85
+    orig_disp = _state.dispatcher
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/network/summary")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["peer_count"] == 2
+        assert len(data["peers"]) == 2
+        assert data["best_peer"] is not None
+    finally:
+        _state.dispatcher = orig_disp
+        _state.remote_peers = []

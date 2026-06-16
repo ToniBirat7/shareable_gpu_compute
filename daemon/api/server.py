@@ -550,6 +550,44 @@ def create_app() -> FastAPI:
             "shard_recent_avg_latency_ms": shard_avg,
         }
 
+    @app.get("/network/summary")
+    async def network_summary(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """Swarm-centric snapshot: peers, tracker scores, network readiness."""
+        peers = list(_state.remote_peers)
+        enriched: list[dict[str, Any]] = []
+        if _state.dispatcher is not None:
+            tracker = _state.dispatcher.tracker
+            tracker_by_id = {d["node_id"]: d for d in tracker.dump()}
+            for p in peers:
+                nid = p.get("node_id", "")
+                score = round(tracker.score(p), 3)
+                td = tracker_by_id.get(nid, {})
+                enriched.append({
+                    "node_id": nid,
+                    "routing_score": score,
+                    "reliability": td.get("reliability"),
+                    "avg_latency_ms": td.get("avg_latency_ms"),
+                    "failures": td.get("failures"),
+                    "vram_free_gb": p.get("vram_free_gb"),
+                })
+            enriched.sort(key=lambda x: x["routing_score"], reverse=True)
+        else:
+            enriched = [{"node_id": p.get("node_id", ""), "routing_score": 0.0} for p in peers]
+
+        best = enriched[0]["node_id"] if enriched else None
+        effective_min = _state.min_peers
+        net_ready = len(peers) >= effective_min if effective_min > 0 else True
+        return {
+            "node_id": cfg.node_id,
+            "network_id": cfg.network_id,
+            "role": "bootstrap" if not cfg.bootstrap_peers else "peer",
+            "peer_count": len(peers),
+            "min_peers": effective_min,
+            "network_ready": net_ready,
+            "best_peer": best,
+            "peers": enriched,
+        }
+
     @app.get("/inference/stats")
     async def inference_stats() -> dict[str, Any]:
         """Aggregate analytics over the inference ring buffer (count, latency percentiles, by-model)."""

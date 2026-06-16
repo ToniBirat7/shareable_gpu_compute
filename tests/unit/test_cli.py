@@ -556,6 +556,30 @@ def test_diagnostics_prints_snapshot():
     assert "ready" in out
 
 
+def test_network_prints_swarm_summary():
+    data = {
+        "node_id": "node-abc",
+        "network_id": "dscp-mainnet",
+        "role": "peer",
+        "peer_count": 2,
+        "min_peers": 1,
+        "network_ready": True,
+        "best_peer": "peer-alpha",
+        "peers": [
+            {"node_id": "peer-alpha", "routing_score": 0.9, "reliability": 0.95, "avg_latency_ms": 50.0, "failures": 0, "vram_free_gb": 4.0},
+            {"node_id": "peer-beta", "routing_score": 0.6, "reliability": None, "avg_latency_ms": None, "failures": None, "vram_free_gb": 2.5},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("network")
+    assert "dscp-mainnet" in out
+    assert "peer" in out
+    assert "peer-alpha" in out
+    assert "2 / min 1" in out
+    assert "ready" in out
+    assert "0.900" in out
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 

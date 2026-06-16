@@ -265,6 +265,27 @@ def _tracker(args: argparse.Namespace) -> None:
         )
 
 
+def _network(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/network/summary", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    ready_str = "ready" if data.get("network_ready") else "waiting"
+    print(f"network       : {data.get('network_id', '?')}")
+    print(f"role          : {data.get('role', '?')}")
+    print(f"peers         : {data.get('peer_count', 0)} / min {data.get('min_peers', 0)}  [{ready_str}]")
+    print(f"best peer     : {data.get('best_peer') or 'none'}")
+    peers = data.get("peers", [])
+    if peers:
+        print(f"{'node_id':<40} {'score':>6}  {'reliability':>11}  {'lat':>10}  {'vram':>8}")
+        print("-" * 85)
+        for p in peers:
+            rel = f"{p['reliability']:.3f}" if p.get("reliability") is not None else "—"
+            lat = f"{p['avg_latency_ms']:.1f} ms" if p.get("avg_latency_ms") is not None else "—"
+            vram = f"{p['vram_free_gb']:.1f} GB" if p.get("vram_free_gb") is not None else "—"
+            print(f"  {p['node_id']:<38} {p['routing_score']:>6.3f}  {rel:>11}  {lat:>10}  {vram:>8}")
+
+
 def _peers_refresh(args: argparse.Namespace) -> None:
     try:
         data = httpx.post(f"{_base(args)}/peers/refresh", timeout=_TIMEOUT).raise_for_status().json()
@@ -489,6 +510,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status", help="Show node health and hardware info")
+    sub.add_parser("network", help="Swarm-centric summary: peers, scores, network readiness")
     sub.add_parser("peers", help="List peers discovered via DHT")
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
     sub.add_parser("models", help="List supported models and load status")
@@ -565,6 +587,7 @@ def main() -> None:
 
     dispatch = {
         "status": _status,
+        "network": _network,
         "peers": _peers,
         "metrics": _metrics,
         "models": _models,
