@@ -426,6 +426,22 @@ def test_history_export_prints_ndjson():
     assert _json.loads(lines[0])["job_id"] == "abc"
 
 
+def test_shard_history_prints_records():
+    data = {
+        "count": 2,
+        "shards": [
+            {"shard_id": "aabb1122", "layer_start": 11, "layer_end": 22, "latency_ms": 60.0, "caller_node_id": "peer-xyz"},
+            {"shard_id": "ccdd3344", "layer_start": 0, "layer_end": 11, "latency_ms": 50.0, "caller_node_id": None},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("shard-history")
+    assert "aabb1122" in out
+    assert "layers 11-22" in out
+    assert "60.0" in out
+    assert "peer-xyz" in out
+
+
 def test_diagnostics_prints_snapshot():
     data = {
         "version": "0.1.0",

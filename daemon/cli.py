@@ -293,6 +293,30 @@ def _config_set(args: argparse.Namespace) -> None:
         print(f"  {key:<30} {val}")
 
 
+def _shard_history(args: argparse.Namespace) -> None:
+    try:
+        data = (
+            httpx.get(
+                f"{_base(args)}/shard/history",
+                params={"limit": args.limit},
+                timeout=_TIMEOUT,
+            )
+            .raise_for_status()
+            .json()
+        )
+    except Exception as exc:
+        _die(str(exc))
+    shards = data.get("shards", [])
+    print(f"shard history: {data['count']} shard(s)")
+    for s in shards:
+        caller = s.get("caller_node_id") or "unknown"
+        layers = f"layers {s.get('layer_start', '?')}-{s.get('layer_end', '?')}"
+        print(
+            f"  {s.get('shard_id', '?')[:8]}  {layers:<16}"
+            f"  {s.get('latency_ms', 0):.1f} ms  caller={caller[:20]}"
+        )
+
+
 def _diagnostics(args: argparse.Namespace) -> None:
     try:
         data = httpx.get(f"{_base(args)}/diagnostics", timeout=_TIMEOUT).raise_for_status().json()
@@ -427,6 +451,9 @@ def main() -> None:
     sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
     sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
 
+    p_sh = sub.add_parser("shard-history", help="Show recent shard execution history (pipeline worker view)")
+    p_sh.add_argument("--limit", type=int, default=20, help="Number of shards to show (max 50, default 20)")
+
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(
         "--timeout", type=float, default=120.0, help="Max seconds to wait (default: 120)"
@@ -467,6 +494,7 @@ def main() -> None:
         "history": _history,
         "rate-limit": _rate_limit,
         "shard-stats": _shard_stats,
+        "shard-history": _shard_history,
         "diagnostics": _diagnostics,
         "wait-ready": _wait_ready,
         "infer": _infer,

@@ -27,6 +27,7 @@ def _no_model_env(monkeypatch):
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
     _state.inference_history.clear()
+    _state.shard_history.clear()
     yield
     _state.readiness = "ready"
     _state.active_tasks = 0
@@ -34,6 +35,7 @@ def _no_model_env(monkeypatch):
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
     _state.inference_history.clear()
+    _state.shard_history.clear()
     get_settings.cache_clear()
 
 
@@ -1003,3 +1005,31 @@ async def test_diagnostics_returns_snapshot(client):
         assert key in data, f"missing key: {key}"
     assert data["version"] == "0.1.0"
     assert data["readiness"] == "ready"
+
+
+async def test_shard_history_empty(client):
+    """GET /shard/history returns empty list when no shards have run."""
+    resp = await client.get("/shard/history")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 0
+    assert data["shards"] == []
+
+
+async def test_shard_history_records_execution(client):
+    """GET /shard/history returns newest-first records seeded directly on _state."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append(
+        {"shard_id": "s1", "layer_start": 0, "layer_end": 11, "latency_ms": 50.0, "completed_at": 1.0}
+    )
+    _state.shard_history.append(
+        {"shard_id": "s2", "layer_start": 11, "layer_end": 22, "latency_ms": 60.0, "completed_at": 2.0}
+    )
+    resp = await client.get("/shard/history?limit=10")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    # Newest first
+    assert data["shards"][0]["shard_id"] == "s2"
+    assert data["shards"][1]["shard_id"] == "s1"

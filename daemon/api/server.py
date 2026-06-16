@@ -98,10 +98,13 @@ class AppState:
     # Shard execution counters (updated by POST /shard)
     shard_count: int = 0
     shard_total_latency_ms: float = 0.0
+    # Ring buffer: last 50 completed shard executions (newest last)
+    shard_history: Any = None
 
 
 _state = AppState()
 _state.inference_history = deque(maxlen=100)
+_state.shard_history = deque(maxlen=50)
 
 
 @asynccontextmanager
@@ -455,6 +458,13 @@ def create_app() -> FastAPI:
             "avg_latency_ms": avg,
             "total_latency_ms": round(_state.shard_total_latency_ms, 1),
         }
+
+    @app.get("/shard/history")
+    async def shard_history(limit: int = 50) -> dict[str, Any]:
+        """Ring buffer of recent shard executions (newest first). ?limit=N to cap results."""
+        limit = max(1, min(limit, 50))
+        rows = list(_state.shard_history)[-limit:][::-1]
+        return {"count": len(rows), "shards": rows}
 
     @app.get("/diagnostics")
     async def diagnostics(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
@@ -873,8 +883,19 @@ def create_app() -> FastAPI:
         finally:
             _state.active_tasks -= 1
 
+        elapsed_ms = (time.time() - t_shard) * 1000
         _state.shard_count += 1
-        _state.shard_total_latency_ms += (time.time() - t_shard) * 1000
+        _state.shard_total_latency_ms += elapsed_ms
+        _state.shard_history.append(
+            {
+                "shard_id": str(uuid4()),
+                "caller_node_id": req.caller_node_id or None,
+                "layer_start": req.layer_start,
+                "layer_end": req.layer_end,
+                "latency_ms": round(elapsed_ms, 1),
+                "completed_at": time.time(),
+            }
+        )
         return result
 
     @app.get("/live")
