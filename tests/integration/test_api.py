@@ -1080,6 +1080,8 @@ async def test_inference_stats_empty(client):
     assert data["p50_latency_ms"] is None
     assert data["p95_latency_ms"] is None
     assert data["jobs_by_model"] == {}
+    assert data["spot_check_count"] == 0
+    assert data["spot_check_pass_rate"] is None
 
 
 async def test_inference_stats_with_jobs(client):
@@ -1098,6 +1100,22 @@ async def test_inference_stats_with_jobs(client):
     assert data["p50_latency_ms"] == 300.0
     assert data["p95_latency_ms"] == 500.0
     assert data["jobs_by_model"]["TinyLlama"] == 5
+    assert data["spot_check_count"] == 0
+    assert data["spot_check_pass_rate"] is None
+
+
+async def test_inference_stats_spot_check_pass_rate(client):
+    """GET /inference/stats calculates correct spot_check_pass_rate."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 100.0, "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 200.0, "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 300.0, "spot_check_passed": False})
+    _state.inference_history.append({"latency_ms": 400.0})  # no spot check
+    resp = await client.get("/inference/stats")
+    data = resp.json()
+    assert data["spot_check_count"] == 3
+    assert data["spot_check_pass_rate"] == round(2 / 3, 4)
 
 
 async def test_shard_history_empty(client):

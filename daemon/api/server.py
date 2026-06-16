@@ -547,6 +547,8 @@ def create_app() -> FastAPI:
                 "p50_latency_ms": None,
                 "p95_latency_ms": None,
                 "jobs_by_model": {},
+                "spot_check_count": 0,
+                "spot_check_pass_rate": None,
             }
         latencies = sorted(j["latency_ms"] for j in jobs if "latency_ms" in j)
         n = len(latencies)
@@ -557,12 +559,17 @@ def create_app() -> FastAPI:
         for j in jobs:
             model = j.get("model_name") or "unknown"
             by_model[model] = by_model.get(model, 0) + 1
+        checked = [j for j in jobs if j.get("spot_check_passed") is not None]
+        passed = sum(1 for j in checked if j["spot_check_passed"])
+        pass_rate = round(passed / len(checked), 4) if checked else None
         return {
             "count": len(jobs),
             "avg_latency_ms": avg,
             "p50_latency_ms": p50,
             "p95_latency_ms": p95,
             "jobs_by_model": by_model,
+            "spot_check_count": len(checked),
+            "spot_check_pass_rate": pass_rate,
         }
 
     @app.get("/rate-limit/status")

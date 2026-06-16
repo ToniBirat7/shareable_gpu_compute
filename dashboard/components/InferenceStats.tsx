@@ -10,6 +10,8 @@ interface InferenceStatsData {
   p50_latency_ms: number | null;
   p95_latency_ms: number | null;
   jobs_by_model: Record<string, number>;
+  spot_check_count: number;
+  spot_check_pass_rate: number | null;
 }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -67,6 +69,20 @@ export function InferenceStats({ daemonUrl }: { daemonUrl: string }) {
               <LatencyRow label="p50" value={data.p50_latency_ms} max={maxLatency} />
               <LatencyRow label="p95" value={data.p95_latency_ms} max={maxLatency} />
             </div>
+            {data.spot_check_count > 0 && (
+              <div className="flex items-center gap-2 py-0.5">
+                <span className="text-xs text-muted-foreground w-16">spot-check</span>
+                <Progress
+                  value={(data.spot_check_pass_rate ?? 0) * 100}
+                  className="h-1.5 flex-1"
+                />
+                <span className="text-xs font-mono tabular-nums w-16 text-right">
+                  {data.spot_check_pass_rate != null
+                    ? `${(data.spot_check_pass_rate * 100).toFixed(0)}% (${data.spot_check_count})`
+                    : "—"}
+                </span>
+              </div>
+            )}
             {byModel.length > 0 && (
               <div>
                 <p className="text-xs text-muted-foreground mb-1">by model</p>
