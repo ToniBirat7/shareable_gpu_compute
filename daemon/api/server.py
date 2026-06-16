@@ -282,11 +282,14 @@ def create_app() -> FastAPI:
         active_tasks: int
         shard_count: int
         inference_history_count: int
+        avg_inference_latency_ms: float | None
         hardware: HardwareProfile
 
     @app.get("/health", response_model=HealthResponse)
     async def health(cfg: Settings = Depends(get_settings)) -> HealthResponse:
         peer_count = len(_state.dht.get_visible_maddrs()) if _state.dht else 0
+        infer_lats = [j["latency_ms"] for j in _state.inference_history if "latency_ms" in j]
+        avg_infer = round(sum(infer_lats) / len(infer_lats), 1) if infer_lats else None
         return HealthResponse(
             node_id=cfg.node_id,
             version=_VERSION,
@@ -299,6 +302,7 @@ def create_app() -> FastAPI:
             active_tasks=_state.active_tasks,
             shard_count=_state.shard_count,
             inference_history_count=len(_state.inference_history),
+            avg_inference_latency_ms=avg_infer,
             hardware=_state.hardware or get_hardware_profile(),
         )
 

@@ -81,6 +81,8 @@ async def test_health(client):
     assert "inference_history_count" in data
     assert data["shard_count"] == 0
     assert data["inference_history_count"] == 0
+    assert "avg_inference_latency_ms" in data
+    assert data["avg_inference_latency_ms"] is None  # empty ring buffer
 
 
 async def test_metrics_prometheus(client):
