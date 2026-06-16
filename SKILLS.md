@@ -415,3 +415,84 @@ async def diagnostics(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
     }
 # dscp diagnostics → prints all key:value pairs
 ```
+
+## SKILL: Prometheus — always-on vs conditional gauges (Sprint 101-105 pattern)
+```python
+# Always-on gauges (emitted even when 0/empty):
+# dscp_rate_limit_enabled, dscp_min_peers, dscp_max_concurrent_tasks,
+# dscp_inference_avg_latency_ms, dscp_shard_history_count
+
+rl_enabled_int = 1 if _state.rate_limiter is not None else 0
+shard_lats_sorted = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
+_sn = len(shard_lats_sorted)
+lines += [
+    f"dscp_rate_limit_enabled {rl_enabled_int}",
+    f"dscp_shard_history_count {len(_state.shard_history)}",  # count ALL entries, not just those with latency_ms
+]
+
+# Conditional gauges (only emitted when data exists):
+if shard_lats_sorted:
+    shard_p95 = shard_lats_sorted[min(int(_sn * 0.95), _sn - 1)]
+    lines += [f"dscp_shard_p95_latency_ms {round(shard_p95, 1)}"]
+```
+
+## SKILL: Live config toggle via PATCH /config (Sprint 102 pattern)
+```python
+# ConfigPatch at module level (NOT inside function — FastAPI misclassifies inner models)
+class ConfigPatch(BaseModel):
+    rate_limit_enabled: bool | None = None
+    max_requests_per_minute: int | None = Field(default=None, ge=1)
+
+@app.patch("/config")
+async def patch_config(patch: ConfigPatch, cfg: Settings = Depends(get_settings)):
+    if patch.rate_limit_enabled is not None:
+        if patch.rate_limit_enabled and _state.rate_limiter is None:
+            _state.rate_limiter = RateLimiter(cfg.max_requests_per_minute)
+        elif not patch.rate_limit_enabled:
+            _state.rate_limiter = None
+    return {"rate_limit_enabled": _state.rate_limiter is not None, ...}
+# dscp config-set rate_limit_enabled=true  (CLI uses key=value parsing)
+```
+
+## SKILL: Group ring buffer by field (by-model / by-hour pattern)
+```python
+# GET /inference/history/by-model — group by model name, sorted by count desc
+@app.get("/inference/history/by-model")
+async def inference_history_by_model() -> dict[str, Any]:
+    model_map: dict[str, dict[str, Any]] = {}
+    for j in _state.inference_history:
+        mname = j.get("model_name") or "unknown"
+        if mname not in model_map:
+            model_map[mname] = {"model": mname, "count": 0, "latencies": []}
+        model_map[mname]["count"] += 1
+        if "latency_ms" in j:
+            model_map[mname]["latencies"].append(j["latency_ms"])
+    rows = [
+        {"model": e["model"], "count": e["count"],
+         "avg_latency_ms": round(sum(e["latencies"]) / len(e["latencies"]), 1) if e["latencies"] else None}
+        for e in model_map.values()
+    ]
+    rows.sort(key=lambda r: r["count"], reverse=True)
+    return {"models": len(rows), "rows": rows}
+# Route must be registered BEFORE /export and /{job_id} (literal paths before path-param)
+```
+
+## SKILL: Layer range filter on shard/history (Sprint 104 pattern)
+```python
+# GET /shard/history ?layer_start=N ?layer_end=N
+@app.get("/shard/history")
+async def shard_history(
+    limit: int = 50,
+    since: float | None = None,
+    caller: str | None = None,
+    layer_start: int | None = None,
+    layer_end: int | None = None,
+) -> dict[str, Any]:
+    shards = list(_state.shard_history)
+    if layer_start is not None:
+        shards = [s for s in shards if (s.get("layer_start") or 0) >= layer_start]
+    if layer_end is not None:
+        shards = [s for s in shards if (s.get("layer_end") or 0) <= layer_end]
+    ...
+# dscp shard-history --layer-start 11 --layer-end 22
+```
