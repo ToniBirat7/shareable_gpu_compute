@@ -654,13 +654,27 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/inference/history")
-    async def inference_history(limit: int = 20, model: str | None = None, since: float | None = None) -> dict[str, Any]:
-        """Return recent completed inference jobs (newest first, max 100). ?since=<unix_ts> for incremental polling."""
+    async def inference_history(
+        limit: int = 20,
+        model: str | None = None,
+        since: float | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        """Return recent completed inference jobs (newest first, max 100).
+        Filters: ?model=SUBSTR, ?since=<unix_ts>, ?status=passed|failed|unchecked."""
+        if status is not None and status not in ("passed", "failed", "unchecked"):
+            raise HTTPException(status_code=422, detail="status must be one of: passed, failed, unchecked")
         jobs = list(_state.inference_history)
         if model is not None:
             jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
         if since is not None:
             jobs = [j for j in jobs if (j.get("completed_at") or 0.0) >= since]
+        if status == "passed":
+            jobs = [j for j in jobs if j.get("spot_check_passed") is True]
+        elif status == "failed":
+            jobs = [j for j in jobs if j.get("spot_check_passed") is False]
+        elif status == "unchecked":
+            jobs = [j for j in jobs if j.get("spot_check_passed") is None]
         cap = min(max(1, limit), 100)
         rows = list(reversed(jobs))[:cap]
         return {"count": len(rows), "jobs": rows}

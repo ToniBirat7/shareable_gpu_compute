@@ -242,6 +242,8 @@ def _history(args: argparse.Namespace) -> None:
         params["model"] = args.model
     if getattr(args, "since", None) is not None:
         params["since"] = args.since
+    if getattr(args, "status", None) is not None:
+        params["status"] = args.status
     try:
         data = (
             httpx.get(f"{_base(args)}/inference/history", params=params, timeout=_TIMEOUT)
@@ -546,6 +548,7 @@ def main() -> None:
     p_hist.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
     p_hist.add_argument("--model", default=None, metavar="SUBSTR", help="Filter jobs by model name substring (case-insensitive)")
     p_hist.add_argument("--since", type=float, default=None, metavar="TS", help="Return only jobs completed at or after this unix timestamp")
+    p_hist.add_argument("--status", default=None, choices=["passed", "failed", "unchecked"], help="Filter by spot-check result")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")

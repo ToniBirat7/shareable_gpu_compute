@@ -1309,3 +1309,41 @@ async def test_version_endpoint(client):
     assert data["version"] == "0.1.0"
     assert "." in data["python"]  # e.g. "3.11.5"
     assert data["api_endpoints"] > 0
+
+
+# ── Sprint 86: ?status= filter on GET /inference/history ────────────────────
+
+
+async def test_inference_history_status_filter_passed(client):
+    """GET /inference/history?status=passed returns only spot-check-passed jobs."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j-pass", "latency_ms": 100.0, "spot_check_passed": True})
+    _state.inference_history.append({"job_id": "j-fail", "latency_ms": 90.0, "spot_check_passed": False})
+    _state.inference_history.append({"job_id": "j-none", "latency_ms": 80.0, "spot_check_passed": None})
+
+    resp = await client.get("/inference/history", params={"status": "passed"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["jobs"][0]["job_id"] == "j-pass"
+
+
+async def test_inference_history_status_filter_failed(client):
+    """GET /inference/history?status=failed returns only spot-check-failed jobs."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j-pass", "latency_ms": 100.0, "spot_check_passed": True})
+    _state.inference_history.append({"job_id": "j-fail", "latency_ms": 90.0, "spot_check_passed": False})
+
+    resp = await client.get("/inference/history", params={"status": "failed"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["jobs"][0]["job_id"] == "j-fail"
+
+
+async def test_inference_history_status_filter_invalid(client):
+    """GET /inference/history?status=bogus returns 422."""
+    resp = await client.get("/inference/history", params={"status": "bogus"})
+    assert resp.status_code == 422
