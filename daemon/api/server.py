@@ -790,6 +790,26 @@ def create_app() -> FastAPI:
         rows.sort(key=lambda r: r["count"], reverse=True)
         return {"models": len(rows), "rows": rows}
 
+    @app.get("/inference/history/by-status")
+    async def inference_history_by_status() -> dict[str, Any]:
+        """Count ring buffer jobs grouped by spot-check status (passed/failed/unchecked)."""
+        passed = failed = unchecked = 0
+        for j in _state.inference_history:
+            v = j.get("spot_check_passed")
+            if v is True:
+                passed += 1
+            elif v is False:
+                failed += 1
+            else:
+                unchecked += 1
+        total = passed + failed + unchecked
+        return {
+            "total": total,
+            "passed": passed,
+            "failed": failed,
+            "unchecked": unchecked,
+        }
+
     @app.get("/inference/history/export")
     async def inference_history_export() -> StreamingResponse:
         """Export full ring buffer as NDJSON (oldest first). For log ingestion."""

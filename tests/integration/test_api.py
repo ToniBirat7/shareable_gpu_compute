@@ -1692,3 +1692,35 @@ async def test_shard_history_layer_end_filter(client):
     assert data["count"] == 2
     ids = {s["shard_id"] for s in data["shards"]}
     assert ids == {"s1", "s2"}
+
+
+# ── Sprint 106: GET /inference/history/by-status ─────────────────────────────
+
+
+async def test_inference_history_by_status(client):
+    """GET /inference/history/by-status counts jobs by spot_check_passed status."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "p1", "spot_check_passed": True})
+    _state.inference_history.append({"job_id": "p2", "spot_check_passed": True})
+    _state.inference_history.append({"job_id": "f1", "spot_check_passed": False})
+    _state.inference_history.append({"job_id": "u1", "spot_check_passed": None})
+
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total"] == 4
+    assert data["passed"] == 2
+    assert data["failed"] == 1
+    assert data["unchecked"] == 1
+
+
+async def test_inference_history_by_status_empty(client):
+    """GET /inference/history/by-status returns zeros when ring buffer empty."""
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total"] == 0
+    assert data["passed"] == 0
+    assert data["failed"] == 0
+    assert data["unchecked"] == 0
