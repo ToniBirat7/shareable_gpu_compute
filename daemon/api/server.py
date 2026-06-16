@@ -406,6 +406,9 @@ def create_app() -> FastAPI:
         )
         _n = len(hist_latencies)
         avg_latency = round(sum(hist_latencies) / _n, 1) if _n else 0.0
+        rl_enabled_int = 1 if _state.rate_limiter is not None else 0
+        shard_lats_sorted = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
+        _sn = len(shard_lats_sorted)
         lines += [
             "# HELP dscp_min_peers Live min_peers config value",
             "# TYPE dscp_min_peers gauge",
@@ -413,6 +416,9 @@ def create_app() -> FastAPI:
             "# HELP dscp_max_concurrent_tasks Live max_concurrent_tasks config value (0=unlimited)",
             "# TYPE dscp_max_concurrent_tasks gauge",
             f"dscp_max_concurrent_tasks {_state.max_concurrent_tasks}",
+            "# HELP dscp_rate_limit_enabled 1 if rate limiting is active, 0 if disabled",
+            "# TYPE dscp_rate_limit_enabled gauge",
+            f"dscp_rate_limit_enabled {rl_enabled_int}",
             "# HELP dscp_inference_avg_latency_ms Mean inference latency over ring buffer (0 when empty)",
             "# TYPE dscp_inference_avg_latency_ms gauge",
             f"dscp_inference_avg_latency_ms {avg_latency}",
@@ -426,6 +432,13 @@ def create_app() -> FastAPI:
                 "# HELP dscp_inference_p95_latency_ms 95th-percentile inference latency (ring buffer)",
                 "# TYPE dscp_inference_p95_latency_ms gauge",
                 f"dscp_inference_p95_latency_ms {round(p95_val, 1)}",
+            ]
+        if shard_lats_sorted:
+            shard_p95 = shard_lats_sorted[min(int(_sn * 0.95), _sn - 1)]
+            lines += [
+                "# HELP dscp_shard_p95_latency_ms 95th-percentile shard execution latency (ring buffer)",
+                "# TYPE dscp_shard_p95_latency_ms gauge",
+                f"dscp_shard_p95_latency_ms {round(shard_p95, 1)}",
             ]
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 

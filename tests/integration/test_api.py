@@ -102,6 +102,7 @@ async def test_metrics_prometheus(client):
     assert "dscp_shard_history_count" in body
     assert "dscp_min_peers" in body
     assert "dscp_max_concurrent_tasks" in body
+    assert "dscp_rate_limit_enabled" in body
     assert "# TYPE" in body
 
 
@@ -118,6 +119,35 @@ async def test_prometheus_p95_latency_gauge(client):
     assert "dscp_inference_p95_latency_ms" in body
     assert "dscp_inference_avg_latency_ms 300.0" in body
     assert "dscp_shard_history_count 1" in body
+
+
+async def test_prometheus_rate_limit_enabled_gauge(client):
+    """dscp_rate_limit_enabled is 0 with no rate limiter, 1 when active."""
+    from daemon.api.server import RateLimiter, _state
+
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    assert "dscp_rate_limit_enabled 0" in resp.text
+
+    _state.rate_limiter = RateLimiter(max_requests=10, window_seconds=60)
+    resp2 = await client.get("/metrics/prometheus")
+    assert resp2.status_code == 200
+    assert "dscp_rate_limit_enabled 1" in resp2.text
+    _state.rate_limiter = None
+
+
+async def test_prometheus_shard_p95_latency_gauge(client):
+    """dscp_shard_p95_latency_ms emitted only when shard ring buffer has latency data."""
+    from daemon.api.server import _state
+
+    resp = await client.get("/metrics/prometheus")
+    assert "dscp_shard_p95_latency_ms" not in resp.text
+
+    for lat in [10.0, 20.0, 30.0, 40.0, 50.0]:
+        _state.shard_history.append({"shard_id": "s", "latency_ms": lat})
+    resp2 = await client.get("/metrics/prometheus")
+    assert resp2.status_code == 200
+    assert "dscp_shard_p95_latency_ms" in resp2.text
 
 
 async def test_metrics(client):
