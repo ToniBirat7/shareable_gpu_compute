@@ -1657,3 +1657,38 @@ async def test_inference_history_by_model_empty(client):
     data = resp.json()
     assert data["models"] == 0
     assert data["rows"] == []
+
+
+# ── Sprint 104: GET /shard/history ?layer_start= / ?layer_end= ───────────────
+
+
+async def test_shard_history_layer_start_filter(client):
+    """GET /shard/history?layer_start=11 returns only shards starting at layer >= 11."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "layer_start": 0, "layer_end": 11})
+    _state.shard_history.append({"shard_id": "s2", "layer_start": 11, "layer_end": 22})
+    _state.shard_history.append({"shard_id": "s3", "layer_start": 15, "layer_end": 22})
+
+    resp = await client.get("/shard/history", params={"layer_start": 11})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    ids = {s["shard_id"] for s in data["shards"]}
+    assert ids == {"s2", "s3"}
+
+
+async def test_shard_history_layer_end_filter(client):
+    """GET /shard/history?layer_end=11 returns only shards ending at layer <= 11."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "layer_start": 0, "layer_end": 11})
+    _state.shard_history.append({"shard_id": "s2", "layer_start": 0, "layer_end": 5})
+    _state.shard_history.append({"shard_id": "s3", "layer_start": 11, "layer_end": 22})
+
+    resp = await client.get("/shard/history", params={"layer_end": 11})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    ids = {s["shard_id"] for s in data["shards"]}
+    assert ids == {"s1", "s2"}
