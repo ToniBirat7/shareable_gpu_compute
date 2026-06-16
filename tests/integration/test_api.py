@@ -1724,3 +1724,22 @@ async def test_inference_history_by_status_empty(client):
     assert data["passed"] == 0
     assert data["failed"] == 0
     assert data["unchecked"] == 0
+
+
+# ── Sprint 107: GET /peers ?max_latency= filter ───────────────────────────────
+
+
+async def test_peers_max_latency_filter(client):
+    """GET /peers?max_latency=100 returns only peers with avg_latency_ms <= 100."""
+    with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[
+        {"node_id": "fast", "vram_free_gb": 4.0, "avg_latency_ms": 50.0},
+        {"node_id": "medium", "vram_free_gb": 4.0, "avg_latency_ms": 100.0},
+        {"node_id": "slow", "vram_free_gb": 4.0, "avg_latency_ms": 200.0},
+        {"node_id": "unknown-lat", "vram_free_gb": 4.0},  # no avg_latency_ms — excluded
+    ])):
+        resp = await client.get("/peers", params={"max_latency": 100})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    ids = {p["node_id"] for p in data["peers"]}
+    assert ids == {"fast", "medium"}
