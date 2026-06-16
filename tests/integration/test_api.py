@@ -692,6 +692,24 @@ async def test_patch_config_invalid_log_level_returns_422(client):
     assert resp.status_code == 422
 
 
+async def test_patch_config_negative_max_requests_returns_422(client):
+    """PATCH /config max_requests_per_minute < 1 → 422 (Pydantic ge=1)."""
+    resp = await client.patch("/config", json={"max_requests_per_minute": 0})
+    assert resp.status_code == 422
+
+
+async def test_patch_config_negative_max_concurrent_tasks_returns_422(client):
+    """PATCH /config max_concurrent_tasks < 0 → 422 (Pydantic ge=0)."""
+    resp = await client.patch("/config", json={"max_concurrent_tasks": -1})
+    assert resp.status_code == 422
+
+
+async def test_patch_config_negative_min_peers_returns_422(client):
+    """PATCH /config min_peers < 0 → 422 (Pydantic ge=0)."""
+    resp = await client.patch("/config", json={"min_peers": -1})
+    assert resp.status_code == 422
+
+
 async def test_patch_config_updates_min_peers(client):
     """PATCH /config min_peers → reflected in _state and GET /config response."""
     from daemon.api.server import _state

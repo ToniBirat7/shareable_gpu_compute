@@ -68,10 +68,10 @@ class InferenceResponse(BaseModel):
 
 
 class ConfigPatch(BaseModel):
-    max_requests_per_minute: int | None = None
-    max_concurrent_tasks: int | None = None
+    max_requests_per_minute: int | None = Field(default=None, ge=1)
+    max_concurrent_tasks: int | None = Field(default=None, ge=0)
     log_level: str | None = None
-    min_peers: int | None = None
+    min_peers: int | None = Field(default=None, ge=0)
 
 
 # ---------------------------------------------------------------------------
@@ -678,7 +678,7 @@ def create_app() -> FastAPI:
             logging.getLogger().setLevel(level)
             logger.info("log_level updated to %s", patch.log_level.upper())
         if patch.min_peers is not None:
-            _state.min_peers = max(0, patch.min_peers)
+            _state.min_peers = patch.min_peers
             logger.info("min_peers updated to %d", _state.min_peers)
 
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
