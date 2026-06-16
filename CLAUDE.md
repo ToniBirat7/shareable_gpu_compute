@@ -217,9 +217,15 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 57: Dashboard DiagnosticsPanel (SWR 30s → /diagnostics, uptime/role/tasks/peers/shards)
 - Sprint 58: page.tsx 2-row grid row 2 → 3-col (InferenceHistory + TrackerPanel + DiagnosticsPanel)
 - Quality: 182 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 59: GET /shard/history ring buffer (deque maxlen=50, newest first, ?limit=N); POST /shard records each execution
+- Sprint 60: dscp shard-history [--limit N] CLI subcommand
+- Sprint 61: GET /shard/history/export (NDJSON oldest-first); dscp shard-history --export flag
+- Sprint 62: GET /inference/stats (count, avg/p50/p95 latency, jobs_by_model over ring buffer); dscp infer-stats CLI
+- Sprint 63: Prometheus adds dscp_inference_p95_latency_ms + dscp_shard_history_count gauges (emitted when non-empty)
+- Quality: 191 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 90 local commits to origin/master (requires user approval)
+- Push 95 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -227,7 +233,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks)
-- `GET /metrics/prometheus` — Prometheus text format (12 gauges/counters including shard + history)
+- `GET /metrics/prometheus` — Prometheus text format (14+ gauges/counters; p95 + shard_history_count emitted when non-empty)
 - `GET /peers` — DHT peer list with routing_score
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
 - `DELETE /peers/{node_id}` — evict peer from routing tracker
@@ -239,13 +245,16 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
 - `GET /shard/stats` — total shards served + avg latency as pipeline worker
+- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, newest first)
+- `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, history)
 - `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, newest first)
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
+- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95 latency, jobs_by_model)
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
-- `POST /shard` — raw layer execution (pipeline dispatch)
+- `POST /shard` — raw layer execution (pipeline dispatch); records to shard_history
 - `POST /node/stop` — graceful SIGTERM
 - `WS /ws/metrics` — live GPU metrics (2s frames)
 
@@ -261,6 +270,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `tool.uv.dev-dependencies` is deprecated; move to `dependency-groups.dev` in future.
 - `max_concurrent_tasks` is stored in `_state.max_concurrent_tasks` (not cfg) — PATCH /config updates it live; autouse fixture resets it to 0 between tests.
 - `_state.inference_history` is `deque(maxlen=100)` initialized on the singleton after class definition — not a class attribute; autouse fixture calls `.clear()` between tests.
+- `_state.shard_history` is `deque(maxlen=50)` initialized the same way; autouse fixture calls `.clear()` between tests.
 - `_state.shard_count` and `shard_total_latency_ms` are int/float on the class — also reset by autouse fixture.
 - Pydantic models for request bodies (e.g. ConfigPatch) must be at module level — inner-function models get classified as query params by FastAPI's `get_type_hints()`.
 - `dscp history --job-id X` calls GET /inference/history/{job_id}; without --job-id calls GET /inference/history?limit=N.
