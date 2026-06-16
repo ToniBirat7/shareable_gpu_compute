@@ -389,6 +389,8 @@ def _shard_history(args: argparse.Namespace) -> None:
     sh_params: dict[str, Any] = {"limit": args.limit}
     if getattr(args, "since", None) is not None:
         sh_params["since"] = args.since
+    if getattr(args, "caller", None) is not None:
+        sh_params["caller"] = args.caller
     try:
         data = (
             httpx.get(
@@ -581,6 +583,7 @@ def main() -> None:
     p_sh.add_argument("--limit", type=int, default=20, help="Number of shards to show (max 50, default 20)")
     p_sh.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
     p_sh.add_argument("--since", type=float, default=None, metavar="TS", help="Return only shards completed at or after this unix timestamp")
+    p_sh.add_argument("--caller", default=None, metavar="SUBSTR", help="Filter shards by caller_node_id substring (case-insensitive)")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(

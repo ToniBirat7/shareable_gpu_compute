@@ -1347,3 +1347,22 @@ async def test_inference_history_status_filter_invalid(client):
     """GET /inference/history?status=bogus returns 422."""
     resp = await client.get("/inference/history", params={"status": "bogus"})
     assert resp.status_code == 422
+
+
+# ── Sprint 87: ?caller= filter on GET /shard/history ────────────────────────
+
+
+async def test_shard_history_caller_filter(client):
+    """GET /shard/history?caller=alpha returns only shards from matching caller."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s-alpha", "caller_node_id": "node-alpha-1", "latency_ms": 30.0, "completed_at": 1000.0})
+    _state.shard_history.append({"shard_id": "s-beta", "caller_node_id": "node-beta-2", "latency_ms": 25.0, "completed_at": 1100.0})
+    _state.shard_history.append({"shard_id": "s-alpha2", "caller_node_id": "node-alpha-3", "latency_ms": 20.0, "completed_at": 1200.0})
+
+    resp = await client.get("/shard/history", params={"caller": "alpha"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    shard_ids = {s["shard_id"] for s in data["shards"]}
+    assert shard_ids == {"s-alpha", "s-alpha2"}

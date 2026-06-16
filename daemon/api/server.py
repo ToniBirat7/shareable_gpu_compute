@@ -525,11 +525,13 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/shard/history")
-    async def shard_history(limit: int = 50, since: float | None = None) -> dict[str, Any]:
-        """Ring buffer of recent shard executions (newest first). ?since=<unix_ts> for incremental polling."""
+    async def shard_history(limit: int = 50, since: float | None = None, caller: str | None = None) -> dict[str, Any]:
+        """Ring buffer of recent shard executions (newest first). ?since=<unix_ts>, ?caller=SUBSTR filters."""
         shards = list(_state.shard_history)
         if since is not None:
             shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
+        if caller is not None:
+            shards = [s for s in shards if caller.lower() in (s.get("caller_node_id") or "").lower()]
         limit = max(1, min(limit, 50))
         rows = list(reversed(shards))[:limit]
         return {"count": len(rows), "shards": rows}
