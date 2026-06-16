@@ -1421,3 +1421,24 @@ async def test_tracker_scores_min_reliability_filter(client):
         assert "flaky-node" not in node_ids
     finally:
         _state.dispatcher = orig_disp
+
+
+# ── Sprint 91: GET /inference/stats ?model= scoping ──────────────────────────
+
+
+async def test_inference_stats_model_filter(client):
+    """GET /inference/stats?model=Tiny returns aggregates scoped to matching jobs."""
+    from daemon.api.server import _state
+
+    for i, lat in enumerate([100.0, 200.0]):
+        _state.inference_history.append({"job_id": f"t{i}", "model_name": "TinyLlama", "latency_ms": lat})
+    _state.inference_history.append({"job_id": "l0", "model_name": "Llama-2-7b", "latency_ms": 999.0})
+
+    resp = await client.get("/inference/stats", params={"model": "tinyllama"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    assert data["model_filter"] == "tinyllama"
+    assert data["avg_latency_ms"] == 150.0
+    assert "TinyLlama" in data["jobs_by_model"]
+    assert "Llama-2-7b" not in data["jobs_by_model"]

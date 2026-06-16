@@ -608,12 +608,15 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/inference/stats")
-    async def inference_stats() -> dict[str, Any]:
-        """Aggregate analytics over the inference ring buffer (count, latency percentiles, by-model)."""
+    async def inference_stats(model: str | None = None) -> dict[str, Any]:
+        """Aggregate analytics over the inference ring buffer. ?model=SUBSTR scopes to a model subset."""
         jobs = list(_state.inference_history)
+        if model is not None:
+            jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
         if not jobs:
             return {
                 "count": 0,
+                "model_filter": model,
                 "avg_latency_ms": None,
                 "p50_latency_ms": None,
                 "p95_latency_ms": None,
@@ -628,13 +631,14 @@ def create_app() -> FastAPI:
         p95 = round(latencies[min(int(n * 0.95), n - 1)], 1) if n else None
         by_model: dict[str, int] = {}
         for j in jobs:
-            model = j.get("model_name") or "unknown"
-            by_model[model] = by_model.get(model, 0) + 1
+            mname = j.get("model_name") or "unknown"
+            by_model[mname] = by_model.get(mname, 0) + 1
         checked = [j for j in jobs if j.get("spot_check_passed") is not None]
         passed = sum(1 for j in checked if j["spot_check_passed"])
         pass_rate = round(passed / len(checked), 4) if checked else None
         return {
             "count": len(jobs),
+            "model_filter": model,
             "avg_latency_ms": avg,
             "p50_latency_ms": p50,
             "p95_latency_ms": p95,
