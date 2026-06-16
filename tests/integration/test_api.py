@@ -1263,3 +1263,36 @@ async def test_network_summary_with_peers(client):
     finally:
         _state.dispatcher = orig_disp
         _state.remote_peers = []
+
+
+# ── Sprint 82: ?since= filter on history endpoints ──────────────────────────
+
+
+async def test_inference_history_since_filter(client):
+    """GET /inference/history?since=<ts> returns only jobs at or after timestamp."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "old-1", "model_name": "TinyLlama", "latency_ms": 50.0, "completed_at": 1000.0})
+    _state.inference_history.append({"job_id": "new-1", "model_name": "TinyLlama", "latency_ms": 60.0, "completed_at": 2000.0})
+    _state.inference_history.append({"job_id": "new-2", "model_name": "TinyLlama", "latency_ms": 70.0, "completed_at": 3000.0})
+
+    resp = await client.get("/inference/history", params={"since": 1500.0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    job_ids = {j["job_id"] for j in data["jobs"]}
+    assert job_ids == {"new-1", "new-2"}
+
+
+async def test_shard_history_since_filter(client):
+    """GET /shard/history?since=<ts> returns only shards at or after timestamp."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s-old", "latency_ms": 30.0, "completed_at": 500.0})
+    _state.shard_history.append({"shard_id": "s-new", "latency_ms": 25.0, "completed_at": 1500.0})
+
+    resp = await client.get("/shard/history", params={"since": 1000.0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["shards"][0]["shard_id"] == "s-new"

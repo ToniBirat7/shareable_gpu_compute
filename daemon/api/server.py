@@ -515,10 +515,13 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/shard/history")
-    async def shard_history(limit: int = 50) -> dict[str, Any]:
-        """Ring buffer of recent shard executions (newest first). ?limit=N to cap results."""
+    async def shard_history(limit: int = 50, since: float | None = None) -> dict[str, Any]:
+        """Ring buffer of recent shard executions (newest first). ?since=<unix_ts> for incremental polling."""
+        shards = list(_state.shard_history)
+        if since is not None:
+            shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
         limit = max(1, min(limit, 50))
-        rows = list(_state.shard_history)[-limit:][::-1]
+        rows = list(reversed(shards))[:limit]
         return {"count": len(rows), "shards": rows}
 
     @app.get("/diagnostics")
@@ -641,11 +644,13 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/inference/history")
-    async def inference_history(limit: int = 20, model: str | None = None) -> dict[str, Any]:
-        """Return recent completed inference jobs (newest first, max 100)."""
+    async def inference_history(limit: int = 20, model: str | None = None, since: float | None = None) -> dict[str, Any]:
+        """Return recent completed inference jobs (newest first, max 100). ?since=<unix_ts> for incremental polling."""
         jobs = list(_state.inference_history)
         if model is not None:
             jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("completed_at") or 0.0) >= since]
         cap = min(max(1, limit), 100)
         rows = list(reversed(jobs))[:cap]
         return {"count": len(rows), "jobs": rows}

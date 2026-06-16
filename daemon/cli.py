@@ -230,6 +230,8 @@ def _history(args: argparse.Namespace) -> None:
     params: dict[str, Any] = {"limit": args.limit}
     if getattr(args, "model", None):
         params["model"] = args.model
+    if getattr(args, "since", None) is not None:
+        params["since"] = args.since
     try:
         data = (
             httpx.get(f"{_base(args)}/inference/history", params=params, timeout=_TIMEOUT)
@@ -372,11 +374,14 @@ def _shard_history(args: argparse.Namespace) -> None:
             _die(str(exc))
         print(resp.text, end="")
         return
+    sh_params: dict[str, Any] = {"limit": args.limit}
+    if getattr(args, "since", None) is not None:
+        sh_params["since"] = args.since
     try:
         data = (
             httpx.get(
                 f"{_base(args)}/shard/history",
-                params={"limit": args.limit},
+                params=sh_params,
                 timeout=_TIMEOUT,
             )
             .raise_for_status()
@@ -529,6 +534,7 @@ def main() -> None:
     p_hist.add_argument("--job-id", dest="job_id", default=None, help="Look up a single job by job_id")
     p_hist.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
     p_hist.add_argument("--model", default=None, metavar="SUBSTR", help="Filter jobs by model name substring (case-insensitive)")
+    p_hist.add_argument("--since", type=float, default=None, metavar="TS", help="Return only jobs completed at or after this unix timestamp")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")
@@ -560,6 +566,7 @@ def main() -> None:
     p_sh = sub.add_parser("shard-history", help="Show recent shard execution history (pipeline worker view)")
     p_sh.add_argument("--limit", type=int, default=20, help="Number of shards to show (max 50, default 20)")
     p_sh.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
+    p_sh.add_argument("--since", type=float, default=None, metavar="TS", help="Return only shards completed at or after this unix timestamp")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(
