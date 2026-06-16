@@ -1239,8 +1239,8 @@ async def test_network_summary_no_peers(client):
 
 async def test_network_summary_with_peers(client):
     """GET /network/summary with seeded remote_peers returns enriched peer list."""
-    from unittest.mock import MagicMock
-    from daemon.api.server import _state
+    from daemon.api.server import _state  # noqa: I001
+    from unittest.mock import MagicMock  # noqa: I001
 
     _state.remote_peers = [
         {"node_id": "peer-alpha", "vram_free_gb": 4.0},
