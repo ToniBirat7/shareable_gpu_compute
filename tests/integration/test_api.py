@@ -1366,3 +1366,27 @@ async def test_shard_history_caller_filter(client):
     assert data["count"] == 2
     shard_ids = {s["shard_id"] for s in data["shards"]}
     assert shard_ids == {"s-alpha", "s-alpha2"}
+
+
+# ── Sprint 88: GET /peers ?min_vram= filter ──────────────────────────────────
+
+
+async def test_peers_min_vram_filter(client):
+    """GET /peers?min_vram=N returns only peers with vram_free_gb >= N."""
+    from daemon.api.server import _state
+
+    _state.remote_peers = [
+        {"node_id": "big-peer", "vram_free_gb": 5.0},
+        {"node_id": "small-peer", "vram_free_gb": 1.5},
+        {"node_id": "mid-peer", "vram_free_gb": 3.0},
+    ]
+
+    with patch("daemon.api.server.discover_peers", AsyncMock(return_value=list(_state.remote_peers))):
+        resp = await client.get("/peers", params={"min_vram": 3.0})
+    assert resp.status_code == 200
+    data = resp.json()
+    node_ids = {p["node_id"] for p in data["peers"]}
+    assert "big-peer" in node_ids
+    assert "mid-peer" in node_ids
+    assert "small-peer" not in node_ids
+    assert data["count"] == 2

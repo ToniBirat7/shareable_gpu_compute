@@ -426,7 +426,7 @@ def create_app() -> FastAPI:
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
     @app.get("/peers")
-    async def peers(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    async def peers(cfg: Settings = Depends(get_settings), min_vram: float | None = None) -> dict[str, Any]:
         peer_list = (
             await discover_peers(
                 _state.dht,
@@ -448,6 +448,8 @@ def create_app() -> FastAPI:
                     p["failures"] = td["failures"]
                     p["avg_latency_ms"] = td["avg_latency_ms"]
                     p["reliability"] = td["reliability"]
+        if min_vram is not None:
+            peer_list = [p for p in peer_list if (p.get("vram_free_gb") or 0.0) >= min_vram]
         return {"count": len(peer_list), "peers": peer_list}
 
     @app.get("/peers/{node_id}")
