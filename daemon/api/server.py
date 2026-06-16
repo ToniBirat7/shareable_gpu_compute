@@ -513,6 +513,10 @@ def create_app() -> FastAPI:
         uptime = round(time.time() - _state.start_time, 2) if _state.start_time else 0.0
         hist_count = len(_state.inference_history) if _state.inference_history else 0
         tracker_count = len(_state.dispatcher.tracker.dump()) if _state.dispatcher else 0
+        infer_lats = [j["latency_ms"] for j in _state.inference_history if "latency_ms" in j]
+        infer_avg = round(sum(infer_lats) / len(infer_lats), 1) if infer_lats else None
+        shard_lats = [s["latency_ms"] for s in _state.shard_history if "latency_ms" in s]
+        shard_avg = round(sum(shard_lats) / len(shard_lats), 1) if shard_lats else None
         return {
             "version": _VERSION,
             "node_id": cfg.node_id,
@@ -523,10 +527,13 @@ def create_app() -> FastAPI:
             "model_loaded": _state.model is not None,
             "active_tasks": _state.active_tasks,
             "max_concurrent_tasks": _state.max_concurrent_tasks,
+            "min_peers": _state.min_peers,
             "peer_count": len(_state.remote_peers),
             "tracker_node_count": tracker_count,
             "shard_count": _state.shard_count,
             "inference_history_count": hist_count,
+            "inference_avg_latency_ms": infer_avg,
+            "shard_recent_avg_latency_ms": shard_avg,
         }
 
     @app.get("/inference/stats")

@@ -1057,11 +1057,17 @@ async def test_diagnostics_returns_snapshot(client):
     resp = await client.get("/diagnostics")
     assert resp.status_code == 200
     data = resp.json()
-    for key in ("version", "node_id", "uptime_seconds", "readiness", "model_loaded",
-                "active_tasks", "peer_count", "shard_count", "inference_history_count"):
+    for key in (
+        "version", "node_id", "uptime_seconds", "readiness", "model_loaded",
+        "active_tasks", "peer_count", "shard_count", "inference_history_count",
+        "min_peers", "inference_avg_latency_ms", "shard_recent_avg_latency_ms",
+    ):
         assert key in data, f"missing key: {key}"
     assert data["version"] == "0.1.0"
     assert data["readiness"] == "ready"
+    assert data["min_peers"] == 0
+    assert data["inference_avg_latency_ms"] is None
+    assert data["shard_recent_avg_latency_ms"] is None
 
 
 async def test_inference_stats_empty(client):

@@ -13,10 +13,13 @@ interface DiagnosticsData {
   model_loaded: boolean;
   active_tasks: number;
   max_concurrent_tasks: number;
+  min_peers: number;
   peer_count: number;
   tracker_node_count: number;
   shard_count: number;
   inference_history_count: number;
+  inference_avg_latency_ms: number | null;
+  shard_recent_avg_latency_ms: number | null;
 }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -67,9 +70,12 @@ export function DiagnosticsPanel({ daemonUrl }: { daemonUrl: string }) {
             <Row label="readiness" value={data.readiness} />
             <Row label="model" value={data.model_loaded ? "loaded" : "not loaded"} />
             <Row label="active tasks" value={`${data.active_tasks} / ${data.max_concurrent_tasks || "∞"}`} />
+            <Row label="min peers" value={data.min_peers} />
             <Row label="peers" value={`${data.peer_count} DHT · ${data.tracker_node_count} tracked`} />
             <Row label="shards served" value={data.shard_count} />
-            <Row label="history" value={`${data.inference_history_count} jobs`} />
+            <Row label="shard avg lat" value={data.shard_recent_avg_latency_ms != null ? `${data.shard_recent_avg_latency_ms.toFixed(0)} ms` : "—"} />
+            <Row label="infer jobs" value={data.inference_history_count} />
+            <Row label="infer avg lat" value={data.inference_avg_latency_ms != null ? `${data.inference_avg_latency_ms.toFixed(0)} ms` : "—"} />
           </div>
         )}
       </CardContent>
