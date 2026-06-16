@@ -240,12 +240,20 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 77: GET /health adds shard_count + inference_history_count; HealthResponse model extended; NodeCard.tsx Health interface updated
 - Sprint 78: GET /metrics adds shard_count + inference_history_count; MetricsResponse model extended; NodeCard.tsx Metrics interface updated
 - Quality: 199 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 79: CLAUDE.md docs update (Sprints 71-78)
+- Sprint 80: GET /inference/history ?model= filter (case-insensitive substring); dscp history --model SUBSTR; 3 tests
+- Sprint 81: GET /network/summary (swarm-centric snapshot: peer list sorted by routing_score, best_peer, network_ready flag); dscp network CLI; autouse fixture resets _state.remote_peers; 3 tests
+- Sprint 82: ?since=<unix_ts> filter on GET /inference/history + GET /shard/history (incremental log ingestion); dscp history --since TS, dscp shard-history --since TS; 2 tests
+- Sprint 83: GET /version (machine-readable build info: version, python, api_endpoints); dscp version CLI; 2 tests
+- Sprint 84: ruff I001 fix in test_network_summary_with_peers; 0 ruff/mypy errors in 25 source files
+- Quality: 209 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 112 local commits to origin/master (requires user approval)
+- Push 118 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
+- `GET /version` — machine-readable build info (version, python, api_endpoints count)
 - `GET /health` — node info + readiness + hardware + shard_count + inference_history_count
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
@@ -263,10 +271,11 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
 - `GET /shard/stats` — total shards served + all-time avg + recent_avg_latency_ms + recent_window
-- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, newest first)
+- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, newest first)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs, min_peers)
-- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, newest first)
+- `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready flag
+- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, newest first)
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
 - `GET /inference/stats` — aggregate analytics (count, avg/p50/p95, spot_check_pass_rate, jobs_by_model)
@@ -295,6 +304,8 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `_state.shard_count` and `shard_total_latency_ms` are int/float on the class — also reset by autouse fixture.
 - Pydantic models for request bodies (e.g. ConfigPatch) must be at module level — inner-function models get classified as query params by FastAPI's `get_type_hints()`.
 - `dscp history --job-id X` calls GET /inference/history/{job_id}; without --job-id calls GET /inference/history?limit=N.
+- `dscp history --model SUBSTR` passes ?model= filter; `--since TS` passes ?since= timestamp; both can combine with --limit.
+- `_state.remote_peers` is also reset to `[]` in the autouse fixture (added Sprint 81 after test ordering bug).
 - Pydantic models used as FastAPI body params must be module-level — inner-function models get misclassified as query params (hit in Sprint 31 with ConfigPatch).
 - `_timeout_aiter()` uses `asyncio.timeout()` (Python 3.11+); raises `TimeoutError` (not `asyncio.TimeoutError` directly) — caught by `except Exception` in dispatch_stream fallback.
 
