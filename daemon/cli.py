@@ -352,13 +352,33 @@ def _shard_history(args: argparse.Namespace) -> None:
         )
 
 
-def _diagnostics(args: argparse.Namespace) -> None:
-    try:
-        data = httpx.get(f"{_base(args)}/diagnostics", timeout=_TIMEOUT).raise_for_status().json()
-    except Exception as exc:
-        _die(str(exc))
+def _diagnostics_once(base_url: str) -> None:
+    data = httpx.get(f"{base_url}/diagnostics", timeout=_TIMEOUT).raise_for_status().json()
     for key, val in data.items():
         print(f"{key:<30} {val}")
+
+
+def _diagnostics(args: argparse.Namespace) -> None:
+    interval = getattr(args, "watch", 0.0)
+    if interval > 0:
+        import time as _time
+
+        try:
+            while True:
+                print("\033[2J\033[H", end="")  # clear screen, cursor home
+                try:
+                    _diagnostics_once(_base(args))
+                except Exception as exc:
+                    print(f"error: {exc}")
+                print(f"\n[every {interval:.0f}s — Ctrl-C to stop]")
+                _time.sleep(interval)
+        except KeyboardInterrupt:
+            return
+    else:
+        try:
+            _diagnostics_once(_base(args))
+        except Exception as exc:
+            _die(str(exc))
 
 
 def _wait_ready(args: argparse.Namespace) -> None:
@@ -485,7 +505,11 @@ def main() -> None:
 
     sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
     sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
-    sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
+    p_diag = sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
+    p_diag.add_argument(
+        "--watch", type=float, default=0.0, metavar="N",
+        help="Auto-refresh every N seconds (Ctrl-C to stop)",
+    )
 
     p_sh = sub.add_parser("shard-history", help="Show recent shard execution history (pipeline worker view)")
     p_sh.add_argument("--limit", type=int, default=20, help="Number of shards to show (max 50, default 20)")

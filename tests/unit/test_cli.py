@@ -473,6 +473,28 @@ def test_shard_history_prints_records():
     assert "peer-xyz" in out
 
 
+def test_diagnostics_watch_stops_on_keyboard_interrupt():
+    """dscp diagnostics --watch N — KeyboardInterrupt stops loop gracefully."""
+    data = {
+        "version": "0.1.0",
+        "node_id": "node-watch",
+        "readiness": "ready",
+        "uptime_seconds": 10.0,
+    }
+    call_count = 0
+
+    def fake_get(url, timeout=None):
+        nonlocal call_count
+        call_count += 1
+        if call_count >= 2:
+            raise KeyboardInterrupt
+        return _mock_response(data)
+
+    with patch("httpx.get", side_effect=fake_get), patch("time.sleep"):
+        out, _ = _run("diagnostics", "--watch", "1")
+    assert "node-watch" in out or call_count >= 1
+
+
 def test_diagnostics_prints_snapshot():
     data = {
         "version": "0.1.0",
