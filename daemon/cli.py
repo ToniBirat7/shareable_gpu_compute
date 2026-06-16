@@ -473,7 +473,7 @@ def main() -> None:
         "assignments",
         nargs="+",
         metavar="key=value",
-        help="One or more key=value pairs: max_requests_per_minute, max_concurrent_tasks, log_level",
+        help="One or more key=value pairs: max_requests_per_minute, max_concurrent_tasks, min_peers, log_level",
     )
 
     sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")

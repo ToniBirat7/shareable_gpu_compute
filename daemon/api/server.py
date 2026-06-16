@@ -71,6 +71,7 @@ class ConfigPatch(BaseModel):
     max_requests_per_minute: int | None = None
     max_concurrent_tasks: int | None = None
     log_level: str | None = None
+    min_peers: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +94,8 @@ class AppState:
     shutdown_event: asyncio.Event | None = None
     # Readiness: set to "loading" → "ready" → "error:<msg>"
     readiness: str = "starting"
+    # Live-patchable min_peers (mirrors cfg.min_peers at startup)
+    min_peers: int = 0
     # Ring buffer: last 100 completed inference jobs (newest last)
     inference_history: Any = None
     # Shard execution counters (updated by POST /shard)
@@ -121,6 +124,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     _state.rate_limiter = RateLimiter(cfg.max_requests_per_minute)
     _state.max_concurrent_tasks = cfg.max_concurrent_tasks
+    _state.min_peers = cfg.min_peers
     _state.api_url = f"http://0.0.0.0:{cfg.api_port}"
     _state.shutdown_event = asyncio.Event()
 
@@ -194,17 +198,18 @@ async def _peer_refresh_loop(
             ]
             if _state.remote_peers:
                 logger.info("Peer discovery: %d remote peer(s) available", len(_state.remote_peers))
-            # Unblock inference when min_peers threshold is met
+            # Unblock inference when min_peers threshold is met (reads _state for live-patch support)
+            effective_min = _state.min_peers
             if (
-                min_peers > 0
+                effective_min > 0
                 and _state.readiness == "waiting-for-peers"
-                and len(_state.remote_peers) >= min_peers
+                and len(_state.remote_peers) >= effective_min
             ):
                 _state.readiness = "ready"
                 logger.info(
                     "Min peers reached (%d/%d) — node is now ready",
                     len(_state.remote_peers),
-                    min_peers,
+                    effective_min,
                 )
         except Exception as exc:
             logger.warning("Peer refresh error: %s", exc)
@@ -646,7 +651,7 @@ def create_app() -> FastAPI:
             "max_requests_per_minute": rl_max,
             "max_concurrent_tasks": _state.max_concurrent_tasks,
             "inference_timeout_s": cfg.inference_timeout_s,
-            "min_peers": cfg.min_peers,
+            "min_peers": _state.min_peers,
             "price_per_gpu_second": cfg.price_per_gpu_second,
             "log_level": cfg.log_level,
             "trusted_peers_count": len(cfg.trusted_peers),
@@ -668,11 +673,15 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=422, detail=f"Invalid log_level: {patch.log_level!r}")
             logging.getLogger().setLevel(level)
             logger.info("log_level updated to %s", patch.log_level.upper())
+        if patch.min_peers is not None:
+            _state.min_peers = max(0, patch.min_peers)
+            logger.info("min_peers updated to %d", _state.min_peers)
 
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         return {
             "max_requests_per_minute": rl_max,
             "max_concurrent_tasks": _state.max_concurrent_tasks,
+            "min_peers": _state.min_peers,
             "log_level": logging.getLevelName(logging.getLogger().level),
         }
 

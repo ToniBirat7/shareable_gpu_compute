@@ -24,6 +24,7 @@ def _no_model_env(monkeypatch):
     _state.readiness = "ready"
     _state.active_tasks = 0
     _state.max_concurrent_tasks = 0
+    _state.min_peers = 0
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
     _state.inference_history.clear()
@@ -32,6 +33,7 @@ def _no_model_env(monkeypatch):
     _state.readiness = "ready"
     _state.active_tasks = 0
     _state.max_concurrent_tasks = 0
+    _state.min_peers = 0
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
     _state.inference_history.clear()
@@ -688,6 +690,20 @@ async def test_patch_config_invalid_log_level_returns_422(client):
     """PATCH /config with invalid log_level → 422."""
     resp = await client.patch("/config", json={"log_level": "NONSENSE"})
     assert resp.status_code == 422
+
+
+async def test_patch_config_updates_min_peers(client):
+    """PATCH /config min_peers → reflected in _state and GET /config response."""
+    from daemon.api.server import _state
+
+    resp = await client.patch("/config", json={"min_peers": 3})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["min_peers"] == 3
+    assert _state.min_peers == 3
+
+    cfg_resp = await client.get("/config")
+    assert cfg_resp.json()["min_peers"] == 3
 
 
 # ── Sprint 44: GET /shard/stats ─────────────────────────────────────────────
