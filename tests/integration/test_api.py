@@ -1625,3 +1625,35 @@ async def test_patch_config_rate_limit_enabled_in_response(client):
     data = resp.json()
     assert "rate_limit_enabled" in data
     assert data["rate_limit_enabled"] is False  # rate_limiter=None in autouse
+
+
+# ── Sprint 103: GET /inference/history/by-model ───────────────────────────────
+
+
+async def test_inference_history_by_model_basic(client):
+    """GET /inference/history/by-model groups jobs by model name, sorted by count desc."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "a1", "model_name": "TinyLlama", "latency_ms": 100.0})
+    _state.inference_history.append({"job_id": "a2", "model_name": "TinyLlama", "latency_ms": 200.0})
+    _state.inference_history.append({"job_id": "b1", "model_name": "Llama-2", "latency_ms": 300.0})
+
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["models"] == 2
+    rows = data["rows"]
+    assert rows[0]["model"] == "TinyLlama"
+    assert rows[0]["count"] == 2
+    assert rows[0]["avg_latency_ms"] == 150.0
+    assert rows[1]["model"] == "Llama-2"
+    assert rows[1]["count"] == 1
+
+
+async def test_inference_history_by_model_empty(client):
+    """GET /inference/history/by-model returns empty rows when ring buffer empty."""
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["models"] == 0
+    assert data["rows"] == []

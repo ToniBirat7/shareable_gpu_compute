@@ -758,6 +758,28 @@ def create_app() -> FastAPI:
             })
         return {"buckets": len(result), "hours": result}
 
+    @app.get("/inference/history/by-model")
+    async def inference_history_by_model() -> dict[str, Any]:
+        """Group ring buffer jobs by model name (count + avg latency per model). Sorted by count desc."""
+        model_map: dict[str, dict[str, Any]] = {}
+        for j in _state.inference_history:
+            mname = j.get("model_name") or "unknown"
+            if mname not in model_map:
+                model_map[mname] = {"model": mname, "count": 0, "latencies": []}
+            model_map[mname]["count"] += 1
+            if "latency_ms" in j:
+                model_map[mname]["latencies"].append(j["latency_ms"])
+        rows = []
+        for entry in model_map.values():
+            lats = entry["latencies"]
+            rows.append({
+                "model": entry["model"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / len(lats), 1) if lats else None,
+            })
+        rows.sort(key=lambda r: r["count"], reverse=True)
+        return {"models": len(rows), "rows": rows}
+
     @app.get("/inference/history/export")
     async def inference_history_export() -> StreamingResponse:
         """Export full ring buffer as NDJSON (oldest first). For log ingestion."""
