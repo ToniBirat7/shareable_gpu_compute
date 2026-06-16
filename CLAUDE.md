@@ -79,7 +79,7 @@ DSCP_MAX_CONCURRENT_TASKS=4  # cap in-flight tasks to prevent VRAM OOM (0=unlimi
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
 - `daemon/api/server.py`: REST + WebSocket + SSE API, /ready + /live probes, X-Request-ID, FastAPI lifespan
-- `daemon/cli.py`: `dscp` client CLI (status/peers/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/infer/wait-ready/node-stop)
+- `daemon/cli.py`: `dscp` client CLI (24 subcommands: status/peers/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/config-schema/infer/infer-stats/wait-ready/node-stop/shard-stats/shard-history/history/tracker/rate-limit/diagnostics/tracker/peers-refresh/diagnostics --watch)
 - `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores + evict()
 - `tests/unit/`: 159 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker, rate_limiter, ledger, wallet, trusted_peers)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
@@ -231,17 +231,26 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 69: ConfigPatch Pydantic Field bounds (max_requests_per_minute ge=1, max_concurrent_tasks ge=0, min_peers ge=0); removes silent clamp; 3 new 422 tests
 - Sprint 70: GET /diagnostics adds min_peers + inference_avg_latency_ms + shard_recent_avg_latency_ms; DiagnosticsPanel shows 3 new rows
 - Quality: 195 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 71: CLAUDE.md docs update (Sprints 64-70)
+- Sprint 72: /inference/stats adds spot_check_count + spot_check_pass_rate; InferenceStats dashboard shows pass-rate Progress bar; dscp infer-stats shows spot-check row
+- Sprint 73: Prometheus dscp_min_peers + dscp_max_concurrent_tasks always-on live config gauges
+- Sprint 74: dscp diagnostics --watch N auto-refresh (ANSI clear, Ctrl-C stops); _diagnostics_once() extracted
+- Sprint 75: GET /config/schema — JSON array of patchable fields with type, minimum/enum, description, current live value
+- Sprint 76: dscp config-schema CLI — aligned table of field/type/bounds/current/description
+- Sprint 77: GET /health adds shard_count + inference_history_count; HealthResponse model extended; NodeCard.tsx Health interface updated
+- Sprint 78: GET /metrics adds shard_count + inference_history_count; MetricsResponse model extended; NodeCard.tsx Metrics interface updated
+- Quality: 199 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 103 local commits to origin/master (requires user approval)
+- Push 112 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
-- `GET /health` — node info + readiness + hardware
+- `GET /health` — node info + readiness + hardware + shard_count + inference_history_count
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
-- `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks)
-- `GET /metrics/prometheus` — Prometheus text format (16+ gauges/counters; avg always-on; p95 emitted when non-empty)
+- `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks/shard_count/inference_history_count)
+- `GET /metrics/prometheus` — 18+ gauges/counters; avg always-on; p95 emitted when non-empty; live config gauges
 - `GET /peers` — DHT peer list with routing_score + tracker diagnostics
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
 - `DELETE /peers/{node_id}` — evict peer from routing tracker
@@ -249,17 +258,18 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /tracker/scores` — PeerTracker diagnostics (latency, failures, reliability per node)
 - `GET /models` — supported models + VRAM/layer info
 - `GET /config` — sanitized node configuration; shows live _state values (min_peers, max_concurrent_tasks)
+- `GET /config/schema` — JSON array: patchable fields with type, minimum/enum, description, current live value
 - `PATCH /config` — live-update max_requests_per_minute (ge=1), max_concurrent_tasks (ge=0), min_peers (ge=0), log_level
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
 - `GET /shard/stats` — total shards served + all-time avg + recent_avg_latency_ms + recent_window
 - `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, newest first)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
-- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs)
+- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs, min_peers)
 - `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, newest first)
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
-- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95 latency, jobs_by_model)
+- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95, spot_check_pass_rate, jobs_by_model)
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
 - `POST /shard` — raw layer execution (pipeline dispatch); records to shard_history
@@ -268,8 +278,8 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 
 **Dashboard layout (3-row grid):**
 - Row 1: NodeCard (SWR 2s → /metrics, SWR 10s → /health) | GpuSparkline (WS → /ws/metrics, Recharts) | PeerList (SWR 5s → /peers)
-- Row 2: InferenceHistory (SWR 5s → /inference/history?limit=10, spot-check badges) | TrackerPanel (SWR 10s → /tracker/scores, reliability progress bars) | DiagnosticsPanel (SWR 30s → /diagnostics, uptime/role/tasks/peers/latency avgs)
-- Row 3: InferenceStats (SWR 10s → /inference/stats; avg/p50/p95 bars; by-model breakdown)
+- Row 2: InferenceHistory (SWR 5s → /inference/history?limit=10, spot-check badges) | TrackerPanel (SWR 10s → /tracker/scores, reliability progress bars) | DiagnosticsPanel (SWR 30s → /diagnostics, uptime/role/tasks/peers/latency avgs/min_peers)
+- Row 3: InferenceStats (SWR 10s → /inference/stats; avg/p50/p95 bars; spot-check pass rate bar; by-model breakdown)
 
 ## Gotchas
 - `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
