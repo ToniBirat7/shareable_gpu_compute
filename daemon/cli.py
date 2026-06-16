@@ -231,6 +231,20 @@ def _history(args: argparse.Namespace) -> None:
         for key, val in j.items():
             print(f"{key:<25} {val}")
         return
+    if getattr(args, "by_hour", False):
+        try:
+            data = httpx.get(f"{_base(args)}/inference/history/by-hour", timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        hours = data.get("hours", [])
+        print(f"inference by hour: {data['buckets']} bucket(s)")
+        for h in hours:
+            import datetime as _dt
+            ts = h["hour_ts"]
+            label = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d %H:00Z")
+            lat = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
+            print(f"  {label}  {h['count']:>4} job(s)  avg={lat}")
+        return
     if getattr(args, "export", False):
         try:
             resp = httpx.get(f"{_base(args)}/inference/history/export", timeout=_TIMEOUT)
@@ -558,6 +572,7 @@ def main() -> None:
     p_hist.add_argument("--model", default=None, metavar="SUBSTR", help="Filter jobs by model name substring (case-insensitive)")
     p_hist.add_argument("--since", type=float, default=None, metavar="TS", help="Return only jobs completed at or after this unix timestamp")
     p_hist.add_argument("--status", default=None, choices=["passed", "failed", "unchecked"], help="Filter by spot-check result")
+    p_hist.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")

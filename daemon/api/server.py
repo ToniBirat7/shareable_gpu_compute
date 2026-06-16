@@ -708,6 +708,31 @@ def create_app() -> FastAPI:
         rows = list(reversed(jobs))[:cap]
         return {"count": len(rows), "jobs": rows}
 
+    @app.get("/inference/history/by-hour")
+    async def inference_history_by_hour() -> dict[str, Any]:
+        """Group ring buffer jobs by hour bucket (unix ts floored to 3600s). Returns oldest-first list."""
+        buckets: dict[int, dict[str, Any]] = {}
+        for j in _state.inference_history:
+            ts = j.get("completed_at")
+            if ts is None:
+                continue
+            hour_ts = int(ts) - (int(ts) % 3600)
+            if hour_ts not in buckets:
+                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": []}
+            buckets[hour_ts]["count"] += 1
+            if "latency_ms" in j:
+                buckets[hour_ts]["latencies"].append(j["latency_ms"])
+        result = []
+        for hour_ts in sorted(buckets):
+            b = buckets[hour_ts]
+            lats = b["latencies"]
+            result.append({
+                "hour_ts": hour_ts,
+                "count": b["count"],
+                "avg_latency_ms": round(sum(lats) / len(lats), 1) if lats else None,
+            })
+        return {"buckets": len(result), "hours": result}
+
     @app.get("/inference/history/export")
     async def inference_history_export() -> StreamingResponse:
         """Export full ring buffer as NDJSON (oldest first). For log ingestion."""

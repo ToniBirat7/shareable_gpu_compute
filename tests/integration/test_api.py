@@ -1482,3 +1482,36 @@ async def test_tracker_scores_sort_invalid(client):
     """GET /tracker/scores?sort=bogus returns 422."""
     resp = await client.get("/tracker/scores", params={"sort": "bogus"})
     assert resp.status_code == 422
+
+
+# ── Sprint 97: GET /inference/history/by-hour ────────────────────────────────
+
+
+async def test_inference_history_by_hour_groups_correctly(client):
+    """GET /inference/history/by-hour groups jobs into hour buckets."""
+    from daemon.api.server import _state
+
+    # Two jobs in hour 0 (ts 100 and 200), one job in hour 1 (ts 3700)
+    _state.inference_history.append({"job_id": "j1", "latency_ms": 100.0, "completed_at": 100.0})
+    _state.inference_history.append({"job_id": "j2", "latency_ms": 200.0, "completed_at": 200.0})
+    _state.inference_history.append({"job_id": "j3", "latency_ms": 50.0, "completed_at": 3700.0})
+
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 2
+    h0 = data["hours"][0]
+    h1 = data["hours"][1]
+    assert h0["count"] == 2
+    assert h0["avg_latency_ms"] == 150.0
+    assert h1["count"] == 1
+    assert h1["avg_latency_ms"] == 50.0
+
+
+async def test_inference_history_by_hour_empty(client):
+    """GET /inference/history/by-hour returns empty list when ring buffer empty."""
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 0
+    assert data["hours"] == []
