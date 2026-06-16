@@ -426,6 +426,22 @@ def test_history_export_prints_ndjson():
     assert _json.loads(lines[0])["job_id"] == "abc"
 
 
+def test_infer_stats_prints_aggregates():
+    data = {
+        "count": 10,
+        "avg_latency_ms": 250.0,
+        "p50_latency_ms": 230.0,
+        "p95_latency_ms": 490.0,
+        "jobs_by_model": {"TinyLlama/TinyLlama-1.1B-Chat-v1.0": 10},
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("infer-stats")
+    assert "10" in out
+    assert "250.0" in out
+    assert "490.0" in out
+    assert "TinyLlama" in out
+
+
 def test_shard_history_export_prints_ndjson():
     import json as _json
 

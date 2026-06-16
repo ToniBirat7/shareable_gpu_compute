@@ -1007,6 +1007,36 @@ async def test_diagnostics_returns_snapshot(client):
     assert data["readiness"] == "ready"
 
 
+async def test_inference_stats_empty(client):
+    """GET /inference/stats returns zero counts when ring buffer is empty."""
+    resp = await client.get("/inference/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 0
+    assert data["avg_latency_ms"] is None
+    assert data["p50_latency_ms"] is None
+    assert data["p95_latency_ms"] is None
+    assert data["jobs_by_model"] == {}
+
+
+async def test_inference_stats_with_jobs(client):
+    """GET /inference/stats returns correct aggregates for seeded ring buffer."""
+    from daemon.api.server import _state
+
+    for i, lat in enumerate([100.0, 200.0, 300.0, 400.0, 500.0]):
+        _state.inference_history.append(
+            {"job_id": f"j{i}", "model_name": "TinyLlama", "latency_ms": lat}
+        )
+    resp = await client.get("/inference/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 5
+    assert data["avg_latency_ms"] == 300.0
+    assert data["p50_latency_ms"] == 300.0
+    assert data["p95_latency_ms"] == 500.0
+    assert data["jobs_by_model"]["TinyLlama"] == 5
+
+
 async def test_shard_history_empty(client):
     """GET /shard/history returns empty list when no shards have run."""
     resp = await client.get("/shard/history")

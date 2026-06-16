@@ -499,6 +499,35 @@ def create_app() -> FastAPI:
             "inference_history_count": hist_count,
         }
 
+    @app.get("/inference/stats")
+    async def inference_stats() -> dict[str, Any]:
+        """Aggregate analytics over the inference ring buffer (count, latency percentiles, by-model)."""
+        jobs = list(_state.inference_history)
+        if not jobs:
+            return {
+                "count": 0,
+                "avg_latency_ms": None,
+                "p50_latency_ms": None,
+                "p95_latency_ms": None,
+                "jobs_by_model": {},
+            }
+        latencies = sorted(j["latency_ms"] for j in jobs if "latency_ms" in j)
+        n = len(latencies)
+        avg = round(sum(latencies) / n, 1) if n else None
+        p50 = round(latencies[int(n * 0.5)], 1) if n else None
+        p95 = round(latencies[min(int(n * 0.95), n - 1)], 1) if n else None
+        by_model: dict[str, int] = {}
+        for j in jobs:
+            model = j.get("model_name") or "unknown"
+            by_model[model] = by_model.get(model, 0) + 1
+        return {
+            "count": len(jobs),
+            "avg_latency_ms": avg,
+            "p50_latency_ms": p50,
+            "p95_latency_ms": p95,
+            "jobs_by_model": by_model,
+        }
+
     @app.get("/rate-limit/status")
     async def rate_limit_status(
         caller: str | None = None, cfg: Settings = Depends(get_settings)

@@ -293,6 +293,26 @@ def _config_set(args: argparse.Namespace) -> None:
         print(f"  {key:<30} {val}")
 
 
+def _fmt_latency(v: float | None) -> str:
+    return f"{v:.1f} ms" if v is not None else "no data"
+
+
+def _infer_stats(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/inference/stats", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"jobs          : {data['count']}")
+    print(f"avg latency   : {_fmt_latency(data.get('avg_latency_ms'))}")
+    print(f"p50 latency   : {_fmt_latency(data.get('p50_latency_ms'))}")
+    print(f"p95 latency   : {_fmt_latency(data.get('p95_latency_ms'))}")
+    by_model = data.get("jobs_by_model") or {}
+    if by_model:
+        print("by model:")
+        for model, count in by_model.items():
+            print(f"  {model:<50} {count}")
+
+
 def _shard_history(args: argparse.Namespace) -> None:
     if getattr(args, "export", False):
         try:
@@ -457,6 +477,7 @@ def main() -> None:
     )
 
     sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
+    sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
     sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
 
     p_sh = sub.add_parser("shard-history", help="Show recent shard execution history (pipeline worker view)")
@@ -503,6 +524,7 @@ def main() -> None:
         "history": _history,
         "rate-limit": _rate_limit,
         "shard-stats": _shard_stats,
+        "infer-stats": _infer_stats,
         "shard-history": _shard_history,
         "diagnostics": _diagnostics,
         "wait-ready": _wait_ready,
