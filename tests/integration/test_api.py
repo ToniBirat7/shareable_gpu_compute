@@ -1296,3 +1296,16 @@ async def test_shard_history_since_filter(client):
     data = resp.json()
     assert data["count"] == 1
     assert data["shards"][0]["shard_id"] == "s-new"
+
+
+# ── Sprint 83: GET /version ──────────────────────────────────────────────────
+
+
+async def test_version_endpoint(client):
+    """GET /version returns version, python, api_endpoints."""
+    resp = await client.get("/version")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["version"] == "0.1.0"
+    assert "." in data["python"]  # e.g. "3.11.5"
+    assert data["api_endpoints"] > 0

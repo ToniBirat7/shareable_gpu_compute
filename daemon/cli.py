@@ -26,6 +26,16 @@ def _die(msg: str) -> None:
 # ── subcommand handlers ──────────────────────────────────────────────────────
 
 
+def _version(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/version", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"version       : {data['version']}")
+    print(f"python        : {data.get('python', '?')}")
+    print(f"api_endpoints : {data.get('api_endpoints', '?')}")
+
+
 def _status(args: argparse.Namespace) -> None:
     try:
         data: dict[str, Any] = (
@@ -515,6 +525,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status", help="Show node health and hardware info")
+    sub.add_parser("version", help="Show daemon version and build info")
     sub.add_parser("network", help="Swarm-centric summary: peers, scores, network readiness")
     sub.add_parser("peers", help="List peers discovered via DHT")
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
@@ -594,6 +605,7 @@ def main() -> None:
 
     dispatch = {
         "status": _status,
+        "version": _version,
         "network": _network,
         "peers": _peers,
         "metrics": _metrics,

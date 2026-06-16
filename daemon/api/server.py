@@ -249,6 +249,16 @@ def create_app() -> FastAPI:
 
     # ── Routes ──────────────────────────────────────────────────────────────
 
+    @app.get("/version")
+    async def version() -> dict[str, Any]:
+        """Machine-readable build info: version, Python version, API endpoint count."""
+        import sys as _sys
+        return {
+            "version": _VERSION,
+            "python": _sys.version.split()[0],
+            "api_endpoints": len([r for r in app.routes if hasattr(r, "methods")]),
+        }
+
     @app.get("/ready")
     async def ready() -> JSONResponse:
         """Kubernetes-style readiness probe. Returns 200 only when model is loaded."""

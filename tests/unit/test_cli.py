@@ -556,6 +556,15 @@ def test_diagnostics_prints_snapshot():
     assert "ready" in out
 
 
+def test_version_prints_build_info():
+    data = {"version": "0.1.0", "python": "3.11.5", "api_endpoints": 28}
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("version")
+    assert "0.1.0" in out
+    assert "3.11.5" in out
+    assert "28" in out
+
+
 def test_network_prints_swarm_summary():
     data = {
         "node_id": "node-abc",
