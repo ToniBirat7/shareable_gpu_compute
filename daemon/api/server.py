@@ -696,9 +696,10 @@ def create_app() -> FastAPI:
         model: str | None = None,
         since: float | None = None,
         status: str | None = None,
+        node_path: str | None = None,
     ) -> dict[str, Any]:
         """Return recent completed inference jobs (newest first, max 100).
-        Filters: ?model=SUBSTR, ?since=<unix_ts>, ?status=passed|failed|unchecked."""
+        Filters: ?model=SUBSTR, ?since=<unix_ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR."""
         if status is not None and status not in ("passed", "failed", "unchecked"):
             raise HTTPException(status_code=422, detail="status must be one of: passed, failed, unchecked")
         jobs = list(_state.inference_history)
@@ -712,6 +713,8 @@ def create_app() -> FastAPI:
             jobs = [j for j in jobs if j.get("spot_check_passed") is False]
         elif status == "unchecked":
             jobs = [j for j in jobs if j.get("spot_check_passed") is None]
+        if node_path is not None:
+            jobs = [j for j in jobs if any(node_path.lower() in (n or "").lower() for n in (j.get("node_path") or []))]
         cap = min(max(1, limit), 100)
         rows = list(reversed(jobs))[:cap]
         return {"count": len(rows), "jobs": rows}

@@ -1539,3 +1539,22 @@ async def test_peers_sort_invalid(client):
     """GET /peers?sort=bogus returns 422."""
     resp = await client.get("/peers", params={"sort": "bogus"})
     assert resp.status_code == 422
+
+
+# ── Sprint 99: GET /inference/history ?node_path= filter ─────────────────────
+
+
+async def test_inference_history_node_path_filter(client):
+    """GET /inference/history?node_path=remote returns only remote-dispatched jobs."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "local-1", "node_path": ["local"], "latency_ms": 100.0})
+    _state.inference_history.append({"job_id": "remote-1", "node_path": ["local", "remote-node-x"], "latency_ms": 200.0})
+    _state.inference_history.append({"job_id": "remote-2", "node_path": ["remote-node-y"], "latency_ms": 150.0})
+
+    resp = await client.get("/inference/history", params={"node_path": "remote"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    job_ids = {j["job_id"] for j in data["jobs"]}
+    assert job_ids == {"remote-1", "remote-2"}

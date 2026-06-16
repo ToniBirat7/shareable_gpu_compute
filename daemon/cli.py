@@ -260,6 +260,8 @@ def _history(args: argparse.Namespace) -> None:
         params["since"] = args.since
     if getattr(args, "status", None) is not None:
         params["status"] = args.status
+    if getattr(args, "node_path", None) is not None:
+        params["node_path"] = args.node_path
     try:
         data = (
             httpx.get(f"{_base(args)}/inference/history", params=params, timeout=_TIMEOUT)
@@ -573,6 +575,7 @@ def main() -> None:
     p_hist.add_argument("--since", type=float, default=None, metavar="TS", help="Return only jobs completed at or after this unix timestamp")
     p_hist.add_argument("--status", default=None, choices=["passed", "failed", "unchecked"], help="Filter by spot-check result")
     p_hist.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
+    p_hist.add_argument("--node-path", dest="node_path", default=None, metavar="SUBSTR", help="Filter jobs where node_path contains this substring")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")
