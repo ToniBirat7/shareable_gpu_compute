@@ -519,14 +519,17 @@ def create_app() -> FastAPI:
             if _state.shard_count > 0
             else None
         )
-        recent = [s["latency_ms"] for s in _state.shard_history if "latency_ms" in s]
-        recent_avg = round(sum(recent) / len(recent), 1) if recent else None
+        recent = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
+        _n = len(recent)
+        recent_avg = round(sum(recent) / _n, 1) if _n else None
+        p95 = round(recent[min(int(_n * 0.95), _n - 1)], 1) if _n else None
         return {
             "total_shards_served": _state.shard_count,
             "avg_latency_ms": avg,
             "total_latency_ms": round(_state.shard_total_latency_ms, 1),
             "recent_avg_latency_ms": recent_avg,
-            "recent_window": len(recent),
+            "recent_p95_latency_ms": p95,
+            "recent_window": _n,
         }
 
     @app.get("/shard/history/export")

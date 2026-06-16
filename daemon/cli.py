@@ -175,10 +175,12 @@ def _shard_stats(args: argparse.Namespace) -> None:
         _die(str(exc))
     avg = data.get("avg_latency_ms")
     recent_avg = data.get("recent_avg_latency_ms")
+    p95 = data.get("recent_p95_latency_ms")
     window = data.get("recent_window", 0)
     print(f"shards served : {data.get('total_shards_served', 0)}")
     print(f"avg latency   : {_fmt_latency(avg)}")
     print(f"recent avg    : {_fmt_latency(recent_avg)} (last {window} shards)")
+    print(f"recent p95    : {_fmt_latency(p95)}")
     print(f"total latency : {data.get('total_latency_ms', 0):.1f} ms")
 
 
