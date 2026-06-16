@@ -490,11 +490,13 @@ def create_app() -> FastAPI:
         return {"node_id": node_id, "evicted": evicted}
 
     @app.get("/tracker/scores")
-    async def tracker_scores() -> dict[str, Any]:
-        """Return PeerTracker state: all known nodes with latency history, failures, and reliability."""
+    async def tracker_scores(min_reliability: float | None = None) -> dict[str, Any]:
+        """Return PeerTracker state. ?min_reliability=0.8 filters to reliable nodes only."""
         if _state.dispatcher is None:
             return {"count": 0, "nodes": []}
         rows = _state.dispatcher.tracker.dump()
+        if min_reliability is not None:
+            rows = [r for r in rows if (r.get("reliability") or 0.0) >= min_reliability]
         return {"count": len(rows), "nodes": rows}
 
     @app.get("/shard/stats")

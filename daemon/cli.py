@@ -265,8 +265,11 @@ def _history(args: argparse.Namespace) -> None:
 
 
 def _tracker(args: argparse.Namespace) -> None:
+    params: dict[str, Any] = {}
+    if getattr(args, "min_reliability", None) is not None:
+        params["min_reliability"] = args.min_reliability
     try:
-        data = httpx.get(f"{_base(args)}/tracker/scores", timeout=_TIMEOUT).raise_for_status().json()
+        data = httpx.get(f"{_base(args)}/tracker/scores", params=params, timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
         _die(str(exc))
     nodes = data.get("nodes", [])
@@ -542,7 +545,8 @@ def main() -> None:
     p_peer.add_argument("node_id", help="Target peer node_id")
 
     sub.add_parser("peers-refresh", help="Force immediate DHT peer discovery (skip 30s background loop)")
-    sub.add_parser("tracker", help="Show PeerTracker routing state (latency, failures, reliability)")
+    p_tracker = sub.add_parser("tracker", help="Show PeerTracker routing state (latency, failures, reliability)")
+    p_tracker.add_argument("--min-reliability", dest="min_reliability", type=float, default=None, metavar="R", help="Filter to nodes with reliability >= R (0.0-1.0)")
 
     p_hist = sub.add_parser("history", help="Show recent inference job history")
     p_hist.add_argument("--limit", type=int, default=20, help="Number of jobs to show (max 100, default 20)")

@@ -1390,3 +1390,34 @@ async def test_peers_min_vram_filter(client):
     assert "mid-peer" in node_ids
     assert "small-peer" not in node_ids
     assert data["count"] == 2
+
+
+# ── Sprint 89: GET /tracker/scores ?min_reliability= filter ─────────────────
+
+
+async def test_tracker_scores_min_reliability_filter(client):
+    """GET /tracker/scores?min_reliability=0.8 returns only high-reliability nodes."""
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    tracker = PeerTracker()
+    # 5 successes → reliability ~1.0
+    for _ in range(5):
+        tracker.record_success("reliable-node", 50.0)
+    # 4 failures, 1 success → reliability 0.2
+    tracker.record_success("flaky-node", 100.0)
+    for _ in range(4):
+        tracker.record_failure("flaky-node")
+    mock_disp.tracker = tracker
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/tracker/scores", params={"min_reliability": 0.8})
+        assert resp.status_code == 200
+        data = resp.json()
+        node_ids = {n["node_id"] for n in data["nodes"]}
+        assert "reliable-node" in node_ids
+        assert "flaky-node" not in node_ids
+    finally:
+        _state.dispatcher = orig_disp
