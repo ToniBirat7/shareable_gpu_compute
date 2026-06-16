@@ -603,11 +603,14 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/inference/history")
-    async def inference_history(limit: int = 20) -> dict[str, Any]:
+    async def inference_history(limit: int = 20, model: str | None = None) -> dict[str, Any]:
         """Return recent completed inference jobs (newest first, max 100)."""
+        jobs = list(_state.inference_history)
+        if model is not None:
+            jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
         cap = min(max(1, limit), 100)
-        history = list(_state.inference_history)[-cap:][::-1]
-        return {"count": len(history), "jobs": history}
+        rows = list(reversed(jobs))[:cap]
+        return {"count": len(rows), "jobs": rows}
 
     @app.get("/inference/history/export")
     async def inference_history_export() -> StreamingResponse:

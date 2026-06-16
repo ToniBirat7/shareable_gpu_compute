@@ -917,6 +917,35 @@ async def test_inference_history_export_ndjson(client):
     assert _json.loads(lines[1])["job_id"] == "exp-2"
 
 
+async def test_inference_history_model_filter(client):
+    """GET /inference/history?model=Tiny → returns only matching jobs."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "latency_ms": 100.0})
+    _state.inference_history.append({"job_id": "j2", "model_name": "meta-llama/Llama-2-7b", "latency_ms": 200.0})
+    _state.inference_history.append({"job_id": "j3", "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "latency_ms": 90.0})
+
+    resp = await client.get("/inference/history", params={"model": "tinyllama"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    job_ids = {j["job_id"] for j in data["jobs"]}
+    assert job_ids == {"j1", "j3"}
+
+
+async def test_inference_history_model_filter_no_match(client):
+    """GET /inference/history?model=nonexistent → empty result."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "model_name": "TinyLlama", "latency_ms": 100.0})
+
+    resp = await client.get("/inference/history", params={"model": "nonexistent"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 0
+    assert data["jobs"] == []
+
+
 # ── Sprint 36: GET /tracker/scores ──────────────────────────────────────────
 
 

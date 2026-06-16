@@ -227,9 +227,12 @@ def _history(args: argparse.Namespace) -> None:
             _die(str(exc))
         print(resp.text, end="")
         return
+    params: dict[str, Any] = {"limit": args.limit}
+    if getattr(args, "model", None):
+        params["model"] = args.model
     try:
         data = (
-            httpx.get(f"{_base(args)}/inference/history", params={"limit": args.limit}, timeout=_TIMEOUT)
+            httpx.get(f"{_base(args)}/inference/history", params=params, timeout=_TIMEOUT)
             .raise_for_status()
             .json()
         )
@@ -503,6 +506,7 @@ def main() -> None:
     p_hist.add_argument("--limit", type=int, default=20, help="Number of jobs to show (max 100, default 20)")
     p_hist.add_argument("--job-id", dest="job_id", default=None, help="Look up a single job by job_id")
     p_hist.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
+    p_hist.add_argument("--model", default=None, metavar="SUBSTR", help="Filter jobs by model name substring (case-insensitive)")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")

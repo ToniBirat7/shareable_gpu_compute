@@ -426,6 +426,29 @@ def test_history_export_prints_ndjson():
     assert _json.loads(lines[0])["job_id"] == "abc"
 
 
+def test_history_model_filter_passes_param():
+    data = {
+        "count": 1,
+        "jobs": [
+            {
+                "job_id": "xyz99999",
+                "model_name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                "latency_ms": 110.0,
+                "node_path": ["local"],
+                "spot_check_passed": None,
+            }
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("history", "--model", "tinyllama")
+    call_params = mock_get.call_args[1].get("params", {}) or mock_get.call_args[0][1] if len(mock_get.call_args[0]) > 1 else {}
+    # params may be in kwargs
+    call_kwargs = mock_get.call_args.kwargs if hasattr(mock_get.call_args, "kwargs") else {}
+    call_params = call_kwargs.get("params", {})
+    assert call_params.get("model") == "tinyllama"
+    assert "xyz9999" in out
+
+
 def test_config_schema_prints_fields():
     data = {
         "fields": [
