@@ -260,9 +260,14 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 94: GET /diagnostics adds rate_limit_enabled + rate_limit_max (avoids extra /config call for monitoring)
 - Sprint 95: GET /shard/stats adds recent_p95_latency_ms; dscp shard-stats shows p95 row
 - Quality: 218 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 96: CLAUDE.md docs update (Sprints 90-95)
+- Sprint 97: GET /inference/history/by-hour (time-series bucketing by hour, count + avg latency per bucket); dscp history --by-hour; 2 tests
+- Sprint 98: GET /peers ?sort= (routing_score|vram|latency, default routing_score desc); invalid → 422; 2 tests
+- Sprint 99: GET /inference/history ?node_path= filter + dscp history --node-path (substring match on node_path list); 1 test
+- Quality: 223 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 131 local commits to origin/master (requires user approval)
+- Push 138 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -272,7 +277,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks/shard_count/inference_history_count)
 - `GET /metrics/prometheus` — 18+ gauges/counters; avg always-on; p95 emitted when non-empty; live config gauges
-- `GET /peers` — DHT peer list with routing_score + tracker diagnostics; ?min_vram=N filters to peers with vram_free_gb >= N
+- `GET /peers` — DHT peer list with routing_score + tracker diagnostics; ?min_vram=N filters; ?sort=routing_score|vram|latency (default routing_score desc)
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
 - `DELETE /peers/{node_id}` — evict peer from routing tracker
 - `POST /peers/refresh` — force immediate DHT peer discovery
@@ -288,7 +293,8 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs, min_peers, rate_limit_enabled, rate_limit_max)
 - `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready flag
-- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, newest first)
+- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, newest first)
+- `GET /inference/history/by-hour` — time-series: job count + avg latency grouped by hour bucket (unix ts floored to 3600s), oldest-first
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
 - `GET /inference/stats` — aggregate analytics (count, avg/p50/p95, spot_check_pass_rate, jobs_by_model); ?model= scopes to model subset
