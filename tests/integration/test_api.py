@@ -75,6 +75,10 @@ async def test_health(client):
     assert data["role"] in ("bootstrap", "peer")
     assert data["model_loaded"] is False  # DSCP_LOAD_MODEL=0
     assert isinstance(data["peer_count"], int)
+    assert "shard_count" in data
+    assert "inference_history_count" in data
+    assert data["shard_count"] == 0
+    assert data["inference_history_count"] == 0
 
 
 async def test_metrics_prometheus(client):

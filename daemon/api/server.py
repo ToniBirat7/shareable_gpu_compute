@@ -270,6 +270,8 @@ def create_app() -> FastAPI:
         readiness: str
         peer_count: int
         active_tasks: int
+        shard_count: int
+        inference_history_count: int
         hardware: HardwareProfile
 
     @app.get("/health", response_model=HealthResponse)
@@ -285,6 +287,8 @@ def create_app() -> FastAPI:
             readiness=_state.readiness,
             peer_count=peer_count,
             active_tasks=_state.active_tasks,
+            shard_count=_state.shard_count,
+            inference_history_count=len(_state.inference_history),
             hardware=_state.hardware or get_hardware_profile(),
         )
 

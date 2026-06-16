@@ -25,6 +25,8 @@ interface Health {
   uptime_seconds: number;
   role: string;
   model_loaded: boolean;
+  shard_count: number;
+  inference_history_count: number;
 }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
