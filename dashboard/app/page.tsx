@@ -2,6 +2,7 @@ import { NodeCard } from "@/components/NodeCard";
 import { GpuSparkline } from "@/components/GpuSparkline";
 import { PeerList } from "@/components/PeerList";
 import { InferenceHistory } from "@/components/InferenceHistory";
+import { InferenceStats } from "@/components/InferenceStats";
 import { TrackerPanel } from "@/components/TrackerPanel";
 import { DiagnosticsPanel } from "@/components/DiagnosticsPanel";
 
@@ -27,6 +28,10 @@ export default function Dashboard() {
         <InferenceHistory daemonUrl={DAEMON_URL} />
         <TrackerPanel daemonUrl={DAEMON_URL} />
         <DiagnosticsPanel daemonUrl={DAEMON_URL} />
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <InferenceStats daemonUrl={DAEMON_URL} />
       </div>
     </main>
   );
