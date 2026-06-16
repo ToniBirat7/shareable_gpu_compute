@@ -1588,3 +1588,40 @@ async def test_inference_history_node_path_filter(client):
     assert data["count"] == 2
     job_ids = {j["job_id"] for j in data["jobs"]}
     assert job_ids == {"remote-1", "remote-2"}
+
+
+# ── Sprint 102: PATCH /config rate_limit_enabled toggle ───────────────────────
+
+
+async def test_patch_config_rate_limit_disable(client):
+    """PATCH /config rate_limit_enabled=false disables rate limiting."""
+    from daemon.api.server import RateLimiter, _state
+
+    _state.rate_limiter = RateLimiter(max_requests=60, window_seconds=60)
+    resp = await client.patch("/config", json={"rate_limit_enabled": False})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["rate_limit_enabled"] is False
+    assert _state.rate_limiter is None
+
+
+async def test_patch_config_rate_limit_enable(client):
+    """PATCH /config rate_limit_enabled=true creates limiter when none exists."""
+    from daemon.api.server import _state
+
+    assert _state.rate_limiter is None
+    resp = await client.patch("/config", json={"rate_limit_enabled": True})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["rate_limit_enabled"] is True
+    assert _state.rate_limiter is not None
+    _state.rate_limiter = None
+
+
+async def test_patch_config_rate_limit_enabled_in_response(client):
+    """PATCH /config always returns rate_limit_enabled in response."""
+    resp = await client.patch("/config", json={"max_concurrent_tasks": 2})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "rate_limit_enabled" in data
+    assert data["rate_limit_enabled"] is False  # rate_limiter=None in autouse

@@ -72,6 +72,7 @@ class ConfigPatch(BaseModel):
     max_concurrent_tasks: int | None = Field(default=None, ge=0)
     log_level: str | None = None
     min_peers: int | None = Field(default=None, ge=0)
+    rate_limit_enabled: bool | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -844,6 +845,13 @@ def create_app() -> FastAPI:
         if patch.max_requests_per_minute is not None:
             _state.rate_limiter = RateLimiter(patch.max_requests_per_minute)
             logger.info("rate_limiter updated to %d req/min", patch.max_requests_per_minute)
+        if patch.rate_limit_enabled is not None:
+            if patch.rate_limit_enabled and _state.rate_limiter is None:
+                _state.rate_limiter = RateLimiter(cfg.max_requests_per_minute)
+                logger.info("rate_limit_enabled: created limiter at %d req/min", cfg.max_requests_per_minute)
+            elif not patch.rate_limit_enabled:
+                _state.rate_limiter = None
+                logger.info("rate_limit_enabled: rate limiting disabled")
         if patch.max_concurrent_tasks is not None:
             _state.max_concurrent_tasks = patch.max_concurrent_tasks
             logger.info("max_concurrent_tasks updated to %d", patch.max_concurrent_tasks)
@@ -859,6 +867,7 @@ def create_app() -> FastAPI:
 
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         return {
+            "rate_limit_enabled": _state.rate_limiter is not None,
             "max_requests_per_minute": rl_max,
             "max_concurrent_tasks": _state.max_concurrent_tasks,
             "min_peers": _state.min_peers,
@@ -898,6 +907,12 @@ def create_app() -> FastAPI:
                     "enum": ["DEBUG", "INFO", "WARNING", "ERROR"],
                     "description": "Daemon log verbosity",
                     "current": logging.getLevelName(logging.getLogger().level),
+                },
+                {
+                    "name": "rate_limit_enabled",
+                    "type": "boolean",
+                    "description": "Enable or disable per-caller rate limiting (true = enforce, false = disable)",
+                    "current": _state.rate_limiter is not None,
                 },
             ]
         }
