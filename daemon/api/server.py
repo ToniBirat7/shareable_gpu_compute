@@ -1732,22 +1732,26 @@ def create_app() -> FastAPI:
             jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         node_map: dict[str, dict[str, Any]] = {}
         for j in jobs:
+            jmodel = j.get("model_name") or j.get("model") or "unknown"
             for nid in (j.get("node_path") or []):
                 key = nid or "unknown"
                 if key not in node_map:
-                    node_map[key] = {"node_id": key, "count": 0, "latencies": []}
+                    node_map[key] = {"node_id": key, "count": 0, "latencies": [], "models": {}}
                 node_map[key]["count"] += 1
                 if "latency_ms" in j:
                     node_map[key]["latencies"].append(j["latency_ms"])
+                node_map[key]["models"][jmodel] = node_map[key]["models"].get(jmodel, 0) + 1
         rows = []
         for entry in node_map.values():
             if min_count is not None and entry["count"] < min_count:
                 continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
+            tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
             rows.append({
                 "node_id": entry["node_id"],
                 "count": entry["count"],
+                "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -2087,22 +2091,26 @@ def create_app() -> FastAPI:
             jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         node_map: dict[str, dict[str, Any]] = {}
         for j in jobs:
+            jmodel = j.get("model_name") or j.get("model") or "unknown"
             for nid in (j.get("node_path") or []):
                 nid = nid or "unknown"
                 if nid not in node_map:
-                    node_map[nid] = {"node_id": nid, "count": 0, "latencies": []}
+                    node_map[nid] = {"node_id": nid, "count": 0, "latencies": [], "models": {}}
                 node_map[nid]["count"] += 1
                 if "latency_ms" in j:
                     node_map[nid]["latencies"].append(j["latency_ms"])
+                node_map[nid]["models"][jmodel] = node_map[nid]["models"].get(jmodel, 0) + 1
         rows = []
         for entry in node_map.values():
             if min_count is not None and entry["count"] < min_count:
                 continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
+            tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
             rows.append({
                 "node_id": entry["node_id"],
                 "count": entry["count"],
+                "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
