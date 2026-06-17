@@ -396,6 +396,8 @@ def _history(args: argparse.Namespace) -> None:
             by_model_params["since"] = args.since
         if getattr(args, "caller", None) is not None:
             by_model_params["caller"] = args.caller
+        if getattr(args, "model", None) is not None:
+            by_model_params["model"] = args.model
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-model", params=by_model_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
