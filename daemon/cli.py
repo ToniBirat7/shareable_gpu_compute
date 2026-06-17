@@ -454,11 +454,13 @@ def _infer_stats(args: argparse.Namespace) -> None:
     sc = data.get("spot_check_pass_rate")
     sc_count = data.get("spot_check_count", 0)
     sc_str = f"{sc * 100:.1f}% ({sc_count} checked)" if sc is not None else "no data"
+    total_lat = data.get("total_latency_ms")
     print(f"jobs          : {data['count']}")
     print(f"avg latency   : {_fmt_latency(data.get('avg_latency_ms'))}")
     print(f"p50 latency   : {_fmt_latency(data.get('p50_latency_ms'))}")
     print(f"p95 latency   : {_fmt_latency(data.get('p95_latency_ms'))}")
     print(f"p99 latency   : {_fmt_latency(data.get('p99_latency_ms'))}")
+    print(f"total latency : {f'{total_lat:.1f} ms' if total_lat is not None else 'no data'}")
     print(f"spot-check    : {sc_str}")
     by_model = data.get("jobs_by_model") or {}
     if by_model:

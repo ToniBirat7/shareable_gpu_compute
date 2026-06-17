@@ -1393,6 +1393,23 @@ async def test_inference_stats_spot_check_pass_rate(client):
     assert data["spot_check_pass_rate"] == round(2 / 3, 4)
 
 
+# ── Sprint 137: inference stats total_latency_ms ─────────────────────────────
+
+
+async def test_inference_stats_total_latency_ms(client):
+    """GET /inference/stats includes total_latency_ms (sum of all job latencies)."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "latency_ms": 100.0})
+    _state.inference_history.append({"job_id": "j2", "latency_ms": 200.0})
+    _state.inference_history.append({"job_id": "j3", "latency_ms": 300.0})
+
+    resp = await client.get("/inference/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_latency_ms"] == 600.0
+
+
 async def test_shard_history_empty(client):
     """GET /shard/history returns empty list when no shards have run."""
     resp = await client.get("/shard/history")
