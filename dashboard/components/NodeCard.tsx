@@ -33,6 +33,7 @@ interface Health {
   shard_count: number;
   inference_history_count: number;
   avg_inference_latency_ms: number | null;
+  inference_p50_latency_ms: number | null;
   inference_p99_latency_ms: number | null;
   shard_avg_latency_ms: number | null;
   inference_timeout_s: number;
