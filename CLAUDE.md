@@ -399,6 +399,24 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 224: GET /shard/stats/by-caller adds ?sort=count|latency; invalid → 422; 2 tests
 - Sprint 225: GET /inference/stats/by-model adds ?sort=count|latency; invalid → 422; 2 tests
 - Quality: 409 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 226: CLAUDE.md docs update (Sprints 214-225); API surface entries for /inference/stats/by-model, /shard/stats/summary, /inference/stats/summary; Gotchas updated
+- Sprint 227: GET /shard/history/by-caller adds ?sort=count|latency; invalid → 422; 2 tests
+- Sprint 228: GET /inference/history/by-caller adds ?sort=count|latency; invalid → 422; 2 tests
+- Sprint 229: GET /inference/history/by-node adds ?sort=count|latency; invalid → 422; 2 tests
+- Sprint 230: GET /diagnostics adds inference_p99_latency_ms + shard_p99_latency_ms; 2 tests
+- Sprint 231: GET /network/summary adds inference_p99_latency_ms + shard_p99_latency_ms; 2 tests
+- Sprint 232: GET /health adds inference_p99_latency_ms; NodeCard.tsx Health interface updated; 2 tests
+- Sprint 233: GET /metrics adds inference_p99_latency_ms; NodeCard.tsx Metrics interface updated; 1 test
+- Sprint 234: GET /shard/stats adds recent_p50_latency_ms; dscp shard-stats shows p50; 1 test
+- Sprint 235: GET /shard/stats/by-layer adds p99/min/max latency per range row; dscp shard-stats --by-layer shows all; 1 test
+- Sprint 236: GET /shard/stats/by-hour adds total_latency_ms per bucket; 1 test
+- Sprint 237: GET /inference/stats/by-caller adds p50_latency_ms per caller row; 1 test
+- Sprint 238: GET /inference/stats/by-node adds p50_latency_ms per node row; 1 test
+- Sprint 239: GET /shard/stats/by-caller adds p50_latency_ms per caller row; 1 test
+- Sprint 240: GET /shard/stats/by-hour adds p50_latency_ms per bucket; 1 test
+- Sprint 241: GET /inference/history/by-hour + /shard/history/by-hour add p50_latency_ms per bucket; 2 tests
+- Sprint 242: GET /inference/stats/by-hour adds p50_latency_ms per bucket; 1 test
+- Quality: 430 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
