@@ -581,6 +581,24 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_peers_summary_prints_overview():
+    data = {
+        "peer_count": 3,
+        "avg_vram_free_gb": 4.5,
+        "best_peer": "node-abc",
+        "worst_peer": "node-xyz",
+        "degraded_count": 1,
+        "degraded_threshold": 0.8,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("peers-summary")
+    assert "3" in out
+    assert "node-abc" in out
+    assert "4.50 GB" in out
+    url = mock_get.call_args[0][0]
+    assert "/peers/summary" in url
+
+
 def test_infer_stats_by_hour_flag():
     data = {
         "buckets": 1,

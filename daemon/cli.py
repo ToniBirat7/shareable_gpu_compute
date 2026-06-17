@@ -425,6 +425,22 @@ def _network_health(args: argparse.Namespace) -> None:
     print(f"peers met     : {data.get('peers_met', False)}")
 
 
+def _peers_summary(args: argparse.Namespace) -> None:
+    params: dict[str, Any] = {}
+    if getattr(args, "degraded_threshold", None) is not None:
+        params["degraded_threshold"] = args.degraded_threshold
+    try:
+        data = httpx.get(f"{_base(args)}/peers/summary", params=params, timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    print(f"peer count    : {data.get('peer_count', 0)}")
+    avg = data.get("avg_vram_free_gb")
+    print(f"avg vram free : {f'{avg:.2f} GB' if avg is not None else '—'}")
+    print(f"best peer     : {data.get('best_peer') or '—'}")
+    print(f"worst peer    : {data.get('worst_peer') or '—'}")
+    print(f"degraded      : {data.get('degraded_count', 0)} (threshold {data.get('degraded_threshold', 0.8):.0%})")
+
+
 def _network(args: argparse.Namespace) -> None:
     try:
         data = httpx.get(f"{_base(args)}/network/summary", timeout=_TIMEOUT).raise_for_status().json()
@@ -775,6 +791,8 @@ def main() -> None:
     sub.add_parser("version", help="Show daemon version and build info")
     sub.add_parser("network", help="Swarm-centric summary: peers, scores, network readiness")
     sub.add_parser("network-health", help="Single-call swarm health verdict: ok/degraded/offline")
+    p_peers_sum = sub.add_parser("peers-summary", help="Compact peer fleet overview: count, avg VRAM, best/worst peer, degraded count")
+    p_peers_sum.add_argument("--degraded-threshold", type=float, default=None, dest="degraded_threshold", metavar="R", help="Reliability below R counts as degraded (default 0.8)")
     sub.add_parser("peers", help="List peers discovered via DHT")
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
     sub.add_parser("models", help="List supported models and load status")
@@ -887,6 +905,7 @@ def main() -> None:
         "version": _version,
         "network": _network,
         "network-health": _network_health,
+        "peers-summary": _peers_summary,
         "peers": _peers,
         "metrics": _metrics,
         "models": _models,

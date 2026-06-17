@@ -3524,3 +3524,15 @@ async def test_inference_stats_by_caller_empty(client):
     data = resp.json()
     assert data["callers"] == 0
     assert data["rows"] == []
+
+
+async def test_peers_summary_zero_peers(client):
+    """GET /peers/summary returns zeros when no peers (Sprint 197 variant)."""
+    resp = await client.get("/peers/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["peer_count"] == 0
+    assert data["avg_vram_free_gb"] is None
+    assert data["best_peer"] is None
+    assert data["worst_peer"] is None
+    assert data["degraded_count"] == 0
