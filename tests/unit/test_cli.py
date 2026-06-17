@@ -581,6 +581,23 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_shard_stats_by_hour_flag():
+    data = {
+        "buckets": 1,
+        "caller_filter": None,
+        "hours": [
+            {"hour_ts": 3600, "count": 3, "avg_latency_ms": 40.0, "p95_latency_ms": 50.0},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("shard-stats", "--by-hour")
+    assert "1 bucket" in out
+    assert "3" in out
+    assert "40.0 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/shard/stats/by-hour" in url
+
+
 def test_infer_stats_by_status_flag():
     data = {
         "total": 3,

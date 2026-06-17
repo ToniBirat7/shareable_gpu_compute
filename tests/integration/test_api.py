@@ -3620,3 +3620,28 @@ async def test_inference_stats_by_status_empty(client):
     assert rows["passed"]["count"] == 0
     assert rows["failed"]["count"] == 0
     assert rows["unchecked"]["count"] == 0
+
+
+async def test_shard_stats_by_hour_groups(client):
+    """GET /shard/stats/by-hour buckets shards by hour with count + latency."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 30.0, "completed_at": 7200.0})
+    _state.shard_history.append({"shard_id": "s2", "latency_ms": 50.0, "completed_at": 7210.0})
+    _state.shard_history.append({"shard_id": "s3", "latency_ms": 80.0, "completed_at": 10800.0})
+    resp = await client.get("/shard/stats/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 2
+    assert data["hours"][0]["count"] == 2
+    assert data["hours"][0]["avg_latency_ms"] == 40.0
+    assert data["hours"][1]["count"] == 1
+
+
+async def test_shard_stats_by_hour_empty(client):
+    """GET /shard/stats/by-hour returns 0 buckets when ring buffer empty."""
+    resp = await client.get("/shard/stats/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 0
+    assert data["hours"] == []

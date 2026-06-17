@@ -682,6 +682,37 @@ def create_app() -> FastAPI:
         rows.sort(key=lambda r: r["count"], reverse=True)
         return {"callers": len(rows), "rows": rows, "since": since}
 
+    @app.get("/shard/stats/by-hour")
+    async def shard_stats_by_hour(hours: int | None = None, caller: str | None = None) -> dict[str, Any]:
+        """Aggregate shard stats grouped by hour bucket (count + avg/p95 latency per hour).
+        ?hours=N limits to the last N hours (relative to most recent shard). ?caller=SUBSTR filters by caller_node_id."""
+        all_shards = [s for s in _state.shard_history if s.get("completed_at") is not None]
+        if caller is not None:
+            all_shards = [s for s in all_shards if caller.lower() in (s.get("caller_node_id") or "").lower()]
+        if hours is not None and all_shards:
+            latest_ts = max(s["completed_at"] for s in all_shards)
+            cutoff = latest_ts - hours * 3600
+            all_shards = [s for s in all_shards if s["completed_at"] >= cutoff]
+        hour_map: dict[int, dict[str, Any]] = {}
+        for s in all_shards:
+            hour_ts = int(s["completed_at"] // 3600) * 3600
+            if hour_ts not in hour_map:
+                hour_map[hour_ts] = {"count": 0, "latencies": []}
+            hour_map[hour_ts]["count"] += 1
+            if "latency_ms" in s:
+                hour_map[hour_ts]["latencies"].append(s["latency_ms"])
+        result = []
+        for hour_ts in sorted(hour_map):
+            lats = sorted(hour_map[hour_ts]["latencies"])
+            _n = len(lats)
+            result.append({
+                "hour_ts": hour_ts,
+                "count": hour_map[hour_ts]["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+            })
+        return {"buckets": len(result), "hours": result, "caller_filter": caller}
+
     @app.get("/shard/stats/by-layer")
     async def shard_stats_by_layer() -> dict[str, Any]:
         """Group shard history by layer range (layer_start, layer_end). Count + avg/p95 latency per range."""
