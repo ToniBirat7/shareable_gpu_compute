@@ -711,6 +711,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
         bc_params: dict[str, Any] = {}
         if getattr(args, "min_count", None) is not None:
             bc_params["min_count"] = args.min_count
+        if getattr(args, "sort", None) is not None:
+            bc_params["sort"] = args.sort
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-caller", params=bc_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -730,6 +732,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
         bn_params: dict[str, Any] = {}
         if getattr(args, "min_count", None) is not None:
             bn_params["min_count"] = args.min_count
+        if getattr(args, "sort", None) is not None:
+            bn_params["sort"] = args.sort
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-node", params=bn_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -749,6 +753,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
         bm_params: dict[str, Any] = {}
         if getattr(args, "min_count", None) is not None:
             bm_params["min_count"] = args.min_count
+        if getattr(args, "sort", None) is not None:
+            bm_params["sort"] = args.sort
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-model", params=bm_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -1112,6 +1118,7 @@ def main() -> None:
     p_infer_stats.add_argument("--by-model", action="store_true", dest="by_model", help="Show count + avg/p95/min/max latency grouped by model name")
     p_infer_stats.add_argument("--min-count", type=int, default=None, dest="min_count", metavar="N", help="Only show callers/nodes/models with >= N jobs (with --by-caller/--by-node/--by-model)")
     p_infer_stats.add_argument("--since", type=float, default=None, metavar="TS", help="Filter to jobs completed at or after this unix timestamp (with --by-status)")
+    p_infer_stats.add_argument("--sort", default=None, choices=["count", "latency"], help="Sort order for --by-caller/--by-node/--by-model (default: count desc)")
     sub.add_parser("config-schema", help="Show patchable config fields with types, bounds, and current values")
     p_diag = sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
     p_diag.add_argument(

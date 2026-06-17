@@ -1206,6 +1206,16 @@ def test_infer_stats_by_hour_shows_full_suite():
     assert "min=10.0" in out
 
 
+def test_infer_stats_by_caller_passes_sort():
+    rows = [{"caller_node_id": "node-A", "count": 3, "avg_latency_ms": 20.0,
+             "p50_latency_ms": 18.0, "p95_latency_ms": 35.0, "p99_latency_ms": 38.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 42.0}]
+    with patch("httpx.get", return_value=_mock_response({"callers": 1, "rows": rows})) as mock_get:
+        _run("infer-stats", "--by-caller", "--sort", "latency")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("sort") == "latency"
+
+
 def test_shard_history_by_caller_passes_min_count_since():
     rows = [{"caller_node_id": "node-A", "count": 5, "avg_latency_ms": 20.0,
              "p50_latency_ms": 18.0, "p95_latency_ms": 35.0, "p99_latency_ms": 40.0,
