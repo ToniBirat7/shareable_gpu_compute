@@ -4272,3 +4272,19 @@ async def test_health_inference_p99(client):
     _state.inference_history.append({"latency_ms": 95.0, "completed_at": 1.0})
     resp2 = await client.get("/health")
     assert resp2.json()["inference_p99_latency_ms"] == 95.0
+
+
+# ── Sprint 233: GET /metrics adds inference_p99_latency_ms ───────────────────
+async def test_metrics_inference_p99(client):
+    """GET /metrics includes inference_p99_latency_ms (None empty, value populated)."""
+    from daemon.api.server import _state
+
+    resp = await client.get("/metrics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "inference_p99_latency_ms" in data
+    assert data["inference_p99_latency_ms"] is None
+
+    _state.inference_history.append({"latency_ms": 110.0, "completed_at": 1.0})
+    resp2 = await client.get("/metrics")
+    assert resp2.json()["inference_p99_latency_ms"] == 110.0
