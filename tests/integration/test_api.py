@@ -6370,3 +6370,33 @@ async def test_inference_stats_by_hour_top_model(client) -> None:
     hours = resp.json()["hours"]
     hour2 = next(h for h in hours if h["hour_ts"] == 7200)
     assert hour2["top_model"] == "tiny"
+
+
+@pytest.mark.asyncio
+async def test_inference_history_total_in_buffer(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "completed_at": 1000.0})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "completed_at": 1001.0})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "other", "completed_at": 1002.0})
+
+    resp = await client.get("/inference/history?model=m&limit=1")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["total_in_buffer"] == 3
+
+
+@pytest.mark.asyncio
+async def test_shard_history_total_in_buffer(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"latency_ms": 10.0, "completed_at": 1000.0, "caller_node_id": "x"})
+    _state.shard_history.append({"latency_ms": 20.0, "completed_at": 1001.0, "caller_node_id": "x"})
+    _state.shard_history.append({"latency_ms": 30.0, "completed_at": 1002.0, "caller_node_id": "y"})
+
+    resp = await client.get("/shard/history?caller=y")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["total_in_buffer"] == 3

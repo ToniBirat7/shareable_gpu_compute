@@ -1309,7 +1309,7 @@ def create_app() -> FastAPI:
         elif sort == "latency_desc":
             shards = sorted(shards, key=lambda s: s.get("latency_ms") or 0.0, reverse=True)
         rows = shards[:limit]
-        return {"count": len(rows), "shards": rows}
+        return {"count": len(rows), "total_in_buffer": len(_state.shard_history), "shards": rows}
 
     @app.get("/diagnostics/minimal")
     async def diagnostics_minimal(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
@@ -2023,7 +2023,7 @@ def create_app() -> FastAPI:
         elif sort == "latency_desc":
             jobs = sorted(jobs, key=lambda j: j.get("latency_ms") or 0.0, reverse=True)
         rows = jobs[:cap]
-        return {"count": len(rows), "jobs": rows}
+        return {"count": len(rows), "total_in_buffer": len(_state.inference_history), "jobs": rows}
 
     @app.get("/inference/history/by-hour")
     async def inference_history_by_hour(
