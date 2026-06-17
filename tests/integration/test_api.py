@@ -1618,6 +1618,24 @@ async def test_inference_history_by_hour_empty(client):
     assert data["hours"] == []
 
 
+# ── Sprint 112: by-hour adds p95_latency_ms ──────────────────────────────────
+
+
+async def test_inference_history_by_hour_p95(client):
+    """GET /inference/history/by-hour includes p95_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    for i in range(10):
+        _state.inference_history.append({"job_id": f"j{i}", "latency_ms": float((i + 1) * 10), "completed_at": float(i * 60)})
+
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    h0 = resp.json()["hours"][0]
+    assert "p95_latency_ms" in h0
+    assert h0["p95_latency_ms"] is not None
+    assert h0["p95_latency_ms"] >= 90.0
+
+
 # ── Sprint 98: GET /peers ?sort= ─────────────────────────────────────────────
 
 
