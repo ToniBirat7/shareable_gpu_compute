@@ -2157,6 +2157,26 @@ async def test_shard_history_by_hour_total_latency(client):
     assert data["hours"][0]["total_latency_ms"] == 120.0
 
 
+# ── Sprint 183: GET /shard/history/by-hour ?caller= filter ──────────────────
+
+
+async def test_shard_history_by_hour_caller_filter(client):
+    """GET /shard/history/by-hour?caller=node-a scopes buckets to that caller."""
+    from daemon.api.server import _state
+
+    base_ts = 3600.0
+    _state.shard_history.append({"caller_node_id": "node-a", "completed_at": base_ts, "latency_ms": 40.0})
+    _state.shard_history.append({"caller_node_id": "node-a", "completed_at": base_ts + 60, "latency_ms": 60.0})
+    _state.shard_history.append({"caller_node_id": "node-b", "completed_at": base_ts + 120, "latency_ms": 80.0})
+
+    resp = await client.get("/shard/history/by-hour", params={"caller": "node-a"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["caller_filter"] == "node-a"
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 2
+
+
 # ── Sprint 98: GET /peers ?sort= ─────────────────────────────────────────────
 
 
