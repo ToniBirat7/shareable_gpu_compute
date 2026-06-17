@@ -825,6 +825,47 @@ def create_app() -> FastAPI:
         rows.sort(key=lambda r: (r["layer_start"] or 0, r["layer_end"] or 0))
         return {"ranges": len(rows), "rows": rows}
 
+    @app.get("/shard/stats/by-model")
+    async def shard_stats_by_model(
+        min_count: int | None = None,
+        since: float | None = None,
+        sort: str | None = None,
+    ) -> dict[str, Any]:
+        """Group shard stats by model_name. Count + avg/p95/p99/min/max latency per model."""
+        if sort is not None and sort not in ("count", "latency"):
+            raise HTTPException(status_code=422, detail="sort must be count or latency")
+        shards = list(_state.shard_history)
+        if since is not None:
+            shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
+        model_map: dict[str, dict[str, Any]] = {}
+        for s in shards:
+            m = s.get("model_name") or "unknown"
+            if m not in model_map:
+                model_map[m] = {"model": m, "count": 0, "latencies": []}
+            model_map[m]["count"] += 1
+            if s.get("latency_ms") is not None:
+                model_map[m]["latencies"].append(s["latency_ms"])
+        rows_sm: list[dict[str, Any]] = []
+        for entry in model_map.values():
+            if min_count is not None and entry["count"] < min_count:
+                continue
+            lats = sorted(entry["latencies"])
+            _n = len(lats)
+            rows_sm.append({
+                "model": entry["model"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+                "p99_latency_ms": round(lats[min(int(_n * 0.99), _n - 1)], 1) if _n else None,
+                "min_latency_ms": round(lats[0], 1) if _n else None,
+                "max_latency_ms": round(lats[-1], 1) if _n else None,
+            })
+        if sort == "latency":
+            rows_sm.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
+        else:
+            rows_sm.sort(key=lambda r: r["count"], reverse=True)
+        return {"models": len(rows_sm), "rows": rows_sm, "since": since}
+
     @app.get("/shard/stats")
     async def shard_stats() -> dict[str, Any]:
         """Return shard execution statistics (total requests served as a pipeline worker)."""

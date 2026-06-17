@@ -1393,3 +1393,13 @@ def test_shard_history_by_model_cli():
         _run("shard-history", "--by-model", "--min-count", "2")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("min_count") == 2
+
+
+def test_shard_stats_by_model_cli():
+    rows = [{"model": "tinyllama", "count": 5, "avg_latency_ms": 12.0,
+             "p95_latency_ms": 20.0, "p99_latency_ms": 22.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 30.0}]
+    with patch("httpx.get", return_value=_mock_response({"models": 1, "rows": rows})) as mock_get:
+        _run("shard-stats", "--by-model", "--sort", "latency")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("sort") == "latency"
