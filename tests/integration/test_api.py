@@ -1507,6 +1507,26 @@ async def test_shard_history_records_execution(client):
     assert data["shards"][1]["shard_id"] == "s1"
 
 
+async def test_shard_history_minimal_slim_fields(client):
+    """GET /shard/history/minimal returns only shard_id/caller_node_id/latency_ms/timestamp."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({
+        "shard_id": "s-1", "caller_node_id": "node-a", "latency_ms": 30.0,
+        "completed_at": 5000.0, "output": "should not appear",
+    })
+
+    resp = await client.get("/shard/history/minimal")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    s = data["shards"][0]
+    assert set(s.keys()) == {"shard_id", "caller_node_id", "latency_ms", "timestamp"}
+    assert s["shard_id"] == "s-1"
+    assert s["timestamp"] == 5000.0
+    assert "output" not in s
+
+
 async def test_shard_history_export_ndjson(client):
     """GET /shard/history/export returns NDJSON oldest-first."""
     import json as _json

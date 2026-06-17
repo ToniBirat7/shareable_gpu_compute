@@ -641,6 +641,22 @@ def create_app() -> FastAPI:
             "caller_count": caller_count,
         }
 
+    @app.get("/shard/history/minimal")
+    async def shard_history_minimal(limit: int = 20) -> dict[str, Any]:
+        """Lightweight shard list: shard_id, caller_node_id, latency_ms, timestamp only."""
+        cap = min(max(1, limit), 50)
+        rows = []
+        for s in reversed(list(_state.shard_history)):
+            rows.append({
+                "shard_id": s.get("shard_id"),
+                "caller_node_id": s.get("caller_node_id"),
+                "latency_ms": s.get("latency_ms"),
+                "timestamp": s.get("completed_at"),
+            })
+            if len(rows) >= cap:
+                break
+        return {"count": len(rows), "shards": rows}
+
     @app.get("/shard/history/export")
     async def shard_history_export() -> StreamingResponse:
         """Export full shard ring buffer as NDJSON (oldest first). For log ingestion."""
