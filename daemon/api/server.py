@@ -996,11 +996,13 @@ def create_app() -> FastAPI:
         infer_lats = sorted(j["latency_ms"] for j in _state.inference_history if "latency_ms" in j)
         _il = len(infer_lats)
         infer_avg = round(sum(infer_lats) / _il, 1) if _il else None
+        infer_p50 = round(infer_lats[min(int(_il * 0.50), _il - 1)], 1) if _il else None
         infer_p95 = round(infer_lats[min(int(_il * 0.95), _il - 1)], 1) if _il else None
         infer_p99 = round(infer_lats[min(int(_il * 0.99), _il - 1)], 1) if _il else None
         shard_lats = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
         _sl = len(shard_lats)
         shard_avg = round(sum(shard_lats) / _sl, 1) if _sl else None
+        shard_p50 = round(shard_lats[min(int(_sl * 0.50), _sl - 1)], 1) if _sl else None
         shard_p95 = round(shard_lats[min(int(_sl * 0.95), _sl - 1)], 1) if _sl else None
         shard_p99 = round(shard_lats[min(int(_sl * 0.99), _sl - 1)], 1) if _sl else None
         rl_enabled = _state.rate_limiter is not None
@@ -1025,9 +1027,11 @@ def create_app() -> FastAPI:
             "shard_count": _state.shard_count,
             "inference_history_count": hist_count,
             "inference_avg_latency_ms": infer_avg,
+            "inference_p50_latency_ms": infer_p50,
             "inference_p95_latency_ms": infer_p95,
             "inference_p99_latency_ms": infer_p99,
             "shard_recent_avg_latency_ms": shard_avg,
+            "shard_p50_latency_ms": shard_p50,
             "shard_p95_latency_ms": shard_p95,
             "shard_p99_latency_ms": shard_p99,
             "inference_timeout_s": _state.inference_timeout_s,

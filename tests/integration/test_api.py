@@ -4672,3 +4672,23 @@ async def test_inference_history_by_status_full_stats(client):
     assert data["p50_latency_ms_passed"] is not None
     assert data["p50_latency_ms_failed"] is None
     assert data["total_latency_ms_failed"] is None
+
+
+# ── Sprint 258: GET /diagnostics adds inference_p50 + shard_p50 ──────────────
+async def test_diagnostics_p50_fields(client):
+    """GET /diagnostics includes inference_p50_latency_ms + shard_p50_latency_ms."""
+    from daemon.api.server import _state
+
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "inference_p50_latency_ms" in data
+    assert "shard_p50_latency_ms" in data
+    assert data["inference_p50_latency_ms"] is None
+    assert data["shard_p50_latency_ms"] is None
+
+    _state.inference_history.append({"latency_ms": 55.0, "completed_at": 1.0})
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 33.0, "completed_at": 1.0})
+    resp2 = await client.get("/diagnostics")
+    assert resp2.json()["inference_p50_latency_ms"] == 55.0
+    assert resp2.json()["shard_p50_latency_ms"] == 33.0
