@@ -3770,3 +3770,35 @@ async def test_inference_stats_by_model_min_count(client):
     data = resp.json()
     assert data["models"] == 1
     assert data["rows"][0]["model"] == "tinyllama"
+
+
+# ── Sprint 208: /inference/stats/by-model adds spot_check fields ──────────────
+
+
+async def test_inference_stats_by_model_spot_check(client):
+    """GET /inference/stats/by-model includes spot_check_count + spot_check_pass_rate per row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "tinyllama", "latency_ms": 100.0, "completed_at": 1.0, "spot_check_passed": True})
+    _state.inference_history.append({"model_name": "tinyllama", "latency_ms": 200.0, "completed_at": 2.0, "spot_check_passed": False})
+    _state.inference_history.append({"model_name": "tinyllama", "latency_ms": 150.0, "completed_at": 3.0})
+    resp = await client.get("/inference/stats/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = data["rows"][0]
+    assert row["model"] == "tinyllama"
+    assert row["spot_check_count"] == 2
+    assert row["spot_check_pass_rate"] == pytest.approx(0.5, abs=0.01)
+
+
+async def test_inference_stats_by_model_spot_check_none_when_unchecked(client):
+    """GET /inference/stats/by-model spot_check_pass_rate is None when no spot checks run."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "llama2", "latency_ms": 80.0, "completed_at": 1.0})
+    resp = await client.get("/inference/stats/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = data["rows"][0]
+    assert row["spot_check_count"] == 0
+    assert row["spot_check_pass_rate"] is None

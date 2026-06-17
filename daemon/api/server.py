@@ -1291,16 +1291,22 @@ def create_app() -> FastAPI:
         for j in jobs:
             mname = (j.get("model_name") or j.get("model") or "unknown")
             if mname not in model_map:
-                model_map[mname] = {"model": mname, "count": 0, "latencies": []}
+                model_map[mname] = {"model": mname, "count": 0, "latencies": [], "sc_passed": 0, "sc_total": 0}
             model_map[mname]["count"] += 1
             if "latency_ms" in j:
                 model_map[mname]["latencies"].append(j["latency_ms"])
+            sc = j.get("spot_check_passed")
+            if sc is not None:
+                model_map[mname]["sc_total"] += 1
+                if sc is True:
+                    model_map[mname]["sc_passed"] += 1
         rows = []
         for entry in model_map.values():
             if min_count is not None and entry["count"] < min_count:
                 continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
+            sc_total = entry["sc_total"]
             rows.append({
                 "model": entry["model"],
                 "count": entry["count"],
@@ -1308,6 +1314,8 @@ def create_app() -> FastAPI:
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
+                "spot_check_count": sc_total,
+                "spot_check_pass_rate": round(entry["sc_passed"] / sc_total, 4) if sc_total else None,
             })
         rows.sort(key=lambda r: r["count"], reverse=True)
         return {"models": len(rows), "rows": rows, "since": since}
