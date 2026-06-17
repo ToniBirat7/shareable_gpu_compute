@@ -2636,6 +2636,31 @@ async def test_network_summary_shard_p95_none_when_empty(client):
 # ── Sprint 162: GET /rate-limit/status window_seconds on disabled path ────────
 
 
+# ── Sprint 163: GET /diagnostics shard_p95_latency_ms ────────────────────────
+
+
+async def test_diagnostics_shard_p95(client):
+    """GET /diagnostics includes shard_p95_latency_ms from ring buffer."""
+    from daemon.api.server import _state
+
+    for ms in [10.0, 20.0, 30.0, 40.0, 300.0]:
+        _state.shard_history.append({"caller_node_id": "c", "latency_ms": ms})
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "shard_p95_latency_ms" in data
+    assert data["shard_p95_latency_ms"] is not None
+    assert data["shard_p95_latency_ms"] >= 40.0
+
+
+async def test_diagnostics_shard_p95_none_when_empty(client):
+    """GET /diagnostics returns shard_p95_latency_ms=None when no shard history."""
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["shard_p95_latency_ms"] is None
+
+
 async def test_rate_limit_status_disabled_includes_window(client):
     """GET /rate-limit/status returns window_seconds=60 even when rate limiting disabled."""
     from daemon.api.server import _state

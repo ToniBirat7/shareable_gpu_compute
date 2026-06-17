@@ -745,8 +745,10 @@ def create_app() -> FastAPI:
         _il = len(infer_lats)
         infer_avg = round(sum(infer_lats) / _il, 1) if _il else None
         infer_p95 = round(infer_lats[min(int(_il * 0.95), _il - 1)], 1) if _il else None
-        shard_lats = [s["latency_ms"] for s in _state.shard_history if "latency_ms" in s]
-        shard_avg = round(sum(shard_lats) / len(shard_lats), 1) if shard_lats else None
+        shard_lats = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
+        _sl = len(shard_lats)
+        shard_avg = round(sum(shard_lats) / _sl, 1) if _sl else None
+        shard_p95 = round(shard_lats[min(int(_sl * 0.95), _sl - 1)], 1) if _sl else None
         rl_enabled = _state.rate_limiter is not None
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         return {
@@ -769,6 +771,7 @@ def create_app() -> FastAPI:
             "inference_avg_latency_ms": infer_avg,
             "inference_p95_latency_ms": infer_p95,
             "shard_recent_avg_latency_ms": shard_avg,
+            "shard_p95_latency_ms": shard_p95,
             "inference_timeout_s": _state.inference_timeout_s,
         }
 
