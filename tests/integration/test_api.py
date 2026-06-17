@@ -7030,3 +7030,25 @@ async def test_shard_stats_model_count_and_recent_total(client) -> None:
     data = resp.json()
     assert data["model_count"] == 2
     assert data["recent_total_latency_ms"] == 15.0
+
+
+@pytest.mark.asyncio
+async def test_summary_endpoints_model_caller_count(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "m1", "caller_node_id": "c1", "latency_ms": 10.0, "spot_check_passed": None, "completed_at": 1000.0})
+    _state.inference_history.append({"model_name": "m2", "caller_node_id": "c2", "latency_ms": 20.0, "spot_check_passed": None, "completed_at": 1001.0})
+    _state.shard_history.append({"model_name": "s1", "caller_node_id": "sc1", "latency_ms": 5.0, "completed_at": 1000.0})
+    _state.shard_history.append({"model_name": "s2", "caller_node_id": "sc2", "latency_ms": 8.0, "completed_at": 1001.0})
+
+    resp = await client.get("/inference/stats/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["model_count"] == 2
+    assert data["caller_count"] == 2
+
+    resp = await client.get("/shard/stats/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["model_count"] == 2
+    assert data["caller_count"] == 2
