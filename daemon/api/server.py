@@ -1159,11 +1159,16 @@ def create_app() -> FastAPI:
         return {"models": len(rows), "rows": rows, "since": since}
 
     @app.get("/inference/history/by-node")
-    async def inference_history_by_node(min_count: int | None = None) -> dict[str, Any]:
+    async def inference_history_by_node(
+        min_count: int | None = None, since: float | None = None
+    ) -> dict[str, Any]:
         """Group ring buffer jobs by pipeline node_id (from node_path list). Count + avg latency per node.
-        ?min_count=N suppresses nodes with fewer than N jobs."""
+        ?min_count=N suppresses nodes with fewer than N jobs. ?since=TS filters by timestamp."""
+        jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
         node_map: dict[str, dict[str, Any]] = {}
-        for j in _state.inference_history:
+        for j in jobs:
             for nid in (j.get("node_path") or []):
                 nid = nid or "unknown"
                 if nid not in node_map:
@@ -1186,7 +1191,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
             })
         rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"nodes": len(rows), "rows": rows}
+        return {"nodes": len(rows), "rows": rows, "since": since}
 
     @app.get("/inference/history/by-caller")
     async def inference_history_by_caller(

@@ -2696,6 +2696,24 @@ async def test_inference_history_by_node_min_count_filter(client):
     assert data["rows"][0]["node_id"] == "heavy-node"
 
 
+# ── Sprint 189: by-node ?since= filter ───────────────────────────────────────
+
+
+async def test_inference_history_by_node_since_filter(client):
+    """GET /inference/history/by-node?since=TS only includes jobs completed >= TS."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"node_path": ["n1"], "timestamp": 2000.0})
+    _state.inference_history.append({"node_path": ["n2"], "timestamp": 500.0})
+
+    resp = await client.get("/inference/history/by-node", params={"since": 1000.0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["since"] == 1000.0
+    assert data["nodes"] == 1
+    assert data["rows"][0]["node_id"] == "n1"
+
+
 # ── Sprint 107: GET /peers ?max_latency= filter ───────────────────────────────
 
 
