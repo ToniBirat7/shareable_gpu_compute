@@ -4925,3 +4925,18 @@ async def test_tracker_scores_total_latency(client) -> None:
         assert node["total_latency_ms"] == 60.0
     finally:
         _state.dispatcher = None
+
+
+async def test_network_summary_inference_min_max(client) -> None:
+    from daemon.api.server import _state
+
+    resp = await client.get("/network/summary")
+    assert resp.json()["inference_min_latency_ms"] is None
+    assert resp.json()["inference_max_latency_ms"] is None
+
+    for ms in [10.0, 50.0, 100.0]:
+        _state.inference_history.append({"latency_ms": ms, "completed_at": 1.0})
+    resp2 = await client.get("/network/summary")
+    data = resp2.json()
+    assert data["inference_min_latency_ms"] == 10.0
+    assert data["inference_max_latency_ms"] == 100.0
