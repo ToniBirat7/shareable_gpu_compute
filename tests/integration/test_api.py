@@ -1232,6 +1232,23 @@ async def test_peer_by_id_includes_tracker_diagnostics(client):
     assert data["reliability"] == 0.5
 
 
+# ── Sprint 123: GET /diagnostics/minimal ─────────────────────────────────────
+
+
+async def test_diagnostics_minimal_returns_essentials(client):
+    """GET /diagnostics/minimal returns lightweight snapshot (no DB calls)."""
+    resp = await client.get("/diagnostics/minimal")
+    assert resp.status_code == 200
+    data = resp.json()
+    for key in ("readiness", "active_tasks", "peer_count", "min_peers", "network_ready", "node_id"):
+        assert key in data, f"missing key: {key}"
+    assert data["readiness"] == "ready"
+    assert data["active_tasks"] == 0
+    assert data["peer_count"] == 0
+    assert data["min_peers"] == 0
+    assert data["network_ready"] is True  # min_peers=0
+
+
 async def test_diagnostics_returns_snapshot(client):
     """GET /diagnostics → consolidated health dict with required keys."""
     resp = await client.get("/diagnostics")

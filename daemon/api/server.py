@@ -671,6 +671,20 @@ def create_app() -> FastAPI:
         rows = list(reversed(shards))[:limit]
         return {"count": len(rows), "shards": rows}
 
+    @app.get("/diagnostics/minimal")
+    async def diagnostics_minimal(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """Minimal diagnostics for low-overhead health polling (no DB calls, no ring buffer scans)."""
+        effective_min = _state.min_peers
+        net_ready = len(_state.remote_peers) >= effective_min if effective_min > 0 else True
+        return {
+            "readiness": _state.readiness,
+            "active_tasks": _state.active_tasks,
+            "peer_count": len(_state.remote_peers),
+            "min_peers": effective_min,
+            "network_ready": net_ready,
+            "node_id": cfg.node_id,
+        }
+
     @app.get("/diagnostics")
     async def diagnostics(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Consolidated node diagnostics — single-call snapshot for monitoring."""
