@@ -370,6 +370,22 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 198: GET /inference/stats/by-node (count + avg/p95/min/max latency per pipeline node from node_path; ?min_count=N, ?since=TS); dscp infer-stats --by-node [--min-count N]; 2 integration + 1 CLI tests
 - Sprint 199: GET /shard/stats/by-caller (count + avg/p95/min/max latency per caller_node_id; ?min_count=N, ?since=TS); dscp shard-stats --by-caller [--min-count N]; 2 integration + 1 CLI tests
 - Quality: 364 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 200: CLAUDE.md docs update (Sprints 196-199), API surface, Gotchas updated
+- Sprint 201: GET /inference/stats/by-status (count + avg/p95 latency grouped by spot-check status; ?since=TS); 2 tests
+- Sprint 202: GET /shard/stats/by-hour (time-series: count + avg/p95 latency per hour; ?hours=N, ?caller=SUBSTR); dscp shard-stats --by-hour; 2 integration + 1 CLI tests
+- Sprint 203: GET /network/peers (raw peer list, ?min_vram=, ?sort=vram, ?limit=N; fast, no tracker enrichment); dscp network-peers CLI; 2 integration + 1 CLI tests
+- Sprint 204: dscp shard-history --minimal flag (GET /shard/history/minimal); 1 CLI unit test
+- Sprint 205: GET /inference/stats/summary (one-shot monitoring: count, avg/p50/p95/p99, spot-check, top_model, active_callers); dscp infer-stats --summary; 2 integration + 1 CLI tests
+- Sprint 206: GET /shard/stats/summary (count, avg/p95/p99/min/max latency, top_caller, total_shards_served); dscp shard-stats --summary; 2 integration + 1 CLI tests
+- Quality: 381 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 207: GET /inference/stats/by-model (count + avg/p95/min/max latency per model; ?min_count=N, ?since=TS); dscp infer-stats --by-model [--min-count N]; 2 integration + 1 CLI tests
+- Sprint 208: GET /inference/stats/by-model adds spot_check_count + spot_check_pass_rate per model row; 2 tests
+- Sprint 209: GET /inference/history/by-status adds p95_latency_ms per status bucket (p95_latency_ms_passed/failed/unchecked); 1 test
+- Sprint 210: GET /inference/stats/by-hour adds p99_latency_ms per bucket; 1 test
+- Sprint 211: GET /shard/stats/by-hour adds min_latency_ms + max_latency_ms per bucket; 1 test
+- Sprint 212: GET /inference/stats/by-hour adds min_latency_ms + max_latency_ms + total_latency_ms per bucket; 1 test
+- Sprint 213: add p99_latency_ms to /inference/stats/by-caller, /inference/stats/by-node, /shard/stats/by-caller; 3 tests
+- Quality: 393 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -408,15 +424,21 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /inference/history/by-model` — count + avg/p95/min/max latency + spot_check_count + spot_check_pass_rate grouped by model name (?min_count=N, ?since=TS filters; sorted by count desc; since in response)
 - `GET /inference/history/by-node` — count + avg/p95/min/max latency grouped by pipeline node_id from node_path (?min_count=N, ?since=TS filters; sorted by count desc)
 - `GET /inference/history/by-caller` — count + avg/p95/min/max latency grouped by caller_node_id (?min_count=N, ?since=TS filters; sorted by count desc)
-- `GET /inference/history/by-status` — count + avg_latency_ms grouped by spot-check status (passed/failed/unchecked)
+- `GET /inference/history/by-status` — count + avg_latency_ms + p95_latency_ms grouped by spot-check status (passed/failed/unchecked)
 - `GET /inference/history/minimal` — lightweight poll: job_id/model/status/latency_ms/timestamp only (?limit=N; registered before /{job_id})
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
 - `GET /inference/stats` — aggregate analytics (count, avg/p50/p95/p99/min/max/total latency, spot_check_pass_rate, jobs_by_model); ?model= scopes to model subset
-- `GET /inference/stats/by-caller` — count + avg/p95/min/max latency grouped by caller_node_id (?min_count=N, ?since=TS; sorted by count desc)
-- `GET /inference/stats/by-node` — count + avg/p95/min/max latency grouped by pipeline node_id from node_path (?min_count=N, ?since=TS; sorted by count desc)
-- `GET /inference/stats/by-hour` — time-series: count + avg/p95 latency per hour bucket; ?hours=N, ?model= filters
-- `GET /shard/stats/by-caller` — count + avg/p95/min/max latency per caller_node_id (?min_count=N, ?since=TS; sorted by count desc)
+- `GET /inference/stats/by-caller` — count + avg/p95/p99/min/max latency grouped by caller_node_id (?min_count=N, ?since=TS; sorted by count desc)
+- `GET /inference/stats/by-node` — count + avg/p95/p99/min/max latency grouped by pipeline node_id from node_path (?min_count=N, ?since=TS; sorted by count desc)
+- `GET /inference/stats/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per bucket; ?hours=N, ?model= filters
+- `GET /inference/stats/by-model` — count + avg/p95/min/max latency + spot_check_count + spot_check_pass_rate grouped by model name (?min_count=N, ?since=TS; sorted by count desc)
+- `GET /inference/stats/by-status` — count + avg/p95 latency grouped by spot-check status (passed/failed/unchecked; ?since=TS)
+- `GET /inference/stats/summary` — one-shot monitoring snapshot: count, avg/p50/p95/p99, spot-check pass rate, top_model, active_callers
+- `GET /shard/stats/by-caller` — count + avg/p95/p99/min/max latency per caller_node_id (?min_count=N, ?since=TS; sorted by count desc)
+- `GET /shard/stats/by-hour` — time-series: count + avg/p95/min/max latency per hour bucket (?hours=N, ?caller= filters)
+- `GET /shard/stats/summary` — one-shot shard monitoring: count, avg/p95/p99/min/max latency, top_caller, total_shards_served
+- `GET /network/peers` — raw peer list (no tracker enrichment; ?min_vram=, ?sort=vram, ?limit=N)
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
 - `POST /shard` — raw layer execution (pipeline dispatch); records to shard_history
