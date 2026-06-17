@@ -2285,6 +2285,25 @@ async def test_shard_history_by_caller_min_count_filter(client):
     assert data["rows"][0]["caller_node_id"] == "heavy"
 
 
+# ── Sprint 145: by-caller min/max latency ─────────────────────────────────────
+
+
+async def test_shard_history_by_caller_min_max_latency(client):
+    """GET /shard/history/by-caller includes min_latency_ms and max_latency_ms per caller."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "nodeA", "latency_ms": 20.0})
+    _state.shard_history.append({"shard_id": "s2", "caller_node_id": "nodeA", "latency_ms": 100.0})
+    _state.shard_history.append({"shard_id": "s3", "caller_node_id": "nodeA", "latency_ms": 60.0})
+
+    resp = await client.get("/shard/history/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = data["rows"][0]
+    assert row["min_latency_ms"] == 20.0
+    assert row["max_latency_ms"] == 100.0
+
+
 # ── Sprint 122: GET /shard/history/by-hour ────────────────────────────────────
 
 
