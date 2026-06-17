@@ -737,6 +737,8 @@ def create_app() -> FastAPI:
                 "count": hour_map[hour_ts]["count"],
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+                "min_latency_ms": round(lats[0], 1) if _n else None,
+                "max_latency_ms": round(lats[-1], 1) if _n else None,
             })
         return {"buckets": len(result), "hours": result, "caller_filter": caller}
 
