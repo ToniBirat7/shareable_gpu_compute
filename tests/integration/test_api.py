@@ -4238,3 +4238,21 @@ async def test_diagnostics_p99_fields(client):
     assert "shard_p99_latency_ms" in data
     assert data["inference_p99_latency_ms"] == 100.0
     assert data["shard_p99_latency_ms"] == 50.0
+
+
+# ── Sprint 231: GET /network/summary adds inference_p99 + shard_p99 ──────────
+
+
+async def test_network_summary_p99_fields(client):
+    """GET /network/summary includes inference_p99_latency_ms + shard_p99_latency_ms."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 80.0, "completed_at": 1.0})
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 40.0, "completed_at": 1.0})
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "inference_p99_latency_ms" in data
+    assert "shard_p99_latency_ms" in data
+    assert data["inference_p99_latency_ms"] == 80.0
+    assert data["shard_p99_latency_ms"] == 40.0
