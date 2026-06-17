@@ -5302,3 +5302,22 @@ async def test_inference_stats_by_node_model_filter(client) -> None:
     assert data["model_filter"] == "llama-2"
     assert data["nodes"] == 1
     assert data["rows"][0]["count"] == 1
+
+
+async def test_shard_stats_by_caller_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({
+        "caller_node_id": "caller-a", "model_name": "tinyllama",
+        "latency_ms": 10.0, "completed_at": 1.0,
+    })
+    _state.shard_history.append({
+        "caller_node_id": "caller-a", "model_name": "llama-2",
+        "latency_ms": 20.0, "completed_at": 2.0,
+    })
+
+    resp = await client.get("/shard/stats/by-caller?model=tinyllama")
+    data = resp.json()
+    assert data["model_filter"] == "tinyllama"
+    assert data["callers"] == 1
+    assert data["rows"][0]["count"] == 1
