@@ -1403,3 +1403,23 @@ def test_shard_stats_by_model_cli():
         _run("shard-stats", "--by-model", "--sort", "latency")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("sort") == "latency"
+
+
+def test_shard_stats_by_model_passes_model_filter():
+    rows = [{"model": "tinyllama", "count": 3, "avg_latency_ms": 10.0,
+             "p50_latency_ms": 9.0, "p95_latency_ms": 18.0, "p99_latency_ms": 20.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 22.0, "total_latency_ms": 30.0}]
+    with patch("httpx.get", return_value=_mock_response({"models": 1, "rows": rows, "model_filter": "tiny"})) as mock_get:
+        _run("shard-stats", "--by-model", "--model", "tiny")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "tiny"
+
+
+def test_shard_history_by_model_passes_model_filter():
+    rows = [{"model": "llama-2", "count": 2, "avg_latency_ms": 15.0,
+             "p50_latency_ms": 14.0, "p95_latency_ms": 22.0, "p99_latency_ms": 24.0,
+             "min_latency_ms": 8.0, "max_latency_ms": 28.0, "total_latency_ms": 30.0}]
+    with patch("httpx.get", return_value=_mock_response({"models": 1, "rows": rows, "model_filter": "llama"})) as mock_get:
+        _run("shard-history", "--by-model", "--model", "llama")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "llama"

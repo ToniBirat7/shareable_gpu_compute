@@ -830,6 +830,7 @@ def create_app() -> FastAPI:
         min_count: int | None = None,
         since: float | None = None,
         sort: str | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
         """Group shard stats by model_name. Count + avg/p95/p99/min/max latency per model."""
         if sort is not None and sort not in ("count", "latency"):
@@ -837,6 +838,9 @@ def create_app() -> FastAPI:
         shards = list(_state.shard_history)
         if since is not None:
             shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            shards = [s for s in shards if model_lower in (s.get("model_name") or "").lower()]
         model_map: dict[str, dict[str, Any]] = {}
         for s in shards:
             m = s.get("model_name") or "unknown"
@@ -866,7 +870,7 @@ def create_app() -> FastAPI:
             rows_sm.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows_sm.sort(key=lambda r: r["count"], reverse=True)
-        return {"models": len(rows_sm), "rows": rows_sm, "since": since}
+        return {"models": len(rows_sm), "rows": rows_sm, "since": since, "model_filter": model}
 
     @app.get("/shard/stats")
     async def shard_stats() -> dict[str, Any]:
@@ -1011,6 +1015,7 @@ def create_app() -> FastAPI:
         min_count: int | None = None,
         since: float | None = None,
         sort: str | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
         """Group shard history by model_name. Count + avg/p95/p99/min/max latency per model."""
         if sort is not None and sort not in ("count", "latency"):
@@ -1018,6 +1023,9 @@ def create_app() -> FastAPI:
         shards = list(_state.shard_history)
         if since is not None:
             shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            shards = [s for s in shards if model_lower in (s.get("model_name") or "").lower()]
         model_map: dict[str, dict[str, Any]] = {}
         for s in shards:
             m = s.get("model_name") or "unknown"
@@ -1047,7 +1055,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"models": len(rows), "rows": rows, "since": since}
+        return {"models": len(rows), "rows": rows, "since": since, "model_filter": model}
 
     @app.get("/shard/history")
     async def shard_history(

@@ -5132,3 +5132,29 @@ async def test_shard_history_by_model_total_latency(client) -> None:
     resp = await client.get("/shard/history/by-model")
     data = resp.json()
     assert data["rows"][0]["total_latency_ms"] == 30.0
+
+
+async def test_shard_stats_by_model_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"model_name": "llama-2", "latency_ms": 20.0, "completed_at": 2.0})
+
+    resp = await client.get("/shard/stats/by-model?model=tiny")
+    data = resp.json()
+    assert data["models"] == 1
+    assert data["rows"][0]["model"] == "tinyllama"
+    assert data["model_filter"] == "tiny"
+
+
+async def test_shard_history_by_model_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"model_name": "llama-2", "latency_ms": 20.0, "completed_at": 2.0})
+
+    resp = await client.get("/shard/history/by-model?model=llama-2")
+    data = resp.json()
+    assert data["models"] == 1
+    assert data["rows"][0]["model"] == "llama-2"
+    assert data["model_filter"] == "llama-2"

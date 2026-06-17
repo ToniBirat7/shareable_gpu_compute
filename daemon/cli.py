@@ -232,6 +232,8 @@ def _shard_stats(args: argparse.Namespace) -> None:
             bm_ss_params["sort"] = args.sort
         if getattr(args, "since", None) is not None:
             bm_ss_params["since"] = args.since
+        if getattr(args, "model", None) is not None:
+            bm_ss_params["model"] = args.model
         try:
             data = httpx.get(f"{_base(args)}/shard/stats/by-model", params=bm_ss_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -924,6 +926,8 @@ def _shard_history(args: argparse.Namespace) -> None:
             bm_sh_params["since"] = args.since
         if getattr(args, "sort", None) is not None:
             bm_sh_params["sort"] = args.sort
+        if getattr(args, "model", None) is not None:
+            bm_sh_params["model"] = args.model
         try:
             data = httpx.get(f"{_base(args)}/shard/history/by-model", params=bm_sh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -1192,6 +1196,7 @@ def main() -> None:
     p_shard_stats.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show count + avg/p95 latency grouped by caller_node_id")
     p_shard_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show count + avg/p95 latency grouped by hour bucket")
     p_shard_stats.add_argument("--by-model", action="store_true", dest="by_model", help="Show count + avg/p95/p99/min/max latency grouped by model_name")
+    p_shard_stats.add_argument("--model", default=None, metavar="SUBSTR", help="Filter --by-model to model_name substring (case-insensitive)")
     p_shard_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
     p_shard_stats.add_argument("--caller", default=None, metavar="SUBSTR", help="Filter --by-hour to caller_node_id substring")
     p_shard_stats.add_argument("--min-count", type=int, default=None, dest="min_count", metavar="N", help="Only show callers with >= N shards (with --by-caller)")
@@ -1222,6 +1227,7 @@ def main() -> None:
     p_sh.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show shard counts grouped by caller_node_id")
     p_sh.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show shard counts grouped by hour bucket")
     p_sh.add_argument("--by-model", action="store_true", dest="by_model", help="Show shard counts grouped by model_name")
+    p_sh.add_argument("--model", default=None, metavar="SUBSTR", help="Filter --by-model to model_name substring (case-insensitive)")
     p_sh.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to the last N hours")
     p_sh.add_argument("--since", type=float, default=None, metavar="TS", help="Return only shards completed at or after this unix timestamp")
     p_sh.add_argument("--minimal", action="store_true", help="Lightweight view: shard_id/caller/latency_ms/timestamp only")
