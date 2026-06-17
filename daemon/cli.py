@@ -351,9 +351,15 @@ def _history(args: argparse.Namespace) -> None:
         except Exception as exc:
             _die(str(exc))
         print(f"inference by status: {data['total']} total")
-        print(f"  passed    {data['passed']:>4}")
-        print(f"  failed    {data['failed']:>4}")
-        print(f"  unchecked {data['unchecked']:>4}")
+        for st in ("passed", "failed", "unchecked"):
+            cnt = data.get(st, 0)
+            avg = data.get(f"avg_latency_ms_{st}")
+            p50 = data.get(f"p50_latency_ms_{st}")
+            p95 = data.get(f"p95_latency_ms_{st}")
+            avg_s = f"{avg:.1f}" if avg is not None else "—"
+            p50_s = f"{p50:.1f}" if p50 is not None else "—"
+            p95_s = f"{p95:.1f}" if p95 is not None else "—"
+            print(f"  {st:<12} {cnt:>4}  avg={avg_s} p50={p50_s} p95={p95_s} ms")
         return
     if getattr(args, "by_node", False):
         by_node_params: dict[str, Any] = {}

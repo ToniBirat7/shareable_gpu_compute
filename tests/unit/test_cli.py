@@ -1043,3 +1043,19 @@ def test_infer_stats_summary_shows_min_max_total():
     assert "60.0" in out
     assert "total latency" in out
     assert "150.0" in out
+
+
+def test_history_by_status_shows_latency():
+    data = {
+        "total": 5, "passed": 3, "failed": 1, "unchecked": 1,
+        "avg_latency_ms_passed": 20.0, "p50_latency_ms_passed": 18.0,
+        "p95_latency_ms_passed": 30.0,
+        "avg_latency_ms_failed": None, "p50_latency_ms_failed": None, "p95_latency_ms_failed": None,
+        "avg_latency_ms_unchecked": None, "p50_latency_ms_unchecked": None, "p95_latency_ms_unchecked": None,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("history", "--by-status")
+    assert "passed" in out
+    assert "avg=20.0" in out
+    assert "p50=18.0" in out
+    assert "p95=30.0" in out
