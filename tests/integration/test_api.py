@@ -1730,6 +1730,40 @@ async def test_inference_history_caller_filter(client):
     assert ids == {"j1", "j3"}
 
 
+# ── Sprint 140: GET /inference/history ?min_latency= / ?max_latency= ─────────
+
+
+async def test_inference_history_min_latency_filter(client):
+    """GET /inference/history?min_latency=200 returns only jobs with latency >= 200ms."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "fast", "latency_ms": 50.0})
+    _state.inference_history.append({"job_id": "med", "latency_ms": 200.0})
+    _state.inference_history.append({"job_id": "slow", "latency_ms": 500.0})
+
+    resp = await client.get("/inference/history", params={"min_latency": 200, "limit": 10})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    ids = {j["job_id"] for j in data["jobs"]}
+    assert ids == {"med", "slow"}
+
+
+async def test_inference_history_max_latency_filter(client):
+    """GET /inference/history?max_latency=100 returns only jobs with latency <= 100ms."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "fast", "latency_ms": 50.0})
+    _state.inference_history.append({"job_id": "med", "latency_ms": 200.0})
+    _state.inference_history.append({"job_id": "nolat"})  # no latency_ms — excluded
+
+    resp = await client.get("/inference/history", params={"max_latency": 100, "limit": 10})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["jobs"][0]["job_id"] == "fast"
+
+
 # ── Sprint 88: GET /peers ?min_vram= filter ──────────────────────────────────
 
 

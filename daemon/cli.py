@@ -316,6 +316,10 @@ def _history(args: argparse.Namespace) -> None:
         params["node_path"] = args.node_path
     if getattr(args, "caller", None) is not None:
         params["caller"] = args.caller
+    if getattr(args, "min_latency", None) is not None:
+        params["min_latency"] = args.min_latency
+    if getattr(args, "max_latency", None) is not None:
+        params["max_latency"] = args.max_latency
     try:
         data = (
             httpx.get(f"{_base(args)}/inference/history", params=params, timeout=_TIMEOUT)
@@ -692,6 +696,8 @@ def main() -> None:
     p_hist.add_argument("--min-count", dest="min_count", type=int, default=None, metavar="N", help="With --by-node or --by-model: suppress entries with fewer than N jobs")
     p_hist.add_argument("--node-path", dest="node_path", default=None, metavar="SUBSTR", help="Filter jobs where node_path contains this substring")
     p_hist.add_argument("--caller", dest="caller", default=None, metavar="SUBSTR", help="Filter jobs by caller_node_id substring (case-insensitive)")
+    p_hist.add_argument("--min-latency", dest="min_latency", type=float, default=None, metavar="MS", help="Return only jobs with latency_ms >= MS")
+    p_hist.add_argument("--max-latency", dest="max_latency", type=float, default=None, metavar="MS", help="Return only jobs with latency_ms <= MS")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")

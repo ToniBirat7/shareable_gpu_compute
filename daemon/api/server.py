@@ -856,9 +856,12 @@ def create_app() -> FastAPI:
         status: str | None = None,
         node_path: str | None = None,
         caller: str | None = None,
+        min_latency: float | None = None,
+        max_latency: float | None = None,
     ) -> dict[str, Any]:
         """Return recent completed inference jobs (newest first, max 100).
-        Filters: ?model=SUBSTR, ?since=<unix_ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, ?caller=SUBSTR."""
+        Filters: ?model=SUBSTR, ?since=<unix_ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR,
+        ?caller=SUBSTR, ?min_latency=MS, ?max_latency=MS."""
         if status is not None and status not in ("passed", "failed", "unchecked"):
             raise HTTPException(status_code=422, detail="status must be one of: passed, failed, unchecked")
         jobs = list(_state.inference_history)
@@ -876,6 +879,10 @@ def create_app() -> FastAPI:
             jobs = [j for j in jobs if any(node_path.lower() in (n or "").lower() for n in (j.get("node_path") or []))]
         if caller is not None:
             jobs = [j for j in jobs if caller.lower() in (j.get("caller_node_id") or "").lower()]
+        if min_latency is not None:
+            jobs = [j for j in jobs if (j.get("latency_ms") or 0.0) >= min_latency]
+        if max_latency is not None:
+            jobs = [j for j in jobs if j.get("latency_ms") is not None and j["latency_ms"] <= max_latency]
         cap = min(max(1, limit), 100)
         rows = list(reversed(jobs))[:cap]
         return {"count": len(rows), "jobs": rows}
