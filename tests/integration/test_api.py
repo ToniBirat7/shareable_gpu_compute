@@ -4860,3 +4860,23 @@ async def test_tracker_scores_p50_p99(client) -> None:
         assert node["avg_latency_ms"] == 30.0
     finally:
         _state.dispatcher = None
+
+
+async def test_tracker_scores_min_max(client) -> None:
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+    from daemon.scheduler.dispatcher import Dispatcher
+
+    tracker = PeerTracker()
+    for ms in [10.0, 50.0, 100.0]:
+        tracker.record_success("node-B", ms)
+    _state.dispatcher = Dispatcher.__new__(Dispatcher)
+    _state.dispatcher.tracker = tracker
+
+    try:
+        resp = await client.get("/tracker/scores")
+        node = resp.json()["nodes"][0]
+        assert node["min_latency_ms"] == 10.0
+        assert node["max_latency_ms"] == 100.0
+    finally:
+        _state.dispatcher = None

@@ -83,6 +83,8 @@ class PeerTracker:
                     "avg_latency_ms": avg_latency,
                     "p50_latency_ms": p50,
                     "p99_latency_ms": p99,
+                    "min_latency_ms": round(sorted_lats[0], 1) if _nl else None,
+                    "max_latency_ms": round(sorted_lats[-1], 1) if _nl else None,
                     "sample_count": len(lats) if lats else 0,
                     "reliability": reliability,
                 }
