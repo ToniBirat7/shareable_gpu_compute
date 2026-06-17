@@ -6531,3 +6531,17 @@ async def test_inference_stats_summary_jobs_by_status(client) -> None:
     assert jbs["passed"] == 1
     assert jbs["failed"] == 1
     assert jbs["unchecked"] == 1
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "alice", "latency_ms": 10.0})
+    _state.inference_history.append({"caller_node_id": "alice", "latency_ms": 20.0})
+    _state.inference_history.append({"caller_node_id": "bob", "latency_ms": 30.0})
+
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["top_caller"] == "alice"
