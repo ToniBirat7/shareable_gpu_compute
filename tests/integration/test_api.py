@@ -5027,3 +5027,34 @@ async def test_inference_history_by_status_model_filter(client) -> None:
     assert data["model_filter"] == "tinyllama"
     assert data["passed"] == 1
     assert data["failed"] == 0
+
+
+async def test_shard_history_by_model_basic(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 20.0, "completed_at": 2.0})
+    _state.shard_history.append({"model_name": "llama-2", "latency_ms": 50.0, "completed_at": 3.0})
+
+    resp = await client.get("/shard/history/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["models"] == 2
+    rows = {r["model"]: r for r in data["rows"]}
+    assert rows["tinyllama"]["count"] == 2
+    assert rows["tinyllama"]["avg_latency_ms"] == 15.0
+    assert rows["llama-2"]["count"] == 1
+
+
+async def test_shard_history_by_model_min_count(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 20.0, "completed_at": 2.0})
+    _state.shard_history.append({"model_name": "llama-2", "latency_ms": 50.0, "completed_at": 3.0})
+
+    resp = await client.get("/shard/history/by-model", params={"min_count": 2})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["models"] == 1
+    assert data["rows"][0]["model"] == "tinyllama"
