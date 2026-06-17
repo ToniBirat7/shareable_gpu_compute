@@ -496,3 +496,89 @@ async def shard_history(
     ...
 # dscp shard-history --layer-start 11 --layer-end 22
 ```
+
+## SKILL: Uniform filter parity pattern (?model= ?caller= ?since=)
+
+All analytics/history endpoints expose `?model=SUBSTR`, `?caller=SUBSTR`, `?since=TS` consistently.
+Apply filters in this order: since → model → caller. Always echo back in response.
+
+```python
+# Server pattern — apply to any endpoint that reads a ring buffer
+@app.get("/inference/history/by-caller")
+async def inference_history_by_caller(
+    min_count: int | None = None,
+    since: float | None = None,
+    sort: str | None = None,
+    model: str | None = None,
+    caller: str | None = None,       # ← filters records BEFORE grouping by caller
+) -> dict[str, Any]:
+    jobs = list(_state.inference_history)
+    if since is not None:            # apply first — absolute timestamp cutoff
+        jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+    if model is not None:
+        model_lower = model.lower()
+        jobs = [j for j in jobs if model_lower in (j.get("model_name") or j.get("model") or "").lower()]
+    if caller is not None:
+        caller_lower = caller.lower()
+        jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
+    ...
+    return {"callers": len(rows), "rows": rows, "since": since,
+            "model_filter": model, "caller_filter": caller}  # ← always echo back
+
+# CLI pattern — getattr guard to avoid AttributeError on parsers without the flag
+params: dict[str, Any] = {}
+if getattr(args, "model", None) is not None:
+    params["model"] = args.model
+if getattr(args, "caller", None) is not None:
+    params["caller"] = args.caller
+if getattr(args, "since", None) is not None:
+    params["since"] = args.since
+data = httpx.get(url, params=params or None, timeout=_TIMEOUT).raise_for_status().json()
+#   ↑ pass None not {} to avoid empty query strings
+```
+
+Notes:
+- `shard_history` uses `completed_at` field for `since`; `inference_history` falls back `timestamp → completed_at → 0.0`
+- `model` field: inference jobs use `model_name` or `model`; shard records use `model_name`
+- `/shard/stats` filters only the ring-buffer "recent_" window; all-time counters remain global
+- All `by-hour` endpoints now also accept `?since=` (absolute) in addition to `?hours=N` (relative to newest record)
+- `by-caller` endpoints: `?caller=SUBSTR` filters records BEFORE grouping — narrows which callers appear in output
+- Export and minimal endpoints (export/minimal) accept same filters; filter before the cap limit
+
+## SKILL: Export endpoint filter wiring (Sprint 337/343 pattern)
+
+```python
+# Server pattern — StreamingResponse export with filters
+@app.get("/shard/history/export")
+async def shard_history_export(
+    model: str | None = None,
+    caller: str | None = None,
+    since: float | None = None,
+) -> StreamingResponse:
+    rows = list(_state.shard_history)
+    if since is not None:
+        rows = [s for s in rows if (s.get("completed_at") or 0.0) >= since]
+    if model is not None:
+        model_lower = model.lower()
+        rows = [s for s in rows if model_lower in (s.get("model_name") or "").lower()]
+    if caller is not None:
+        caller_lower = caller.lower()
+        rows = [s for s in rows if caller_lower in (s.get("caller_node_id") or "").lower()]
+    lines = (json.dumps(row) + "\n" for row in rows)  # oldest-first (deque order)
+    return StreamingResponse(lines, media_type="application/x-ndjson")
+
+# CLI pattern — export blocks pass filters too
+if getattr(args, "export", False):
+    exp_params: dict[str, Any] = {}
+    if getattr(args, "model", None) is not None:
+        exp_params["model"] = args.model
+    if getattr(args, "caller", None) is not None:
+        exp_params["caller"] = args.caller
+    if getattr(args, "since", None) is not None:
+        exp_params["since"] = args.since
+    resp = httpx.get(url, params=exp_params or None, timeout=_TIMEOUT)
+    resp.raise_for_status()
+    print(resp.text, end="")
+    return
+# Note: StreamingResponse doesn't return a dict so no filter echo possible in body
+```
