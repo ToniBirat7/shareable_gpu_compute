@@ -3981,3 +3981,20 @@ async def test_inference_history_by_caller_p99(client):
     data = resp.json()
     assert "p99_latency_ms" in data["rows"][0]
     assert data["rows"][0]["p99_latency_ms"] == 120.0
+
+
+# ── Sprint 218: /inference/history/by-model adds p99_latency_ms ──────────────
+
+
+async def test_inference_history_by_model_p99(client):
+    """GET /inference/history/by-model includes p99_latency_ms per model row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "tl", "latency_ms": 80.0, "completed_at": 1.0})
+    _state.inference_history.append({"model_name": "tl", "latency_ms": 160.0, "completed_at": 2.0})
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = data["rows"][0]
+    assert "p99_latency_ms" in row
+    assert row["p99_latency_ms"] is not None
