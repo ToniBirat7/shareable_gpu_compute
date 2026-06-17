@@ -923,6 +923,8 @@ def _shard_history(args: argparse.Namespace) -> None:
             bc_sh_params["since"] = args.since
         if getattr(args, "sort", None) is not None:
             bc_sh_params["sort"] = args.sort
+        if getattr(args, "model", None) is not None:
+            bc_sh_params["model"] = args.model
         try:
             data = httpx.get(f"{_base(args)}/shard/history/by-caller", params=bc_sh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:

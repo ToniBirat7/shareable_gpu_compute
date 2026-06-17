@@ -5321,3 +5321,23 @@ async def test_shard_stats_by_caller_model_filter(client) -> None:
     assert data["model_filter"] == "tinyllama"
     assert data["callers"] == 1
     assert data["rows"][0]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_shard_history_by_caller_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({
+        "caller_node_id": "caller-a", "model_name": "tinyllama",
+        "latency_ms": 10.0, "completed_at": 1.0,
+    })
+    _state.shard_history.append({
+        "caller_node_id": "caller-a", "model_name": "llama-2",
+        "latency_ms": 20.0, "completed_at": 2.0,
+    })
+
+    resp = await client.get("/shard/history/by-caller?model=tinyllama")
+    data = resp.json()
+    assert data["model_filter"] == "tinyllama"
+    assert data["callers"] == 1
+    assert data["rows"][0]["count"] == 1

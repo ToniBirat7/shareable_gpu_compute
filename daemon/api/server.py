@@ -989,16 +989,23 @@ def create_app() -> FastAPI:
 
     @app.get("/shard/history/by-caller")
     async def shard_history_by_caller(
-        min_count: int | None = None, since: float | None = None, sort: str | None = None
+        min_count: int | None = None,
+        since: float | None = None,
+        sort: str | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
         """Group shard ring buffer by caller_node_id (count + avg/p95/p99/min/max latency). Sorted by count desc.
         ?min_count=N suppresses callers with fewer than N shards. ?since=TS filters by completed_at.
-        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc)."""
+        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc).
+        ?model=SUBSTR filters to model_name substring (case-insensitive)."""
         if sort is not None and sort not in ("count", "latency"):
             raise HTTPException(status_code=422, detail="sort must be 'count' or 'latency'")
         shards = list(_state.shard_history)
         if since is not None:
             shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            shards = [s for s in shards if model_lower in (s.get("model_name") or "").lower()]
         caller_map: dict[str, dict[str, Any]] = {}
         for s in shards:
             cid = s.get("caller_node_id") or "unknown"
@@ -1028,7 +1035,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"callers": len(rows), "rows": rows, "since": since}
+        return {"callers": len(rows), "rows": rows, "since": since, "model_filter": model}
 
     @app.get("/shard/history/by-model")
     async def shard_history_by_model(
