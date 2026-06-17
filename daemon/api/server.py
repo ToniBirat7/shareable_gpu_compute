@@ -535,6 +535,40 @@ def create_app() -> FastAPI:
             peer_list = sorted(peer_list, key=lambda p: p.get("avg_latency_ms") or float("inf"))
         return {"count": len(peer_list), "peers": peer_list}
 
+    @app.get("/peers/summary")
+    async def peers_summary(degraded_threshold: float = 0.8) -> dict[str, Any]:
+        """Compact swarm health summary: count, avg vram, best/worst routing-score peer, degraded count.
+        ?degraded_threshold=R marks peers with reliability < R as degraded (default 0.8)."""
+        peers = list(_state.remote_peers)
+        peer_count = len(peers)
+        vram_vals: list[float] = [p["vram_free_gb"] for p in peers if p.get("vram_free_gb") is not None]
+        avg_vram = round(sum(vram_vals) / len(vram_vals), 2) if vram_vals else None
+        best_peer: str | None = None
+        worst_peer: str | None = None
+        degraded_count = 0
+        if _state.dispatcher is not None:
+            tracker = _state.dispatcher.tracker
+            tracker_data = {d["node_id"]: d for d in tracker.dump()}
+            scored = []
+            for p in peers:
+                nid = p.get("node_id", "")
+                score = round(tracker.score(p), 3)
+                rel = (tracker_data.get(nid) or {}).get("reliability")
+                scored.append({"node_id": nid, "score": score, "reliability": rel})
+                if rel is not None and rel < degraded_threshold:
+                    degraded_count += 1
+            if scored:
+                best_peer = max(scored, key=lambda x: x["score"])["node_id"]
+                worst_peer = min(scored, key=lambda x: x["score"])["node_id"]
+        return {
+            "peer_count": peer_count,
+            "avg_vram_free_gb": avg_vram,
+            "best_peer": best_peer,
+            "worst_peer": worst_peer,
+            "degraded_count": degraded_count,
+            "degraded_threshold": degraded_threshold,
+        }
+
     @app.get("/peers/{node_id}")
     async def peer_by_id(node_id: str, cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Return a single peer's info and routing score, or 404 if not found."""

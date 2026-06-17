@@ -1301,6 +1301,38 @@ async def test_delete_peer_unknown_returns_evicted_false(client):
     assert resp.json()["evicted"] is False
 
 
+# ── Sprint 186: GET /peers/summary ──────────────────────────────────────────
+
+
+async def test_peers_summary_empty(client):
+    """GET /peers/summary returns zero counts with no remote peers."""
+    from daemon.api.server import _state
+
+    _state.remote_peers = []
+    resp = await client.get("/peers/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["peer_count"] == 0
+    assert data["avg_vram_free_gb"] is None
+    assert data["best_peer"] is None
+    assert data["degraded_count"] == 0
+
+
+async def test_peers_summary_with_peers(client):
+    """GET /peers/summary returns correct counts with remote peers."""
+    from daemon.api.server import _state
+
+    _state.remote_peers = [
+        {"node_id": "n1", "vram_free_gb": 4.0},
+        {"node_id": "n2", "vram_free_gb": 2.0},
+    ]
+    resp = await client.get("/peers/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["peer_count"] == 2
+    assert data["avg_vram_free_gb"] == 3.0
+
+
 # ── Sprint 30: GET /peers/{node_id} ─────────────────────────────────────────
 
 
