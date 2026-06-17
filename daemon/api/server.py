@@ -648,6 +648,40 @@ def create_app() -> FastAPI:
             "swarm_avg_reliability": swarm_avg_reliability,
         }
 
+    @app.get("/shard/stats/by-caller")
+    async def shard_stats_by_caller(
+        min_count: int | None = None, since: float | None = None
+    ) -> dict[str, Any]:
+        """Aggregate shard stats per caller_node_id. Count + avg/p95/min/max latency.
+        ?min_count=N suppresses callers with fewer than N shards. ?since=TS filters by completed_at."""
+        shards = list(_state.shard_history)
+        if since is not None:
+            shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
+        caller_map: dict[str, dict[str, Any]] = {}
+        for s in shards:
+            cid = s.get("caller_node_id") or "anonymous"
+            if cid not in caller_map:
+                caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": []}
+            caller_map[cid]["count"] += 1
+            if "latency_ms" in s:
+                caller_map[cid]["latencies"].append(s["latency_ms"])
+        rows = []
+        for entry in caller_map.values():
+            if min_count is not None and entry["count"] < min_count:
+                continue
+            lats = sorted(entry["latencies"])
+            _n = len(lats)
+            rows.append({
+                "caller_node_id": entry["caller_node_id"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+                "min_latency_ms": round(lats[0], 1) if _n else None,
+                "max_latency_ms": round(lats[-1], 1) if _n else None,
+            })
+        rows.sort(key=lambda r: r["count"], reverse=True)
+        return {"callers": len(rows), "rows": rows, "since": since}
+
     @app.get("/shard/stats/by-layer")
     async def shard_stats_by_layer() -> dict[str, Any]:
         """Group shard history by layer range (layer_start, layer_end). Count + avg/p95 latency per range."""

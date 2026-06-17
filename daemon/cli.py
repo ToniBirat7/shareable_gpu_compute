@@ -174,6 +174,23 @@ def _peer_evict(args: argparse.Namespace) -> None:
 
 
 def _shard_stats(args: argparse.Namespace) -> None:
+    if getattr(args, "by_caller", False):
+        bc_params: dict[str, Any] = {}
+        if getattr(args, "min_count", None) is not None:
+            bc_params["min_count"] = args.min_count
+        try:
+            data = httpx.get(f"{_base(args)}/shard/stats/by-caller", params=bc_params, timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        rows = data.get("rows", [])
+        print(f"shard stats by caller: {data['callers']} caller(s)")
+        for r in rows:
+            avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
+            mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
+            print(f"  {r['caller_node_id']:<40} {r['count']:>4} shard(s)  avg={avg}  p95={p95}  min={mn}  max={mx}")
+        return
     if getattr(args, "by_layer", False):
         try:
             data = httpx.get(f"{_base(args)}/shard/stats/by-layer", timeout=_TIMEOUT).raise_for_status().json()
@@ -867,6 +884,8 @@ def main() -> None:
 
     p_shard_stats = sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
     p_shard_stats.add_argument("--by-layer", action="store_true", dest="by_layer", help="Show shard counts grouped by layer range")
+    p_shard_stats.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show count + avg/p95 latency grouped by caller_node_id")
+    p_shard_stats.add_argument("--min-count", type=int, default=None, dest="min_count", metavar="N", help="Only show callers with >= N shards (with --by-caller)")
     p_infer_stats = sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
     p_infer_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
     p_infer_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")

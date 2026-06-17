@@ -3562,3 +3562,30 @@ async def test_inference_stats_by_node_empty(client):
     data = resp.json()
     assert data["nodes"] == 0
     assert data["rows"] == []
+
+
+async def test_shard_stats_by_caller_groups(client):
+    """GET /shard/stats/by-caller groups by caller_node_id with count + latency."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "nodeA", "latency_ms": 30.0, "completed_at": 1.0})
+    _state.shard_history.append({"shard_id": "s2", "caller_node_id": "nodeA", "latency_ms": 50.0, "completed_at": 2.0})
+    _state.shard_history.append({"shard_id": "s3", "caller_node_id": "nodeB", "latency_ms": 80.0, "completed_at": 3.0})
+    resp = await client.get("/shard/stats/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 2
+    rows = {r["caller_node_id"]: r for r in data["rows"]}
+    assert rows["nodeA"]["count"] == 2
+    assert rows["nodeA"]["avg_latency_ms"] == 40.0
+    assert rows["nodeB"]["min_latency_ms"] == 80.0
+    assert rows["nodeB"]["max_latency_ms"] == 80.0
+
+
+async def test_shard_stats_by_caller_empty(client):
+    """GET /shard/stats/by-caller returns empty rows when ring buffer empty."""
+    resp = await client.get("/shard/stats/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 0
+    assert data["rows"] == []

@@ -581,6 +581,23 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_shard_stats_by_caller_flag():
+    data = {
+        "callers": 1,
+        "rows": [
+            {"caller_node_id": "nodeA", "count": 2, "avg_latency_ms": 40.0, "p95_latency_ms": 50.0, "min_latency_ms": 30.0, "max_latency_ms": 50.0},
+        ],
+        "since": None,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("shard-stats", "--by-caller")
+    assert "1 caller" in out
+    assert "nodeA" in out
+    assert "40.0 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/shard/stats/by-caller" in url
+
+
 def test_infer_stats_by_node_flag():
     data = {
         "nodes": 2,
