@@ -31,6 +31,7 @@ interface Health {
   inference_history_count: number;
   shard_avg_latency_ms: number | null;
   inference_timeout_s: number;
+  tracker_node_count: number;
 }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());

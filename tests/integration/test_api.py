@@ -2765,3 +2765,42 @@ async def test_version_platform_arch(client):
     assert "arch" in data
     assert isinstance(data["platform"], str) and len(data["platform"]) > 0
     assert isinstance(data["arch"], str) and len(data["arch"]) > 0
+
+
+# ── Sprint 158: GET /health tracker_node_count ────────────────────────────────
+
+
+async def test_health_tracker_node_count_zero_without_dispatcher(client):
+    """GET /health includes tracker_node_count=0 when no dispatcher."""
+    from daemon.api.server import _state
+
+    orig = _state.dispatcher
+    _state.dispatcher = None
+    try:
+        resp = await client.get("/health")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "tracker_node_count" in data
+        assert data["tracker_node_count"] == 0
+    finally:
+        _state.dispatcher = orig
+
+
+async def test_health_tracker_node_count_with_dispatcher(client):
+    """GET /health reports tracker_node_count from dispatcher.tracker.dump()."""
+    from daemon.api.server import _state
+
+    mock_disp = MagicMock()
+    mock_disp.tracker.dump.return_value = [
+        {"node_id": "a", "failures": 0, "reliability": 1.0, "avg_latency_ms": 30.0, "sample_count": 3},
+        {"node_id": "b", "failures": 1, "reliability": 0.8, "avg_latency_ms": 60.0, "sample_count": 5},
+    ]
+    orig = _state.dispatcher
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/health")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["tracker_node_count"] == 2
+    finally:
+        _state.dispatcher = orig
