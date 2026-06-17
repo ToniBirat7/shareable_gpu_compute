@@ -467,6 +467,23 @@ def test_history_export_prints_ndjson():
     assert _json.loads(lines[0])["job_id"] == "abc"
 
 
+def test_history_minimal_flag():
+    data = {
+        "count": 2,
+        "jobs": [
+            {"job_id": "aaaa1111", "model": "TinyLlama", "status": "pass", "latency_ms": 42.0, "timestamp": 1000.0},
+            {"job_id": "bbbb2222", "model": "TinyLlama", "status": "unchecked", "latency_ms": 55.0, "timestamp": 2000.0},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("history", "--minimal")
+    assert "minimal" in out
+    assert "aaaa1111" in out
+    assert "42 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/inference/history/minimal" in url
+
+
 def test_history_model_filter_passes_param():
     data = {
         "count": 1,

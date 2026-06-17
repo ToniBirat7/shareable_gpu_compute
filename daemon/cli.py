@@ -307,6 +307,26 @@ def _history(args: argparse.Namespace) -> None:
             _die(str(exc))
         print(resp.text, end="")
         return
+    if getattr(args, "minimal", False):
+        try:
+            data = (
+                httpx.get(
+                    f"{_base(args)}/inference/history/minimal",
+                    params={"limit": args.limit},
+                    timeout=_TIMEOUT,
+                )
+                .raise_for_status()
+                .json()
+            )
+        except Exception as exc:
+            _die(str(exc))
+        jobs = data.get("jobs", [])
+        print(f"inference history (minimal): {data['count']} job(s)")
+        for j in jobs:
+            lat = f"{j['latency_ms']:.0f} ms" if j.get("latency_ms") is not None else "—"
+            status = j.get("status") or "unchecked"
+            print(f"  {(j.get('job_id') or '?')[:8]}  {(j.get('model') or '?'):<30}  {lat}  [{status}]")
+        return
     params: dict[str, Any] = {"limit": args.limit}
     if getattr(args, "model", None):
         params["model"] = args.model
@@ -710,6 +730,7 @@ def main() -> None:
     p_hist.add_argument("--caller", dest="caller", default=None, metavar="SUBSTR", help="Filter jobs by caller_node_id substring (case-insensitive)")
     p_hist.add_argument("--min-latency", dest="min_latency", type=float, default=None, metavar="MS", help="Return only jobs with latency_ms >= MS")
     p_hist.add_argument("--max-latency", dest="max_latency", type=float, default=None, metavar="MS", help="Return only jobs with latency_ms <= MS")
+    p_hist.add_argument("--minimal", action="store_true", help="Lightweight view: job_id/model/status/latency_ms/timestamp only")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")
