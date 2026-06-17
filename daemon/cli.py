@@ -332,9 +332,13 @@ def _history(args: argparse.Namespace) -> None:
         rows = data.get("rows", [])
         print(f"inference by model: {data['models']} model(s)")
         for r in rows:
-            lat = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p50 = f"{r['p50_latency_ms']:.1f} ms" if r.get("p50_latency_ms") is not None else "—"
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
-            print(f"  {r['model']:<30} {r['count']:>4} job(s)  avg={lat}  p95={p95}")
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
+            mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
+            mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
+            print(f"  {r['model']:<30} {r['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_caller", False):
         by_caller_params: dict[str, Any] = {}
@@ -347,9 +351,13 @@ def _history(args: argparse.Namespace) -> None:
         rows = data.get("rows", [])
         print(f"inference by caller: {data['callers']} caller(s)")
         for r in rows:
-            lat = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p50 = f"{r['p50_latency_ms']:.1f} ms" if r.get("p50_latency_ms") is not None else "—"
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
-            print(f"  {r['caller_node_id']:<40} {r['count']:>4} job(s)  avg={lat}  p95={p95}")
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
+            mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
+            mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
+            print(f"  {r['caller_node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_status", False):
         try:
@@ -378,8 +386,13 @@ def _history(args: argparse.Namespace) -> None:
         rows = data.get("rows", [])
         print(f"inference by node: {data['nodes']} node(s)")
         for r in rows:
-            lat = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
-            print(f"  {r['node_id']:<40} {r['count']:>4} job(s)  avg={lat}")
+            avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p50 = f"{r['p50_latency_ms']:.1f} ms" if r.get("p50_latency_ms") is not None else "—"
+            p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
+            mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
+            mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
+            print(f"  {r['node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_hour", False):
         by_hour_params: dict[str, Any] = {}
@@ -395,8 +408,13 @@ def _history(args: argparse.Namespace) -> None:
             import datetime as _dt
             ts = h["hour_ts"]
             label = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d %H:00Z")
-            lat = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
-            print(f"  {label}  {h['count']:>4} job(s)  avg={lat}")
+            avg = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
+            p50 = f"{h['p50_latency_ms']:.1f} ms" if h.get("p50_latency_ms") is not None else "—"
+            p95 = f"{h['p95_latency_ms']:.1f} ms" if h.get("p95_latency_ms") is not None else "—"
+            p99 = f"{h['p99_latency_ms']:.1f} ms" if h.get("p99_latency_ms") is not None else "—"
+            mn = f"{h['min_latency_ms']:.1f} ms" if h.get("min_latency_ms") is not None else "—"
+            mx = f"{h['max_latency_ms']:.1f} ms" if h.get("max_latency_ms") is not None else "—"
+            print(f"  {label}  {h['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "export", False):
         try:

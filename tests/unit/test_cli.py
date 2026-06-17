@@ -1145,3 +1145,45 @@ def test_shard_history_by_hour_shows_p50_p99():
         out, _ = _run("shard-history", "--by-hour")
     assert "p50=14.0" in out
     assert "p99=28.0" in out
+
+
+def test_history_by_model_shows_full_suite():
+    rows = [{"model": "tinyllama", "count": 5, "avg_latency_ms": 20.0,
+             "p50_latency_ms": 18.0, "p95_latency_ms": 35.0, "p99_latency_ms": 40.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 45.0, "total_latency_ms": 100.0,
+             "spot_check_count": 0, "spot_check_pass_rate": None}]
+    with patch("httpx.get", return_value=_mock_response({"models": 1, "rows": rows})):
+        out, _ = _run("history", "--by-model")
+    assert "p50=18.0" in out
+    assert "p99=40.0" in out
+    assert "min=5.0" in out
+
+
+def test_history_by_caller_shows_full_suite():
+    rows = [{"caller_node_id": "caller-Z", "count": 3, "avg_latency_ms": 15.0,
+             "p50_latency_ms": 14.0, "p95_latency_ms": 25.0, "p99_latency_ms": 28.0,
+             "min_latency_ms": 7.0, "max_latency_ms": 30.0}]
+    with patch("httpx.get", return_value=_mock_response({"callers": 1, "rows": rows})):
+        out, _ = _run("history", "--by-caller")
+    assert "p50=14.0" in out
+    assert "p99=28.0" in out
+
+
+def test_history_by_node_shows_full_suite():
+    rows = [{"node_id": "node-N", "count": 4, "avg_latency_ms": 22.0,
+             "p50_latency_ms": 20.0, "p95_latency_ms": 40.0, "p99_latency_ms": 45.0,
+             "min_latency_ms": 8.0, "max_latency_ms": 50.0}]
+    with patch("httpx.get", return_value=_mock_response({"nodes": 1, "rows": rows})):
+        out, _ = _run("history", "--by-node")
+    assert "p50=20.0" in out
+    assert "p99=45.0" in out
+
+
+def test_history_by_hour_shows_full_suite():
+    hours = [{"hour_ts": 3600, "count": 2, "avg_latency_ms": 12.0,
+              "p50_latency_ms": 11.0, "p95_latency_ms": 20.0, "p99_latency_ms": 22.0,
+              "min_latency_ms": 5.0, "max_latency_ms": 25.0, "total_latency_ms": 24.0}]
+    with patch("httpx.get", return_value=_mock_response({"buckets": 1, "hours": hours})):
+        out, _ = _run("history", "--by-hour")
+    assert "p50=11.0" in out
+    assert "p99=22.0" in out
