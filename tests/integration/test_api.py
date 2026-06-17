@@ -3861,3 +3861,22 @@ async def test_shard_stats_by_hour_min_max(client):
     bucket = data["hours"][0]
     assert bucket["min_latency_ms"] == 30.0
     assert bucket["max_latency_ms"] == 80.0
+
+
+# ── Sprint 212: /inference/stats/by-hour adds min/max/total_latency_ms ───────
+
+
+async def test_inference_stats_by_hour_min_max_total(client):
+    """GET /inference/stats/by-hour includes min, max, total_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    base = 1_700_000_000
+    _state.inference_history.append({"model_name": "m", "latency_ms": 100.0, "completed_at": float(base)})
+    _state.inference_history.append({"model_name": "m", "latency_ms": 300.0, "completed_at": float(base + 60)})
+    resp = await client.get("/inference/stats/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    bucket = data["hours"][0]
+    assert bucket["min_latency_ms"] == 100.0
+    assert bucket["max_latency_ms"] == 300.0
+    assert bucket["total_latency_ms"] == pytest.approx(400.0, abs=0.5)
