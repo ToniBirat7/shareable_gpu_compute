@@ -4302,3 +4302,22 @@ async def test_shard_stats_p50(client):
     _state.shard_history.append({"shard_id": "s1", "latency_ms": 60.0, "completed_at": 1.0})
     resp2 = await client.get("/shard/stats")
     assert resp2.json()["recent_p50_latency_ms"] == 60.0
+
+
+# ── Sprint 235: GET /shard/stats/by-layer adds p99 + min + max ───────────────
+async def test_shard_stats_by_layer_p99_min_max(client):
+    """GET /shard/stats/by-layer includes p99_latency_ms, min_latency_ms, max_latency_ms per row."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "layer_start": 0, "layer_end": 11, "latency_ms": 50.0, "completed_at": 1.0})
+    _state.shard_history.append({"shard_id": "s2", "layer_start": 0, "layer_end": 11, "latency_ms": 80.0, "completed_at": 2.0})
+    resp = await client.get("/shard/stats/by-layer")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert "p99_latency_ms" in row
+    assert "min_latency_ms" in row
+    assert "max_latency_ms" in row
+    assert row["min_latency_ms"] == 50.0
+    assert row["max_latency_ms"] == 80.0

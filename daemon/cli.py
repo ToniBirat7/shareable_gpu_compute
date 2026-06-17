@@ -237,7 +237,10 @@ def _shard_stats(args: argparse.Namespace) -> None:
             le = r.get("layer_end")
             avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
-            print(f"  layers {ls}-{le}:  {r['count']:>4} shard(s)  avg={avg}  p95={p95}")
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
+            mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
+            mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
+            print(f"  layers {ls}-{le}:  {r['count']:>4} shard(s)  avg={avg}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     try:
         data = httpx.get(f"{_base(args)}/shard/stats", timeout=_TIMEOUT).raise_for_status().json()
