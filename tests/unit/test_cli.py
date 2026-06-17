@@ -557,6 +557,23 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_infer_stats_by_hour_flag():
+    data = {
+        "buckets": 1,
+        "model_filter": None,
+        "hours": [
+            {"hour_ts": 3600, "count": 5, "avg_latency_ms": 120.0, "p95_latency_ms": 200.0},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("infer-stats", "--by-hour")
+    assert "bucket" in out
+    assert "5" in out
+    assert "120.0 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/inference/stats/by-hour" in url
+
+
 def test_shard_history_export_prints_ndjson():
     import json as _json
 

@@ -496,6 +496,26 @@ def _config_schema(args: argparse.Namespace) -> None:
 
 
 def _infer_stats(args: argparse.Namespace) -> None:
+    if getattr(args, "by_hour", False):
+        bh_params: dict[str, Any] = {}
+        if getattr(args, "hours", None) is not None:
+            bh_params["hours"] = args.hours
+        if getattr(args, "model", None) is not None:
+            bh_params["model"] = args.model
+        try:
+            data = httpx.get(f"{_base(args)}/inference/stats/by-hour", params=bh_params, timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        import datetime as _dt
+        hours_list = data.get("hours", [])
+        print(f"inference stats by hour: {data['buckets']} bucket(s)")
+        for h in hours_list:
+            ts = h["hour_ts"]
+            label = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d %H:00Z")
+            avg = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
+            p95 = f"{h['p95_latency_ms']:.1f} ms" if h.get("p95_latency_ms") is not None else "—"
+            print(f"  {label}  {h['count']:>4} job(s)  avg={avg}  p95={p95}")
+        return
     try:
         data = httpx.get(f"{_base(args)}/inference/stats", timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
@@ -767,7 +787,10 @@ def main() -> None:
     )
 
     sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
-    sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
+    p_infer_stats = sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
+    p_infer_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
+    p_infer_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
+    p_infer_stats.add_argument("--model", default=None, metavar="SUBSTR", help="Filter to model name substring")
     sub.add_parser("config-schema", help="Show patchable config fields with types, bounds, and current values")
     p_diag = sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
     p_diag.add_argument(
