@@ -5967,3 +5967,18 @@ async def test_inference_stats_by_status_count_pct(client) -> None:
     assert rows_by_status["passed"]["count_pct"] == pytest.approx(50.0, abs=0.1)
     assert rows_by_status["failed"]["count_pct"] == pytest.approx(25.0, abs=0.1)
     assert rows_by_status["unchecked"]["count_pct"] == pytest.approx(25.0, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_status_count_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m"})
+
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count_pct_passed"] == pytest.approx(66.7, abs=0.1)
+    assert data["count_pct_unchecked"] == pytest.approx(33.3, abs=0.1)
