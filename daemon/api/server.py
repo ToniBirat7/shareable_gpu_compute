@@ -1691,13 +1691,20 @@ def create_app() -> FastAPI:
         return {"count": len(rows), "jobs": rows}
 
     @app.get("/inference/history/by-hour")
-    async def inference_history_by_hour(hours: int | None = None, model: str | None = None) -> dict[str, Any]:
+    async def inference_history_by_hour(
+        hours: int | None = None,
+        model: str | None = None,
+        caller: str | None = None,
+    ) -> dict[str, Any]:
         """Group ring buffer jobs by hour bucket (unix ts floored to 3600s). Returns oldest-first list.
         ?hours=N limits to the last N hours (relative to most recent job timestamp).
-        ?model=SUBSTR filters to matching model names before bucketing."""
+        ?model=SUBSTR filters to matching model names before bucketing. ?caller=SUBSTR filters by caller_node_id."""
         all_jobs = [j for j in _state.inference_history if j.get("completed_at") is not None]
         if model is not None:
             all_jobs = [j for j in all_jobs if model.lower() in (j.get("model") or j.get("model_name") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            all_jobs = [j for j in all_jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         if hours is not None and all_jobs:
             latest_ts = max(j["completed_at"] for j in all_jobs)
             cutoff = latest_ts - hours * 3600
@@ -1729,7 +1736,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "model_filter": model}
+        return {"buckets": len(result), "hours": result, "model_filter": model, "caller_filter": caller}
 
     @app.get("/inference/history/by-model")
     async def inference_history_by_model(

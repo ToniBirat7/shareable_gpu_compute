@@ -5204,3 +5204,22 @@ async def test_inference_stats_by_hour_caller_filter(client) -> None:
     assert data["caller_filter"] == "caller-a"
     assert data["buckets"] == 1
     assert data["hours"][0]["count"] == 1
+
+
+async def test_inference_history_by_hour_caller_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({
+        "caller_node_id": "caller-a", "model_name": "tinyllama",
+        "latency_ms": 10.0, "completed_at": 3600.0, "status": "unchecked",
+    })
+    _state.inference_history.append({
+        "caller_node_id": "caller-b", "model_name": "tinyllama",
+        "latency_ms": 20.0, "completed_at": 3601.0, "status": "unchecked",
+    })
+
+    resp = await client.get("/inference/history/by-hour?caller=caller-b")
+    data = resp.json()
+    assert data["caller_filter"] == "caller-b"
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 1

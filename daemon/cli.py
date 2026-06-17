@@ -464,6 +464,10 @@ def _history(args: argparse.Namespace) -> None:
         by_hour_params: dict[str, Any] = {}
         if getattr(args, "hours", None) is not None:
             by_hour_params["hours"] = args.hours
+        if getattr(args, "caller", None) is not None:
+            by_hour_params["caller"] = args.caller
+        if getattr(args, "model", None) is not None:
+            by_hour_params["model"] = args.model
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-hour", params=by_hour_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
