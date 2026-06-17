@@ -5597,3 +5597,20 @@ async def test_inference_stats_since_filter(client) -> None:
     data = resp.json()
     assert data["since"] == 3.0
     assert data["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_shard_history_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({
+        "model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0,
+    })
+    _state.shard_history.append({
+        "model_name": "llama-2", "latency_ms": 20.0, "completed_at": 2.0,
+    })
+
+    resp = await client.get("/shard/history?model=tinyllama")
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["shards"][0]["model_name"] == "tinyllama"

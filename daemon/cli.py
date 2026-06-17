@@ -1023,6 +1023,8 @@ def _shard_history(args: argparse.Namespace) -> None:
         sh_params["since"] = args.since
     if getattr(args, "caller", None) is not None:
         sh_params["caller"] = args.caller
+    if getattr(args, "model", None) is not None:
+        sh_params["model"] = args.model
     if getattr(args, "layer_start", None) is not None:
         sh_params["layer_start"] = args.layer_start
     if getattr(args, "layer_end", None) is not None:

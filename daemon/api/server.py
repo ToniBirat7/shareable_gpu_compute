@@ -1114,6 +1114,7 @@ def create_app() -> FastAPI:
         limit: int = 50,
         since: float | None = None,
         caller: str | None = None,
+        model: str | None = None,
         layer_start: int | None = None,
         layer_end: int | None = None,
         min_latency: float | None = None,
@@ -1121,7 +1122,7 @@ def create_app() -> FastAPI:
         sort: str = "newest",
     ) -> dict[str, Any]:
         """Ring buffer of recent shard executions. Default: newest first.
-        Filters: ?since, ?caller, ?layer_start, ?layer_end, ?min_latency, ?max_latency.
+        Filters: ?since, ?caller, ?model=SUBSTR, ?layer_start, ?layer_end, ?min_latency, ?max_latency.
         ?sort=newest|oldest|latency_asc|latency_desc."""
         if sort not in ("newest", "oldest", "latency_asc", "latency_desc"):
             raise HTTPException(status_code=422, detail="sort must be one of: newest, oldest, latency_asc, latency_desc")
@@ -1130,6 +1131,9 @@ def create_app() -> FastAPI:
             shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
         if caller is not None:
             shards = [s for s in shards if caller.lower() in (s.get("caller_node_id") or "").lower()]
+        if model is not None:
+            model_lower = model.lower()
+            shards = [s for s in shards if model_lower in (s.get("model_name") or "").lower()]
         if layer_start is not None:
             shards = [s for s in shards if (s.get("layer_start") or 0) >= layer_start]
         if layer_end is not None:
