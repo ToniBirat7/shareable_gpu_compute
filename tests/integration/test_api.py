@@ -139,6 +139,20 @@ async def test_prometheus_p95_latency_gauge(client):
     assert "dscp_shard_history_count 1" in body
 
 
+async def test_prometheus_inference_p99_latency_gauge(client):
+    """dscp_inference_p99_latency_ms emitted when inference ring buffer has jobs."""
+    from daemon.api.server import _state
+
+    resp = await client.get("/metrics/prometheus")
+    assert "dscp_inference_p99_latency_ms" not in resp.text
+
+    for lat in [100.0, 200.0, 300.0, 400.0, 500.0]:
+        _state.inference_history.append({"latency_ms": lat})
+    resp2 = await client.get("/metrics/prometheus")
+    assert resp2.status_code == 200
+    assert "dscp_inference_p99_latency_ms" in resp2.text
+
+
 async def test_prometheus_rate_limit_enabled_gauge(client):
     """dscp_rate_limit_enabled is 0 with no rate limiter, 1 when active."""
     from daemon.api.server import RateLimiter, _state
