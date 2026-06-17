@@ -25,6 +25,7 @@ def _no_model_env(monkeypatch):
     _state.active_tasks = 0
     _state.max_concurrent_tasks = 0
     _state.min_peers = 0
+    _state.inference_timeout_s = 30.0
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
     _state.remote_peers = []
@@ -35,6 +36,7 @@ def _no_model_env(monkeypatch):
     _state.active_tasks = 0
     _state.max_concurrent_tasks = 0
     _state.min_peers = 0
+    _state.inference_timeout_s = 30.0
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
     _state.remote_peers = []
@@ -534,6 +536,33 @@ async def test_config_schema_returns_patchable_fields(client):
     assert fields["min_peers"]["minimum"] == 0
     assert "enum" in fields["log_level"]
     assert "current" in fields["max_requests_per_minute"]
+
+
+async def test_config_schema_includes_inference_timeout(client):
+    """GET /config/schema includes inference_timeout_s with current live value."""
+    resp = await client.get("/config/schema")
+    assert resp.status_code == 200
+    fields = {f["name"]: f for f in resp.json()["fields"]}
+    assert "inference_timeout_s" in fields
+    assert fields["inference_timeout_s"]["type"] == "number"
+    assert fields["inference_timeout_s"]["current"] == 30.0
+
+
+async def test_patch_config_inference_timeout(client):
+    """PATCH /config with inference_timeout_s updates _state.inference_timeout_s live."""
+    from daemon.api.server import _state
+
+    resp = await client.patch("/config", json={"inference_timeout_s": 60.0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["inference_timeout_s"] == 60.0
+    assert _state.inference_timeout_s == 60.0
+
+
+async def test_patch_config_inference_timeout_invalid(client):
+    """PATCH /config with inference_timeout_s <= 0 returns 422."""
+    resp = await client.patch("/config", json={"inference_timeout_s": 0.0})
+    assert resp.status_code == 422
 
 
 async def test_inference_waiting_for_peers_returns_503(client):

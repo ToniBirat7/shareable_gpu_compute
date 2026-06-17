@@ -73,6 +73,7 @@ class ConfigPatch(BaseModel):
     log_level: str | None = None
     min_peers: int | None = Field(default=None, ge=0)
     rate_limit_enabled: bool | None = None
+    inference_timeout_s: float | None = Field(default=None, gt=0)
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +98,8 @@ class AppState:
     readiness: str = "starting"
     # Live-patchable min_peers (mirrors cfg.min_peers at startup)
     min_peers: int = 0
+    # Live-patchable inference timeout in seconds (mirrors cfg.inference_timeout_s at startup)
+    inference_timeout_s: float = 30.0
     # Ring buffer: last 100 completed inference jobs (newest last)
     inference_history: Any = None
     # Shard execution counters (updated by POST /shard)
@@ -126,6 +129,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _state.rate_limiter = RateLimiter(cfg.max_requests_per_minute)
     _state.max_concurrent_tasks = cfg.max_concurrent_tasks
     _state.min_peers = cfg.min_peers
+    _state.inference_timeout_s = cfg.inference_timeout_s
     _state.api_url = f"http://0.0.0.0:{cfg.api_port}"
     _state.shutdown_event = asyncio.Event()
 
@@ -1042,7 +1046,7 @@ def create_app() -> FastAPI:
             "max_vram_gb": cfg.max_vram_gb,
             "max_requests_per_minute": rl_max,
             "max_concurrent_tasks": _state.max_concurrent_tasks,
-            "inference_timeout_s": cfg.inference_timeout_s,
+            "inference_timeout_s": _state.inference_timeout_s,
             "min_peers": _state.min_peers,
             "price_per_gpu_second": cfg.price_per_gpu_second,
             "log_level": cfg.log_level,
@@ -1075,6 +1079,9 @@ def create_app() -> FastAPI:
         if patch.min_peers is not None:
             _state.min_peers = patch.min_peers
             logger.info("min_peers updated to %d", _state.min_peers)
+        if patch.inference_timeout_s is not None:
+            _state.inference_timeout_s = patch.inference_timeout_s
+            logger.info("inference_timeout_s updated to %.1f", _state.inference_timeout_s)
 
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         return {
@@ -1083,6 +1090,7 @@ def create_app() -> FastAPI:
             "max_concurrent_tasks": _state.max_concurrent_tasks,
             "min_peers": _state.min_peers,
             "log_level": logging.getLevelName(logging.getLogger().level),
+            "inference_timeout_s": _state.inference_timeout_s,
         }
 
     @app.get("/config/schema")
@@ -1124,6 +1132,13 @@ def create_app() -> FastAPI:
                     "type": "boolean",
                     "description": "Enable or disable per-caller rate limiting (true = enforce, false = disable)",
                     "current": _state.rate_limiter is not None,
+                },
+                {
+                    "name": "inference_timeout_s",
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Per-request inference timeout in seconds (applies to /inference and /shard)",
+                    "current": _state.inference_timeout_s,
                 },
             ]
         }
@@ -1208,12 +1223,12 @@ def create_app() -> FastAPI:
                     peers,
                     local_node_id=cfg.node_id,
                 ),
-                timeout=cfg.inference_timeout_s,
+                timeout=_state.inference_timeout_s,
             )
         except TimeoutError:
             raise HTTPException(  # noqa: B904
                 status_code=504,
-                detail=f"Inference timeout after {cfg.inference_timeout_s}s",
+                detail=f"Inference timeout after {_state.inference_timeout_s}s",
             )
         finally:
             _state.active_tasks -= 1
@@ -1386,12 +1401,12 @@ def create_app() -> FastAPI:
         try:
             result = await asyncio.wait_for(
                 run_shard(req, _state.model, cfg.node_id),
-                timeout=cfg.inference_timeout_s,
+                timeout=_state.inference_timeout_s,
             )
         except TimeoutError:
             raise HTTPException(  # noqa: B904
                 status_code=504,
-                detail=f"Shard timeout after {cfg.inference_timeout_s}s",
+                detail=f"Shard timeout after {_state.inference_timeout_s}s",
             )
         finally:
             _state.active_tasks -= 1
