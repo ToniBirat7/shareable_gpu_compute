@@ -2733,6 +2733,21 @@ async def test_network_summary_active_tasks(client):
     assert data["active_tasks"] == 3
 
 
+# ── Sprint 172: Prometheus dscp_price_per_gpu_second gauge ───────────────────
+
+
+async def test_prometheus_price_per_gpu_second_gauge(client):
+    """GET /metrics/prometheus includes dscp_price_per_gpu_second gauge."""
+    from daemon.api.server import _state
+
+    _state.price_per_gpu_second = 0.0025
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    text = resp.text
+    assert "dscp_price_per_gpu_second" in text
+    assert "0.0025" in text
+
+
 async def test_tracker_scores_swarm_avg_fields(client):
     """GET /tracker/scores includes swarm_avg_latency_ms and swarm_avg_reliability."""
     from daemon.api.server import _state
