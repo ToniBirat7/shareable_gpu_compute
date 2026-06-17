@@ -2578,3 +2578,27 @@ async def test_shard_history_by_caller_p99(client):
     assert row["caller_node_id"] == "node-a"
     assert row["p99_latency_ms"] is not None
     assert row["p95_latency_ms"] is not None
+
+
+# ── Sprint 150: GET /network/summary inference_p95_latency_ms ─────────────────
+
+
+async def test_network_summary_inference_p95(client):
+    """GET /network/summary includes inference_p95_latency_ms from ring buffer."""
+    from daemon.api.server import _state
+
+    for ms in [50.0, 60.0, 70.0, 80.0, 200.0]:
+        _state.inference_history.append({"model_name": "m", "latency_ms": ms})
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["inference_p95_latency_ms"] is not None
+    assert data["inference_p95_latency_ms"] >= 80.0
+
+
+async def test_network_summary_inference_p95_none_when_empty(client):
+    """GET /network/summary returns inference_p95_latency_ms=None when no history."""
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["inference_p95_latency_ms"] is None
