@@ -526,6 +526,12 @@ def create_app() -> FastAPI:
                 "# HELP dscp_inference_p99_latency_ms 99th-percentile inference latency (ring buffer)",
                 "# TYPE dscp_inference_p99_latency_ms gauge",
                 f"dscp_inference_p99_latency_ms {round(p99_val, 1)}",
+                "# HELP dscp_inference_min_latency_ms Minimum inference latency in ring buffer",
+                "# TYPE dscp_inference_min_latency_ms gauge",
+                f"dscp_inference_min_latency_ms {round(hist_latencies[0], 1)}",
+                "# HELP dscp_inference_max_latency_ms Maximum inference latency in ring buffer",
+                "# TYPE dscp_inference_max_latency_ms gauge",
+                f"dscp_inference_max_latency_ms {round(hist_latencies[-1], 1)}",
             ]
         if shard_lats_sorted:
             shard_p50 = shard_lats_sorted[min(int(_sn * 0.50), _sn - 1)]
@@ -541,6 +547,12 @@ def create_app() -> FastAPI:
                 "# HELP dscp_shard_p99_latency_ms 99th-percentile shard execution latency (ring buffer)",
                 "# TYPE dscp_shard_p99_latency_ms gauge",
                 f"dscp_shard_p99_latency_ms {round(shard_p99, 1)}",
+                "# HELP dscp_shard_min_latency_ms Minimum shard execution latency in ring buffer",
+                "# TYPE dscp_shard_min_latency_ms gauge",
+                f"dscp_shard_min_latency_ms {round(shard_lats_sorted[0], 1)}",
+                "# HELP dscp_shard_max_latency_ms Maximum shard execution latency in ring buffer",
+                "# TYPE dscp_shard_max_latency_ms gauge",
+                f"dscp_shard_max_latency_ms {round(shard_lats_sorted[-1], 1)}",
             ]
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 

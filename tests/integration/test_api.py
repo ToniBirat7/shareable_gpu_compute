@@ -5835,3 +5835,31 @@ async def test_prometheus_active_callers_gauge(client) -> None:
     resp = await client.get("/metrics/prometheus")
     assert resp.status_code == 200
     assert "dscp_active_callers" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_prometheus_inference_min_max_latency_gauges(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "completed_at": 1.0})
+    _state.inference_history.append({"latency_ms": 90.0, "model_name": "m", "status": "ok", "completed_at": 2.0})
+
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    text = resp.text
+    assert "dscp_inference_min_latency_ms 10.0" in text
+    assert "dscp_inference_max_latency_ms 90.0" in text
+
+
+@pytest.mark.asyncio
+async def test_prometheus_shard_min_max_latency_gauges(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"latency_ms": 5.0, "completed_at": 1.0})
+    _state.shard_history.append({"latency_ms": 55.0, "completed_at": 2.0})
+
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    text = resp.text
+    assert "dscp_shard_min_latency_ms 5.0" in text
+    assert "dscp_shard_max_latency_ms 55.0" in text
