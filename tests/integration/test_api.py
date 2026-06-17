@@ -2631,3 +2631,41 @@ async def test_peers_min_reliability_filter(client):
     data = resp.json()
     assert data["count"] == 1
     assert data["peers"][0]["node_id"] == "good"
+
+
+# ── Sprint 152: by-hour endpoints p99_latency_ms ─────────────────────────────
+
+
+async def test_inference_history_by_hour_p99(client):
+    """GET /inference/history/by-hour includes p99_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    base_ts = 1700000000.0
+    for i in range(10):
+        _state.inference_history.append({
+            "model_name": "m", "latency_ms": float(10 + i * 10), "completed_at": base_ts + i
+        })
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 1
+    bucket = data["hours"][0]
+    assert bucket["p99_latency_ms"] is not None
+    assert bucket["p95_latency_ms"] is not None
+
+
+async def test_shard_history_by_hour_p99(client):
+    """GET /shard/history/by-hour includes p95_latency_ms + p99_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    base_ts = 1700000000.0
+    for i in range(5):
+        _state.shard_history.append({
+            "caller_node_id": "c", "latency_ms": float(20 + i * 5), "completed_at": base_ts + i
+        })
+    resp = await client.get("/shard/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    bucket = data["hours"][0]
+    assert bucket["p95_latency_ms"] is not None
+    assert bucket["p99_latency_ms"] is not None
