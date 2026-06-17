@@ -802,6 +802,7 @@ def create_app() -> FastAPI:
         shard_p95 = round(shard_lats[min(int(_sl * 0.95), _sl - 1)], 1) if _sl else None
         rl_enabled = _state.rate_limiter is not None
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
+        active_callers = len(_state.rate_limiter.all_callers()) if _state.rate_limiter else 0
         return {
             "version": _VERSION,
             "node_id": cfg.node_id,
@@ -815,6 +816,7 @@ def create_app() -> FastAPI:
             "min_peers": _state.min_peers,
             "rate_limit_enabled": rl_enabled,
             "rate_limit_max": rl_max,
+            "active_callers": active_callers,
             "peer_count": len(_state.remote_peers),
             "tracker_node_count": tracker_count,
             "shard_count": _state.shard_count,

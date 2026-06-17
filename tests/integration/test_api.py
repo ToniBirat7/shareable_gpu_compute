@@ -1412,6 +1412,37 @@ async def test_diagnostics_includes_inference_timeout(client):
     assert data["inference_timeout_s"] == 45.0
 
 
+async def test_diagnostics_active_callers_zero_without_rate_limiter(client):
+    """GET /diagnostics returns active_callers=0 when rate_limiter is None."""
+    from daemon.api.server import _state
+
+    _state.rate_limiter = None
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "active_callers" in data
+    assert data["active_callers"] == 0
+
+
+async def test_diagnostics_active_callers_with_rate_limiter(client):
+    """GET /diagnostics returns active_callers count from RateLimiter.all_callers()."""
+    from daemon.api.server import _state
+    from daemon.api.rate_limiter import RateLimiter
+
+    rl = RateLimiter(100)
+    rl.is_allowed("node-1")
+    rl.is_allowed("node-2")
+    orig = _state.rate_limiter
+    _state.rate_limiter = rl
+    try:
+        resp = await client.get("/diagnostics")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["active_callers"] == 2
+    finally:
+        _state.rate_limiter = orig
+
+
 async def test_inference_stats_empty(client):
     """GET /inference/stats returns zero counts when ring buffer is empty."""
     resp = await client.get("/inference/stats")
