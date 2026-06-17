@@ -64,8 +64,19 @@ def _status(args: argparse.Namespace) -> None:
 
 
 def _peers(args: argparse.Namespace) -> None:
+    peer_params: dict[str, Any] = {}
+    if getattr(args, "min_vram", None) is not None:
+        peer_params["min_vram"] = args.min_vram
+    if getattr(args, "max_latency", None) is not None:
+        peer_params["max_latency"] = args.max_latency
+    if getattr(args, "max_failures", None) is not None:
+        peer_params["max_failures"] = args.max_failures
+    if getattr(args, "min_reliability", None) is not None:
+        peer_params["min_reliability"] = args.min_reliability
+    if getattr(args, "sort", None) is not None:
+        peer_params["sort"] = args.sort
     try:
-        data = httpx.get(f"{_base(args)}/peers", timeout=_TIMEOUT).raise_for_status().json()
+        data = httpx.get(f"{_base(args)}/peers", params=peer_params or None, timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
         _die(str(exc))
     print(f"peers: {data['count']}")
@@ -1065,7 +1076,12 @@ def main() -> None:
     p_net_peers.add_argument("--limit", type=int, default=None, metavar="N", help="Cap results to N peers")
     p_peers_sum = sub.add_parser("peers-summary", help="Compact peer fleet overview: count, avg VRAM, best/worst peer, degraded count")
     p_peers_sum.add_argument("--degraded-threshold", type=float, default=None, dest="degraded_threshold", metavar="R", help="Reliability below R counts as degraded (default 0.8)")
-    sub.add_parser("peers", help="List peers discovered via DHT")
+    p_peers_list = sub.add_parser("peers", help="List peers discovered via DHT")
+    p_peers_list.add_argument("--min-vram", dest="min_vram", type=float, default=None, metavar="GB", help="Only show peers with vram_free_gb >= GB")
+    p_peers_list.add_argument("--max-latency", dest="max_latency", type=float, default=None, metavar="MS", help="Only show peers with avg_latency_ms <= MS")
+    p_peers_list.add_argument("--max-failures", dest="max_failures", type=int, default=None, metavar="N", help="Only show peers with failure count <= N")
+    p_peers_list.add_argument("--min-reliability", dest="min_reliability", type=float, default=None, metavar="R", help="Only show peers with reliability >= R")
+    p_peers_list.add_argument("--sort", default=None, choices=["routing_score", "vram", "latency"], help="Sort order (default: routing_score desc)")
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
     sub.add_parser("models", help="List supported models and load status")
     sub.add_parser("credits", help="Show earned DSCP credits and ledger statement")

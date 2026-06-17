@@ -1356,3 +1356,19 @@ def test_shard_history_list_passes_sort():
         _run("shard-history", "--sort", "latency_asc")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("sort") == "latency_asc"
+
+
+def test_peers_passes_filters():
+    with patch("httpx.get", return_value=_mock_response({"count": 0, "peers": []})) as mock_get:
+        _run("peers", "--min-vram", "4.0", "--max-latency", "200", "--sort", "vram")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("min_vram") == 4.0
+    assert passed_params.get("max_latency") == 200.0
+    assert passed_params.get("sort") == "vram"
+
+
+def test_peers_no_filters_no_params():
+    with patch("httpx.get", return_value=_mock_response({"count": 0, "peers": []})) as mock_get:
+        _run("peers")
+    passed_params = mock_get.call_args[1].get("params")
+    assert not passed_params
