@@ -451,6 +451,8 @@ def _history(args: argparse.Namespace) -> None:
             by_node_params["sort"] = args.sort
         if getattr(args, "since", None) is not None:
             by_node_params["since"] = args.since
+        if getattr(args, "model", None) is not None:
+            by_node_params["model"] = args.model
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-node", params=by_node_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
