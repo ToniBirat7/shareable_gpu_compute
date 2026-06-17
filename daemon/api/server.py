@@ -1104,6 +1104,35 @@ def create_app() -> FastAPI:
         rows.sort(key=lambda r: r["count"], reverse=True)
         return {"nodes": len(rows), "rows": rows}
 
+    @app.get("/inference/history/by-caller")
+    async def inference_history_by_caller(min_count: int | None = None) -> dict[str, Any]:
+        """Group ring buffer jobs by caller_node_id. Count + avg/p95 latency per caller.
+        ?min_count=N suppresses callers with fewer than N jobs."""
+        caller_map: dict[str, dict[str, Any]] = {}
+        for j in _state.inference_history:
+            cid = j.get("caller_node_id") or "anonymous"
+            if cid not in caller_map:
+                caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": []}
+            caller_map[cid]["count"] += 1
+            if "latency_ms" in j:
+                caller_map[cid]["latencies"].append(j["latency_ms"])
+        rows = []
+        for entry in caller_map.values():
+            if min_count is not None and entry["count"] < min_count:
+                continue
+            lats = sorted(entry["latencies"])
+            _n = len(lats)
+            rows.append({
+                "caller_node_id": entry["caller_node_id"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+                "min_latency_ms": round(lats[0], 1) if _n else None,
+                "max_latency_ms": round(lats[-1], 1) if _n else None,
+            })
+        rows.sort(key=lambda r: r["count"], reverse=True)
+        return {"callers": len(rows), "rows": rows}
+
     @app.get("/inference/history/by-status")
     async def inference_history_by_status() -> dict[str, Any]:
         """Count ring buffer jobs grouped by spot-check status (passed/failed/unchecked), with avg latency per bucket."""

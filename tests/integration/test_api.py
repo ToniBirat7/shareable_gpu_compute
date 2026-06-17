@@ -2413,6 +2413,39 @@ async def test_shard_history_by_hour_hours_filter(client):
 # ── Sprint 106: GET /inference/history/by-status ─────────────────────────────
 
 
+async def test_inference_history_by_caller(client):
+    """GET /inference/history/by-caller groups jobs by caller_node_id."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "node-x", "latency_ms": 40.0})
+    _state.inference_history.append({"caller_node_id": "node-x", "latency_ms": 60.0})
+    _state.inference_history.append({"caller_node_id": "node-y", "latency_ms": 80.0})
+
+    resp = await client.get("/inference/history/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 2
+    rows = {r["caller_node_id"]: r for r in data["rows"]}
+    assert rows["node-x"]["count"] == 2
+    assert rows["node-x"]["avg_latency_ms"] == 50.0
+    assert rows["node-y"]["count"] == 1
+
+
+async def test_inference_history_by_caller_min_count(client):
+    """GET /inference/history/by-caller?min_count=2 suppresses low-count callers."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "a"})
+    _state.inference_history.append({"caller_node_id": "a"})
+    _state.inference_history.append({"caller_node_id": "b"})
+
+    resp = await client.get("/inference/history/by-caller", params={"min_count": 2})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 1
+    assert data["rows"][0]["caller_node_id"] == "a"
+
+
 async def test_inference_history_by_status(client):
     """GET /inference/history/by-status counts jobs by spot_check_passed status."""
     from daemon.api.server import _state
