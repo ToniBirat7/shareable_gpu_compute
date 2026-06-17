@@ -413,6 +413,18 @@ def _tracker(args: argparse.Namespace) -> None:
         )
 
 
+def _network_health(args: argparse.Namespace) -> None:
+    try:
+        data = httpx.get(f"{_base(args)}/network/health", timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    status = data.get("status", "?")
+    print(f"status        : {status}")
+    print(f"readiness     : {data.get('readiness', '?')}")
+    print(f"peers         : {data.get('peer_count', 0)} / min {data.get('min_peers', 0)}")
+    print(f"peers met     : {data.get('peers_met', False)}")
+
+
 def _network(args: argparse.Namespace) -> None:
     try:
         data = httpx.get(f"{_base(args)}/network/summary", timeout=_TIMEOUT).raise_for_status().json()
@@ -745,6 +757,7 @@ def main() -> None:
     sub.add_parser("status", help="Show node health and hardware info")
     sub.add_parser("version", help="Show daemon version and build info")
     sub.add_parser("network", help="Swarm-centric summary: peers, scores, network readiness")
+    sub.add_parser("network-health", help="Single-call swarm health verdict: ok/degraded/offline")
     sub.add_parser("peers", help="List peers discovered via DHT")
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
     sub.add_parser("models", help="List supported models and load status")
@@ -854,6 +867,7 @@ def main() -> None:
         "status": _status,
         "version": _version,
         "network": _network,
+        "network-health": _network_health,
         "peers": _peers,
         "metrics": _metrics,
         "models": _models,

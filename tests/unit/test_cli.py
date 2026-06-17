@@ -452,6 +452,16 @@ def test_shard_stats_prints_result():
     assert "120.5" in out
 
 
+def test_network_health_prints_status():
+    data = {"status": "ok", "readiness": "ready", "peer_count": 2, "min_peers": 1, "peers_met": True}
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("network-health")
+    assert "ok" in out
+    assert "ready" in out
+    url = mock_get.call_args[0][0]
+    assert "/network/health" in url
+
+
 def test_shard_stats_by_layer_flag():
     data = {
         "ranges": 1,
