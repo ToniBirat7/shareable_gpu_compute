@@ -1541,6 +1541,25 @@ async def test_shard_history_caller_filter(client):
     assert shard_ids == {"s-alpha", "s-alpha2"}
 
 
+# ── Sprint 119: GET /inference/history ?caller= filter ───────────────────────
+
+
+async def test_inference_history_caller_filter(client):
+    """GET /inference/history?caller=node-alpha returns only jobs with matching caller_node_id."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "caller_node_id": "node-alpha", "latency_ms": 100.0})
+    _state.inference_history.append({"job_id": "j2", "caller_node_id": "node-beta", "latency_ms": 90.0})
+    _state.inference_history.append({"job_id": "j3", "caller_node_id": "node-alpha-2", "latency_ms": 80.0})
+
+    resp = await client.get("/inference/history", params={"caller": "alpha"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    ids = {j["job_id"] for j in data["jobs"]}
+    assert ids == {"j1", "j3"}
+
+
 # ── Sprint 88: GET /peers ?min_vram= filter ──────────────────────────────────
 
 

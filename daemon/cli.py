@@ -298,6 +298,8 @@ def _history(args: argparse.Namespace) -> None:
         params["status"] = args.status
     if getattr(args, "node_path", None) is not None:
         params["node_path"] = args.node_path
+    if getattr(args, "caller", None) is not None:
+        params["caller"] = args.caller
     try:
         data = (
             httpx.get(f"{_base(args)}/inference/history", params=params, timeout=_TIMEOUT)
@@ -642,6 +644,7 @@ def main() -> None:
     p_hist.add_argument("--by-status", action="store_true", dest="by_status", help="Show job counts grouped by spot-check status (passed/failed/unchecked)")
     p_hist.add_argument("--by-node", action="store_true", dest="by_node", help="Show job counts grouped by pipeline node_id (from node_path)")
     p_hist.add_argument("--node-path", dest="node_path", default=None, metavar="SUBSTR", help="Filter jobs where node_path contains this substring")
+    p_hist.add_argument("--caller", dest="caller", default=None, metavar="SUBSTR", help="Filter jobs by caller_node_id substring (case-insensitive)")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")
     p_rl.add_argument("--caller", default=None, help="Show usage for a specific caller (node_id or ip:...)")
