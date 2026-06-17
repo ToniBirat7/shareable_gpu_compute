@@ -2670,6 +2670,30 @@ async def test_diagnostics_shard_p95_none_when_empty(client):
 # ── Sprint 166: GET /metrics adds min_peers + inference_timeout_s ─────────────
 
 
+# ── Sprint 167: GET /tracker/scores swarm_avg_latency_ms + swarm_avg_reliability
+
+
+async def test_tracker_scores_swarm_avg_fields(client):
+    """GET /tracker/scores includes swarm_avg_latency_ms and swarm_avg_reliability."""
+    from daemon.api.server import _state
+
+    mock_disp = MagicMock()
+    mock_disp.tracker.dump.return_value = [
+        {"node_id": "a", "reliability": 1.0, "avg_latency_ms": 40.0, "failures": 0, "sample_count": 5},
+        {"node_id": "b", "reliability": 0.6, "avg_latency_ms": 80.0, "failures": 2, "sample_count": 5},
+    ]
+    orig = _state.dispatcher
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/tracker/scores")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["swarm_avg_latency_ms"] == 60.0
+        assert data["swarm_avg_reliability"] == 0.8
+    finally:
+        _state.dispatcher = orig
+
+
 async def test_metrics_includes_min_peers_and_timeout(client):
     """GET /metrics includes min_peers and inference_timeout_s from live _state."""
     from daemon.api.server import _state

@@ -578,7 +578,7 @@ def create_app() -> FastAPI:
         if sort not in ("reliability", "latency", "failures"):
             raise HTTPException(status_code=422, detail="sort must be one of: reliability, latency, failures")
         if _state.dispatcher is None:
-            return {"count": 0, "nodes": [], "best_node": None, "worst_node": None}
+            return {"count": 0, "nodes": [], "best_node": None, "worst_node": None, "swarm_avg_latency_ms": None, "swarm_avg_reliability": None}
         rows = _state.dispatcher.tracker.dump()
         if min_reliability is not None:
             rows = [r for r in rows if (r.get("reliability") or 0.0) >= min_reliability]
@@ -595,7 +595,18 @@ def create_app() -> FastAPI:
         rel_rows = [r for r in rows if r.get("reliability") is not None]
         best_node = max(rel_rows, key=lambda r: r["reliability"])["node_id"] if rel_rows else None
         worst_node = min(rel_rows, key=lambda r: r["reliability"])["node_id"] if rel_rows else None
-        return {"count": len(rows), "nodes": rows, "best_node": best_node, "worst_node": worst_node}
+        lat_vals = [r["avg_latency_ms"] for r in rows if r.get("avg_latency_ms") is not None]
+        swarm_avg_latency = round(sum(lat_vals) / len(lat_vals), 1) if lat_vals else None
+        avg_rel_vals = [r["reliability"] for r in rel_rows]
+        swarm_avg_reliability = round(sum(avg_rel_vals) / len(avg_rel_vals), 4) if avg_rel_vals else None
+        return {
+            "count": len(rows),
+            "nodes": rows,
+            "best_node": best_node,
+            "worst_node": worst_node,
+            "swarm_avg_latency_ms": swarm_avg_latency,
+            "swarm_avg_reliability": swarm_avg_reliability,
+        }
 
     @app.get("/shard/stats")
     async def shard_stats() -> dict[str, Any]:
