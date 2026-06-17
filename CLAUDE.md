@@ -282,9 +282,16 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 113: GET /version adds git_commit field (subprocess git rev-parse --short HEAD, "unknown" fallback); dscp version shows commit; 1 test
 - Sprint 114: GET /shard/history/by-caller (count + avg/p95 latency grouped by caller_node_id, sorted by count desc) + dscp shard-history --by-caller; 3 tests
 - Quality: 248 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 115: CLAUDE.md docs update (Sprints 100-114, API surface, Gotchas)
+- Sprint 116: GET /inference/history/by-node (count + avg latency grouped by pipeline node_id from node_path list) + dscp history --by-node; 3 tests
+- Sprint 117: GET /shard/stats adds recent_p99_latency_ms; Prometheus adds dscp_shard_p99_latency_ms (conditional); dscp shard-stats shows p99; 2 tests
+- Sprint 118: GET /network/summary adds swarm_avg_latency_ms + swarm_avg_reliability (mean across tracked peers); dscp network shows swarm stats; 2 tests
+- Sprint 119: GET /inference/history ?caller= filter (caller_node_id substring, case-insensitive); dscp history --caller; 1 test
+- Sprint 120: GET /inference/history/by-hour ?hours=N window filter (last N hours relative to most recent job); dscp history --hours; 1 test
+- Quality: 255 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 145+ local commits to origin/master (requires user approval)
+- Push 155+ local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
@@ -305,15 +312,16 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `PATCH /config` — live-update max_requests_per_minute (ge=1), max_concurrent_tasks (ge=0), min_peers (ge=0), log_level, rate_limit_enabled
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
-- `GET /shard/stats` — total shards served + all-time avg + recent_avg_latency_ms + recent_p95_latency_ms + recent_window
+- `GET /shard/stats` — total shards served + all-time avg + recent_avg_latency_ms + recent_p95_latency_ms + recent_p99_latency_ms + recent_window
 - `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, ?layer_start=N, ?layer_end=N, newest first)
 - `GET /shard/history/by-caller` — count + avg/p95 latency grouped by caller_node_id (sorted by count desc)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs, min_peers, rate_limit_enabled, rate_limit_max)
-- `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready flag
-- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, newest first)
-- `GET /inference/history/by-hour` — time-series: job count + avg/p95 latency grouped by hour bucket (unix ts floored to 3600s), oldest-first
+- `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready, swarm_avg_latency_ms, swarm_avg_reliability
+- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, ?caller=SUBSTR, newest first)
+- `GET /inference/history/by-hour` — time-series: job count + avg/p95 latency grouped by hour bucket; ?hours=N limits to last N hours
 - `GET /inference/history/by-model` — count + avg/p95 latency grouped by model name (sorted by count desc)
+- `GET /inference/history/by-node` — count + avg latency grouped by pipeline node_id from node_path (sorted by count desc)
 - `GET /inference/history/by-status` — count grouped by spot-check status (passed/failed/unchecked)
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
@@ -351,9 +359,12 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Pydantic models used as FastAPI body params must be module-level — inner-function models get misclassified as query params (hit in Sprint 31 with ConfigPatch).
 - `_timeout_aiter()` uses `asyncio.timeout()` (Python 3.11+); raises `TimeoutError` (not `asyncio.TimeoutError` directly) — caught by `except Exception` in dispatch_stream fallback.
 - `GET /tracker/scores ?max_latency=` keeps only nodes where `avg_latency_ms` is not None AND <= threshold — nodes with no latency data are excluded (mirrors `?max_latency=` on /peers).
-- `GET /shard/history/by-caller` registered before `GET /shard/history` (literal before param); `GET /inference/history/by-model`, `by-status`, `by-hour` all registered before `/{job_id}`.
+- `GET /shard/history/by-caller` registered before `GET /shard/history` (literal before param); `GET /inference/history/by-model`, `by-status`, `by-hour`, `by-node` all registered before `/{job_id}`.
 - `/shard/history/by-caller` and `/inference/history/by-model` use `sorted()` on latencies before p95 calc — list is sorted in-place variable, not the original accumulator.
 - `GET /version` git_commit: subprocess fallback to `"unknown"` on any exception (git not available in container without `.git` dir).
+- `GET /inference/history/by-node` counts a job once per node_id in node_path — a job with 2 nodes increments both node counts; avg_latency is the inference job latency, not per-node shard latency.
+- `GET /inference/history/by-hour ?hours=N` computes cutoff relative to the most-recent job's completed_at (not wall clock) — tests can inject arbitrary timestamps and still get deterministic windowing.
+- `GET /network/summary` swarm_avg_latency_ms/swarm_avg_reliability: None when no peers have tracker history (freshly discovered peers with no measurements are excluded).
 
 ## Compaction Rules
 When compacting, always preserve: full list of modified files, failing test output,
