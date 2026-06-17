@@ -6891,3 +6891,35 @@ async def test_shard_by_hour_model_count(client) -> None:
     resp2 = await client.get("/shard/stats/by-hour")
     assert resp2.status_code == 200
     assert resp2.json()["hours"][0]["model_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_status_caller_model_count(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "caller_node_id": "a", "model_name": "m1", "latency_ms": 10.0})
+    _state.inference_history.append({"spot_check_passed": True, "caller_node_id": "b", "model_name": "m2", "latency_ms": 20.0})
+    _state.inference_history.append({"spot_check_passed": False, "caller_node_id": "a", "model_name": "m1", "latency_ms": 30.0})
+
+    resp = await client.get("/inference/stats/by-status")
+    assert resp.status_code == 200
+    rows = {r["status"]: r for r in resp.json()["rows"]}
+    assert rows["passed"]["caller_count"] == 2
+    assert rows["passed"]["model_count"] == 2
+    assert rows["failed"]["caller_count"] == 1
+    assert rows["failed"]["model_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_status_caller_model_count(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": None, "caller_node_id": "x", "model_name": "mx", "latency_ms": 5.0})
+    _state.inference_history.append({"spot_check_passed": None, "caller_node_id": "y", "model_name": "my", "latency_ms": 7.0})
+
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["caller_count_unchecked"] == 2
+    assert data["model_count_unchecked"] == 2
+    assert data["caller_count_passed"] == 0
