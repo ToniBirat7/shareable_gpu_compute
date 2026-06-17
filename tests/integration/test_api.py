@@ -6545,3 +6545,18 @@ async def test_diagnostics_top_caller(client) -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["top_caller"] == "alice"
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_top_model_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"caller_node_id": "alice", "model_name": "llama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"caller_node_id": "alice", "model_name": "tiny", "latency_ms": 20.0, "completed_at": 2.0})
+    _state.shard_history.append({"caller_node_id": "bob", "model_name": "llama", "latency_ms": 30.0, "completed_at": 3.0})
+
+    resp = await client.get("/shard/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["top_caller"] == "alice"
+    assert data["top_model"] == "llama"

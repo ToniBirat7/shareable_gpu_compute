@@ -1034,6 +1034,15 @@ def create_app() -> FastAPI:
         p95 = round(recent[min(int(_n * 0.95), _n - 1)], 1) if _n else None
         p99 = round(recent[min(int(_n * 0.99), _n - 1)], 1) if _n else None
         caller_count = len({s.get("caller_node_id") for s in ring if s.get("caller_node_id")})
+        ss_model_counts: dict[str, int] = {}
+        ss_caller_counts: dict[str, int] = {}
+        for s in ring:
+            mn = s.get("model_name") or "unknown"
+            ss_model_counts[mn] = ss_model_counts.get(mn, 0) + 1
+            cid = s.get("caller_node_id") or "anonymous"
+            ss_caller_counts[cid] = ss_caller_counts.get(cid, 0) + 1
+        ss_top_model = max(ss_model_counts, key=lambda m: ss_model_counts[m]) if ss_model_counts else None
+        ss_top_caller = max(ss_caller_counts, key=lambda c: ss_caller_counts[c]) if ss_caller_counts else None
         return {
             "total_shards_served": _state.shard_count,
             "avg_latency_ms": avg,
@@ -1046,6 +1055,8 @@ def create_app() -> FastAPI:
             "recent_p99_latency_ms": p99,
             "recent_window": _n,
             "caller_count": caller_count,
+            "top_model": ss_top_model,
+            "top_caller": ss_top_caller,
             "model_filter": model,
             "caller_filter": caller,
             "since": since,
