@@ -4617,3 +4617,17 @@ async def test_shard_stats_by_caller_total_latency(client):
     assert resp.status_code == 200
     rows = resp.json()["rows"]
     assert rows[0]["total_latency_ms"] == 100.0
+
+
+# ── Sprint 254: GET /shard/stats/by-layer adds total_latency_ms ──────────────
+async def test_shard_stats_by_layer_total_latency(client):
+    """GET /shard/stats/by-layer includes total_latency_ms per layer range row."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"layer_start": 0, "layer_end": 5, "latency_ms": 30.0, "completed_at": 1.0})
+    _state.shard_history.append({"layer_start": 0, "layer_end": 5, "latency_ms": 70.0, "completed_at": 2.0})
+    resp = await client.get("/shard/stats/by-layer")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert len(rows) == 1
+    assert rows[0]["total_latency_ms"] == 100.0
