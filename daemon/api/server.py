@@ -473,7 +473,7 @@ def create_app() -> FastAPI:
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
     @app.get("/peers")
-    async def peers(cfg: Settings = Depends(get_settings), min_vram: float | None = None, max_latency: float | None = None, max_failures: int | None = None, sort: str = "routing_score") -> dict[str, Any]:
+    async def peers(cfg: Settings = Depends(get_settings), min_vram: float | None = None, max_latency: float | None = None, max_failures: int | None = None, min_reliability: float | None = None, sort: str = "routing_score") -> dict[str, Any]:
         peer_list = (
             await discover_peers(
                 _state.dht,
@@ -501,6 +501,8 @@ def create_app() -> FastAPI:
             peer_list = [p for p in peer_list if p.get("avg_latency_ms") is not None and p["avg_latency_ms"] <= max_latency]
         if max_failures is not None:
             peer_list = [p for p in peer_list if (p.get("failures") or 0) <= max_failures]
+        if min_reliability is not None:
+            peer_list = [p for p in peer_list if (p.get("reliability") or 0.0) >= min_reliability]
         if sort not in ("routing_score", "vram", "latency"):
             raise HTTPException(status_code=422, detail="sort must be one of: routing_score, vram, latency")
         if sort == "routing_score":

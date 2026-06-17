@@ -2602,3 +2602,32 @@ async def test_network_summary_inference_p95_none_when_empty(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["inference_p95_latency_ms"] is None
+
+
+# ── Sprint 151: GET /peers ?min_reliability= filter ───────────────────────────
+
+
+async def test_peers_min_reliability_filter(client):
+    """GET /peers?min_reliability=0.8 excludes peers below threshold."""
+    from daemon.api.server import _state
+
+    with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[
+        {"node_id": "good", "vram_free_gb": 4.0},
+        {"node_id": "bad", "vram_free_gb": 4.0},
+    ])):
+        mock_disp = MagicMock()
+        mock_disp.tracker.dump.return_value = [
+            {"node_id": "good", "failures": 0, "avg_latency_ms": 30.0, "reliability": 0.95, "sample_count": 5},
+            {"node_id": "bad", "failures": 3, "avg_latency_ms": 200.0, "reliability": 0.3, "sample_count": 5},
+        ]
+        mock_disp.tracker.score.return_value = 0.8
+        orig = _state.dispatcher
+        _state.dispatcher = mock_disp
+        try:
+            resp = await client.get("/peers", params={"min_reliability": 0.8})
+        finally:
+            _state.dispatcher = orig
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["peers"][0]["node_id"] == "good"
