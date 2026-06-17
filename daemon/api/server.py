@@ -648,6 +648,33 @@ def create_app() -> FastAPI:
             "swarm_avg_reliability": swarm_avg_reliability,
         }
 
+    @app.get("/shard/stats/summary")
+    async def shard_stats_summary() -> dict[str, Any]:
+        """One-shot shard stats summary: count, avg/p95/p99/min/max latency, top_caller, recent_window."""
+        shards = list(_state.shard_history)
+        n = len(shards)
+        latencies = sorted(s["latency_ms"] for s in shards if "latency_ms" in s)
+        _n = len(latencies)
+        avg = round(sum(latencies) / _n, 1) if _n else None
+        p95 = round(latencies[min(int(_n * 0.95), _n - 1)], 1) if _n else None
+        p99 = round(latencies[min(int(_n * 0.99), _n - 1)], 1) if _n else None
+        caller_counts: dict[str, int] = {}
+        for s in shards:
+            cid = s.get("caller_node_id") or "anonymous"
+            caller_counts[cid] = caller_counts.get(cid, 0) + 1
+        top_caller = max(caller_counts, key=lambda c: caller_counts[c]) if caller_counts else None
+        recent_window = _state.shard_count
+        return {
+            "count": n,
+            "avg_latency_ms": avg,
+            "p95_latency_ms": p95,
+            "p99_latency_ms": p99,
+            "min_latency_ms": round(latencies[0], 1) if _n else None,
+            "max_latency_ms": round(latencies[-1], 1) if _n else None,
+            "top_caller": top_caller,
+            "total_shards_served": recent_window,
+        }
+
     @app.get("/shard/stats/by-caller")
     async def shard_stats_by_caller(
         min_count: int | None = None, since: float | None = None

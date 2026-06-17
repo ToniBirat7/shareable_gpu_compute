@@ -174,6 +174,20 @@ def _peer_evict(args: argparse.Namespace) -> None:
 
 
 def _shard_stats(args: argparse.Namespace) -> None:
+    if getattr(args, "summary", False):
+        try:
+            data = httpx.get(f"{_base(args)}/shard/stats/summary", timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        print(f"count         : {data['count']}")
+        print(f"avg latency   : {_fmt_latency(data.get('avg_latency_ms'))}")
+        print(f"p95 latency   : {_fmt_latency(data.get('p95_latency_ms'))}")
+        print(f"p99 latency   : {_fmt_latency(data.get('p99_latency_ms'))}")
+        print(f"min latency   : {_fmt_latency(data.get('min_latency_ms'))}")
+        print(f"max latency   : {_fmt_latency(data.get('max_latency_ms'))}")
+        print(f"top caller    : {data.get('top_caller') or '—'}")
+        print(f"total served  : {data.get('total_shards_served', 0)}")
+        return
     if getattr(args, "by_caller", False):
         bc_params: dict[str, Any] = {}
         if getattr(args, "min_count", None) is not None:
@@ -965,6 +979,7 @@ def main() -> None:
     )
 
     p_shard_stats = sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
+    p_shard_stats.add_argument("--summary", action="store_true", dest="summary", help="One-shot shard monitoring summary: count, latency percentiles, top caller")
     p_shard_stats.add_argument("--by-layer", action="store_true", dest="by_layer", help="Show shard counts grouped by layer range")
     p_shard_stats.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show count + avg/p95 latency grouped by caller_node_id")
     p_shard_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show count + avg/p95 latency grouped by hour bucket")

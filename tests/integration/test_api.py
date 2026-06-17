@@ -3704,3 +3704,31 @@ async def test_inference_stats_summary_with_jobs(client):
     assert data["top_model"] == "tinyllama"
     assert data["spot_check_pass_rate"] == pytest.approx(2 / 3, abs=0.01)
     assert data["spot_check_count"] == 3
+
+
+async def test_shard_stats_summary_empty(client):
+    """GET /shard/stats/summary returns zeros when ring buffer empty."""
+    resp = await client.get("/shard/stats/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 0
+    assert data["avg_latency_ms"] is None
+    assert data["p99_latency_ms"] is None
+    assert data["top_caller"] is None
+
+
+async def test_shard_stats_summary_with_shards(client):
+    """GET /shard/stats/summary aggregates ring buffer correctly."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "nodeA", "latency_ms": 30.0, "completed_at": 1.0})
+    _state.shard_history.append({"shard_id": "s2", "caller_node_id": "nodeA", "latency_ms": 50.0, "completed_at": 2.0})
+    _state.shard_history.append({"shard_id": "s3", "caller_node_id": "nodeB", "latency_ms": 80.0, "completed_at": 3.0})
+    resp = await client.get("/shard/stats/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 3
+    assert data["avg_latency_ms"] == pytest.approx((30 + 50 + 80) / 3, abs=0.5)
+    assert data["top_caller"] == "nodeA"
+    assert data["min_latency_ms"] == 30.0
+    assert data["max_latency_ms"] == 80.0
