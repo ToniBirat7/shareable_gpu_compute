@@ -6731,3 +6731,19 @@ async def test_inference_history_by_node_top_caller(client) -> None:
     rows = resp.json()["rows"]
     assert len(rows) == 1
     assert rows[0]["top_caller"] == "bob"
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_caller_spot_check(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "alice", "spot_check_passed": True, "latency_ms": 10.0})
+    _state.inference_history.append({"caller_node_id": "alice", "spot_check_passed": True, "latency_ms": 20.0})
+    _state.inference_history.append({"caller_node_id": "alice", "spot_check_passed": False, "latency_ms": 30.0})
+
+    resp = await client.get("/inference/stats/by-caller")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert len(rows) == 1
+    assert rows[0]["spot_check_count"] == 3
+    assert abs(rows[0]["spot_check_pass_rate"] - round(2 / 3, 4)) < 0.001
