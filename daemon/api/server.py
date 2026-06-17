@@ -1293,6 +1293,12 @@ def create_app() -> FastAPI:
         rl_enabled = _state.rate_limiter is not None
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         active_callers = len(_state.rate_limiter.all_callers()) if _state.rate_limiter else 0
+        sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check") == "pass")
+        sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
+        sc_total = sc_pass + sc_fail
+        spot_check_pass_rate = round(sc_pass / sc_total, 4) if sc_total else None
+        max_ct = _state.max_concurrent_tasks
+        active_tasks_pct = round(_state.active_tasks / max_ct * 100, 1) if max_ct > 0 else None
         return {
             "version": _VERSION,
             "node_id": cfg.node_id,
@@ -1324,6 +1330,8 @@ def create_app() -> FastAPI:
             "shard_min_latency_ms": shard_min,
             "shard_max_latency_ms": shard_max,
             "inference_timeout_s": _state.inference_timeout_s,
+            "spot_check_pass_rate": spot_check_pass_rate,
+            "active_tasks_pct": active_tasks_pct,
         }
 
     @app.get("/network/peers")

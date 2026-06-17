@@ -5863,3 +5863,34 @@ async def test_prometheus_shard_min_max_latency_gauges(client) -> None:
     text = resp.text
     assert "dscp_shard_min_latency_ms 5.0" in text
     assert "dscp_shard_max_latency_ms 55.0" in text
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_spot_check_pass_rate(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check": "fail"})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
+
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["spot_check_pass_rate"] == pytest.approx(0.6667, abs=1e-3)
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_active_tasks_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.active_tasks = 2
+    _state.max_concurrent_tasks = 4
+
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["active_tasks_pct"] == 50.0
+
+    _state.max_concurrent_tasks = 0
+    resp2 = await client.get("/diagnostics")
+    assert resp2.json()["active_tasks_pct"] is None
