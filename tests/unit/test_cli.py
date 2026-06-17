@@ -1105,3 +1105,43 @@ def test_infer_stats_by_model_shows_p50_p99():
         out, _ = _run("infer-stats", "--by-model")
     assert "p50=22.0" in out
     assert "p99=50.0" in out
+
+
+def test_shard_stats_by_caller_shows_p50_p99():
+    rows = [{"caller_node_id": "node-X", "count": 6, "avg_latency_ms": 40.0,
+             "p50_latency_ms": 38.0, "p95_latency_ms": 70.0, "p99_latency_ms": 80.0,
+             "min_latency_ms": 15.0, "max_latency_ms": 90.0}]
+    with patch("httpx.get", return_value=_mock_response({"callers": 1, "rows": rows})):
+        out, _ = _run("shard-stats", "--by-caller")
+    assert "p50=38.0" in out
+    assert "p99=80.0" in out
+
+
+def test_shard_stats_by_hour_shows_p50_p99():
+    hours = [{"hour_ts": 3600, "count": 3, "avg_latency_ms": 30.0,
+              "p50_latency_ms": 28.0, "p95_latency_ms": 50.0, "p99_latency_ms": 55.0,
+              "min_latency_ms": 10.0, "max_latency_ms": 60.0, "total_latency_ms": 90.0}]
+    with patch("httpx.get", return_value=_mock_response({"buckets": 1, "hours": hours})):
+        out, _ = _run("shard-stats", "--by-hour")
+    assert "p50=28.0" in out
+    assert "p99=55.0" in out
+
+
+def test_shard_history_by_caller_shows_p50_p99():
+    rows = [{"caller_node_id": "node-Y", "count": 4, "avg_latency_ms": 22.0,
+             "p50_latency_ms": 20.0, "p95_latency_ms": 40.0, "p99_latency_ms": 45.0,
+             "min_latency_ms": 8.0, "max_latency_ms": 50.0}]
+    with patch("httpx.get", return_value=_mock_response({"callers": 1, "rows": rows})):
+        out, _ = _run("shard-history", "--by-caller")
+    assert "p50=20.0" in out
+    assert "p99=45.0" in out
+
+
+def test_shard_history_by_hour_shows_p50_p99():
+    hours = [{"hour_ts": 7200, "count": 2, "avg_latency_ms": 15.0,
+              "p50_latency_ms": 14.0, "p95_latency_ms": 25.0, "p99_latency_ms": 28.0,
+              "min_latency_ms": 5.0, "max_latency_ms": 30.0, "total_latency_ms": 30.0}]
+    with patch("httpx.get", return_value=_mock_response({"buckets": 1, "hours": hours})):
+        out, _ = _run("shard-history", "--by-hour")
+    assert "p50=14.0" in out
+    assert "p99=28.0" in out

@@ -202,10 +202,12 @@ def _shard_stats(args: argparse.Namespace) -> None:
         print(f"shard stats by caller: {data['callers']} caller(s)")
         for r in rows:
             avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p50 = f"{r['p50_latency_ms']:.1f} ms" if r.get("p50_latency_ms") is not None else "—"
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
             mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
             mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
-            print(f"  {r['caller_node_id']:<40} {r['count']:>4} shard(s)  avg={avg}  p95={p95}  min={mn}  max={mx}")
+            print(f"  {r['caller_node_id']:<40} {r['count']:>4} shard(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_hour", False):
         bh_params: dict[str, Any] = {}
@@ -224,8 +226,12 @@ def _shard_stats(args: argparse.Namespace) -> None:
             ts = h["hour_ts"]
             label = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d %H:00Z")
             avg = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
+            p50 = f"{h['p50_latency_ms']:.1f} ms" if h.get("p50_latency_ms") is not None else "—"
             p95 = f"{h['p95_latency_ms']:.1f} ms" if h.get("p95_latency_ms") is not None else "—"
-            print(f"  {label}  {h['count']:>4} shard(s)  avg={avg}  p95={p95}")
+            p99 = f"{h['p99_latency_ms']:.1f} ms" if h.get("p99_latency_ms") is not None else "—"
+            mn = f"{h['min_latency_ms']:.1f} ms" if h.get("min_latency_ms") is not None else "—"
+            mx = f"{h['max_latency_ms']:.1f} ms" if h.get("max_latency_ms") is not None else "—"
+            print(f"  {label}  {h['count']:>4} shard(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_layer", False):
         try:
@@ -796,8 +802,12 @@ def _shard_history(args: argparse.Namespace) -> None:
         print(f"shard by caller: {data['callers']} caller(s)")
         for r in rows:
             avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p50 = f"{r['p50_latency_ms']:.1f} ms" if r.get("p50_latency_ms") is not None else "—"
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
-            print(f"  {r['caller_node_id']:<40} {r['count']:>4} shard(s)  avg={avg}  p95={p95}")
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
+            mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
+            mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
+            print(f"  {r['caller_node_id']:<40} {r['count']:>4} shard(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_hour", False):
         bh_params: dict[str, Any] = {}
@@ -813,8 +823,13 @@ def _shard_history(args: argparse.Namespace) -> None:
             import datetime as _dt
             ts = h["hour_ts"]
             label = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d %H:00Z")
-            lat = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
-            print(f"  {label}  {h['count']:>4} shard(s)  avg={lat}")
+            avg = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
+            p50 = f"{h['p50_latency_ms']:.1f} ms" if h.get("p50_latency_ms") is not None else "—"
+            p95 = f"{h['p95_latency_ms']:.1f} ms" if h.get("p95_latency_ms") is not None else "—"
+            p99 = f"{h['p99_latency_ms']:.1f} ms" if h.get("p99_latency_ms") is not None else "—"
+            mn = f"{h['min_latency_ms']:.1f} ms" if h.get("min_latency_ms") is not None else "—"
+            mx = f"{h['max_latency_ms']:.1f} ms" if h.get("max_latency_ms") is not None else "—"
+            print(f"  {label}  {h['count']:>4} shard(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     sh_params: dict[str, Any] = {"limit": args.limit}
     if getattr(args, "since", None) is not None:
