@@ -1031,6 +1031,9 @@ def create_app() -> FastAPI:
                 "node_id": entry["node_id"],
                 "count": entry["count"],
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+                "min_latency_ms": round(lats[0], 1) if _n else None,
+                "max_latency_ms": round(lats[-1], 1) if _n else None,
             })
         rows.sort(key=lambda r: r["count"], reverse=True)
         return {"nodes": len(rows), "rows": rows}

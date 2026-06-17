@@ -2630,6 +2630,28 @@ async def test_network_summary_shard_p95_none_when_empty(client):
     assert data["shard_p95_latency_ms"] is None
 
 
+# ── Sprint 161: GET /inference/history/by-node p95/min/max latency ───────────
+
+
+async def test_inference_history_by_node_latency_fields(client):
+    """GET /inference/history/by-node includes p95/min/max latency per node row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.extend([
+        {"node_path": ["node-x"], "latency_ms": 50.0},
+        {"node_path": ["node-x"], "latency_ms": 100.0},
+        {"node_path": ["node-x"], "latency_ms": 200.0},
+    ])
+    resp = await client.get("/inference/history/by-node")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = data["rows"][0]
+    assert row["node_id"] == "node-x"
+    assert row["min_latency_ms"] == 50.0
+    assert row["max_latency_ms"] == 200.0
+    assert row["p95_latency_ms"] is not None
+
+
 # ── Sprint 151: GET /peers ?min_reliability= filter ───────────────────────────
 
 
