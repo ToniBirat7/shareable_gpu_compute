@@ -1039,6 +1039,8 @@ def create_app() -> FastAPI:
         shard_p50 = round(shard_lats[min(int(_sl * 0.50), _sl - 1)], 1) if _sl else None
         shard_p95 = round(shard_lats[min(int(_sl * 0.95), _sl - 1)], 1) if _sl else None
         shard_p99 = round(shard_lats[min(int(_sl * 0.99), _sl - 1)], 1) if _sl else None
+        shard_min = round(shard_lats[0], 1) if _sl else None
+        shard_max = round(shard_lats[-1], 1) if _sl else None
         rl_enabled = _state.rate_limiter is not None
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         active_callers = len(_state.rate_limiter.all_callers()) if _state.rate_limiter else 0
@@ -1070,6 +1072,8 @@ def create_app() -> FastAPI:
             "shard_p50_latency_ms": shard_p50,
             "shard_p95_latency_ms": shard_p95,
             "shard_p99_latency_ms": shard_p99,
+            "shard_min_latency_ms": shard_min,
+            "shard_max_latency_ms": shard_max,
             "inference_timeout_s": _state.inference_timeout_s,
         }
 
