@@ -6795,3 +6795,34 @@ async def test_inference_history_by_node_spot_check(client) -> None:
     assert len(rows) == 1
     assert rows[0]["spot_check_count"] == 2
     assert rows[0]["spot_check_pass_rate"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_hour_spot_check(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"completed_at": 3600.0, "spot_check_passed": True, "latency_ms": 10.0})
+    _state.inference_history.append({"completed_at": 3600.0, "spot_check_passed": False, "latency_ms": 20.0})
+    _state.inference_history.append({"completed_at": 3600.0, "latency_ms": 30.0})
+
+    resp = await client.get("/inference/stats/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 1
+    assert hours[0]["spot_check_count"] == 2
+    assert hours[0]["spot_check_pass_rate"] == 0.5
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_hour_spot_check(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"completed_at": 7200.0, "spot_check_passed": True, "latency_ms": 15.0})
+    _state.inference_history.append({"completed_at": 7200.0, "latency_ms": 25.0})
+
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 1
+    assert hours[0]["spot_check_count"] == 1
+    assert hours[0]["spot_check_pass_rate"] == 1.0

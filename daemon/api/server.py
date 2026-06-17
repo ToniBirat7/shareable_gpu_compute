@@ -2040,7 +2040,7 @@ def create_app() -> FastAPI:
                 continue
             hour_ts = int(ts) - (int(ts) % 3600)
             if hour_ts not in buckets:
-                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": [], "models": {}, "callers": {}}
+                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": [], "models": {}, "callers": {}, "sc_total": 0, "sc_passed": 0}
             buckets[hour_ts]["count"] += 1
             if "latency_ms" in j:
                 buckets[hour_ts]["latencies"].append(j["latency_ms"])
@@ -2048,6 +2048,11 @@ def create_app() -> FastAPI:
             buckets[hour_ts]["models"][mn] = buckets[hour_ts]["models"].get(mn, 0) + 1
             cid = j.get("caller_node_id") or "anonymous"
             buckets[hour_ts]["callers"][cid] = buckets[hour_ts]["callers"].get(cid, 0) + 1
+            sc = j.get("spot_check_passed")
+            if sc is not None:
+                buckets[hour_ts]["sc_total"] += 1
+                if sc is True:
+                    buckets[hour_ts]["sc_passed"] += 1
         total_count = sum(b["count"] for b in buckets.values())
         result = []
         for hour_ts in sorted(buckets):
@@ -2058,6 +2063,7 @@ def create_app() -> FastAPI:
             tm = max(models_b, key=lambda m: models_b[m]) if models_b else None
             callers_b = b["callers"]
             tc = max(callers_b, key=lambda c: callers_b[c]) if callers_b else None
+            sc_total = b["sc_total"]
             result.append({
                 "hour_ts": hour_ts,
                 "count": b["count"],
@@ -2071,6 +2077,8 @@ def create_app() -> FastAPI:
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
+                "spot_check_count": sc_total,
+                "spot_check_pass_rate": round(b["sc_passed"] / sc_total, 4) if sc_total else None,
             })
         return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.inference_history), "model_filter": model, "caller_filter": caller, "since": since}
 
@@ -2184,7 +2192,7 @@ def create_app() -> FastAPI:
                 continue
             hour_ts = int(ts) - (int(ts) % 3600)
             if hour_ts not in buckets:
-                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": [], "models": {}, "callers": {}}
+                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": [], "models": {}, "callers": {}, "sc_total": 0, "sc_passed": 0}
             buckets[hour_ts]["count"] += 1
             if "latency_ms" in j:
                 buckets[hour_ts]["latencies"].append(j["latency_ms"])
@@ -2192,6 +2200,11 @@ def create_app() -> FastAPI:
             buckets[hour_ts]["models"][mn] = buckets[hour_ts]["models"].get(mn, 0) + 1
             cid = j.get("caller_node_id") or "anonymous"
             buckets[hour_ts]["callers"][cid] = buckets[hour_ts]["callers"].get(cid, 0) + 1
+            sc = j.get("spot_check_passed")
+            if sc is not None:
+                buckets[hour_ts]["sc_total"] += 1
+                if sc is True:
+                    buckets[hour_ts]["sc_passed"] += 1
         total_count = sum(b["count"] for b in buckets.values())
         result = []
         for hour_ts in sorted(buckets):
@@ -2202,6 +2215,7 @@ def create_app() -> FastAPI:
             tm = max(models_b, key=lambda m: models_b[m]) if models_b else None
             callers_b = b["callers"]
             tc = max(callers_b, key=lambda c: callers_b[c]) if callers_b else None
+            sc_total = b["sc_total"]
             result.append({
                 "hour_ts": hour_ts,
                 "count": b["count"],
@@ -2215,6 +2229,8 @@ def create_app() -> FastAPI:
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
+                "spot_check_count": sc_total,
+                "spot_check_pass_rate": round(b["sc_passed"] / sc_total, 4) if sc_total else None,
             })
         return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.inference_history), "model_filter": model, "caller_filter": caller, "since": since}
 
