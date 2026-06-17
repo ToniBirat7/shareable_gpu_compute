@@ -76,6 +76,7 @@ class PeerTracker:
             _nl = len(sorted_lats)
             p50 = round(sorted_lats[min(int(_nl * 0.50), _nl - 1)], 1) if _nl else None
             p99 = round(sorted_lats[min(int(_nl * 0.99), _nl - 1)], 1) if _nl else None
+            total_lat = round(sum(sorted_lats), 1) if _nl else None
             rows.append(
                 {
                     "node_id": nid,
@@ -85,6 +86,7 @@ class PeerTracker:
                     "p99_latency_ms": p99,
                     "min_latency_ms": round(sorted_lats[0], 1) if _nl else None,
                     "max_latency_ms": round(sorted_lats[-1], 1) if _nl else None,
+                    "total_latency_ms": total_lat,
                     "sample_count": len(lats) if lats else 0,
                     "reliability": reliability,
                 }

@@ -4906,3 +4906,22 @@ async def test_inference_stats_summary_min_max_total(client) -> None:
     assert data["min_latency_ms"] == 10.0
     assert data["max_latency_ms"] == 30.0
     assert data["total_latency_ms"] == 60.0
+
+
+async def test_tracker_scores_total_latency(client) -> None:
+    from daemon.api.server import _state
+    from daemon.scheduler.dispatcher import Dispatcher
+    from daemon.scheduler.peer_tracker import PeerTracker
+
+    tracker = PeerTracker()
+    for ms in [10.0, 20.0, 30.0]:
+        tracker.record_success("node-C", ms)
+    _state.dispatcher = Dispatcher.__new__(Dispatcher)
+    _state.dispatcher.tracker = tracker
+
+    try:
+        resp = await client.get("/tracker/scores")
+        node = resp.json()["nodes"][0]
+        assert node["total_latency_ms"] == 60.0
+    finally:
+        _state.dispatcher = None
