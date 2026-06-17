@@ -4631,3 +4631,22 @@ async def test_shard_stats_by_layer_total_latency(client):
     rows = resp.json()["rows"]
     assert len(rows) == 1
     assert rows[0]["total_latency_ms"] == 100.0
+
+
+# ── Sprint 256: GET /inference/history/by-status adds p99 per status bucket ──
+async def test_inference_history_by_status_p99(client):
+    """GET /inference/history/by-status includes p99_latency_ms_* per status bucket."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 100.0, "completed_at": 1.0})
+    _state.inference_history.append({"spot_check_passed": False, "latency_ms": 200.0, "completed_at": 2.0})
+    _state.inference_history.append({"latency_ms": 300.0, "completed_at": 3.0})
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "p99_latency_ms_passed" in data
+    assert "p99_latency_ms_failed" in data
+    assert "p99_latency_ms_unchecked" in data
+    assert data["p99_latency_ms_passed"] == 100.0
+    assert data["p99_latency_ms_failed"] == 200.0
+    assert data["p99_latency_ms_unchecked"] == 300.0
