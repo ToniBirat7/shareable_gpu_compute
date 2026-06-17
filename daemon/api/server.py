@@ -1288,13 +1288,16 @@ def create_app() -> FastAPI:
 
     @app.get("/inference/stats/by-model")
     async def inference_stats_by_model(
-        min_count: int | None = None, since: float | None = None
+        min_count: int | None = None, since: float | None = None, model: str | None = None
     ) -> dict[str, Any]:
-        """Aggregate inference stats per model name. Count + avg/p95/min/max latency.
-        ?min_count=N suppresses models with fewer than N jobs. ?since=TS filters by timestamp."""
+        """Aggregate inference stats per model name. Count + avg/p95/p99/min/max latency + spot_check.
+        ?min_count=N suppresses models with fewer than N jobs. ?since=TS filters by timestamp.
+        ?model=SUBSTR scopes to matching model names (case-insensitive substring)."""
         jobs = list(_state.inference_history)
         if since is not None:
             jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            jobs = [j for j in jobs if model.lower() in (j.get("model_name") or j.get("model") or "").lower()]
         model_map: dict[str, dict[str, Any]] = {}
         for j in jobs:
             mname = (j.get("model_name") or j.get("model") or "unknown")
@@ -1327,7 +1330,7 @@ def create_app() -> FastAPI:
                 "spot_check_pass_rate": round(entry["sc_passed"] / sc_total, 4) if sc_total else None,
             })
         rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"models": len(rows), "rows": rows, "since": since}
+        return {"models": len(rows), "rows": rows, "since": since, "model_filter": model}
 
     @app.get("/inference/stats/by-hour")
     async def inference_stats_by_hour(hours: int | None = None, model: str | None = None) -> dict[str, Any]:

@@ -4034,3 +4034,20 @@ async def test_shard_history_by_hour_min_max(client):
     bucket = data["hours"][0]
     assert bucket["min_latency_ms"] == 20.0
     assert bucket["max_latency_ms"] == 70.0
+
+
+# ── Sprint 221: /inference/stats/by-model adds ?model= filter ────────────────
+
+
+async def test_inference_stats_by_model_model_filter(client):
+    """GET /inference/stats/by-model ?model=SUBSTR scopes to matching model names."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "tinyllama", "latency_ms": 100.0, "completed_at": 1.0})
+    _state.inference_history.append({"model_name": "llama2-7b", "latency_ms": 200.0, "completed_at": 2.0})
+    resp = await client.get("/inference/stats/by-model", params={"model": "llama2"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["models"] == 1
+    assert data["rows"][0]["model"] == "llama2-7b"
+    assert data["model_filter"] == "llama2"
