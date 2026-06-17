@@ -1511,10 +1511,12 @@ def create_app() -> FastAPI:
         since: float | None = None,
         sort: str | None = None,
         model: str | None = None,
+        caller: str | None = None,
     ) -> dict[str, Any]:
         """Aggregate inference stats per pipeline node (from node_path). Count + avg/p95/p99/min/max latency.
         ?min_count=N suppresses nodes with fewer than N appearances. ?since=TS filters by timestamp.
-        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc). ?model=SUBSTR filters by model_name."""
+        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc). ?model=SUBSTR filters by model_name.
+        ?caller=SUBSTR filters to caller_node_id substring (case-insensitive)."""
         if sort is not None and sort not in ("count", "latency"):
             raise HTTPException(status_code=422, detail="sort must be 'count' or 'latency'")
         jobs = list(_state.inference_history)
@@ -1523,6 +1525,9 @@ def create_app() -> FastAPI:
         if model is not None:
             model_lower = model.lower()
             jobs = [j for j in jobs if model_lower in (j.get("model_name") or j.get("model") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         node_map: dict[str, dict[str, Any]] = {}
         for j in jobs:
             for nid in (j.get("node_path") or []):
@@ -1553,7 +1558,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"nodes": len(rows), "rows": rows, "since": since, "model_filter": model}
+        return {"nodes": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/inference/stats/by-model")
     async def inference_stats_by_model(
