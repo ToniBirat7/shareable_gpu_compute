@@ -1832,6 +1832,35 @@ async def test_inference_history_by_hour_hours_filter(client):
     assert data["hours"][0]["count"] == 2
 
 
+# ── Sprint 132: by-hour total_latency_ms ─────────────────────────────────────
+
+
+async def test_inference_history_by_hour_total_latency(client):
+    """GET /inference/history/by-hour includes total_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "latency_ms": 100.0, "completed_at": 3600.0})
+    _state.inference_history.append({"job_id": "j2", "latency_ms": 200.0, "completed_at": 3700.0})
+
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["hours"][0]["total_latency_ms"] == 300.0
+
+
+async def test_shard_history_by_hour_total_latency(client):
+    """GET /shard/history/by-hour includes total_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 50.0, "completed_at": 3600.0})
+    _state.shard_history.append({"shard_id": "s2", "latency_ms": 70.0, "completed_at": 3700.0})
+
+    resp = await client.get("/shard/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["hours"][0]["total_latency_ms"] == 120.0
+
+
 # ── Sprint 98: GET /peers ?sort= ─────────────────────────────────────────────
 
 

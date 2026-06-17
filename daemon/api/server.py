@@ -630,6 +630,7 @@ def create_app() -> FastAPI:
                 "hour_ts": hour_ts,
                 "count": b["count"],
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
         return {"buckets": len(result), "hours": result}
 
@@ -897,6 +898,7 @@ def create_app() -> FastAPI:
                 "count": b["count"],
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+                "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
         return {"buckets": len(result), "hours": result}
 
