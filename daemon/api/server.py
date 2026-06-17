@@ -810,10 +810,16 @@ def create_app() -> FastAPI:
         return {"count": len(rows), "jobs": rows}
 
     @app.get("/inference/history/by-hour")
-    async def inference_history_by_hour() -> dict[str, Any]:
-        """Group ring buffer jobs by hour bucket (unix ts floored to 3600s). Returns oldest-first list."""
+    async def inference_history_by_hour(hours: int | None = None) -> dict[str, Any]:
+        """Group ring buffer jobs by hour bucket (unix ts floored to 3600s). Returns oldest-first list.
+        ?hours=N limits to the last N hours (relative to most recent job timestamp)."""
+        all_jobs = [j for j in _state.inference_history if j.get("completed_at") is not None]
+        if hours is not None and all_jobs:
+            latest_ts = max(j["completed_at"] for j in all_jobs)
+            cutoff = latest_ts - hours * 3600
+            all_jobs = [j for j in all_jobs if j["completed_at"] >= cutoff]
         buckets: dict[int, dict[str, Any]] = {}
-        for j in _state.inference_history:
+        for j in all_jobs:
             ts = j.get("completed_at")
             if ts is None:
                 continue

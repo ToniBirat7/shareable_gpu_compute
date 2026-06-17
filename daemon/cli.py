@@ -268,8 +268,11 @@ def _history(args: argparse.Namespace) -> None:
             print(f"  {r['node_id']:<40} {r['count']:>4} job(s)  avg={lat}")
         return
     if getattr(args, "by_hour", False):
+        by_hour_params: dict[str, Any] = {}
+        if getattr(args, "hours", None) is not None:
+            by_hour_params["hours"] = args.hours
         try:
-            data = httpx.get(f"{_base(args)}/inference/history/by-hour", timeout=_TIMEOUT).raise_for_status().json()
+            data = httpx.get(f"{_base(args)}/inference/history/by-hour", params=by_hour_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
             _die(str(exc))
         hours = data.get("hours", [])
@@ -640,6 +643,7 @@ def main() -> None:
     p_hist.add_argument("--since", type=float, default=None, metavar="TS", help="Return only jobs completed at or after this unix timestamp")
     p_hist.add_argument("--status", default=None, choices=["passed", "failed", "unchecked"], help="Filter by spot-check result")
     p_hist.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
+    p_hist.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to the last N hours (relative to most recent job)")
     p_hist.add_argument("--by-model", action="store_true", dest="by_model", help="Show job counts grouped by model name")
     p_hist.add_argument("--by-status", action="store_true", dest="by_status", help="Show job counts grouped by spot-check status (passed/failed/unchecked)")
     p_hist.add_argument("--by-node", action="store_true", dest="by_node", help="Show job counts grouped by pipeline node_id (from node_path)")

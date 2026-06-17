@@ -1721,6 +1721,25 @@ async def test_inference_history_by_hour_p95(client):
     assert h0["p95_latency_ms"] >= 90.0
 
 
+# ── Sprint 120: by-hour ?hours= window filter ─────────────────────────────────
+
+
+async def test_inference_history_by_hour_hours_filter(client):
+    """GET /inference/history/by-hour?hours=1 returns only buckets within last 1 hour."""
+    from daemon.api.server import _state
+
+    # Three jobs: 2 in "recent" hour, 1 in "old" hour (5h ago relative to most recent)
+    _state.inference_history.append({"job_id": "old", "latency_ms": 50.0, "completed_at": 0.0})
+    _state.inference_history.append({"job_id": "new1", "latency_ms": 60.0, "completed_at": 18000.0})
+    _state.inference_history.append({"job_id": "new2", "latency_ms": 70.0, "completed_at": 18100.0})
+
+    resp = await client.get("/inference/history/by-hour", params={"hours": 1})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 2
+
+
 # ── Sprint 98: GET /peers ?sort= ─────────────────────────────────────────────
 
 
