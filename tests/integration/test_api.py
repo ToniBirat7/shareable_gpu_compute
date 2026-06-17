@@ -3936,3 +3936,21 @@ async def test_inference_stats_by_model_p99(client):
     row = data["rows"][0]
     assert "p99_latency_ms" in row
     assert row["p99_latency_ms"] is not None
+
+
+# ── Sprint 216: /shard/stats/by-hour adds p99_latency_ms ─────────────────────
+
+
+async def test_shard_stats_by_hour_p99(client):
+    """GET /shard/stats/by-hour includes p99_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    base = 1_700_000_000
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 50.0, "completed_at": float(base)})
+    _state.shard_history.append({"shard_id": "s2", "latency_ms": 90.0, "completed_at": float(base + 60)})
+    resp = await client.get("/shard/stats/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    bucket = data["hours"][0]
+    assert "p99_latency_ms" in bucket
+    assert bucket["p99_latency_ms"] is not None
