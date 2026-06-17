@@ -836,7 +836,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"callers": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"callers": len(rows), "rows": rows, "total_in_buffer": len(_state.shard_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/shard/stats/by-hour")
     async def shard_stats_by_hour(
@@ -895,7 +895,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "caller_filter": caller, "model_filter": model, "since": since}
+        return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.shard_history), "caller_filter": caller, "model_filter": model, "since": since}
 
     @app.get("/shard/stats/by-layer")
     async def shard_stats_by_layer(
@@ -950,7 +950,7 @@ def create_app() -> FastAPI:
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
         rows.sort(key=lambda r: (r["layer_start"] or 0, r["layer_end"] or 0))
-        return {"ranges": len(rows), "rows": rows, "model_filter": model, "caller_filter": caller, "since": since}
+        return {"ranges": len(rows), "rows": rows, "total_in_buffer": len(_state.shard_history), "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/shard/stats/by-model")
     async def shard_stats_by_model(
@@ -1008,7 +1008,7 @@ def create_app() -> FastAPI:
             rows_sm.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows_sm.sort(key=lambda r: r["count"], reverse=True)
-        return {"models": len(rows_sm), "rows": rows_sm, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"models": len(rows_sm), "rows": rows_sm, "total_in_buffer": len(_state.shard_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/shard/stats")
     async def shard_stats(
@@ -1180,7 +1180,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "caller_filter": caller, "model_filter": model, "since": since}
+        return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.shard_history), "caller_filter": caller, "model_filter": model, "since": since}
 
     @app.get("/shard/history/by-caller")
     async def shard_history_by_caller(
@@ -1240,7 +1240,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"callers": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"callers": len(rows), "rows": rows, "total_in_buffer": len(_state.shard_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/shard/history/by-model")
     async def shard_history_by_model(
@@ -1298,7 +1298,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"models": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"models": len(rows), "rows": rows, "total_in_buffer": len(_state.shard_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/shard/history")
     async def shard_history(
@@ -1803,7 +1803,7 @@ def create_app() -> FastAPI:
                 "min_latency_ms": round(min(lats), 1) if lats else None,
                 "max_latency_ms": round(max(lats), 1) if lats else None,
             })
-        return {"total": total, "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"total": total, "rows": rows, "total_in_buffer": len(_state.inference_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/inference/stats/by-caller")
     async def inference_stats_by_caller(
@@ -1870,7 +1870,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"callers": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"callers": len(rows), "rows": rows, "total_in_buffer": len(_state.inference_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/inference/stats/by-node")
     async def inference_stats_by_node(
@@ -1943,7 +1943,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"nodes": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"nodes": len(rows), "rows": rows, "total_in_buffer": len(_state.inference_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/inference/stats/by-model")
     async def inference_stats_by_model(
@@ -2010,7 +2010,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"models": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"models": len(rows), "rows": rows, "total_in_buffer": len(_state.inference_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/inference/stats/by-hour")
     async def inference_stats_by_hour(
@@ -2072,7 +2072,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "model_filter": model, "caller_filter": caller, "since": since}
+        return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.inference_history), "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/rate-limit/status")
     async def rate_limit_status(
@@ -2216,7 +2216,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "model_filter": model, "caller_filter": caller, "since": since}
+        return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.inference_history), "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/inference/history/by-model")
     async def inference_history_by_model(
@@ -2285,7 +2285,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"models": len(rows), "rows": rows, "since": since, "caller_filter": caller, "model_filter": model}
+        return {"models": len(rows), "rows": rows, "total_in_buffer": len(_state.inference_history), "since": since, "caller_filter": caller, "model_filter": model}
 
     @app.get("/inference/history/by-node")
     async def inference_history_by_node(
@@ -2359,7 +2359,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"nodes": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"nodes": len(rows), "rows": rows, "total_in_buffer": len(_state.inference_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/inference/history/by-caller")
     async def inference_history_by_caller(
@@ -2427,7 +2427,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"callers": len(rows), "rows": rows, "since": since, "model_filter": model, "caller_filter": caller}
+        return {"callers": len(rows), "rows": rows, "total_in_buffer": len(_state.inference_history), "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/inference/history/by-status")
     async def inference_history_by_status(
@@ -2516,6 +2516,7 @@ def create_app() -> FastAPI:
             "top_caller_passed": max(buckets["passed"]["callers"], key=lambda c: buckets["passed"]["callers"][c]) if buckets["passed"]["callers"] else None,
             "top_caller_failed": max(buckets["failed"]["callers"], key=lambda c: buckets["failed"]["callers"][c]) if buckets["failed"]["callers"] else None,
             "top_caller_unchecked": max(buckets["unchecked"]["callers"], key=lambda c: buckets["unchecked"]["callers"][c]) if buckets["unchecked"]["callers"] else None,
+            "total_in_buffer": len(_state.inference_history),
             "since": since,
             "model_filter": model,
             "caller_filter": caller,
