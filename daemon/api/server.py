@@ -898,7 +898,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.shard_history), "caller_filter": caller, "model_filter": model, "since": since}
+        return {"buckets": len(result), "total_count": sum(b["count"] for b in result), "hours": result, "total_in_buffer": len(_state.shard_history), "caller_filter": caller, "model_filter": model, "since": since}
 
     @app.get("/shard/stats/by-layer")
     async def shard_stats_by_layer(
@@ -1188,7 +1188,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.shard_history), "caller_filter": caller, "model_filter": model, "since": since}
+        return {"buckets": len(result), "total_count": sum(b["count"] for b in result), "hours": result, "total_in_buffer": len(_state.shard_history), "caller_filter": caller, "model_filter": model, "since": since}
 
     @app.get("/shard/history/by-caller")
     async def shard_history_by_caller(
@@ -1814,6 +1814,7 @@ def create_app() -> FastAPI:
                 "p99_latency_ms": _spct(lats, 0.99),
                 "min_latency_ms": round(min(lats), 1) if lats else None,
                 "max_latency_ms": round(max(lats), 1) if lats else None,
+                "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
         return {"total": total, "rows": rows, "total_in_buffer": len(_state.inference_history), "since": since, "model_filter": model, "caller_filter": caller}
 
@@ -2098,7 +2099,7 @@ def create_app() -> FastAPI:
                 "spot_check_count": sc_total,
                 "spot_check_pass_rate": round(b["sc_passed"] / sc_total, 4) if sc_total else None,
             })
-        return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.inference_history), "model_filter": model, "caller_filter": caller, "since": since}
+        return {"buckets": len(result), "total_count": sum(b["count"] for b in result), "hours": result, "total_in_buffer": len(_state.inference_history), "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/rate-limit/status")
     async def rate_limit_status(
@@ -2252,7 +2253,7 @@ def create_app() -> FastAPI:
                 "spot_check_count": sc_total,
                 "spot_check_pass_rate": round(b["sc_passed"] / sc_total, 4) if sc_total else None,
             })
-        return {"buckets": len(result), "hours": result, "total_in_buffer": len(_state.inference_history), "model_filter": model, "caller_filter": caller, "since": since}
+        return {"buckets": len(result), "total_count": sum(b["count"] for b in result), "hours": result, "total_in_buffer": len(_state.inference_history), "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/inference/history/by-model")
     async def inference_history_by_model(

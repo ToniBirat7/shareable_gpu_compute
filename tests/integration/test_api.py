@@ -6954,3 +6954,48 @@ async def test_grouped_endpoints_total_count(client) -> None:
     resp = await client.get("/inference/stats/by-model")
     assert resp.status_code == 200
     assert resp.json()["total_count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_by_hour_total_count(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"completed_at": 1000.0, "latency_ms": 10.0, "model_name": "m1", "caller_node_id": "c1", "spot_check_passed": None})
+    _state.inference_history.append({"completed_at": 1001.0, "latency_ms": 20.0, "model_name": "m2", "caller_node_id": "c2", "spot_check_passed": True})
+
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 2
+
+    resp = await client.get("/inference/stats/by-hour")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_shard_by_hour_total_count(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"completed_at": 1000.0, "latency_ms": 5.0, "model_name": "s1", "caller_node_id": "c1"})
+    _state.shard_history.append({"completed_at": 1001.0, "latency_ms": 8.0, "model_name": "s1", "caller_node_id": "c2"})
+
+    resp = await client.get("/shard/stats/by-hour")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 2
+
+    resp = await client.get("/shard/history/by-hour")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_status_total_latency(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 10.0, "caller_node_id": "c1", "model_name": "m1", "completed_at": 1000.0})
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 20.0, "caller_node_id": "c2", "model_name": "m1", "completed_at": 1001.0})
+
+    resp = await client.get("/inference/stats/by-status")
+    assert resp.status_code == 200
+    rows = {r["status"]: r for r in resp.json()["rows"]}
+    assert rows["passed"]["total_latency_ms"] == 30.0
