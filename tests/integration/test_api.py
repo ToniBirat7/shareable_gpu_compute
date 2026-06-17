@@ -2515,6 +2515,24 @@ async def test_shard_history_by_caller_min_count_filter(client):
     assert data["rows"][0]["caller_node_id"] == "heavy"
 
 
+# ── Sprint 190: by-caller ?since= filter ─────────────────────────────────────
+
+
+async def test_shard_history_by_caller_since_filter(client):
+    """GET /shard/history/by-caller?since=TS filters shards by completed_at."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"caller_node_id": "a", "completed_at": 3000.0})
+    _state.shard_history.append({"caller_node_id": "b", "completed_at": 500.0})
+
+    resp = await client.get("/shard/history/by-caller", params={"since": 1000.0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["since"] == 1000.0
+    assert data["callers"] == 1
+    assert data["rows"][0]["caller_node_id"] == "a"
+
+
 # ── Sprint 145: by-caller min/max latency ─────────────────────────────────────
 
 

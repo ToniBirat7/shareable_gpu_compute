@@ -739,11 +739,16 @@ def create_app() -> FastAPI:
         return {"buckets": len(result), "hours": result, "caller_filter": caller}
 
     @app.get("/shard/history/by-caller")
-    async def shard_history_by_caller(min_count: int | None = None) -> dict[str, Any]:
+    async def shard_history_by_caller(
+        min_count: int | None = None, since: float | None = None
+    ) -> dict[str, Any]:
         """Group shard ring buffer by caller_node_id (count + avg/p95 latency). Sorted by count desc.
-        ?min_count=N suppresses callers with fewer than N shards."""
+        ?min_count=N suppresses callers with fewer than N shards. ?since=TS filters by completed_at."""
+        shards = list(_state.shard_history)
+        if since is not None:
+            shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
         caller_map: dict[str, dict[str, Any]] = {}
-        for s in _state.shard_history:
+        for s in shards:
             cid = s.get("caller_node_id") or "unknown"
             if cid not in caller_map:
                 caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": []}
@@ -766,7 +771,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
             })
         rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"callers": len(rows), "rows": rows}
+        return {"callers": len(rows), "rows": rows, "since": since}
 
     @app.get("/shard/history")
     async def shard_history(
