@@ -4791,3 +4791,21 @@ async def test_prometheus_shard_p50_gauge(client) -> None:
         _state.shard_history.append({"latency_ms": ms, "completed_at": 1.0})
     resp2 = await client.get("/metrics/prometheus")
     assert "dscp_shard_p50_latency_ms 20.0" in resp2.text
+
+
+async def test_inference_stats_by_status_full_latency(client) -> None:
+    from daemon.api.server import _state
+
+    for ms, passed in [(10.0, True), (20.0, True), (30.0, True), (50.0, False)]:
+        _state.inference_history.append({"latency_ms": ms, "spot_check_passed": passed, "completed_at": 1.0})
+
+    resp = await client.get("/inference/stats/by-status")
+    data = resp.json()
+    passed_row = next(r for r in data["rows"] if r["status"] == "passed")
+    assert passed_row["p50_latency_ms"] == 20.0
+    assert passed_row["p99_latency_ms"] == 30.0
+    assert passed_row["min_latency_ms"] == 10.0
+    assert passed_row["max_latency_ms"] == 30.0
+    failed_row = next(r for r in data["rows"] if r["status"] == "failed")
+    assert failed_row["avg_latency_ms"] == 50.0
+    assert failed_row["p50_latency_ms"] == 50.0

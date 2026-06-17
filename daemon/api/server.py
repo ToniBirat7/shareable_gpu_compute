@@ -1275,22 +1275,24 @@ def create_app() -> FastAPI:
             if "latency_ms" in j:
                 buckets[key]["latencies"].append(j["latency_ms"])
 
-        def _slat(lats: list[float]) -> float | None:
-            return round(sum(lats) / len(lats), 1) if lats else None
-
-        def _sp95(lats: list[float]) -> float | None:
+        def _spct(lats: list[float], pct: float) -> float | None:
             s = sorted(lats)
             n = len(s)
-            return round(s[min(int(n * 0.95), n - 1)], 1) if n else None
+            return round(s[min(int(n * pct), n - 1)], 1) if n else None
 
         total = sum(b["count"] for b in buckets.values())
         rows = []
         for status, b in buckets.items():
+            lats = b["latencies"]
             rows.append({
                 "status": status,
                 "count": b["count"],
-                "avg_latency_ms": _slat(b["latencies"]),
-                "p95_latency_ms": _sp95(b["latencies"]),
+                "avg_latency_ms": round(sum(lats) / len(lats), 1) if lats else None,
+                "p50_latency_ms": _spct(lats, 0.50),
+                "p95_latency_ms": _spct(lats, 0.95),
+                "p99_latency_ms": _spct(lats, 0.99),
+                "min_latency_ms": round(min(lats), 1) if lats else None,
+                "max_latency_ms": round(max(lats), 1) if lats else None,
             })
         return {"total": total, "rows": rows, "since": since}
 
