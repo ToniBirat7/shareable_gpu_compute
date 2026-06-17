@@ -1456,6 +1456,24 @@ async def test_network_summary_swarm_stats(client):
         _state.remote_peers = []
 
 
+# ── Sprint 128: network summary job/shard counters ────────────────────────────
+
+
+async def test_network_summary_job_shard_counters(client):
+    """GET /network/summary includes total_inference_jobs and total_shards_served."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "latency_ms": 50.0})
+    _state.inference_history.append({"job_id": "j2", "latency_ms": 60.0})
+    _state.shard_count = 5
+
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_inference_jobs"] == 2
+    assert data["total_shards_served"] == 5
+
+
 # ── Sprint 82: ?since= filter on history endpoints ──────────────────────────
 
 

@@ -766,6 +766,8 @@ def create_app() -> FastAPI:
             "best_peer": best,
             "swarm_avg_latency_ms": swarm_avg_latency,
             "swarm_avg_reliability": swarm_avg_reliability,
+            "total_inference_jobs": len(_state.inference_history),
+            "total_shards_served": _state.shard_count,
             "peers": enriched,
         }
 

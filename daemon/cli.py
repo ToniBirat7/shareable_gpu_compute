@@ -365,6 +365,8 @@ def _network(args: argparse.Namespace) -> None:
     print(f"best peer     : {data.get('best_peer') or 'none'}")
     print(f"swarm avg lat : {f'{swarm_lat:.1f} ms' if swarm_lat is not None else '—'}")
     print(f"swarm avg rel : {f'{swarm_rel:.4f}' if swarm_rel is not None else '—'}")
+    print(f"infer jobs    : {data.get('total_inference_jobs', 0)}")
+    print(f"shards served : {data.get('total_shards_served', 0)}")
     peers = data.get("peers", [])
     if peers:
         print(f"{'node_id':<40} {'score':>6}  {'reliability':>11}  {'lat':>10}  {'vram':>8}")
