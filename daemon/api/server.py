@@ -786,10 +786,13 @@ def create_app() -> FastAPI:
         hours: int | None = None,
         caller: str | None = None,
         model: str | None = None,
+        since: float | None = None,
     ) -> dict[str, Any]:
         """Aggregate shard stats grouped by hour bucket (count + avg/p95 latency per hour).
-        ?hours=N limits to the last N hours (relative to most recent shard). ?caller=SUBSTR filters by caller_node_id. ?model=SUBSTR filters by model_name."""
+        ?hours=N limits to the last N hours (relative to most recent shard). ?caller=SUBSTR filters by caller_node_id. ?model=SUBSTR filters by model_name. ?since=TS absolute timestamp cutoff."""
         all_shards = [s for s in _state.shard_history if s.get("completed_at") is not None]
+        if since is not None:
+            all_shards = [s for s in all_shards if s["completed_at"] >= since]
         if caller is not None:
             all_shards = [s for s in all_shards if caller.lower() in (s.get("caller_node_id") or "").lower()]
         if model is not None:
@@ -822,7 +825,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "caller_filter": caller, "model_filter": model}
+        return {"buckets": len(result), "hours": result, "caller_filter": caller, "model_filter": model, "since": since}
 
     @app.get("/shard/stats/by-layer")
     async def shard_stats_by_layer(
@@ -1009,11 +1012,14 @@ def create_app() -> FastAPI:
         hours: int | None = None,
         caller: str | None = None,
         model: str | None = None,
+        since: float | None = None,
     ) -> dict[str, Any]:
         """Group shard ring buffer by hour bucket (unix ts floored to 3600s). Oldest-first.
         ?hours=N limits to the last N hours (relative to most recent shard timestamp).
-        ?caller=SUBSTR filters to matching caller_node_id before bucketing. ?model=SUBSTR filters by model_name."""
+        ?caller=SUBSTR filters to matching caller_node_id before bucketing. ?model=SUBSTR filters by model_name. ?since=TS absolute timestamp cutoff."""
         all_shards = [s for s in _state.shard_history if s.get("completed_at") is not None]
+        if since is not None:
+            all_shards = [s for s in all_shards if s["completed_at"] >= since]
         if caller is not None:
             all_shards = [s for s in all_shards if caller.lower() in (s.get("caller_node_id") or "").lower()]
         if model is not None:
@@ -1048,7 +1054,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "caller_filter": caller, "model_filter": model}
+        return {"buckets": len(result), "hours": result, "caller_filter": caller, "model_filter": model, "since": since}
 
     @app.get("/shard/history/by-caller")
     async def shard_history_by_caller(
@@ -1728,10 +1734,13 @@ def create_app() -> FastAPI:
         hours: int | None = None,
         model: str | None = None,
         caller: str | None = None,
+        since: float | None = None,
     ) -> dict[str, Any]:
         """Aggregate inference stats grouped by hour bucket (count + avg/p95 latency per hour).
-        ?hours=N limits to the last N hours. ?model=SUBSTR scopes to a model subset. ?caller=SUBSTR filters by caller_node_id."""
+        ?hours=N limits to the last N hours. ?model=SUBSTR scopes to a model subset. ?caller=SUBSTR filters by caller_node_id. ?since=TS absolute timestamp cutoff."""
         jobs = [j for j in _state.inference_history if j.get("completed_at") is not None]
+        if since is not None:
+            jobs = [j for j in jobs if j["completed_at"] >= since]
         if model is not None:
             jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
         if caller is not None:
@@ -1768,7 +1777,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "model_filter": model, "caller_filter": caller}
+        return {"buckets": len(result), "hours": result, "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/rate-limit/status")
     async def rate_limit_status(
@@ -1841,11 +1850,14 @@ def create_app() -> FastAPI:
         hours: int | None = None,
         model: str | None = None,
         caller: str | None = None,
+        since: float | None = None,
     ) -> dict[str, Any]:
         """Group ring buffer jobs by hour bucket (unix ts floored to 3600s). Returns oldest-first list.
         ?hours=N limits to the last N hours (relative to most recent job timestamp).
-        ?model=SUBSTR filters to matching model names before bucketing. ?caller=SUBSTR filters by caller_node_id."""
+        ?model=SUBSTR filters to matching model names before bucketing. ?caller=SUBSTR filters by caller_node_id. ?since=TS absolute timestamp cutoff."""
         all_jobs = [j for j in _state.inference_history if j.get("completed_at") is not None]
+        if since is not None:
+            all_jobs = [j for j in all_jobs if j["completed_at"] >= since]
         if model is not None:
             all_jobs = [j for j in all_jobs if model.lower() in (j.get("model") or j.get("model_name") or "").lower()]
         if caller is not None:
@@ -1882,7 +1894,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "model_filter": model, "caller_filter": caller}
+        return {"buckets": len(result), "hours": result, "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/inference/history/by-model")
     async def inference_history_by_model(

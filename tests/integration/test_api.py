@@ -5712,3 +5712,33 @@ async def test_inference_history_minimal_caller_filter(client) -> None:
     assert data["caller_filter"] == "node-x"
     assert data["count"] == 1
     assert data["jobs"][0]["job_id"] == "j1"
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_hour_since_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"completed_at": 1000.0, "latency_ms": 10.0, "model_name": "tinyllama"})
+    _state.shard_history.append({"completed_at": 5000.0, "latency_ms": 20.0, "model_name": "tinyllama"})
+
+    resp = await client.get("/shard/stats/by-hour?since=3000.0")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["since"] == 3000.0
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_hour_since_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"completed_at": 1000.0, "latency_ms": 5.0})
+    _state.inference_history.append({"completed_at": 8000.0, "latency_ms": 8.0})
+
+    resp = await client.get("/inference/history/by-hour?since=5000.0")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["since"] == 5000.0
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 1
