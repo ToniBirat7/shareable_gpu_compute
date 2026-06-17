@@ -784,6 +784,8 @@ def create_app() -> FastAPI:
             "min_peers": effective_min,
             "network_ready": net_ready,
             "node_id": cfg.node_id,
+            "shard_count": _state.shard_count,
+            "inference_history_count": len(_state.inference_history),
         }
 
     @app.get("/diagnostics")

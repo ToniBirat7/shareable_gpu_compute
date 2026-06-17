@@ -1369,13 +1369,16 @@ async def test_diagnostics_minimal_returns_essentials(client):
     resp = await client.get("/diagnostics/minimal")
     assert resp.status_code == 200
     data = resp.json()
-    for key in ("readiness", "active_tasks", "peer_count", "min_peers", "network_ready", "node_id"):
+    for key in ("readiness", "active_tasks", "peer_count", "min_peers", "network_ready", "node_id",
+                "shard_count", "inference_history_count"):
         assert key in data, f"missing key: {key}"
     assert data["readiness"] == "ready"
     assert data["active_tasks"] == 0
     assert data["peer_count"] == 0
     assert data["min_peers"] == 0
     assert data["network_ready"] is True  # min_peers=0
+    assert data["shard_count"] == 0
+    assert data["inference_history_count"] == 0
 
 
 async def test_diagnostics_returns_snapshot(client):
