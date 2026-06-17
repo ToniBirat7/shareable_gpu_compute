@@ -566,6 +566,11 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 383: GET /inference/stats adds jobs_by_caller breakdown (alongside jobs_by_model); 2 tests
 - Sprints 384-386: top_caller/top_model per bucket on all four by-hour endpoints (shard/stats, shard/history, inference/history, inference/stats); 4 tests
 - Quality: 620 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 387: CLAUDE.md docs update (Sprints 381-386)
+- Sprints 388-389: GET /inference/history + GET /shard/history add total_in_buffer field (unfiltered ring buffer size); 2 tests
+- Sprint 390: GET /peers/summary adds total_vram_free_gb + avg_vram_total_gb; 1 test
+- Sprint 391: GET /network/summary adds total_vram_free_gb from remote peers; 1 test
+- Quality: 624 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
