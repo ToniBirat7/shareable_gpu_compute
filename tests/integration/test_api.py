@@ -2153,6 +2153,25 @@ async def test_inference_history_by_model_min_count_filter(client):
     assert data["rows"][0]["model"] == "ModelA"
 
 
+# ── Sprint 142: by-model min/max latency ─────────────────────────────────────
+
+
+async def test_inference_history_by_model_min_max_latency(client):
+    """GET /inference/history/by-model includes min_latency_ms and max_latency_ms per row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "model_name": "M1", "latency_ms": 50.0})
+    _state.inference_history.append({"job_id": "j2", "model_name": "M1", "latency_ms": 300.0})
+    _state.inference_history.append({"job_id": "j3", "model_name": "M1", "latency_ms": 150.0})
+
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = data["rows"][0]
+    assert row["min_latency_ms"] == 50.0
+    assert row["max_latency_ms"] == 300.0
+
+
 # ── Sprint 104: GET /shard/history ?layer_start= / ?layer_end= ───────────────
 
 
