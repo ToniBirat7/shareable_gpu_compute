@@ -2083,8 +2083,23 @@ def create_app() -> FastAPI:
             jobs = sorted(jobs, key=lambda j: j.get("latency_ms") or 0.0)
         elif sort == "latency_desc":
             jobs = sorted(jobs, key=lambda j: j.get("latency_ms") or 0.0, reverse=True)
+        ih_model_counts: dict[str, int] = {}
+        ih_caller_counts: dict[str, int] = {}
+        for j in jobs:
+            mn = j.get("model_name") or j.get("model") or "unknown"
+            ih_model_counts[mn] = ih_model_counts.get(mn, 0) + 1
+            cid = j.get("caller_node_id") or "anonymous"
+            ih_caller_counts[cid] = ih_caller_counts.get(cid, 0) + 1
+        ih_top_model = max(ih_model_counts, key=lambda m: ih_model_counts[m]) if ih_model_counts else None
+        ih_top_caller = max(ih_caller_counts, key=lambda c: ih_caller_counts[c]) if ih_caller_counts else None
         rows = jobs[:cap]
-        return {"count": len(rows), "total_in_buffer": len(_state.inference_history), "jobs": rows}
+        return {
+            "count": len(rows),
+            "total_in_buffer": len(_state.inference_history),
+            "top_model": ih_top_model,
+            "top_caller": ih_top_caller,
+            "jobs": rows,
+        }
 
     @app.get("/inference/history/by-hour")
     async def inference_history_by_hour(
