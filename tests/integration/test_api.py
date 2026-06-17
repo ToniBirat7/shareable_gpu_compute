@@ -928,6 +928,23 @@ async def test_shard_stats_caller_count(client):
     assert data["caller_count"] == 2
 
 
+# ── Sprint 139: shard_stats min/max latency ───────────────────────────────────
+
+
+async def test_shard_stats_min_max_latency(client):
+    """GET /shard/stats includes recent_min_latency_ms and recent_max_latency_ms."""
+    from daemon.api.server import _state
+
+    for lat in [10.0, 50.0, 200.0]:
+        _state.shard_history.append({"shard_id": "s", "latency_ms": lat})
+
+    resp = await client.get("/shard/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["recent_min_latency_ms"] == 10.0
+    assert data["recent_max_latency_ms"] == 200.0
+
+
 # ── Sprint 42: GET /rate-limit/status ───────────────────────────────────────
 
 
