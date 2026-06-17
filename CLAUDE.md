@@ -552,6 +552,11 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 360: GET /inference/history/by-caller + /inference/stats/by-caller add top_model per caller row; 2 tests
 - Sprint 361: GET /shard/stats/by-caller + /shard/history/by-caller add top_model per caller row; 2 tests
 - Quality: 604 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 362: CLAUDE.md docs update (Sprints 356-361)
+- Sprint 363: GET /inference/stats/summary adds top_caller (caller_node_id with most jobs in ring buffer); 1 test
+- Sprint 364: GET /diagnostics adds top_model (most common model_name in inference ring buffer); 1 test
+- Sprint 365: GET /network/summary adds top_model + top_caller from inference ring buffer; 1 test
+- Quality: 607 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -585,7 +590,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first; ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filters)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, inference avg/p50/p95/p99/min/max + shard avg/p50/p95/p99/min/max, min_peers, rate_limit_enabled, rate_limit_max, active_callers, inference_timeout_s, spot_check_pass_rate, active_tasks_pct)
 - `GET /diagnostics/minimal` — low-overhead snapshot (readiness, active_tasks, peer_count, min_peers, network_ready, node_id, shard_count, inference_history_count — no DB/ring-buffer scans)
-- `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready, swarm_avg latency/reliability, min/max_reliability_peer, total_inference_jobs, total_shards_served, inference/shard p50/p95/p99/min/max, spot_check_pass_rate
+- `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready, swarm_avg latency/reliability, min/max_reliability_peer, total_inference_jobs, total_shards_served, inference/shard p50/p95/p99/min/max, spot_check_pass_rate, top_model, top_caller
 - `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, ?caller=SUBSTR, ?min_latency=MS, ?max_latency=MS, ?sort=newest|oldest|latency_asc|latency_desc)
 - `GET /inference/history/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per hour bucket; ?hours=N, ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filters
 - `GET /inference/history/by-model` — count + top_caller + avg/p50/p95/p99/min/max/total latency + spot_check_count + spot_check_pass_rate per model (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR)
