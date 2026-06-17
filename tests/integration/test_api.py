@@ -6499,3 +6499,19 @@ async def test_diagnostics_jobs_by_status(client) -> None:
     assert jbs["passed"] == 2
     assert jbs["failed"] == 1
     assert jbs["unchecked"] == 1
+
+
+@pytest.mark.asyncio
+async def test_network_summary_jobs_by_status(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 10.0})
+    _state.inference_history.append({"spot_check_passed": False, "latency_ms": 20.0})
+    _state.inference_history.append({"latency_ms": 30.0})
+
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    jbs = resp.json()["jobs_by_status"]
+    assert jbs["passed"] == 1
+    assert jbs["failed"] == 1
+    assert jbs["unchecked"] == 1

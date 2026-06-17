@@ -1522,6 +1522,11 @@ def create_app() -> FastAPI:
             ns_caller_counts[cid] = ns_caller_counts.get(cid, 0) + 1
         ns_top_model = max(ns_model_counts, key=lambda m: ns_model_counts[m]) if ns_model_counts else None
         ns_top_caller = max(ns_caller_counts, key=lambda c: ns_caller_counts[c]) if ns_caller_counts else None
+        ns_jobs_by_status: dict[str, int] = {"passed": 0, "failed": 0, "unchecked": 0}
+        for j in _state.inference_history:
+            v = j.get("spot_check_passed")
+            sk = "passed" if v is True else "failed" if v is False else "unchecked"
+            ns_jobs_by_status[sk] += 1
         return {
             "node_id": cfg.node_id,
             "network_id": cfg.network_id,
@@ -1551,6 +1556,7 @@ def create_app() -> FastAPI:
             "spot_check_pass_rate": ns_spot_rate,
             "top_model": ns_top_model,
             "top_caller": ns_top_caller,
+            "jobs_by_status": ns_jobs_by_status,
             "peers": enriched,
         }
 
