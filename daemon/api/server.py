@@ -858,20 +858,25 @@ def create_app() -> FastAPI:
         for s in all_shards:
             hour_ts = int(s["completed_at"] // 3600) * 3600
             if hour_ts not in hour_map:
-                hour_map[hour_ts] = {"count": 0, "latencies": []}
+                hour_map[hour_ts] = {"count": 0, "latencies": [], "callers": {}}
             hour_map[hour_ts]["count"] += 1
             if "latency_ms" in s:
                 hour_map[hour_ts]["latencies"].append(s["latency_ms"])
+            cid = s.get("caller_node_id") or "anonymous"
+            hour_map[hour_ts]["callers"][cid] = hour_map[hour_ts]["callers"].get(cid, 0) + 1
         total_count = sum(v["count"] for v in hour_map.values())
         result = []
         for hour_ts in sorted(hour_map):
             lats = sorted(hour_map[hour_ts]["latencies"])
             _n = len(lats)
             cnt = hour_map[hour_ts]["count"]
+            callers_h = hour_map[hour_ts]["callers"]
+            tc = max(callers_h, key=lambda c: callers_h[c]) if callers_h else None
             result.append({
                 "hour_ts": hour_ts,
                 "count": cnt,
                 "count_pct": round(cnt / total_count * 100, 1) if total_count else None,
+                "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -1114,20 +1119,25 @@ def create_app() -> FastAPI:
             ts = s["completed_at"]
             hour_ts = int(ts) - (int(ts) % 3600)
             if hour_ts not in buckets:
-                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": []}
+                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": [], "callers": {}}
             buckets[hour_ts]["count"] += 1
             if "latency_ms" in s:
                 buckets[hour_ts]["latencies"].append(s["latency_ms"])
+            cid = s.get("caller_node_id") or "anonymous"
+            buckets[hour_ts]["callers"][cid] = buckets[hour_ts]["callers"].get(cid, 0) + 1
         total_count = sum(b["count"] for b in buckets.values())
         result = []
         for hour_ts in sorted(buckets):
             b = buckets[hour_ts]
             lats = sorted(b["latencies"])
             _n = len(lats)
+            callers_b = b["callers"]
+            tc = max(callers_b, key=lambda c: callers_b[c]) if callers_b else None
             result.append({
                 "hour_ts": hour_ts,
                 "count": b["count"],
                 "count_pct": round(b["count"] / total_count * 100, 1) if total_count else None,
+                "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -1920,20 +1930,25 @@ def create_app() -> FastAPI:
                 continue
             hour_ts = int(ts) - (int(ts) % 3600)
             if hour_ts not in buckets:
-                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": []}
+                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": [], "models": {}}
             buckets[hour_ts]["count"] += 1
             if "latency_ms" in j:
                 buckets[hour_ts]["latencies"].append(j["latency_ms"])
+            mn = j.get("model_name") or "unknown"
+            buckets[hour_ts]["models"][mn] = buckets[hour_ts]["models"].get(mn, 0) + 1
         total_count = sum(b["count"] for b in buckets.values())
         result = []
         for hour_ts in sorted(buckets):
             b = buckets[hour_ts]
             lats = sorted(b["latencies"])
             _n = len(lats)
+            models_b = b["models"]
+            tm = max(models_b, key=lambda m: models_b[m]) if models_b else None
             result.append({
                 "hour_ts": hour_ts,
                 "count": b["count"],
                 "count_pct": round(b["count"] / total_count * 100, 1) if total_count else None,
+                "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -2039,20 +2054,25 @@ def create_app() -> FastAPI:
                 continue
             hour_ts = int(ts) - (int(ts) % 3600)
             if hour_ts not in buckets:
-                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": []}
+                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": [], "models": {}}
             buckets[hour_ts]["count"] += 1
             if "latency_ms" in j:
                 buckets[hour_ts]["latencies"].append(j["latency_ms"])
+            mn = j.get("model_name") or j.get("model") or "unknown"
+            buckets[hour_ts]["models"][mn] = buckets[hour_ts]["models"].get(mn, 0) + 1
         total_count = sum(b["count"] for b in buckets.values())
         result = []
         for hour_ts in sorted(buckets):
             b = buckets[hour_ts]
             lats = sorted(b["latencies"])
             _n = len(lats)
+            models_b = b["models"]
+            tm = max(models_b, key=lambda m: models_b[m]) if models_b else None
             result.append({
                 "hour_ts": hour_ts,
                 "count": b["count"],
                 "count_pct": round(b["count"] / total_count * 100, 1) if total_count else None,
+                "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,

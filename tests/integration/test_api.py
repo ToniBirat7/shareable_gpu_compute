@@ -6313,3 +6313,60 @@ async def test_inference_stats_jobs_by_caller_empty(client) -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["jobs_by_caller"] == {}
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_hour_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 10.0, "caller_node_id": "alice"})
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 20.0, "caller_node_id": "alice"})
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 30.0, "caller_node_id": "bob"})
+
+    resp = await client.get("/shard/stats/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert hours[0]["top_caller"] == "alice"
+
+
+@pytest.mark.asyncio
+async def test_shard_history_by_hour_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 10.0, "caller_node_id": "alice"})
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 20.0, "caller_node_id": "bob"})
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 30.0, "caller_node_id": "bob"})
+
+    resp = await client.get("/shard/history/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert hours[0]["top_caller"] == "bob"
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_hour_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"completed_at": 3600.0, "latency_ms": 10.0, "model_name": "llama"})
+    _state.inference_history.append({"completed_at": 3600.0, "latency_ms": 20.0, "model_name": "llama"})
+    _state.inference_history.append({"completed_at": 3600.0, "latency_ms": 30.0, "model_name": "tiny"})
+
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert hours[0]["top_model"] == "llama"
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_hour_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"completed_at": 3600.0, "latency_ms": 10.0, "model_name": "llama"})
+    _state.inference_history.append({"completed_at": 7200.0, "latency_ms": 20.0, "model_name": "tiny"})
+    _state.inference_history.append({"completed_at": 7200.0, "latency_ms": 30.0, "model_name": "tiny"})
+
+    resp = await client.get("/inference/stats/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    hour2 = next(h for h in hours if h["hour_ts"] == 7200)
+    assert hour2["top_model"] == "tiny"
