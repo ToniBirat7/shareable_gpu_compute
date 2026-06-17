@@ -1609,6 +1609,8 @@ def create_app() -> FastAPI:
                 "jobs_by_model": {},
                 "jobs_by_caller": {},
                 "jobs_by_status": {"passed": 0, "failed": 0, "unchecked": 0},
+                "top_model": None,
+                "top_caller": None,
                 "spot_check_count": 0,
                 "spot_check_pass_rate": None,
             }
@@ -1633,6 +1635,8 @@ def create_app() -> FastAPI:
             v = j.get("spot_check_passed")
             key = "passed" if v is True else "failed" if v is False else "unchecked"
             jobs_by_status[key] += 1
+        top_model = max(by_model, key=lambda m: by_model[m]) if by_model else None
+        top_caller = max(by_caller, key=lambda c: by_caller[c]) if by_caller else None
         return {
             "count": len(jobs),
             "model_filter": model,
@@ -1648,6 +1652,8 @@ def create_app() -> FastAPI:
             "jobs_by_model": by_model,
             "jobs_by_caller": by_caller,
             "jobs_by_status": jobs_by_status,
+            "top_model": top_model,
+            "top_caller": top_caller,
             "spot_check_count": len(checked),
             "spot_check_pass_rate": pass_rate,
         }
