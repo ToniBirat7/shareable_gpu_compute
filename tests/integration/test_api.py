@@ -4096,3 +4096,25 @@ async def test_inference_stats_by_node_sort_invalid(client):
     """GET /inference/stats/by-node ?sort=bad returns 422."""
     resp = await client.get("/inference/stats/by-node", params={"sort": "bad"})
     assert resp.status_code == 422
+
+
+# ── Sprint 224: /shard/stats/by-caller adds ?sort= ───────────────────────────
+
+
+async def test_shard_stats_by_caller_sort_latency(client):
+    """GET /shard/stats/by-caller ?sort=latency orders by avg_latency_ms desc."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "cA", "latency_ms": 5.0, "completed_at": 1.0})
+    _state.shard_history.append({"shard_id": "s2", "caller_node_id": "cA", "latency_ms": 5.0, "completed_at": 2.0})
+    _state.shard_history.append({"shard_id": "s3", "caller_node_id": "cB", "latency_ms": 800.0, "completed_at": 3.0})
+    resp = await client.get("/shard/stats/by-caller", params={"sort": "latency"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["rows"][0]["caller_node_id"] == "cB"
+
+
+async def test_shard_stats_by_caller_sort_invalid(client):
+    """GET /shard/stats/by-caller ?sort=bad returns 422."""
+    resp = await client.get("/shard/stats/by-caller", params={"sort": "bad"})
+    assert resp.status_code == 422
