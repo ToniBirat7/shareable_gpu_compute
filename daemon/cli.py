@@ -375,10 +375,16 @@ def _history(args: argparse.Namespace) -> None:
             avg = data.get(f"avg_latency_ms_{st}")
             p50 = data.get(f"p50_latency_ms_{st}")
             p95 = data.get(f"p95_latency_ms_{st}")
+            p99 = data.get(f"p99_latency_ms_{st}")
+            mn = data.get(f"min_latency_ms_{st}")
+            mx = data.get(f"max_latency_ms_{st}")
             avg_s = f"{avg:.1f}" if avg is not None else "—"
             p50_s = f"{p50:.1f}" if p50 is not None else "—"
             p95_s = f"{p95:.1f}" if p95 is not None else "—"
-            print(f"  {st:<12} {cnt:>4}  avg={avg_s} p50={p50_s} p95={p95_s} ms")
+            p99_s = f"{p99:.1f}" if p99 is not None else "—"
+            mn_s = f"{mn:.1f}" if mn is not None else "—"
+            mx_s = f"{mx:.1f}" if mx is not None else "—"
+            print(f"  {st:<12} {cnt:>4}  avg={avg_s} p50={p50_s} p95={p95_s} p99={p99_s} min={mn_s} max={mx_s} ms")
         return
     if getattr(args, "by_node", False):
         by_node_params: dict[str, Any] = {}

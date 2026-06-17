@@ -1049,9 +1049,12 @@ def test_history_by_status_shows_latency():
     data = {
         "total": 5, "passed": 3, "failed": 1, "unchecked": 1,
         "avg_latency_ms_passed": 20.0, "p50_latency_ms_passed": 18.0,
-        "p95_latency_ms_passed": 30.0,
+        "p95_latency_ms_passed": 30.0, "p99_latency_ms_passed": 32.0,
+        "min_latency_ms_passed": 10.0, "max_latency_ms_passed": 35.0,
         "avg_latency_ms_failed": None, "p50_latency_ms_failed": None, "p95_latency_ms_failed": None,
+        "p99_latency_ms_failed": None, "min_latency_ms_failed": None, "max_latency_ms_failed": None,
         "avg_latency_ms_unchecked": None, "p50_latency_ms_unchecked": None, "p95_latency_ms_unchecked": None,
+        "p99_latency_ms_unchecked": None, "min_latency_ms_unchecked": None, "max_latency_ms_unchecked": None,
     }
     with patch("httpx.get", return_value=_mock_response(data)):
         out, _ = _run("history", "--by-status")
@@ -1059,6 +1062,9 @@ def test_history_by_status_shows_latency():
     assert "avg=20.0" in out
     assert "p50=18.0" in out
     assert "p95=30.0" in out
+    assert "p99=32.0" in out
+    assert "min=10.0" in out
+    assert "max=35.0" in out
 
 
 def test_infer_stats_by_status_model_since_flags():
