@@ -2560,3 +2560,21 @@ async def test_inference_history_by_model_spot_check_none_when_empty(client):
     row = data["rows"][0]
     assert row["spot_check_count"] == 0
     assert row["spot_check_pass_rate"] is None
+
+
+# ── Sprint 149: GET /shard/history/by-caller p99_latency_ms ──────────────────
+
+
+async def test_shard_history_by_caller_p99(client):
+    """GET /shard/history/by-caller includes p99_latency_ms per row."""
+    from daemon.api.server import _state
+
+    for i in range(10):
+        _state.shard_history.append({"caller_node_id": "node-a", "latency_ms": float(10 + i * 10)})
+    resp = await client.get("/shard/history/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = data["rows"][0]
+    assert row["caller_node_id"] == "node-a"
+    assert row["p99_latency_ms"] is not None
+    assert row["p95_latency_ms"] is not None
