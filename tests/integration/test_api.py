@@ -1676,6 +1676,50 @@ async def test_shard_history_export_ndjson(client):
     assert _json.loads(lines[1])["shard_id"] == "exp-s2"
 
 
+# ── Sprint 194: GET /network/health ─────────────────────────────────────────
+
+
+async def test_network_health_ok_when_ready_no_min_peers(client):
+    """GET /network/health → ok when readiness=ready and min_peers=0."""
+    from daemon.api.server import _state
+
+    _state.readiness = "ready"
+    _state.min_peers = 0
+    _state.remote_peers = []
+    resp = await client.get("/network/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["peers_met"] is True
+
+
+async def test_network_health_offline_no_peers(client):
+    """GET /network/health → offline when not ready and no peers."""
+    from daemon.api.server import _state
+
+    _state.readiness = "waiting"
+    _state.remote_peers = []
+    _state.min_peers = 1
+    resp = await client.get("/network/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "offline"
+
+
+async def test_network_health_degraded_has_peers_not_ready(client):
+    """GET /network/health → degraded when has peers but not ready."""
+    from daemon.api.server import _state
+
+    _state.readiness = "waiting"
+    _state.remote_peers = [{"node_id": "p1"}]
+    _state.min_peers = 2
+    resp = await client.get("/network/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "degraded"
+    assert data["peer_count"] == 1
+
+
 # ── Sprint 81: GET /network/summary ─────────────────────────────────────────
 
 

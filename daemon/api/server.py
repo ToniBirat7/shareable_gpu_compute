@@ -897,6 +897,28 @@ def create_app() -> FastAPI:
             "inference_timeout_s": _state.inference_timeout_s,
         }
 
+    @app.get("/network/health")
+    async def network_health() -> dict[str, Any]:
+        """Single-call swarm health verdict: ok/degraded/offline.
+        ok = ready + min_peers met. degraded = not ready but has peers. offline = no peers."""
+        peer_count = len(_state.remote_peers)
+        ready = _state.readiness == "ready"
+        effective_min = _state.min_peers
+        peers_met = peer_count >= effective_min if effective_min > 0 else True
+        if ready and peers_met:
+            status = "ok"
+        elif peer_count > 0:
+            status = "degraded"
+        else:
+            status = "offline"
+        return {
+            "status": status,
+            "readiness": _state.readiness,
+            "peer_count": peer_count,
+            "min_peers": effective_min,
+            "peers_met": peers_met,
+        }
+
     @app.get("/network/summary")
     async def network_summary(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Swarm-centric snapshot: peers, tracker scores, network readiness."""
