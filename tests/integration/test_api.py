@@ -6447,3 +6447,37 @@ async def test_shard_stats_by_layer_top_caller_top_model(client) -> None:
     row = rows[0]
     assert row["top_caller"] == "alice"
     assert row["top_model"] == "tiny"
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_status_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 10.0, "model_name": "llama"})
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 20.0, "model_name": "llama"})
+    _state.inference_history.append({"spot_check_passed": False, "latency_ms": 30.0, "model_name": "tiny"})
+
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["top_model_passed"] == "llama"
+    assert data["top_model_failed"] == "tiny"
+    assert data["top_model_unchecked"] is None
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_status_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 10.0, "model_name": "llama"})
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 20.0, "model_name": "tiny"})
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 30.0, "model_name": "tiny"})
+    _state.inference_history.append({"spot_check_passed": None, "latency_ms": 40.0, "model_name": "llama"})
+
+    resp = await client.get("/inference/stats/by-status")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    passed_row = next(r for r in rows if r["status"] == "passed")
+    unchecked_row = next(r for r in rows if r["status"] == "unchecked")
+    assert passed_row["top_model"] == "tiny"
+    assert unchecked_row["top_model"] == "llama"
