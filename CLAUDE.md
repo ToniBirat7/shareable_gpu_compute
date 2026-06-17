@@ -79,7 +79,7 @@ DSCP_MAX_CONCURRENT_TASKS=4  # cap in-flight tasks to prevent VRAM OOM (0=unlimi
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
 - `daemon/api/server.py`: REST + WebSocket + SSE API, /ready + /live probes, X-Request-ID, FastAPI lifespan
-- `daemon/cli.py`: `dscp` client CLI (27 subcommands: status/peers/peers-summary/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/config-schema/infer/infer-stats/wait-ready/node-stop/shard-stats/shard-history/history/tracker/rate-limit/diagnostics/network/network-health/version; history flags: --minimal/--by-caller/--by-model/--by-node/--by-status/--by-hour/--export; infer-stats flags: --by-caller/--by-node/--by-hour/--model; shard-stats flags: --by-caller/--by-layer)
+- `daemon/cli.py`: `dscp` client CLI (27 subcommands: status/peers/peers-summary/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/config-schema/infer/infer-stats/wait-ready/node-stop/shard-stats/shard-history/history/tracker/rate-limit/diagnostics/network/network-health/version; history flags: --minimal/--by-caller/--by-model/--by-node/--by-status/--by-hour/--export/--sort; infer-stats flags: --by-caller/--by-node/--by-hour/--by-model/--by-status/--by-status/--model/--sort; shard-stats flags: --by-caller/--by-layer/--by-model/--by-hour/--sort; shard-history flags: --by-caller/--by-model/--by-hour/--sort; peers flags: --min-vram/--max-latency/--max-failures/--min-reliability/--sort)
 - `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores + evict()
 - `tests/unit/`: 159 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker, rate_limiter, ledger, wallet, trusted_peers)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
@@ -467,6 +467,20 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 293: GET /inference/history/by-status adds ?model= filter + model_filter in response; dscp history --by-status passes --model/--since; 1 integration + 0 CLI tests
 - Sprint 294: dscp shard-history --by-caller adds --min-count/--since flags + p_sh --min-count arg; --by-hour passes --caller; 2 CLI tests
 - Quality: 489 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 295: CLAUDE.md docs update (Sprints 280-294)
+- Sprint 296: dscp history --by-status output adds p99/min/max per bucket row (full latency suite parity); 1 CLI test
+- Sprint 297: dscp history --sort flag wired to --by-model/--by-caller/--by-node API calls; 1 CLI test
+- Sprint 298: dscp infer-stats --sort flag wired to --by-caller/--by-node/--by-model API calls; 1 CLI test
+- Sprint 299: dscp shard-stats/shard-history --by-caller adds --sort count|latency flag; 2 CLI tests
+- Sprint 300: wire ?since= into dscp infer-stats --by-caller/--by-node/--by-model + dscp history --by-model/--by-caller/--by-node; 6 CLI tests
+- Sprint 301: close CLI/API parity gaps — --sort wired to dscp history + dscp shard-history main list (newest|oldest|latency_asc|latency_desc); --since added to dscp shard-stats parser + wired into --by-caller; 4 CLI tests
+- Sprint 302: dscp peers adds --min-vram/--max-latency/--max-failures/--min-reliability/--sort filter flags (GET /peers params); 2 CLI tests
+- Sprint 303: dscp infer-stats main call passes --model filter to GET /inference/stats; 1 CLI test
+- Sprint 304: GET /shard/history/by-model + dscp shard-history --by-model; model_name added to shard_history records; count + avg/p95/p99/min/max latency; ?min_count=N, ?since=TS, ?sort=count|latency; 2 integration + 1 CLI tests
+- Sprint 305: GET /shard/stats/by-model + dscp shard-stats --by-model; same params; 2 integration + 1 CLI tests
+- Sprint 306: add p50_latency_ms to /shard/history/by-model + /shard/stats/by-model (full suite parity); CLI shows p50; 2 tests
+- Sprint 307: add total_latency_ms to /shard/history/by-model + /shard/stats/by-model; 2 tests
+- Quality: 515 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -495,6 +509,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, ?layer_start=N, ?layer_end=N, ?min_latency=MS, ?max_latency=MS, ?sort=newest|oldest|latency_asc|latency_desc)
 - `GET /shard/history/by-caller` — count + avg/p50/p95/p99/min/max/total latency grouped by caller_node_id (?min_count=N, ?since=TS filters; ?sort=count|latency; sorted by count desc)
 - `GET /shard/history/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per hour bucket (?hours=N window; ?caller=SUBSTR filter)
+- `GET /shard/history/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency; registered before /export)
 - `GET /shard/history/minimal` — lightweight poll: shard_id/caller_node_id/latency_ms/timestamp only (?limit=N; registered before /export)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, inference avg+p95 + shard avg+p95, min_peers, rate_limit_enabled, rate_limit_max, active_callers, inference_timeout_s)
@@ -518,6 +533,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /inference/stats/summary` — one-shot monitoring snapshot: count, avg/p50/p95/p99, spot-check pass rate, top_model, active_callers
 - `GET /shard/stats/by-caller` — count + avg/p95/p99/min/max latency per caller_node_id (?min_count=N, ?since=TS, ?sort=count|latency; invalid → 422)
 - `GET /shard/stats/by-hour` — time-series: count + avg/p95/p99/min/max latency per bucket (?hours=N, ?caller= filters)
+- `GET /shard/stats/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency; invalid → 422)
 - `GET /shard/stats/summary` — one-shot shard monitoring: count, avg/p95/p99/min/max latency, top_caller, total_shards_served
 - `GET /network/peers` — raw peer list (no tracker enrichment; ?min_vram=, ?sort=vram, ?limit=N)
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
@@ -582,6 +598,9 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /inference/history/by-model ?since=`: falls back to `j.get("timestamp") or j.get("completed_at") or 0.0` — checks both field names for cross-sprint compat.
 - `GET /inference/history/by-caller ?since=` and `/by-node ?since=`: same fallback pattern (timestamp → completed_at → 0.0). ?since= returns `since` field in response.
 - `GET /shard/history/by-caller ?since=`: uses `completed_at` field (shard records use `completed_at`, not `timestamp`).
+- Shard history records include `model_name` field (added Sprint 304 from `req.model_name`); older ring-buffer entries without it fall back to `"unknown"` in by-model grouping via `s.get("model_name") or "unknown"`.
+- `dscp peers` now passes filter/sort params (?min_vram, ?max_latency, ?max_failures, ?min_reliability, ?sort); no-filter calls pass `params=None` (not empty dict) to avoid empty query string.
+- `dscp infer-stats --model` now passed to main GET /inference/stats call as well as --by-status/--by-hour/--by-model.
 - `GET /inference/stats/by-hour`: separate from `/inference/history/by-hour` — aggregates stats (avg/p95 only) per bucket rather than raw job records. Registered before /rate-limit/status.
 - `dscp infer-stats --by-hour`: `p_infer_stats` named parser (was bare `sub.add_parser`); now accepts `--hours N` and `--model SUBSTR` flags.
 - `GET /peers/summary degraded_count`: peers with `reliability < degraded_threshold` from tracker; peers with no tracker data (reliability=None) are NOT counted as degraded.
