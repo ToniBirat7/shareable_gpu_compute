@@ -1681,6 +1681,19 @@ async def test_version_uptime_seconds(client):
     assert data["uptime_seconds"] >= 0.0
 
 
+# ── Sprint 146: GET /version adds node_id ─────────────────────────────────────
+
+
+async def test_version_includes_node_id(client):
+    """GET /version includes node_id field."""
+    resp = await client.get("/version")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "node_id" in data
+    assert isinstance(data["node_id"], str)
+    assert len(data["node_id"]) > 0
+
+
 # ── Sprint 86: ?status= filter on GET /inference/history ────────────────────
 
 

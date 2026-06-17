@@ -255,7 +255,7 @@ def create_app() -> FastAPI:
     # ── Routes ──────────────────────────────────────────────────────────────
 
     @app.get("/version")
-    async def version() -> dict[str, Any]:
+    async def version(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Machine-readable build info: version, Python version, git commit, API endpoint count."""
         import subprocess
         import sys as _sys
@@ -272,6 +272,7 @@ def create_app() -> FastAPI:
             "git_commit": git_commit,
             "api_endpoints": len([r for r in app.routes if hasattr(r, "methods")]),
             "uptime_seconds": uptime,
+            "node_id": cfg.node_id,
         }
 
     @app.get("/ready")
