@@ -6072,3 +6072,33 @@ async def test_inference_stats_by_node_top_model(client) -> None:
     data = resp.json()
     row = next(r for r in data["rows"] if r["node_id"] == "node-b")
     assert row["top_model"] == "tiny"
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_caller_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "llama", "caller_node_id": "c1"})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "llama", "caller_node_id": "c1"})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "tiny", "caller_node_id": "c1"})
+
+    resp = await client.get("/inference/history/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = next(r for r in data["rows"] if r["caller_node_id"] == "c1")
+    assert row["top_model"] == "llama"
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_caller_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "tiny", "caller_node_id": "c2"})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "tiny", "caller_node_id": "c2"})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "llama", "caller_node_id": "c2"})
+
+    resp = await client.get("/inference/stats/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = next(r for r in data["rows"] if r["caller_node_id"] == "c2")
+    assert row["top_model"] == "tiny"
