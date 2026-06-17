@@ -364,6 +364,7 @@ def create_app() -> FastAPI:
         inference_history_count: int
         min_peers: int
         inference_timeout_s: float
+        inference_p50_latency_ms: float | None
         inference_p99_latency_ms: float | None
 
     @app.get("/metrics", response_model=MetricsResponse)
@@ -372,6 +373,7 @@ def create_app() -> FastAPI:
         _state.hardware = hw
         m_lats = sorted(j["latency_ms"] for j in _state.inference_history if "latency_ms" in j)
         _ml = len(m_lats)
+        m_p50 = round(m_lats[min(int(_ml * 0.50), _ml - 1)], 1) if _ml else None
         m_p99 = round(m_lats[min(int(_ml * 0.99), _ml - 1)], 1) if _ml else None
         return MetricsResponse(
             gpu_utilization_pct=hw.gpu_utilization_pct,
@@ -390,6 +392,7 @@ def create_app() -> FastAPI:
             inference_history_count=len(_state.inference_history),
             min_peers=_state.min_peers,
             inference_timeout_s=_state.inference_timeout_s,
+            inference_p50_latency_ms=m_p50,
             inference_p99_latency_ms=m_p99,
         )
 
