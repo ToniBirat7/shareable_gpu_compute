@@ -694,6 +694,7 @@ def create_app() -> FastAPI:
         latencies = sorted(s["latency_ms"] for s in shards if "latency_ms" in s)
         _n = len(latencies)
         avg = round(sum(latencies) / _n, 1) if _n else None
+        p50 = round(latencies[min(int(_n * 0.50), _n - 1)], 1) if _n else None
         p95 = round(latencies[min(int(_n * 0.95), _n - 1)], 1) if _n else None
         p99 = round(latencies[min(int(_n * 0.99), _n - 1)], 1) if _n else None
         caller_counts: dict[str, int] = {}
@@ -705,6 +706,7 @@ def create_app() -> FastAPI:
         return {
             "count": n,
             "avg_latency_ms": avg,
+            "p50_latency_ms": p50,
             "p95_latency_ms": p95,
             "p99_latency_ms": p99,
             "min_latency_ms": round(latencies[0], 1) if _n else None,

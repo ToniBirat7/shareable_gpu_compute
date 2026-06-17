@@ -4880,3 +4880,16 @@ async def test_tracker_scores_min_max(client) -> None:
         assert node["max_latency_ms"] == 100.0
     finally:
         _state.dispatcher = None
+
+
+async def test_shard_stats_summary_p50(client) -> None:
+    from daemon.api.server import _state
+
+    for ms in [10.0, 20.0, 30.0]:
+        _state.shard_history.append({"latency_ms": ms, "completed_at": 1.0})
+
+    resp = await client.get("/shard/stats/summary")
+    data = resp.json()
+    assert data["p50_latency_ms"] == 20.0
+    assert data["avg_latency_ms"] == 20.0
+    assert data["min_latency_ms"] == 10.0
