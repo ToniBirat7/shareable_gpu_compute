@@ -307,6 +307,10 @@ def _tracker(args: argparse.Namespace) -> None:
     params: dict[str, Any] = {"sort": getattr(args, "sort", "reliability")}
     if getattr(args, "min_reliability", None) is not None:
         params["min_reliability"] = args.min_reliability
+    if getattr(args, "max_latency", None) is not None:
+        params["max_latency"] = args.max_latency
+    if getattr(args, "max_failures", None) is not None:
+        params["max_failures"] = args.max_failures
     try:
         data = httpx.get(f"{_base(args)}/tracker/scores", params=params, timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
@@ -591,6 +595,8 @@ def main() -> None:
     sub.add_parser("peers-refresh", help="Force immediate DHT peer discovery (skip 30s background loop)")
     p_tracker = sub.add_parser("tracker", help="Show PeerTracker routing state (latency, failures, reliability)")
     p_tracker.add_argument("--min-reliability", dest="min_reliability", type=float, default=None, metavar="R", help="Filter to nodes with reliability >= R (0.0-1.0)")
+    p_tracker.add_argument("--max-latency", dest="max_latency", type=float, default=None, metavar="MS", help="Filter to nodes with avg_latency_ms <= MS")
+    p_tracker.add_argument("--max-failures", dest="max_failures", type=int, default=None, metavar="N", help="Filter to nodes with failures <= N")
     p_tracker.add_argument("--sort", default="reliability", choices=["reliability", "latency", "failures"], help="Sort order (default: reliability desc)")
 
     p_hist = sub.add_parser("history", help="Show recent inference job history")

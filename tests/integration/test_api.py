@@ -1009,6 +1009,57 @@ async def test_tracker_scores_returns_node_history(client):
     assert node_ids == {"node-x", "node-y"}
 
 
+# ── Sprint 109: GET /tracker/scores ?max_latency= / ?max_failures= ───────────
+
+
+async def test_tracker_scores_max_latency_filter(client):
+    """?max_latency= keeps only nodes with avg_latency_ms <= threshold."""
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    tracker = PeerTracker()
+    tracker.record_success("fast-node", 30.0)
+    tracker.record_success("slow-node", 200.0)
+    mock_disp.tracker = tracker
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/tracker/scores", params={"max_latency": 100.0})
+    finally:
+        _state.dispatcher = orig_disp
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["nodes"][0]["node_id"] == "fast-node"
+
+
+async def test_tracker_scores_max_failures_filter(client):
+    """?max_failures= keeps only nodes with failures <= threshold."""
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+
+    orig_disp = _state.dispatcher
+    mock_disp = MagicMock()
+    tracker = PeerTracker()
+    tracker.record_success("good-node", 50.0)
+    tracker.record_failure("bad-node")
+    tracker.record_failure("bad-node")
+    tracker.record_failure("bad-node")
+    mock_disp.tracker = tracker
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/tracker/scores", params={"max_failures": 1})
+    finally:
+        _state.dispatcher = orig_disp
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["nodes"][0]["node_id"] == "good-node"
+
+
 # ── Sprint 34: POST /peers/refresh ──────────────────────────────────────────
 
 

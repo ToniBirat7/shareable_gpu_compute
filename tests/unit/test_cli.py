@@ -382,6 +382,20 @@ def test_tracker_prints_node_history():
     assert "120.5" in out
 
 
+def test_tracker_max_latency_flag_passed():
+    data = {"count": 1, "nodes": [{"node_id": "n1", "failures": 0, "avg_latency_ms": 50.0, "sample_count": 1, "reliability": 1.0}]}
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("tracker", "--max-latency", "100")
+    assert "n1" in out
+
+
+def test_tracker_max_failures_flag_passed():
+    data = {"count": 1, "nodes": [{"node_id": "n2", "failures": 0, "avg_latency_ms": 30.0, "sample_count": 2, "reliability": 1.0}]}
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("tracker", "--max-failures", "2")
+    assert "n2" in out
+
+
 def test_peers_refresh_prints_count():
     data = {"count": 3, "peers_updated": True}
     with patch("httpx.post", return_value=_mock_response(data)):

@@ -518,8 +518,14 @@ def create_app() -> FastAPI:
         return {"node_id": node_id, "evicted": evicted}
 
     @app.get("/tracker/scores")
-    async def tracker_scores(min_reliability: float | None = None, sort: str = "reliability") -> dict[str, Any]:
-        """Return PeerTracker state. ?sort=reliability|latency|failures (default: reliability desc)."""
+    async def tracker_scores(
+        min_reliability: float | None = None,
+        max_latency: float | None = None,
+        max_failures: int | None = None,
+        sort: str = "reliability",
+    ) -> dict[str, Any]:
+        """Return PeerTracker state. ?sort=reliability|latency|failures (default: reliability desc).
+        Filters: ?min_reliability=R, ?max_latency=MS, ?max_failures=N."""
         if sort not in ("reliability", "latency", "failures"):
             raise HTTPException(status_code=422, detail="sort must be one of: reliability, latency, failures")
         if _state.dispatcher is None:
@@ -527,6 +533,10 @@ def create_app() -> FastAPI:
         rows = _state.dispatcher.tracker.dump()
         if min_reliability is not None:
             rows = [r for r in rows if (r.get("reliability") or 0.0) >= min_reliability]
+        if max_latency is not None:
+            rows = [r for r in rows if r.get("avg_latency_ms") is not None and r["avg_latency_ms"] <= max_latency]
+        if max_failures is not None:
+            rows = [r for r in rows if (r.get("failures") or 0) <= max_failures]
         if sort == "reliability":
             rows = sorted(rows, key=lambda r: r.get("reliability") or 0.0, reverse=True)
         elif sort == "latency":
