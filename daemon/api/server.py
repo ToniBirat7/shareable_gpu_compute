@@ -314,6 +314,7 @@ def create_app() -> FastAPI:
         inference_timeout_s: float
         tracker_node_count: int
         min_peers: int
+        spot_check_pass_rate: float | None
         hardware: HardwareProfile
 
     @app.get("/health", response_model=HealthResponse)
@@ -330,6 +331,10 @@ def create_app() -> FastAPI:
         shard_avg = round(sum(shard_lats) / _sl, 1) if _sl else None
         shard_p50 = round(shard_lats[min(int(_sl * 0.50), _sl - 1)], 1) if _sl else None
         shard_p99 = round(shard_lats[min(int(_sl * 0.99), _sl - 1)], 1) if _sl else None
+        sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check") == "pass")
+        sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
+        sc_total = sc_pass + sc_fail
+        spot_rate = round(sc_pass / sc_total, 4) if sc_total else None
         return HealthResponse(
             node_id=cfg.node_id,
             version=_VERSION,
@@ -351,6 +356,7 @@ def create_app() -> FastAPI:
             inference_timeout_s=_state.inference_timeout_s,
             tracker_node_count=tracker_count,
             min_peers=_state.min_peers,
+            spot_check_pass_rate=spot_rate,
             hardware=_state.hardware or get_hardware_profile(),
         )
 
@@ -739,6 +745,11 @@ def create_app() -> FastAPI:
             cid = s.get("caller_node_id") or "anonymous"
             caller_counts[cid] = caller_counts.get(cid, 0) + 1
         top_caller = max(caller_counts, key=lambda c: caller_counts[c]) if caller_counts else None
+        model_counts: dict[str, int] = {}
+        for s in shards:
+            mn = s.get("model_name") or "unknown"
+            model_counts[mn] = model_counts.get(mn, 0) + 1
+        top_model = max(model_counts, key=lambda m: model_counts[m]) if model_counts else None
         recent_window = _state.shard_count
         return {
             "count": n,
@@ -750,6 +761,7 @@ def create_app() -> FastAPI:
             "max_latency_ms": round(latencies[-1], 1) if _n else None,
             "total_latency_ms": round(sum(latencies), 1) if latencies else None,
             "top_caller": top_caller,
+            "top_model": top_model,
             "total_shards_served": recent_window,
             "model_filter": model,
             "caller_filter": caller,

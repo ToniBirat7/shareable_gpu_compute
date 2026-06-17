@@ -5894,3 +5894,30 @@ async def test_diagnostics_active_tasks_pct(client) -> None:
     _state.max_concurrent_tasks = 0
     resp2 = await client.get("/diagnostics")
     assert resp2.json()["active_tasks_pct"] is None
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_summary_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"latency_ms": 10.0, "completed_at": 1.0, "model_name": "llama"})
+    _state.shard_history.append({"latency_ms": 20.0, "completed_at": 2.0, "model_name": "llama"})
+    _state.shard_history.append({"latency_ms": 30.0, "completed_at": 3.0, "model_name": "tinyllama"})
+
+    resp = await client.get("/shard/stats/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["top_model"] == "llama"
+
+
+@pytest.mark.asyncio
+async def test_health_spot_check_pass_rate(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check": "fail"})
+
+    resp = await client.get("/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["spot_check_pass_rate"] == pytest.approx(0.5, abs=1e-4)

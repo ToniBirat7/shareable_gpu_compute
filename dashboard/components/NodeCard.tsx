@@ -44,6 +44,7 @@ interface Health {
   inference_timeout_s: number;
   tracker_node_count: number;
   min_peers: number;
+  spot_check_pass_rate: number | null;
 }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
