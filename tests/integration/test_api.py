@@ -3880,3 +3880,42 @@ async def test_inference_stats_by_hour_min_max_total(client):
     assert bucket["min_latency_ms"] == 100.0
     assert bucket["max_latency_ms"] == 300.0
     assert bucket["total_latency_ms"] == pytest.approx(400.0, abs=0.5)
+
+
+# ── Sprint 213: p99_latency_ms on stats/by-caller, stats/by-node, shard/stats/by-caller ─
+
+
+async def test_inference_stats_by_caller_p99(client):
+    """GET /inference/stats/by-caller includes p99_latency_ms per caller."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "cA", "latency_ms": 100.0, "completed_at": 1.0})
+    _state.inference_history.append({"caller_node_id": "cA", "latency_ms": 200.0, "completed_at": 2.0})
+    resp = await client.get("/inference/stats/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "p99_latency_ms" in data["rows"][0]
+    assert data["rows"][0]["p99_latency_ms"] is not None
+
+
+async def test_inference_stats_by_node_p99(client):
+    """GET /inference/stats/by-node includes p99_latency_ms per node."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"node_path": ["n1"], "latency_ms": 50.0, "completed_at": 1.0})
+    resp = await client.get("/inference/stats/by-node")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "p99_latency_ms" in data["rows"][0]
+
+
+async def test_shard_stats_by_caller_p99(client):
+    """GET /shard/stats/by-caller includes p99_latency_ms per caller."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "cX", "latency_ms": 40.0, "completed_at": 1.0})
+    resp = await client.get("/shard/stats/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "p99_latency_ms" in data["rows"][0]
+    assert data["rows"][0]["p99_latency_ms"] == 40.0
