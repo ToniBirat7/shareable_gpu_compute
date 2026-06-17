@@ -258,6 +258,21 @@ def _history(args: argparse.Namespace) -> None:
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
             print(f"  {r['model']:<30} {r['count']:>4} job(s)  avg={lat}  p95={p95}")
         return
+    if getattr(args, "by_caller", False):
+        by_caller_params: dict[str, Any] = {}
+        if getattr(args, "min_count", None) is not None:
+            by_caller_params["min_count"] = args.min_count
+        try:
+            data = httpx.get(f"{_base(args)}/inference/history/by-caller", params=by_caller_params, timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        rows = data.get("rows", [])
+        print(f"inference by caller: {data['callers']} caller(s)")
+        for r in rows:
+            lat = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            print(f"  {r['caller_node_id']:<40} {r['count']:>4} job(s)  avg={lat}  p95={p95}")
+        return
     if getattr(args, "by_status", False):
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-status", timeout=_TIMEOUT).raise_for_status().json()
@@ -725,6 +740,7 @@ def main() -> None:
     p_hist.add_argument("--by-model", action="store_true", dest="by_model", help="Show job counts grouped by model name")
     p_hist.add_argument("--by-status", action="store_true", dest="by_status", help="Show job counts grouped by spot-check status (passed/failed/unchecked)")
     p_hist.add_argument("--by-node", action="store_true", dest="by_node", help="Show job counts grouped by pipeline node_id (from node_path)")
+    p_hist.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show job counts grouped by caller_node_id")
     p_hist.add_argument("--min-count", dest="min_count", type=int, default=None, metavar="N", help="With --by-node or --by-model: suppress entries with fewer than N jobs")
     p_hist.add_argument("--node-path", dest="node_path", default=None, metavar="SUBSTR", help="Filter jobs where node_path contains this substring")
     p_hist.add_argument("--caller", dest="caller", default=None, metavar="SUBSTR", help="Filter jobs by caller_node_id substring (case-insensitive)")

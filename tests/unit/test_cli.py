@@ -484,6 +484,23 @@ def test_history_minimal_flag():
     assert "/inference/history/minimal" in url
 
 
+def test_history_by_caller_flag():
+    data = {
+        "callers": 1,
+        "rows": [
+            {"caller_node_id": "node-abc", "count": 3, "avg_latency_ms": 45.0, "p95_latency_ms": 60.0,
+             "min_latency_ms": 30.0, "max_latency_ms": 70.0},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("history", "--by-caller")
+    assert "caller" in out
+    assert "node-abc" in out
+    assert "45.0 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/inference/history/by-caller" in url
+
+
 def test_history_model_filter_passes_param():
     data = {
         "count": 1,
