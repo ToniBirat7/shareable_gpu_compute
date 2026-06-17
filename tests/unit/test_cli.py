@@ -1464,3 +1464,12 @@ def test_shard_history_by_hour_passes_model():
         _run("shard-history", "--by-hour", "--model", "llama")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("model") == "llama"
+
+
+def test_infer_stats_by_hour_passes_caller():
+    with patch("httpx.get", return_value=_mock_response(
+        {"buckets": 0, "hours": [], "model_filter": None, "caller_filter": "caller-a"}
+    )) as mock_get:
+        _run("infer-stats", "--by-hour", "--caller", "caller-a")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("caller") == "caller-a"

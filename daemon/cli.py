@@ -834,6 +834,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
             bh_params["hours"] = args.hours
         if getattr(args, "model", None) is not None:
             bh_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            bh_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-hour", params=bh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -1212,6 +1214,7 @@ def main() -> None:
     p_infer_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
     p_infer_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
     p_infer_stats.add_argument("--model", default=None, metavar="SUBSTR", help="Filter to model name substring")
+    p_infer_stats.add_argument("--caller", default=None, metavar="SUBSTR", help="Filter --by-hour to caller_node_id substring")
     p_infer_stats.add_argument("--summary", action="store_true", dest="summary", help="One-shot monitoring summary: count, latency percentiles, top model, active callers")
     p_infer_stats.add_argument("--by-status", action="store_true", dest="by_status", help="Show count + avg/p95 latency grouped by spot-check status (passed/failed/unchecked)")
     p_infer_stats.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show count + avg/p95 latency grouped by caller_node_id")

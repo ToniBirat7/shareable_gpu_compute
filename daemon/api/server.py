@@ -1578,12 +1578,19 @@ def create_app() -> FastAPI:
         return {"models": len(rows), "rows": rows, "since": since, "model_filter": model}
 
     @app.get("/inference/stats/by-hour")
-    async def inference_stats_by_hour(hours: int | None = None, model: str | None = None) -> dict[str, Any]:
+    async def inference_stats_by_hour(
+        hours: int | None = None,
+        model: str | None = None,
+        caller: str | None = None,
+    ) -> dict[str, Any]:
         """Aggregate inference stats grouped by hour bucket (count + avg/p95 latency per hour).
-        ?hours=N limits to the last N hours. ?model=SUBSTR scopes to a model subset."""
+        ?hours=N limits to the last N hours. ?model=SUBSTR scopes to a model subset. ?caller=SUBSTR filters by caller_node_id."""
         jobs = [j for j in _state.inference_history if j.get("completed_at") is not None]
         if model is not None:
             jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         if hours is not None and jobs:
             latest_ts = max(j["completed_at"] for j in jobs)
             cutoff = latest_ts - hours * 3600
@@ -1615,7 +1622,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "model_filter": model}
+        return {"buckets": len(result), "hours": result, "model_filter": model, "caller_filter": caller}
 
     @app.get("/rate-limit/status")
     async def rate_limit_status(
