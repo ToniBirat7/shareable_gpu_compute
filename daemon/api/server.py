@@ -858,6 +858,7 @@ def create_app() -> FastAPI:
             "max_reliability_peer": max_rel_peer,
             "total_inference_jobs": len(_state.inference_history),
             "total_shards_served": _state.shard_count,
+            "active_tasks": _state.active_tasks,
             "inference_p95_latency_ms": infer_p95,
             "shard_p95_latency_ms": shard_p95,
             "peers": enriched,

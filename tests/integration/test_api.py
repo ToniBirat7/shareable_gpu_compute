@@ -2718,6 +2718,21 @@ async def test_shard_history_sort_invalid(client):
     assert resp.status_code == 422
 
 
+# ── Sprint 171: GET /network/summary active_tasks field ───────────────────────
+
+
+async def test_network_summary_active_tasks(client):
+    """GET /network/summary includes active_tasks from live _state."""
+    from daemon.api.server import _state
+
+    _state.active_tasks = 3
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "active_tasks" in data
+    assert data["active_tasks"] == 3
+
+
 async def test_tracker_scores_swarm_avg_fields(client):
     """GET /tracker/scores includes swarm_avg_latency_ms and swarm_avg_reliability."""
     from daemon.api.server import _state
