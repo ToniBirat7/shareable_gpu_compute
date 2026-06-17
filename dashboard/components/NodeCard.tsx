@@ -20,6 +20,8 @@ interface Metrics {
   readiness: string;
   shard_count: number;
   inference_history_count: number;
+  min_peers: number;
+  inference_timeout_s: number;
 }
 
 interface Health {

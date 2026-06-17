@@ -2667,6 +2667,22 @@ async def test_diagnostics_shard_p95_none_when_empty(client):
 # ── Sprint 165: GET /health adds min_peers field ─────────────────────────────
 
 
+# ── Sprint 166: GET /metrics adds min_peers + inference_timeout_s ─────────────
+
+
+async def test_metrics_includes_min_peers_and_timeout(client):
+    """GET /metrics includes min_peers and inference_timeout_s from live _state."""
+    from daemon.api.server import _state
+
+    _state.min_peers = 2
+    _state.inference_timeout_s = 45.0
+    resp = await client.get("/metrics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["min_peers"] == 2
+    assert data["inference_timeout_s"] == 45.0
+
+
 async def test_health_min_peers_field(client):
     """GET /health includes min_peers from live _state."""
     from daemon.api.server import _state

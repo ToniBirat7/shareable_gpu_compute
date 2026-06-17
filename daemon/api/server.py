@@ -355,6 +355,8 @@ def create_app() -> FastAPI:
         readiness: str
         shard_count: int
         inference_history_count: int
+        min_peers: int
+        inference_timeout_s: float
 
     @app.get("/metrics", response_model=MetricsResponse)
     async def metrics(cfg: Settings = Depends(get_settings)) -> MetricsResponse:
@@ -375,6 +377,8 @@ def create_app() -> FastAPI:
             readiness=_state.readiness,
             shard_count=_state.shard_count,
             inference_history_count=len(_state.inference_history),
+            min_peers=_state.min_peers,
+            inference_timeout_s=_state.inference_timeout_s,
         )
 
     @app.get("/metrics/prometheus")
