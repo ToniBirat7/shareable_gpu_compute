@@ -4016,3 +4016,21 @@ async def test_inference_history_by_hour_min_max(client):
     bucket = data["hours"][0]
     assert bucket["min_latency_ms"] == 40.0
     assert bucket["max_latency_ms"] == 120.0
+
+
+# ── Sprint 220: /shard/history/by-hour adds min/max_latency_ms ───────────────
+
+
+async def test_shard_history_by_hour_min_max(client):
+    """GET /shard/history/by-hour includes min_latency_ms + max_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    base = 1_700_000_000
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 20.0, "completed_at": float(base)})
+    _state.shard_history.append({"shard_id": "s2", "latency_ms": 70.0, "completed_at": float(base + 60)})
+    resp = await client.get("/shard/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    bucket = data["hours"][0]
+    assert bucket["min_latency_ms"] == 20.0
+    assert bucket["max_latency_ms"] == 70.0
