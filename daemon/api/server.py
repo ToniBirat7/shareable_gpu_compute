@@ -1547,10 +1547,13 @@ def create_app() -> FastAPI:
 
     @app.get("/inference/history/by-node")
     async def inference_history_by_node(
-        min_count: int | None = None, since: float | None = None
+        min_count: int | None = None, since: float | None = None, sort: str | None = None
     ) -> dict[str, Any]:
-        """Group ring buffer jobs by pipeline node_id (from node_path list). Count + avg latency per node.
-        ?min_count=N suppresses nodes with fewer than N jobs. ?since=TS filters by timestamp."""
+        """Group ring buffer jobs by pipeline node_id (from node_path list). Count + avg/p95/p99/min/max latency.
+        ?min_count=N suppresses nodes with fewer than N jobs. ?since=TS filters by timestamp.
+        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc)."""
+        if sort is not None and sort not in ("count", "latency"):
+            raise HTTPException(status_code=422, detail="sort must be 'count' or 'latency'")
         jobs = list(_state.inference_history)
         if since is not None:
             jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
@@ -1578,15 +1581,21 @@ def create_app() -> FastAPI:
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
             })
-        rows.sort(key=lambda r: r["count"], reverse=True)
+        if sort == "latency":
+            rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
+        else:
+            rows.sort(key=lambda r: r["count"], reverse=True)
         return {"nodes": len(rows), "rows": rows, "since": since}
 
     @app.get("/inference/history/by-caller")
     async def inference_history_by_caller(
-        min_count: int | None = None, since: float | None = None
+        min_count: int | None = None, since: float | None = None, sort: str | None = None
     ) -> dict[str, Any]:
-        """Group ring buffer jobs by caller_node_id. Count + avg/p95 latency per caller.
-        ?min_count=N suppresses callers with fewer than N jobs. ?since=TS filters by timestamp."""
+        """Group ring buffer jobs by caller_node_id. Count + avg/p95/p99/min/max latency per caller.
+        ?min_count=N suppresses callers with fewer than N jobs. ?since=TS filters by timestamp.
+        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc)."""
+        if sort is not None and sort not in ("count", "latency"):
+            raise HTTPException(status_code=422, detail="sort must be 'count' or 'latency'")
         jobs = list(_state.inference_history)
         if since is not None:
             jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
@@ -1613,7 +1622,10 @@ def create_app() -> FastAPI:
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
             })
-        rows.sort(key=lambda r: r["count"], reverse=True)
+        if sort == "latency":
+            rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
+        else:
+            rows.sort(key=lambda r: r["count"], reverse=True)
         return {"callers": len(rows), "rows": rows, "since": since}
 
     @app.get("/inference/history/by-status")

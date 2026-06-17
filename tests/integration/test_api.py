@@ -4141,3 +4141,38 @@ async def test_inference_stats_by_model_sort_invalid(client):
     """GET /inference/stats/by-model ?sort=bad returns 422."""
     resp = await client.get("/inference/stats/by-model", params={"sort": "bad"})
     assert resp.status_code == 422
+
+
+# ── Sprint 227: /inference/history/by-node + /by-caller add ?sort= ───────────
+
+
+async def test_inference_history_by_node_sort_latency(client):
+    """GET /inference/history/by-node ?sort=latency orders by avg_latency_ms desc."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"node_path": ["nA"], "latency_ms": 5.0, "completed_at": 1.0})
+    _state.inference_history.append({"node_path": ["nA"], "latency_ms": 5.0, "completed_at": 2.0})
+    _state.inference_history.append({"node_path": ["nB"], "latency_ms": 700.0, "completed_at": 3.0})
+    resp = await client.get("/inference/history/by-node", params={"sort": "latency"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["rows"][0]["node_id"] == "nB"
+
+
+async def test_inference_history_by_caller_sort_latency(client):
+    """GET /inference/history/by-caller ?sort=latency orders by avg_latency_ms desc."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "cA", "latency_ms": 5.0, "completed_at": 1.0})
+    _state.inference_history.append({"caller_node_id": "cA", "latency_ms": 5.0, "completed_at": 2.0})
+    _state.inference_history.append({"caller_node_id": "cB", "latency_ms": 700.0, "completed_at": 3.0})
+    resp = await client.get("/inference/history/by-caller", params={"sort": "latency"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["rows"][0]["caller_node_id"] == "cB"
+
+
+async def test_inference_history_by_caller_sort_invalid(client):
+    """GET /inference/history/by-caller ?sort=bad returns 422."""
+    resp = await client.get("/inference/history/by-caller", params={"sort": "bad"})
+    assert resp.status_code == 422
