@@ -4893,3 +4893,16 @@ async def test_shard_stats_summary_p50(client) -> None:
     assert data["p50_latency_ms"] == 20.0
     assert data["avg_latency_ms"] == 20.0
     assert data["min_latency_ms"] == 10.0
+
+
+async def test_inference_stats_summary_min_max_total(client) -> None:
+    from daemon.api.server import _state
+
+    for ms in [10.0, 20.0, 30.0]:
+        _state.inference_history.append({"latency_ms": ms, "completed_at": 1.0})
+
+    resp = await client.get("/inference/stats/summary")
+    data = resp.json()
+    assert data["min_latency_ms"] == 10.0
+    assert data["max_latency_ms"] == 30.0
+    assert data["total_latency_ms"] == 60.0
