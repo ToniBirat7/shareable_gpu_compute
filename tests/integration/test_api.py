@@ -105,6 +105,20 @@ async def test_health_shard_avg_latency_ms_populated(client):
     assert data["shard_avg_latency_ms"] == 50.0
 
 
+# ── Sprint 138: GET /health adds inference_timeout_s ─────────────────────────
+
+
+async def test_health_includes_inference_timeout_s(client):
+    """GET /health includes inference_timeout_s from live _state."""
+    from daemon.api.server import _state
+
+    _state.inference_timeout_s = 45.0
+    resp = await client.get("/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["inference_timeout_s"] == 45.0
+
+
 async def test_metrics_prometheus(client):
     resp = await client.get("/metrics/prometheus")
     assert resp.status_code == 200

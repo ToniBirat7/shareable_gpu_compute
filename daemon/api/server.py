@@ -299,6 +299,7 @@ def create_app() -> FastAPI:
         inference_history_count: int
         avg_inference_latency_ms: float | None
         shard_avg_latency_ms: float | None
+        inference_timeout_s: float
         hardware: HardwareProfile
 
     @app.get("/health", response_model=HealthResponse)
@@ -322,6 +323,7 @@ def create_app() -> FastAPI:
             inference_history_count=len(_state.inference_history),
             avg_inference_latency_ms=avg_infer,
             shard_avg_latency_ms=shard_avg,
+            inference_timeout_s=_state.inference_timeout_s,
             hardware=_state.hardware or get_hardware_profile(),
         )
 
