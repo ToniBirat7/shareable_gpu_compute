@@ -6481,3 +6481,21 @@ async def test_inference_stats_by_status_top_model(client) -> None:
     unchecked_row = next(r for r in rows if r["status"] == "unchecked")
     assert passed_row["top_model"] == "tiny"
     assert unchecked_row["top_model"] == "llama"
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_jobs_by_status(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 10.0})
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 20.0})
+    _state.inference_history.append({"spot_check_passed": False, "latency_ms": 30.0})
+    _state.inference_history.append({"latency_ms": 40.0})
+
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    jbs = data["jobs_by_status"]
+    assert jbs["passed"] == 2
+    assert jbs["failed"] == 1
+    assert jbs["unchecked"] == 1

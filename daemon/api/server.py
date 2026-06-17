@@ -1376,6 +1376,11 @@ def create_app() -> FastAPI:
             mn = j.get("model_name") or j.get("model") or "unknown"
             diag_model_counts[mn] = diag_model_counts.get(mn, 0) + 1
         diag_top_model = max(diag_model_counts, key=lambda m: diag_model_counts[m]) if diag_model_counts else None
+        diag_jobs_by_status: dict[str, int] = {"passed": 0, "failed": 0, "unchecked": 0}
+        for j in _state.inference_history:
+            v = j.get("spot_check_passed")
+            sk = "passed" if v is True else "failed" if v is False else "unchecked"
+            diag_jobs_by_status[sk] += 1
         return {
             "version": _VERSION,
             "node_id": cfg.node_id,
@@ -1410,6 +1415,7 @@ def create_app() -> FastAPI:
             "spot_check_pass_rate": spot_check_pass_rate,
             "active_tasks_pct": active_tasks_pct,
             "top_model": diag_top_model,
+            "jobs_by_status": diag_jobs_by_status,
         }
 
     @app.get("/network/peers")
