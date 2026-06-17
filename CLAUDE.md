@@ -557,6 +557,10 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 364: GET /diagnostics adds top_model (most common model_name in inference ring buffer); 1 test
 - Sprint 365: GET /network/summary adds top_model + top_caller from inference ring buffer; 1 test
 - Quality: 607 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 366: CLAUDE.md docs update (Sprints 362-365)
+- Sprints 367-370: count_pct per bucket on all four by-hour endpoints (shard/history, inference/history, inference/stats, shard/stats); 4 tests
+- Sprints 371-380: count_pct per row on all grouped by-model/by-caller/by-node endpoints (10 endpoints); 2 tests
+- Quality: 613 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -708,6 +712,8 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Prometheus conditional blocks: `if hist_latencies:` — already sorted list; `[0]` = min, `[-1]` = max (Sprint 346). Both always-on (avg, shard_avg, readiness, active_callers) and conditional (p50/p95/p99/min/max) gauges coexist.
 - `GET /diagnostics spot_check_pass_rate`: counts `spot_check == "pass"` and `"fail"` from ring buffer; None when sc_total == 0. Ignores unchecked entries (no spot_check field). Same pattern used in /health, /metrics, /network/summary.
 - `GET /inference/stats/by-status count_pct`: `round(cnt / total * 100, 1)` per row; None when total == 0 (no jobs). Same pattern on /inference/history/by-status as `count_pct_passed/failed/unchecked`.
+- `count_pct` on by-hour endpoints: `total_count = sum(b["count"] for b in buckets.values())` computed before result loop; `round(b["count"] / total_count * 100, 1) if total_count else None` per bucket. Same on all 4 by-hour endpoints (Sprints 367-370).
+- `count_pct` on grouped by-model/by-caller/by-node endpoints: `total_count = sum(e["count"] for e in <map>.values())` computed before rows loop; added to each row. 10 endpoints covered (Sprints 371-380). Note: `shard_stats_by_model` uses `rows_sm` variable not `rows`; both need `total_count` before the loop.
 - `GET /shard/stats/by-model + /shard/history/by-model top_caller`: caller_node_id with max shard count for that model; "anonymous" when caller_node_id is None; None when no shards for model (impossible since loop only adds entries with shards).
 - `GET /diagnostics active_tasks_pct`: `round(active_tasks / max_concurrent_tasks * 100, 1)` when max_concurrent_tasks > 0; None when max = 0 (unlimited mode).
 
