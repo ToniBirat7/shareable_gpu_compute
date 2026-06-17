@@ -863,12 +863,14 @@ def create_app() -> FastAPI:
         for s in all_shards:
             hour_ts = int(s["completed_at"] // 3600) * 3600
             if hour_ts not in hour_map:
-                hour_map[hour_ts] = {"count": 0, "latencies": [], "callers": {}}
+                hour_map[hour_ts] = {"count": 0, "latencies": [], "callers": {}, "models": {}}
             hour_map[hour_ts]["count"] += 1
             if "latency_ms" in s:
                 hour_map[hour_ts]["latencies"].append(s["latency_ms"])
             cid = s.get("caller_node_id") or "anonymous"
             hour_map[hour_ts]["callers"][cid] = hour_map[hour_ts]["callers"].get(cid, 0) + 1
+            mn = s.get("model_name") or "unknown"
+            hour_map[hour_ts]["models"][mn] = hour_map[hour_ts]["models"].get(mn, 0) + 1
         total_count = sum(v["count"] for v in hour_map.values())
         result = []
         for hour_ts in sorted(hour_map):
@@ -877,11 +879,14 @@ def create_app() -> FastAPI:
             cnt = hour_map[hour_ts]["count"]
             callers_h = hour_map[hour_ts]["callers"]
             tc = max(callers_h, key=lambda c: callers_h[c]) if callers_h else None
+            models_h = hour_map[hour_ts]["models"]
+            tm = max(models_h, key=lambda m: models_h[m]) if models_h else None
             result.append({
                 "hour_ts": hour_ts,
                 "count": cnt,
                 "count_pct": round(cnt / total_count * 100, 1) if total_count else None,
                 "top_caller": tc,
+                "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,

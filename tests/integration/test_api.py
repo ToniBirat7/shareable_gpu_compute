@@ -6671,3 +6671,18 @@ async def test_inference_stats_by_hour_top_caller(client) -> None:
     hours = resp.json()["hours"]
     assert len(hours) == 1
     assert hours[0]["top_caller"] == "alice"
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_hour_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "llama", "caller_node_id": "alice", "latency_ms": 10.0, "completed_at": 3600.0})
+    _state.shard_history.append({"model_name": "llama", "caller_node_id": "bob", "latency_ms": 20.0, "completed_at": 3700.0})
+    _state.shard_history.append({"model_name": "tiny", "caller_node_id": "alice", "latency_ms": 30.0, "completed_at": 3800.0})
+
+    resp = await client.get("/shard/stats/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 1
+    assert hours[0]["top_model"] == "llama"
