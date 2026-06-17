@@ -503,6 +503,33 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 316: GET /inference/history/by-hour adds ?caller= filter + caller_filter in response; dscp history --by-hour --caller/--model wired; 1 integration + 1 CLI test
 - Sprint 317: GET /inference/history/by-status adds ?caller= filter + caller_filter in response; dscp history --by-status --caller; 1 integration + 1 CLI test
 - Quality: 531 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 318: CLAUDE.md docs update (Sprints 309-317)
+- Sprint 319: GET /inference/stats/by-caller adds ?caller= filter (pre-grouping substring); 1 integration + 1 CLI test
+- Sprint 320: GET /shard/stats/by-model adds ?caller= filter; 1 integration + 1 CLI test
+- Sprint 321: GET /shard/history/by-model adds ?caller= filter; 1 integration + 1 CLI test
+- Sprint 322: GET /shard/history/by-caller adds ?model= filter + dscp shard-history --by-caller --model; 1 integration + 1 CLI test
+- Sprint 323: GET /inference/history/by-caller adds ?model= filter + dscp history --by-caller --model; 1 integration + 1 CLI test
+- Sprint 324: GET /inference/history/by-node adds ?model= filter + dscp history --by-node --model; 1 integration + 1 CLI test
+- Sprint 325: GET /inference/stats/by-node adds ?caller= filter + dscp infer-stats --by-node --caller; 1 integration + 1 CLI test
+- Sprint 326: GET /inference/history/by-node adds ?caller= filter + dscp history --by-node --caller; 1 integration + 1 CLI test
+- Sprint 327: GET /inference/history/by-model adds ?caller= filter + dscp history --by-model --caller; 1 integration + 1 CLI test
+- Sprint 328: GET /inference/stats/by-model adds ?caller= filter + dscp infer-stats --by-model --caller; 1 integration + 1 CLI test
+- Sprint 329: GET /shard/stats/by-model + /shard/history/by-model both add ?caller= filter; 2 integration + 2 CLI tests
+- Sprint 330: GET /shard/stats/by-layer adds ?model= + ?caller= filters + dscp shard-stats --by-layer --model/--caller; 2 integration + 1 CLI tests
+- Quality: 560 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 331: CLAUDE.md docs update (Sprints 318-330)
+- Sprint 332: GET /shard/stats/by-layer adds ?since= filter; 1 integration test
+- Sprint 333: GET /inference/stats adds ?caller= + ?since= filters (model already existed); 2 integration tests; model_filter/caller_filter/since in response
+- Sprint 334: GET /shard/history (main) adds ?model= filter; dscp shard-history wires --model to main call; 1 integration test
+- Sprint 335: GET /inference/stats/summary adds ?model= + ?caller= + ?since= filters; 2 integration tests
+- Sprint 336: GET /shard/stats/summary adds ?model= + ?caller= + ?since= filters; 2 integration tests
+- Sprint 337: GET /shard/history/export + /inference/history/export add ?model= + ?caller= + ?since= filters; 2 integration tests
+- Sprint 338: GET /shard/history/minimal + /inference/history/minimal add ?model= + ?caller= + ?since= filters; CLI --minimal blocks wire all three flags; 2 integration + 2 CLI tests
+- Sprint 339: by-hour endpoints (shard/stats, shard/history, inference/stats, inference/history) all add ?since= absolute timestamp filter; CLI --by-hour blocks wire --since; 2 integration tests
+- Sprint 340: by-caller endpoints (shard/stats, shard/history, inference/stats, inference/history) all add ?caller= filter (pre-grouping substring); CLI --by-caller blocks wire --caller; 2 integration tests
+- Sprint 341: GET /inference/history/by-model adds ?model= filter (narrows grouped output by model name substring); CLI --by-model --model wired; 1 integration test
+- Sprint 342: GET /shard/stats adds ?model= + ?caller= + ?since= filters (scopes ring-buffer recent_ stats; all-time stats global); CLI shard-stats main call wires all three; 1 integration test
+- Quality: 578 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -527,36 +554,36 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `PATCH /config` — live-update max_requests_per_minute (ge=1), max_concurrent_tasks (ge=0), min_peers (ge=0), log_level, rate_limit_enabled, inference_timeout_s (gt=0), price_per_gpu_second (gt=0)
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
-- `GET /shard/stats` — total shards served + all-time avg + recent_avg/min/max/p95/p99 latency + recent_window + caller_count
-- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, ?layer_start=N, ?layer_end=N, ?min_latency=MS, ?max_latency=MS, ?sort=newest|oldest|latency_asc|latency_desc)
-- `GET /shard/history/by-caller` — count + avg/p50/p95/p99/min/max/total latency grouped by caller_node_id (?min_count=N, ?since=TS, ?model=SUBSTR filters; ?sort=count|latency; sorted by count desc)
-- `GET /shard/history/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per hour bucket (?hours=N window; ?caller=SUBSTR, ?model=SUBSTR filters)
+- `GET /shard/stats` — total shards served + all-time avg + recent_avg/min/max/p95/p99 latency + recent_window + caller_count; ?model=SUBSTR, ?caller=SUBSTR, ?since=TS scope ring-buffer recent_ stats (all-time stats global)
+- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, ?model=SUBSTR, ?layer_start=N, ?layer_end=N, ?min_latency=MS, ?max_latency=MS, ?sort=newest|oldest|latency_asc|latency_desc)
+- `GET /shard/history/by-caller` — count + avg/p50/p95/p99/min/max/total latency grouped by caller_node_id (?min_count=N, ?since=TS, ?model=SUBSTR, ?caller=SUBSTR filters; ?sort=count|latency; sorted by count desc)
+- `GET /shard/history/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per hour bucket (?hours=N window; ?caller=SUBSTR, ?model=SUBSTR, ?since=TS filters)
 - `GET /shard/history/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR; registered before /export)
-- `GET /shard/history/minimal` — lightweight poll: shard_id/caller_node_id/latency_ms/timestamp only (?limit=N; registered before /export)
-- `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
+- `GET /shard/history/minimal` — lightweight poll: shard_id/caller_node_id/latency_ms/timestamp only (?limit=N, ?model=SUBSTR, ?caller=SUBSTR, ?since=TS; registered before /export)
+- `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first; ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filters)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, inference avg+p95 + shard avg+p95, min_peers, rate_limit_enabled, rate_limit_max, active_callers, inference_timeout_s)
 - `GET /diagnostics/minimal` — low-overhead snapshot (readiness, active_tasks, peer_count, min_peers, network_ready, node_id, shard_count, inference_history_count — no DB/ring-buffer scans)
 - `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready, swarm_avg latency/reliability, min/max_reliability_peer, total_inference_jobs, total_shards_served, inference_p95_latency_ms, shard_p95_latency_ms
 - `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, ?caller=SUBSTR, ?min_latency=MS, ?max_latency=MS, ?sort=newest|oldest|latency_asc|latency_desc)
-- `GET /inference/history/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per hour bucket; ?hours=N, ?model=SUBSTR, ?caller=SUBSTR filters
-- `GET /inference/history/by-model` — count + avg/p50/p95/p99/min/max/total latency + spot_check_count + spot_check_pass_rate per model (?min_count=N, ?since=TS, ?sort=count|latency)
+- `GET /inference/history/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per hour bucket; ?hours=N, ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filters
+- `GET /inference/history/by-model` — count + avg/p50/p95/p99/min/max/total latency + spot_check_count + spot_check_pass_rate per model (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR)
 - `GET /inference/history/by-node` — count + avg/p50/p95/p99/min/max/total latency per pipeline node_id (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR)
-- `GET /inference/history/by-caller` — count + avg/p50/p95/p99/min/max/total latency per caller_node_id (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR)
+- `GET /inference/history/by-caller` — count + avg/p50/p95/p99/min/max/total latency per caller_node_id (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR)
 - `GET /inference/history/by-status` — count + avg/p50/p95/p99/min/max/total latency per spot-check status (?since=TS, ?model=SUBSTR, ?caller=SUBSTR filters; model_filter + caller_filter in response)
-- `GET /inference/history/minimal` — lightweight poll: job_id/model/status/latency_ms/timestamp only (?limit=N; registered before /{job_id})
-- `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
+- `GET /inference/history/minimal` — lightweight poll: job_id/model/status/latency_ms/timestamp only (?limit=N, ?model=SUBSTR, ?caller=SUBSTR, ?since=TS; registered before /{job_id})
+- `GET /inference/history/export` — full ring buffer as NDJSON (oldest first; ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filters)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
-- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95/p99/min/max/total latency, spot_check_pass_rate, jobs_by_model); ?model= scopes to model subset
-- `GET /inference/stats/by-caller` — count + avg/p50/p95/p99/min/max/total latency per caller_node_id (?min_count=N, ?since=TS, ?sort=count|latency; invalid → 422)
+- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95/p99/min/max/total latency, spot_check_pass_rate, jobs_by_model); ?model=, ?caller=SUBSTR, ?since=TS scope to subset
+- `GET /inference/stats/by-caller` — count + avg/p50/p95/p99/min/max/total latency per caller_node_id (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR; invalid → 422)
 - `GET /inference/stats/by-node` — count + avg/p50/p95/p99/min/max/total latency per pipeline node_id (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR; invalid → 422)
-- `GET /inference/stats/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per bucket; ?hours=N, ?model=, ?caller=SUBSTR filters
+- `GET /inference/stats/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per bucket; ?hours=N, ?model=, ?caller=SUBSTR, ?since=TS filters
 - `GET /inference/stats/by-model` — count + avg/p95/p99/min/max latency + spot_check fields per model (?min_count=N, ?since=TS, ?model=SUBSTR, ?caller=SUBSTR, ?sort=count|latency; invalid → 422; model_filter + caller_filter in response)
 - `GET /inference/stats/by-status` — count + avg/p50/p95/p99/min/max latency per spot-check status (?since=TS, ?model=SUBSTR filters; model_filter in response)
-- `GET /inference/stats/summary` — one-shot monitoring snapshot: count, avg/p50/p95/p99, spot-check pass rate, top_model, active_callers
-- `GET /shard/stats/by-caller` — count + avg/p95/p99/min/max latency per caller_node_id (?min_count=N, ?since=TS, ?sort=count|latency; invalid → 422)
-- `GET /shard/stats/by-hour` — time-series: count + avg/p95/p99/min/max latency per bucket (?hours=N, ?caller=, ?model=SUBSTR filters)
+- `GET /inference/stats/summary` — one-shot monitoring snapshot: count, avg/p50/p95/p99, spot-check pass rate, top_model, active_callers; ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filters
+- `GET /shard/stats/by-caller` — count + avg/p95/p99/min/max latency per caller_node_id (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR; invalid → 422)
+- `GET /shard/stats/by-hour` — time-series: count + avg/p95/p99/min/max latency per bucket (?hours=N, ?caller=, ?model=SUBSTR, ?since=TS filters)
 - `GET /shard/stats/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR; invalid → 422)
-- `GET /shard/stats/summary` — one-shot shard monitoring: count, avg/p95/p99/min/max latency, top_caller, total_shards_served
+- `GET /shard/stats/summary` — one-shot shard monitoring: count, avg/p95/p99/min/max latency, top_caller, total_shards_served; ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filters
 - `GET /network/peers` — raw peer list (no tracker enrichment; ?min_vram=, ?sort=vram, ?limit=N)
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
@@ -643,6 +670,13 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `?caller=` filter sweep (Sprints 322-330): added to `/shard/history/by-caller` (?model=), `/inference/history/by-caller` (?model=), `/inference/history/by-node` (?model= + ?caller=), `/inference/stats/by-node` (?caller=), `/inference/history/by-model` (?caller=), `/inference/stats/by-model` (?caller=), `/shard/stats/by-model` (?caller=), `/shard/history/by-model` (?caller=), `/shard/stats/by-layer` (?model= + ?caller=).
 - `GET /shard/stats/by-layer` now accepts ?model= and ?caller= — pre-filters shard_history before grouping by layer range; `model_filter` + `caller_filter` echoed in response. CLI: `--model` + `--caller` passed as `params` dict (None when empty).
 - `GET /inference/history/by-model ?caller=` and `/inference/stats/by-model ?caller=`: filter by `caller_node_id` substring before grouping by model name; `caller_filter` echoed in response. CLI: `--caller` wired into `--by-model` block on p_hist/p_infer_stats parsers.
+- Filter parity sweep (Sprints 332-342): all analytics/history/stats endpoints now support `?model=`, `?caller=`, `?since=` where applicable. Exceptions: single-record endpoints (`/{job_id}`), action endpoints (refresh/stop), peer/network endpoints (these filter by VRAM/latency/reliability, not model/caller/since).
+- `GET /shard/stats ?model=/?caller=/?since=`: only scopes ring-buffer "recent_" fields; all-time stats (`total_shards_served`, `avg_latency_ms`, `total_latency_ms`) remain unfiltered global counters.
+- by-hour endpoints `?since=` vs `?hours=`: `?since=TS` is an absolute cutoff; `?hours=N` is relative to the most-recent record's timestamp. Both can combine — since is applied first, then hours window from whatever remains.
+- by-caller endpoints `?caller=SUBSTR`: filters the shard/job records before grouping — so only entries matching caller_node_id substring are bucketed; used to narrow the grouped output to a specific caller substring. Not the same as grouping by caller (which always happens).
+- `GET /inference/history/by-model ?model=SUBSTR`: substring filters model names before grouping — effectively shows only matching model rows in the by-model output. Echoes `model_filter` in response.
+- `/shard/history/minimal` and `/inference/history/minimal`: now accept `?model=`, `?caller=`, `?since=` (Sprint 338); both CLI `--minimal` blocks wire all three flags; filter applied before the `cap` limit.
+- `GET /inference/stats` now accepts `?caller=` + `?since=` in addition to `?model=` (Sprint 333); all three echoed in response as `model_filter`/`caller_filter`/`since`.
 
 ## Compaction Rules
 When compacting, always preserve: full list of modified files, failing test output,
