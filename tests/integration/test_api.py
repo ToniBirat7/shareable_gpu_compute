@@ -3998,3 +3998,21 @@ async def test_inference_history_by_model_p99(client):
     row = data["rows"][0]
     assert "p99_latency_ms" in row
     assert row["p99_latency_ms"] is not None
+
+
+# ── Sprint 219: /inference/history/by-hour adds min/max_latency_ms ───────────
+
+
+async def test_inference_history_by_hour_min_max(client):
+    """GET /inference/history/by-hour includes min_latency_ms + max_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    base = 1_700_000_000
+    _state.inference_history.append({"model_name": "m", "latency_ms": 40.0, "completed_at": float(base)})
+    _state.inference_history.append({"model_name": "m", "latency_ms": 120.0, "completed_at": float(base + 60)})
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    bucket = data["hours"][0]
+    assert bucket["min_latency_ms"] == 40.0
+    assert bucket["max_latency_ms"] == 120.0

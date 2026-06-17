@@ -1466,6 +1466,8 @@ def create_app() -> FastAPI:
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
                 "p99_latency_ms": round(lats[min(int(_n * 0.99), _n - 1)], 1) if _n else None,
+                "min_latency_ms": round(lats[0], 1) if _n else None,
+                "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
         return {"buckets": len(result), "hours": result, "model_filter": model}
