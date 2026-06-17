@@ -806,6 +806,7 @@ def create_app() -> FastAPI:
                 caller_map[cid]["latencies"].append(s["latency_ms"])
             smodel = s.get("model_name") or "unknown"
             caller_map[cid]["models"][smodel] = caller_map[cid]["models"].get(smodel, 0) + 1
+        total_count = sum(e["count"] for e in caller_map.values())
         rows = []
         for entry in caller_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -816,6 +817,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "caller_node_id": entry["caller_node_id"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -956,6 +958,7 @@ def create_app() -> FastAPI:
                 model_map[m]["latencies"].append(s["latency_ms"])
             cid = s.get("caller_node_id") or "anonymous"
             model_map[m]["callers"][cid] = model_map[m]["callers"].get(cid, 0) + 1
+        total_count = sum(e["count"] for e in model_map.values())
         rows_sm: list[dict[str, Any]] = []
         for entry in model_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -966,6 +969,7 @@ def create_app() -> FastAPI:
             rows_sm.append({
                 "model": entry["model"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -1165,6 +1169,7 @@ def create_app() -> FastAPI:
                 caller_map[cid]["latencies"].append(s["latency_ms"])
             smodel = s.get("model_name") or "unknown"
             caller_map[cid]["models"][smodel] = caller_map[cid]["models"].get(smodel, 0) + 1
+        total_count = sum(e["count"] for e in caller_map.values())
         rows = []
         for entry in caller_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -1175,6 +1180,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "caller_node_id": entry["caller_node_id"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -1221,6 +1227,7 @@ def create_app() -> FastAPI:
                 model_map[m]["latencies"].append(s["latency_ms"])
             cid = s.get("caller_node_id") or "anonymous"
             model_map[m]["callers"][cid] = model_map[m]["callers"].get(cid, 0) + 1
+        total_count = sum(e["count"] for e in model_map.values())
         rows: list[dict[str, Any]] = []
         for entry in model_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -1231,6 +1238,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "model": entry["model"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -1722,6 +1730,7 @@ def create_app() -> FastAPI:
                 caller_map[cid]["latencies"].append(j["latency_ms"])
             jmodel = j.get("model_name") or j.get("model") or "unknown"
             caller_map[cid]["models"][jmodel] = caller_map[cid]["models"].get(jmodel, 0) + 1
+        total_count = sum(e["count"] for e in caller_map.values())
         rows = []
         for entry in caller_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -1732,6 +1741,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "caller_node_id": entry["caller_node_id"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -1781,6 +1791,7 @@ def create_app() -> FastAPI:
                 if "latency_ms" in j:
                     node_map[key]["latencies"].append(j["latency_ms"])
                 node_map[key]["models"][jmodel] = node_map[key]["models"].get(jmodel, 0) + 1
+        total_count = sum(e["count"] for e in node_map.values())
         rows = []
         for entry in node_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -1791,6 +1802,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "node_id": entry["node_id"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -1843,6 +1855,7 @@ def create_app() -> FastAPI:
                     model_map[mname]["sc_passed"] += 1
             cid = j.get("caller_node_id") or "anonymous"
             model_map[mname]["callers"][cid] = model_map[mname]["callers"].get(cid, 0) + 1
+        total_count = sum(e["count"] for e in model_map.values())
         rows = []
         for entry in model_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -1854,6 +1867,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "model": entry["model"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -2080,6 +2094,7 @@ def create_app() -> FastAPI:
                     model_map[mname]["spot_passed"] += 1
             cid = j.get("caller_node_id") or "anonymous"
             model_map[mname]["callers"][cid] = model_map[mname]["callers"].get(cid, 0) + 1
+        total_count = sum(e["count"] for e in model_map.values())
         rows = []
         for entry in model_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -2092,6 +2107,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "model": entry["model"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -2144,6 +2160,7 @@ def create_app() -> FastAPI:
                 if "latency_ms" in j:
                     node_map[nid]["latencies"].append(j["latency_ms"])
                 node_map[nid]["models"][jmodel] = node_map[nid]["models"].get(jmodel, 0) + 1
+        total_count = sum(e["count"] for e in node_map.values())
         rows = []
         for entry in node_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -2154,6 +2171,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "node_id": entry["node_id"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
@@ -2202,6 +2220,7 @@ def create_app() -> FastAPI:
                 caller_map[cid]["latencies"].append(j["latency_ms"])
             jmodel = j.get("model_name") or j.get("model") or "unknown"
             caller_map[cid]["models"][jmodel] = caller_map[cid]["models"].get(jmodel, 0) + 1
+        total_count = sum(e["count"] for e in caller_map.values())
         rows = []
         for entry in caller_map.values():
             if min_count is not None and entry["count"] < min_count:
@@ -2212,6 +2231,7 @@ def create_app() -> FastAPI:
             rows.append({
                 "caller_node_id": entry["caller_node_id"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,

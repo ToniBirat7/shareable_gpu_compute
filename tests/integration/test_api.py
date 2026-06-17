@@ -6238,3 +6238,37 @@ async def test_shard_stats_by_hour_count_pct(client) -> None:
     assert len(hours) == 2
     assert hours[0]["count_pct"] == pytest.approx(66.7, abs=0.1)
     assert hours[1]["count_pct"] == pytest.approx(33.3, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_model_count_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "llama", "latency_ms": 10.0, "completed_at": 1000.0})
+    _state.inference_history.append({"model_name": "llama", "latency_ms": 20.0, "completed_at": 1001.0})
+    _state.inference_history.append({"model_name": "tiny", "latency_ms": 30.0, "completed_at": 1002.0})
+
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    llama_row = next(r for r in rows if r["model"] == "llama")
+    tiny_row = next(r for r in rows if r["model"] == "tiny")
+    assert llama_row["count_pct"] == pytest.approx(66.7, abs=0.1)
+    assert tiny_row["count_pct"] == pytest.approx(33.3, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_caller_count_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"caller_node_id": "alice", "latency_ms": 10.0, "completed_at": 1000.0})
+    _state.shard_history.append({"caller_node_id": "alice", "latency_ms": 20.0, "completed_at": 1001.0})
+    _state.shard_history.append({"caller_node_id": "bob", "latency_ms": 30.0, "completed_at": 1002.0})
+
+    resp = await client.get("/shard/stats/by-caller")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    alice = next(r for r in rows if r["caller_node_id"] == "alice")
+    bob = next(r for r in rows if r["caller_node_id"] == "bob")
+    assert alice["count_pct"] == pytest.approx(66.7, abs=0.1)
+    assert bob["count_pct"] == pytest.approx(33.3, abs=0.1)
