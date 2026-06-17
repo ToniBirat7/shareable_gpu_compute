@@ -329,6 +329,8 @@ def _history(args: argparse.Namespace) -> None:
             by_model_params["min_count"] = args.min_count
         if getattr(args, "sort", None) is not None:
             by_model_params["sort"] = args.sort
+        if getattr(args, "since", None) is not None:
+            by_model_params["since"] = args.since
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-model", params=by_model_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -350,6 +352,8 @@ def _history(args: argparse.Namespace) -> None:
             by_caller_params["min_count"] = args.min_count
         if getattr(args, "sort", None) is not None:
             by_caller_params["sort"] = args.sort
+        if getattr(args, "since", None) is not None:
+            by_caller_params["since"] = args.since
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-caller", params=by_caller_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -398,6 +402,8 @@ def _history(args: argparse.Namespace) -> None:
             by_node_params["min_count"] = args.min_count
         if getattr(args, "sort", None) is not None:
             by_node_params["sort"] = args.sort
+        if getattr(args, "since", None) is not None:
+            by_node_params["since"] = args.since
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-node", params=by_node_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -715,6 +721,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
             bc_params["min_count"] = args.min_count
         if getattr(args, "sort", None) is not None:
             bc_params["sort"] = args.sort
+        if getattr(args, "since", None) is not None:
+            bc_params["since"] = args.since
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-caller", params=bc_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -736,6 +744,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
             bn_params["min_count"] = args.min_count
         if getattr(args, "sort", None) is not None:
             bn_params["sort"] = args.sort
+        if getattr(args, "since", None) is not None:
+            bn_params["since"] = args.since
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-node", params=bn_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -757,6 +767,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
             bm_params["min_count"] = args.min_count
         if getattr(args, "sort", None) is not None:
             bm_params["sort"] = args.sort
+        if getattr(args, "since", None) is not None:
+            bm_params["since"] = args.since
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-model", params=bm_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
