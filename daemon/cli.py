@@ -428,6 +428,25 @@ def _history(args: argparse.Namespace) -> None:
         )
 
 
+def _network_peers(args: argparse.Namespace) -> None:
+    params: dict[str, Any] = {}
+    if getattr(args, "min_vram", None) is not None:
+        params["min_vram"] = args.min_vram
+    if getattr(args, "sort", None) is not None:
+        params["sort"] = args.sort
+    if getattr(args, "limit", None) is not None:
+        params["limit"] = args.limit
+    try:
+        data = httpx.get(f"{_base(args)}/network/peers", params=params, timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+    peers = data.get("peers", [])
+    print(f"network peers: {data['count']} peer(s)")
+    for p in peers:
+        vram = f"{p['vram_free_gb']:.1f} GB" if p.get("vram_free_gb") is not None else "?"
+        print(f"  {(p.get('node_id') or '?'):<36} vram={vram}  model={p.get('model_loaded', '?')}")
+
+
 def _tracker(args: argparse.Namespace) -> None:
     params: dict[str, Any] = {"sort": getattr(args, "sort", "reliability")}
     if getattr(args, "min_reliability", None) is not None:
@@ -857,6 +876,10 @@ def main() -> None:
     sub.add_parser("version", help="Show daemon version and build info")
     sub.add_parser("network", help="Swarm-centric summary: peers, scores, network readiness")
     sub.add_parser("network-health", help="Single-call swarm health verdict: ok/degraded/offline")
+    p_net_peers = sub.add_parser("network-peers", help="Raw swarm peer list (no tracker enrichment; fast)")
+    p_net_peers.add_argument("--min-vram", type=float, default=None, dest="min_vram", metavar="GB", help="Only show peers with vram_free_gb >= GB")
+    p_net_peers.add_argument("--sort", default=None, choices=["vram"], help="Sort by vram (desc)")
+    p_net_peers.add_argument("--limit", type=int, default=None, metavar="N", help="Cap results to N peers")
     p_peers_sum = sub.add_parser("peers-summary", help="Compact peer fleet overview: count, avg VRAM, best/worst peer, degraded count")
     p_peers_sum.add_argument("--degraded-threshold", type=float, default=None, dest="degraded_threshold", metavar="R", help="Reliability below R counts as degraded (default 0.8)")
     sub.add_parser("peers", help="List peers discovered via DHT")
@@ -978,6 +1001,7 @@ def main() -> None:
         "version": _version,
         "network": _network,
         "network-health": _network_health,
+        "network-peers": _network_peers,
         "peers-summary": _peers_summary,
         "peers": _peers,
         "metrics": _metrics,

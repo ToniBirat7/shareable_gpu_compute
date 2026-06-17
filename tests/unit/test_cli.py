@@ -581,6 +581,23 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_network_peers_prints_list():
+    data = {
+        "count": 2,
+        "peers": [
+            {"node_id": "n1", "vram_free_gb": 4.0, "model_loaded": "tinyllama"},
+            {"node_id": "n2", "vram_free_gb": 2.0, "model_loaded": None},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("network-peers")
+    assert "2 peer" in out
+    assert "n1" in out
+    assert "4.0 GB" in out
+    url = mock_get.call_args[0][0]
+    assert "/network/peers" in url
+
+
 def test_shard_stats_by_hour_flag():
     data = {
         "buckets": 1,

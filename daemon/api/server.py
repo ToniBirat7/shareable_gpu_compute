@@ -962,6 +962,25 @@ def create_app() -> FastAPI:
             "inference_timeout_s": _state.inference_timeout_s,
         }
 
+    @app.get("/network/peers")
+    async def network_peers(
+        min_vram: float | None = None,
+        sort: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Lightweight peer list from swarm view. No tracker enrichment.
+        ?min_vram=N filters vram_free_gb >= N. ?sort=vram (desc). ?limit=N caps results."""
+        if sort is not None and sort not in ("vram",):
+            raise HTTPException(status_code=422, detail="sort must be 'vram'")
+        peers = list(_state.remote_peers)
+        if min_vram is not None:
+            peers = [p for p in peers if (p.get("vram_free_gb") or 0.0) >= min_vram]
+        if sort == "vram":
+            peers = sorted(peers, key=lambda p: (p.get("vram_free_gb") or 0.0), reverse=True)
+        if limit is not None:
+            peers = peers[:max(1, limit)]
+        return {"count": len(peers), "peers": peers}
+
     @app.get("/network/health")
     async def network_health() -> dict[str, Any]:
         """Single-call swarm health verdict: ok/degraded/offline.

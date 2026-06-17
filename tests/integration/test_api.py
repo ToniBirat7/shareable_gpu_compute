@@ -3645,3 +3645,33 @@ async def test_shard_stats_by_hour_empty(client):
     data = resp.json()
     assert data["buckets"] == 0
     assert data["hours"] == []
+
+
+async def test_network_peers_empty(client):
+    """GET /network/peers returns count=0 when no remote peers."""
+    resp = await client.get("/network/peers")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 0
+    assert data["peers"] == []
+
+
+async def test_network_peers_sort_invalid(client):
+    """GET /network/peers ?sort=invalid returns 422."""
+    resp = await client.get("/network/peers", params={"sort": "invalid"})
+    assert resp.status_code == 422
+
+
+async def test_network_peers_with_peers_and_limit(client):
+    """GET /network/peers ?limit=1 caps results."""
+    from daemon.api.server import _state
+
+    _state.remote_peers = [
+        {"node_id": "n1", "vram_free_gb": 4.0, "model_loaded": "tinyllama"},
+        {"node_id": "n2", "vram_free_gb": 2.0, "model_loaded": None},
+    ]
+    resp = await client.get("/network/peers", params={"limit": 1})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert len(data["peers"]) == 1
