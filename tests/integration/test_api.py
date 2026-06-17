@@ -3823,3 +3823,22 @@ async def test_inference_history_by_status_p95(client):
     assert data["p95_latency_ms_passed"] is not None
     assert data["p95_latency_ms_failed"] == 50.0
     assert data["p95_latency_ms_unchecked"] is None
+
+
+# ── Sprint 210: /inference/stats/by-hour adds p99_latency_ms ─────────────────
+
+
+async def test_inference_stats_by_hour_p99(client):
+    """GET /inference/stats/by-hour includes p99_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    base = 1_700_000_000
+    _state.inference_history.append({"model_name": "m", "latency_ms": 100.0, "completed_at": float(base)})
+    _state.inference_history.append({"model_name": "m", "latency_ms": 200.0, "completed_at": float(base + 60)})
+    resp = await client.get("/inference/stats/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 1
+    bucket = data["hours"][0]
+    assert "p99_latency_ms" in bucket
+    assert bucket["p99_latency_ms"] is not None
