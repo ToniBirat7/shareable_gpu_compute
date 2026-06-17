@@ -6272,3 +6272,44 @@ async def test_shard_stats_by_caller_count_pct(client) -> None:
     bob = next(r for r in rows if r["caller_node_id"] == "bob")
     assert alice["count_pct"] == pytest.approx(66.7, abs=0.1)
     assert bob["count_pct"] == pytest.approx(33.3, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_layer_count_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"layer_start": 0, "layer_end": 10, "latency_ms": 10.0, "completed_at": 1000.0})
+    _state.shard_history.append({"layer_start": 0, "layer_end": 10, "latency_ms": 20.0, "completed_at": 1001.0})
+    _state.shard_history.append({"layer_start": 11, "layer_end": 21, "latency_ms": 30.0, "completed_at": 1002.0})
+
+    resp = await client.get("/shard/stats/by-layer")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    row0 = next(r for r in rows if r["layer_start"] == 0)
+    row1 = next(r for r in rows if r["layer_start"] == 11)
+    assert row0["count_pct"] == pytest.approx(66.7, abs=0.1)
+    assert row1["count_pct"] == pytest.approx(33.3, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_jobs_by_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "caller_node_id": "alice"})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "caller_node_id": "alice"})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "caller_node_id": "bob"})
+
+    resp = await client.get("/inference/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "jobs_by_caller" in data
+    assert data["jobs_by_caller"]["alice"] == 2
+    assert data["jobs_by_caller"]["bob"] == 1
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_jobs_by_caller_empty(client) -> None:
+    resp = await client.get("/inference/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["jobs_by_caller"] == {}

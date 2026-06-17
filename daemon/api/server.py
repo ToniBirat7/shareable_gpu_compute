@@ -908,6 +908,7 @@ def create_app() -> FastAPI:
             range_map[key]["count"] += 1
             if "latency_ms" in s:
                 range_map[key]["latencies"].append(s["latency_ms"])
+        total_count = sum(e["count"] for e in range_map.values())
         rows = []
         for entry in range_map.values():
             lats = sorted(entry["latencies"])
@@ -916,6 +917,7 @@ def create_app() -> FastAPI:
                 "layer_start": entry["layer_start"],
                 "layer_end": entry["layer_end"],
                 "count": entry["count"],
+                "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -1550,6 +1552,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": None,
                 "total_latency_ms": None,
                 "jobs_by_model": {},
+                "jobs_by_caller": {},
                 "jobs_by_status": {"passed": 0, "failed": 0, "unchecked": 0},
                 "spot_check_count": 0,
                 "spot_check_pass_rate": None,
@@ -1561,9 +1564,12 @@ def create_app() -> FastAPI:
         p95 = round(latencies[min(int(n * 0.95), n - 1)], 1) if n else None
         p99 = round(latencies[min(int(n * 0.99), n - 1)], 1) if n else None
         by_model: dict[str, int] = {}
+        by_caller: dict[str, int] = {}
         for j in jobs:
             mname = j.get("model_name") or "unknown"
             by_model[mname] = by_model.get(mname, 0) + 1
+            cid = j.get("caller_node_id") or "anonymous"
+            by_caller[cid] = by_caller.get(cid, 0) + 1
         checked = [j for j in jobs if j.get("spot_check_passed") is not None]
         passed = sum(1 for j in checked if j["spot_check_passed"])
         pass_rate = round(passed / len(checked), 4) if checked else None
@@ -1585,6 +1591,7 @@ def create_app() -> FastAPI:
             "max_latency_ms": round(latencies[-1], 1) if n else None,
             "total_latency_ms": round(sum(latencies), 1) if latencies else None,
             "jobs_by_model": by_model,
+            "jobs_by_caller": by_caller,
             "jobs_by_status": jobs_by_status,
             "spot_check_count": len(checked),
             "spot_check_pass_rate": pass_rate,
