@@ -860,13 +860,16 @@ def create_app() -> FastAPI:
             hour_map[hour_ts]["count"] += 1
             if "latency_ms" in s:
                 hour_map[hour_ts]["latencies"].append(s["latency_ms"])
+        total_count = sum(v["count"] for v in hour_map.values())
         result = []
         for hour_ts in sorted(hour_map):
             lats = sorted(hour_map[hour_ts]["latencies"])
             _n = len(lats)
+            cnt = hour_map[hour_ts]["count"]
             result.append({
                 "hour_ts": hour_ts,
-                "count": hour_map[hour_ts]["count"],
+                "count": cnt,
+                "count_pct": round(cnt / total_count * 100, 1) if total_count else None,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -1109,6 +1112,7 @@ def create_app() -> FastAPI:
             buckets[hour_ts]["count"] += 1
             if "latency_ms" in s:
                 buckets[hour_ts]["latencies"].append(s["latency_ms"])
+        total_count = sum(b["count"] for b in buckets.values())
         result = []
         for hour_ts in sorted(buckets):
             b = buckets[hour_ts]
@@ -1117,6 +1121,7 @@ def create_app() -> FastAPI:
             result.append({
                 "hour_ts": hour_ts,
                 "count": b["count"],
+                "count_pct": round(b["count"] / total_count * 100, 1) if total_count else None,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -1898,6 +1903,7 @@ def create_app() -> FastAPI:
             buckets[hour_ts]["count"] += 1
             if "latency_ms" in j:
                 buckets[hour_ts]["latencies"].append(j["latency_ms"])
+        total_count = sum(b["count"] for b in buckets.values())
         result = []
         for hour_ts in sorted(buckets):
             b = buckets[hour_ts]
@@ -1906,6 +1912,7 @@ def create_app() -> FastAPI:
             result.append({
                 "hour_ts": hour_ts,
                 "count": b["count"],
+                "count_pct": round(b["count"] / total_count * 100, 1) if total_count else None,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -2015,6 +2022,7 @@ def create_app() -> FastAPI:
             buckets[hour_ts]["count"] += 1
             if "latency_ms" in j:
                 buckets[hour_ts]["latencies"].append(j["latency_ms"])
+        total_count = sum(b["count"] for b in buckets.values())
         result = []
         for hour_ts in sorted(buckets):
             b = buckets[hour_ts]
@@ -2023,6 +2031,7 @@ def create_app() -> FastAPI:
             result.append({
                 "hour_ts": hour_ts,
                 "count": b["count"],
+                "count_pct": round(b["count"] / total_count * 100, 1) if total_count else None,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,

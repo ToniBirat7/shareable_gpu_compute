@@ -6175,3 +6175,66 @@ async def test_network_summary_top_model_and_top_caller(client) -> None:
     data = resp.json()
     assert data["top_model"] == "llama"
     assert data["top_caller"] == "alice"
+
+
+@pytest.mark.asyncio
+async def test_shard_history_by_hour_count_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 10.0})
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 20.0})
+    _state.shard_history.append({"completed_at": 7200.0, "latency_ms": 30.0})
+
+    resp = await client.get("/shard/history/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 2
+    assert hours[0]["count_pct"] == pytest.approx(66.7, abs=0.1)
+    assert hours[1]["count_pct"] == pytest.approx(33.3, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_hour_count_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"completed_at": 3600.0, "latency_ms": 10.0})
+    _state.inference_history.append({"completed_at": 3600.0, "latency_ms": 20.0})
+    _state.inference_history.append({"completed_at": 7200.0, "latency_ms": 30.0})
+
+    resp = await client.get("/inference/history/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 2
+    assert hours[0]["count_pct"] == pytest.approx(66.7, abs=0.1)
+    assert hours[1]["count_pct"] == pytest.approx(33.3, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_hour_count_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"completed_at": 3600.0, "latency_ms": 10.0})
+    _state.inference_history.append({"completed_at": 7200.0, "latency_ms": 20.0})
+
+    resp = await client.get("/inference/stats/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 2
+    assert hours[0]["count_pct"] == pytest.approx(50.0, abs=0.1)
+    assert hours[1]["count_pct"] == pytest.approx(50.0, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_hour_count_pct(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 10.0})
+    _state.shard_history.append({"completed_at": 3600.0, "latency_ms": 20.0})
+    _state.shard_history.append({"completed_at": 7200.0, "latency_ms": 30.0})
+
+    resp = await client.get("/shard/stats/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 2
+    assert hours[0]["count_pct"] == pytest.approx(66.7, abs=0.1)
+    assert hours[1]["count_pct"] == pytest.approx(33.3, abs=0.1)
