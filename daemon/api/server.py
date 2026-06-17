@@ -1333,6 +1333,11 @@ def create_app() -> FastAPI:
         spot_check_pass_rate = round(sc_pass / sc_total, 4) if sc_total else None
         max_ct = _state.max_concurrent_tasks
         active_tasks_pct = round(_state.active_tasks / max_ct * 100, 1) if max_ct > 0 else None
+        diag_model_counts: dict[str, int] = {}
+        for j in _state.inference_history:
+            mn = j.get("model_name") or j.get("model") or "unknown"
+            diag_model_counts[mn] = diag_model_counts.get(mn, 0) + 1
+        diag_top_model = max(diag_model_counts, key=lambda m: diag_model_counts[m]) if diag_model_counts else None
         return {
             "version": _VERSION,
             "node_id": cfg.node_id,
@@ -1366,6 +1371,7 @@ def create_app() -> FastAPI:
             "inference_timeout_s": _state.inference_timeout_s,
             "spot_check_pass_rate": spot_check_pass_rate,
             "active_tasks_pct": active_tasks_pct,
+            "top_model": diag_top_model,
         }
 
     @app.get("/network/peers")
