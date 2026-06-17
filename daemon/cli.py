@@ -316,7 +316,14 @@ def _shard_stats(args: argparse.Namespace) -> None:
             print(f"  layers {ls}-{le}:  {r['count']:>4} shard(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     try:
-        data = httpx.get(f"{_base(args)}/shard/stats", timeout=_TIMEOUT).raise_for_status().json()
+        ss_main_params: dict[str, Any] = {}
+        if getattr(args, "model", None) is not None:
+            ss_main_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            ss_main_params["caller"] = args.caller
+        if getattr(args, "since", None) is not None:
+            ss_main_params["since"] = args.since
+        data = httpx.get(f"{_base(args)}/shard/stats", params=ss_main_params or None, timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
         _die(str(exc))
     avg = data.get("avg_latency_ms")

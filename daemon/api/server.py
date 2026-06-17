@@ -929,20 +929,34 @@ def create_app() -> FastAPI:
         return {"models": len(rows_sm), "rows": rows_sm, "since": since, "model_filter": model, "caller_filter": caller}
 
     @app.get("/shard/stats")
-    async def shard_stats() -> dict[str, Any]:
-        """Return shard execution statistics (total requests served as a pipeline worker)."""
+    async def shard_stats(
+        model: str | None = None,
+        caller: str | None = None,
+        since: float | None = None,
+    ) -> dict[str, Any]:
+        """Return shard execution statistics (total requests served as a pipeline worker).
+        ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filter the ring buffer for recent_ stats; all-time stats remain global."""
         avg = (
             round(_state.shard_total_latency_ms / _state.shard_count, 1)
             if _state.shard_count > 0
             else None
         )
-        recent = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
+        ring = list(_state.shard_history)
+        if since is not None:
+            ring = [s for s in ring if (s.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            ring = [s for s in ring if model_lower in (s.get("model_name") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            ring = [s for s in ring if caller_lower in (s.get("caller_node_id") or "").lower()]
+        recent = sorted(s["latency_ms"] for s in ring if "latency_ms" in s)
         _n = len(recent)
         recent_avg = round(sum(recent) / _n, 1) if _n else None
         p50 = round(recent[min(int(_n * 0.50), _n - 1)], 1) if _n else None
         p95 = round(recent[min(int(_n * 0.95), _n - 1)], 1) if _n else None
         p99 = round(recent[min(int(_n * 0.99), _n - 1)], 1) if _n else None
-        caller_count = len({s.get("caller_node_id") for s in _state.shard_history if s.get("caller_node_id")})
+        caller_count = len({s.get("caller_node_id") for s in ring if s.get("caller_node_id")})
         return {
             "total_shards_served": _state.shard_count,
             "avg_latency_ms": avg,
@@ -955,6 +969,9 @@ def create_app() -> FastAPI:
             "recent_p99_latency_ms": p99,
             "recent_window": _n,
             "caller_count": caller_count,
+            "model_filter": model,
+            "caller_filter": caller,
+            "since": since,
         }
 
     @app.get("/shard/history/minimal")
