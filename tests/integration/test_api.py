@@ -2751,3 +2751,17 @@ async def test_config_get_shows_live_price(client):
     resp = await client.get("/config")
     assert resp.status_code == 200
     assert resp.json()["price_per_gpu_second"] == 0.002
+
+
+# ── Sprint 157: GET /version platform + arch fields ───────────────────────────
+
+
+async def test_version_platform_arch(client):
+    """GET /version includes platform and arch fields."""
+    resp = await client.get("/version")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "platform" in data
+    assert "arch" in data
+    assert isinstance(data["platform"], str) and len(data["platform"]) > 0
+    assert isinstance(data["arch"], str) and len(data["arch"]) > 0

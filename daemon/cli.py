@@ -35,6 +35,7 @@ def _version(args: argparse.Namespace) -> None:
     print(f"version       : {data['version']}")
     print(f"node_id       : {data.get('node_id', '?')}")
     print(f"python        : {data.get('python', '?')}")
+    print(f"platform      : {data.get('platform', '?')} / {data.get('arch', '?')}")
     print(f"git_commit    : {data.get('git_commit', '?')}")
     print(f"api_endpoints : {data.get('api_endpoints', '?')}")
     print(f"uptime        : {f'{uptime:.1f}s' if uptime is not None else '—'}")
