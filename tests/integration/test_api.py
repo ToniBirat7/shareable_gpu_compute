@@ -6400,3 +6400,19 @@ async def test_shard_history_total_in_buffer(client) -> None:
     data = resp.json()
     assert data["count"] == 1
     assert data["total_in_buffer"] == 3
+
+
+@pytest.mark.asyncio
+async def test_peers_summary_vram_fields(client) -> None:
+    from daemon.api.server import _state
+
+    _state.remote_peers = [
+        {"node_id": "p1", "vram_free_gb": 3.0, "vram_total_gb": 6.0},
+        {"node_id": "p2", "vram_free_gb": 5.0, "vram_total_gb": 8.0},
+    ]
+
+    resp = await client.get("/peers/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_vram_free_gb"] == pytest.approx(8.0, abs=0.01)
+    assert data["avg_vram_total_gb"] == pytest.approx(7.0, abs=0.01)

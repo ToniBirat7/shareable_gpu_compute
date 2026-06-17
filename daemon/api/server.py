@@ -617,6 +617,9 @@ def create_app() -> FastAPI:
         peer_count = len(peers)
         vram_vals: list[float] = [p["vram_free_gb"] for p in peers if p.get("vram_free_gb") is not None]
         avg_vram = round(sum(vram_vals) / len(vram_vals), 2) if vram_vals else None
+        total_vram_free = round(sum(vram_vals), 2) if vram_vals else None
+        vram_total_vals: list[float] = [p["vram_total_gb"] for p in peers if p.get("vram_total_gb") is not None]
+        avg_vram_total = round(sum(vram_total_vals) / len(vram_total_vals), 2) if vram_total_vals else None
         best_peer: str | None = None
         worst_peer: str | None = None
         degraded_count = 0
@@ -637,6 +640,8 @@ def create_app() -> FastAPI:
         return {
             "peer_count": peer_count,
             "avg_vram_free_gb": avg_vram,
+            "total_vram_free_gb": total_vram_free,
+            "avg_vram_total_gb": avg_vram_total,
             "best_peer": best_peer,
             "worst_peer": worst_peer,
             "degraded_count": degraded_count,
