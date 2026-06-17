@@ -687,9 +687,22 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/shard/stats/summary")
-    async def shard_stats_summary() -> dict[str, Any]:
-        """One-shot shard stats summary: count, avg/p95/p99/min/max latency, top_caller, recent_window."""
+    async def shard_stats_summary(
+        model: str | None = None,
+        caller: str | None = None,
+        since: float | None = None,
+    ) -> dict[str, Any]:
+        """One-shot shard stats summary: count, avg/p95/p99/min/max latency, top_caller, recent_window.
+        ?model=SUBSTR, ?caller=SUBSTR, ?since=TS apply before aggregation."""
         shards = list(_state.shard_history)
+        if since is not None:
+            shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            shards = [s for s in shards if model_lower in (s.get("model_name") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            shards = [s for s in shards if caller_lower in (s.get("caller_node_id") or "").lower()]
         n = len(shards)
         latencies = sorted(s["latency_ms"] for s in shards if "latency_ms" in s)
         _n = len(latencies)
@@ -714,6 +727,9 @@ def create_app() -> FastAPI:
             "total_latency_ms": round(sum(latencies), 1) if latencies else None,
             "top_caller": top_caller,
             "total_shards_served": recent_window,
+            "model_filter": model,
+            "caller_filter": caller,
+            "since": since,
         }
 
     @app.get("/shard/stats/by-caller")
