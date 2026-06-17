@@ -1287,12 +1287,14 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/inference/stats/by-status")
-    async def inference_stats_by_status(since: float | None = None) -> dict[str, Any]:
+    async def inference_stats_by_status(since: float | None = None, model: str | None = None) -> dict[str, Any]:
         """Aggregate count + avg/p95 latency grouped by spot-check status (passed/failed/unchecked).
-        ?since=TS filters by timestamp. Always returns all three status keys."""
+        ?since=TS filters by timestamp. ?model=SUBSTR scopes to matching model names. Always returns all three status keys."""
         jobs = list(_state.inference_history)
         if since is not None:
             jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            jobs = [j for j in jobs if model.lower() in (j.get("model_name") or j.get("model") or "").lower()]
         buckets: dict[str, dict[str, Any]] = {
             "passed": {"count": 0, "latencies": []},
             "failed": {"count": 0, "latencies": []},
@@ -1324,7 +1326,7 @@ def create_app() -> FastAPI:
                 "min_latency_ms": round(min(lats), 1) if lats else None,
                 "max_latency_ms": round(max(lats), 1) if lats else None,
             })
-        return {"total": total, "rows": rows, "since": since}
+        return {"total": total, "rows": rows, "since": since, "model_filter": model}
 
     @app.get("/inference/stats/by-caller")
     async def inference_stats_by_caller(
