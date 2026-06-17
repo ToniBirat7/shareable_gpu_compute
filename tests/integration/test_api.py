@@ -4220,3 +4220,21 @@ async def test_inference_history_by_model_sort_invalid(client):
     """GET /inference/history/by-model ?sort=bad returns 422."""
     resp = await client.get("/inference/history/by-model", params={"sort": "bad"})
     assert resp.status_code == 422
+
+
+# ── Sprint 230: GET /diagnostics adds inference_p99 + shard_p99_latency_ms ───
+
+
+async def test_diagnostics_p99_fields(client):
+    """GET /diagnostics includes inference_p99_latency_ms + shard_p99_latency_ms."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 100.0, "completed_at": 1.0})
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 50.0, "completed_at": 1.0})
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "inference_p99_latency_ms" in data
+    assert "shard_p99_latency_ms" in data
+    assert data["inference_p99_latency_ms"] == 100.0
+    assert data["shard_p99_latency_ms"] == 50.0
