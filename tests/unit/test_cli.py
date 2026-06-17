@@ -1709,3 +1709,20 @@ def test_shard_history_export_passes_model_caller_since():
     assert passed_params.get("model") == "tinyllama"
     assert passed_params.get("caller") == "c-b"
     assert passed_params.get("since") == 200.0
+
+
+def test_diagnostics_shows_spot_check_pass_rate():
+    data = {
+        "version": "0.1.0",
+        "node_id": "node-diag2",
+        "active_tasks": 2,
+        "max_concurrent_tasks": 4,
+        "spot_check_pass_rate": 0.75,
+        "active_tasks_pct": 50.0,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("diagnostics")
+    assert "spot_check_pass_rate" in out
+    assert "0.75" in out
+    assert "active_tasks_pct" in out
+    assert "50.0" in out
