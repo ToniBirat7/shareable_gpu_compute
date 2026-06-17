@@ -1011,3 +1011,18 @@ def test_infer_stats_by_status_shows_full_latency(capsys):
     assert "p99=30.0" in out
     assert "min=10.0" in out
     assert "max=30.0" in out
+
+
+def test_shard_stats_summary_shows_p50_total():
+    data = {
+        "count": 5, "avg_latency_ms": 30.0, "p50_latency_ms": 28.0,
+        "p95_latency_ms": 50.0, "p99_latency_ms": 55.0,
+        "min_latency_ms": 10.0, "max_latency_ms": 60.0,
+        "total_latency_ms": 150.0, "top_caller": "node-A", "total_shards_served": 5,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("shard-stats", "--summary")
+    assert "p50 latency" in out
+    assert "28.0" in out
+    assert "total latency" in out
+    assert "150.0" in out

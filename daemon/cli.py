@@ -181,10 +181,12 @@ def _shard_stats(args: argparse.Namespace) -> None:
             _die(str(exc))
         print(f"count         : {data['count']}")
         print(f"avg latency   : {_fmt_latency(data.get('avg_latency_ms'))}")
+        print(f"p50 latency   : {_fmt_latency(data.get('p50_latency_ms'))}")
         print(f"p95 latency   : {_fmt_latency(data.get('p95_latency_ms'))}")
         print(f"p99 latency   : {_fmt_latency(data.get('p99_latency_ms'))}")
         print(f"min latency   : {_fmt_latency(data.get('min_latency_ms'))}")
         print(f"max latency   : {_fmt_latency(data.get('max_latency_ms'))}")
+        print(f"total latency : {_fmt_latency(data.get('total_latency_ms'))}")
         print(f"top caller    : {data.get('top_caller') or '—'}")
         print(f"total served  : {data.get('total_shards_served', 0)}")
         return
