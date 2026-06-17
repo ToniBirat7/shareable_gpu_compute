@@ -1673,6 +1673,11 @@ def create_app() -> FastAPI:
             cid = j.get("caller_node_id") or "anonymous"
             caller_counts[cid] = caller_counts.get(cid, 0) + 1
         top_caller = max(caller_counts, key=lambda c: caller_counts[c]) if caller_counts else None
+        sum_jobs_by_status: dict[str, int] = {"passed": 0, "failed": 0, "unchecked": 0}
+        for j in jobs:
+            v = j.get("spot_check_passed")
+            sk = "passed" if v is True else "failed" if v is False else "unchecked"
+            sum_jobs_by_status[sk] += 1
         return {
             "count": n,
             "avg_latency_ms": avg,
@@ -1687,6 +1692,7 @@ def create_app() -> FastAPI:
             "top_model": top_model,
             "top_caller": top_caller,
             "active_callers": active_callers,
+            "jobs_by_status": sum_jobs_by_status,
             "model_filter": model,
             "caller_filter": caller,
             "since": since,
