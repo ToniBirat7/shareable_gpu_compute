@@ -5088,3 +5088,25 @@ async def test_shard_stats_by_model_min_count(client) -> None:
     data = resp.json()
     assert data["models"] == 1
     assert data["rows"][0]["model"] == "tinyllama"
+
+
+async def test_shard_stats_by_model_p50(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 20.0, "completed_at": 2.0})
+
+    resp = await client.get("/shard/stats/by-model")
+    data = resp.json()
+    assert data["rows"][0]["p50_latency_ms"] is not None
+
+
+async def test_shard_history_by_model_p50(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 20.0, "completed_at": 2.0})
+
+    resp = await client.get("/shard/history/by-model")
+    data = resp.json()
+    assert data["rows"][0]["p50_latency_ms"] is not None
