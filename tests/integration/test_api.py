@@ -6132,3 +6132,17 @@ async def test_shard_history_by_caller_top_model(client) -> None:
     data = resp.json()
     row = next(r for r in data["rows"] if r["caller_node_id"] == "d2")
     assert row["top_model"] == "tiny"
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_summary_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "caller_node_id": "alice"})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "caller_node_id": "alice"})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "caller_node_id": "bob"})
+
+    resp = await client.get("/inference/stats/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["top_caller"] == "alice"

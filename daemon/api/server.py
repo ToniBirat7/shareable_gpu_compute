@@ -1593,6 +1593,11 @@ def create_app() -> FastAPI:
             model_name = j.get("model") or j.get("model_name") or "unknown"
             model_counts[model_name] = model_counts.get(model_name, 0) + 1
         top_model = max(model_counts, key=lambda m: model_counts[m]) if model_counts else None
+        caller_counts: dict[str, int] = {}
+        for j in jobs:
+            cid = j.get("caller_node_id") or "anonymous"
+            caller_counts[cid] = caller_counts.get(cid, 0) + 1
+        top_caller = max(caller_counts, key=lambda c: caller_counts[c]) if caller_counts else None
         return {
             "count": n,
             "avg_latency_ms": avg,
@@ -1605,6 +1610,7 @@ def create_app() -> FastAPI:
             "spot_check_pass_rate": pass_rate,
             "spot_check_count": len(checked),
             "top_model": top_model,
+            "top_caller": top_caller,
             "active_callers": active_callers,
             "model_filter": model,
             "caller_filter": caller,
