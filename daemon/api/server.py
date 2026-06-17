@@ -1416,9 +1416,22 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/inference/stats/summary")
-    async def inference_stats_summary() -> dict[str, Any]:
-        """One-shot summary: count, avg/p50/p95/p99 latency, top_model, spot_check_pass_rate, active_callers."""
+    async def inference_stats_summary(
+        model: str | None = None,
+        caller: str | None = None,
+        since: float | None = None,
+    ) -> dict[str, Any]:
+        """One-shot summary: count, avg/p50/p95/p99 latency, top_model, spot_check_pass_rate, active_callers.
+        ?model=SUBSTR, ?caller=SUBSTR, ?since=TS apply before aggregation."""
         jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            jobs = [j for j in jobs if model_lower in (j.get("model_name") or j.get("model") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         n = len(jobs)
         latencies = sorted(j["latency_ms"] for j in jobs if "latency_ms" in j)
         _n = len(latencies)
@@ -1448,6 +1461,9 @@ def create_app() -> FastAPI:
             "spot_check_count": len(checked),
             "top_model": top_model,
             "active_callers": active_callers,
+            "model_filter": model,
+            "caller_filter": caller,
+            "since": since,
         }
 
     @app.get("/inference/stats/by-status")

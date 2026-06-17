@@ -745,8 +745,15 @@ def _config_schema(args: argparse.Namespace) -> None:
 
 def _infer_stats(args: argparse.Namespace) -> None:
     if getattr(args, "summary", False):
+        sum_params: dict[str, Any] = {}
+        if getattr(args, "model", None) is not None:
+            sum_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            sum_params["caller"] = args.caller
+        if getattr(args, "since", None) is not None:
+            sum_params["since"] = args.since
         try:
-            data = httpx.get(f"{_base(args)}/inference/stats/summary", timeout=_TIMEOUT).raise_for_status().json()
+            data = httpx.get(f"{_base(args)}/inference/stats/summary", params=sum_params or None, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
             _die(str(exc))
         sc = data.get("spot_check_pass_rate")
