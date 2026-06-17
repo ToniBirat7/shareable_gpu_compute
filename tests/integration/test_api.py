@@ -1418,6 +1418,19 @@ async def test_version_endpoint(client):
     assert data["api_endpoints"] > 0
 
 
+# ── Sprint 113: GET /version adds git_commit ─────────────────────────────────
+
+
+async def test_version_git_commit_field(client):
+    """GET /version includes git_commit field (short SHA or 'unknown')."""
+    resp = await client.get("/version")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "git_commit" in data
+    assert isinstance(data["git_commit"], str)
+    assert len(data["git_commit"]) > 0
+
+
 # ── Sprint 86: ?status= filter on GET /inference/history ────────────────────
 
 

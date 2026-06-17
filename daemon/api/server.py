@@ -252,11 +252,19 @@ def create_app() -> FastAPI:
 
     @app.get("/version")
     async def version() -> dict[str, Any]:
-        """Machine-readable build info: version, Python version, API endpoint count."""
+        """Machine-readable build info: version, Python version, git commit, API endpoint count."""
+        import subprocess
         import sys as _sys
+        try:
+            git_commit = subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True
+            ).strip()
+        except Exception:
+            git_commit = "unknown"
         return {
             "version": _VERSION,
             "python": _sys.version.split()[0],
+            "git_commit": git_commit,
             "api_endpoints": len([r for r in app.routes if hasattr(r, "methods")]),
         }
 

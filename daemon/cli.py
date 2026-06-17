@@ -33,6 +33,7 @@ def _version(args: argparse.Namespace) -> None:
         _die(str(exc))
     print(f"version       : {data['version']}")
     print(f"python        : {data.get('python', '?')}")
+    print(f"git_commit    : {data.get('git_commit', '?')}")
     print(f"api_endpoints : {data.get('api_endpoints', '?')}")
 
 
