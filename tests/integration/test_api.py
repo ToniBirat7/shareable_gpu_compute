@@ -2477,3 +2477,48 @@ async def test_peers_max_failures_filter(client):
     data = resp.json()
     assert data["count"] == 1
     assert data["peers"][0]["node_id"] == "clean"
+
+
+# ── Sprint 147: GET /tracker/scores best_node + worst_node ────────────────────
+
+
+async def test_tracker_scores_best_worst_node(client):
+    """GET /tracker/scores includes best_node and worst_node by reliability."""
+    from daemon.api.server import _state
+
+    mock_disp = MagicMock()
+    mock_disp.tracker.dump.return_value = [
+        {"node_id": "excellent", "reliability": 1.0, "avg_latency_ms": 30.0, "failures": 0, "sample_count": 5},
+        {"node_id": "poor", "reliability": 0.25, "avg_latency_ms": 120.0, "failures": 4, "sample_count": 5},
+    ]
+    orig = _state.dispatcher
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/tracker/scores")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["best_node"] == "excellent"
+        assert data["worst_node"] == "poor"
+        assert data["count"] == 2
+    finally:
+        _state.dispatcher = orig
+
+
+async def test_tracker_scores_best_worst_node_no_reliability(client):
+    """GET /tracker/scores returns best_node=None when no reliability data."""
+    from daemon.api.server import _state
+
+    mock_disp = MagicMock()
+    mock_disp.tracker.dump.return_value = [
+        {"node_id": "unknown", "avg_latency_ms": 50.0, "failures": 0, "sample_count": 0},
+    ]
+    orig = _state.dispatcher
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/tracker/scores")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["best_node"] is None
+        assert data["worst_node"] is None
+    finally:
+        _state.dispatcher = orig
