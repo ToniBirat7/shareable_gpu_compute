@@ -1026,3 +1026,20 @@ def test_shard_stats_summary_shows_p50_total():
     assert "28.0" in out
     assert "total latency" in out
     assert "150.0" in out
+
+
+def test_infer_stats_summary_shows_min_max_total():
+    data = {
+        "count": 5, "avg_latency_ms": 30.0, "p50_latency_ms": 28.0,
+        "p95_latency_ms": 50.0, "p99_latency_ms": 55.0,
+        "min_latency_ms": 10.0, "max_latency_ms": 60.0, "total_latency_ms": 150.0,
+        "spot_check_pass_rate": None, "spot_check_count": 0, "top_model": "tinyllama", "active_callers": 1,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("infer-stats", "--summary")
+    assert "min latency" in out
+    assert "10.0" in out
+    assert "max latency" in out
+    assert "60.0" in out
+    assert "total latency" in out
+    assert "150.0" in out
