@@ -370,6 +370,10 @@ def test_tracker_prints_node_history():
                 "node_id": "peer-abc",
                 "failures": 2,
                 "avg_latency_ms": 120.5,
+                "p50_latency_ms": 110.0,
+                "p99_latency_ms": 130.0,
+                "min_latency_ms": 90.0,
+                "max_latency_ms": 140.0,
                 "sample_count": 5,
                 "reliability": 0.25,
             }
@@ -379,18 +383,24 @@ def test_tracker_prints_node_history():
         out, _ = _run("tracker")
     assert "peer-abc" in out
     assert "fail=2" in out
-    assert "120.5" in out
+    assert "avg=120.5" in out
+    assert "p50=110.0" in out
+    assert "p99=130.0" in out
 
 
 def test_tracker_max_latency_flag_passed():
-    data = {"count": 1, "nodes": [{"node_id": "n1", "failures": 0, "avg_latency_ms": 50.0, "sample_count": 1, "reliability": 1.0}]}
+    node = {"node_id": "n1", "failures": 0, "avg_latency_ms": 50.0, "p50_latency_ms": None,
+            "p99_latency_ms": None, "min_latency_ms": None, "max_latency_ms": None, "sample_count": 1, "reliability": 1.0}
+    data = {"count": 1, "nodes": [node]}
     with patch("httpx.get", return_value=_mock_response(data)):
         out, _ = _run("tracker", "--max-latency", "100")
     assert "n1" in out
 
 
 def test_tracker_max_failures_flag_passed():
-    data = {"count": 1, "nodes": [{"node_id": "n2", "failures": 0, "avg_latency_ms": 30.0, "sample_count": 2, "reliability": 1.0}]}
+    node2 = {"node_id": "n2", "failures": 0, "avg_latency_ms": 30.0, "p50_latency_ms": None,
+             "p99_latency_ms": None, "min_latency_ms": None, "max_latency_ms": None, "sample_count": 2, "reliability": 1.0}
+    data = {"count": 1, "nodes": [node2]}
     with patch("httpx.get", return_value=_mock_response(data)):
         out, _ = _run("tracker", "--max-failures", "2")
     assert "n2" in out

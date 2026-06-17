@@ -481,10 +481,15 @@ def _tracker(args: argparse.Namespace) -> None:
     nodes = data.get("nodes", [])
     print(f"tracker: {data['count']} node(s) with history")
     for n in nodes:
-        lat = f"{n['avg_latency_ms']:.1f} ms" if n["avg_latency_ms"] is not None else "no data"
+        avg = f"{n['avg_latency_ms']:.1f}" if n.get("avg_latency_ms") is not None else "—"
+        p50 = f"{n['p50_latency_ms']:.1f}" if n.get("p50_latency_ms") is not None else "—"
+        p99 = f"{n['p99_latency_ms']:.1f}" if n.get("p99_latency_ms") is not None else "—"
+        mn = f"{n['min_latency_ms']:.1f}" if n.get("min_latency_ms") is not None else "—"
+        mx = f"{n['max_latency_ms']:.1f}" if n.get("max_latency_ms") is not None else "—"
         print(
             f"  {n['node_id']:<40}  "
-            f"fail={n['failures']}  reliability={n['reliability']:.3f}  lat={lat}  samples={n['sample_count']}"
+            f"fail={n['failures']}  rel={n['reliability']:.3f}  "
+            f"avg={avg} p50={p50} p99={p99} min={mn} max={mx} ms  samples={n['sample_count']}"
         )
 
 
