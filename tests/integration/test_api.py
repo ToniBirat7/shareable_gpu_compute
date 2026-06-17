@@ -4500,3 +4500,18 @@ async def test_inference_history_by_model_p50(client):
     assert len(rows) == 1
     assert "p50_latency_ms" in rows[0]
     assert rows[0]["p50_latency_ms"] == 45.0
+
+
+# ── Sprint 248: GET /inference/stats/by-model adds p50_latency_ms ────────────
+async def test_inference_stats_by_model_p50(client):
+    """GET /inference/stats/by-model includes p50_latency_ms per model row."""
+    from daemon.api.server import _state
+
+    for lat in [100.0, 200.0, 300.0]:
+        _state.inference_history.append({"model_name": "llama", "latency_ms": lat, "completed_at": 1.0})
+    resp = await client.get("/inference/stats/by-model")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert len(rows) == 1
+    assert "p50_latency_ms" in rows[0]
+    assert rows[0]["p50_latency_ms"] == 200.0
