@@ -1938,6 +1938,41 @@ async def test_shard_history_by_caller_empty(client):
     assert data["rows"] == []
 
 
+# ── Sprint 122: GET /shard/history/by-hour ────────────────────────────────────
+
+
+async def test_shard_history_by_hour_groups(client):
+    """GET /shard/history/by-hour groups shards by hour bucket."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 30.0, "completed_at": 100.0})
+    _state.shard_history.append({"shard_id": "s2", "latency_ms": 50.0, "completed_at": 200.0})
+    _state.shard_history.append({"shard_id": "s3", "latency_ms": 70.0, "completed_at": 3700.0})
+
+    resp = await client.get("/shard/history/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 2
+    assert data["hours"][0]["count"] == 2
+    assert data["hours"][0]["avg_latency_ms"] == 40.0
+    assert data["hours"][1]["count"] == 1
+
+
+async def test_shard_history_by_hour_hours_filter(client):
+    """GET /shard/history/by-hour?hours=1 limits to last 1 hour."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "old", "latency_ms": 20.0, "completed_at": 0.0})
+    _state.shard_history.append({"shard_id": "new1", "latency_ms": 30.0, "completed_at": 18000.0})
+    _state.shard_history.append({"shard_id": "new2", "latency_ms": 40.0, "completed_at": 18100.0})
+
+    resp = await client.get("/shard/history/by-hour", params={"hours": 1})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 2
+
+
 # ── Sprint 106: GET /inference/history/by-status ─────────────────────────────
 
 

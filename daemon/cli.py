@@ -469,6 +469,23 @@ def _shard_history(args: argparse.Namespace) -> None:
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
             print(f"  {r['caller_node_id']:<40} {r['count']:>4} shard(s)  avg={avg}  p95={p95}")
         return
+    if getattr(args, "by_hour", False):
+        bh_params: dict[str, Any] = {}
+        if getattr(args, "hours", None) is not None:
+            bh_params["hours"] = args.hours
+        try:
+            data = httpx.get(f"{_base(args)}/shard/history/by-hour", params=bh_params, timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        hour_rows = data.get("hours", [])
+        print(f"shard by hour: {data['buckets']} bucket(s)")
+        for h in hour_rows:
+            import datetime as _dt
+            ts = h["hour_ts"]
+            label = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d %H:00Z")
+            lat = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
+            print(f"  {label}  {h['count']:>4} shard(s)  avg={lat}")
+        return
     sh_params: dict[str, Any] = {"limit": args.limit}
     if getattr(args, "since", None) is not None:
         sh_params["since"] = args.since
@@ -681,6 +698,8 @@ def main() -> None:
     p_sh.add_argument("--limit", type=int, default=20, help="Number of shards to show (max 50, default 20)")
     p_sh.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
     p_sh.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show shard counts grouped by caller_node_id")
+    p_sh.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show shard counts grouped by hour bucket")
+    p_sh.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to the last N hours")
     p_sh.add_argument("--since", type=float, default=None, metavar="TS", help="Return only shards completed at or after this unix timestamp")
     p_sh.add_argument("--caller", default=None, metavar="SUBSTR", help="Filter shards by caller_node_id substring (case-insensitive)")
     p_sh.add_argument("--layer-start", dest="layer_start", type=int, default=None, metavar="N", help="Filter shards where layer_start >= N")

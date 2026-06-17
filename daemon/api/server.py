@@ -595,6 +595,36 @@ def create_app() -> FastAPI:
             headers={"Content-Disposition": "inline; filename=shard_history.ndjson"},
         )
 
+    @app.get("/shard/history/by-hour")
+    async def shard_history_by_hour(hours: int | None = None) -> dict[str, Any]:
+        """Group shard ring buffer by hour bucket (unix ts floored to 3600s). Oldest-first.
+        ?hours=N limits to the last N hours (relative to most recent shard timestamp)."""
+        all_shards = [s for s in _state.shard_history if s.get("completed_at") is not None]
+        if hours is not None and all_shards:
+            latest_ts = max(s["completed_at"] for s in all_shards)
+            cutoff = latest_ts - hours * 3600
+            all_shards = [s for s in all_shards if s["completed_at"] >= cutoff]
+        buckets: dict[int, dict[str, Any]] = {}
+        for s in all_shards:
+            ts = s["completed_at"]
+            hour_ts = int(ts) - (int(ts) % 3600)
+            if hour_ts not in buckets:
+                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": []}
+            buckets[hour_ts]["count"] += 1
+            if "latency_ms" in s:
+                buckets[hour_ts]["latencies"].append(s["latency_ms"])
+        result = []
+        for hour_ts in sorted(buckets):
+            b = buckets[hour_ts]
+            lats = sorted(b["latencies"])
+            _n = len(lats)
+            result.append({
+                "hour_ts": hour_ts,
+                "count": b["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+            })
+        return {"buckets": len(result), "hours": result}
+
     @app.get("/shard/history/by-caller")
     async def shard_history_by_caller() -> dict[str, Any]:
         """Group shard ring buffer by caller_node_id (count + avg/p95 latency). Sorted by count desc."""
