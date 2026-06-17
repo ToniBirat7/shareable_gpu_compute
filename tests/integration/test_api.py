@@ -4074,3 +4074,25 @@ async def test_inference_stats_by_caller_sort_invalid(client):
     """GET /inference/stats/by-caller ?sort=bad returns 422."""
     resp = await client.get("/inference/stats/by-caller", params={"sort": "bad"})
     assert resp.status_code == 422
+
+
+# ── Sprint 223: /inference/stats/by-node adds ?sort= ─────────────────────────
+
+
+async def test_inference_stats_by_node_sort_latency(client):
+    """GET /inference/stats/by-node ?sort=latency orders by avg_latency_ms desc."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"node_path": ["nA"], "latency_ms": 10.0, "completed_at": 1.0})
+    _state.inference_history.append({"node_path": ["nA"], "latency_ms": 10.0, "completed_at": 2.0})
+    _state.inference_history.append({"node_path": ["nB"], "latency_ms": 900.0, "completed_at": 3.0})
+    resp = await client.get("/inference/stats/by-node", params={"sort": "latency"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["rows"][0]["node_id"] == "nB"
+
+
+async def test_inference_stats_by_node_sort_invalid(client):
+    """GET /inference/stats/by-node ?sort=bad returns 422."""
+    resp = await client.get("/inference/stats/by-node", params={"sort": "bad"})
+    assert resp.status_code == 422
