@@ -581,6 +581,25 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_infer_stats_by_status_flag():
+    data = {
+        "total": 3,
+        "rows": [
+            {"status": "passed", "count": 1, "avg_latency_ms": 100.0, "p95_latency_ms": 100.0},
+            {"status": "failed", "count": 1, "avg_latency_ms": 200.0, "p95_latency_ms": 200.0},
+            {"status": "unchecked", "count": 1, "avg_latency_ms": None, "p95_latency_ms": None},
+        ],
+        "since": None,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("infer-stats", "--by-status")
+    assert "3 total" in out
+    assert "passed" in out
+    assert "100.0 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/inference/stats/by-status" in url
+
+
 def test_shard_stats_by_caller_flag():
     data = {
         "callers": 1,

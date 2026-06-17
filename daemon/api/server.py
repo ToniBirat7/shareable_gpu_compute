@@ -1062,6 +1062,44 @@ def create_app() -> FastAPI:
             "spot_check_pass_rate": pass_rate,
         }
 
+    @app.get("/inference/stats/by-status")
+    async def inference_stats_by_status(since: float | None = None) -> dict[str, Any]:
+        """Aggregate count + avg/p95 latency grouped by spot-check status (passed/failed/unchecked).
+        ?since=TS filters by timestamp. Always returns all three status keys."""
+        jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        buckets: dict[str, dict[str, Any]] = {
+            "passed": {"count": 0, "latencies": []},
+            "failed": {"count": 0, "latencies": []},
+            "unchecked": {"count": 0, "latencies": []},
+        }
+        for j in jobs:
+            v = j.get("spot_check_passed")
+            key = "passed" if v is True else "failed" if v is False else "unchecked"
+            buckets[key]["count"] += 1
+            if "latency_ms" in j:
+                buckets[key]["latencies"].append(j["latency_ms"])
+
+        def _slat(lats: list[float]) -> float | None:
+            return round(sum(lats) / len(lats), 1) if lats else None
+
+        def _sp95(lats: list[float]) -> float | None:
+            s = sorted(lats)
+            n = len(s)
+            return round(s[min(int(n * 0.95), n - 1)], 1) if n else None
+
+        total = sum(b["count"] for b in buckets.values())
+        rows = []
+        for status, b in buckets.items():
+            rows.append({
+                "status": status,
+                "count": b["count"],
+                "avg_latency_ms": _slat(b["latencies"]),
+                "p95_latency_ms": _sp95(b["latencies"]),
+            })
+        return {"total": total, "rows": rows, "since": since}
+
     @app.get("/inference/stats/by-caller")
     async def inference_stats_by_caller(
         min_count: int | None = None, since: float | None = None

@@ -3589,3 +3589,34 @@ async def test_shard_stats_by_caller_empty(client):
     data = resp.json()
     assert data["callers"] == 0
     assert data["rows"] == []
+
+
+async def test_inference_stats_by_status_groups(client):
+    """GET /inference/stats/by-status returns count + latency per spot-check status."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "spot_check_passed": True, "latency_ms": 100.0, "timestamp": 1.0})
+    _state.inference_history.append({"job_id": "j2", "spot_check_passed": False, "latency_ms": 200.0, "timestamp": 2.0})
+    _state.inference_history.append({"job_id": "j3", "timestamp": 3.0})
+    resp = await client.get("/inference/stats/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total"] == 3
+    rows = {r["status"]: r for r in data["rows"]}
+    assert rows["passed"]["count"] == 1
+    assert rows["passed"]["avg_latency_ms"] == 100.0
+    assert rows["failed"]["count"] == 1
+    assert rows["unchecked"]["count"] == 1
+    assert rows["unchecked"]["avg_latency_ms"] is None
+
+
+async def test_inference_stats_by_status_empty(client):
+    """GET /inference/stats/by-status returns all zeros when ring buffer empty."""
+    resp = await client.get("/inference/stats/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total"] == 0
+    rows = {r["status"]: r for r in data["rows"]}
+    assert rows["passed"]["count"] == 0
+    assert rows["failed"]["count"] == 0
+    assert rows["unchecked"]["count"] == 0
