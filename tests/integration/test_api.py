@@ -4843,8 +4843,8 @@ async def test_inference_stats_jobs_by_status(client) -> None:
 
 async def test_tracker_scores_p50_p99(client) -> None:
     from daemon.api.server import _state
-    from daemon.scheduler.peer_tracker import PeerTracker
     from daemon.scheduler.dispatcher import Dispatcher
+    from daemon.scheduler.peer_tracker import PeerTracker
 
     tracker = PeerTracker()
     for ms in [10.0, 20.0, 30.0, 40.0, 50.0]:
@@ -4864,8 +4864,8 @@ async def test_tracker_scores_p50_p99(client) -> None:
 
 async def test_tracker_scores_min_max(client) -> None:
     from daemon.api.server import _state
-    from daemon.scheduler.peer_tracker import PeerTracker
     from daemon.scheduler.dispatcher import Dispatcher
+    from daemon.scheduler.peer_tracker import PeerTracker
 
     tracker = PeerTracker()
     for ms in [10.0, 50.0, 100.0]:
