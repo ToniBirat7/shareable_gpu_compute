@@ -417,6 +417,19 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 241: GET /inference/history/by-hour + /shard/history/by-hour add p50_latency_ms per bucket; 2 tests
 - Sprint 242: GET /inference/stats/by-hour adds p50_latency_ms per bucket; 1 test
 - Quality: 430 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 243: CLAUDE.md docs update (Sprints 231-242, 430 tests)
+- Sprint 244: GET /inference/history/by-caller adds p50_latency_ms per caller row; 1 test
+- Sprint 245: GET /inference/history/by-node adds p50_latency_ms per node row; 1 test
+- Sprint 246: GET /shard/history/by-caller adds p50_latency_ms per caller row; 1 test
+- Sprint 247: GET /inference/history/by-model adds p50_latency_ms per model row; 1 test
+- Sprint 248: GET /inference/stats/by-model adds p50_latency_ms per model row; 1 test
+- Sprint 249: GET /shard/history/by-caller adds total_latency_ms per caller row; 1 test
+- Sprint 250: inference/history/by-caller + by-node + by-model add total_latency_ms per row; 3 tests
+- Sprint 251: inference/stats/by-caller + by-node add total_latency_ms per row; 2 tests
+- Sprint 252: GET /inference/stats/by-model adds total_latency_ms per model row; 1 test
+- Sprint 253: GET /shard/stats/by-caller adds total_latency_ms per caller row; 1 test
+- Sprint 254: GET /shard/stats/by-layer adds total_latency_ms per layer range row; 1 test
+- Quality: 444 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
