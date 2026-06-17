@@ -4809,3 +4809,16 @@ async def test_inference_stats_by_status_full_latency(client) -> None:
     failed_row = next(r for r in data["rows"] if r["status"] == "failed")
     assert failed_row["avg_latency_ms"] == 50.0
     assert failed_row["p50_latency_ms"] == 50.0
+
+
+async def test_shard_stats_by_layer_p50(client) -> None:
+    from daemon.api.server import _state
+
+    for ms in [10.0, 20.0, 30.0]:
+        _state.shard_history.append({"latency_ms": ms, "layer_start": 0, "layer_end": 11, "completed_at": 1.0})
+
+    resp = await client.get("/shard/stats/by-layer")
+    row = resp.json()["rows"][0]
+    assert row["p50_latency_ms"] == 20.0
+    assert row["min_latency_ms"] == 10.0
+    assert row["max_latency_ms"] == 30.0
