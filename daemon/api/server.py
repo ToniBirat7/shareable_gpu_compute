@@ -812,10 +812,14 @@ def create_app() -> FastAPI:
     async def shard_stats_by_layer(
         model: str | None = None,
         caller: str | None = None,
+        since: float | None = None,
     ) -> dict[str, Any]:
         """Group shard history by layer range (layer_start, layer_end). Count + avg/p95 latency per range.
-        ?model=SUBSTR filters to model_name substring. ?caller=SUBSTR filters to caller_node_id substring."""
+        ?model=SUBSTR filters to model_name substring. ?caller=SUBSTR filters to caller_node_id substring.
+        ?since=TS filters to shards completed at or after this unix timestamp."""
         shards = list(_state.shard_history)
+        if since is not None:
+            shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
         if model is not None:
             model_lower = model.lower()
             shards = [s for s in shards if model_lower in (s.get("model_name") or "").lower()]
@@ -847,7 +851,7 @@ def create_app() -> FastAPI:
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
         rows.sort(key=lambda r: (r["layer_start"] or 0, r["layer_end"] or 0))
-        return {"ranges": len(rows), "rows": rows, "model_filter": model, "caller_filter": caller}
+        return {"ranges": len(rows), "rows": rows, "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/shard/stats/by-model")
     async def shard_stats_by_model(

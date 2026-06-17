@@ -5541,3 +5541,23 @@ async def test_shard_stats_by_layer_caller_filter(client) -> None:
     assert data["caller_filter"] == "caller-a"
     assert data["ranges"] == 1
     assert data["rows"][0]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_layer_since_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({
+        "layer_start": 0, "layer_end": 10,
+        "latency_ms": 10.0, "completed_at": 1.0,
+    })
+    _state.shard_history.append({
+        "layer_start": 0, "layer_end": 10,
+        "latency_ms": 20.0, "completed_at": 5.0,
+    })
+
+    resp = await client.get("/shard/stats/by-layer?since=3.0")
+    data = resp.json()
+    assert data["since"] == 3.0
+    assert data["ranges"] == 1
+    assert data["rows"][0]["count"] == 1
