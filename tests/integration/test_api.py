@@ -6431,3 +6431,19 @@ async def test_network_summary_total_vram_free(client) -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["total_vram_free_gb"] == pytest.approx(5.5, abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_layer_top_caller_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"layer_start": 0, "layer_end": 10, "latency_ms": 10.0, "completed_at": 1000.0, "caller_node_id": "alice", "model_name": "llama"})
+    _state.shard_history.append({"layer_start": 0, "layer_end": 10, "latency_ms": 20.0, "completed_at": 1001.0, "caller_node_id": "alice", "model_name": "tiny"})
+    _state.shard_history.append({"layer_start": 0, "layer_end": 10, "latency_ms": 30.0, "completed_at": 1002.0, "caller_node_id": "bob", "model_name": "tiny"})
+
+    resp = await client.get("/shard/stats/by-layer")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    row = rows[0]
+    assert row["top_caller"] == "alice"
+    assert row["top_model"] == "tiny"

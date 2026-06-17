@@ -914,20 +914,28 @@ def create_app() -> FastAPI:
         for s in shards:
             key = (s.get("layer_start"), s.get("layer_end"))
             if key not in range_map:
-                range_map[key] = {"layer_start": key[0], "layer_end": key[1], "count": 0, "latencies": []}
+                range_map[key] = {"layer_start": key[0], "layer_end": key[1], "count": 0, "latencies": [], "callers": {}, "models": {}}
             range_map[key]["count"] += 1
             if "latency_ms" in s:
                 range_map[key]["latencies"].append(s["latency_ms"])
+            cid = s.get("caller_node_id") or "anonymous"
+            range_map[key]["callers"][cid] = range_map[key]["callers"].get(cid, 0) + 1
+            mn = s.get("model_name") or "unknown"
+            range_map[key]["models"][mn] = range_map[key]["models"].get(mn, 0) + 1
         total_count = sum(e["count"] for e in range_map.values())
         rows = []
         for entry in range_map.values():
             lats = sorted(entry["latencies"])
             _n = len(lats)
+            tc = max(entry["callers"], key=lambda c: entry["callers"][c]) if entry["callers"] else None
+            tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
             rows.append({
                 "layer_start": entry["layer_start"],
                 "layer_end": entry["layer_end"],
                 "count": entry["count"],
                 "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
+                "top_caller": tc,
+                "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
