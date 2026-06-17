@@ -236,6 +236,8 @@ def _shard_stats(args: argparse.Namespace) -> None:
             bm_ss_params["since"] = args.since
         if getattr(args, "model", None) is not None:
             bm_ss_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            bm_ss_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/shard/stats/by-model", params=bm_ss_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -962,6 +964,8 @@ def _shard_history(args: argparse.Namespace) -> None:
             bm_sh_params["sort"] = args.sort
         if getattr(args, "model", None) is not None:
             bm_sh_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            bm_sh_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/shard/history/by-model", params=bm_sh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
