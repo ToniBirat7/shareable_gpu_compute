@@ -430,6 +430,26 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 253: GET /shard/stats/by-caller adds total_latency_ms per caller row; 1 test
 - Sprint 254: GET /shard/stats/by-layer adds total_latency_ms per layer range row; 1 test
 - Quality: 444 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 255-261: p50/p99 latency sweep — by-status full suite (p50/p95/p99/min/max/total per bucket); diagnostics p50+p99; network_summary p50+p99; health p50+p99; metrics p50+p99
+- Sprint 262: GET /health adds shard_p50_latency_ms + shard_p99_latency_ms; NodeCard.tsx Health updated; 2 tests
+- Sprint 263: GET /metrics adds shard_p50_latency_ms + shard_p99_latency_ms; NodeCard.tsx Metrics updated; 1 test
+- Sprint 264: Prometheus dscp_inference_p50_latency_ms conditional gauge; 1 test
+- Sprint 265: Prometheus dscp_shard_p50_latency_ms conditional gauge; 1 test
+- Sprint 266: GET /inference/stats/by-status adds p50/p99/min/max latency per bucket (row-based format, since= filter); 1 test
+- Sprint 267: GET /shard/stats/by-layer adds p50_latency_ms per range row; 1 test
+- Sprint 268: GET /inference/stats adds jobs_by_status breakdown (passed/failed/unchecked count); 1 test
+- Sprint 269: PeerTracker.dump() adds p50_latency_ms + p99_latency_ms per node (from sorted latency window); 1 test
+- Sprint 270: PeerTracker.dump() adds min_latency_ms + max_latency_ms per node; 1 test
+- Sprint 271: GET /shard/stats/summary adds p50_latency_ms; 1 test
+- Sprint 272: GET /inference/stats/summary adds min/max/total_latency_ms; 1 test
+- Sprint 273: ruff I001 import order fix in test_tracker_scores tests; 0 ruff/mypy errors
+- Sprint 274: PeerTracker.dump() adds total_latency_ms per node (sum over sample window); 1 test
+- Sprint 275: GET /network/summary adds inference_min_latency_ms + inference_max_latency_ms; 2 tests
+- Sprint 276: GET /network/summary adds shard_min_latency_ms + shard_max_latency_ms; 1 test
+- Sprint 277: GET /diagnostics adds inference_min_latency_ms + inference_max_latency_ms; 2 tests
+- Sprint 278: GET /diagnostics adds shard_min_latency_ms + shard_max_latency_ms; 1 test
+- Sprint 279: GET /shard/stats/summary adds total_latency_ms; 1 test
+- Quality: 477 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -437,17 +457,17 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 
 **API surface (complete):**
 - `GET /version` — machine-readable build info (version, python, platform, arch, git_commit, api_endpoints count, uptime_seconds, node_id)
-- `GET /health` — node info + readiness + hardware + shard_count + inference_history_count + avg_inference_latency_ms + shard_avg_latency_ms + inference_timeout_s + tracker_node_count + min_peers
+- `GET /health` — node info + readiness + hardware + shard_count + inference_history_count + avg/p50/p99 inference latency + shard avg/p50/p99 latency + inference_timeout_s + tracker_node_count + min_peers
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
-- `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks/shard_count/inference_history_count/min_peers/inference_timeout_s)
-- `GET /metrics/prometheus` — 22+ gauges/counters; avg always-on; p95/p99 (inference + shard) conditionals; live config gauges (min_peers, max_concurrent_tasks, price_per_gpu_second, inference_timeout_s)
+- `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks/shard_count/inference_history_count/min_peers/inference_timeout_s/inference_p50_p99/shard_p50_p99)
+- `GET /metrics/prometheus` — 22+ gauges/counters; avg always-on; p50/p95/p99 (inference + shard) conditionals; live config gauges (min_peers, max_concurrent_tasks, price_per_gpu_second, inference_timeout_s)
 - `GET /peers` — DHT peer list with routing_score + tracker diagnostics; ?min_vram=N, ?max_latency=MS, ?max_failures=N, ?min_reliability=R filters; ?sort=routing_score|vram|latency (default routing_score desc)
 - `GET /peers/summary` — compact swarm health: peer_count, avg_vram_free_gb, best/worst routing-score peer, degraded_count (?degraded_threshold=R default 0.8); registered before /{node_id}
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
 - `DELETE /peers/{node_id}` — evict peer from routing tracker
 - `POST /peers/refresh` — force immediate DHT peer discovery; returns count + previous_count + peers_updated
-- `GET /tracker/scores` — PeerTracker diagnostics; ?min_reliability=R, ?max_latency=MS, ?max_failures=N filters; ?sort=reliability|latency|failures (default reliability desc); best_node + worst_node + swarm_avg_latency_ms + swarm_avg_reliability
+- `GET /tracker/scores` — PeerTracker diagnostics; ?min_reliability=R, ?max_latency=MS, ?max_failures=N filters; ?sort=reliability|latency|failures (default reliability desc); best_node + worst_node + swarm_avg_latency_ms + swarm_avg_reliability; per-node: avg/p50/p99/min/max/total_latency_ms + sample_count
 - `GET /models` — supported models + VRAM/layer info
 - `GET /config` — sanitized node configuration; shows live _state values (min_peers, max_concurrent_tasks, inference_timeout_s, price_per_gpu_second)
 - `GET /config/schema` — JSON array: patchable fields with type, minimum/enum, description, current live value (8 fields)
