@@ -886,7 +886,7 @@ def create_app() -> FastAPI:
     ) -> dict[str, Any]:
         """Return current rate-limit slot usage. ?caller= shows one caller; omit for all active callers."""
         if _state.rate_limiter is None:
-            return {"enabled": False, "limit": cfg.max_requests_per_minute}
+            return {"enabled": False, "limit": cfg.max_requests_per_minute, "window_seconds": 60}
         if caller is not None:
             return {"enabled": True, **_state.rate_limiter.caller_status(caller)}
         return {

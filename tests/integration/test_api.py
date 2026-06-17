@@ -2633,6 +2633,22 @@ async def test_network_summary_shard_p95_none_when_empty(client):
 # ── Sprint 161: GET /inference/history/by-node p95/min/max latency ───────────
 
 
+# ── Sprint 162: GET /rate-limit/status window_seconds on disabled path ────────
+
+
+async def test_rate_limit_status_disabled_includes_window(client):
+    """GET /rate-limit/status returns window_seconds=60 even when rate limiting disabled."""
+    from daemon.api.server import _state
+
+    assert _state.rate_limiter is None
+    resp = await client.get("/rate-limit/status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["enabled"] is False
+    assert "window_seconds" in data
+    assert data["window_seconds"] == 60
+
+
 async def test_inference_history_by_node_latency_fields(client):
     """GET /inference/history/by-node includes p95/min/max latency per node row."""
     from daemon.api.server import _state
