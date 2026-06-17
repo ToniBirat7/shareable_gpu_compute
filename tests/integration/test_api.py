@@ -4288,3 +4288,17 @@ async def test_metrics_inference_p99(client):
     _state.inference_history.append({"latency_ms": 110.0, "completed_at": 1.0})
     resp2 = await client.get("/metrics")
     assert resp2.json()["inference_p99_latency_ms"] == 110.0
+
+
+# ── Sprint 234: GET /shard/stats adds recent_p50_latency_ms ──────────────────
+async def test_shard_stats_p50(client):
+    """GET /shard/stats includes recent_p50_latency_ms."""
+    from daemon.api.server import _state
+
+    resp = await client.get("/shard/stats")
+    assert resp.status_code == 200
+    assert resp.json()["recent_p50_latency_ms"] is None
+
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 60.0, "completed_at": 1.0})
+    resp2 = await client.get("/shard/stats")
+    assert resp2.json()["recent_p50_latency_ms"] == 60.0

@@ -795,6 +795,7 @@ def create_app() -> FastAPI:
         recent = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
         _n = len(recent)
         recent_avg = round(sum(recent) / _n, 1) if _n else None
+        p50 = round(recent[min(int(_n * 0.50), _n - 1)], 1) if _n else None
         p95 = round(recent[min(int(_n * 0.95), _n - 1)], 1) if _n else None
         p99 = round(recent[min(int(_n * 0.99), _n - 1)], 1) if _n else None
         caller_count = len({s.get("caller_node_id") for s in _state.shard_history if s.get("caller_node_id")})
@@ -803,6 +804,7 @@ def create_app() -> FastAPI:
             "avg_latency_ms": avg,
             "total_latency_ms": round(_state.shard_total_latency_ms, 1),
             "recent_avg_latency_ms": recent_avg,
+            "recent_p50_latency_ms": p50,
             "recent_min_latency_ms": round(recent[0], 1) if _n else None,
             "recent_max_latency_ms": round(recent[-1], 1) if _n else None,
             "recent_p95_latency_ms": p95,
