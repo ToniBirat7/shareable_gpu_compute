@@ -1446,3 +1446,21 @@ def test_tracker_shows_total_latency():
     )):
         out, _ = _run("tracker")
     assert "total=50.0" in out
+
+
+def test_shard_stats_by_hour_passes_model():
+    with patch("httpx.get", return_value=_mock_response(
+        {"buckets": 0, "hours": [], "caller_filter": None, "model_filter": "tiny"}
+    )) as mock_get:
+        _run("shard-stats", "--by-hour", "--model", "tiny")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "tiny"
+
+
+def test_shard_history_by_hour_passes_model():
+    with patch("httpx.get", return_value=_mock_response(
+        {"buckets": 0, "hours": [], "caller_filter": None, "model_filter": "llama"}
+    )) as mock_get:
+        _run("shard-history", "--by-hour", "--model", "llama")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "llama"

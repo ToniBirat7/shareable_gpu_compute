@@ -255,6 +255,8 @@ def _shard_stats(args: argparse.Namespace) -> None:
             bh_params["hours"] = args.hours
         if getattr(args, "caller", None) is not None:
             bh_params["caller"] = args.caller
+        if getattr(args, "model", None) is not None:
+            bh_params["model"] = args.model
         try:
             data = httpx.get(f"{_base(args)}/shard/stats/by-hour", params=bh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -951,6 +953,8 @@ def _shard_history(args: argparse.Namespace) -> None:
             bh_params["hours"] = args.hours
         if getattr(args, "caller", None) is not None:
             bh_params["caller"] = args.caller
+        if getattr(args, "model", None) is not None:
+            bh_params["model"] = args.model
         try:
             data = httpx.get(f"{_base(args)}/shard/history/by-hour", params=bh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
