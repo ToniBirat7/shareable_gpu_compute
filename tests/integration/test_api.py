@@ -4351,3 +4351,18 @@ async def test_inference_stats_by_caller_p50(client):
     assert len(rows) == 1
     assert "p50_latency_ms" in rows[0]
     assert rows[0]["p50_latency_ms"] == 70.0
+
+
+# ── Sprint 238: GET /inference/stats/by-node adds p50_latency_ms ─────────────
+async def test_inference_stats_by_node_p50(client):
+    """GET /inference/stats/by-node includes p50_latency_ms per node row."""
+    from daemon.api.server import _state
+
+    for lat in [40.0, 60.0, 80.0]:
+        _state.inference_history.append({"node_path": ["n1"], "latency_ms": lat, "completed_at": 1.0})
+    resp = await client.get("/inference/stats/by-node")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert len(rows) == 1
+    assert "p50_latency_ms" in rows[0]
+    assert rows[0]["p50_latency_ms"] == 60.0
