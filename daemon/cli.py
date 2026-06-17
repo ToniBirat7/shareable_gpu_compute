@@ -196,6 +196,8 @@ def _shard_stats(args: argparse.Namespace) -> None:
             bc_params["min_count"] = args.min_count
         if getattr(args, "sort", None) is not None:
             bc_params["sort"] = args.sort
+        if getattr(args, "since", None) is not None:
+            bc_params["since"] = args.since
         try:
             data = httpx.get(f"{_base(args)}/shard/stats/by-caller", params=bc_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -484,6 +486,8 @@ def _history(args: argparse.Namespace) -> None:
         params["min_latency"] = args.min_latency
     if getattr(args, "max_latency", None) is not None:
         params["max_latency"] = args.max_latency
+    if getattr(args, "sort", None) is not None:
+        params["sort"] = args.sort
     try:
         data = (
             httpx.get(f"{_base(args)}/inference/history", params=params, timeout=_TIMEOUT)
@@ -912,6 +916,8 @@ def _shard_history(args: argparse.Namespace) -> None:
         sh_params["min_latency"] = args.min_latency
     if getattr(args, "max_latency", None) is not None:
         sh_params["max_latency"] = args.max_latency
+    if getattr(args, "sort", None) is not None:
+        sh_params["sort"] = args.sort
     try:
         data = (
             httpx.get(
@@ -1090,7 +1096,7 @@ def main() -> None:
     p_hist.add_argument("--by-node", action="store_true", dest="by_node", help="Show job counts grouped by pipeline node_id (from node_path)")
     p_hist.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show job counts grouped by caller_node_id")
     p_hist.add_argument("--min-count", dest="min_count", type=int, default=None, metavar="N", help="With --by-node or --by-model: suppress entries with fewer than N jobs")
-    p_hist.add_argument("--sort", default=None, choices=["count", "latency"], help="Sort order for --by-model/--by-caller/--by-node (default: count desc)")
+    p_hist.add_argument("--sort", default=None, help="Sort: count|latency for --by-*/--by-node; newest|oldest|latency_asc|latency_desc for main list")
     p_hist.add_argument("--node-path", dest="node_path", default=None, metavar="SUBSTR", help="Filter jobs where node_path contains this substring")
     p_hist.add_argument("--caller", dest="caller", default=None, metavar="SUBSTR", help="Filter jobs by caller_node_id substring (case-insensitive)")
     p_hist.add_argument("--min-latency", dest="min_latency", type=float, default=None, metavar="MS", help="Return only jobs with latency_ms >= MS")
@@ -1124,6 +1130,7 @@ def main() -> None:
     p_shard_stats.add_argument("--caller", default=None, metavar="SUBSTR", help="Filter --by-hour to caller_node_id substring")
     p_shard_stats.add_argument("--min-count", type=int, default=None, dest="min_count", metavar="N", help="Only show callers with >= N shards (with --by-caller)")
     p_shard_stats.add_argument("--sort", default=None, choices=["count", "latency"], help="Sort order for --by-caller (default: count desc)")
+    p_shard_stats.add_argument("--since", type=float, default=None, metavar="TS", help="With --by-caller: filter to shards completed at or after this unix timestamp")
     p_infer_stats = sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
     p_infer_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
     p_infer_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
@@ -1157,7 +1164,7 @@ def main() -> None:
     p_sh.add_argument("--min-latency", dest="min_latency", type=float, default=None, metavar="MS", help="Return only shards with latency_ms >= MS")
     p_sh.add_argument("--max-latency", dest="max_latency", type=float, default=None, metavar="MS", help="Return only shards with latency_ms <= MS")
     p_sh.add_argument("--min-count", dest="min_count", type=int, default=None, metavar="N", help="With --by-caller: suppress callers with fewer than N shards")
-    p_sh.add_argument("--sort", default=None, choices=["count", "latency"], help="Sort order for --by-caller (default: count desc)")
+    p_sh.add_argument("--sort", default=None, help="Sort: count|latency for --by-caller; newest|oldest|latency_asc|latency_desc for main list")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(

@@ -1328,3 +1328,31 @@ def test_history_by_node_passes_since():
         _run("history", "--by-node", "--since", "1700000000.0")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("since") == 1700000000.0
+
+
+def test_shard_stats_by_caller_passes_since():
+    rows = [{"caller_node_id": "c1", "count": 3, "avg_latency_ms": 10.0,
+             "p50_latency_ms": 9.0, "p95_latency_ms": 18.0, "p99_latency_ms": 20.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 22.0}]
+    with patch("httpx.get", return_value=_mock_response({"callers": 1, "rows": rows})) as mock_get:
+        _run("shard-stats", "--by-caller", "--since", "1700000000.0")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("since") == 1700000000.0
+
+
+def test_history_list_passes_sort():
+    jobs = [{"job_id": "j1", "model_name": "llama", "status": "unchecked",
+             "latency_ms": 100.0, "completed_at": 1700000000.0}]
+    with patch("httpx.get", return_value=_mock_response({"count": 1, "jobs": jobs})) as mock_get:
+        _run("history", "--sort", "latency_desc")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("sort") == "latency_desc"
+
+
+def test_shard_history_list_passes_sort():
+    shards = [{"shard_id": "s1", "caller_node_id": "c1",
+               "latency_ms": 5.0, "completed_at": 1700000000.0}]
+    with patch("httpx.get", return_value=_mock_response({"count": 1, "shards": shards})) as mock_get:
+        _run("shard-history", "--sort", "latency_asc")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("sort") == "latency_asc"
