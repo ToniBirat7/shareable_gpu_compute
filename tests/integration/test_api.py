@@ -6102,3 +6102,33 @@ async def test_inference_stats_by_caller_top_model(client) -> None:
     data = resp.json()
     row = next(r for r in data["rows"] if r["caller_node_id"] == "c2")
     assert row["top_model"] == "tiny"
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_caller_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"latency_ms": 10.0, "completed_at": 1.0, "caller_node_id": "d1", "model_name": "llama"})
+    _state.shard_history.append({"latency_ms": 20.0, "completed_at": 2.0, "caller_node_id": "d1", "model_name": "llama"})
+    _state.shard_history.append({"latency_ms": 30.0, "completed_at": 3.0, "caller_node_id": "d1", "model_name": "tiny"})
+
+    resp = await client.get("/shard/stats/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = next(r for r in data["rows"] if r["caller_node_id"] == "d1")
+    assert row["top_model"] == "llama"
+
+
+@pytest.mark.asyncio
+async def test_shard_history_by_caller_top_model(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"latency_ms": 10.0, "completed_at": 1.0, "caller_node_id": "d2", "model_name": "tiny"})
+    _state.shard_history.append({"latency_ms": 20.0, "completed_at": 2.0, "caller_node_id": "d2", "model_name": "tiny"})
+    _state.shard_history.append({"latency_ms": 30.0, "completed_at": 3.0, "caller_node_id": "d2", "model_name": "llama"})
+
+    resp = await client.get("/shard/history/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = next(r for r in data["rows"] if r["caller_node_id"] == "d2")
+    assert row["top_model"] == "tiny"

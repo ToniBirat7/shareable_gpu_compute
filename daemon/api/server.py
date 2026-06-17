@@ -800,19 +800,23 @@ def create_app() -> FastAPI:
         for s in shards:
             cid = s.get("caller_node_id") or "anonymous"
             if cid not in caller_map:
-                caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": []}
+                caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": [], "models": {}}
             caller_map[cid]["count"] += 1
             if "latency_ms" in s:
                 caller_map[cid]["latencies"].append(s["latency_ms"])
+            smodel = s.get("model_name") or "unknown"
+            caller_map[cid]["models"][smodel] = caller_map[cid]["models"].get(smodel, 0) + 1
         rows = []
         for entry in caller_map.values():
             if min_count is not None and entry["count"] < min_count:
                 continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
+            tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
             rows.append({
                 "caller_node_id": entry["caller_node_id"],
                 "count": entry["count"],
+                "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -1150,19 +1154,23 @@ def create_app() -> FastAPI:
         for s in shards:
             cid = s.get("caller_node_id") or "unknown"
             if cid not in caller_map:
-                caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": []}
+                caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": [], "models": {}}
             caller_map[cid]["count"] += 1
             if "latency_ms" in s:
                 caller_map[cid]["latencies"].append(s["latency_ms"])
+            smodel = s.get("model_name") or "unknown"
+            caller_map[cid]["models"][smodel] = caller_map[cid]["models"].get(smodel, 0) + 1
         rows = []
         for entry in caller_map.values():
             if min_count is not None and entry["count"] < min_count:
                 continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
+            tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
             rows.append({
                 "caller_node_id": entry["caller_node_id"],
                 "count": entry["count"],
+                "top_model": tm,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
