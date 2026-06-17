@@ -685,6 +685,17 @@ def _infer_stats(args: argparse.Namespace) -> None:
 
 
 def _shard_history(args: argparse.Namespace) -> None:
+    if getattr(args, "minimal", False):
+        try:
+            data = httpx.get(f"{_base(args)}/shard/history/minimal", params={"limit": args.limit}, timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        shards = data.get("shards", [])
+        print(f"shard history (minimal): {data['count']} shard(s)")
+        for s in shards:
+            lat = f"{s['latency_ms']:.0f} ms" if s.get("latency_ms") is not None else "?"
+            print(f"  {(s.get('shard_id') or '?')[:8]}  caller={s.get('caller_node_id') or '?'}  lat={lat}")
+        return
     if getattr(args, "export", False):
         try:
             resp = httpx.get(f"{_base(args)}/shard/history/export", timeout=_TIMEOUT)
@@ -966,6 +977,7 @@ def main() -> None:
     p_sh.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show shard counts grouped by hour bucket")
     p_sh.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to the last N hours")
     p_sh.add_argument("--since", type=float, default=None, metavar="TS", help="Return only shards completed at or after this unix timestamp")
+    p_sh.add_argument("--minimal", action="store_true", help="Lightweight view: shard_id/caller/latency_ms/timestamp only")
     p_sh.add_argument("--caller", default=None, metavar="SUBSTR", help="Filter shards by caller_node_id substring (case-insensitive)")
     p_sh.add_argument("--layer-start", dest="layer_start", type=int, default=None, metavar="N", help="Filter shards where layer_start >= N")
     p_sh.add_argument("--layer-end", dest="layer_end", type=int, default=None, metavar="N", help="Filter shards where layer_end <= N")

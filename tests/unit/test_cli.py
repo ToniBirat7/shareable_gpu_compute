@@ -581,6 +581,23 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_shard_history_minimal_flag():
+    data = {
+        "count": 2,
+        "shards": [
+            {"shard_id": "s1abc", "caller_node_id": "nodeX", "latency_ms": 35.0, "timestamp": 1.0},
+            {"shard_id": "s2xyz", "caller_node_id": "nodeY", "latency_ms": None, "timestamp": 2.0},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("shard-history", "--minimal")
+    assert "2 shard" in out
+    assert "nodeX" in out
+    assert "35 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/shard/history/minimal" in url
+
+
 def test_network_peers_prints_list():
     data = {
         "count": 2,
