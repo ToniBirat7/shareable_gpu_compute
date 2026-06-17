@@ -1703,6 +1703,24 @@ async def test_inference_history_by_model_basic(client):
     assert rows[1]["count"] == 1
 
 
+# ── Sprint 110: by-model adds p95_latency_ms ─────────────────────────────────
+
+
+async def test_inference_history_by_model_p95(client):
+    """GET /inference/history/by-model includes p95_latency_ms per model row."""
+    from daemon.api.server import _state
+
+    for lat in [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0]:
+        _state.inference_history.append({"job_id": f"j{lat}", "model_name": "ModelA", "latency_ms": lat})
+
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert rows[0]["model"] == "ModelA"
+    assert rows[0]["p95_latency_ms"] is not None
+    assert rows[0]["p95_latency_ms"] >= 90.0
+
+
 async def test_inference_history_by_model_empty(client):
     """GET /inference/history/by-model returns empty rows when ring buffer empty."""
     resp = await client.get("/inference/history/by-model")

@@ -240,7 +240,8 @@ def _history(args: argparse.Namespace) -> None:
         print(f"inference by model: {data['models']} model(s)")
         for r in rows:
             lat = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
-            print(f"  {r['model']:<30} {r['count']:>4} job(s)  avg={lat}")
+            p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            print(f"  {r['model']:<30} {r['count']:>4} job(s)  avg={lat}  p95={p95}")
         return
     if getattr(args, "by_status", False):
         try:

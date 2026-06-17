@@ -612,8 +612,8 @@ def test_history_by_model_prints_rows():
     data = {
         "models": 2,
         "rows": [
-            {"model": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "count": 5, "avg_latency_ms": 150.0},
-            {"model": "Llama-2", "count": 2, "avg_latency_ms": 300.0},
+            {"model": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "count": 5, "avg_latency_ms": 150.0, "p95_latency_ms": 290.0},
+            {"model": "Llama-2", "count": 2, "avg_latency_ms": 300.0, "p95_latency_ms": None},
         ],
     }
     with patch("httpx.get", return_value=_mock_response(data)):
@@ -621,6 +621,7 @@ def test_history_by_model_prints_rows():
     assert "2 model(s)" in out
     assert "TinyLlama" in out
     assert "150.0 ms" in out
+    assert "290.0 ms" in out
     assert "Llama-2" in out
 
 
