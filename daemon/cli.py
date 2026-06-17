@@ -764,8 +764,12 @@ def _infer_stats(args: argparse.Namespace) -> None:
             ts = h["hour_ts"]
             label = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d %H:00Z")
             avg = f"{h['avg_latency_ms']:.1f} ms" if h["avg_latency_ms"] is not None else "—"
+            p50 = f"{h['p50_latency_ms']:.1f} ms" if h.get("p50_latency_ms") is not None else "—"
             p95 = f"{h['p95_latency_ms']:.1f} ms" if h.get("p95_latency_ms") is not None else "—"
-            print(f"  {label}  {h['count']:>4} job(s)  avg={avg}  p95={p95}")
+            p99 = f"{h['p99_latency_ms']:.1f} ms" if h.get("p99_latency_ms") is not None else "—"
+            mn = f"{h['min_latency_ms']:.1f} ms" if h.get("min_latency_ms") is not None else "—"
+            mx = f"{h['max_latency_ms']:.1f} ms" if h.get("max_latency_ms") is not None else "—"
+            print(f"  {label}  {h['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     try:
         data = httpx.get(f"{_base(args)}/inference/stats", timeout=_TIMEOUT).raise_for_status().json()

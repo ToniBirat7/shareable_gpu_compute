@@ -1187,3 +1187,14 @@ def test_history_by_hour_shows_full_suite():
         out, _ = _run("history", "--by-hour")
     assert "p50=11.0" in out
     assert "p99=22.0" in out
+
+
+def test_infer_stats_by_hour_shows_full_suite():
+    hours = [{"hour_ts": 3600, "count": 4, "avg_latency_ms": 25.0,
+              "p50_latency_ms": 23.0, "p95_latency_ms": 45.0, "p99_latency_ms": 50.0,
+              "min_latency_ms": 10.0, "max_latency_ms": 55.0, "total_latency_ms": 100.0}]
+    with patch("httpx.get", return_value=_mock_response({"buckets": 1, "hours": hours})):
+        out, _ = _run("infer-stats", "--by-hour")
+    assert "p50=23.0" in out
+    assert "p99=50.0" in out
+    assert "min=10.0" in out
