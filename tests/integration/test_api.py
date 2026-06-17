@@ -5935,3 +5935,17 @@ async def test_metrics_spot_check_pass_rate(client) -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["spot_check_pass_rate"] == pytest.approx(0.6667, abs=1e-3)
+
+
+@pytest.mark.asyncio
+async def test_network_summary_spot_check_pass_rate(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "status": "ok"})
+
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["spot_check_pass_rate"] == pytest.approx(1.0, abs=1e-4)
