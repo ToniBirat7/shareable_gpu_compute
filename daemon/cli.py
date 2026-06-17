@@ -435,6 +435,18 @@ def _shard_history(args: argparse.Namespace) -> None:
             _die(str(exc))
         print(resp.text, end="")
         return
+    if getattr(args, "by_caller", False):
+        try:
+            data = httpx.get(f"{_base(args)}/shard/history/by-caller", timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        rows = data.get("rows", [])
+        print(f"shard by caller: {data['callers']} caller(s)")
+        for r in rows:
+            avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            print(f"  {r['caller_node_id']:<40} {r['count']:>4} shard(s)  avg={avg}  p95={p95}")
+        return
     sh_params: dict[str, Any] = {"limit": args.limit}
     if getattr(args, "since", None) is not None:
         sh_params["since"] = args.since
@@ -643,6 +655,7 @@ def main() -> None:
     p_sh = sub.add_parser("shard-history", help="Show recent shard execution history (pipeline worker view)")
     p_sh.add_argument("--limit", type=int, default=20, help="Number of shards to show (max 50, default 20)")
     p_sh.add_argument("--export", action="store_true", help="Dump full ring buffer as NDJSON to stdout")
+    p_sh.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show shard counts grouped by caller_node_id")
     p_sh.add_argument("--since", type=float, default=None, metavar="TS", help="Return only shards completed at or after this unix timestamp")
     p_sh.add_argument("--caller", default=None, metavar="SUBSTR", help="Filter shards by caller_node_id substring (case-insensitive)")
     p_sh.add_argument("--layer-start", dest="layer_start", type=int, default=None, metavar="N", help="Filter shards where layer_start >= N")

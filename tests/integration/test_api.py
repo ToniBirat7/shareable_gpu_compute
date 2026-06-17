@@ -1814,6 +1814,39 @@ async def test_shard_history_layer_end_filter(client):
     assert ids == {"s1", "s2"}
 
 
+# ── Sprint 114: GET /shard/history/by-caller ─────────────────────────────────
+
+
+async def test_shard_history_by_caller_groups(client):
+    """GET /shard/history/by-caller groups shards by caller_node_id with avg/p95 latency."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "node-A", "latency_ms": 100.0})
+    _state.shard_history.append({"shard_id": "s2", "caller_node_id": "node-A", "latency_ms": 200.0})
+    _state.shard_history.append({"shard_id": "s3", "caller_node_id": "node-B", "latency_ms": 50.0})
+
+    resp = await client.get("/shard/history/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 2
+    rows = data["rows"]
+    assert rows[0]["caller_node_id"] == "node-A"
+    assert rows[0]["count"] == 2
+    assert rows[0]["avg_latency_ms"] == 150.0
+    assert rows[0]["p95_latency_ms"] is not None
+    assert rows[1]["caller_node_id"] == "node-B"
+    assert rows[1]["count"] == 1
+
+
+async def test_shard_history_by_caller_empty(client):
+    """GET /shard/history/by-caller returns empty when ring buffer empty."""
+    resp = await client.get("/shard/history/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 0
+    assert data["rows"] == []
+
+
 # ── Sprint 106: GET /inference/history/by-status ─────────────────────────────
 
 

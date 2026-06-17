@@ -527,6 +527,23 @@ def test_shard_history_prints_records():
     assert "peer-xyz" in out
 
 
+def test_shard_history_by_caller_prints_rows():
+    data = {
+        "callers": 2,
+        "rows": [
+            {"caller_node_id": "node-A", "count": 5, "avg_latency_ms": 80.0, "p95_latency_ms": 150.0},
+            {"caller_node_id": "node-B", "count": 2, "avg_latency_ms": 40.0, "p95_latency_ms": None},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("shard-history", "--by-caller")
+    assert "2 caller(s)" in out
+    assert "node-A" in out
+    assert "80.0 ms" in out
+    assert "150.0 ms" in out
+    assert "node-B" in out
+
+
 def test_diagnostics_watch_stops_on_keyboard_interrupt():
     """dscp diagnostics --watch N — KeyboardInterrupt stops loop gracefully."""
     data = {

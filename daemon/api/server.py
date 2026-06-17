@@ -589,6 +589,30 @@ def create_app() -> FastAPI:
             headers={"Content-Disposition": "inline; filename=shard_history.ndjson"},
         )
 
+    @app.get("/shard/history/by-caller")
+    async def shard_history_by_caller() -> dict[str, Any]:
+        """Group shard ring buffer by caller_node_id (count + avg/p95 latency). Sorted by count desc."""
+        caller_map: dict[str, dict[str, Any]] = {}
+        for s in _state.shard_history:
+            cid = s.get("caller_node_id") or "unknown"
+            if cid not in caller_map:
+                caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": []}
+            caller_map[cid]["count"] += 1
+            if "latency_ms" in s:
+                caller_map[cid]["latencies"].append(s["latency_ms"])
+        rows = []
+        for entry in caller_map.values():
+            lats = sorted(entry["latencies"])
+            _n = len(lats)
+            rows.append({
+                "caller_node_id": entry["caller_node_id"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+            })
+        rows.sort(key=lambda r: r["count"], reverse=True)
+        return {"callers": len(rows), "rows": rows}
+
     @app.get("/shard/history")
     async def shard_history(
         limit: int = 50,
