@@ -1028,6 +1028,40 @@ def create_app() -> FastAPI:
             "spot_check_pass_rate": pass_rate,
         }
 
+    @app.get("/inference/stats/by-caller")
+    async def inference_stats_by_caller(
+        min_count: int | None = None, since: float | None = None
+    ) -> dict[str, Any]:
+        """Aggregate inference stats per caller_node_id. Count + avg/p95 latency.
+        ?min_count=N suppresses callers with fewer than N jobs. ?since=TS filters by timestamp."""
+        jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        caller_map: dict[str, dict[str, Any]] = {}
+        for j in jobs:
+            cid = j.get("caller_node_id") or "anonymous"
+            if cid not in caller_map:
+                caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": []}
+            caller_map[cid]["count"] += 1
+            if "latency_ms" in j:
+                caller_map[cid]["latencies"].append(j["latency_ms"])
+        rows = []
+        for entry in caller_map.values():
+            if min_count is not None and entry["count"] < min_count:
+                continue
+            lats = sorted(entry["latencies"])
+            _n = len(lats)
+            rows.append({
+                "caller_node_id": entry["caller_node_id"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+                "min_latency_ms": round(lats[0], 1) if _n else None,
+                "max_latency_ms": round(lats[-1], 1) if _n else None,
+            })
+        rows.sort(key=lambda r: r["count"], reverse=True)
+        return {"callers": len(rows), "rows": rows, "since": since}
+
     @app.get("/inference/stats/by-hour")
     async def inference_stats_by_hour(hours: int | None = None, model: str | None = None) -> dict[str, Any]:
         """Aggregate inference stats grouped by hour bucket (count + avg/p95 latency per hour).

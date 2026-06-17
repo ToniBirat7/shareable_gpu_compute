@@ -3482,3 +3482,45 @@ async def test_health_tracker_node_count_with_dispatcher(client):
         assert data["tracker_node_count"] == 2
     finally:
         _state.dispatcher = orig
+
+
+async def test_inference_stats_by_caller_groups(client):
+    """GET /inference/stats/by-caller groups by caller_node_id with count + latency."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "caller_node_id": "nodeA", "latency_ms": 100.0, "timestamp": 1.0})
+    _state.inference_history.append({"job_id": "j2", "caller_node_id": "nodeA", "latency_ms": 200.0, "timestamp": 2.0})
+    _state.inference_history.append({"job_id": "j3", "caller_node_id": "nodeB", "latency_ms": 50.0, "timestamp": 3.0})
+    resp = await client.get("/inference/stats/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 2
+    rows = {r["caller_node_id"]: r for r in data["rows"]}
+    assert rows["nodeA"]["count"] == 2
+    assert rows["nodeA"]["avg_latency_ms"] == 150.0
+    assert rows["nodeB"]["count"] == 1
+    assert rows["nodeB"]["min_latency_ms"] == 50.0
+    assert rows["nodeB"]["max_latency_ms"] == 50.0
+
+
+async def test_inference_stats_by_caller_min_count_filter(client):
+    """?min_count=2 suppresses callers with fewer jobs."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "caller_node_id": "nodeA", "latency_ms": 100.0, "timestamp": 1.0})
+    _state.inference_history.append({"job_id": "j2", "caller_node_id": "nodeA", "latency_ms": 120.0, "timestamp": 2.0})
+    _state.inference_history.append({"job_id": "j3", "caller_node_id": "nodeB", "latency_ms": 50.0, "timestamp": 3.0})
+    resp = await client.get("/inference/stats/by-caller", params={"min_count": 2})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 1
+    assert data["rows"][0]["caller_node_id"] == "nodeA"
+
+
+async def test_inference_stats_by_caller_empty(client):
+    """GET /inference/stats/by-caller returns empty rows when ring buffer empty."""
+    resp = await client.get("/inference/stats/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 0
+    assert data["rows"] == []
