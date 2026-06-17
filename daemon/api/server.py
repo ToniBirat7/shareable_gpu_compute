@@ -718,9 +718,13 @@ def create_app() -> FastAPI:
         layer_end: int | None = None,
         min_latency: float | None = None,
         max_latency: float | None = None,
+        sort: str = "newest",
     ) -> dict[str, Any]:
-        """Ring buffer of recent shard executions (newest first). ?since, ?caller, ?layer_start, ?layer_end,
-        ?min_latency, ?max_latency filters."""
+        """Ring buffer of recent shard executions. Default: newest first.
+        Filters: ?since, ?caller, ?layer_start, ?layer_end, ?min_latency, ?max_latency.
+        ?sort=newest|oldest|latency_asc|latency_desc."""
+        if sort not in ("newest", "oldest", "latency_asc", "latency_desc"):
+            raise HTTPException(status_code=422, detail="sort must be one of: newest, oldest, latency_asc, latency_desc")
         shards = list(_state.shard_history)
         if since is not None:
             shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
@@ -735,7 +739,15 @@ def create_app() -> FastAPI:
         if max_latency is not None:
             shards = [s for s in shards if s.get("latency_ms") is not None and s["latency_ms"] <= max_latency]
         limit = max(1, min(limit, 50))
-        rows = list(reversed(shards))[:limit]
+        if sort == "newest":
+            shards = list(reversed(shards))
+        elif sort == "oldest":
+            pass
+        elif sort == "latency_asc":
+            shards = sorted(shards, key=lambda s: s.get("latency_ms") or 0.0)
+        elif sort == "latency_desc":
+            shards = sorted(shards, key=lambda s: s.get("latency_ms") or 0.0, reverse=True)
+        rows = shards[:limit]
         return {"count": len(rows), "shards": rows}
 
     @app.get("/diagnostics/minimal")

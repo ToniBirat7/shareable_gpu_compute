@@ -2697,6 +2697,27 @@ async def test_inference_history_sort_invalid(client):
     assert resp.status_code == 422
 
 
+# ── Sprint 170: GET /shard/history ?sort= ────────────────────────────────────
+
+
+async def test_shard_history_sort_latency_desc(client):
+    """GET /shard/history?sort=latency_desc returns shards sorted by latency descending."""
+    from daemon.api.server import _state
+
+    for ms in [10.0, 50.0, 200.0, 30.0]:
+        _state.shard_history.append({"caller_node_id": "c", "latency_ms": ms})
+    resp = await client.get("/shard/history", params={"sort": "latency_desc", "limit": 10})
+    assert resp.status_code == 200
+    lats = [s["latency_ms"] for s in resp.json()["shards"]]
+    assert lats == sorted(lats, reverse=True)
+
+
+async def test_shard_history_sort_invalid(client):
+    """GET /shard/history?sort=invalid returns 422."""
+    resp = await client.get("/shard/history", params={"sort": "wrong"})
+    assert resp.status_code == 422
+
+
 async def test_tracker_scores_swarm_avg_fields(client):
     """GET /tracker/scores includes swarm_avg_latency_ms and swarm_avg_reliability."""
     from daemon.api.server import _state
