@@ -5264,3 +5264,41 @@ async def test_inference_stats_by_status_caller_filter(client) -> None:
     rows = {r["status"]: r for r in data["rows"]}
     assert rows["failed"]["count"] == 1
     assert rows["passed"]["count"] == 0
+
+
+async def test_inference_stats_by_caller_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({
+        "caller_node_id": "caller-a", "model_name": "tinyllama",
+        "latency_ms": 10.0, "completed_at": 1.0,
+    })
+    _state.inference_history.append({
+        "caller_node_id": "caller-a", "model_name": "llama-2",
+        "latency_ms": 20.0, "completed_at": 2.0,
+    })
+
+    resp = await client.get("/inference/stats/by-caller?model=tinyllama")
+    data = resp.json()
+    assert data["model_filter"] == "tinyllama"
+    assert data["callers"] == 1
+    assert data["rows"][0]["count"] == 1
+
+
+async def test_inference_stats_by_node_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({
+        "caller_node_id": "c1", "model_name": "tinyllama",
+        "node_path": ["node-1"], "latency_ms": 10.0, "completed_at": 1.0,
+    })
+    _state.inference_history.append({
+        "caller_node_id": "c1", "model_name": "llama-2",
+        "node_path": ["node-1"], "latency_ms": 20.0, "completed_at": 2.0,
+    })
+
+    resp = await client.get("/inference/stats/by-node?model=llama-2")
+    data = resp.json()
+    assert data["model_filter"] == "llama-2"
+    assert data["nodes"] == 1
+    assert data["rows"][0]["count"] == 1

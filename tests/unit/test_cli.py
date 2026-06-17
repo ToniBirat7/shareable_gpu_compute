@@ -1510,3 +1510,27 @@ def test_infer_stats_by_status_passes_caller():
         _run("infer-stats", "--by-status", "--caller", "caller-b")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("caller") == "caller-b"
+
+
+def test_infer_stats_by_caller_passes_model():
+    rows = [{"caller_node_id": "c1", "count": 1, "avg_latency_ms": 10.0,
+             "p50_latency_ms": 9.0, "p95_latency_ms": 18.0, "p99_latency_ms": 20.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 22.0, "total_latency_ms": 10.0}]
+    with patch("httpx.get", return_value=_mock_response(
+        {"callers": 1, "rows": rows, "since": None, "model_filter": "tinyllama"}
+    )) as mock_get:
+        _run("infer-stats", "--by-caller", "--model", "tinyllama")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "tinyllama"
+
+
+def test_infer_stats_by_node_passes_model():
+    rows = [{"node_id": "n1", "count": 1, "avg_latency_ms": 10.0,
+             "p50_latency_ms": 9.0, "p95_latency_ms": 18.0, "p99_latency_ms": 20.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 22.0, "total_latency_ms": 10.0}]
+    with patch("httpx.get", return_value=_mock_response(
+        {"nodes": 1, "rows": rows, "since": None, "model_filter": "llama-2"}
+    )) as mock_get:
+        _run("infer-stats", "--by-node", "--model", "llama-2")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "llama-2"
