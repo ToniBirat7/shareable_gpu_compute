@@ -942,6 +942,41 @@ def create_app() -> FastAPI:
             "spot_check_pass_rate": pass_rate,
         }
 
+    @app.get("/inference/stats/by-hour")
+    async def inference_stats_by_hour(hours: int | None = None, model: str | None = None) -> dict[str, Any]:
+        """Aggregate inference stats grouped by hour bucket (count + avg/p95 latency per hour).
+        ?hours=N limits to the last N hours. ?model=SUBSTR scopes to a model subset."""
+        jobs = [j for j in _state.inference_history if j.get("completed_at") is not None]
+        if model is not None:
+            jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
+        if hours is not None and jobs:
+            latest_ts = max(j["completed_at"] for j in jobs)
+            cutoff = latest_ts - hours * 3600
+            jobs = [j for j in jobs if j["completed_at"] >= cutoff]
+        buckets: dict[int, dict[str, Any]] = {}
+        for j in jobs:
+            ts = j.get("completed_at")
+            if ts is None:
+                continue
+            hour_ts = int(ts) - (int(ts) % 3600)
+            if hour_ts not in buckets:
+                buckets[hour_ts] = {"hour_ts": hour_ts, "count": 0, "latencies": []}
+            buckets[hour_ts]["count"] += 1
+            if "latency_ms" in j:
+                buckets[hour_ts]["latencies"].append(j["latency_ms"])
+        result = []
+        for hour_ts in sorted(buckets):
+            b = buckets[hour_ts]
+            lats = sorted(b["latencies"])
+            _n = len(lats)
+            result.append({
+                "hour_ts": hour_ts,
+                "count": b["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+            })
+        return {"buckets": len(result), "hours": result, "model_filter": model}
+
     @app.get("/rate-limit/status")
     async def rate_limit_status(
         caller: str | None = None, cfg: Settings = Depends(get_settings)

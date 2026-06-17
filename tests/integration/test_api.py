@@ -1446,6 +1446,41 @@ async def test_diagnostics_active_callers_with_rate_limiter(client):
         _state.rate_limiter = orig
 
 
+async def test_inference_stats_by_hour_groups(client):
+    """GET /inference/stats/by-hour groups jobs into hour buckets with avg/p95."""
+    from daemon.api.server import _state
+
+    base_ts = 3600.0
+    _state.inference_history.append({"completed_at": base_ts, "latency_ms": 40.0})
+    _state.inference_history.append({"completed_at": base_ts + 60, "latency_ms": 60.0})
+    _state.inference_history.append({"completed_at": base_ts + 7200, "latency_ms": 80.0})
+
+    resp = await client.get("/inference/stats/by-hour")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["buckets"] == 2
+    h = data["hours"][0]
+    assert h["count"] == 2
+    assert h["avg_latency_ms"] == 50.0
+    assert data["model_filter"] is None
+
+
+async def test_inference_stats_by_hour_model_filter(client):
+    """GET /inference/stats/by-hour?model=Tiny scopes to matching model."""
+    from daemon.api.server import _state
+
+    base_ts = 3600.0
+    _state.inference_history.append({"model_name": "TinyLlama", "completed_at": base_ts, "latency_ms": 30.0})
+    _state.inference_history.append({"model_name": "Llama-2", "completed_at": base_ts + 60, "latency_ms": 90.0})
+
+    resp = await client.get("/inference/stats/by-hour", params={"model": "tiny"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["model_filter"] == "tiny"
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 1
+
+
 async def test_inference_stats_empty(client):
     """GET /inference/stats returns zero counts when ring buffer is empty."""
     resp = await client.get("/inference/stats")
