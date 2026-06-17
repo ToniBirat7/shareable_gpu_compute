@@ -1632,9 +1632,11 @@ def create_app() -> FastAPI:
         rows = []
         for status, b in buckets.items():
             lats = b["latencies"]
+            cnt = b["count"]
             rows.append({
                 "status": status,
-                "count": b["count"],
+                "count": cnt,
+                "count_pct": round(cnt / total * 100, 1) if total else None,
                 "avg_latency_ms": round(sum(lats) / len(lats), 1) if lats else None,
                 "p50_latency_ms": _spct(lats, 0.50),
                 "p95_latency_ms": _spct(lats, 0.95),
