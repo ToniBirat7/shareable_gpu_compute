@@ -1582,6 +1582,33 @@ async def test_network_summary_job_shard_counters(client):
     assert data["total_shards_served"] == 5
 
 
+# ── Sprint 143: network/summary min/max reliability peers ────────────────────
+
+
+async def test_network_summary_min_max_reliability_peer(client):
+    """GET /network/summary includes min_reliability_peer and max_reliability_peer."""
+    from daemon.api.server import _state
+
+    _state.remote_peers = [{"node_id": "p1"}, {"node_id": "p2"}]
+    mock_disp = MagicMock()
+    mock_disp.tracker.dump.return_value = [
+        {"node_id": "p1", "reliability": 1.0, "avg_latency_ms": 40.0, "failures": 0, "sample_count": 5},
+        {"node_id": "p2", "reliability": 0.5, "avg_latency_ms": 80.0, "failures": 2, "sample_count": 5},
+    ]
+    mock_disp.tracker.score.return_value = 0.8
+    orig = _state.dispatcher
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/network/summary")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["max_reliability_peer"] == "p1"
+        assert data["min_reliability_peer"] == "p2"
+    finally:
+        _state.dispatcher = orig
+        _state.remote_peers = []
+
+
 # ── Sprint 82: ?since= filter on history endpoints ──────────────────────────
 
 

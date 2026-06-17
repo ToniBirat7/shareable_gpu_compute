@@ -779,6 +779,9 @@ def create_app() -> FastAPI:
         rels = [e["reliability"] for e in enriched if e.get("reliability") is not None]
         swarm_avg_latency = round(sum(lats) / len(lats), 1) if lats else None
         swarm_avg_reliability = round(sum(rels) / len(rels), 4) if rels else None
+        rel_peers = [(e["reliability"], e["node_id"]) for e in enriched if e.get("reliability") is not None]
+        min_rel_peer = min(rel_peers, key=lambda x: x[0])[1] if rel_peers else None
+        max_rel_peer = max(rel_peers, key=lambda x: x[0])[1] if rel_peers else None
         return {
             "node_id": cfg.node_id,
             "network_id": cfg.network_id,
@@ -789,6 +792,8 @@ def create_app() -> FastAPI:
             "best_peer": best,
             "swarm_avg_latency_ms": swarm_avg_latency,
             "swarm_avg_reliability": swarm_avg_reliability,
+            "min_reliability_peer": min_rel_peer,
+            "max_reliability_peer": max_rel_peer,
             "total_inference_jobs": len(_state.inference_history),
             "total_shards_served": _state.shard_count,
             "peers": enriched,
