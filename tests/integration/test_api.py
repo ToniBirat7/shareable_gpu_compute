@@ -4822,3 +4822,20 @@ async def test_shard_stats_by_layer_p50(client) -> None:
     assert row["p50_latency_ms"] == 20.0
     assert row["min_latency_ms"] == 10.0
     assert row["max_latency_ms"] == 30.0
+
+
+async def test_inference_stats_jobs_by_status(client) -> None:
+    from daemon.api.server import _state
+
+    resp = await client.get("/inference/stats")
+    assert resp.json()["jobs_by_status"] == {"passed": 0, "failed": 0, "unchecked": 0}
+
+    _state.inference_history.append({"latency_ms": 10.0, "spot_check_passed": True, "completed_at": 1.0})
+    _state.inference_history.append({"latency_ms": 20.0, "spot_check_passed": False, "completed_at": 2.0})
+    _state.inference_history.append({"latency_ms": 30.0, "completed_at": 3.0})
+
+    resp2 = await client.get("/inference/stats")
+    by_status = resp2.json()["jobs_by_status"]
+    assert by_status["passed"] == 1
+    assert by_status["failed"] == 1
+    assert by_status["unchecked"] == 1

@@ -1194,6 +1194,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": None,
                 "total_latency_ms": None,
                 "jobs_by_model": {},
+                "jobs_by_status": {"passed": 0, "failed": 0, "unchecked": 0},
                 "spot_check_count": 0,
                 "spot_check_pass_rate": None,
             }
@@ -1210,6 +1211,11 @@ def create_app() -> FastAPI:
         checked = [j for j in jobs if j.get("spot_check_passed") is not None]
         passed = sum(1 for j in checked if j["spot_check_passed"])
         pass_rate = round(passed / len(checked), 4) if checked else None
+        jobs_by_status: dict[str, int] = {"passed": 0, "failed": 0, "unchecked": 0}
+        for j in jobs:
+            v = j.get("spot_check_passed")
+            key = "passed" if v is True else "failed" if v is False else "unchecked"
+            jobs_by_status[key] += 1
         return {
             "count": len(jobs),
             "model_filter": model,
@@ -1221,6 +1227,7 @@ def create_app() -> FastAPI:
             "max_latency_ms": round(latencies[-1], 1) if n else None,
             "total_latency_ms": round(sum(latencies), 1) if latencies else None,
             "jobs_by_model": by_model,
+            "jobs_by_status": jobs_by_status,
             "spot_check_count": len(checked),
             "spot_check_pass_rate": pass_rate,
         }
