@@ -373,6 +373,8 @@ def create_app() -> FastAPI:
         inference_timeout_s: float
         inference_p50_latency_ms: float | None
         inference_p99_latency_ms: float | None
+        shard_p50_latency_ms: float | None
+        shard_p99_latency_ms: float | None
 
     @app.get("/metrics", response_model=MetricsResponse)
     async def metrics(cfg: Settings = Depends(get_settings)) -> MetricsResponse:
@@ -382,6 +384,10 @@ def create_app() -> FastAPI:
         _ml = len(m_lats)
         m_p50 = round(m_lats[min(int(_ml * 0.50), _ml - 1)], 1) if _ml else None
         m_p99 = round(m_lats[min(int(_ml * 0.99), _ml - 1)], 1) if _ml else None
+        s_lats = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
+        _ms = len(s_lats)
+        s_p50 = round(s_lats[min(int(_ms * 0.50), _ms - 1)], 1) if _ms else None
+        s_p99 = round(s_lats[min(int(_ms * 0.99), _ms - 1)], 1) if _ms else None
         return MetricsResponse(
             gpu_utilization_pct=hw.gpu_utilization_pct,
             vram_used_gb=round(hw.vram_total_gb - hw.vram_free_gb, 2),
@@ -401,6 +407,8 @@ def create_app() -> FastAPI:
             inference_timeout_s=_state.inference_timeout_s,
             inference_p50_latency_ms=m_p50,
             inference_p99_latency_ms=m_p99,
+            shard_p50_latency_ms=s_p50,
+            shard_p99_latency_ms=s_p99,
         )
 
     @app.get("/metrics/prometheus")

@@ -24,6 +24,8 @@ interface Metrics {
   inference_timeout_s: number;
   inference_p50_latency_ms: number | null;
   inference_p99_latency_ms: number | null;
+  shard_p50_latency_ms: number | null;
+  shard_p99_latency_ms: number | null;
 }
 
 interface Health {
