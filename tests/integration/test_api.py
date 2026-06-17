@@ -6416,3 +6416,18 @@ async def test_peers_summary_vram_fields(client) -> None:
     data = resp.json()
     assert data["total_vram_free_gb"] == pytest.approx(8.0, abs=0.01)
     assert data["avg_vram_total_gb"] == pytest.approx(7.0, abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_network_summary_total_vram_free(client) -> None:
+    from daemon.api.server import _state
+
+    _state.remote_peers = [
+        {"node_id": "p1", "vram_free_gb": 3.0},
+        {"node_id": "p2", "vram_free_gb": 2.5},
+    ]
+
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_vram_free_gb"] == pytest.approx(5.5, abs=0.01)

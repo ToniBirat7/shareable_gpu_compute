@@ -1493,6 +1493,8 @@ def create_app() -> FastAPI:
         shard_p99 = round(shard_lats[min(int(_sn * 0.99), _sn - 1)], 1) if _sn else None
         shard_min = round(shard_lats[0], 1) if _sn else None
         shard_max = round(shard_lats[-1], 1) if _sn else None
+        ns_vram_vals = [p.get("vram_free_gb") for p in peers if p.get("vram_free_gb") is not None]
+        ns_total_vram_free = round(sum(ns_vram_vals), 2) if ns_vram_vals else None
         ns_sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check") == "pass")
         ns_sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
         ns_sc_total = ns_sc_pass + ns_sc_fail
@@ -1511,6 +1513,7 @@ def create_app() -> FastAPI:
             "network_id": cfg.network_id,
             "role": "bootstrap" if not cfg.bootstrap_peers else "peer",
             "peer_count": len(peers),
+            "total_vram_free_gb": ns_total_vram_free,
             "min_peers": effective_min,
             "network_ready": net_ready,
             "best_peer": best,
