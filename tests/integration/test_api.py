@@ -4839,3 +4839,24 @@ async def test_inference_stats_jobs_by_status(client) -> None:
     assert by_status["passed"] == 1
     assert by_status["failed"] == 1
     assert by_status["unchecked"] == 1
+
+
+async def test_tracker_scores_p50_p99(client) -> None:
+    from daemon.api.server import _state
+    from daemon.scheduler.peer_tracker import PeerTracker
+    from daemon.scheduler.dispatcher import Dispatcher
+
+    tracker = PeerTracker()
+    for ms in [10.0, 20.0, 30.0, 40.0, 50.0]:
+        tracker.record_success("node-A", ms)
+    _state.dispatcher = Dispatcher.__new__(Dispatcher)
+    _state.dispatcher.tracker = tracker
+
+    try:
+        resp = await client.get("/tracker/scores")
+        node = resp.json()["nodes"][0]
+        assert node["p50_latency_ms"] == 30.0
+        assert node["p99_latency_ms"] == 50.0
+        assert node["avg_latency_ms"] == 30.0
+    finally:
+        _state.dispatcher = None

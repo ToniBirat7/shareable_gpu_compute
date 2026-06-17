@@ -72,11 +72,17 @@ class PeerTracker:
             failures = self._failures.get(nid, 0)
             avg_latency = round(sum(lats) / len(lats), 1) if lats else None
             reliability = round(0.5 ** min(failures, _MAX_FAILURES), 4)
+            sorted_lats = sorted(lats) if lats else []
+            _nl = len(sorted_lats)
+            p50 = round(sorted_lats[min(int(_nl * 0.50), _nl - 1)], 1) if _nl else None
+            p99 = round(sorted_lats[min(int(_nl * 0.99), _nl - 1)], 1) if _nl else None
             rows.append(
                 {
                     "node_id": nid,
                     "failures": failures,
                     "avg_latency_ms": avg_latency,
+                    "p50_latency_ms": p50,
+                    "p99_latency_ms": p99,
                     "sample_count": len(lats) if lats else 0,
                     "reliability": reliability,
                 }
