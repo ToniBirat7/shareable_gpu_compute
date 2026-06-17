@@ -79,7 +79,7 @@ DSCP_MAX_CONCURRENT_TASKS=4  # cap in-flight tasks to prevent VRAM OOM (0=unlimi
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
 - `daemon/api/server.py`: REST + WebSocket + SSE API, /ready + /live probes, X-Request-ID, FastAPI lifespan
-- `daemon/cli.py`: `dscp` client CLI (27 subcommands: status/peers/peers-summary/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/config-schema/infer/infer-stats/wait-ready/node-stop/shard-stats/shard-history/history/tracker/rate-limit/diagnostics/network/network-health/version; history flags: --minimal/--by-caller/--by-model/--by-node/--by-status/--by-hour/--export/--sort; infer-stats flags: --by-caller/--by-node/--by-hour/--by-model/--by-status/--by-status/--model/--sort; shard-stats flags: --by-caller/--by-layer/--by-model/--by-hour/--sort; shard-history flags: --by-caller/--by-model/--by-hour/--sort; peers flags: --min-vram/--max-latency/--max-failures/--min-reliability/--sort)
+- `daemon/cli.py`: `dscp` client CLI (27 subcommands: status/peers/peers-summary/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/config-schema/infer/infer-stats/wait-ready/node-stop/shard-stats/shard-history/history/tracker/rate-limit/diagnostics/network/network-health/version; history flags: --minimal/--by-caller/--by-model/--by-node/--by-status/--by-hour/--export/--sort; infer-stats flags: --by-caller/--by-node/--by-hour/--by-model/--by-status/--by-status/--model/--sort; shard-stats flags: --by-caller/--by-layer/--by-model/--by-hour/--sort/--model; shard-history flags: --by-caller/--by-model/--by-hour/--sort/--model; peers flags: --min-vram/--max-latency/--max-failures/--min-reliability/--sort)
 - `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores + evict()
 - `tests/unit/`: 159 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker, rate_limiter, ledger, wallet, trusted_peers)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
@@ -481,6 +481,12 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 306: add p50_latency_ms to /shard/history/by-model + /shard/stats/by-model (full suite parity); CLI shows p50; 2 tests
 - Sprint 307: add total_latency_ms to /shard/history/by-model + /shard/stats/by-model; 2 tests
 - Quality: 515 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 308: CLAUDE.md docs update (Sprints 295-307)
+- Sprint 309: GET /shard/history/by-model + /shard/stats/by-model add ?model= substring filter + model_filter in response; dscp shard-history --by-model/shard-stats --by-model get --model flag; 2 integration + 2 CLI tests
+- Sprint 310: GET /shard/stats/by-hour + /shard/history/by-hour add ?model= substring filter + model_filter in response; 2 integration tests
+- Sprint 311: dscp shard-stats --by-layer shows p50_latency_ms (API parity with Sprint 267); 1 CLI test
+- Sprint 312: dscp tracker shows total_latency_ms per node (API parity with Sprint 274); 1 CLI test
+- Quality: 523 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -508,8 +514,8 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /shard/stats` — total shards served + all-time avg + recent_avg/min/max/p95/p99 latency + recent_window + caller_count
 - `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, ?layer_start=N, ?layer_end=N, ?min_latency=MS, ?max_latency=MS, ?sort=newest|oldest|latency_asc|latency_desc)
 - `GET /shard/history/by-caller` — count + avg/p50/p95/p99/min/max/total latency grouped by caller_node_id (?min_count=N, ?since=TS filters; ?sort=count|latency; sorted by count desc)
-- `GET /shard/history/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per hour bucket (?hours=N window; ?caller=SUBSTR filter)
-- `GET /shard/history/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency; registered before /export)
+- `GET /shard/history/by-hour` — time-series: count + avg/p95/p99/min/max/total_latency_ms per hour bucket (?hours=N window; ?caller=SUBSTR, ?model=SUBSTR filters)
+- `GET /shard/history/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR; registered before /export)
 - `GET /shard/history/minimal` — lightweight poll: shard_id/caller_node_id/latency_ms/timestamp only (?limit=N; registered before /export)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, inference avg+p95 + shard avg+p95, min_peers, rate_limit_enabled, rate_limit_max, active_callers, inference_timeout_s)
@@ -532,8 +538,8 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /inference/stats/by-status` — count + avg/p50/p95/p99/min/max latency per spot-check status (?since=TS, ?model=SUBSTR filters; model_filter in response)
 - `GET /inference/stats/summary` — one-shot monitoring snapshot: count, avg/p50/p95/p99, spot-check pass rate, top_model, active_callers
 - `GET /shard/stats/by-caller` — count + avg/p95/p99/min/max latency per caller_node_id (?min_count=N, ?since=TS, ?sort=count|latency; invalid → 422)
-- `GET /shard/stats/by-hour` — time-series: count + avg/p95/p99/min/max latency per bucket (?hours=N, ?caller= filters)
-- `GET /shard/stats/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency; invalid → 422)
+- `GET /shard/stats/by-hour` — time-series: count + avg/p95/p99/min/max latency per bucket (?hours=N, ?caller=, ?model=SUBSTR filters)
+- `GET /shard/stats/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR; invalid → 422)
 - `GET /shard/stats/summary` — one-shot shard monitoring: count, avg/p95/p99/min/max latency, top_caller, total_shards_served
 - `GET /network/peers` — raw peer list (no tracker enrichment; ?min_vram=, ?sort=vram, ?limit=N)
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
@@ -610,6 +616,11 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `POST /peers/refresh` previous_count: captured before refresh; dht=None path returns previous_count=0. Tests that set _state.dht must restore it in finally block.
 - `GET /rate-limit/status` disabled path: returns window_seconds=60 hardcoded (60s is the global sliding window — same as the enabled path's RateLimiter.window).
 - `GET /version` platform/arch: uses Python's `platform.system()` and `platform.machine()` — "Linux"/"x86_64" in container; "unknown" fallback not needed (these never throw).
+- `GET /shard/history/by-model + /shard/stats/by-model ?model=`: substring filter applied before grouping; `model_filter` field echoed in response. Same pattern as `?model=` on `/inference/history/by-model`.
+- `GET /shard/stats/by-hour + /shard/history/by-hour ?model=`: applied after `?caller=` filter; `model_filter` echoed in response. Both by-hour endpoints now support `?caller=` AND `?model=`.
+- `dscp shard-stats --by-layer` output: shows avg/p50/p95/p99/min/max per row (p50 added Sprint 311 to match API Sprint 267).
+- `dscp tracker` output: shows avg/p50/p99/min/max/total/samples per node (total added Sprint 312 to match `dump()` Sprint 274).
+- `?model=` on `dscp shard-stats/shard-history --by-model`: uses `getattr(args, "model", None)` — a separate `--model` arg on p_shard_stats/p_sh parsers, independent of `--caller`.
 
 ## Compaction Rules
 When compacting, always preserve: full list of modified files, failing test output,
