@@ -1753,9 +1753,9 @@ def create_app() -> FastAPI:
             caller_lower = caller.lower()
             jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         buckets: dict[str, dict[str, Any]] = {
-            "passed": {"count": 0, "latencies": [], "models": {}},
-            "failed": {"count": 0, "latencies": [], "models": {}},
-            "unchecked": {"count": 0, "latencies": [], "models": {}},
+            "passed": {"count": 0, "latencies": [], "models": {}, "callers": {}},
+            "failed": {"count": 0, "latencies": [], "models": {}, "callers": {}},
+            "unchecked": {"count": 0, "latencies": [], "models": {}, "callers": {}},
         }
         for j in jobs:
             v = j.get("spot_check_passed")
@@ -1765,6 +1765,8 @@ def create_app() -> FastAPI:
                 buckets[key]["latencies"].append(j["latency_ms"])
             mn = j.get("model_name") or j.get("model") or "unknown"
             buckets[key]["models"][mn] = buckets[key]["models"].get(mn, 0) + 1
+            cid = j.get("caller_node_id") or "anonymous"
+            buckets[key]["callers"][cid] = buckets[key]["callers"].get(cid, 0) + 1
 
         def _spct(lats: list[float], pct: float) -> float | None:
             s = sorted(lats)
@@ -1777,11 +1779,13 @@ def create_app() -> FastAPI:
             lats = b["latencies"]
             cnt = b["count"]
             tm = max(b["models"], key=lambda m: b["models"][m]) if b["models"] else None
+            tc = max(b["callers"], key=lambda c: b["callers"][c]) if b["callers"] else None
             rows.append({
                 "status": status,
                 "count": cnt,
                 "count_pct": round(cnt / total * 100, 1) if total else None,
                 "top_model": tm,
+                "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / len(lats), 1) if lats else None,
                 "p50_latency_ms": _spct(lats, 0.50),
                 "p95_latency_ms": _spct(lats, 0.95),

@@ -6621,3 +6621,23 @@ async def test_inference_history_by_status_top_caller(client) -> None:
     assert data["top_caller_passed"] == "alice"
     assert data["top_caller_failed"] == "bob"
     assert data["top_caller_unchecked"] is None
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_status_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "caller_node_id": "alice", "latency_ms": 10.0})
+    _state.inference_history.append({"spot_check_passed": True, "caller_node_id": "bob", "latency_ms": 20.0})
+    _state.inference_history.append({"spot_check_passed": True, "caller_node_id": "alice", "latency_ms": 30.0})
+    _state.inference_history.append({"spot_check_passed": False, "caller_node_id": "carol", "latency_ms": 40.0})
+
+    resp = await client.get("/inference/stats/by-status")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    passed_row = next(r for r in rows if r["status"] == "passed")
+    failed_row = next(r for r in rows if r["status"] == "failed")
+    unchecked_row = next(r for r in rows if r["status"] == "unchecked")
+    assert passed_row["top_caller"] == "alice"
+    assert failed_row["top_caller"] == "carol"
+    assert unchecked_row["top_caller"] is None
