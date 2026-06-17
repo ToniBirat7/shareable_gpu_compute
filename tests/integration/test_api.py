@@ -4566,3 +4566,28 @@ async def test_inference_history_by_model_total_latency(client):
     assert resp.status_code == 200
     rows = resp.json()["rows"]
     assert rows[0]["total_latency_ms"] == 100.0
+
+
+# ── Sprint 251: inference/stats/by-caller + by-node add total_latency_ms ─────
+async def test_inference_stats_by_caller_total_latency(client):
+    """GET /inference/stats/by-caller includes total_latency_ms per caller row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "z1", "latency_ms": 50.0, "completed_at": 1.0})
+    _state.inference_history.append({"caller_node_id": "z1", "latency_ms": 50.0, "completed_at": 2.0})
+    resp = await client.get("/inference/stats/by-caller")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert rows[0]["total_latency_ms"] == 100.0
+
+
+async def test_inference_stats_by_node_total_latency(client):
+    """GET /inference/stats/by-node includes total_latency_ms per node row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"node_path": ["nZ"], "latency_ms": 60.0, "completed_at": 1.0})
+    _state.inference_history.append({"node_path": ["nZ"], "latency_ms": 40.0, "completed_at": 2.0})
+    resp = await client.get("/inference/stats/by-node")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert rows[0]["total_latency_ms"] == 100.0
