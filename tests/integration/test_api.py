@@ -3732,3 +3732,41 @@ async def test_shard_stats_summary_with_shards(client):
     assert data["top_caller"] == "nodeA"
     assert data["min_latency_ms"] == 30.0
     assert data["max_latency_ms"] == 80.0
+
+
+# ── Sprint 207: GET /inference/stats/by-model ─────────────────────────────────
+
+
+async def test_inference_stats_by_model_basic(client):
+    """GET /inference/stats/by-model groups jobs by model name with latency stats."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "tinyllama", "latency_ms": 100.0, "completed_at": 1.0})
+    _state.inference_history.append({"model_name": "tinyllama", "latency_ms": 200.0, "completed_at": 2.0})
+    _state.inference_history.append({"model_name": "llama2", "latency_ms": 50.0, "completed_at": 3.0})
+    resp = await client.get("/inference/stats/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["models"] == 2
+    rows = {r["model"]: r for r in data["rows"]}
+    assert rows["tinyllama"]["count"] == 2
+    assert rows["tinyllama"]["avg_latency_ms"] == 150.0
+    assert rows["tinyllama"]["min_latency_ms"] == 100.0
+    assert rows["tinyllama"]["max_latency_ms"] == 200.0
+    assert rows["llama2"]["count"] == 1
+    # sorted by count desc
+    assert data["rows"][0]["model"] == "tinyllama"
+
+
+async def test_inference_stats_by_model_min_count(client):
+    """GET /inference/stats/by-model ?min_count=2 suppresses low-count models."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "tinyllama", "latency_ms": 100.0, "completed_at": 1.0})
+    _state.inference_history.append({"model_name": "tinyllama", "latency_ms": 200.0, "completed_at": 2.0})
+    _state.inference_history.append({"model_name": "llama2", "latency_ms": 50.0, "completed_at": 3.0})
+    resp = await client.get("/inference/stats/by-model", params={"min_count": 2})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["models"] == 1
+    assert data["rows"][0]["model"] == "tinyllama"

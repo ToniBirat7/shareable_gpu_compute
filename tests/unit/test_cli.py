@@ -780,6 +780,27 @@ def test_infer_stats_by_caller_flag():
     assert "/inference/stats/by-caller" in url
 
 
+# ── Sprint 207: dscp infer-stats --by-model ──────────────────────────────────
+
+
+def test_infer_stats_by_model_flag():
+    data = {
+        "models": 2,
+        "rows": [
+            {"model": "tinyllama", "count": 3, "avg_latency_ms": 150.0, "p95_latency_ms": 200.0, "min_latency_ms": 100.0, "max_latency_ms": 220.0},
+            {"model": "llama2", "count": 1, "avg_latency_ms": 50.0, "p95_latency_ms": 50.0, "min_latency_ms": 50.0, "max_latency_ms": 50.0},
+        ],
+        "since": None,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("infer-stats", "--by-model")
+    assert "2 model(s)" in out
+    assert "tinyllama" in out
+    assert "150.0 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/inference/stats/by-model" in url
+
+
 def test_shard_history_export_prints_ndjson():
     import json as _json
 
