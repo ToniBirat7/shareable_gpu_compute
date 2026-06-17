@@ -678,10 +678,12 @@ def _infer_stats(args: argparse.Namespace) -> None:
         print(f"inference stats by caller: {data['callers']} caller(s)")
         for r in rows:
             avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p50 = f"{r['p50_latency_ms']:.1f} ms" if r.get("p50_latency_ms") is not None else "—"
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
             mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
             mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
-            print(f"  {r['caller_node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p95={p95}  min={mn}  max={mx}")
+            print(f"  {r['caller_node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_node", False):
         bn_params: dict[str, Any] = {}
@@ -695,10 +697,12 @@ def _infer_stats(args: argparse.Namespace) -> None:
         print(f"inference stats by node: {data['nodes']} node(s)")
         for r in rows:
             avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p50 = f"{r['p50_latency_ms']:.1f} ms" if r.get("p50_latency_ms") is not None else "—"
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
             mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
             mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
-            print(f"  {r['node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p95={p95}  min={mn}  max={mx}")
+            print(f"  {r['node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_model", False):
         bm_params: dict[str, Any] = {}
@@ -712,10 +716,12 @@ def _infer_stats(args: argparse.Namespace) -> None:
         print(f"inference stats by model: {data['models']} model(s)")
         for r in rows:
             avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p50 = f"{r['p50_latency_ms']:.1f} ms" if r.get("p50_latency_ms") is not None else "—"
             p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            p99 = f"{r['p99_latency_ms']:.1f} ms" if r.get("p99_latency_ms") is not None else "—"
             mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
             mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
-            print(f"  {r['model']:<50} {r['count']:>4} job(s)  avg={avg}  p95={p95}  min={mn}  max={mx}")
+            print(f"  {r['model']:<50} {r['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_hour", False):
         bh_params: dict[str, Any] = {}

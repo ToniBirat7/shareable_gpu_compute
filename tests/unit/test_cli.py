@@ -1075,3 +1075,33 @@ def test_infer_stats_by_status_model_since_flags():
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("model") == "tinyllama"
     assert passed_params.get("since") == 1000.0
+
+
+def test_infer_stats_by_caller_shows_p50_p99():
+    rows = [{"caller_node_id": "node-A", "count": 5, "avg_latency_ms": 30.0,
+             "p50_latency_ms": 28.0, "p95_latency_ms": 50.0, "p99_latency_ms": 55.0,
+             "min_latency_ms": 10.0, "max_latency_ms": 60.0}]
+    with patch("httpx.get", return_value=_mock_response({"callers": 1, "rows": rows})):
+        out, _ = _run("infer-stats", "--by-caller")
+    assert "p50=28.0" in out
+    assert "p99=55.0" in out
+
+
+def test_infer_stats_by_node_shows_p50_p99():
+    rows = [{"node_id": "node-B", "count": 3, "avg_latency_ms": 20.0,
+             "p50_latency_ms": 18.0, "p95_latency_ms": 35.0, "p99_latency_ms": 40.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 45.0}]
+    with patch("httpx.get", return_value=_mock_response({"nodes": 1, "rows": rows})):
+        out, _ = _run("infer-stats", "--by-node")
+    assert "p50=18.0" in out
+    assert "p99=40.0" in out
+
+
+def test_infer_stats_by_model_shows_p50_p99():
+    rows = [{"model": "tinyllama", "count": 4, "avg_latency_ms": 25.0,
+             "p50_latency_ms": 22.0, "p95_latency_ms": 45.0, "p99_latency_ms": 50.0,
+             "min_latency_ms": 8.0, "max_latency_ms": 55.0, "spot_check_count": 0, "spot_check_pass_rate": None}]
+    with patch("httpx.get", return_value=_mock_response({"models": 1, "rows": rows})):
+        out, _ = _run("infer-stats", "--by-model")
+    assert "p50=22.0" in out
+    assert "p99=50.0" in out
