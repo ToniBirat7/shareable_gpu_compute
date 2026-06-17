@@ -1606,3 +1606,16 @@ def test_history_by_node_passes_caller():
         _run("history", "--by-node", "--caller", "caller-a")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("caller") == "caller-a"
+
+
+def test_history_by_model_passes_caller():
+    rows = [{"model": "tinyllama", "count": 1, "avg_latency_ms": 10.0,
+             "p50_latency_ms": 9.0, "p95_latency_ms": 18.0, "p99_latency_ms": 20.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 22.0, "total_latency_ms": 10.0,
+             "spot_check_count": 0, "spot_check_pass_rate": None}]
+    with patch("httpx.get", return_value=_mock_response(
+        {"models": 1, "rows": rows, "since": None, "caller_filter": "caller-a"}
+    )) as mock_get:
+        _run("history", "--by-model", "--caller", "caller-a")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("caller") == "caller-a"
