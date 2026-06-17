@@ -26,6 +26,7 @@ def _no_model_env(monkeypatch):
     _state.max_concurrent_tasks = 0
     _state.min_peers = 0
     _state.inference_timeout_s = 30.0
+    _state.price_per_gpu_second = 0.001
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
     _state.remote_peers = []
@@ -37,6 +38,7 @@ def _no_model_env(monkeypatch):
     _state.max_concurrent_tasks = 0
     _state.min_peers = 0
     _state.inference_timeout_s = 30.0
+    _state.price_per_gpu_second = 0.001
     _state.shard_count = 0
     _state.shard_total_latency_ms = 0.0
     _state.remote_peers = []
@@ -2719,3 +2721,33 @@ async def test_inference_stats_min_max_none_when_empty(client):
     data = resp.json()
     assert data["min_latency_ms"] is None
     assert data["max_latency_ms"] is None
+
+
+# ── Sprint 155: PATCH /config price_per_gpu_second live update ────────────────
+
+
+async def test_patch_config_price_per_gpu_second(client):
+    """PATCH /config with price_per_gpu_second updates _state live."""
+    from daemon.api.server import _state
+
+    resp = await client.patch("/config", json={"price_per_gpu_second": 0.005})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["price_per_gpu_second"] == 0.005
+    assert _state.price_per_gpu_second == 0.005
+
+
+async def test_patch_config_price_per_gpu_second_zero_rejected(client):
+    """PATCH /config with price_per_gpu_second <= 0 returns 422."""
+    resp = await client.patch("/config", json={"price_per_gpu_second": 0.0})
+    assert resp.status_code == 422
+
+
+async def test_config_get_shows_live_price(client):
+    """GET /config shows live price_per_gpu_second from _state."""
+    from daemon.api.server import _state
+
+    _state.price_per_gpu_second = 0.002
+    resp = await client.get("/config")
+    assert resp.status_code == 200
+    assert resp.json()["price_per_gpu_second"] == 0.002

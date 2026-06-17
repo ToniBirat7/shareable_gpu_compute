@@ -74,6 +74,7 @@ class ConfigPatch(BaseModel):
     min_peers: int | None = Field(default=None, ge=0)
     rate_limit_enabled: bool | None = None
     inference_timeout_s: float | None = Field(default=None, gt=0)
+    price_per_gpu_second: float | None = Field(default=None, gt=0)
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +101,8 @@ class AppState:
     min_peers: int = 0
     # Live-patchable inference timeout in seconds (mirrors cfg.inference_timeout_s at startup)
     inference_timeout_s: float = 30.0
+    # Live-patchable price per GPU-second for credits (mirrors cfg.price_per_gpu_second at startup)
+    price_per_gpu_second: float = 0.001
     # Ring buffer: last 100 completed inference jobs (newest last)
     inference_history: Any = None
     # Shard execution counters (updated by POST /shard)
@@ -130,6 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _state.max_concurrent_tasks = cfg.max_concurrent_tasks
     _state.min_peers = cfg.min_peers
     _state.inference_timeout_s = cfg.inference_timeout_s
+    _state.price_per_gpu_second = cfg.price_per_gpu_second
     _state.api_url = f"http://0.0.0.0:{cfg.api_port}"
     _state.shutdown_event = asyncio.Event()
 
@@ -1116,7 +1120,7 @@ def create_app() -> FastAPI:
             "max_concurrent_tasks": _state.max_concurrent_tasks,
             "inference_timeout_s": _state.inference_timeout_s,
             "min_peers": _state.min_peers,
-            "price_per_gpu_second": cfg.price_per_gpu_second,
+            "price_per_gpu_second": _state.price_per_gpu_second,
             "log_level": cfg.log_level,
             "trusted_peers_count": len(cfg.trusted_peers),
             "bootstrap_peers_count": len(cfg.bootstrap_peers),
@@ -1150,6 +1154,9 @@ def create_app() -> FastAPI:
         if patch.inference_timeout_s is not None:
             _state.inference_timeout_s = patch.inference_timeout_s
             logger.info("inference_timeout_s updated to %.1f", _state.inference_timeout_s)
+        if patch.price_per_gpu_second is not None:
+            _state.price_per_gpu_second = patch.price_per_gpu_second
+            logger.info("price_per_gpu_second updated to %.6f", _state.price_per_gpu_second)
 
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         return {
@@ -1159,6 +1166,7 @@ def create_app() -> FastAPI:
             "min_peers": _state.min_peers,
             "log_level": logging.getLevelName(logging.getLogger().level),
             "inference_timeout_s": _state.inference_timeout_s,
+            "price_per_gpu_second": _state.price_per_gpu_second,
         }
 
     @app.get("/config/schema")
@@ -1208,6 +1216,13 @@ def create_app() -> FastAPI:
                     "description": "Per-request inference timeout in seconds (applies to /inference and /shard)",
                     "current": _state.inference_timeout_s,
                 },
+                {
+                    "name": "price_per_gpu_second",
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Credit price per GPU-second charged to callers (DSCP tokens)",
+                    "current": _state.price_per_gpu_second,
+                },
             ]
         }
 
@@ -1216,7 +1231,7 @@ def create_app() -> FastAPI:
         return {
             "node_id": cfg.node_id,
             "total_credits": get_total_credits(cfg.db_path),
-            "price_per_gpu_second": cfg.price_per_gpu_second,
+            "price_per_gpu_second": _state.price_per_gpu_second,
             "statement": get_credit_statement(cfg.db_path),
             "by_caller": get_credits_by_caller(cfg.db_path),
         }
@@ -1309,7 +1324,7 @@ def create_app() -> FastAPI:
             output_hash=result.output_hash or None,
             spot_check_passed=result.spot_check_passed,
             caller_node_id=req.caller_node_id or None,
-            price_per_gpu_second=cfg.price_per_gpu_second,
+            price_per_gpu_second=_state.price_per_gpu_second,
         )
         _state.inference_history.append(
             {
