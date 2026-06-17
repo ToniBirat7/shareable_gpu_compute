@@ -1355,12 +1355,15 @@ async def test_network_summary_no_peers(client):
     resp = await client.get("/network/summary")
     assert resp.status_code == 200
     data = resp.json()
-    for key in ("node_id", "network_id", "role", "peer_count", "min_peers", "network_ready", "best_peer", "peers"):
+    for key in ("node_id", "network_id", "role", "peer_count", "min_peers", "network_ready", "best_peer",
+                "swarm_avg_latency_ms", "swarm_avg_reliability", "peers"):
         assert key in data, f"missing key: {key}"
     assert data["peer_count"] == 0
     assert data["peers"] == []
     assert data["best_peer"] is None
     assert data["network_ready"] is True  # min_peers=0 → always ready
+    assert data["swarm_avg_latency_ms"] is None
+    assert data["swarm_avg_reliability"] is None
 
 
 async def test_network_summary_with_peers(client):
@@ -1386,6 +1389,37 @@ async def test_network_summary_with_peers(client):
         assert data["peer_count"] == 2
         assert len(data["peers"]) == 2
         assert data["best_peer"] is not None
+    finally:
+        _state.dispatcher = orig_disp
+        _state.remote_peers = []
+
+
+# ── Sprint 118: GET /network/summary swarm_avg_latency_ms + swarm_avg_reliability ─
+
+
+async def test_network_summary_swarm_stats(client):
+    """GET /network/summary computes swarm_avg_latency_ms and swarm_avg_reliability from tracker data."""
+    from daemon.api.server import _state
+
+    _state.remote_peers = [
+        {"node_id": "p1", "vram_free_gb": 4.0},
+        {"node_id": "p2", "vram_free_gb": 3.0},
+    ]
+    mock_disp = MagicMock()
+    mock_disp.tracker.dump.return_value = [
+        {"node_id": "p1", "avg_latency_ms": 40.0, "failures": 0, "reliability": 1.0, "sample_count": 5},
+        {"node_id": "p2", "avg_latency_ms": 80.0, "failures": 1, "reliability": 0.8, "sample_count": 5},
+    ]
+    mock_disp.tracker.score.return_value = 0.9
+    orig_disp = _state.dispatcher
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.get("/network/summary")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["swarm_avg_latency_ms"] == 60.0
+        assert data["swarm_avg_reliability"] is not None
+        assert abs(data["swarm_avg_reliability"] - 0.9) < 0.01
     finally:
         _state.dispatcher = orig_disp
         _state.remote_peers = []

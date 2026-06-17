@@ -701,6 +701,10 @@ def create_app() -> FastAPI:
         best = enriched[0]["node_id"] if enriched else None
         effective_min = _state.min_peers
         net_ready = len(peers) >= effective_min if effective_min > 0 else True
+        lats = [e["avg_latency_ms"] for e in enriched if e.get("avg_latency_ms") is not None]
+        rels = [e["reliability"] for e in enriched if e.get("reliability") is not None]
+        swarm_avg_latency = round(sum(lats) / len(lats), 1) if lats else None
+        swarm_avg_reliability = round(sum(rels) / len(rels), 4) if rels else None
         return {
             "node_id": cfg.node_id,
             "network_id": cfg.network_id,
@@ -709,6 +713,8 @@ def create_app() -> FastAPI:
             "min_peers": effective_min,
             "network_ready": net_ready,
             "best_peer": best,
+            "swarm_avg_latency_ms": swarm_avg_latency,
+            "swarm_avg_reliability": swarm_avg_reliability,
             "peers": enriched,
         }
 

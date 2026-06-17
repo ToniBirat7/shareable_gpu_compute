@@ -346,10 +346,14 @@ def _network(args: argparse.Namespace) -> None:
     except Exception as exc:
         _die(str(exc))
     ready_str = "ready" if data.get("network_ready") else "waiting"
+    swarm_lat = data.get("swarm_avg_latency_ms")
+    swarm_rel = data.get("swarm_avg_reliability")
     print(f"network       : {data.get('network_id', '?')}")
     print(f"role          : {data.get('role', '?')}")
     print(f"peers         : {data.get('peer_count', 0)} / min {data.get('min_peers', 0)}  [{ready_str}]")
     print(f"best peer     : {data.get('best_peer') or 'none'}")
+    print(f"swarm avg lat : {f'{swarm_lat:.1f} ms' if swarm_lat is not None else '—'}")
+    print(f"swarm avg rel : {f'{swarm_rel:.4f}' if swarm_rel is not None else '—'}")
     peers = data.get("peers", [])
     if peers:
         print(f"{'node_id':<40} {'score':>6}  {'reliability':>11}  {'lat':>10}  {'vram':>8}")
