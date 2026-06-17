@@ -4051,3 +4051,26 @@ async def test_inference_stats_by_model_model_filter(client):
     assert data["models"] == 1
     assert data["rows"][0]["model"] == "llama2-7b"
     assert data["model_filter"] == "llama2"
+
+
+# ── Sprint 222: /inference/stats/by-caller adds ?sort= ───────────────────────
+
+
+async def test_inference_stats_by_caller_sort_latency(client):
+    """GET /inference/stats/by-caller ?sort=latency orders by avg_latency_ms desc."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "cA", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.inference_history.append({"caller_node_id": "cA", "latency_ms": 10.0, "completed_at": 2.0})
+    _state.inference_history.append({"caller_node_id": "cB", "latency_ms": 500.0, "completed_at": 3.0})
+    resp = await client.get("/inference/stats/by-caller", params={"sort": "latency"})
+    assert resp.status_code == 200
+    data = resp.json()
+    # cA has more jobs (count=2) but lower latency; cB has higher avg latency
+    assert data["rows"][0]["caller_node_id"] == "cB"
+
+
+async def test_inference_stats_by_caller_sort_invalid(client):
+    """GET /inference/stats/by-caller ?sort=bad returns 422."""
+    resp = await client.get("/inference/stats/by-caller", params={"sort": "bad"})
+    assert resp.status_code == 422
