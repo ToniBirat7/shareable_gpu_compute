@@ -6923,3 +6923,34 @@ async def test_inference_history_by_status_caller_model_count(client) -> None:
     assert data["caller_count_unchecked"] == 2
     assert data["model_count_unchecked"] == 2
     assert data["caller_count_passed"] == 0
+
+
+@pytest.mark.asyncio
+async def test_grouped_endpoints_total_count(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "m1", "caller_node_id": "c1", "latency_ms": 10.0, "node_path": ["n1"]})
+    _state.inference_history.append({"model_name": "m1", "caller_node_id": "c2", "latency_ms": 20.0, "node_path": ["n1"]})
+    _state.inference_history.append({"model_name": "m2", "caller_node_id": "c1", "latency_ms": 30.0, "node_path": ["n2"]})
+    _state.shard_history.append({"model_name": "s1", "caller_node_id": "c1", "latency_ms": 5.0, "layer_start": 0, "layer_end": 10})
+    _state.shard_history.append({"model_name": "s1", "caller_node_id": "c2", "latency_ms": 8.0, "layer_start": 0, "layer_end": 10})
+
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 3
+
+    resp = await client.get("/inference/history/by-node")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 3
+
+    resp = await client.get("/inference/history/by-caller")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 3
+
+    resp = await client.get("/shard/stats/by-model")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 2
+
+    resp = await client.get("/inference/stats/by-model")
+    assert resp.status_code == 200
+    assert resp.json()["total_count"] == 3
