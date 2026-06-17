@@ -4977,3 +4977,12 @@ async def test_diagnostics_shard_min_max(client) -> None:
     data = resp.json()
     assert data["shard_min_latency_ms"] == 5.0
     assert data["shard_max_latency_ms"] == 80.0
+
+
+async def test_shard_stats_summary_total_latency(client) -> None:
+    from daemon.api.server import _state
+
+    for ms in [10.0, 20.0, 30.0]:
+        _state.shard_history.append({"latency_ms": ms, "completed_at": 1.0})
+    resp = await client.get("/shard/stats/summary")
+    assert resp.json()["total_latency_ms"] == 60.0

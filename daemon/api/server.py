@@ -711,6 +711,7 @@ def create_app() -> FastAPI:
             "p99_latency_ms": p99,
             "min_latency_ms": round(latencies[0], 1) if _n else None,
             "max_latency_ms": round(latencies[-1], 1) if _n else None,
+            "total_latency_ms": round(sum(latencies), 1) if latencies else None,
             "top_caller": top_caller,
             "total_shards_served": recent_window,
         }
