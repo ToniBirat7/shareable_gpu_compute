@@ -470,6 +470,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
     total_lat = data.get("total_latency_ms")
     print(f"jobs          : {data['count']}")
     print(f"avg latency   : {_fmt_latency(data.get('avg_latency_ms'))}")
+    print(f"min latency   : {_fmt_latency(data.get('min_latency_ms'))}")
+    print(f"max latency   : {_fmt_latency(data.get('max_latency_ms'))}")
     print(f"p50 latency   : {_fmt_latency(data.get('p50_latency_ms'))}")
     print(f"p95 latency   : {_fmt_latency(data.get('p95_latency_ms'))}")
     print(f"p99 latency   : {_fmt_latency(data.get('p99_latency_ms'))}")

@@ -2694,3 +2694,28 @@ async def test_diagnostics_inference_p95_none_when_empty(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["inference_p95_latency_ms"] is None
+
+
+# ── Sprint 154: GET /inference/stats min/max latency ─────────────────────────
+
+
+async def test_inference_stats_min_max_latency(client):
+    """GET /inference/stats includes min_latency_ms and max_latency_ms."""
+    from daemon.api.server import _state
+
+    for ms in [50.0, 100.0, 200.0]:
+        _state.inference_history.append({"model_name": "m", "latency_ms": ms})
+    resp = await client.get("/inference/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["min_latency_ms"] == 50.0
+    assert data["max_latency_ms"] == 200.0
+
+
+async def test_inference_stats_min_max_none_when_empty(client):
+    """GET /inference/stats returns min/max=None when ring buffer is empty."""
+    resp = await client.get("/inference/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["min_latency_ms"] is None
+    assert data["max_latency_ms"] is None
