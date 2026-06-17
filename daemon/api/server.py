@@ -381,6 +381,7 @@ def create_app() -> FastAPI:
         inference_p99_latency_ms: float | None
         shard_p50_latency_ms: float | None
         shard_p99_latency_ms: float | None
+        spot_check_pass_rate: float | None
 
     @app.get("/metrics", response_model=MetricsResponse)
     async def metrics(cfg: Settings = Depends(get_settings)) -> MetricsResponse:
@@ -394,6 +395,10 @@ def create_app() -> FastAPI:
         _ms = len(s_lats)
         s_p50 = round(s_lats[min(int(_ms * 0.50), _ms - 1)], 1) if _ms else None
         s_p99 = round(s_lats[min(int(_ms * 0.99), _ms - 1)], 1) if _ms else None
+        m_sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check") == "pass")
+        m_sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
+        m_sc_total = m_sc_pass + m_sc_fail
+        m_spot_rate = round(m_sc_pass / m_sc_total, 4) if m_sc_total else None
         return MetricsResponse(
             gpu_utilization_pct=hw.gpu_utilization_pct,
             vram_used_gb=round(hw.vram_total_gb - hw.vram_free_gb, 2),
@@ -415,6 +420,7 @@ def create_app() -> FastAPI:
             inference_p99_latency_ms=m_p99,
             shard_p50_latency_ms=s_p50,
             shard_p99_latency_ms=s_p99,
+            spot_check_pass_rate=m_spot_rate,
         )
 
     @app.get("/metrics/prometheus")

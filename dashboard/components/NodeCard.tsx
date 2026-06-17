@@ -26,6 +26,7 @@ interface Metrics {
   inference_p99_latency_ms: number | null;
   shard_p50_latency_ms: number | null;
   shard_p99_latency_ms: number | null;
+  spot_check_pass_rate: number | null;
 }
 
 interface Health {
