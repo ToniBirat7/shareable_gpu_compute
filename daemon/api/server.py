@@ -1112,6 +1112,38 @@ def create_app() -> FastAPI:
             "spot_check_pass_rate": pass_rate,
         }
 
+    @app.get("/inference/stats/summary")
+    async def inference_stats_summary() -> dict[str, Any]:
+        """One-shot summary: count, avg/p50/p95/p99 latency, top_model, spot_check_pass_rate, active_callers."""
+        jobs = list(_state.inference_history)
+        n = len(jobs)
+        latencies = sorted(j["latency_ms"] for j in jobs if "latency_ms" in j)
+        _n = len(latencies)
+        avg = round(sum(latencies) / _n, 1) if _n else None
+        p50 = round(latencies[min(int(_n * 0.50), _n - 1)], 1) if _n else None
+        p95 = round(latencies[min(int(_n * 0.95), _n - 1)], 1) if _n else None
+        p99 = round(latencies[min(int(_n * 0.99), _n - 1)], 1) if _n else None
+        model_counts: dict[str, int] = {}
+        checked = [j for j in jobs if j.get("spot_check_passed") is not None]
+        passed = sum(1 for j in checked if j.get("spot_check_passed") is True)
+        pass_rate = round(passed / len(checked), 4) if checked else None
+        active_callers = len(_state.rate_limiter.all_callers()) if _state.rate_limiter else 0
+        for j in jobs:
+            model_name = j.get("model") or j.get("model_name") or "unknown"
+            model_counts[model_name] = model_counts.get(model_name, 0) + 1
+        top_model = max(model_counts, key=lambda m: model_counts[m]) if model_counts else None
+        return {
+            "count": n,
+            "avg_latency_ms": avg,
+            "p50_latency_ms": p50,
+            "p95_latency_ms": p95,
+            "p99_latency_ms": p99,
+            "spot_check_pass_rate": pass_rate,
+            "spot_check_count": len(checked),
+            "top_model": top_model,
+            "active_callers": active_callers,
+        }
+
     @app.get("/inference/stats/by-status")
     async def inference_stats_by_status(since: float | None = None) -> dict[str, Any]:
         """Aggregate count + avg/p95 latency grouped by spot-check status (passed/failed/unchecked).

@@ -581,6 +581,27 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_infer_stats_summary_flag():
+    data = {
+        "count": 3,
+        "avg_latency_ms": 200.0,
+        "p50_latency_ms": 200.0,
+        "p95_latency_ms": 300.0,
+        "p99_latency_ms": 300.0,
+        "spot_check_pass_rate": 0.6667,
+        "spot_check_count": 3,
+        "top_model": "tinyllama",
+        "active_callers": 1,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("infer-stats", "--summary")
+    assert "count" in out
+    assert "tinyllama" in out
+    assert "200.0 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/inference/stats/summary" in url
+
+
 def test_shard_history_minimal_flag():
     data = {
         "count": 2,

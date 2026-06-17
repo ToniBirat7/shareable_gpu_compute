@@ -594,6 +594,22 @@ def _config_schema(args: argparse.Namespace) -> None:
 
 
 def _infer_stats(args: argparse.Namespace) -> None:
+    if getattr(args, "summary", False):
+        try:
+            data = httpx.get(f"{_base(args)}/inference/stats/summary", timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        sc = data.get("spot_check_pass_rate")
+        sc_str = f"{sc * 100:.1f}% ({data.get('spot_check_count', 0)} checked)" if sc is not None else "no data"
+        print(f"count         : {data['count']}")
+        print(f"avg latency   : {_fmt_latency(data.get('avg_latency_ms'))}")
+        print(f"p50 latency   : {_fmt_latency(data.get('p50_latency_ms'))}")
+        print(f"p95 latency   : {_fmt_latency(data.get('p95_latency_ms'))}")
+        print(f"p99 latency   : {_fmt_latency(data.get('p99_latency_ms'))}")
+        print(f"spot-check    : {sc_str}")
+        print(f"top model     : {data.get('top_model') or '—'}")
+        print(f"active callers: {data.get('active_callers', 0)}")
+        return
     if getattr(args, "by_status", False):
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-status", timeout=_TIMEOUT).raise_for_status().json()
@@ -959,6 +975,7 @@ def main() -> None:
     p_infer_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
     p_infer_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
     p_infer_stats.add_argument("--model", default=None, metavar="SUBSTR", help="Filter to model name substring")
+    p_infer_stats.add_argument("--summary", action="store_true", dest="summary", help="One-shot monitoring summary: count, latency percentiles, top model, active callers")
     p_infer_stats.add_argument("--by-status", action="store_true", dest="by_status", help="Show count + avg/p95 latency grouped by spot-check status (passed/failed/unchecked)")
     p_infer_stats.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show count + avg/p95 latency grouped by caller_node_id")
     p_infer_stats.add_argument("--by-node", action="store_true", dest="by_node", help="Show count + avg/p95 latency grouped by pipeline node_id")

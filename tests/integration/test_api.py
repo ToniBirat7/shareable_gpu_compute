@@ -3675,3 +3675,32 @@ async def test_network_peers_with_peers_and_limit(client):
     data = resp.json()
     assert data["count"] == 1
     assert len(data["peers"]) == 1
+
+
+async def test_inference_stats_summary_empty(client):
+    """GET /inference/stats/summary returns zeros when ring buffer empty."""
+    resp = await client.get("/inference/stats/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 0
+    assert data["avg_latency_ms"] is None
+    assert data["p99_latency_ms"] is None
+    assert data["top_model"] is None
+    assert data["active_callers"] == 0
+
+
+async def test_inference_stats_summary_with_jobs(client):
+    """GET /inference/stats/summary aggregates ring buffer correctly."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "model": "tinyllama", "latency_ms": 100.0, "spot_check_passed": True, "timestamp": 1.0})
+    _state.inference_history.append({"job_id": "j2", "model": "tinyllama", "latency_ms": 200.0, "spot_check_passed": True, "timestamp": 2.0})
+    _state.inference_history.append({"job_id": "j3", "model": "llama2", "latency_ms": 300.0, "spot_check_passed": False, "timestamp": 3.0})
+    resp = await client.get("/inference/stats/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 3
+    assert data["avg_latency_ms"] == 200.0
+    assert data["top_model"] == "tinyllama"
+    assert data["spot_check_pass_rate"] == pytest.approx(2 / 3, abs=0.01)
+    assert data["spot_check_count"] == 3
