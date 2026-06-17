@@ -677,9 +677,12 @@ def test_infer_stats_by_status_flag():
     data = {
         "total": 3,
         "rows": [
-            {"status": "passed", "count": 1, "avg_latency_ms": 100.0, "p95_latency_ms": 100.0},
-            {"status": "failed", "count": 1, "avg_latency_ms": 200.0, "p95_latency_ms": 200.0},
-            {"status": "unchecked", "count": 1, "avg_latency_ms": None, "p95_latency_ms": None},
+            {"status": "passed", "count": 1, "avg_latency_ms": 100.0, "p50_latency_ms": 100.0,
+             "p95_latency_ms": 100.0, "p99_latency_ms": 100.0, "min_latency_ms": 100.0, "max_latency_ms": 100.0},
+            {"status": "failed", "count": 1, "avg_latency_ms": 200.0, "p50_latency_ms": 200.0,
+             "p95_latency_ms": 200.0, "p99_latency_ms": 200.0, "min_latency_ms": 200.0, "max_latency_ms": 200.0},
+            {"status": "unchecked", "count": 1, "avg_latency_ms": None, "p50_latency_ms": None,
+             "p95_latency_ms": None, "p99_latency_ms": None, "min_latency_ms": None, "max_latency_ms": None},
         ],
         "since": None,
     }
@@ -687,7 +690,7 @@ def test_infer_stats_by_status_flag():
         out, _ = _run("infer-stats", "--by-status")
     assert "3 total" in out
     assert "passed" in out
-    assert "100.0 ms" in out
+    assert "avg=100.0" in out
     url = mock_get.call_args[0][0]
     assert "/inference/stats/by-status" in url
 
@@ -981,3 +984,20 @@ def httpx_import_error():
     import httpx as _httpx
 
     return _httpx.ConnectError("connection refused")
+
+
+def test_infer_stats_by_status_shows_full_latency(capsys):
+    rows = [
+        {"status": "passed", "count": 3, "avg_latency_ms": 20.0, "p50_latency_ms": 20.0,
+         "p95_latency_ms": 30.0, "p99_latency_ms": 30.0, "min_latency_ms": 10.0, "max_latency_ms": 30.0},
+        {"status": "failed", "count": 0, "avg_latency_ms": None, "p50_latency_ms": None,
+         "p95_latency_ms": None, "p99_latency_ms": None, "min_latency_ms": None, "max_latency_ms": None},
+        {"status": "unchecked", "count": 0, "avg_latency_ms": None, "p50_latency_ms": None,
+         "p95_latency_ms": None, "p99_latency_ms": None, "min_latency_ms": None, "max_latency_ms": None},
+    ]
+    with patch("httpx.get", return_value=_mock_response({"total": 3, "rows": rows})):
+        out, _ = _run("infer-stats", "--by-status")
+    assert "p50=20.0" in out
+    assert "p99=30.0" in out
+    assert "min=10.0" in out
+    assert "max=30.0" in out
