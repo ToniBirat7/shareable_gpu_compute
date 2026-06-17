@@ -4779,3 +4779,15 @@ async def test_prometheus_inference_p50_gauge(client) -> None:
         _state.inference_history.append({"latency_ms": ms, "completed_at": 1.0})
     resp2 = await client.get("/metrics/prometheus")
     assert "dscp_inference_p50_latency_ms 20.0" in resp2.text
+
+
+async def test_prometheus_shard_p50_gauge(client) -> None:
+    from daemon.api.server import _state
+
+    resp = await client.get("/metrics/prometheus")
+    assert "dscp_shard_p50_latency_ms" not in resp.text
+
+    for ms in [10.0, 20.0, 30.0]:
+        _state.shard_history.append({"latency_ms": ms, "completed_at": 1.0})
+    resp2 = await client.get("/metrics/prometheus")
+    assert "dscp_shard_p50_latency_ms 20.0" in resp2.text

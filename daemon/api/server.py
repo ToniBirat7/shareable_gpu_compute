@@ -516,9 +516,13 @@ def create_app() -> FastAPI:
                 f"dscp_inference_p99_latency_ms {round(p99_val, 1)}",
             ]
         if shard_lats_sorted:
+            shard_p50 = shard_lats_sorted[min(int(_sn * 0.50), _sn - 1)]
             shard_p95 = shard_lats_sorted[min(int(_sn * 0.95), _sn - 1)]
             shard_p99 = shard_lats_sorted[min(int(_sn * 0.99), _sn - 1)]
             lines += [
+                "# HELP dscp_shard_p50_latency_ms 50th-percentile shard execution latency (ring buffer)",
+                "# TYPE dscp_shard_p50_latency_ms gauge",
+                f"dscp_shard_p50_latency_ms {round(shard_p50, 1)}",
                 "# HELP dscp_shard_p95_latency_ms 95th-percentile shard execution latency (ring buffer)",
                 "# TYPE dscp_shard_p95_latency_ms gauge",
                 f"dscp_shard_p95_latency_ms {round(shard_p95, 1)}",
