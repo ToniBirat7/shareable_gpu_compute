@@ -501,9 +501,13 @@ def create_app() -> FastAPI:
             f"dscp_shard_history_count {len(_state.shard_history)}",
         ]
         if hist_latencies:
+            p50_val = hist_latencies[min(int(_n * 0.50), _n - 1)]
             p95_val = hist_latencies[min(int(_n * 0.95), _n - 1)]
             p99_val = hist_latencies[min(int(_n * 0.99), _n - 1)]
             lines += [
+                "# HELP dscp_inference_p50_latency_ms 50th-percentile inference latency (ring buffer)",
+                "# TYPE dscp_inference_p50_latency_ms gauge",
+                f"dscp_inference_p50_latency_ms {round(p50_val, 1)}",
                 "# HELP dscp_inference_p95_latency_ms 95th-percentile inference latency (ring buffer)",
                 "# TYPE dscp_inference_p95_latency_ms gauge",
                 f"dscp_inference_p95_latency_ms {round(p95_val, 1)}",

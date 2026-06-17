@@ -4767,3 +4767,15 @@ async def test_metrics_shard_p50_p99(client) -> None:
     data = resp2.json()
     assert data["shard_p50_latency_ms"] == 30.0
     assert data["shard_p99_latency_ms"] == 50.0
+
+
+async def test_prometheus_inference_p50_gauge(client) -> None:
+    from daemon.api.server import _state
+
+    resp = await client.get("/metrics/prometheus")
+    assert "dscp_inference_p50_latency_ms" not in resp.text
+
+    for ms in [10.0, 20.0, 30.0]:
+        _state.inference_history.append({"latency_ms": ms, "completed_at": 1.0})
+    resp2 = await client.get("/metrics/prometheus")
+    assert "dscp_inference_p50_latency_ms 20.0" in resp2.text
