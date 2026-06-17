@@ -4425,3 +4425,18 @@ async def test_shard_history_by_hour_p50(client):
     assert len(hours) == 1
     assert "p50_latency_ms" in hours[0]
     assert hours[0]["p50_latency_ms"] == 55.0
+
+
+# ── Sprint 242: GET /inference/stats/by-hour adds p50_latency_ms ─────────────
+async def test_inference_stats_by_hour_p50(client):
+    """GET /inference/stats/by-hour includes p50_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    for lat in [10.0, 40.0, 70.0]:
+        _state.inference_history.append({"latency_ms": lat, "completed_at": 3600.0})
+    resp = await client.get("/inference/stats/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 1
+    assert "p50_latency_ms" in hours[0]
+    assert hours[0]["p50_latency_ms"] == 40.0
