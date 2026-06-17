@@ -750,6 +750,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
             bs_params["model"] = args.model
         if getattr(args, "since", None) is not None:
             bs_params["since"] = args.since
+        if getattr(args, "caller", None) is not None:
+            bs_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-status", params=bs_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
