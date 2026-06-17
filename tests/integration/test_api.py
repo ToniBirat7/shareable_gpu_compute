@@ -2786,6 +2786,40 @@ async def test_health_tracker_node_count_zero_without_dispatcher(client):
         _state.dispatcher = orig
 
 
+# ── Sprint 159: GET /inference/history/by-status avg_latency_ms per bucket ───
+
+
+async def test_inference_history_by_status_avg_latency(client):
+    """GET /inference/history/by-status includes avg_latency_ms per status bucket."""
+    from daemon.api.server import _state
+
+    _state.inference_history.extend([
+        {"model_name": "m", "latency_ms": 100.0, "spot_check_passed": True},
+        {"model_name": "m", "latency_ms": 200.0, "spot_check_passed": True},
+        {"model_name": "m", "latency_ms": 50.0, "spot_check_passed": False},
+        {"model_name": "m", "latency_ms": 80.0},
+    ])
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["passed"] == 2
+    assert data["failed"] == 1
+    assert data["unchecked"] == 1
+    assert data["avg_latency_ms_passed"] == 150.0
+    assert data["avg_latency_ms_failed"] == 50.0
+    assert data["avg_latency_ms_unchecked"] == 80.0
+
+
+async def test_inference_history_by_status_avg_none_when_empty_bucket(client):
+    """avg_latency_ms_* is None when that bucket has no jobs."""
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["avg_latency_ms_passed"] is None
+    assert data["avg_latency_ms_failed"] is None
+    assert data["avg_latency_ms_unchecked"] is None
+
+
 async def test_health_tracker_node_count_with_dispatcher(client):
     """GET /health reports tracker_node_count from dispatcher.tracker.dump()."""
     from daemon.api.server import _state

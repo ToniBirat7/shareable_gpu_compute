@@ -1033,22 +1033,31 @@ def create_app() -> FastAPI:
 
     @app.get("/inference/history/by-status")
     async def inference_history_by_status() -> dict[str, Any]:
-        """Count ring buffer jobs grouped by spot-check status (passed/failed/unchecked)."""
-        passed = failed = unchecked = 0
+        """Count ring buffer jobs grouped by spot-check status (passed/failed/unchecked), with avg latency per bucket."""
+        buckets: dict[str, dict[str, Any]] = {
+            "passed": {"count": 0, "latencies": []},
+            "failed": {"count": 0, "latencies": []},
+            "unchecked": {"count": 0, "latencies": []},
+        }
         for j in _state.inference_history:
             v = j.get("spot_check_passed")
-            if v is True:
-                passed += 1
-            elif v is False:
-                failed += 1
-            else:
-                unchecked += 1
-        total = passed + failed + unchecked
+            key = "passed" if v is True else "failed" if v is False else "unchecked"
+            buckets[key]["count"] += 1
+            if "latency_ms" in j:
+                buckets[key]["latencies"].append(j["latency_ms"])
+
+        def _bucket_avg(lats: list[float]) -> float | None:
+            return round(sum(lats) / len(lats), 1) if lats else None
+
+        total = sum(b["count"] for b in buckets.values())
         return {
             "total": total,
-            "passed": passed,
-            "failed": failed,
-            "unchecked": unchecked,
+            "passed": buckets["passed"]["count"],
+            "failed": buckets["failed"]["count"],
+            "unchecked": buckets["unchecked"]["count"],
+            "avg_latency_ms_passed": _bucket_avg(buckets["passed"]["latencies"]),
+            "avg_latency_ms_failed": _bucket_avg(buckets["failed"]["latencies"]),
+            "avg_latency_ms_unchecked": _bucket_avg(buckets["unchecked"]["latencies"]),
         }
 
     @app.get("/inference/history/export")
