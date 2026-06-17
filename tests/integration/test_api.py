@@ -3802,3 +3802,24 @@ async def test_inference_stats_by_model_spot_check_none_when_unchecked(client):
     row = data["rows"][0]
     assert row["spot_check_count"] == 0
     assert row["spot_check_pass_rate"] is None
+
+
+# ── Sprint 209: /inference/history/by-status adds p95_latency_ms ─────────────
+
+
+async def test_inference_history_by_status_p95(client):
+    """GET /inference/history/by-status includes p95_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "m", "latency_ms": 100.0, "spot_check_passed": True, "completed_at": 1.0})
+    _state.inference_history.append({"model_name": "m", "latency_ms": 200.0, "spot_check_passed": True, "completed_at": 2.0})
+    _state.inference_history.append({"model_name": "m", "latency_ms": 50.0, "spot_check_passed": False, "completed_at": 3.0})
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "p95_latency_ms_passed" in data
+    assert "p95_latency_ms_failed" in data
+    assert "p95_latency_ms_unchecked" in data
+    assert data["p95_latency_ms_passed"] is not None
+    assert data["p95_latency_ms_failed"] == 50.0
+    assert data["p95_latency_ms_unchecked"] is None

@@ -1589,6 +1589,13 @@ def create_app() -> FastAPI:
         def _bucket_avg(lats: list[float]) -> float | None:
             return round(sum(lats) / len(lats), 1) if lats else None
 
+        def _bucket_p95(lats: list[float]) -> float | None:
+            if not lats:
+                return None
+            sl = sorted(lats)
+            _n = len(sl)
+            return round(sl[min(int(_n * 0.95), _n - 1)], 1)
+
         total = sum(b["count"] for b in buckets.values())
         return {
             "total": total,
@@ -1598,6 +1605,9 @@ def create_app() -> FastAPI:
             "avg_latency_ms_passed": _bucket_avg(buckets["passed"]["latencies"]),
             "avg_latency_ms_failed": _bucket_avg(buckets["failed"]["latencies"]),
             "avg_latency_ms_unchecked": _bucket_avg(buckets["unchecked"]["latencies"]),
+            "p95_latency_ms_passed": _bucket_p95(buckets["passed"]["latencies"]),
+            "p95_latency_ms_failed": _bucket_p95(buckets["failed"]["latencies"]),
+            "p95_latency_ms_unchecked": _bucket_p95(buckets["unchecked"]["latencies"]),
         }
 
     @app.get("/inference/history/minimal")
