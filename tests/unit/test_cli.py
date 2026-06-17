@@ -1433,3 +1433,16 @@ def test_shard_stats_by_layer_shows_p50():
     with patch("httpx.get", return_value=_mock_response({"ranges": 1, "rows": rows})):
         out, _ = _run("shard-stats", "--by-layer")
     assert "p50=9.5 ms" in out
+
+
+def test_tracker_shows_total_latency():
+    nodes = [{"node_id": "peer-a", "failures": 0, "reliability": 1.0,
+              "avg_latency_ms": 10.0, "p50_latency_ms": 9.0, "p99_latency_ms": 19.0,
+              "min_latency_ms": 5.0, "max_latency_ms": 20.0, "total_latency_ms": 50.0,
+              "sample_count": 5}]
+    with patch("httpx.get", return_value=_mock_response(
+        {"count": 1, "nodes": nodes, "best_node": "peer-a", "worst_node": "peer-a",
+         "swarm_avg_latency_ms": 10.0, "swarm_avg_reliability": 1.0}
+    )):
+        out, _ = _run("tracker")
+    assert "total=50.0" in out

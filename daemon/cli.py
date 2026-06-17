@@ -584,10 +584,11 @@ def _tracker(args: argparse.Namespace) -> None:
         p99 = f"{n['p99_latency_ms']:.1f}" if n.get("p99_latency_ms") is not None else "—"
         mn = f"{n['min_latency_ms']:.1f}" if n.get("min_latency_ms") is not None else "—"
         mx = f"{n['max_latency_ms']:.1f}" if n.get("max_latency_ms") is not None else "—"
+        total = f"{n['total_latency_ms']:.1f}" if n.get("total_latency_ms") is not None else "—"
         print(
             f"  {n['node_id']:<40}  "
             f"fail={n['failures']}  rel={n['reliability']:.3f}  "
-            f"avg={avg} p50={p50} p99={p99} min={mn} max={mx} ms  samples={n['sample_count']}"
+            f"avg={avg} p50={p50} p99={p99} min={mn} max={mx} total={total} ms  samples={n['sample_count']}"
         )
 
 
