@@ -1482,3 +1482,22 @@ def test_history_by_hour_passes_caller():
         _run("history", "--by-hour", "--caller", "caller-b")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("caller") == "caller-b"
+
+
+def test_history_by_status_passes_caller():
+    with patch("httpx.get", return_value=_mock_response(
+        {"total": 1, "passed": 1, "failed": 0, "unchecked": 0,
+         "model_filter": None, "caller_filter": "caller-a",
+         "avg_latency_ms_passed": None, "p50_latency_ms_passed": None,
+         "p95_latency_ms_passed": None, "p99_latency_ms_passed": None,
+         "min_latency_ms_passed": None, "max_latency_ms_passed": None,
+         "avg_latency_ms_failed": None, "p50_latency_ms_failed": None,
+         "p95_latency_ms_failed": None, "p99_latency_ms_failed": None,
+         "min_latency_ms_failed": None, "max_latency_ms_failed": None,
+         "avg_latency_ms_unchecked": None, "p50_latency_ms_unchecked": None,
+         "p95_latency_ms_unchecked": None, "p99_latency_ms_unchecked": None,
+         "min_latency_ms_unchecked": None, "max_latency_ms_unchecked": None}
+    )) as mock_get:
+        _run("history", "--by-status", "--caller", "caller-a")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("caller") == "caller-a"
