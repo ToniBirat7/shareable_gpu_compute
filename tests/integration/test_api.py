@@ -2347,6 +2347,24 @@ async def test_inference_history_by_model_basic(client):
     assert rows[1]["count"] == 1
 
 
+# ── Sprint 187: by-model ?since= filter ──────────────────────────────────────
+
+
+async def test_inference_history_by_model_since_filter(client):
+    """GET /inference/history/by-model?since=TS only includes jobs completed >= TS."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "ModelA", "timestamp": 1000.0, "latency_ms": 50.0})
+    _state.inference_history.append({"model_name": "ModelB", "timestamp": 500.0, "latency_ms": 80.0})
+
+    resp = await client.get("/inference/history/by-model", params={"since": 900.0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["since"] == 900.0
+    assert data["models"] == 1
+    assert data["rows"][0]["model"] == "ModelA"
+
+
 # ── Sprint 110: by-model adds p95_latency_ms ─────────────────────────────────
 
 
