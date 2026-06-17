@@ -218,6 +218,8 @@ def _shard_stats(args: argparse.Namespace) -> None:
             bc_params["since"] = args.since
         if getattr(args, "model", None) is not None:
             bc_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            bc_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/shard/stats/by-caller", params=bc_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -419,6 +421,8 @@ def _history(args: argparse.Namespace) -> None:
             by_caller_params["since"] = args.since
         if getattr(args, "model", None) is not None:
             by_caller_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            by_caller_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-caller", params=by_caller_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -821,6 +825,8 @@ def _infer_stats(args: argparse.Namespace) -> None:
             bc_params["since"] = args.since
         if getattr(args, "model", None) is not None:
             bc_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            bc_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/inference/stats/by-caller", params=bc_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -984,6 +990,8 @@ def _shard_history(args: argparse.Namespace) -> None:
             bc_sh_params["sort"] = args.sort
         if getattr(args, "model", None) is not None:
             bc_sh_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            bc_sh_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/shard/history/by-caller", params=bc_sh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:

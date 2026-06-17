@@ -5742,3 +5742,33 @@ async def test_inference_history_by_hour_since_filter(client) -> None:
     assert data["since"] == 5000.0
     assert data["buckets"] == 1
     assert data["hours"][0]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_shard_stats_by_caller_caller_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"caller_node_id": "node-alpha", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"caller_node_id": "node-beta", "latency_ms": 20.0, "completed_at": 2.0})
+
+    resp = await client.get("/shard/stats/by-caller?caller=alpha")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["caller_filter"] == "alpha"
+    assert data["callers"] == 1
+    assert data["rows"][0]["caller_node_id"] == "node-alpha"
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_caller_caller_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "peer-x", "latency_ms": 5.0, "timestamp": 1.0})
+    _state.inference_history.append({"caller_node_id": "peer-y", "latency_ms": 8.0, "timestamp": 2.0})
+
+    resp = await client.get("/inference/history/by-caller?caller=peer-x")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["caller_filter"] == "peer-x"
+    assert data["callers"] == 1
+    assert data["rows"][0]["caller_node_id"] == "peer-x"
