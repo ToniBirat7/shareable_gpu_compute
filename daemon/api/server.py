@@ -1342,15 +1342,27 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/inference/stats")
-    async def inference_stats(model: str | None = None) -> dict[str, Any]:
-        """Aggregate analytics over the inference ring buffer. ?model=SUBSTR scopes to a model subset."""
+    async def inference_stats(
+        model: str | None = None,
+        caller: str | None = None,
+        since: float | None = None,
+    ) -> dict[str, Any]:
+        """Aggregate analytics over the inference ring buffer. ?model=SUBSTR scopes to a model subset.
+        ?caller=SUBSTR filters to caller_node_id substring. ?since=TS filters to jobs completed >= TS."""
         jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
         if model is not None:
             jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         if not jobs:
             return {
                 "count": 0,
                 "model_filter": model,
+                "caller_filter": caller,
+                "since": since,
                 "avg_latency_ms": None,
                 "p50_latency_ms": None,
                 "p95_latency_ms": None,
@@ -1384,6 +1396,8 @@ def create_app() -> FastAPI:
         return {
             "count": len(jobs),
             "model_filter": model,
+            "caller_filter": caller,
+            "since": since,
             "avg_latency_ms": avg,
             "p50_latency_ms": p50,
             "p95_latency_ms": p95,

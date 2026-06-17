@@ -892,6 +892,10 @@ def _infer_stats(args: argparse.Namespace) -> None:
     is_params: dict[str, Any] = {}
     if getattr(args, "model", None) is not None:
         is_params["model"] = args.model
+    if getattr(args, "caller", None) is not None:
+        is_params["caller"] = args.caller
+    if getattr(args, "since", None) is not None:
+        is_params["since"] = args.since
     try:
         data = httpx.get(f"{_base(args)}/inference/stats", params=is_params or None, timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:

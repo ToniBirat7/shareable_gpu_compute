@@ -5561,3 +5561,39 @@ async def test_shard_stats_by_layer_since_filter(client) -> None:
     assert data["since"] == 3.0
     assert data["ranges"] == 1
     assert data["rows"][0]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_caller_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({
+        "model_name": "tinyllama", "caller_node_id": "caller-a",
+        "latency_ms": 10.0, "timestamp": 1.0,
+    })
+    _state.inference_history.append({
+        "model_name": "tinyllama", "caller_node_id": "caller-b",
+        "latency_ms": 20.0, "timestamp": 2.0,
+    })
+
+    resp = await client.get("/inference/stats?caller=caller-a")
+    data = resp.json()
+    assert data["caller_filter"] == "caller-a"
+    assert data["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_since_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({
+        "model_name": "tinyllama", "latency_ms": 10.0, "timestamp": 1.0,
+    })
+    _state.inference_history.append({
+        "model_name": "tinyllama", "latency_ms": 20.0, "timestamp": 5.0,
+    })
+
+    resp = await client.get("/inference/stats?since=3.0")
+    data = resp.json()
+    assert data["since"] == 3.0
+    assert data["count"] == 1
