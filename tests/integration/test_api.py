@@ -83,6 +83,24 @@ async def test_health(client):
     assert data["inference_history_count"] == 0
     assert "avg_inference_latency_ms" in data
     assert data["avg_inference_latency_ms"] is None  # empty ring buffer
+    assert "shard_avg_latency_ms" in data
+    assert data["shard_avg_latency_ms"] is None  # empty shard ring buffer
+
+
+# ── Sprint 111: GET /health adds shard_avg_latency_ms ───────────────────────
+
+
+async def test_health_shard_avg_latency_ms_populated(client):
+    """GET /health shard_avg_latency_ms reflects shard ring buffer mean."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 40.0})
+    _state.shard_history.append({"shard_id": "s2", "latency_ms": 60.0})
+
+    resp = await client.get("/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["shard_avg_latency_ms"] == 50.0
 
 
 async def test_metrics_prometheus(client):

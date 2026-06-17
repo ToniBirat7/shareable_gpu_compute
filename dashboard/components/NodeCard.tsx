@@ -29,6 +29,7 @@ interface Health {
   model_loaded: boolean;
   shard_count: number;
   inference_history_count: number;
+  shard_avg_latency_ms: number | null;
 }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
