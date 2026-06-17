@@ -3954,3 +3954,30 @@ async def test_shard_stats_by_hour_p99(client):
     bucket = data["hours"][0]
     assert "p99_latency_ms" in bucket
     assert bucket["p99_latency_ms"] is not None
+
+
+# ── Sprint 217: /inference/history/by-node + /by-caller add p99_latency_ms ───
+
+
+async def test_inference_history_by_node_p99(client):
+    """GET /inference/history/by-node includes p99_latency_ms per node row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"node_path": ["n1"], "latency_ms": 60.0, "completed_at": 1.0})
+    resp = await client.get("/inference/history/by-node")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "p99_latency_ms" in data["rows"][0]
+    assert data["rows"][0]["p99_latency_ms"] == 60.0
+
+
+async def test_inference_history_by_caller_p99(client):
+    """GET /inference/history/by-caller includes p99_latency_ms per caller row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "cZ", "latency_ms": 120.0, "completed_at": 1.0})
+    resp = await client.get("/inference/history/by-caller")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "p99_latency_ms" in data["rows"][0]
+    assert data["rows"][0]["p99_latency_ms"] == 120.0
