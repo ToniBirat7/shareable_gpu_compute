@@ -254,6 +254,17 @@ def _history(args: argparse.Namespace) -> None:
         print(f"  failed    {data['failed']:>4}")
         print(f"  unchecked {data['unchecked']:>4}")
         return
+    if getattr(args, "by_node", False):
+        try:
+            data = httpx.get(f"{_base(args)}/inference/history/by-node", timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        rows = data.get("rows", [])
+        print(f"inference by node: {data['nodes']} node(s)")
+        for r in rows:
+            lat = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            print(f"  {r['node_id']:<40} {r['count']:>4} job(s)  avg={lat}")
+        return
     if getattr(args, "by_hour", False):
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-hour", timeout=_TIMEOUT).raise_for_status().json()
@@ -623,6 +634,7 @@ def main() -> None:
     p_hist.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
     p_hist.add_argument("--by-model", action="store_true", dest="by_model", help="Show job counts grouped by model name")
     p_hist.add_argument("--by-status", action="store_true", dest="by_status", help="Show job counts grouped by spot-check status (passed/failed/unchecked)")
+    p_hist.add_argument("--by-node", action="store_true", dest="by_node", help="Show job counts grouped by pipeline node_id (from node_path)")
     p_hist.add_argument("--node-path", dest="node_path", default=None, metavar="SUBSTR", help="Filter jobs where node_path contains this substring")
 
     p_rl = sub.add_parser("rate-limit", help="Show rate-limit slot usage per caller")

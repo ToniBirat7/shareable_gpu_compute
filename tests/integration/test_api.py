@@ -1879,6 +1879,35 @@ async def test_inference_history_by_status_empty(client):
     assert data["unchecked"] == 0
 
 
+# ── Sprint 116: GET /inference/history/by-node ────────────────────────────────
+
+
+async def test_inference_history_by_node_groups(client):
+    """GET /inference/history/by-node groups jobs by pipeline node_id."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "node_path": ["node-A", "node-B"], "latency_ms": 100.0})
+    _state.inference_history.append({"job_id": "j2", "node_path": ["node-A"], "latency_ms": 200.0})
+    _state.inference_history.append({"job_id": "j3", "node_path": ["node-B"], "latency_ms": 50.0})
+
+    resp = await client.get("/inference/history/by-node")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["nodes"] == 2
+    rows = {r["node_id"]: r for r in data["rows"]}
+    assert rows["node-A"]["count"] == 2
+    assert rows["node-B"]["count"] == 2
+
+
+async def test_inference_history_by_node_empty(client):
+    """GET /inference/history/by-node returns empty when ring buffer empty."""
+    resp = await client.get("/inference/history/by-node")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["nodes"] == 0
+    assert data["rows"] == []
+
+
 # ── Sprint 107: GET /peers ?max_latency= filter ───────────────────────────────
 
 

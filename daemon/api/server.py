@@ -845,6 +845,30 @@ def create_app() -> FastAPI:
         rows.sort(key=lambda r: r["count"], reverse=True)
         return {"models": len(rows), "rows": rows}
 
+    @app.get("/inference/history/by-node")
+    async def inference_history_by_node() -> dict[str, Any]:
+        """Group ring buffer jobs by pipeline node_id (from node_path list). Count + avg latency per node."""
+        node_map: dict[str, dict[str, Any]] = {}
+        for j in _state.inference_history:
+            for nid in (j.get("node_path") or []):
+                nid = nid or "unknown"
+                if nid not in node_map:
+                    node_map[nid] = {"node_id": nid, "count": 0, "latencies": []}
+                node_map[nid]["count"] += 1
+                if "latency_ms" in j:
+                    node_map[nid]["latencies"].append(j["latency_ms"])
+        rows = []
+        for entry in node_map.values():
+            lats = sorted(entry["latencies"])
+            _n = len(lats)
+            rows.append({
+                "node_id": entry["node_id"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+            })
+        rows.sort(key=lambda r: r["count"], reverse=True)
+        return {"nodes": len(rows), "rows": rows}
+
     @app.get("/inference/history/by-status")
     async def inference_history_by_status() -> dict[str, Any]:
         """Count ring buffer jobs grouped by spot-check status (passed/failed/unchecked)."""

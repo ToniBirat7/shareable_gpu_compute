@@ -649,6 +649,25 @@ def test_history_by_model_empty():
     assert "0 model(s)" in out
 
 
+# ── Sprint 116: dscp history --by-node ───────────────────────────────────────
+
+
+def test_history_by_node_prints_rows():
+    data = {
+        "nodes": 2,
+        "rows": [
+            {"node_id": "node-A", "count": 3, "avg_latency_ms": 120.0},
+            {"node_id": "node-B", "count": 1, "avg_latency_ms": 50.0},
+        ],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)):
+        out, _ = _run("history", "--by-node")
+    assert "2 node(s)" in out
+    assert "node-A" in out
+    assert "120.0 ms" in out
+    assert "node-B" in out
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 
