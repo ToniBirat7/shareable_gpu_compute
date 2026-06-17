@@ -1691,3 +1691,21 @@ def test_history_minimal_passes_model_caller_since():
     assert passed_params.get("model") == "tinyllama"
     assert passed_params.get("caller") == "node-x"
     assert passed_params.get("since") == 200.0
+
+
+def test_history_export_passes_model_caller_since():
+    with patch("httpx.get", return_value=_mock_response("")) as mock_get:
+        _run("history", "--export", "--model", "tinyllama", "--caller", "c-a", "--since", "100.0")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "tinyllama"
+    assert passed_params.get("caller") == "c-a"
+    assert passed_params.get("since") == 100.0
+
+
+def test_shard_history_export_passes_model_caller_since():
+    with patch("httpx.get", return_value=_mock_response("")) as mock_get:
+        _run("shard-history", "--export", "--model", "tinyllama", "--caller", "c-b", "--since", "200.0")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "tinyllama"
+    assert passed_params.get("caller") == "c-b"
+    assert passed_params.get("since") == 200.0

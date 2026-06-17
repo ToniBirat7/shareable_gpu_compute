@@ -533,7 +533,14 @@ def _history(args: argparse.Namespace) -> None:
         return
     if getattr(args, "export", False):
         try:
-            resp = httpx.get(f"{_base(args)}/inference/history/export", timeout=_TIMEOUT)
+            exp_params: dict[str, Any] = {}
+            if getattr(args, "model", None) is not None:
+                exp_params["model"] = args.model
+            if getattr(args, "caller", None) is not None:
+                exp_params["caller"] = args.caller
+            if getattr(args, "since", None) is not None:
+                exp_params["since"] = args.since
+            resp = httpx.get(f"{_base(args)}/inference/history/export", params=exp_params or None, timeout=_TIMEOUT)
             resp.raise_for_status()
         except Exception as exc:
             _die(str(exc))
@@ -983,7 +990,14 @@ def _shard_history(args: argparse.Namespace) -> None:
         return
     if getattr(args, "export", False):
         try:
-            resp = httpx.get(f"{_base(args)}/shard/history/export", timeout=_TIMEOUT)
+            sh_exp_params: dict[str, Any] = {}
+            if getattr(args, "model", None) is not None:
+                sh_exp_params["model"] = args.model
+            if getattr(args, "caller", None) is not None:
+                sh_exp_params["caller"] = args.caller
+            if getattr(args, "since", None) is not None:
+                sh_exp_params["since"] = args.since
+            resp = httpx.get(f"{_base(args)}/shard/history/export", params=sh_exp_params or None, timeout=_TIMEOUT)
             resp.raise_for_status()
         except Exception as exc:
             _die(str(exc))
