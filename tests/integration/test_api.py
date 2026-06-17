@@ -2669,3 +2669,28 @@ async def test_shard_history_by_hour_p99(client):
     bucket = data["hours"][0]
     assert bucket["p95_latency_ms"] is not None
     assert bucket["p99_latency_ms"] is not None
+
+
+# ── Sprint 153: GET /diagnostics inference_p95_latency_ms ─────────────────────
+
+
+async def test_diagnostics_inference_p95(client):
+    """GET /diagnostics includes inference_p95_latency_ms from ring buffer."""
+    from daemon.api.server import _state
+
+    for ms in [10.0, 20.0, 30.0, 40.0, 500.0]:
+        _state.inference_history.append({"model_name": "m", "latency_ms": ms})
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "inference_p95_latency_ms" in data
+    assert data["inference_p95_latency_ms"] is not None
+    assert data["inference_p95_latency_ms"] >= 40.0
+
+
+async def test_diagnostics_inference_p95_none_when_empty(client):
+    """GET /diagnostics returns inference_p95_latency_ms=None when no history."""
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["inference_p95_latency_ms"] is None

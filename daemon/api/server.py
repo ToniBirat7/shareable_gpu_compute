@@ -731,8 +731,10 @@ def create_app() -> FastAPI:
         uptime = round(time.time() - _state.start_time, 2) if _state.start_time else 0.0
         hist_count = len(_state.inference_history) if _state.inference_history else 0
         tracker_count = len(_state.dispatcher.tracker.dump()) if _state.dispatcher else 0
-        infer_lats = [j["latency_ms"] for j in _state.inference_history if "latency_ms" in j]
-        infer_avg = round(sum(infer_lats) / len(infer_lats), 1) if infer_lats else None
+        infer_lats = sorted(j["latency_ms"] for j in _state.inference_history if "latency_ms" in j)
+        _il = len(infer_lats)
+        infer_avg = round(sum(infer_lats) / _il, 1) if _il else None
+        infer_p95 = round(infer_lats[min(int(_il * 0.95), _il - 1)], 1) if _il else None
         shard_lats = [s["latency_ms"] for s in _state.shard_history if "latency_ms" in s]
         shard_avg = round(sum(shard_lats) / len(shard_lats), 1) if shard_lats else None
         rl_enabled = _state.rate_limiter is not None
@@ -755,6 +757,7 @@ def create_app() -> FastAPI:
             "shard_count": _state.shard_count,
             "inference_history_count": hist_count,
             "inference_avg_latency_ms": infer_avg,
+            "inference_p95_latency_ms": infer_p95,
             "shard_recent_avg_latency_ms": shard_avg,
             "inference_timeout_s": _state.inference_timeout_s,
         }
