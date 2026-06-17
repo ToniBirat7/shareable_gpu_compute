@@ -1509,10 +1509,13 @@ def create_app() -> FastAPI:
 
     @app.get("/inference/history/by-model")
     async def inference_history_by_model(
-        min_count: int | None = None, since: float | None = None
+        min_count: int | None = None, since: float | None = None, sort: str | None = None
     ) -> dict[str, Any]:
-        """Group ring buffer jobs by model name (count + avg/p95 latency per model). Sorted by count desc.
-        ?min_count=N suppresses models with fewer than N jobs. ?since=TS filters to jobs completed >= TS."""
+        """Group ring buffer jobs by model name (count + avg/p95/p99/min/max latency per model). Sorted by count desc.
+        ?min_count=N suppresses models with fewer than N jobs. ?since=TS filters to jobs completed >= TS.
+        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc)."""
+        if sort is not None and sort not in ("count", "latency"):
+            raise HTTPException(status_code=422, detail="sort must be 'count' or 'latency'")
         jobs = list(_state.inference_history)
         if since is not None:
             jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
@@ -1548,7 +1551,10 @@ def create_app() -> FastAPI:
                 "spot_check_count": sc_total,
                 "spot_check_pass_rate": pass_rate,
             })
-        rows.sort(key=lambda r: r["count"], reverse=True)
+        if sort == "latency":
+            rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
+        else:
+            rows.sort(key=lambda r: r["count"], reverse=True)
         return {"models": len(rows), "rows": rows, "since": since}
 
     @app.get("/inference/history/by-node")

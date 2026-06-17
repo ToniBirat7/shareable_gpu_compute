@@ -4198,3 +4198,25 @@ async def test_shard_history_by_caller_sort_invalid(client):
     """GET /shard/history/by-caller ?sort=bad returns 422."""
     resp = await client.get("/shard/history/by-caller", params={"sort": "bad"})
     assert resp.status_code == 422
+
+
+# ── Sprint 229: /inference/history/by-model adds ?sort= ──────────────────────
+
+
+async def test_inference_history_by_model_sort_latency(client):
+    """GET /inference/history/by-model ?sort=latency orders by avg_latency_ms desc."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "fast", "latency_ms": 5.0, "completed_at": 1.0})
+    _state.inference_history.append({"model_name": "fast", "latency_ms": 5.0, "completed_at": 2.0})
+    _state.inference_history.append({"model_name": "slow", "latency_ms": 800.0, "completed_at": 3.0})
+    resp = await client.get("/inference/history/by-model", params={"sort": "latency"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["rows"][0]["model"] == "slow"
+
+
+async def test_inference_history_by_model_sort_invalid(client):
+    """GET /inference/history/by-model ?sort=bad returns 422."""
+    resp = await client.get("/inference/history/by-model", params={"sort": "bad"})
+    assert resp.status_code == 422
