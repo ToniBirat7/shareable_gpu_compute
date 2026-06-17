@@ -1059,3 +1059,19 @@ def test_history_by_status_shows_latency():
     assert "avg=20.0" in out
     assert "p50=18.0" in out
     assert "p95=30.0" in out
+
+
+def test_infer_stats_by_status_model_since_flags():
+    rows = [
+        {"status": "passed", "count": 1, "avg_latency_ms": 10.0, "p50_latency_ms": 10.0,
+         "p95_latency_ms": 10.0, "p99_latency_ms": 10.0, "min_latency_ms": 10.0, "max_latency_ms": 10.0},
+        {"status": "failed", "count": 0, "avg_latency_ms": None, "p50_latency_ms": None,
+         "p95_latency_ms": None, "p99_latency_ms": None, "min_latency_ms": None, "max_latency_ms": None},
+        {"status": "unchecked", "count": 0, "avg_latency_ms": None, "p50_latency_ms": None,
+         "p95_latency_ms": None, "p99_latency_ms": None, "min_latency_ms": None, "max_latency_ms": None},
+    ]
+    with patch("httpx.get", return_value=_mock_response({"total": 1, "rows": rows})) as mock_get:
+        _run("infer-stats", "--by-status", "--model", "tinyllama", "--since", "1000.0")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "tinyllama"
+    assert passed_params.get("since") == 1000.0

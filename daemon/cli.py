@@ -646,8 +646,13 @@ def _infer_stats(args: argparse.Namespace) -> None:
         print(f"active callers: {data.get('active_callers', 0)}")
         return
     if getattr(args, "by_status", False):
+        bs_params: dict[str, Any] = {}
+        if getattr(args, "model", None) is not None:
+            bs_params["model"] = args.model
+        if getattr(args, "since", None) is not None:
+            bs_params["since"] = args.since
         try:
-            data = httpx.get(f"{_base(args)}/inference/stats/by-status", timeout=_TIMEOUT).raise_for_status().json()
+            data = httpx.get(f"{_base(args)}/inference/stats/by-status", params=bs_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
             _die(str(exc))
         rows = data.get("rows", [])
@@ -1038,6 +1043,7 @@ def main() -> None:
     p_infer_stats.add_argument("--by-node", action="store_true", dest="by_node", help="Show count + avg/p95 latency grouped by pipeline node_id")
     p_infer_stats.add_argument("--by-model", action="store_true", dest="by_model", help="Show count + avg/p95/min/max latency grouped by model name")
     p_infer_stats.add_argument("--min-count", type=int, default=None, dest="min_count", metavar="N", help="Only show callers/nodes/models with >= N jobs (with --by-caller/--by-node/--by-model)")
+    p_infer_stats.add_argument("--since", type=float, default=None, metavar="TS", help="Filter to jobs completed at or after this unix timestamp (with --by-status)")
     sub.add_parser("config-schema", help="Show patchable config fields with types, bounds, and current values")
     p_diag = sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
     p_diag.add_argument(
