@@ -581,6 +581,24 @@ def test_infer_stats_prints_aggregates():
     assert "TinyLlama" in out
 
 
+def test_infer_stats_by_node_flag():
+    data = {
+        "nodes": 2,
+        "rows": [
+            {"node_id": "nodeA", "count": 2, "avg_latency_ms": 150.0, "p95_latency_ms": 200.0, "min_latency_ms": 100.0, "max_latency_ms": 200.0},
+            {"node_id": "nodeB", "count": 1, "avg_latency_ms": 50.0, "p95_latency_ms": 50.0, "min_latency_ms": 50.0, "max_latency_ms": 50.0},
+        ],
+        "since": None,
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("infer-stats", "--by-node")
+    assert "2 node" in out
+    assert "nodeA" in out
+    assert "150.0 ms" in out
+    url = mock_get.call_args[0][0]
+    assert "/inference/stats/by-node" in url
+
+
 def test_peers_summary_prints_overview():
     data = {
         "peer_count": 3,

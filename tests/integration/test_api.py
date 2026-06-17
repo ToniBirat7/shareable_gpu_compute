@@ -3536,3 +3536,29 @@ async def test_peers_summary_zero_peers(client):
     assert data["best_peer"] is None
     assert data["worst_peer"] is None
     assert data["degraded_count"] == 0
+
+
+async def test_inference_stats_by_node_groups(client):
+    """GET /inference/stats/by-node groups by node_path entries with count + latency."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "node_path": ["nodeA", "nodeB"], "latency_ms": 100.0, "timestamp": 1.0})
+    _state.inference_history.append({"job_id": "j2", "node_path": ["nodeA"], "latency_ms": 200.0, "timestamp": 2.0})
+    resp = await client.get("/inference/stats/by-node")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["nodes"] == 2
+    rows = {r["node_id"]: r for r in data["rows"]}
+    assert rows["nodeA"]["count"] == 2
+    assert rows["nodeA"]["avg_latency_ms"] == 150.0
+    assert rows["nodeB"]["count"] == 1
+    assert rows["nodeB"]["min_latency_ms"] == 100.0
+
+
+async def test_inference_stats_by_node_empty(client):
+    """GET /inference/stats/by-node returns empty rows when ring buffer has no node_path jobs."""
+    resp = await client.get("/inference/stats/by-node")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["nodes"] == 0
+    assert data["rows"] == []

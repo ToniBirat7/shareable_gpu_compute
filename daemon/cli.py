@@ -555,6 +555,23 @@ def _infer_stats(args: argparse.Namespace) -> None:
             mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
             print(f"  {r['caller_node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p95={p95}  min={mn}  max={mx}")
         return
+    if getattr(args, "by_node", False):
+        bn_params: dict[str, Any] = {}
+        if getattr(args, "min_count", None) is not None:
+            bn_params["min_count"] = args.min_count
+        try:
+            data = httpx.get(f"{_base(args)}/inference/stats/by-node", params=bn_params, timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        rows = data.get("rows", [])
+        print(f"inference stats by node: {data['nodes']} node(s)")
+        for r in rows:
+            avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            mn = f"{r['min_latency_ms']:.1f} ms" if r.get("min_latency_ms") is not None else "—"
+            mx = f"{r['max_latency_ms']:.1f} ms" if r.get("max_latency_ms") is not None else "—"
+            print(f"  {r['node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p95={p95}  min={mn}  max={mx}")
+        return
     if getattr(args, "by_hour", False):
         bh_params: dict[str, Any] = {}
         if getattr(args, "hours", None) is not None:
@@ -855,7 +872,8 @@ def main() -> None:
     p_infer_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
     p_infer_stats.add_argument("--model", default=None, metavar="SUBSTR", help="Filter to model name substring")
     p_infer_stats.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show count + avg/p95 latency grouped by caller_node_id")
-    p_infer_stats.add_argument("--min-count", type=int, default=None, dest="min_count", metavar="N", help="Only show callers with >= N jobs (with --by-caller)")
+    p_infer_stats.add_argument("--by-node", action="store_true", dest="by_node", help="Show count + avg/p95 latency grouped by pipeline node_id")
+    p_infer_stats.add_argument("--min-count", type=int, default=None, dest="min_count", metavar="N", help="Only show callers/nodes with >= N jobs (with --by-caller/--by-node)")
     sub.add_parser("config-schema", help="Show patchable config fields with types, bounds, and current values")
     p_diag = sub.add_parser("diagnostics", help="One-call node diagnostics snapshot (version, uptime, tasks, peers)")
     p_diag.add_argument(

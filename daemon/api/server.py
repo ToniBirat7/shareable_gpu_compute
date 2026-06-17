@@ -1062,6 +1062,41 @@ def create_app() -> FastAPI:
         rows.sort(key=lambda r: r["count"], reverse=True)
         return {"callers": len(rows), "rows": rows, "since": since}
 
+    @app.get("/inference/stats/by-node")
+    async def inference_stats_by_node(
+        min_count: int | None = None, since: float | None = None
+    ) -> dict[str, Any]:
+        """Aggregate inference stats per pipeline node (from node_path). Count + avg/p95/min/max latency.
+        ?min_count=N suppresses nodes with fewer than N appearances. ?since=TS filters by timestamp."""
+        jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        node_map: dict[str, dict[str, Any]] = {}
+        for j in jobs:
+            for nid in (j.get("node_path") or []):
+                key = nid or "unknown"
+                if key not in node_map:
+                    node_map[key] = {"node_id": key, "count": 0, "latencies": []}
+                node_map[key]["count"] += 1
+                if "latency_ms" in j:
+                    node_map[key]["latencies"].append(j["latency_ms"])
+        rows = []
+        for entry in node_map.values():
+            if min_count is not None and entry["count"] < min_count:
+                continue
+            lats = sorted(entry["latencies"])
+            _n = len(lats)
+            rows.append({
+                "node_id": entry["node_id"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+                "min_latency_ms": round(lats[0], 1) if _n else None,
+                "max_latency_ms": round(lats[-1], 1) if _n else None,
+            })
+        rows.sort(key=lambda r: r["count"], reverse=True)
+        return {"nodes": len(rows), "rows": rows, "since": since}
+
     @app.get("/inference/stats/by-hour")
     async def inference_stats_by_hour(hours: int | None = None, model: str | None = None) -> dict[str, Any]:
         """Aggregate inference stats grouped by hour bucket (count + avg/p95 latency per hour).
