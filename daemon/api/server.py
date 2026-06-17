@@ -309,6 +309,7 @@ def create_app() -> FastAPI:
         shard_avg_latency_ms: float | None
         inference_timeout_s: float
         tracker_node_count: int
+        min_peers: int
         hardware: HardwareProfile
 
     @app.get("/health", response_model=HealthResponse)
@@ -335,6 +336,7 @@ def create_app() -> FastAPI:
             shard_avg_latency_ms=shard_avg,
             inference_timeout_s=_state.inference_timeout_s,
             tracker_node_count=tracker_count,
+            min_peers=_state.min_peers,
             hardware=_state.hardware or get_hardware_profile(),
         )
 

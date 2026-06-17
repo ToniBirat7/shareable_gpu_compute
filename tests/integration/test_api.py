@@ -2664,6 +2664,21 @@ async def test_diagnostics_shard_p95_none_when_empty(client):
 # ── Sprint 164: POST /peers/refresh returns previous_count ───────────────────
 
 
+# ── Sprint 165: GET /health adds min_peers field ─────────────────────────────
+
+
+async def test_health_min_peers_field(client):
+    """GET /health includes min_peers from live _state."""
+    from daemon.api.server import _state
+
+    _state.min_peers = 3
+    resp = await client.get("/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "min_peers" in data
+    assert data["min_peers"] == 3
+
+
 async def test_peers_refresh_no_dht_returns_previous_count(client):
     """POST /peers/refresh returns previous_count=0 when no DHT."""
     from daemon.api.server import _state
