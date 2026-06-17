@@ -530,6 +530,12 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 341: GET /inference/history/by-model adds ?model= filter (narrows grouped output by model name substring); CLI --by-model --model wired; 1 integration test
 - Sprint 342: GET /shard/stats adds ?model= + ?caller= + ?since= filters (scopes ring-buffer recent_ stats; all-time stats global); CLI shard-stats main call wires all three; 1 integration test
 - Quality: 578 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 343: CLI export blocks wire ?model= + ?caller= + ?since= to /inference/history/export + /shard/history/export (API had filters since Sprint 337, CLI was missing them); 2 CLI unit tests
+- Sprint 344: SKILLS.md — uniform filter parity pattern (?model= ?caller= ?since=) + export endpoint filter wiring patterns
+- Sprint 345: Prometheus adds dscp_shard_avg_latency_ms (always-on), dscp_readiness (0/1 gauge), dscp_active_callers (count); 3 tests
+- Sprint 346: Prometheus dscp_inference_min/max_latency_ms + dscp_shard_min/max_latency_ms (conditional, inside if hist_latencies/shard_lats_sorted blocks); 2 tests
+- Sprint 347: GET /diagnostics adds spot_check_pass_rate (pass/(pass+fail) from ring buffer, null when no spot-checks) + active_tasks_pct (active_tasks/max_concurrent_tasks*100, null when max=0); 2 tests
+- Quality: 587 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -541,7 +547,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks/shard_count/inference_history_count/min_peers/inference_timeout_s/inference_p50_p99/shard_p50_p99)
-- `GET /metrics/prometheus` — 22+ gauges/counters; avg always-on; p50/p95/p99 (inference + shard) conditionals; live config gauges (min_peers, max_concurrent_tasks, price_per_gpu_second, inference_timeout_s)
+- `GET /metrics/prometheus` — 28+ gauges/counters; avg/shard_avg always-on; p50/p95/p99/min/max (inference + shard) conditionals; readiness + active_callers always-on; live config gauges (min_peers, max_concurrent_tasks, price_per_gpu_second, inference_timeout_s, rate_limit_enabled)
 - `GET /peers` — DHT peer list with routing_score + tracker diagnostics; ?min_vram=N, ?max_latency=MS, ?max_failures=N, ?min_reliability=R filters; ?sort=routing_score|vram|latency (default routing_score desc)
 - `GET /peers/summary` — compact swarm health: peer_count, avg_vram_free_gb, best/worst routing-score peer, degraded_count (?degraded_threshold=R default 0.8); registered before /{node_id}
 - `GET /peers/{node_id}` — single peer info + routing_score (404 if unknown)
@@ -561,7 +567,7 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /shard/history/by-model` — count + avg/p50/p95/p99/min/max/total latency grouped by model_name (?min_count=N, ?since=TS, ?sort=count|latency, ?model=SUBSTR, ?caller=SUBSTR; registered before /export)
 - `GET /shard/history/minimal` — lightweight poll: shard_id/caller_node_id/latency_ms/timestamp only (?limit=N, ?model=SUBSTR, ?caller=SUBSTR, ?since=TS; registered before /export)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first; ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filters)
-- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, inference avg+p95 + shard avg+p95, min_peers, rate_limit_enabled, rate_limit_max, active_callers, inference_timeout_s)
+- `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, inference avg/p50/p95/p99/min/max + shard avg/p50/p95/p99/min/max, min_peers, rate_limit_enabled, rate_limit_max, active_callers, inference_timeout_s, spot_check_pass_rate, active_tasks_pct)
 - `GET /diagnostics/minimal` — low-overhead snapshot (readiness, active_tasks, peer_count, min_peers, network_ready, node_id, shard_count, inference_history_count — no DB/ring-buffer scans)
 - `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready, swarm_avg latency/reliability, min/max_reliability_peer, total_inference_jobs, total_shards_served, inference_p95_latency_ms, shard_p95_latency_ms
 - `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, ?caller=SUBSTR, ?min_latency=MS, ?max_latency=MS, ?sort=newest|oldest|latency_asc|latency_desc)
@@ -677,6 +683,10 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /inference/history/by-model ?model=SUBSTR`: substring filters model names before grouping — effectively shows only matching model rows in the by-model output. Echoes `model_filter` in response.
 - `/shard/history/minimal` and `/inference/history/minimal`: now accept `?model=`, `?caller=`, `?since=` (Sprint 338); both CLI `--minimal` blocks wire all three flags; filter applied before the `cap` limit.
 - `GET /inference/stats` now accepts `?caller=` + `?since=` in addition to `?model=` (Sprint 333); all three echoed in response as `model_filter`/`caller_filter`/`since`.
+- CLI export blocks (`--export`): wire `?model=`, `?caller=`, `?since=` filters via `exp_params` dict (Sprint 343); `params=None` when dict is empty to avoid empty query string.
+- Prometheus conditional blocks: `if hist_latencies:` — already sorted list; `[0]` = min, `[-1]` = max (Sprint 346). Both always-on (avg, shard_avg, readiness, active_callers) and conditional (p50/p95/p99/min/max) gauges coexist.
+- `GET /diagnostics spot_check_pass_rate`: counts `spot_check == "pass"` and `"fail"` from ring buffer; None when sc_total == 0. Ignores unchecked entries (no spot_check field).
+- `GET /diagnostics active_tasks_pct`: `round(active_tasks / max_concurrent_tasks * 100, 1)` when max_concurrent_tasks > 0; None when max = 0 (unlimited mode).
 
 ## Compaction Rules
 When compacting, always preserve: full list of modified files, failing test output,
