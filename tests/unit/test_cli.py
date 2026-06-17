@@ -452,6 +452,20 @@ def test_shard_stats_prints_result():
     assert "120.5" in out
 
 
+def test_shard_stats_by_layer_flag():
+    data = {
+        "ranges": 1,
+        "rows": [{"layer_start": 0, "layer_end": 11, "count": 3, "avg_latency_ms": 50.0, "p95_latency_ms": 70.0}],
+    }
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        out, _ = _run("shard-stats", "--by-layer")
+    assert "range" in out
+    assert "0-11" in out
+    assert "3" in out
+    url = mock_get.call_args[0][0]
+    assert "/shard/stats/by-layer" in url
+
+
 def test_history_export_prints_ndjson():
     import json as _json
 

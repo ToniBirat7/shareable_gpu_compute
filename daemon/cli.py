@@ -174,6 +174,20 @@ def _peer_evict(args: argparse.Namespace) -> None:
 
 
 def _shard_stats(args: argparse.Namespace) -> None:
+    if getattr(args, "by_layer", False):
+        try:
+            data = httpx.get(f"{_base(args)}/shard/stats/by-layer", timeout=_TIMEOUT).raise_for_status().json()
+        except Exception as exc:
+            _die(str(exc))
+        rows = data.get("rows", [])
+        print(f"shard stats by layer: {data['ranges']} range(s)")
+        for r in rows:
+            ls = r.get("layer_start")
+            le = r.get("layer_end")
+            avg = f"{r['avg_latency_ms']:.1f} ms" if r["avg_latency_ms"] is not None else "—"
+            p95 = f"{r['p95_latency_ms']:.1f} ms" if r.get("p95_latency_ms") is not None else "—"
+            print(f"  layers {ls}-{le}:  {r['count']:>4} shard(s)  avg={avg}  p95={p95}")
+        return
     try:
         data = httpx.get(f"{_base(args)}/shard/stats", timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
@@ -786,7 +800,8 @@ def main() -> None:
         help="One or more key=value pairs: max_requests_per_minute, max_concurrent_tasks, min_peers, log_level",
     )
 
-    sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
+    p_shard_stats = sub.add_parser("shard-stats", help="Show shard execution stats (when acting as pipeline worker)")
+    p_shard_stats.add_argument("--by-layer", action="store_true", dest="by_layer", help="Show shard counts grouped by layer range")
     p_infer_stats = sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
     p_infer_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
     p_infer_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
