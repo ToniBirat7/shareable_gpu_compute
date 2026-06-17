@@ -2673,6 +2673,30 @@ async def test_diagnostics_shard_p95_none_when_empty(client):
 # ── Sprint 167: GET /tracker/scores swarm_avg_latency_ms + swarm_avg_reliability
 
 
+# ── Sprint 169: GET /inference/history ?sort= ─────────────────────────────────
+
+
+async def test_inference_history_sort_latency_asc(client):
+    """GET /inference/history?sort=latency_asc returns jobs sorted by latency ascending."""
+    from daemon.api.server import _state
+
+    _state.inference_history.extend([
+        {"model_name": "m", "latency_ms": 300.0},
+        {"model_name": "m", "latency_ms": 50.0},
+        {"model_name": "m", "latency_ms": 150.0},
+    ])
+    resp = await client.get("/inference/history", params={"sort": "latency_asc", "limit": 10})
+    assert resp.status_code == 200
+    lats = [j["latency_ms"] for j in resp.json()["jobs"]]
+    assert lats == sorted(lats)
+
+
+async def test_inference_history_sort_invalid(client):
+    """GET /inference/history?sort=invalid returns 422."""
+    resp = await client.get("/inference/history", params={"sort": "bad"})
+    assert resp.status_code == 422
+
+
 async def test_tracker_scores_swarm_avg_fields(client):
     """GET /tracker/scores includes swarm_avg_latency_ms and swarm_avg_reliability."""
     from daemon.api.server import _state

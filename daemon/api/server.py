@@ -926,12 +926,15 @@ def create_app() -> FastAPI:
         caller: str | None = None,
         min_latency: float | None = None,
         max_latency: float | None = None,
+        sort: str = "newest",
     ) -> dict[str, Any]:
-        """Return recent completed inference jobs (newest first, max 100).
+        """Return recent completed inference jobs. Default: newest first.
         Filters: ?model=SUBSTR, ?since=<unix_ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR,
-        ?caller=SUBSTR, ?min_latency=MS, ?max_latency=MS."""
+        ?caller=SUBSTR, ?min_latency=MS, ?max_latency=MS. ?sort=newest|oldest|latency_asc|latency_desc."""
         if status is not None and status not in ("passed", "failed", "unchecked"):
             raise HTTPException(status_code=422, detail="status must be one of: passed, failed, unchecked")
+        if sort not in ("newest", "oldest", "latency_asc", "latency_desc"):
+            raise HTTPException(status_code=422, detail="sort must be one of: newest, oldest, latency_asc, latency_desc")
         jobs = list(_state.inference_history)
         if model is not None:
             jobs = [j for j in jobs if model.lower() in (j.get("model_name") or "").lower()]
@@ -952,7 +955,15 @@ def create_app() -> FastAPI:
         if max_latency is not None:
             jobs = [j for j in jobs if j.get("latency_ms") is not None and j["latency_ms"] <= max_latency]
         cap = min(max(1, limit), 100)
-        rows = list(reversed(jobs))[:cap]
+        if sort == "newest":
+            jobs = list(reversed(jobs))
+        elif sort == "oldest":
+            pass  # already oldest-first from deque iteration
+        elif sort == "latency_asc":
+            jobs = sorted(jobs, key=lambda j: j.get("latency_ms") or 0.0)
+        elif sort == "latency_desc":
+            jobs = sorted(jobs, key=lambda j: j.get("latency_ms") or 0.0, reverse=True)
+        rows = jobs[:cap]
         return {"count": len(rows), "jobs": rows}
 
     @app.get("/inference/history/by-hour")
