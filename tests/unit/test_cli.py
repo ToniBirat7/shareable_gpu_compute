@@ -1423,3 +1423,13 @@ def test_shard_history_by_model_passes_model_filter():
         _run("shard-history", "--by-model", "--model", "llama")
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("model") == "llama"
+
+
+def test_shard_stats_by_layer_shows_p50():
+    rows = [{"layer_start": 0, "layer_end": 11, "count": 5,
+             "avg_latency_ms": 10.0, "p50_latency_ms": 9.5, "p95_latency_ms": 18.0,
+             "p99_latency_ms": 20.0, "min_latency_ms": 5.0, "max_latency_ms": 22.0,
+             "total_latency_ms": 50.0}]
+    with patch("httpx.get", return_value=_mock_response({"ranges": 1, "rows": rows})):
+        out, _ = _run("shard-stats", "--by-layer")
+    assert "p50=9.5 ms" in out
