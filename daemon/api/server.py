@@ -1899,15 +1899,20 @@ def create_app() -> FastAPI:
         for j in jobs:
             jmodel = j.get("model_name") or j.get("model") or "unknown"
             jcaller = j.get("caller_node_id") or "anonymous"
+            jsc = j.get("spot_check_passed")
             for nid in (j.get("node_path") or []):
                 key = nid or "unknown"
                 if key not in node_map:
-                    node_map[key] = {"node_id": key, "count": 0, "latencies": [], "models": {}, "callers": {}}
+                    node_map[key] = {"node_id": key, "count": 0, "latencies": [], "models": {}, "callers": {}, "sc_total": 0, "sc_passed": 0}
                 node_map[key]["count"] += 1
                 if "latency_ms" in j:
                     node_map[key]["latencies"].append(j["latency_ms"])
                 node_map[key]["models"][jmodel] = node_map[key]["models"].get(jmodel, 0) + 1
                 node_map[key]["callers"][jcaller] = node_map[key]["callers"].get(jcaller, 0) + 1
+                if jsc is not None:
+                    node_map[key]["sc_total"] += 1
+                    if jsc is True:
+                        node_map[key]["sc_passed"] += 1
         total_count = sum(e["count"] for e in node_map.values())
         rows = []
         for entry in node_map.values():
@@ -1917,6 +1922,7 @@ def create_app() -> FastAPI:
             _n = len(lats)
             tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
             tc = max(entry["callers"], key=lambda c: entry["callers"][c]) if entry["callers"] else None
+            sc_total = entry["sc_total"]
             rows.append({
                 "node_id": entry["node_id"],
                 "count": entry["count"],
@@ -1930,6 +1936,8 @@ def create_app() -> FastAPI:
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
+                "spot_check_count": sc_total,
+                "spot_check_pass_rate": round(entry["sc_passed"] / sc_total, 4) if sc_total else None,
             })
         if sort == "latency":
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
@@ -2307,15 +2315,20 @@ def create_app() -> FastAPI:
         for j in jobs:
             jmodel = j.get("model_name") or j.get("model") or "unknown"
             jcaller = j.get("caller_node_id") or "anonymous"
+            jsc = j.get("spot_check_passed")
             for nid in (j.get("node_path") or []):
                 nid = nid or "unknown"
                 if nid not in node_map:
-                    node_map[nid] = {"node_id": nid, "count": 0, "latencies": [], "models": {}, "callers": {}}
+                    node_map[nid] = {"node_id": nid, "count": 0, "latencies": [], "models": {}, "callers": {}, "sc_total": 0, "sc_passed": 0}
                 node_map[nid]["count"] += 1
                 if "latency_ms" in j:
                     node_map[nid]["latencies"].append(j["latency_ms"])
                 node_map[nid]["models"][jmodel] = node_map[nid]["models"].get(jmodel, 0) + 1
                 node_map[nid]["callers"][jcaller] = node_map[nid]["callers"].get(jcaller, 0) + 1
+                if jsc is not None:
+                    node_map[nid]["sc_total"] += 1
+                    if jsc is True:
+                        node_map[nid]["sc_passed"] += 1
         total_count = sum(e["count"] for e in node_map.values())
         rows = []
         for entry in node_map.values():
@@ -2325,6 +2338,7 @@ def create_app() -> FastAPI:
             _n = len(lats)
             tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
             tc = max(entry["callers"], key=lambda c: entry["callers"][c]) if entry["callers"] else None
+            sc_total = entry["sc_total"]
             rows.append({
                 "node_id": entry["node_id"],
                 "count": entry["count"],
@@ -2338,6 +2352,8 @@ def create_app() -> FastAPI:
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
+                "spot_check_count": sc_total,
+                "spot_check_pass_rate": round(entry["sc_passed"] / sc_total, 4) if sc_total else None,
             })
         if sort == "latency":
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
