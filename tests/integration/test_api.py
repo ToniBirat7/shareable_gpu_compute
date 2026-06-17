@@ -4986,3 +4986,16 @@ async def test_shard_stats_summary_total_latency(client) -> None:
         _state.shard_history.append({"latency_ms": ms, "completed_at": 1.0})
     resp = await client.get("/shard/stats/summary")
     assert resp.json()["total_latency_ms"] == 60.0
+
+
+async def test_inference_history_by_status_since_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "spot_check_passed": True, "completed_at": 1000.0})
+    _state.inference_history.append({"latency_ms": 20.0, "spot_check_passed": True, "completed_at": 2000.0})
+
+    resp = await client.get("/inference/history/by-status", params={"since": 1500.0})
+    data = resp.json()
+    assert data["passed"] == 1
+    assert data["since"] == 1500.0
+    assert data["unchecked"] == 0

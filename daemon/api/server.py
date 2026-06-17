@@ -1754,14 +1754,18 @@ def create_app() -> FastAPI:
         return {"callers": len(rows), "rows": rows, "since": since}
 
     @app.get("/inference/history/by-status")
-    async def inference_history_by_status() -> dict[str, Any]:
-        """Count ring buffer jobs grouped by spot-check status (passed/failed/unchecked), with avg latency per bucket."""
+    async def inference_history_by_status(since: float | None = None) -> dict[str, Any]:
+        """Count ring buffer jobs grouped by spot-check status (passed/failed/unchecked), with avg latency per bucket.
+        ?since=TS filters to jobs completed >= TS."""
+        jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
         buckets: dict[str, dict[str, Any]] = {
             "passed": {"count": 0, "latencies": []},
             "failed": {"count": 0, "latencies": []},
             "unchecked": {"count": 0, "latencies": []},
         }
-        for j in _state.inference_history:
+        for j in jobs:
             v = j.get("spot_check_passed")
             key = "passed" if v is True else "failed" if v is False else "unchecked"
             buckets[key]["count"] += 1
@@ -1814,6 +1818,7 @@ def create_app() -> FastAPI:
             "total_latency_ms_passed": _bucket_total(buckets["passed"]["latencies"]),
             "total_latency_ms_failed": _bucket_total(buckets["failed"]["latencies"]),
             "total_latency_ms_unchecked": _bucket_total(buckets["unchecked"]["latencies"]),
+            "since": since,
         }
 
     @app.get("/inference/history/minimal")
