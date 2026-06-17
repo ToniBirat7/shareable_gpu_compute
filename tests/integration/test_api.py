@@ -2087,6 +2087,24 @@ async def test_inference_history_by_node_empty(client):
     assert data["rows"] == []
 
 
+# ── Sprint 126: by-node ?min_count= filter ────────────────────────────────────
+
+
+async def test_inference_history_by_node_min_count_filter(client):
+    """GET /inference/history/by-node?min_count=2 suppresses nodes with fewer than 2 jobs."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "node_path": ["heavy-node", "heavy-node"], "latency_ms": 100.0})
+    _state.inference_history.append({"job_id": "j2", "node_path": ["heavy-node"], "latency_ms": 80.0})
+    _state.inference_history.append({"job_id": "j3", "node_path": ["light-node"], "latency_ms": 50.0})
+
+    resp = await client.get("/inference/history/by-node", params={"min_count": 2})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["nodes"] == 1
+    assert data["rows"][0]["node_id"] == "heavy-node"
+
+
 # ── Sprint 107: GET /peers ?max_latency= filter ───────────────────────────────
 
 

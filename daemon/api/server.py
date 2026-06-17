@@ -626,8 +626,9 @@ def create_app() -> FastAPI:
         return {"buckets": len(result), "hours": result}
 
     @app.get("/shard/history/by-caller")
-    async def shard_history_by_caller() -> dict[str, Any]:
-        """Group shard ring buffer by caller_node_id (count + avg/p95 latency). Sorted by count desc."""
+    async def shard_history_by_caller(min_count: int | None = None) -> dict[str, Any]:
+        """Group shard ring buffer by caller_node_id (count + avg/p95 latency). Sorted by count desc.
+        ?min_count=N suppresses callers with fewer than N shards."""
         caller_map: dict[str, dict[str, Any]] = {}
         for s in _state.shard_history:
             cid = s.get("caller_node_id") or "unknown"
@@ -638,6 +639,8 @@ def create_app() -> FastAPI:
                 caller_map[cid]["latencies"].append(s["latency_ms"])
         rows = []
         for entry in caller_map.values():
+            if min_count is not None and entry["count"] < min_count:
+                continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
             rows.append({
@@ -914,8 +917,9 @@ def create_app() -> FastAPI:
         return {"models": len(rows), "rows": rows}
 
     @app.get("/inference/history/by-node")
-    async def inference_history_by_node() -> dict[str, Any]:
-        """Group ring buffer jobs by pipeline node_id (from node_path list). Count + avg latency per node."""
+    async def inference_history_by_node(min_count: int | None = None) -> dict[str, Any]:
+        """Group ring buffer jobs by pipeline node_id (from node_path list). Count + avg latency per node.
+        ?min_count=N suppresses nodes with fewer than N jobs."""
         node_map: dict[str, dict[str, Any]] = {}
         for j in _state.inference_history:
             for nid in (j.get("node_path") or []):
@@ -927,6 +931,8 @@ def create_app() -> FastAPI:
                     node_map[nid]["latencies"].append(j["latency_ms"])
         rows = []
         for entry in node_map.values():
+            if min_count is not None and entry["count"] < min_count:
+                continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
             rows.append({
