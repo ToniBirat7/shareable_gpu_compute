@@ -815,6 +815,7 @@ async def test_shard_stats_initially_zero(client):
     assert data["avg_latency_ms"] is None
     assert data["recent_avg_latency_ms"] is None
     assert data["recent_p95_latency_ms"] is None
+    assert data["recent_p99_latency_ms"] is None
     assert data["recent_window"] == 0
 
 
@@ -833,6 +834,24 @@ async def test_shard_stats_counts_after_manual_increment(client):
     assert data["recent_avg_latency_ms"] == 100.0
     assert data["recent_window"] == 2
     assert data["recent_p95_latency_ms"] is not None
+    assert data["recent_p99_latency_ms"] is not None
+
+
+# ── Sprint 117: GET /shard/stats adds recent_p99_latency_ms ─────────────────
+
+
+async def test_shard_stats_p99_with_ring_buffer(client):
+    """GET /shard/stats recent_p99_latency_ms computed from ring buffer."""
+    from daemon.api.server import _state
+
+    for i in range(10):
+        _state.shard_history.append({"shard_id": f"s{i}", "latency_ms": float((i + 1) * 10)})
+
+    resp = await client.get("/shard/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["recent_p99_latency_ms"] is not None
+    assert data["recent_p99_latency_ms"] >= 90.0
 
 
 # ── Sprint 42: GET /rate-limit/status ───────────────────────────────────────

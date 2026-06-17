@@ -448,10 +448,14 @@ def create_app() -> FastAPI:
             ]
         if shard_lats_sorted:
             shard_p95 = shard_lats_sorted[min(int(_sn * 0.95), _sn - 1)]
+            shard_p99 = shard_lats_sorted[min(int(_sn * 0.99), _sn - 1)]
             lines += [
                 "# HELP dscp_shard_p95_latency_ms 95th-percentile shard execution latency (ring buffer)",
                 "# TYPE dscp_shard_p95_latency_ms gauge",
                 f"dscp_shard_p95_latency_ms {round(shard_p95, 1)}",
+                "# HELP dscp_shard_p99_latency_ms 99th-percentile shard execution latency (ring buffer)",
+                "# TYPE dscp_shard_p99_latency_ms gauge",
+                f"dscp_shard_p99_latency_ms {round(shard_p99, 1)}",
             ]
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
@@ -569,12 +573,14 @@ def create_app() -> FastAPI:
         _n = len(recent)
         recent_avg = round(sum(recent) / _n, 1) if _n else None
         p95 = round(recent[min(int(_n * 0.95), _n - 1)], 1) if _n else None
+        p99 = round(recent[min(int(_n * 0.99), _n - 1)], 1) if _n else None
         return {
             "total_shards_served": _state.shard_count,
             "avg_latency_ms": avg,
             "total_latency_ms": round(_state.shard_total_latency_ms, 1),
             "recent_avg_latency_ms": recent_avg,
             "recent_p95_latency_ms": p95,
+            "recent_p99_latency_ms": p99,
             "recent_window": _n,
         }
 
