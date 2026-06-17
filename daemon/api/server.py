@@ -306,6 +306,7 @@ def create_app() -> FastAPI:
         shard_count: int
         inference_history_count: int
         avg_inference_latency_ms: float | None
+        inference_p99_latency_ms: float | None
         shard_avg_latency_ms: float | None
         inference_timeout_s: float
         tracker_node_count: int
@@ -316,8 +317,10 @@ def create_app() -> FastAPI:
     async def health(cfg: Settings = Depends(get_settings)) -> HealthResponse:
         peer_count = len(_state.dht.get_visible_maddrs()) if _state.dht else 0
         tracker_count = len(_state.dispatcher.tracker.dump()) if _state.dispatcher else 0
-        infer_lats = [j["latency_ms"] for j in _state.inference_history if "latency_ms" in j]
-        avg_infer = round(sum(infer_lats) / len(infer_lats), 1) if infer_lats else None
+        infer_lats = sorted(j["latency_ms"] for j in _state.inference_history if "latency_ms" in j)
+        _il = len(infer_lats)
+        avg_infer = round(sum(infer_lats) / _il, 1) if _il else None
+        infer_p99 = round(infer_lats[min(int(_il * 0.99), _il - 1)], 1) if _il else None
         shard_lats = [s["latency_ms"] for s in _state.shard_history if "latency_ms" in s]
         shard_avg = round(sum(shard_lats) / len(shard_lats), 1) if shard_lats else None
         return HealthResponse(
@@ -333,6 +336,7 @@ def create_app() -> FastAPI:
             shard_count=_state.shard_count,
             inference_history_count=len(_state.inference_history),
             avg_inference_latency_ms=avg_infer,
+            inference_p99_latency_ms=infer_p99,
             shard_avg_latency_ms=shard_avg,
             inference_timeout_s=_state.inference_timeout_s,
             tracker_node_count=tracker_count,

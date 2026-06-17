@@ -31,6 +31,8 @@ interface Health {
   model_loaded: boolean;
   shard_count: number;
   inference_history_count: number;
+  avg_inference_latency_ms: number | null;
+  inference_p99_latency_ms: number | null;
   shard_avg_latency_ms: number | null;
   inference_timeout_s: number;
   tracker_node_count: number;
