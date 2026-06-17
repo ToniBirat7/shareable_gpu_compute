@@ -524,10 +524,17 @@ def _history(args: argparse.Namespace) -> None:
         return
     if getattr(args, "minimal", False):
         try:
+            min_params: dict[str, Any] = {"limit": args.limit}
+            if getattr(args, "model", None) is not None:
+                min_params["model"] = args.model
+            if getattr(args, "caller", None) is not None:
+                min_params["caller"] = args.caller
+            if getattr(args, "since", None) is not None:
+                min_params["since"] = args.since
             data = (
                 httpx.get(
                     f"{_base(args)}/inference/history/minimal",
-                    params={"limit": args.limit},
+                    params=min_params or None,
                     timeout=_TIMEOUT,
                 )
                 .raise_for_status()
@@ -937,7 +944,14 @@ def _infer_stats(args: argparse.Namespace) -> None:
 def _shard_history(args: argparse.Namespace) -> None:
     if getattr(args, "minimal", False):
         try:
-            data = httpx.get(f"{_base(args)}/shard/history/minimal", params={"limit": args.limit}, timeout=_TIMEOUT).raise_for_status().json()
+            sh_min_params: dict[str, Any] = {"limit": args.limit}
+            if getattr(args, "model", None) is not None:
+                sh_min_params["model"] = args.model
+            if getattr(args, "caller", None) is not None:
+                sh_min_params["caller"] = args.caller
+            if getattr(args, "since", None) is not None:
+                sh_min_params["since"] = args.since
+            data = httpx.get(f"{_base(args)}/shard/history/minimal", params=sh_min_params or None, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
             _die(str(exc))
         shards = data.get("shards", [])

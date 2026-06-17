@@ -1669,3 +1669,25 @@ def test_shard_stats_by_layer_passes_model_and_caller():
     passed_params = mock_get.call_args[1].get("params") or {}
     assert passed_params.get("model") == "tinyllama"
     assert passed_params.get("caller") == "caller-a"
+
+
+def test_shard_history_minimal_passes_model_caller_since():
+    with patch("httpx.get", return_value=_mock_response(
+        {"count": 1, "shards": [], "model_filter": "tinyllama", "caller_filter": "c-a", "since": 100.0}
+    )) as mock_get:
+        _run("shard-history", "--minimal", "--model", "tinyllama", "--caller", "c-a", "--since", "100.0")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "tinyllama"
+    assert passed_params.get("caller") == "c-a"
+    assert passed_params.get("since") == 100.0
+
+
+def test_history_minimal_passes_model_caller_since():
+    with patch("httpx.get", return_value=_mock_response(
+        {"count": 1, "jobs": [], "model_filter": "tinyllama", "caller_filter": "node-x", "since": 200.0}
+    )) as mock_get:
+        _run("history", "--minimal", "--model", "tinyllama", "--caller", "node-x", "--since", "200.0")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "tinyllama"
+    assert passed_params.get("caller") == "node-x"
+    assert passed_params.get("since") == 200.0

@@ -5682,3 +5682,33 @@ async def test_inference_history_export_caller_filter(client) -> None:
     assert len(lines) == 1
     import json as _json
     assert _json.loads(lines[0])["caller_node_id"] == "caller-a"
+
+
+@pytest.mark.asyncio
+async def test_shard_history_minimal_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "c-a", "model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"shard_id": "s2", "caller_node_id": "c-b", "model_name": "llama-2", "latency_ms": 20.0, "completed_at": 2.0})
+
+    resp = await client.get("/shard/history/minimal?model=tinyllama")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["model_filter"] == "tinyllama"
+    assert data["count"] == 1
+    assert data["shards"][0]["shard_id"] == "s1"
+
+
+@pytest.mark.asyncio
+async def test_inference_history_minimal_caller_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "j1", "caller_node_id": "node-x", "model": "tinyllama", "latency_ms": 5.0, "timestamp": 1.0})
+    _state.inference_history.append({"job_id": "j2", "caller_node_id": "node-y", "model": "llama-2", "latency_ms": 8.0, "timestamp": 2.0})
+
+    resp = await client.get("/inference/history/minimal?caller=node-x")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["caller_filter"] == "node-x"
+    assert data["count"] == 1
+    assert data["jobs"][0]["job_id"] == "j1"

@@ -951,11 +951,25 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/shard/history/minimal")
-    async def shard_history_minimal(limit: int = 20) -> dict[str, Any]:
+    async def shard_history_minimal(
+        limit: int = 20,
+        model: str | None = None,
+        caller: str | None = None,
+        since: float | None = None,
+    ) -> dict[str, Any]:
         """Lightweight shard list: shard_id, caller_node_id, latency_ms, timestamp only."""
         cap = min(max(1, limit), 50)
+        shards = list(_state.shard_history)
+        if since is not None:
+            shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            shards = [s for s in shards if model_lower in (s.get("model_name") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            shards = [s for s in shards if caller_lower in (s.get("caller_node_id") or "").lower()]
         rows = []
-        for s in reversed(list(_state.shard_history)):
+        for s in reversed(shards):
             rows.append({
                 "shard_id": s.get("shard_id"),
                 "caller_node_id": s.get("caller_node_id"),
@@ -964,7 +978,7 @@ def create_app() -> FastAPI:
             })
             if len(rows) >= cap:
                 break
-        return {"count": len(rows), "shards": rows}
+        return {"count": len(rows), "shards": rows, "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/shard/history/export")
     async def shard_history_export(
@@ -2115,11 +2129,25 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/inference/history/minimal")
-    async def inference_history_minimal(limit: int = 20) -> dict[str, Any]:
+    async def inference_history_minimal(
+        limit: int = 20,
+        model: str | None = None,
+        caller: str | None = None,
+        since: float | None = None,
+    ) -> dict[str, Any]:
         """Lightweight job list: job_id, model, status, latency_ms, timestamp only."""
         cap = min(max(1, limit), 100)
+        jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            jobs = [j for j in jobs if model_lower in (j.get("model_name") or j.get("model") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         rows = []
-        for j in reversed(list(_state.inference_history)):
+        for j in reversed(jobs):
             rows.append({
                 "job_id": j.get("job_id"),
                 "model": j.get("model"),
@@ -2129,7 +2157,7 @@ def create_app() -> FastAPI:
             })
             if len(rows) >= cap:
                 break
-        return {"count": len(rows), "jobs": rows}
+        return {"count": len(rows), "jobs": rows, "model_filter": model, "caller_filter": caller, "since": since}
 
     @app.get("/inference/history/export")
     async def inference_history_export(
