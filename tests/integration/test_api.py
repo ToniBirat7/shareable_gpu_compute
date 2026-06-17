@@ -5802,3 +5802,36 @@ async def test_shard_stats_model_filter_scopes_recent(client) -> None:
     assert data["model_filter"] == "tinyllama"
     assert data["recent_window"] == 1
     assert data["recent_avg_latency_ms"] == 10.0
+
+
+@pytest.mark.asyncio
+async def test_prometheus_shard_avg_latency_gauge(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"latency_ms": 20.0, "completed_at": 1.0})
+    _state.shard_history.append({"latency_ms": 40.0, "completed_at": 2.0})
+
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    assert "dscp_shard_avg_latency_ms 30.0" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_prometheus_readiness_gauge(client) -> None:
+    from daemon.api.server import _state
+
+    _state.readiness = "ready"
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    assert "dscp_readiness 1" in resp.text
+
+    _state.readiness = "not_ready"
+    resp2 = await client.get("/metrics/prometheus")
+    assert "dscp_readiness 0" in resp2.text
+
+
+@pytest.mark.asyncio
+async def test_prometheus_active_callers_gauge(client) -> None:
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    assert "dscp_active_callers" in resp.text

@@ -475,8 +475,11 @@ def create_app() -> FastAPI:
         _n = len(hist_latencies)
         avg_latency = round(sum(hist_latencies) / _n, 1) if _n else 0.0
         rl_enabled_int = 1 if _state.rate_limiter is not None else 0
+        readiness_int = 1 if _state.readiness == "ready" else 0
+        active_callers_count = len(_state.rate_limiter.all_callers()) if _state.rate_limiter is not None else 0
         shard_lats_sorted = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
         _sn = len(shard_lats_sorted)
+        shard_avg_latency = round(sum(shard_lats_sorted) / _sn, 1) if _sn else 0.0
         lines += [
             "# HELP dscp_min_peers Live min_peers config value",
             "# TYPE dscp_min_peers gauge",
@@ -493,9 +496,18 @@ def create_app() -> FastAPI:
             "# HELP dscp_rate_limit_enabled 1 if rate limiting is active, 0 if disabled",
             "# TYPE dscp_rate_limit_enabled gauge",
             f"dscp_rate_limit_enabled {rl_enabled_int}",
+            "# HELP dscp_readiness 1 if node is ready (model loaded + peers met), 0 otherwise",
+            "# TYPE dscp_readiness gauge",
+            f"dscp_readiness {readiness_int}",
+            "# HELP dscp_active_callers Active callers tracked by rate limiter (0 when rate limiting disabled)",
+            "# TYPE dscp_active_callers gauge",
+            f"dscp_active_callers {active_callers_count}",
             "# HELP dscp_inference_avg_latency_ms Mean inference latency over ring buffer (0 when empty)",
             "# TYPE dscp_inference_avg_latency_ms gauge",
             f"dscp_inference_avg_latency_ms {avg_latency}",
+            "# HELP dscp_shard_avg_latency_ms Mean shard execution latency over ring buffer (0 when empty)",
+            "# TYPE dscp_shard_avg_latency_ms gauge",
+            f"dscp_shard_avg_latency_ms {shard_avg_latency}",
             "# HELP dscp_shard_history_count Shards in the shard ring buffer",
             "# TYPE dscp_shard_history_count gauge",
             f"dscp_shard_history_count {len(_state.shard_history)}",
