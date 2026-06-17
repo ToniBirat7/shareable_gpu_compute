@@ -2748,6 +2748,18 @@ async def test_prometheus_price_per_gpu_second_gauge(client):
     assert "0.0025" in text
 
 
+async def test_prometheus_inference_timeout_s_gauge(client):
+    """GET /metrics/prometheus includes dscp_inference_timeout_s gauge."""
+    from daemon.api.server import _state
+
+    _state.inference_timeout_s = 45.0
+    resp = await client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    text = resp.text
+    assert "dscp_inference_timeout_s" in text
+    assert "45.0" in text
+
+
 async def test_tracker_scores_swarm_avg_fields(client):
     """GET /tracker/scores includes swarm_avg_latency_ms and swarm_avg_reliability."""
     from daemon.api.server import _state
