@@ -2661,6 +2661,47 @@ async def test_diagnostics_shard_p95_none_when_empty(client):
     assert data["shard_p95_latency_ms"] is None
 
 
+# ── Sprint 164: POST /peers/refresh returns previous_count ───────────────────
+
+
+async def test_peers_refresh_no_dht_returns_previous_count(client):
+    """POST /peers/refresh returns previous_count=0 when no DHT."""
+    from daemon.api.server import _state
+
+    orig_dht = _state.dht
+    _state.dht = None
+    try:
+        resp = await client.post("/peers/refresh")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "previous_count" in data
+        assert data["previous_count"] == 0
+        assert data["peers_updated"] is False
+    finally:
+        _state.dht = orig_dht
+
+
+async def test_peers_refresh_tracks_previous_count(client):
+    """POST /peers/refresh returns the count before the refresh as previous_count."""
+    from daemon.api.server import _state
+
+    _state.remote_peers = [{"node_id": "old", "api_url": "http://x:8000"}]
+    orig_dht = _state.dht
+    _state.dht = MagicMock()
+    try:
+        with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[
+            {"node_id": "new1", "api_url": "http://a:8000"},
+            {"node_id": "new2", "api_url": "http://b:8000"},
+        ])):
+            resp = await client.post("/peers/refresh")
+    finally:
+        _state.dht = orig_dht
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["previous_count"] == 1
+    assert data["count"] == 2
+
+
 async def test_rate_limit_status_disabled_includes_window(client):
     """GET /rate-limit/status returns window_seconds=60 even when rate limiting disabled."""
     from daemon.api.server import _state

@@ -1096,7 +1096,8 @@ def create_app() -> FastAPI:
     async def peers_refresh(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Force an immediate DHT peer discovery — does not wait for the 30s background loop."""
         if _state.dht is None:
-            return {"count": 0, "peers_updated": False}
+            return {"count": 0, "previous_count": 0, "peers_updated": False}
+        previous_count = len(_state.remote_peers)
         discovered = await discover_peers(
             _state.dht,
             trusted_peers=cfg.trusted_peers or None,
@@ -1105,7 +1106,7 @@ def create_app() -> FastAPI:
         _state.remote_peers = [
             p for p in discovered if p.get("node_id") != cfg.node_id and p.get("api_url")
         ]
-        return {"count": len(_state.remote_peers), "peers_updated": True}
+        return {"count": len(_state.remote_peers), "previous_count": previous_count, "peers_updated": True}
 
     @app.get("/models")
     async def models(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
