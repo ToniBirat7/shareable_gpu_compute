@@ -1576,6 +1576,19 @@ async def test_version_git_commit_field(client):
     assert len(data["git_commit"]) > 0
 
 
+# ── Sprint 134: GET /version adds uptime_seconds ─────────────────────────────
+
+
+async def test_version_uptime_seconds(client):
+    """GET /version includes uptime_seconds (float, >= 0)."""
+    resp = await client.get("/version")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "uptime_seconds" in data
+    assert isinstance(data["uptime_seconds"], float)
+    assert data["uptime_seconds"] >= 0.0
+
+
 # ── Sprint 86: ?status= filter on GET /inference/history ────────────────────
 
 

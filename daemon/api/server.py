@@ -265,11 +265,13 @@ def create_app() -> FastAPI:
             ).strip()
         except Exception:
             git_commit = "unknown"
+        uptime = round(time.time() - _state.start_time, 2) if _state.start_time else 0.0
         return {
             "version": _VERSION,
             "python": _sys.version.split()[0],
             "git_commit": git_commit,
             "api_endpoints": len([r for r in app.routes if hasattr(r, "methods")]),
+            "uptime_seconds": uptime,
         }
 
     @app.get("/ready")

@@ -31,10 +31,12 @@ def _version(args: argparse.Namespace) -> None:
         data = httpx.get(f"{_base(args)}/version", timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
         _die(str(exc))
+    uptime = data.get("uptime_seconds")
     print(f"version       : {data['version']}")
     print(f"python        : {data.get('python', '?')}")
     print(f"git_commit    : {data.get('git_commit', '?')}")
     print(f"api_endpoints : {data.get('api_endpoints', '?')}")
+    print(f"uptime        : {f'{uptime:.1f}s' if uptime is not None else '—'}")
 
 
 def _status(args: argparse.Namespace) -> None:
