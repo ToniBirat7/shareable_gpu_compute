@@ -4591,3 +4591,16 @@ async def test_inference_stats_by_node_total_latency(client):
     assert resp.status_code == 200
     rows = resp.json()["rows"]
     assert rows[0]["total_latency_ms"] == 100.0
+
+
+# ── Sprint 252: GET /inference/stats/by-model adds total_latency_ms ──────────
+async def test_inference_stats_by_model_total_latency(client):
+    """GET /inference/stats/by-model includes total_latency_ms per model row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "t1", "latency_ms": 70.0, "completed_at": 1.0})
+    _state.inference_history.append({"model_name": "t1", "latency_ms": 30.0, "completed_at": 2.0})
+    resp = await client.get("/inference/stats/by-model")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert rows[0]["total_latency_ms"] == 100.0
