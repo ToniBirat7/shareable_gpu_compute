@@ -887,8 +887,9 @@ def create_app() -> FastAPI:
         return {"buckets": len(result), "hours": result}
 
     @app.get("/inference/history/by-model")
-    async def inference_history_by_model() -> dict[str, Any]:
-        """Group ring buffer jobs by model name (count + avg/p95 latency per model). Sorted by count desc."""
+    async def inference_history_by_model(min_count: int | None = None) -> dict[str, Any]:
+        """Group ring buffer jobs by model name (count + avg/p95 latency per model). Sorted by count desc.
+        ?min_count=N suppresses models with fewer than N jobs."""
         model_map: dict[str, dict[str, Any]] = {}
         for j in _state.inference_history:
             mname = j.get("model_name") or "unknown"
@@ -899,6 +900,8 @@ def create_app() -> FastAPI:
                 model_map[mname]["latencies"].append(j["latency_ms"])
         rows = []
         for entry in model_map.values():
+            if min_count is not None and entry["count"] < min_count:
+                continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
             rows.append({

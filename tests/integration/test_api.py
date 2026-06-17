@@ -1887,6 +1887,24 @@ async def test_inference_history_by_model_empty(client):
     assert data["rows"] == []
 
 
+# ── Sprint 124: by-model ?min_count= filter ───────────────────────────────────
+
+
+async def test_inference_history_by_model_min_count_filter(client):
+    """GET /inference/history/by-model?min_count=2 suppresses models with < 2 jobs."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"job_id": "a1", "model_name": "ModelA", "latency_ms": 100.0})
+    _state.inference_history.append({"job_id": "a2", "model_name": "ModelA", "latency_ms": 200.0})
+    _state.inference_history.append({"job_id": "b1", "model_name": "ModelB", "latency_ms": 50.0})
+
+    resp = await client.get("/inference/history/by-model", params={"min_count": 2})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["models"] == 1
+    assert data["rows"][0]["model"] == "ModelA"
+
+
 # ── Sprint 104: GET /shard/history ?layer_start= / ?layer_end= ───────────────
 
 
