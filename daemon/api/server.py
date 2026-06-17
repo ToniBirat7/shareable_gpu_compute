@@ -1332,8 +1332,23 @@ def create_app() -> FastAPI:
             shards = sorted(shards, key=lambda s: s.get("latency_ms") or 0.0)
         elif sort == "latency_desc":
             shards = sorted(shards, key=lambda s: s.get("latency_ms") or 0.0, reverse=True)
+        sh_model_counts: dict[str, int] = {}
+        sh_caller_counts: dict[str, int] = {}
+        for s in shards:
+            mn = s.get("model_name") or "unknown"
+            sh_model_counts[mn] = sh_model_counts.get(mn, 0) + 1
+            cid = s.get("caller_node_id") or "anonymous"
+            sh_caller_counts[cid] = sh_caller_counts.get(cid, 0) + 1
+        sh_top_model = max(sh_model_counts, key=lambda m: sh_model_counts[m]) if sh_model_counts else None
+        sh_top_caller = max(sh_caller_counts, key=lambda c: sh_caller_counts[c]) if sh_caller_counts else None
         rows = shards[:limit]
-        return {"count": len(rows), "total_in_buffer": len(_state.shard_history), "shards": rows}
+        return {
+            "count": len(rows),
+            "total_in_buffer": len(_state.shard_history),
+            "top_model": sh_top_model,
+            "top_caller": sh_top_caller,
+            "shards": rows,
+        }
 
     @app.get("/diagnostics/minimal")
     async def diagnostics_minimal(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
