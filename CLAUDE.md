@@ -305,14 +305,23 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 134: GET /version adds uptime_seconds; dscp version shows uptime; 1 test
 - Sprint 135: GET /shard/stats adds caller_count (distinct callers in ring buffer); dscp shard-stats shows it; 1 test
 - Quality: 274 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 136: CLAUDE.md docs update (Sprints 121-135), API surface + Gotchas updated
+- Sprint 137: GET /inference/stats adds total_latency_ms (sum); dscp infer-stats shows it; 1 test
+- Sprint 138: GET /health adds inference_timeout_s; NodeCard.tsx Health interface updated; 1 test
+- Sprint 139: GET /shard/stats adds recent_min_latency_ms + recent_max_latency_ms; dscp shard-stats shows both; 1 test
+- Sprint 140: GET /inference/history ?min_latency= / ?max_latency= filters; dscp history --min/max-latency; 2 tests
+- Sprint 141: GET /shard/history ?min_latency= / ?max_latency= filters; dscp shard-history --min/max-latency; 2 tests
+- Sprint 142: GET /inference/history/by-model adds min_latency_ms + max_latency_ms per row; 1 test
+- Sprint 143: GET /network/summary adds min_reliability_peer + max_reliability_peer (best/worst reliability node_id); dscp network shows both; 1 test
+- Quality: 283 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
-- Push 165+ local commits to origin/master (requires user approval)
+- Push 212 local commits to origin/master (requires user approval)
 - Real 2-node GPU integration test (set DSCP_GPU_TEST=1 with 2× RTX 3060)
 
 **API surface (complete):**
 - `GET /version` — machine-readable build info (version, python, git_commit, api_endpoints count, uptime_seconds)
-- `GET /health` — node info + readiness + hardware + shard_count + inference_history_count + avg_inference_latency_ms + shard_avg_latency_ms
+- `GET /health` — node info + readiness + hardware + shard_count + inference_history_count + avg_inference_latency_ms + shard_avg_latency_ms + inference_timeout_s
 - `GET /live` — liveness probe (always 200)
 - `GET /ready` — readiness probe (200 when model loaded + peers met)
 - `GET /metrics` — JSON metrics (GPU/CPU/RAM/credits/tasks/shard_count/inference_history_count)
@@ -328,22 +337,22 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `PATCH /config` — live-update max_requests_per_minute (ge=1), max_concurrent_tasks (ge=0), min_peers (ge=0), log_level, rate_limit_enabled, inference_timeout_s (gt=0)
 - `GET /credits` — ledger statement + by-caller breakdown
 - `GET /rate-limit/status` — slot usage per caller or all active callers
-- `GET /shard/stats` — total shards served + all-time avg + recent_avg/p95/p99 latency + recent_window + caller_count
-- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, ?layer_start=N, ?layer_end=N, newest first)
+- `GET /shard/stats` — total shards served + all-time avg + recent_avg/min/max/p95/p99 latency + recent_window + caller_count
+- `GET /shard/history` — ring buffer of last 50 shard executions (?limit=N, ?since=<ts>, ?caller=SUBSTR, ?layer_start=N, ?layer_end=N, ?min_latency=MS, ?max_latency=MS, newest first)
 - `GET /shard/history/by-caller` — count + avg/p95 latency grouped by caller_node_id (?min_count=N filter; sorted by count desc)
 - `GET /shard/history/by-hour` — time-series: count + avg + total_latency_ms per hour bucket (?hours=N window)
 - `GET /shard/history/export` — full shard ring buffer as NDJSON (oldest first)
 - `GET /diagnostics` — consolidated snapshot (version, uptime, readiness, tasks, peers, shards, latency avgs, min_peers, rate_limit_enabled, rate_limit_max, inference_timeout_s)
 - `GET /diagnostics/minimal` — low-overhead snapshot (readiness, active_tasks, peer_count, min_peers, network_ready, node_id — no DB/ring-buffer scans)
-- `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready, swarm_avg_latency_ms, swarm_avg_reliability, total_inference_jobs, total_shards_served
-- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, ?caller=SUBSTR, newest first)
+- `GET /network/summary` — swarm-centric snapshot: peers sorted by routing_score, best_peer, network_ready, swarm_avg latency/reliability, min/max_reliability_peer, total_inference_jobs, total_shards_served
+- `GET /inference/history` — ring buffer of last 100 completed jobs (?limit=N, ?model=SUBSTR, ?since=<ts>, ?status=passed|failed|unchecked, ?node_path=SUBSTR, ?caller=SUBSTR, ?min_latency=MS, ?max_latency=MS, newest first)
 - `GET /inference/history/by-hour` — time-series: job count + avg/p95/total latency per hour bucket; ?hours=N limits to last N hours
-- `GET /inference/history/by-model` — count + avg/p95 latency grouped by model name (?min_count=N filter; sorted by count desc)
+- `GET /inference/history/by-model` — count + avg/p95/min/max latency grouped by model name (?min_count=N filter; sorted by count desc)
 - `GET /inference/history/by-node` — count + avg latency grouped by pipeline node_id from node_path (?min_count=N filter; sorted by count desc)
 - `GET /inference/history/by-status` — count grouped by spot-check status (passed/failed/unchecked)
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
-- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95/p99, spot_check_pass_rate, jobs_by_model); ?model= scopes to model subset
+- `GET /inference/stats` — aggregate analytics (count, avg/p50/p95/p99/total latency, spot_check_pass_rate, jobs_by_model); ?model= scopes to model subset
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
 - `POST /shard` — raw layer execution (pipeline dispatch); records to shard_history
@@ -387,6 +396,10 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `dscp config-set` coerces values: `true`/`false` → bool, integer strings → int, float strings → float, else string; `inference_timeout_s=60.5` sends float correctly.
 - `GET /shard/stats caller_count`: distinct non-None caller_node_id values in ring buffer; resets when ring buffer clears.
 - `GET /peers ?max_failures=N`: keeps peers where tracker failures == 0 is fine, and peers with no tracker data (failures key missing) also pass since `p.get("failures") or 0` returns 0.
+- `GET /inference/history ?max_latency=N`: excludes jobs with no `latency_ms` key (None → not counted). `?min_latency=N` includes them as 0 via `(j.get("latency_ms") or 0.0)`.
+- `GET /inference/history/by-model` min/max latency: from the sorted latency list — `lats[0]` and `lats[-1]`. None when no latency data for that model.
+- `GET /network/summary` min/max_reliability_peer: None when no peers have tracker reliability data. min = worst (lowest reliability), max = best (highest).
+- `dscp config-set` type coercion order: bool check first ("true"/"false"), then int, then float, then string — ensures `rate_limit_enabled=true` sends bool not string.
 
 ## Compaction Rules
 When compacting, always preserve: full list of modified files, failing test output,
