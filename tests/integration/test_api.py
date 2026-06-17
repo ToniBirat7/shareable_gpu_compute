@@ -897,6 +897,23 @@ async def test_shard_stats_p99_with_ring_buffer(client):
     assert data["recent_p99_latency_ms"] >= 90.0
 
 
+# ── Sprint 135: shard_stats caller_count ─────────────────────────────────────
+
+
+async def test_shard_stats_caller_count(client):
+    """GET /shard/stats caller_count = distinct callers in ring buffer."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "nodeA", "latency_ms": 10.0})
+    _state.shard_history.append({"shard_id": "s2", "caller_node_id": "nodeA", "latency_ms": 20.0})
+    _state.shard_history.append({"shard_id": "s3", "caller_node_id": "nodeB", "latency_ms": 30.0})
+
+    resp = await client.get("/shard/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["caller_count"] == 2
+
+
 # ── Sprint 42: GET /rate-limit/status ───────────────────────────────────────
 
 

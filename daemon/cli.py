@@ -182,6 +182,7 @@ def _shard_stats(args: argparse.Namespace) -> None:
     p99 = data.get("recent_p99_latency_ms")
     window = data.get("recent_window", 0)
     print(f"shards served : {data.get('total_shards_served', 0)}")
+    print(f"caller count  : {data.get('caller_count', 0)}")
     print(f"avg latency   : {_fmt_latency(avg)}")
     print(f"recent avg    : {_fmt_latency(recent_avg)} (last {window} shards)")
     print(f"recent p95    : {_fmt_latency(p95)}")
