@@ -560,7 +560,7 @@ def create_app() -> FastAPI:
         if sort not in ("reliability", "latency", "failures"):
             raise HTTPException(status_code=422, detail="sort must be one of: reliability, latency, failures")
         if _state.dispatcher is None:
-            return {"count": 0, "nodes": []}
+            return {"count": 0, "nodes": [], "best_node": None, "worst_node": None}
         rows = _state.dispatcher.tracker.dump()
         if min_reliability is not None:
             rows = [r for r in rows if (r.get("reliability") or 0.0) >= min_reliability]
@@ -574,7 +574,10 @@ def create_app() -> FastAPI:
             rows = sorted(rows, key=lambda r: r.get("avg_latency_ms") or float("inf"))
         elif sort == "failures":
             rows = sorted(rows, key=lambda r: r.get("failures") or 0, reverse=True)
-        return {"count": len(rows), "nodes": rows}
+        rel_rows = [r for r in rows if r.get("reliability") is not None]
+        best_node = max(rel_rows, key=lambda r: r["reliability"])["node_id"] if rel_rows else None
+        worst_node = min(rel_rows, key=lambda r: r["reliability"])["node_id"] if rel_rows else None
+        return {"count": len(rows), "nodes": rows, "best_node": best_node, "worst_node": worst_node}
 
     @app.get("/shard/stats")
     async def shard_stats() -> dict[str, Any]:
@@ -944,16 +947,23 @@ def create_app() -> FastAPI:
         for j in _state.inference_history:
             mname = j.get("model_name") or "unknown"
             if mname not in model_map:
-                model_map[mname] = {"model": mname, "count": 0, "latencies": []}
+                model_map[mname] = {"model": mname, "count": 0, "latencies": [], "spot_checked": 0, "spot_passed": 0}
             model_map[mname]["count"] += 1
             if "latency_ms" in j:
                 model_map[mname]["latencies"].append(j["latency_ms"])
+            sc = j.get("spot_check")
+            if sc in ("pass", "fail"):
+                model_map[mname]["spot_checked"] += 1
+                if sc == "pass":
+                    model_map[mname]["spot_passed"] += 1
         rows = []
         for entry in model_map.values():
             if min_count is not None and entry["count"] < min_count:
                 continue
             lats = sorted(entry["latencies"])
             _n = len(lats)
+            sc_total = entry["spot_checked"]
+            pass_rate = round(entry["spot_passed"] / sc_total, 4) if sc_total else None
             rows.append({
                 "model": entry["model"],
                 "count": entry["count"],
@@ -961,6 +971,8 @@ def create_app() -> FastAPI:
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
+                "spot_check_count": sc_total,
+                "spot_check_pass_rate": pass_rate,
             })
         rows.sort(key=lambda r: r["count"], reverse=True)
         return {"models": len(rows), "rows": rows}

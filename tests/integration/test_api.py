@@ -2522,3 +2522,41 @@ async def test_tracker_scores_best_worst_node_no_reliability(client):
         assert data["worst_node"] is None
     finally:
         _state.dispatcher = orig
+
+
+# ── Sprint 148: GET /inference/history/by-model spot_check_pass_rate ──────────
+
+
+async def test_inference_history_by_model_spot_check_rate(client):
+    """GET /inference/history/by-model includes spot_check_count + spot_check_pass_rate per row."""
+    from daemon.api.server import _state
+
+    _state.inference_history.extend([
+        {"model_name": "llama", "latency_ms": 100.0, "spot_check": "pass"},
+        {"model_name": "llama", "latency_ms": 120.0, "spot_check": "fail"},
+        {"model_name": "llama", "latency_ms": 110.0},
+        {"model_name": "tiny", "latency_ms": 50.0, "spot_check": "pass"},
+    ])
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    rows = {r["model"]: r for r in data["rows"]}
+    assert rows["llama"]["spot_check_count"] == 2
+    assert rows["llama"]["spot_check_pass_rate"] == 0.5
+    assert rows["tiny"]["spot_check_count"] == 1
+    assert rows["tiny"]["spot_check_pass_rate"] == 1.0
+
+
+async def test_inference_history_by_model_spot_check_none_when_empty(client):
+    """spot_check_pass_rate is None when no spot checks exist for that model."""
+    from daemon.api.server import _state
+
+    _state.inference_history.extend([
+        {"model_name": "unchecked", "latency_ms": 80.0},
+    ])
+    resp = await client.get("/inference/history/by-model")
+    assert resp.status_code == 200
+    data = resp.json()
+    row = data["rows"][0]
+    assert row["spot_check_count"] == 0
+    assert row["spot_check_pass_rate"] is None
