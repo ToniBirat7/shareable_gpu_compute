@@ -1156,6 +1156,8 @@ def create_app() -> FastAPI:
         shard_p50 = round(shard_lats[min(int(_sn * 0.50), _sn - 1)], 1) if _sn else None
         shard_p95 = round(shard_lats[min(int(_sn * 0.95), _sn - 1)], 1) if _sn else None
         shard_p99 = round(shard_lats[min(int(_sn * 0.99), _sn - 1)], 1) if _sn else None
+        shard_min = round(shard_lats[0], 1) if _sn else None
+        shard_max = round(shard_lats[-1], 1) if _sn else None
         return {
             "node_id": cfg.node_id,
             "network_id": cfg.network_id,
@@ -1179,6 +1181,8 @@ def create_app() -> FastAPI:
             "shard_p50_latency_ms": shard_p50,
             "shard_p95_latency_ms": shard_p95,
             "shard_p99_latency_ms": shard_p99,
+            "shard_min_latency_ms": shard_min,
+            "shard_max_latency_ms": shard_max,
             "peers": enriched,
         }
 

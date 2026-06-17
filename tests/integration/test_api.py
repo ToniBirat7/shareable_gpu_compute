@@ -4940,3 +4940,14 @@ async def test_network_summary_inference_min_max(client) -> None:
     data = resp2.json()
     assert data["inference_min_latency_ms"] == 10.0
     assert data["inference_max_latency_ms"] == 100.0
+
+
+async def test_network_summary_shard_min_max(client) -> None:
+    from daemon.api.server import _state
+
+    for ms in [5.0, 25.0, 75.0]:
+        _state.shard_history.append({"latency_ms": ms, "completed_at": 1.0})
+    resp = await client.get("/network/summary")
+    data = resp.json()
+    assert data["shard_min_latency_ms"] == 5.0
+    assert data["shard_max_latency_ms"] == 75.0
