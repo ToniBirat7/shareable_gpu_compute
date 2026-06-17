@@ -1198,3 +1198,24 @@ def test_infer_stats_by_hour_shows_full_suite():
     assert "p50=23.0" in out
     assert "p99=50.0" in out
     assert "min=10.0" in out
+
+
+def test_shard_history_by_caller_passes_min_count_since():
+    rows = [{"caller_node_id": "node-A", "count": 5, "avg_latency_ms": 20.0,
+             "p50_latency_ms": 18.0, "p95_latency_ms": 35.0, "p99_latency_ms": 40.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 45.0}]
+    with patch("httpx.get", return_value=_mock_response({"callers": 1, "rows": rows})) as mock_get:
+        _run("shard-history", "--by-caller", "--min-count", "3", "--since", "500.0")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("min_count") == 3
+    assert passed_params.get("since") == 500.0
+
+
+def test_shard_history_by_hour_passes_caller():
+    hours = [{"hour_ts": 3600, "count": 2, "avg_latency_ms": 10.0,
+              "p50_latency_ms": 9.0, "p95_latency_ms": 18.0, "p99_latency_ms": 20.0,
+              "min_latency_ms": 5.0, "max_latency_ms": 22.0, "total_latency_ms": 20.0}]
+    with patch("httpx.get", return_value=_mock_response({"buckets": 1, "hours": hours})) as mock_get:
+        _run("shard-history", "--by-hour", "--caller", "node-X")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("caller") == "node-X"

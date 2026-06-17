@@ -821,8 +821,13 @@ def _shard_history(args: argparse.Namespace) -> None:
         print(resp.text, end="")
         return
     if getattr(args, "by_caller", False):
+        bc_sh_params: dict[str, Any] = {}
+        if getattr(args, "min_count", None) is not None:
+            bc_sh_params["min_count"] = args.min_count
+        if getattr(args, "since", None) is not None:
+            bc_sh_params["since"] = args.since
         try:
-            data = httpx.get(f"{_base(args)}/shard/history/by-caller", timeout=_TIMEOUT).raise_for_status().json()
+            data = httpx.get(f"{_base(args)}/shard/history/by-caller", params=bc_sh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
             _die(str(exc))
         rows = data.get("rows", [])
@@ -840,6 +845,8 @@ def _shard_history(args: argparse.Namespace) -> None:
         bh_params: dict[str, Any] = {}
         if getattr(args, "hours", None) is not None:
             bh_params["hours"] = args.hours
+        if getattr(args, "caller", None) is not None:
+            bh_params["caller"] = args.caller
         try:
             data = httpx.get(f"{_base(args)}/shard/history/by-hour", params=bh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -1112,6 +1119,7 @@ def main() -> None:
     p_sh.add_argument("--layer-end", dest="layer_end", type=int, default=None, metavar="N", help="Filter shards where layer_end <= N")
     p_sh.add_argument("--min-latency", dest="min_latency", type=float, default=None, metavar="MS", help="Return only shards with latency_ms >= MS")
     p_sh.add_argument("--max-latency", dest="max_latency", type=float, default=None, metavar="MS", help="Return only shards with latency_ms <= MS")
+    p_sh.add_argument("--min-count", dest="min_count", type=int, default=None, metavar="N", help="With --by-caller: suppress callers with fewer than N shards")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(
