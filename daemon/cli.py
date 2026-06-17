@@ -360,8 +360,13 @@ def _history(args: argparse.Namespace) -> None:
             print(f"  {r['caller_node_id']:<40} {r['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_status", False):
+        bs_hist_params: dict[str, Any] = {}
+        if getattr(args, "model", None) is not None:
+            bs_hist_params["model"] = args.model
+        if getattr(args, "since", None) is not None:
+            bs_hist_params["since"] = args.since
         try:
-            data = httpx.get(f"{_base(args)}/inference/history/by-status", timeout=_TIMEOUT).raise_for_status().json()
+            data = httpx.get(f"{_base(args)}/inference/history/by-status", params=bs_hist_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
             _die(str(exc))
         print(f"inference by status: {data['total']} total")

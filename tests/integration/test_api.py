@@ -5014,3 +5014,16 @@ async def test_inference_stats_by_status_model_filter(client) -> None:
     assert passed_row["count"] == 1
     failed_row = next(r for r in data["rows"] if r["status"] == "failed")
     assert failed_row["count"] == 0
+
+
+async def test_inference_history_by_status_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "spot_check_passed": True, "model_name": "tinyllama", "completed_at": 1.0})
+    _state.inference_history.append({"latency_ms": 20.0, "spot_check_passed": False, "model_name": "llama-2", "completed_at": 2.0})
+
+    resp = await client.get("/inference/history/by-status", params={"model": "tinyllama"})
+    data = resp.json()
+    assert data["model_filter"] == "tinyllama"
+    assert data["passed"] == 1
+    assert data["failed"] == 0
