@@ -194,6 +194,8 @@ def _shard_stats(args: argparse.Namespace) -> None:
         bc_params: dict[str, Any] = {}
         if getattr(args, "min_count", None) is not None:
             bc_params["min_count"] = args.min_count
+        if getattr(args, "sort", None) is not None:
+            bc_params["sort"] = args.sort
         try:
             data = httpx.get(f"{_base(args)}/shard/stats/by-caller", params=bc_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -844,6 +846,8 @@ def _shard_history(args: argparse.Namespace) -> None:
             bc_sh_params["min_count"] = args.min_count
         if getattr(args, "since", None) is not None:
             bc_sh_params["since"] = args.since
+        if getattr(args, "sort", None) is not None:
+            bc_sh_params["sort"] = args.sort
         try:
             data = httpx.get(f"{_base(args)}/shard/history/by-caller", params=bc_sh_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -1107,6 +1111,7 @@ def main() -> None:
     p_shard_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
     p_shard_stats.add_argument("--caller", default=None, metavar="SUBSTR", help="Filter --by-hour to caller_node_id substring")
     p_shard_stats.add_argument("--min-count", type=int, default=None, dest="min_count", metavar="N", help="Only show callers with >= N shards (with --by-caller)")
+    p_shard_stats.add_argument("--sort", default=None, choices=["count", "latency"], help="Sort order for --by-caller (default: count desc)")
     p_infer_stats = sub.add_parser("infer-stats", help="Aggregate inference analytics (count, latency percentiles, by-model)")
     p_infer_stats.add_argument("--by-hour", action="store_true", dest="by_hour", help="Show job counts grouped by hour bucket")
     p_infer_stats.add_argument("--hours", type=int, default=None, metavar="N", help="Limit --by-hour to last N hours")
@@ -1140,6 +1145,7 @@ def main() -> None:
     p_sh.add_argument("--min-latency", dest="min_latency", type=float, default=None, metavar="MS", help="Return only shards with latency_ms >= MS")
     p_sh.add_argument("--max-latency", dest="max_latency", type=float, default=None, metavar="MS", help="Return only shards with latency_ms <= MS")
     p_sh.add_argument("--min-count", dest="min_count", type=int, default=None, metavar="N", help="With --by-caller: suppress callers with fewer than N shards")
+    p_sh.add_argument("--sort", default=None, choices=["count", "latency"], help="Sort order for --by-caller (default: count desc)")
 
     p_wait = sub.add_parser("wait-ready", help="Poll /ready until node is ready (for scripting)")
     p_wait.add_argument(
