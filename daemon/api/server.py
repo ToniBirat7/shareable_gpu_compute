@@ -678,8 +678,11 @@ def create_app() -> FastAPI:
         caller: str | None = None,
         layer_start: int | None = None,
         layer_end: int | None = None,
+        min_latency: float | None = None,
+        max_latency: float | None = None,
     ) -> dict[str, Any]:
-        """Ring buffer of recent shard executions (newest first). ?since, ?caller, ?layer_start, ?layer_end filters."""
+        """Ring buffer of recent shard executions (newest first). ?since, ?caller, ?layer_start, ?layer_end,
+        ?min_latency, ?max_latency filters."""
         shards = list(_state.shard_history)
         if since is not None:
             shards = [s for s in shards if (s.get("completed_at") or 0.0) >= since]
@@ -689,6 +692,10 @@ def create_app() -> FastAPI:
             shards = [s for s in shards if (s.get("layer_start") or 0) >= layer_start]
         if layer_end is not None:
             shards = [s for s in shards if (s.get("layer_end") or 0) <= layer_end]
+        if min_latency is not None:
+            shards = [s for s in shards if (s.get("latency_ms") or 0.0) >= min_latency]
+        if max_latency is not None:
+            shards = [s for s in shards if s.get("latency_ms") is not None and s["latency_ms"] <= max_latency]
         limit = max(1, min(limit, 50))
         rows = list(reversed(shards))[:limit]
         return {"count": len(rows), "shards": rows}

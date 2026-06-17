@@ -1711,6 +1711,38 @@ async def test_shard_history_caller_filter(client):
     assert shard_ids == {"s-alpha", "s-alpha2"}
 
 
+# ── Sprint 141: GET /shard/history ?min_latency= / ?max_latency= ─────────────
+
+
+async def test_shard_history_min_latency_filter(client):
+    """GET /shard/history?min_latency=100 returns only shards with latency >= 100ms."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "fast", "latency_ms": 40.0})
+    _state.shard_history.append({"shard_id": "slow", "latency_ms": 200.0})
+
+    resp = await client.get("/shard/history", params={"min_latency": 100, "limit": 10})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["shards"][0]["shard_id"] == "slow"
+
+
+async def test_shard_history_max_latency_filter(client):
+    """GET /shard/history?max_latency=50 returns only shards with latency <= 50ms."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "fast", "latency_ms": 30.0})
+    _state.shard_history.append({"shard_id": "slow", "latency_ms": 200.0})
+    _state.shard_history.append({"shard_id": "nolat"})  # no latency_ms — excluded
+
+    resp = await client.get("/shard/history", params={"max_latency": 50, "limit": 10})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["shards"][0]["shard_id"] == "fast"
+
+
 # ── Sprint 119: GET /inference/history ?caller= filter ───────────────────────
 
 
