@@ -1117,6 +1117,23 @@ def create_app() -> FastAPI:
             "avg_latency_ms_unchecked": _bucket_avg(buckets["unchecked"]["latencies"]),
         }
 
+    @app.get("/inference/history/minimal")
+    async def inference_history_minimal(limit: int = 20) -> dict[str, Any]:
+        """Lightweight job list: job_id, model, status, latency_ms, timestamp only."""
+        cap = min(max(1, limit), 100)
+        rows = []
+        for j in reversed(list(_state.inference_history)):
+            rows.append({
+                "job_id": j.get("job_id"),
+                "model": j.get("model"),
+                "status": j.get("spot_check"),
+                "latency_ms": j.get("latency_ms"),
+                "timestamp": j.get("timestamp"),
+            })
+            if len(rows) >= cap:
+                break
+        return {"count": len(rows), "jobs": rows}
+
     @app.get("/inference/history/export")
     async def inference_history_export() -> StreamingResponse:
         """Export full ring buffer as NDJSON (oldest first). For log ingestion."""

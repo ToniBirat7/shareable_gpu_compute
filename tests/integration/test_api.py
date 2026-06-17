@@ -1066,6 +1066,42 @@ async def test_inference_history_returns_jobs(client):
     assert data["jobs"][1]["job_id"] == "job-1"
 
 
+async def test_inference_history_minimal_returns_slim_fields(client):
+    """GET /inference/history/minimal returns only job_id/model/status/latency_ms/timestamp."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({
+        "job_id": "m-1", "model": "TinyLlama", "spot_check": "pass",
+        "latency_ms": 42.0, "timestamp": 1000.0, "output": "should not appear",
+    })
+    _state.inference_history.append({
+        "job_id": "m-2", "model": "TinyLlama", "spot_check": "unchecked",
+        "latency_ms": 55.0, "timestamp": 2000.0,
+    })
+
+    resp = await client.get("/inference/history/minimal")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 2
+    j = data["jobs"][0]
+    assert j["job_id"] == "m-2"
+    assert set(j.keys()) == {"job_id", "model", "status", "latency_ms", "timestamp"}
+    assert "output" not in j
+
+
+async def test_inference_history_minimal_limit(client):
+    """GET /inference/history/minimal?limit=1 returns one job."""
+    from daemon.api.server import _state
+
+    for i in range(5):
+        _state.inference_history.append({"job_id": f"lm-{i}", "latency_ms": float(i * 10)})
+
+    resp = await client.get("/inference/history/minimal", params={"limit": 1})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+
+
 async def test_inference_history_export_ndjson(client):
     """GET /inference/history/export → NDJSON, one line per job, oldest first."""
     from daemon.api.server import _state
