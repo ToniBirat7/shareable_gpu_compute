@@ -417,6 +417,33 @@ def test_config_set_invalid_assignment_exits():
     assert "error" in err or "invalid" in err
 
 
+def test_config_set_float_coercion():
+    """dscp config-set inference_timeout_s=60.5 sends a float, not a string."""
+    captured: list[dict] = []
+
+    def _fake_patch(url, json=None, timeout=None):
+        captured.append(json or {})
+        return _mock_response({"inference_timeout_s": 60.5})
+
+    with patch("httpx.patch", side_effect=_fake_patch):
+        out, _ = _run("config-set", "inference_timeout_s=60.5")
+    assert captured[0]["inference_timeout_s"] == 60.5
+    assert "60.5" in out
+
+
+def test_config_set_bool_coercion():
+    """dscp config-set rate_limit_enabled=true sends a bool."""
+    captured: list[dict] = []
+
+    def _fake_patch(url, json=None, timeout=None):
+        captured.append(json or {})
+        return _mock_response({"rate_limit_enabled": True})
+
+    with patch("httpx.patch", side_effect=_fake_patch):
+        _run("config-set", "rate_limit_enabled=true")
+    assert captured[0]["rate_limit_enabled"] is True
+
+
 def test_shard_stats_prints_result():
     data = {"total_shards_served": 5, "avg_latency_ms": 120.5, "total_latency_ms": 602.5}
     with patch("httpx.get", return_value=_mock_response(data)):

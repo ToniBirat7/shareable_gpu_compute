@@ -392,11 +392,19 @@ def _config_set(args: argparse.Namespace) -> None:
         if "=" not in kv:
             _die(f"invalid assignment {kv!r} — expected key=value")
         key, _, raw = kv.partition("=")
-        # coerce to int if possible, else keep as string
-        try:
-            payload[key] = int(raw)
-        except ValueError:
-            payload[key] = raw
+        # coerce: int → float → bool → string
+        if raw.lower() == "true":
+            payload[key] = True
+        elif raw.lower() == "false":
+            payload[key] = False
+        else:
+            try:
+                payload[key] = int(raw)
+            except ValueError:
+                try:
+                    payload[key] = float(raw)
+                except ValueError:
+                    payload[key] = raw
     if not payload:
         _die("no assignments given — usage: dscp config-set key=value ...")
     try:
