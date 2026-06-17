@@ -648,6 +648,31 @@ def create_app() -> FastAPI:
             "swarm_avg_reliability": swarm_avg_reliability,
         }
 
+    @app.get("/shard/stats/by-layer")
+    async def shard_stats_by_layer() -> dict[str, Any]:
+        """Group shard history by layer range (layer_start, layer_end). Count + avg/p95 latency per range."""
+        range_map: dict[tuple[int | None, int | None], dict[str, Any]] = {}
+        for s in _state.shard_history:
+            key = (s.get("layer_start"), s.get("layer_end"))
+            if key not in range_map:
+                range_map[key] = {"layer_start": key[0], "layer_end": key[1], "count": 0, "latencies": []}
+            range_map[key]["count"] += 1
+            if "latency_ms" in s:
+                range_map[key]["latencies"].append(s["latency_ms"])
+        rows = []
+        for entry in range_map.values():
+            lats = sorted(entry["latencies"])
+            _n = len(lats)
+            rows.append({
+                "layer_start": entry["layer_start"],
+                "layer_end": entry["layer_end"],
+                "count": entry["count"],
+                "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
+                "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
+            })
+        rows.sort(key=lambda r: (r["layer_start"] or 0, r["layer_end"] or 0))
+        return {"ranges": len(rows), "rows": rows}
+
     @app.get("/shard/stats")
     async def shard_stats() -> dict[str, Any]:
         """Return shard execution statistics (total requests served as a pipeline worker)."""

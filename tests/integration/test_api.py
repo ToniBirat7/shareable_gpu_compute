@@ -862,6 +862,37 @@ async def test_patch_config_updates_min_peers(client):
     assert cfg_resp.json()["min_peers"] == 3
 
 
+# ── Sprint 192: GET /shard/stats/by-layer ───────────────────────────────────
+
+
+async def test_shard_stats_by_layer_groups(client):
+    """GET /shard/stats/by-layer groups shard history by (layer_start, layer_end)."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"layer_start": 0, "layer_end": 11, "latency_ms": 40.0})
+    _state.shard_history.append({"layer_start": 0, "layer_end": 11, "latency_ms": 60.0})
+    _state.shard_history.append({"layer_start": 11, "layer_end": 22, "latency_ms": 80.0})
+
+    resp = await client.get("/shard/stats/by-layer")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ranges"] == 2
+    first = data["rows"][0]
+    assert first["layer_start"] == 0
+    assert first["layer_end"] == 11
+    assert first["count"] == 2
+    assert first["avg_latency_ms"] == 50.0
+
+
+async def test_shard_stats_by_layer_empty(client):
+    """GET /shard/stats/by-layer returns empty when ring buffer is empty."""
+    resp = await client.get("/shard/stats/by-layer")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ranges"] == 0
+    assert data["rows"] == []
+
+
 # ── Sprint 44: GET /shard/stats ─────────────────────────────────────────────
 
 
