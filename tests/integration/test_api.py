@@ -1429,8 +1429,8 @@ async def test_diagnostics_active_callers_zero_without_rate_limiter(client):
 
 async def test_diagnostics_active_callers_with_rate_limiter(client):
     """GET /diagnostics returns active_callers count from RateLimiter.all_callers()."""
-    from daemon.api.server import _state
     from daemon.api.rate_limiter import RateLimiter
+    from daemon.api.server import _state
 
     rl = RateLimiter(100)
     rl.is_allowed("node-1")
@@ -2069,6 +2069,26 @@ async def test_inference_history_by_hour_empty(client):
     data = resp.json()
     assert data["buckets"] == 0
     assert data["hours"] == []
+
+
+# ── Sprint 182: by-hour ?model= filter ───────────────────────────────────────
+
+
+async def test_inference_history_by_hour_model_filter(client):
+    """GET /inference/history/by-hour?model=Tiny scopes bucketing to matching jobs."""
+    from daemon.api.server import _state
+
+    base_ts = 3600.0
+    _state.inference_history.append({"model": "TinyLlama", "completed_at": base_ts, "latency_ms": 50.0})
+    _state.inference_history.append({"model": "TinyLlama", "completed_at": base_ts + 60, "latency_ms": 70.0})
+    _state.inference_history.append({"model": "Llama-2", "completed_at": base_ts + 120, "latency_ms": 90.0})
+
+    resp = await client.get("/inference/history/by-hour", params={"model": "tiny"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["model_filter"] == "tiny"
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 2
 
 
 # ── Sprint 112: by-hour adds p95_latency_ms ──────────────────────────────────
