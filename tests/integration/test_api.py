@@ -4650,3 +4650,25 @@ async def test_inference_history_by_status_p99(client):
     assert data["p99_latency_ms_passed"] == 100.0
     assert data["p99_latency_ms_failed"] == 200.0
     assert data["p99_latency_ms_unchecked"] == 300.0
+
+
+# ── Sprint 257: GET /inference/history/by-status adds p50/min/max/total ──────
+async def test_inference_history_by_status_full_stats(client):
+    """GET /inference/history/by-status includes p50/min/max/total latency per bucket."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 50.0, "completed_at": 1.0})
+    _state.inference_history.append({"spot_check_passed": True, "latency_ms": 150.0, "completed_at": 2.0})
+    resp = await client.get("/inference/history/by-status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "p50_latency_ms_passed" in data
+    assert "min_latency_ms_passed" in data
+    assert "max_latency_ms_passed" in data
+    assert "total_latency_ms_passed" in data
+    assert data["min_latency_ms_passed"] == 50.0
+    assert data["max_latency_ms_passed"] == 150.0
+    assert data["total_latency_ms_passed"] == 200.0
+    assert data["p50_latency_ms_passed"] is not None
+    assert data["p50_latency_ms_failed"] is None
+    assert data["total_latency_ms_failed"] is None

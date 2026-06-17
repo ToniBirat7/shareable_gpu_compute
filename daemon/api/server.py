@@ -1709,6 +1709,15 @@ def create_app() -> FastAPI:
             _n = len(sl)
             return round(sl[min(int(_n * pct), _n - 1)], 1)
 
+        def _bucket_min(lats: list[float]) -> float | None:
+            return round(min(lats), 1) if lats else None
+
+        def _bucket_max(lats: list[float]) -> float | None:
+            return round(max(lats), 1) if lats else None
+
+        def _bucket_total(lats: list[float]) -> float | None:
+            return round(sum(lats), 1) if lats else None
+
         total = sum(b["count"] for b in buckets.values())
         return {
             "total": total,
@@ -1718,12 +1727,24 @@ def create_app() -> FastAPI:
             "avg_latency_ms_passed": _bucket_avg(buckets["passed"]["latencies"]),
             "avg_latency_ms_failed": _bucket_avg(buckets["failed"]["latencies"]),
             "avg_latency_ms_unchecked": _bucket_avg(buckets["unchecked"]["latencies"]),
+            "p50_latency_ms_passed": _bucket_pct(buckets["passed"]["latencies"], 0.50),
+            "p50_latency_ms_failed": _bucket_pct(buckets["failed"]["latencies"], 0.50),
+            "p50_latency_ms_unchecked": _bucket_pct(buckets["unchecked"]["latencies"], 0.50),
             "p95_latency_ms_passed": _bucket_pct(buckets["passed"]["latencies"], 0.95),
             "p95_latency_ms_failed": _bucket_pct(buckets["failed"]["latencies"], 0.95),
             "p95_latency_ms_unchecked": _bucket_pct(buckets["unchecked"]["latencies"], 0.95),
             "p99_latency_ms_passed": _bucket_pct(buckets["passed"]["latencies"], 0.99),
             "p99_latency_ms_failed": _bucket_pct(buckets["failed"]["latencies"], 0.99),
             "p99_latency_ms_unchecked": _bucket_pct(buckets["unchecked"]["latencies"], 0.99),
+            "min_latency_ms_passed": _bucket_min(buckets["passed"]["latencies"]),
+            "min_latency_ms_failed": _bucket_min(buckets["failed"]["latencies"]),
+            "min_latency_ms_unchecked": _bucket_min(buckets["unchecked"]["latencies"]),
+            "max_latency_ms_passed": _bucket_max(buckets["passed"]["latencies"]),
+            "max_latency_ms_failed": _bucket_max(buckets["failed"]["latencies"]),
+            "max_latency_ms_unchecked": _bucket_max(buckets["unchecked"]["latencies"]),
+            "total_latency_ms_passed": _bucket_total(buckets["passed"]["latencies"]),
+            "total_latency_ms_failed": _bucket_total(buckets["failed"]["latencies"]),
+            "total_latency_ms_unchecked": _bucket_total(buckets["unchecked"]["latencies"]),
         }
 
     @app.get("/inference/history/minimal")
