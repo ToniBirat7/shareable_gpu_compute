@@ -2605,6 +2605,21 @@ async def test_inference_history_by_caller_min_count(client):
     assert data["rows"][0]["caller_node_id"] == "a"
 
 
+async def test_inference_history_by_caller_since_filter(client):
+    """GET /inference/history/by-caller?since=TS filters by timestamp before grouping."""
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "c1", "timestamp": 2000.0})
+    _state.inference_history.append({"caller_node_id": "c2", "timestamp": 500.0})
+
+    resp = await client.get("/inference/history/by-caller", params={"since": 1000.0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["since"] == 1000.0
+    assert data["callers"] == 1
+    assert data["rows"][0]["caller_node_id"] == "c1"
+
+
 async def test_inference_history_by_status(client):
     """GET /inference/history/by-status counts jobs by spot_check_passed status."""
     from daemon.api.server import _state

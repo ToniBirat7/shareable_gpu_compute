@@ -1189,11 +1189,16 @@ def create_app() -> FastAPI:
         return {"nodes": len(rows), "rows": rows}
 
     @app.get("/inference/history/by-caller")
-    async def inference_history_by_caller(min_count: int | None = None) -> dict[str, Any]:
+    async def inference_history_by_caller(
+        min_count: int | None = None, since: float | None = None
+    ) -> dict[str, Any]:
         """Group ring buffer jobs by caller_node_id. Count + avg/p95 latency per caller.
-        ?min_count=N suppresses callers with fewer than N jobs."""
+        ?min_count=N suppresses callers with fewer than N jobs. ?since=TS filters by timestamp."""
+        jobs = list(_state.inference_history)
+        if since is not None:
+            jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
         caller_map: dict[str, dict[str, Any]] = {}
-        for j in _state.inference_history:
+        for j in jobs:
             cid = j.get("caller_node_id") or "anonymous"
             if cid not in caller_map:
                 caller_map[cid] = {"caller_node_id": cid, "count": 0, "latencies": []}
@@ -1215,7 +1220,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
             })
         rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"callers": len(rows), "rows": rows}
+        return {"callers": len(rows), "rows": rows, "since": since}
 
     @app.get("/inference/history/by-status")
     async def inference_history_by_status() -> dict[str, Any]:
