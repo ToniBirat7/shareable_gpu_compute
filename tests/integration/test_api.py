@@ -5441,3 +5441,23 @@ async def test_inference_history_by_model_caller_filter(client) -> None:
     assert data["caller_filter"] == "caller-a"
     assert data["models"] == 1
     assert data["rows"][0]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_model_caller_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({
+        "model_name": "tinyllama", "caller_node_id": "caller-a",
+        "latency_ms": 10.0, "timestamp": 1.0,
+    })
+    _state.inference_history.append({
+        "model_name": "tinyllama", "caller_node_id": "caller-b",
+        "latency_ms": 20.0, "timestamp": 2.0,
+    })
+
+    resp = await client.get("/inference/stats/by-model?caller=caller-a")
+    data = resp.json()
+    assert data["caller_filter"] == "caller-a"
+    assert data["models"] == 1
+    assert data["rows"][0]["count"] == 1
