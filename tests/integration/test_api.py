@@ -4321,3 +4321,17 @@ async def test_shard_stats_by_layer_p99_min_max(client):
     assert "max_latency_ms" in row
     assert row["min_latency_ms"] == 50.0
     assert row["max_latency_ms"] == 80.0
+
+
+# ── Sprint 236: GET /shard/stats/by-hour adds total_latency_ms ───────────────
+async def test_shard_stats_by_hour_total_latency(client):
+    """GET /shard/stats/by-hour includes total_latency_ms per bucket."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "latency_ms": 40.0, "completed_at": 3600.0})
+    _state.shard_history.append({"shard_id": "s2", "latency_ms": 60.0, "completed_at": 3601.0})
+    resp = await client.get("/shard/stats/by-hour")
+    assert resp.status_code == 200
+    hours = resp.json()["hours"]
+    assert len(hours) == 1
+    assert hours[0]["total_latency_ms"] == 100.0
