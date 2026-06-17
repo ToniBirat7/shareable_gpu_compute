@@ -967,9 +967,22 @@ def create_app() -> FastAPI:
         return {"count": len(rows), "shards": rows}
 
     @app.get("/shard/history/export")
-    async def shard_history_export() -> StreamingResponse:
-        """Export full shard ring buffer as NDJSON (oldest first). For log ingestion."""
+    async def shard_history_export(
+        model: str | None = None,
+        caller: str | None = None,
+        since: float | None = None,
+    ) -> StreamingResponse:
+        """Export full shard ring buffer as NDJSON (oldest first). For log ingestion.
+        ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filter before export."""
         rows = list(_state.shard_history)
+        if since is not None:
+            rows = [s for s in rows if (s.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            rows = [s for s in rows if model_lower in (s.get("model_name") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            rows = [s for s in rows if caller_lower in (s.get("caller_node_id") or "").lower()]
         lines = (json.dumps(row) + "\n" for row in rows)
         return StreamingResponse(
             lines,
@@ -2119,10 +2132,22 @@ def create_app() -> FastAPI:
         return {"count": len(rows), "jobs": rows}
 
     @app.get("/inference/history/export")
-    async def inference_history_export() -> StreamingResponse:
-        """Export full ring buffer as NDJSON (oldest first). For log ingestion."""
+    async def inference_history_export(
+        model: str | None = None,
+        caller: str | None = None,
+        since: float | None = None,
+    ) -> StreamingResponse:
+        """Export full ring buffer as NDJSON (oldest first). For log ingestion.
+        ?model=SUBSTR, ?caller=SUBSTR, ?since=TS filter before export."""
         rows = list(_state.inference_history)
-
+        if since is not None:
+            rows = [j for j in rows if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            rows = [j for j in rows if model_lower in (j.get("model_name") or j.get("model") or "").lower()]
+        if caller is not None:
+            caller_lower = caller.lower()
+            rows = [j for j in rows if caller_lower in (j.get("caller_node_id") or "").lower()]
         lines = (json.dumps(row) + "\n" for row in rows)
         return StreamingResponse(
             lines,

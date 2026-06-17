@@ -5652,3 +5652,33 @@ async def test_shard_stats_summary_caller_filter(client) -> None:
     data = resp.json()
     assert data["caller_filter"] == "caller-a"
     assert data["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_shard_history_export_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 1.0})
+    _state.shard_history.append({"model_name": "llama-2", "latency_ms": 20.0, "completed_at": 2.0})
+
+    resp = await client.get("/shard/history/export?model=tinyllama")
+    assert resp.status_code == 200
+    lines = [ln for ln in resp.text.strip().splitlines() if ln]
+    assert len(lines) == 1
+    import json as _json
+    assert _json.loads(lines[0])["model_name"] == "tinyllama"
+
+
+@pytest.mark.asyncio
+async def test_inference_history_export_caller_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"caller_node_id": "caller-a", "latency_ms": 10.0, "timestamp": 1.0})
+    _state.inference_history.append({"caller_node_id": "caller-b", "latency_ms": 20.0, "timestamp": 2.0})
+
+    resp = await client.get("/inference/history/export?caller=caller-a")
+    assert resp.status_code == 200
+    lines = [ln for ln in resp.text.strip().splitlines() if ln]
+    assert len(lines) == 1
+    import json as _json
+    assert _json.loads(lines[0])["caller_node_id"] == "caller-a"
