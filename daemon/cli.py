@@ -280,8 +280,13 @@ def _shard_stats(args: argparse.Namespace) -> None:
             print(f"  {label}  {h['count']:>4} shard(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
     if getattr(args, "by_layer", False):
+        bl_params: dict[str, Any] = {}
+        if getattr(args, "model", None) is not None:
+            bl_params["model"] = args.model
+        if getattr(args, "caller", None) is not None:
+            bl_params["caller"] = args.caller
         try:
-            data = httpx.get(f"{_base(args)}/shard/stats/by-layer", timeout=_TIMEOUT).raise_for_status().json()
+            data = httpx.get(f"{_base(args)}/shard/stats/by-layer", params=bl_params or None, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
             _die(str(exc))
         rows = data.get("rows", [])
