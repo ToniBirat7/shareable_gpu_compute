@@ -6160,3 +6160,18 @@ async def test_diagnostics_top_model(client) -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["top_model"] == "llama"
+
+
+@pytest.mark.asyncio
+async def test_network_summary_top_model_and_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "llama", "caller_node_id": "alice"})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "llama", "caller_node_id": "alice"})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "tiny", "caller_node_id": "bob"})
+
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["top_model"] == "llama"
+    assert data["top_caller"] == "alice"

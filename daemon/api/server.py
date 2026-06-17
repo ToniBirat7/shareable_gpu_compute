@@ -1467,6 +1467,15 @@ def create_app() -> FastAPI:
         ns_sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
         ns_sc_total = ns_sc_pass + ns_sc_fail
         ns_spot_rate = round(ns_sc_pass / ns_sc_total, 4) if ns_sc_total else None
+        ns_model_counts: dict[str, int] = {}
+        ns_caller_counts: dict[str, int] = {}
+        for j in _state.inference_history:
+            mn = j.get("model_name") or j.get("model") or "unknown"
+            ns_model_counts[mn] = ns_model_counts.get(mn, 0) + 1
+            cid = j.get("caller_node_id") or "anonymous"
+            ns_caller_counts[cid] = ns_caller_counts.get(cid, 0) + 1
+        ns_top_model = max(ns_model_counts, key=lambda m: ns_model_counts[m]) if ns_model_counts else None
+        ns_top_caller = max(ns_caller_counts, key=lambda c: ns_caller_counts[c]) if ns_caller_counts else None
         return {
             "node_id": cfg.node_id,
             "network_id": cfg.network_id,
@@ -1493,6 +1502,8 @@ def create_app() -> FastAPI:
             "shard_min_latency_ms": shard_min,
             "shard_max_latency_ms": shard_max,
             "spot_check_pass_rate": ns_spot_rate,
+            "top_model": ns_top_model,
+            "top_caller": ns_top_caller,
             "peers": enriched,
         }
 
