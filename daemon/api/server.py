@@ -860,6 +860,7 @@ def create_app() -> FastAPI:
                 "p99_latency_ms": round(lats[min(int(_n * 0.99), _n - 1)], 1) if _n else None,
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
+                "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
         if sort == "latency":
             rows_sm.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
@@ -1040,6 +1041,7 @@ def create_app() -> FastAPI:
                 "p99_latency_ms": round(lats[min(int(_n * 0.99), _n - 1)], 1) if _n else None,
                 "min_latency_ms": round(lats[0], 1) if _n else None,
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
+                "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
         if sort == "latency":
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
