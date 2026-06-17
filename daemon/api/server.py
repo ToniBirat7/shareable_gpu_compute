@@ -727,6 +727,7 @@ def create_app() -> FastAPI:
             "inference_history_count": hist_count,
             "inference_avg_latency_ms": infer_avg,
             "shard_recent_avg_latency_ms": shard_avg,
+            "inference_timeout_s": _state.inference_timeout_s,
         }
 
     @app.get("/network/summary")

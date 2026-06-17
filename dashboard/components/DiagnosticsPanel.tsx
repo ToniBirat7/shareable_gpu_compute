@@ -20,6 +20,7 @@ interface DiagnosticsData {
   inference_history_count: number;
   inference_avg_latency_ms: number | null;
   shard_recent_avg_latency_ms: number | null;
+  inference_timeout_s: number;
 }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -76,6 +77,7 @@ export function DiagnosticsPanel({ daemonUrl }: { daemonUrl: string }) {
             <Row label="shard avg lat" value={data.shard_recent_avg_latency_ms != null ? `${data.shard_recent_avg_latency_ms.toFixed(0)} ms` : "—"} />
             <Row label="infer jobs" value={data.inference_history_count} />
             <Row label="infer avg lat" value={data.inference_avg_latency_ms != null ? `${data.inference_avg_latency_ms.toFixed(0)} ms` : "—"} />
+            <Row label="infer timeout" value={`${data.inference_timeout_s}s`} />
           </div>
         )}
       </CardContent>

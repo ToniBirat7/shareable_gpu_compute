@@ -1312,6 +1312,20 @@ async def test_diagnostics_returns_snapshot(client):
     assert data["rate_limit_enabled"] is False  # _state.rate_limiter = None in autouse
 
 
+# ── Sprint 130: diagnostics inference_timeout_s ───────────────────────────────
+
+
+async def test_diagnostics_includes_inference_timeout(client):
+    """GET /diagnostics includes inference_timeout_s from live _state."""
+    from daemon.api.server import _state
+
+    _state.inference_timeout_s = 45.0
+    resp = await client.get("/diagnostics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["inference_timeout_s"] == 45.0
+
+
 async def test_inference_stats_empty(client):
     """GET /inference/stats returns zero counts when ring buffer is empty."""
     resp = await client.get("/inference/stats")
