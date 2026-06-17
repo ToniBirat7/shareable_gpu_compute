@@ -2606,6 +2606,30 @@ async def test_network_summary_inference_p95_none_when_empty(client):
     assert data["inference_p95_latency_ms"] is None
 
 
+# ── Sprint 160: GET /network/summary shard_p95_latency_ms ────────────────────
+
+
+async def test_network_summary_shard_p95(client):
+    """GET /network/summary includes shard_p95_latency_ms from shard ring buffer."""
+    from daemon.api.server import _state
+
+    for ms in [10.0, 20.0, 30.0, 40.0, 500.0]:
+        _state.shard_history.append({"caller_node_id": "c", "latency_ms": ms})
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["shard_p95_latency_ms"] is not None
+    assert data["shard_p95_latency_ms"] >= 40.0
+
+
+async def test_network_summary_shard_p95_none_when_empty(client):
+    """GET /network/summary returns shard_p95_latency_ms=None when no shard history."""
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["shard_p95_latency_ms"] is None
+
+
 # ── Sprint 151: GET /peers ?min_reliability= filter ───────────────────────────
 
 

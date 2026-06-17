@@ -809,6 +809,9 @@ def create_app() -> FastAPI:
         hist_lats = sorted(j["latency_ms"] for j in _state.inference_history if "latency_ms" in j)
         _hn = len(hist_lats)
         infer_p95 = round(hist_lats[min(int(_hn * 0.95), _hn - 1)], 1) if _hn else None
+        shard_lats = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
+        _sn = len(shard_lats)
+        shard_p95 = round(shard_lats[min(int(_sn * 0.95), _sn - 1)], 1) if _sn else None
         return {
             "node_id": cfg.node_id,
             "network_id": cfg.network_id,
@@ -824,6 +827,7 @@ def create_app() -> FastAPI:
             "total_inference_jobs": len(_state.inference_history),
             "total_shards_served": _state.shard_count,
             "inference_p95_latency_ms": infer_p95,
+            "shard_p95_latency_ms": shard_p95,
             "peers": enriched,
         }
 
