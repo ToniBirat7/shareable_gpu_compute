@@ -5158,3 +5158,30 @@ async def test_shard_history_by_model_model_filter(client) -> None:
     assert data["models"] == 1
     assert data["rows"][0]["model"] == "llama-2"
     assert data["model_filter"] == "llama-2"
+
+
+async def test_shard_stats_by_hour_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 3600.0})
+    _state.shard_history.append({"model_name": "llama-2", "latency_ms": 20.0, "completed_at": 3601.0})
+
+    resp = await client.get("/shard/stats/by-hour?model=tiny")
+    data = resp.json()
+    assert data["model_filter"] == "tiny"
+    # only tinyllama shard included, 1 bucket with count 1
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 1
+
+
+async def test_shard_history_by_hour_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"model_name": "tinyllama", "latency_ms": 10.0, "completed_at": 3600.0})
+    _state.shard_history.append({"model_name": "llama-2", "latency_ms": 20.0, "completed_at": 3601.0})
+
+    resp = await client.get("/shard/history/by-hour?model=llama-2")
+    data = resp.json()
+    assert data["model_filter"] == "llama-2"
+    assert data["buckets"] == 1
+    assert data["hours"][0]["count"] == 1

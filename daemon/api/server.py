@@ -760,12 +760,19 @@ def create_app() -> FastAPI:
         return {"callers": len(rows), "rows": rows, "since": since}
 
     @app.get("/shard/stats/by-hour")
-    async def shard_stats_by_hour(hours: int | None = None, caller: str | None = None) -> dict[str, Any]:
+    async def shard_stats_by_hour(
+        hours: int | None = None,
+        caller: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
         """Aggregate shard stats grouped by hour bucket (count + avg/p95 latency per hour).
-        ?hours=N limits to the last N hours (relative to most recent shard). ?caller=SUBSTR filters by caller_node_id."""
+        ?hours=N limits to the last N hours (relative to most recent shard). ?caller=SUBSTR filters by caller_node_id. ?model=SUBSTR filters by model_name."""
         all_shards = [s for s in _state.shard_history if s.get("completed_at") is not None]
         if caller is not None:
             all_shards = [s for s in all_shards if caller.lower() in (s.get("caller_node_id") or "").lower()]
+        if model is not None:
+            model_lower = model.lower()
+            all_shards = [s for s in all_shards if model_lower in (s.get("model_name") or "").lower()]
         if hours is not None and all_shards:
             latest_ts = max(s["completed_at"] for s in all_shards)
             cutoff = latest_ts - hours * 3600
@@ -793,7 +800,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "caller_filter": caller}
+        return {"buckets": len(result), "hours": result, "caller_filter": caller, "model_filter": model}
 
     @app.get("/shard/stats/by-layer")
     async def shard_stats_by_layer() -> dict[str, Any]:
@@ -929,13 +936,20 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/shard/history/by-hour")
-    async def shard_history_by_hour(hours: int | None = None, caller: str | None = None) -> dict[str, Any]:
+    async def shard_history_by_hour(
+        hours: int | None = None,
+        caller: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
         """Group shard ring buffer by hour bucket (unix ts floored to 3600s). Oldest-first.
         ?hours=N limits to the last N hours (relative to most recent shard timestamp).
-        ?caller=SUBSTR filters to matching caller_node_id before bucketing."""
+        ?caller=SUBSTR filters to matching caller_node_id before bucketing. ?model=SUBSTR filters by model_name."""
         all_shards = [s for s in _state.shard_history if s.get("completed_at") is not None]
         if caller is not None:
             all_shards = [s for s in all_shards if caller.lower() in (s.get("caller_node_id") or "").lower()]
+        if model is not None:
+            model_lower = model.lower()
+            all_shards = [s for s in all_shards if model_lower in (s.get("model_name") or "").lower()]
         if hours is not None and all_shards:
             latest_ts = max(s["completed_at"] for s in all_shards)
             cutoff = latest_ts - hours * 3600
@@ -965,7 +979,7 @@ def create_app() -> FastAPI:
                 "max_latency_ms": round(lats[-1], 1) if _n else None,
                 "total_latency_ms": round(sum(lats), 1) if lats else None,
             })
-        return {"buckets": len(result), "hours": result, "caller_filter": caller}
+        return {"buckets": len(result), "hours": result, "caller_filter": caller, "model_filter": model}
 
     @app.get("/shard/history/by-caller")
     async def shard_history_by_caller(
