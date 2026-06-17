@@ -1372,3 +1372,14 @@ def test_peers_no_filters_no_params():
         _run("peers")
     passed_params = mock_get.call_args[1].get("params")
     assert not passed_params
+
+
+def test_infer_stats_main_passes_model():
+    data = {"count": 2, "avg_latency_ms": 10.0, "p50_latency_ms": 9.0,
+            "p95_latency_ms": 18.0, "p99_latency_ms": 20.0, "min_latency_ms": 5.0,
+            "max_latency_ms": 22.0, "total_latency_ms": 20.0, "model_filter": "llama",
+            "spot_check_count": 0, "spot_check_pass_rate": None, "jobs_by_model": {}}
+    with patch("httpx.get", return_value=_mock_response(data)) as mock_get:
+        _run("infer-stats", "--model", "llama")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("model") == "llama"

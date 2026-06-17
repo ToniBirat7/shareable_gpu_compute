@@ -823,8 +823,11 @@ def _infer_stats(args: argparse.Namespace) -> None:
             mx = f"{h['max_latency_ms']:.1f} ms" if h.get("max_latency_ms") is not None else "—"
             print(f"  {label}  {h['count']:>4} job(s)  avg={avg}  p50={p50}  p95={p95}  p99={p99}  min={mn}  max={mx}")
         return
+    is_params: dict[str, Any] = {}
+    if getattr(args, "model", None) is not None:
+        is_params["model"] = args.model
     try:
-        data = httpx.get(f"{_base(args)}/inference/stats", timeout=_TIMEOUT).raise_for_status().json()
+        data = httpx.get(f"{_base(args)}/inference/stats", params=is_params or None, timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
         _die(str(exc))
     sc = data.get("spot_check_pass_rate")
