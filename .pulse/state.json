@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "shareable-gpu",
   "name": "Shareable GPU",
-  "description": "Decentralized Shareable Compute Protocol — idle consumer GPUs serve distributed LLM inference (BitTorrent for GPU compute)",
+  "description": "Sprints 196-200 complete: GET /inference/stats/by-caller, GET /inference/stats/by-node, GET /shard/stats/by-caller + CLI flags for all three, dscp peers-summary; 364 tests passing",
   "status": "active",
   "statusReason": null,
-  "currentFeature": "phase1-core-complete",
+  "currentFeature": "sprint-199-complete",
   "currentPhase": "implementation",
   "milestones": [
     {
@@ -82,20 +82,20 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "6218968",
-      "subject": "docs(claude): update status — sprints 18-21 complete, 127 tests, full API surface documented",
-      "authoredAt": "2026-06-11T10:54:23+00:00",
+      "sha": "531d1b4",
+      "subject": "feat: GET /shard/stats/by-caller + dscp shard-stats --by-caller (Sprint 199)",
+      "authoredAt": "2026-06-17T07:01:02+00:00",
       "ageDays": 0.0
     },
     "dirty": true,
-    "ahead": 47,
+    "ahead": 228,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-11T10:54:23+00:00",
+      "lastCommitAt": "2026-06-17T07:01:02+00:00",
       "ageDays": 0.0,
       "isCurrent": true,
       "merged": false,
@@ -104,7 +104,7 @@
     {
       "name": "research/dashboard-ux",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -112,7 +112,7 @@
     {
       "name": "research/incentive-design",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -120,7 +120,7 @@
     {
       "name": "research/security-model",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -128,7 +128,7 @@
     {
       "name": "research/fault-tolerance",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -136,7 +136,7 @@
     {
       "name": "research/hardware-benchmarks",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -144,7 +144,7 @@
     {
       "name": "research/p2p-networking",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -152,7 +152,7 @@
     {
       "name": "research/pipeline-parallelism",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -160,7 +160,7 @@
     {
       "name": "research/prior-art",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -168,7 +168,7 @@
     {
       "name": "research/quantization",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -176,7 +176,7 @@
     {
       "name": "research/tensor-transport",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 0.2,
+      "ageDays": 6.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -218,8 +218,169 @@
       "src",
       "tests"
     ],
-    "summary": "P2P daemon (pipeline parallelism + Hivemind DHT) distributing LLM inference shards across consumer GPU nodes — Phase 1 Core complete with 127 tests, full API surface, Prometheus metrics, dashboard, and dscp CLI",
-    "overviewDoc": "overview.md"
+    "summary": "Shareable GPU (DSCP — Decentralized Shareable Compute Protocol) is a Python/FastAPI daemon that turns consumer NVIDIA GPUs into a collaborative, peer-to-peer inference cluster. Each node boots a Hivemind DHT on port 31337 for peer discovery and capability advertisement, and exposes a FastAPI REST+WebSocket API on port 8000 for inference, metrics, and credit accounting. A Next.js dashboard (port 3000) polls the daemon's /health, /metrics, and /peers endpoints via SWR, and a legacy Vite+React prototype in src/frontend provides an alternate UI. Quantized HuggingFace models (TinyLlama 1.1B, Llama-2 7B) are loaded with bitsandbytes 4-bit NF4 quantization, and the Dispatcher routes inference jobs either locally or across a pipeline of peers (VRAM-aware layer allocation) with spot-check output validation and a SQLite ledger for credit accounting.",
+    "overviewDoc": "overview.md",
+    "graph": {
+      "nodes": [
+        {
+          "id": "daemon-bootstrap",
+          "label": "Bootstrap Daemon Node",
+          "kind": "backend"
+        },
+        {
+          "id": "daemon-peer",
+          "label": "Peer Daemon Node",
+          "kind": "backend"
+        },
+        {
+          "id": "fastapi-server",
+          "label": "FastAPI Server (port 8000)",
+          "kind": "api"
+        },
+        {
+          "id": "hivemind-dht",
+          "label": "Hivemind DHT (port 31337)",
+          "kind": "service"
+        },
+        {
+          "id": "dispatcher",
+          "label": "Job Dispatcher",
+          "kind": "service"
+        },
+        {
+          "id": "model-loader",
+          "label": "Model Loader (bitsandbytes)",
+          "kind": "ml"
+        },
+        {
+          "id": "sqlite-ledger",
+          "label": "SQLite Ledger (dscp_ledger.db)",
+          "kind": "db"
+        },
+        {
+          "id": "model-cache",
+          "label": "HuggingFace Model Cache",
+          "kind": "store"
+        },
+        {
+          "id": "next-dashboard",
+          "label": "Next.js Dashboard (port 3000)",
+          "kind": "frontend"
+        },
+        {
+          "id": "vite-frontend",
+          "label": "Vite+React Frontend (port 3000/8080)",
+          "kind": "frontend"
+        },
+        {
+          "id": "huggingface-hub",
+          "label": "HuggingFace Hub",
+          "kind": "external"
+        },
+        {
+          "id": "peer-tracker",
+          "label": "Peer Tracker / Router",
+          "kind": "service"
+        },
+        {
+          "id": "rate-limiter",
+          "label": "Rate Limiter",
+          "kind": "service"
+        },
+        {
+          "id": "checkpoint-store",
+          "label": "Checkpoint Store (safetensors)",
+          "kind": "store"
+        }
+      ],
+      "edges": [
+        {
+          "from": "daemon-bootstrap",
+          "to": "hivemind-dht",
+          "label": "boots DHT"
+        },
+        {
+          "from": "daemon-peer",
+          "to": "hivemind-dht",
+          "label": "joins DHT"
+        },
+        {
+          "from": "daemon-bootstrap",
+          "to": "fastapi-server",
+          "label": "hosts"
+        },
+        {
+          "from": "daemon-peer",
+          "to": "fastapi-server",
+          "label": "hosts"
+        },
+        {
+          "from": "fastapi-server",
+          "to": "dispatcher",
+          "label": "routes inference"
+        },
+        {
+          "from": "fastapi-server",
+          "to": "sqlite-ledger",
+          "label": "writes task records"
+        },
+        {
+          "from": "fastapi-server",
+          "to": "rate-limiter",
+          "label": "checks quota"
+        },
+        {
+          "from": "dispatcher",
+          "to": "peer-tracker",
+          "label": "scores peers"
+        },
+        {
+          "from": "dispatcher",
+          "to": "model-loader",
+          "label": "local inference"
+        },
+        {
+          "from": "dispatcher",
+          "to": "daemon-peer",
+          "label": "POST /inference REST"
+        },
+        {
+          "from": "model-loader",
+          "to": "model-cache",
+          "label": "caches weights"
+        },
+        {
+          "from": "model-loader",
+          "to": "huggingface-hub",
+          "label": "downloads"
+        },
+        {
+          "from": "hivemind-dht",
+          "to": "daemon-peer",
+          "label": "peer discovery"
+        },
+        {
+          "from": "fastapi-server",
+          "to": "checkpoint-store",
+          "label": "saves activations"
+        },
+        {
+          "from": "next-dashboard",
+          "to": "fastapi-server",
+          "label": "SWR polls REST"
+        },
+        {
+          "from": "vite-frontend",
+          "to": "fastapi-server",
+          "label": "fetch /status"
+        },
+        {
+          "from": "fastapi-server",
+          "to": "next-dashboard",
+          "label": "WebSocket /ws/metrics"
+        }
+      ]
+    }
   },
   "human": {
     "name": null,
@@ -239,756 +400,916 @@
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 47,
-    "commitsLast30d": 63,
+    "commitsLast7d": 0,
+    "commitsLast30d": 0,
     "progress": 26,
-    "activityDaily": [
-      0,
-      0,
-      0,
-      1,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      2,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      15,
-      1,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      2,
-      45
+    "activityDaily": [],
+    "activityFrom": null,
+    "activityTotal90d": 0,
+    "contributors": []
+  },
+  "generatedAt": "2026-06-17T07:02:17.534762+00:00",
+  "generatedBy": "pulse-skill@0.1.0",
+  "commitGraph": [],
+  "pipeline": {
+    "graph": {
+      "nodes": [
+        {
+          "id": "dev",
+          "label": "Dev: uv run daemon/main.py",
+          "kind": "build"
+        },
+        {
+          "id": "lint",
+          "label": "Ruff lint+format",
+          "kind": "test"
+        },
+        {
+          "id": "typecheck",
+          "label": "Mypy type-check",
+          "kind": "test"
+        },
+        {
+          "id": "unit-tests",
+          "label": "pytest tests/unit/",
+          "kind": "test"
+        },
+        {
+          "id": "integration-tests",
+          "label": "pytest tests/integration/",
+          "kind": "test"
+        },
+        {
+          "id": "docker-build-test",
+          "label": "docker build --target=test",
+          "kind": "build"
+        },
+        {
+          "id": "docker-build-runtime",
+          "label": "docker build --target=runtime",
+          "kind": "build"
+        },
+        {
+          "id": "docker-build-dashboard",
+          "label": "docker build dashboard/",
+          "kind": "build"
+        },
+        {
+          "id": "deploy-compose",
+          "label": "docker compose up",
+          "kind": "deploy"
+        }
+      ],
+      "edges": [
+        {
+          "from": "dev",
+          "to": "lint",
+          "label": "pre-commit / CI"
+        },
+        {
+          "from": "lint",
+          "to": "typecheck",
+          "label": "then"
+        },
+        {
+          "from": "typecheck",
+          "to": "docker-build-test",
+          "label": "then"
+        },
+        {
+          "from": "docker-build-test",
+          "to": "unit-tests",
+          "label": "docker run"
+        },
+        {
+          "from": "unit-tests",
+          "to": "integration-tests",
+          "label": "then"
+        },
+        {
+          "from": "integration-tests",
+          "to": "docker-build-runtime",
+          "label": "on pass"
+        },
+        {
+          "from": "docker-build-runtime",
+          "to": "docker-build-dashboard",
+          "label": "parallel"
+        },
+        {
+          "from": "docker-build-runtime",
+          "to": "deploy-compose",
+          "label": "docker compose up"
+        },
+        {
+          "from": "docker-build-dashboard",
+          "to": "deploy-compose",
+          "label": "docker compose up"
+        }
+      ]
+    }
+  },
+  "knowledgeGraph": {
+    "nodes": [
+      {
+        "id": "daemon-main",
+        "title": "daemon/main.py (entry point)",
+        "type": "module",
+        "tags": [
+          "entrypoint",
+          "cli"
+        ]
+      },
+      {
+        "id": "daemon-config",
+        "title": "daemon/config.py (Settings)",
+        "type": "config",
+        "tags": [
+          "pydantic-settings",
+          "env"
+        ]
+      },
+      {
+        "id": "fastapi-server-module",
+        "title": "daemon/api/server.py",
+        "type": "service",
+        "tags": [
+          "fastapi",
+          "rest",
+          "websocket"
+        ]
+      },
+      {
+        "id": "rate-limiter-module",
+        "title": "daemon/api/rate_limiter.py (RateLimiter)",
+        "type": "module",
+        "tags": [
+          "rate-limiting",
+          "sliding-window"
+        ]
+      },
+      {
+        "id": "dispatcher-module",
+        "title": "daemon/scheduler/dispatcher.py (Dispatcher)",
+        "type": "service",
+        "tags": [
+          "routing",
+          "inference",
+          "pipeline"
+        ]
+      },
+      {
+        "id": "peer-tracker-module",
+        "title": "daemon/scheduler/peer_tracker.py (PeerTracker)",
+        "type": "module",
+        "tags": [
+          "scoring",
+          "routing",
+          "reliability"
+        ]
+      },
+      {
+        "id": "pipeline-module",
+        "title": "daemon/scheduler/pipeline.py",
+        "type": "module",
+        "tags": [
+          "layer-allocation",
+          "pipeline-parallel"
+        ]
+      },
+      {
+        "id": "fault-module",
+        "title": "daemon/scheduler/fault.py",
+        "type": "module",
+        "tags": [
+          "redundancy",
+          "fault-tolerance"
+        ]
+      },
+      {
+        "id": "registry-module",
+        "title": "daemon/node/registry.py",
+        "type": "module",
+        "tags": [
+          "dht",
+          "peer-discovery",
+          "hivemind"
+        ]
+      },
+      {
+        "id": "heartbeat-module",
+        "title": "daemon/node/heartbeat.py",
+        "type": "module",
+        "tags": [
+          "background-task",
+          "advertising"
+        ]
+      },
+      {
+        "id": "hardware-module",
+        "title": "daemon/node/hardware.py (HardwareProfile)",
+        "type": "model",
+        "tags": [
+          "gpu",
+          "vram",
+          "psutil",
+          "gputil"
+        ]
+      },
+      {
+        "id": "loader-module",
+        "title": "daemon/models/loader.py",
+        "type": "module",
+        "tags": [
+          "bitsandbytes",
+          "transformers",
+          "quantization"
+        ]
+      },
+      {
+        "id": "models-registry",
+        "title": "daemon/models/registry.py",
+        "type": "module",
+        "tags": [
+          "supported-models"
+        ]
+      },
+      {
+        "id": "runner-module",
+        "title": "daemon/execution/runner.py",
+        "type": "module",
+        "tags": [
+          "shard",
+          "forward-pass",
+          "safetensors"
+        ]
+      },
+      {
+        "id": "checkpoint-module",
+        "title": "daemon/execution/checkpoint.py",
+        "type": "module",
+        "tags": [
+          "safetensors",
+          "fault-recovery"
+        ]
+      },
+      {
+        "id": "ledger-module",
+        "title": "daemon/accounting/ledger.py",
+        "type": "datastore",
+        "tags": [
+          "sqlite",
+          "sqlmodel",
+          "credits"
+        ]
+      },
+      {
+        "id": "cli-module",
+        "title": "daemon/cli.py (dscp CLI)",
+        "type": "module",
+        "tags": [
+          "cli",
+          "httpx",
+          "commands"
+        ]
+      },
+      {
+        "id": "task-record",
+        "title": "TaskRecord (SQLModel)",
+        "type": "model",
+        "tags": [
+          "sqlite",
+          "credits",
+          "spot-check"
+        ]
+      },
+      {
+        "id": "hardware-profile",
+        "title": "HardwareProfile (Pydantic)",
+        "type": "model",
+        "tags": [
+          "gpu",
+          "vram",
+          "cpu"
+        ]
+      },
+      {
+        "id": "inference-job",
+        "title": "InferenceJob (dataclass)",
+        "type": "model",
+        "tags": [
+          "job",
+          "prompt",
+          "tokens"
+        ]
+      },
+      {
+        "id": "inference-result",
+        "title": "InferenceResult (dataclass)",
+        "type": "model",
+        "tags": [
+          "result",
+          "text",
+          "latency"
+        ]
+      },
+      {
+        "id": "layer-allocation",
+        "title": "LayerAllocation (dataclass)",
+        "type": "model",
+        "tags": [
+          "pipeline",
+          "layers",
+          "vram"
+        ]
+      },
+      {
+        "id": "task-request",
+        "title": "TaskRequest (Pydantic)",
+        "type": "model",
+        "tags": [
+          "shard",
+          "layer-range",
+          "safetensors"
+        ]
+      },
+      {
+        "id": "task-result",
+        "title": "TaskResult (Pydantic)",
+        "type": "model",
+        "tags": [
+          "shard",
+          "output",
+          "gpu-seconds"
+        ]
+      },
+      {
+        "id": "inference-request",
+        "title": "InferenceRequest (Pydantic)",
+        "type": "model",
+        "tags": [
+          "api",
+          "prompt",
+          "caller"
+        ]
+      },
+      {
+        "id": "app-state",
+        "title": "AppState (server state)",
+        "type": "model",
+        "tags": [
+          "singleton",
+          "dht",
+          "model",
+          "dispatcher"
+        ]
+      },
+      {
+        "id": "settings-model",
+        "title": "Settings (pydantic-settings)",
+        "type": "config",
+        "tags": [
+          "env-vars",
+          "ports",
+          "model-config",
+          "credits"
+        ]
+      },
+      {
+        "id": "next-dashboard",
+        "title": "dashboard/ (Next.js 14)",
+        "type": "ui",
+        "tags": [
+          "nextjs",
+          "tailwind",
+          "swr"
+        ]
+      },
+      {
+        "id": "node-card",
+        "title": "NodeCard component",
+        "type": "ui",
+        "tags": [
+          "metrics",
+          "swr",
+          "health"
+        ]
+      },
+      {
+        "id": "gpu-sparkline",
+        "title": "GpuSparkline component",
+        "type": "ui",
+        "tags": [
+          "recharts",
+          "websocket",
+          "gpu"
+        ]
+      },
+      {
+        "id": "peer-list",
+        "title": "PeerList component",
+        "type": "ui",
+        "tags": [
+          "peers",
+          "swr"
+        ]
+      },
+      {
+        "id": "vite-frontend",
+        "title": "src/frontend/ (Vite+React)",
+        "type": "ui",
+        "tags": [
+          "vite",
+          "react",
+          "early-stage"
+        ]
+      },
+      {
+        "id": "vite-api",
+        "title": "src/frontend/src/lib/api.ts",
+        "type": "module",
+        "tags": [
+          "fetch",
+          "status",
+          "stub"
+        ]
+      },
+      {
+        "id": "dashboard-components",
+        "title": "src/frontend dashboard components",
+        "type": "ui",
+        "tags": [
+          "metrics",
+          "peer-viz",
+          "performance"
+        ]
+      },
+      {
+        "id": "hivemind-dht",
+        "title": "Hivemind DHT",
+        "type": "external",
+        "tags": [
+          "p2p",
+          "libp2p",
+          "swarm"
+        ]
+      },
+      {
+        "id": "huggingface-hub",
+        "title": "HuggingFace Hub",
+        "type": "external",
+        "tags": [
+          "model-download",
+          "transformers"
+        ]
+      },
+      {
+        "id": "sqlite-db",
+        "title": "dscp_ledger.db (SQLite)",
+        "type": "datastore",
+        "tags": [
+          "sqlmodel",
+          "credits",
+          "tasks"
+        ]
+      },
+      {
+        "id": "model-cache-dir",
+        "title": "~/.cache/dscp/models",
+        "type": "datastore",
+        "tags": [
+          "filesystem",
+          "safetensors",
+          "weights"
+        ]
+      },
+      {
+        "id": "docker-compose",
+        "title": "docker-compose.yml",
+        "type": "config",
+        "tags": [
+          "bootstrap",
+          "peer",
+          "dashboard",
+          "gpu"
+        ]
+      },
+      {
+        "id": "dockerfile",
+        "title": "Dockerfile (test+runtime targets)",
+        "type": "config",
+        "tags": [
+          "uv",
+          "multi-stage",
+          "cuda"
+        ]
+      },
+      {
+        "id": "ci-workflow",
+        "title": ".github/workflows/ci.yml",
+        "type": "config",
+        "tags": [
+          "github-actions",
+          "ruff",
+          "mypy",
+          "pytest"
+        ]
+      },
+      {
+        "id": "engine-legacy",
+        "title": "src/backend/engine.py (legacy daemon)",
+        "type": "service",
+        "tags": [
+          "fastapi",
+          "hivemind",
+          "prototype"
+        ]
+      },
+      {
+        "id": "shared-training-test",
+        "title": "shared_training_test.py",
+        "type": "module",
+        "tags": [
+          "hivemind",
+          "training",
+          "demo"
+        ]
+      },
+      {
+        "id": "setup-env",
+        "title": "setup_env.sh / setup_node.ps1",
+        "type": "config",
+        "tags": [
+          "wsl",
+          "miniconda",
+          "setup"
+        ]
+      },
+      {
+        "id": "pre-commit",
+        "title": ".pre-commit-config.yaml",
+        "type": "config",
+        "tags": [
+          "ruff",
+          "hooks"
+        ]
+      },
+      {
+        "id": "tinyllama",
+        "title": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+        "type": "model",
+        "tags": [
+          "llm",
+          "22-layers",
+          "4bit"
+        ]
+      },
+      {
+        "id": "llama2",
+        "title": "meta-llama/Llama-2-7b-hf",
+        "type": "model",
+        "tags": [
+          "llm",
+          "32-layers",
+          "4bit"
+        ]
+      },
+      {
+        "id": "dscp-credits",
+        "title": "DSCP Credit System",
+        "type": "concept",
+        "tags": [
+          "incentive",
+          "gpu-seconds",
+          "price"
+        ]
+      },
+      {
+        "id": "network-id",
+        "title": "network_id isolation",
+        "type": "concept",
+        "tags": [
+          "dht",
+          "namespace",
+          "mainnet"
+        ]
+      },
+      {
+        "id": "spot-check",
+        "title": "Spot-check Validation (5%)",
+        "type": "concept",
+        "tags": [
+          "hash",
+          "output-validation",
+          "reliability"
+        ]
+      },
+      {
+        "id": "peer-scoring",
+        "title": "Peer Scoring (VRAM × reliability × latency)",
+        "type": "concept",
+        "tags": [
+          "routing",
+          "score"
+        ]
+      },
+      {
+        "id": "sse-streaming",
+        "title": "SSE Token Streaming",
+        "type": "endpoint",
+        "tags": [
+          "server-sent-events",
+          "inference",
+          "stream"
+        ]
+      },
+      {
+        "id": "ws-metrics",
+        "title": "WebSocket /ws/metrics",
+        "type": "endpoint",
+        "tags": [
+          "websocket",
+          "live-metrics",
+          "2s-interval"
+        ]
+      },
+      {
+        "id": "shard-endpoint",
+        "title": "POST /shard endpoint",
+        "type": "endpoint",
+        "tags": [
+          "pipeline",
+          "layer-range",
+          "activations"
+        ]
+      }
     ],
-    "activityFrom": "2026-03-14",
-    "activityTotal90d": 66,
-    "contributors": [
+    "edges": [
       {
-        "name": "ToniBirat7",
-        "commits": 51
+        "source": "daemon-main",
+        "target": "daemon-config",
+        "predicate": "uses"
       },
       {
-        "name": "Birat",
-        "commits": 20
+        "source": "daemon-main",
+        "target": "fastapi-server-module",
+        "predicate": "calls"
       },
       {
-        "name": "copilot-swe-agent[bot]",
-        "commits": 14
+        "source": "fastapi-server-module",
+        "target": "dispatcher-module",
+        "predicate": "uses"
       },
       {
-        "name": "root",
-        "commits": 1
+        "source": "fastapi-server-module",
+        "target": "rate-limiter-module",
+        "predicate": "uses"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "ledger-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "hardware-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "registry-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "heartbeat-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "runner-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "loader-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "app-state",
+        "predicate": "contains"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "sse-streaming",
+        "predicate": "exposes"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "ws-metrics",
+        "predicate": "exposes"
+      },
+      {
+        "source": "fastapi-server-module",
+        "target": "shard-endpoint",
+        "predicate": "exposes"
+      },
+      {
+        "source": "dispatcher-module",
+        "target": "peer-tracker-module",
+        "predicate": "uses"
+      },
+      {
+        "source": "dispatcher-module",
+        "target": "pipeline-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "dispatcher-module",
+        "target": "inference-job",
+        "predicate": "uses"
+      },
+      {
+        "source": "dispatcher-module",
+        "target": "inference-result",
+        "predicate": "uses"
+      },
+      {
+        "source": "dispatcher-module",
+        "target": "spot-check",
+        "predicate": "implements"
+      },
+      {
+        "source": "peer-tracker-module",
+        "target": "peer-scoring",
+        "predicate": "implements"
+      },
+      {
+        "source": "pipeline-module",
+        "target": "layer-allocation",
+        "predicate": "uses"
+      },
+      {
+        "source": "registry-module",
+        "target": "hivemind-dht",
+        "predicate": "depends_on"
+      },
+      {
+        "source": "registry-module",
+        "target": "hardware-profile",
+        "predicate": "uses"
+      },
+      {
+        "source": "heartbeat-module",
+        "target": "registry-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "loader-module",
+        "target": "tinyllama",
+        "predicate": "configures"
+      },
+      {
+        "source": "loader-module",
+        "target": "llama2",
+        "predicate": "configures"
+      },
+      {
+        "source": "loader-module",
+        "target": "huggingface-hub",
+        "predicate": "depends_on"
+      },
+      {
+        "source": "loader-module",
+        "target": "model-cache-dir",
+        "predicate": "stores"
+      },
+      {
+        "source": "models-registry",
+        "target": "loader-module",
+        "predicate": "depends_on"
+      },
+      {
+        "source": "runner-module",
+        "target": "task-request",
+        "predicate": "uses"
+      },
+      {
+        "source": "runner-module",
+        "target": "task-result",
+        "predicate": "uses"
+      },
+      {
+        "source": "checkpoint-module",
+        "target": "model-cache-dir",
+        "predicate": "stores"
+      },
+      {
+        "source": "ledger-module",
+        "target": "task-record",
+        "predicate": "stores"
+      },
+      {
+        "source": "ledger-module",
+        "target": "sqlite-db",
+        "predicate": "uses"
+      },
+      {
+        "source": "ledger-module",
+        "target": "dscp-credits",
+        "predicate": "implements"
+      },
+      {
+        "source": "cli-module",
+        "target": "fastapi-server-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "settings-model",
+        "target": "network-id",
+        "predicate": "configures"
+      },
+      {
+        "source": "settings-model",
+        "target": "dscp-credits",
+        "predicate": "configures"
+      },
+      {
+        "source": "next-dashboard",
+        "target": "node-card",
+        "predicate": "contains"
+      },
+      {
+        "source": "next-dashboard",
+        "target": "gpu-sparkline",
+        "predicate": "contains"
+      },
+      {
+        "source": "next-dashboard",
+        "target": "peer-list",
+        "predicate": "contains"
+      },
+      {
+        "source": "node-card",
+        "target": "fastapi-server-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "gpu-sparkline",
+        "target": "ws-metrics",
+        "predicate": "calls"
+      },
+      {
+        "source": "peer-list",
+        "target": "fastapi-server-module",
+        "predicate": "calls"
+      },
+      {
+        "source": "vite-frontend",
+        "target": "vite-api",
+        "predicate": "contains"
+      },
+      {
+        "source": "vite-api",
+        "target": "engine-legacy",
+        "predicate": "calls"
+      },
+      {
+        "source": "docker-compose",
+        "target": "dockerfile",
+        "predicate": "uses"
+      },
+      {
+        "source": "docker-compose",
+        "target": "daemon-main",
+        "predicate": "configures"
+      },
+      {
+        "source": "docker-compose",
+        "target": "next-dashboard",
+        "predicate": "configures"
+      },
+      {
+        "source": "ci-workflow",
+        "target": "dockerfile",
+        "predicate": "uses"
+      },
+      {
+        "source": "ci-workflow",
+        "target": "pre-commit",
+        "predicate": "relates_to"
+      },
+      {
+        "source": "engine-legacy",
+        "target": "hivemind-dht",
+        "predicate": "depends_on"
+      },
+      {
+        "source": "shared-training-test",
+        "target": "hivemind-dht",
+        "predicate": "uses"
       }
     ]
-  },
-  "generatedAt": "2026-06-11T10:56:14.770914+00:00",
-  "generatedBy": "pulse-autosync@0.1.0",
-  "commitGraph": [
-    {
-      "sha": "6218968",
-      "parents": [
-        "da061c8"
-      ],
-      "refs": [
-        "master"
-      ],
-      "author": "ToniBirat7",
-      "subject": "docs(claude): update status — sprints 18-21 complete, 127 tests, full API surface documented",
-      "at": "2026-06-11T10:54:23+00:00"
-    },
-    {
-      "sha": "da061c8",
-      "parents": [
-        "e1a35a8"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "fix: rate limit by IP fallback when caller_node_id is empty",
-      "at": "2026-06-11T10:53:51+00:00"
-    },
-    {
-      "sha": "e1a35a8",
-      "parents": [
-        "8c60fa6"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "fix: add concurrent task cap to /inference/stream (parity with /inference)",
-      "at": "2026-06-11T10:51:57+00:00"
-    },
-    {
-      "sha": "8c60fa6",
-      "parents": [
-        "f513ffe"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "fix(cli): dscp status shows readiness state instead of model_loaded bool",
-      "at": "2026-06-11T10:51:13+00:00"
-    },
-    {
-      "sha": "f513ffe",
-      "parents": [
-        "1700e25"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint21): Prometheus metrics endpoint, /health readiness field",
-      "at": "2026-06-11T10:50:26+00:00"
-    },
-    {
-      "sha": "1700e25",
-      "parents": [
-        "6f7e877"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint20): dashboard credits, WS reconnect, fix next.config + Dockerfile",
-      "at": "2026-06-11T10:48:11+00:00"
-    },
-    {
-      "sha": "6f7e877",
-      "parents": [
-        "791f3b7"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint19): SSE error events, dscp node-stop CLI, max_tokens validation",
-      "at": "2026-06-11T10:42:53+00:00"
-    },
-    {
-      "sha": "791f3b7",
-      "parents": [
-        "fd47b1a"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "test: add config coverage for max_concurrent_tasks, min_peers, rate limit defaults",
-      "at": "2026-06-11T10:40:56+00:00"
-    },
-    {
-      "sha": "fd47b1a",
-      "parents": [
-        "4325566"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(sprint18): update .env.example, docker-compose, CLAUDE.md for sprints 15-17",
-      "at": "2026-06-11T10:40:18+00:00"
-    },
-    {
-      "sha": "4325566",
-      "parents": [
-        "0acfbc0"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint17): Retry-After headers, X-Request-ID, concurrent task cap",
-      "at": "2026-06-11T10:39:03+00:00"
-    },
-    {
-      "sha": "0acfbc0",
-      "parents": [
-        "8ad3fd9"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint16): /live probe, dscp credits CLI, stop_node SIGTERM, stream readiness",
-      "at": "2026-06-11T10:36:01+00:00"
-    },
-    {
-      "sha": "8ad3fd9",
-      "parents": [
-        "9c258c4"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(sprint15): /ready healthcheck, DSCP_MIN_PEERS in compose, demo script",
-      "at": "2026-06-11T10:33:44+00:00"
-    },
-    {
-      "sha": "9c258c4",
-      "parents": [
-        "5461f4a"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(claude): update status — sprints 8-14 complete, 113 tests, DSCP_MIN_PEERS env",
-      "at": "2026-06-11T10:27:05+00:00"
-    },
-    {
-      "sha": "5461f4a",
-      "parents": [
-        "cf75c74"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint14): DSCP_MIN_PEERS readiness gate + dscp wait-ready CLI",
-      "at": "2026-06-11T10:26:36+00:00"
-    },
-    {
-      "sha": "cf75c74",
-      "parents": [
-        "79fd64f"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint13): enrich /metrics + fix dashboard field name mismatches",
-      "at": "2026-06-11T10:22:06+00:00"
-    },
-    {
-      "sha": "79fd64f",
-      "parents": [
-        "fd0ce90"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(claude): update status — sprints 8-12 complete, 110 tests, 25 sources",
-      "at": "2026-06-11T10:18:06+00:00"
-    },
-    {
-      "sha": "fd0ce90",
-      "parents": [
-        "5b1df87"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint12): GET /ready readiness probe + AppState.readiness tracking",
-      "at": "2026-06-11T10:17:40+00:00"
-    },
-    {
-      "sha": "5b1df87",
-      "parents": [
-        "1aafeec"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint11): GET /models endpoint + dscp models CLI + peer routing scores",
-      "at": "2026-06-11T10:16:35+00:00"
-    },
-    {
-      "sha": "1aafeec",
-      "parents": [
-        "510c933"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint10): PeerTracker — latency+reliability scoring for peer routing",
-      "at": "2026-06-11T10:15:08+00:00"
-    },
-    {
-      "sha": "510c933",
-      "parents": [
-        "c559cc7"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(claude): update status — sprints 7B/8/9 complete, 95 tests, 24 sources",
-      "at": "2026-06-11T10:11:49+00:00"
-    },
-    {
-      "sha": "c559cc7",
-      "parents": [
-        "802b7a7"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint9): dscp client CLI — status, peers, metrics, infer [--stream]",
-      "at": "2026-06-11T10:11:11+00:00"
-    },
-    {
-      "sha": "802b7a7",
-      "parents": [
-        "a8f93c2"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint8): SSE token streaming via POST /inference/stream",
-      "at": "2026-06-11T10:08:28+00:00"
-    },
-    {
-      "sha": "a8f93c2",
-      "parents": [
-        "7b738f2"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(api): graceful /node/stop + WebSocket /ws/metrics test",
-      "at": "2026-06-11T09:59:38+00:00"
-    },
-    {
-      "sha": "7b738f2",
-      "parents": [
-        "75db8f5"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(claude): update status — sprint 6/7 complete, 83 tests, lint+types clean",
-      "at": "2026-06-11T09:50:57+00:00"
-    },
-    {
-      "sha": "75db8f5",
-      "parents": [
-        "cb8f916"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(types): fix all mypy strict errors — 0 issues in 23 files",
-      "at": "2026-06-11T09:50:34+00:00"
-    },
-    {
-      "sha": "cb8f916",
-      "parents": [
-        "dc80b6e"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(lint): fix all ruff warnings — 33 auto-fixed + 4 manual",
-      "at": "2026-06-11T09:46:19+00:00"
-    },
-    {
-      "sha": "dc80b6e",
-      "parents": [
-        "27072e0"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint7): DHT directory-based peer discovery + remote_peers in inference",
-      "at": "2026-06-11T09:43:15+00:00"
-    },
-    {
-      "sha": "27072e0",
-      "parents": [
-        "07ea186"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint6b): request-level peer routing in dispatcher",
-      "at": "2026-06-11T09:26:18+00:00"
-    },
-    {
-      "sha": "07ea186",
-      "parents": [
-        "bc5a3d7"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint6): /shard endpoint + capability enrichment",
-      "at": "2026-06-11T09:24:02+00:00"
-    },
-    {
-      "sha": "bc5a3d7",
-      "parents": [
-        "d0c4871"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(claude): update status — public beta complete, 65 tests passing",
-      "at": "2026-06-11T09:13:22+00:00"
-    },
-    {
-      "sha": "d0c4871",
-      "parents": [
-        "ac60c19"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(beta): rate limiting, inference timeout, enriched health endpoint",
-      "at": "2026-06-11T09:13:03+00:00"
-    },
-    {
-      "sha": "ac60c19",
-      "parents": [
-        "3b520e0"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(wallet): off-chain credit accounting with configurable rate and caller tracking",
-      "at": "2026-06-11T09:00:28+00:00"
-    },
-    {
-      "sha": "3b520e0",
-      "parents": [
-        "5b36399"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(private-peers): network isolation and trusted-peers allowlist",
-      "at": "2026-06-11T08:56:30+00:00"
-    },
-    {
-      "sha": "5b36399",
-      "parents": [
-        "bccada9"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint5): ledger spot-check — output_hash + 5% re-execution verification",
-      "at": "2026-06-11T08:37:35+00:00"
-    },
-    {
-      "sha": "bccada9",
-      "parents": [
-        "9e908b7"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint4): Next.js 14 dashboard — NodeCard, GpuSparkline, PeerList",
-      "at": "2026-06-11T08:26:39+00:00"
-    },
-    {
-      "sha": "9e908b7",
-      "parents": [
-        "846d11d"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "refactor(docker): lightweight test image — move ML deps to gpu optional",
-      "at": "2026-06-11T07:24:42+00:00"
-    },
-    {
-      "sha": "846d11d",
-      "parents": [
-        "04d5ad3"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(docker): containerize everything — no local deps required",
-      "at": "2026-06-11T07:12:03+00:00"
-    },
-    {
-      "sha": "04d5ad3",
-      "parents": [
-        "79e4e44"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint3): integration tests + fix InferenceRequest module-level scope",
-      "at": "2026-06-11T07:00:33+00:00"
-    },
-    {
-      "sha": "79e4e44",
-      "parents": [
-        "bf3bb0b"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(sprint2): wire /inference endpoint with real model dispatch",
-      "at": "2026-06-11T06:56:48+00:00"
-    },
-    {
-      "sha": "bf3bb0b",
-      "parents": [
-        "8de4324"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "fix(sprint1): apply 3 pre-requisite bug fixes before Phase 1 Core",
-      "at": "2026-06-11T06:50:39+00:00"
-    },
-    {
-      "sha": "8de4324",
-      "parents": [
-        "a30fddb"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): sync state — research complete, phase=implementation",
-      "at": "2026-06-11T06:43:57+00:00"
-    },
-    {
-      "sha": "a30fddb",
-      "parents": [
-        "72733f7"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: feasibility study complete — GO verdict",
-      "at": "2026-06-11T06:43:12+00:00"
-    },
-    {
-      "sha": "db322c1",
-      "parents": [
-        "47606ee"
-      ],
-      "refs": [
-        "research/dashboard-ux"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(dashboard-ux): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:31+00:00"
-    },
-    {
-      "sha": "f708149",
-      "parents": [
-        "c054b64"
-      ],
-      "refs": [
-        "research/incentive-design"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(incentive-design): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:31+00:00"
-    },
-    {
-      "sha": "0b3d152",
-      "parents": [
-        "8122323"
-      ],
-      "refs": [
-        "research/security-model"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(security-model): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:31+00:00"
-    },
-    {
-      "sha": "4041345",
-      "parents": [
-        "fb6d527"
-      ],
-      "refs": [
-        "research/fault-tolerance"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(fault-tolerance): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:30+00:00"
-    },
-    {
-      "sha": "45c5e69",
-      "parents": [
-        "018b7e8"
-      ],
-      "refs": [
-        "research/hardware-benchmarks"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(hardware-benchmarks): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:30+00:00"
-    },
-    {
-      "sha": "00fb80e",
-      "parents": [
-        "b3b25ee"
-      ],
-      "refs": [
-        "research/p2p-networking"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(p2p-networking): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:30+00:00"
-    },
-    {
-      "sha": "8a41913",
-      "parents": [
-        "3e6acb3"
-      ],
-      "refs": [
-        "research/pipeline-parallelism"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(pipeline-parallelism): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:30+00:00"
-    },
-    {
-      "sha": "4416278",
-      "parents": [
-        "d7cca71"
-      ],
-      "refs": [
-        "research/prior-art"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(prior-art): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:30+00:00"
-    },
-    {
-      "sha": "56bcd85",
-      "parents": [
-        "7bd689e"
-      ],
-      "refs": [
-        "research/quantization"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(quantization): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:30+00:00"
-    },
-    {
-      "sha": "a12cc47",
-      "parents": [
-        "65337d1"
-      ],
-      "refs": [
-        "research/tensor-transport"
-      ],
-      "author": "ToniBirat7",
-      "subject": "research(tensor-transport): populate wiki from deep research findings",
-      "at": "2026-06-11T06:39:30+00:00"
-    },
-    {
-      "sha": "72733f7",
-      "parents": [
-        "f6b0403"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): commit tracked .pulse/ project state",
-      "at": "2026-06-11T06:24:12+00:00"
-    },
-    {
-      "sha": "f6b0403",
-      "parents": [
-        "e363dda"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat: add project skills, agents, and update CLAUDE.md for research phase",
-      "at": "2026-06-11T06:12:59+00:00"
-    },
-    {
-      "sha": "e363dda",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(wiki): init .wiki-shareable-gpu research base — SCHEMA, domain-index, pulse research phase",
-      "at": "2026-06-11T06:07:22+00:00"
-    },
-    {
-      "sha": "47606ee",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/dashboard-ux"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-dashboard-ux — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:07:04+00:00"
-    },
-    {
-      "sha": "c054b64",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/incentive-design"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-incentive-design — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:07:00+00:00"
-    },
-    {
-      "sha": "8122323",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/security-model"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-security-model — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:06:57+00:00"
-    },
-    {
-      "sha": "fb6d527",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/fault-tolerance"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-fault-tolerance — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:06:53+00:00"
-    },
-    {
-      "sha": "65337d1",
-      "parents": [
-        "06614a4"
-      ],
-      "refs": [
-        "origin/research/tensor-transport"
-      ],
-      "author": "ToniBirat7",
-      "subject": "chore(research): scaffold .wiki-branch-tensor-transport — domain SCHEMA + synthesis placeholder",
-      "at": "2026-06-11T06:06:49+00:00"
-    }
-  ]
+  }
 }

@@ -79,7 +79,7 @@ DSCP_MAX_CONCURRENT_TASKS=4  # cap in-flight tasks to prevent VRAM OOM (0=unlimi
 - `daemon/node/hardware.py`: HardwareProfile + get_hardware_profile()
 - `daemon/scheduler/pipeline.py`: Greedy VRAM-aware layer allocation
 - `daemon/api/server.py`: REST + WebSocket + SSE API, /ready + /live probes, X-Request-ID, FastAPI lifespan
-- `daemon/cli.py`: `dscp` client CLI (26 subcommands: status/peers/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/config-schema/infer/infer-stats/wait-ready/node-stop/shard-stats/shard-history/history/tracker/rate-limit/diagnostics/network/version/peers-refresh/diagnostics --watch; history flags: --minimal/--by-caller/--by-model/--by-node/--by-status/--by-hour/--export)
+- `daemon/cli.py`: `dscp` client CLI (27 subcommands: status/peers/peers-summary/peer/peer-evict/peers-refresh/metrics/models/credits/config/config-set/config-schema/infer/infer-stats/wait-ready/node-stop/shard-stats/shard-history/history/tracker/rate-limit/diagnostics/network/network-health/version; history flags: --minimal/--by-caller/--by-model/--by-node/--by-status/--by-hour/--export; infer-stats flags: --by-caller/--by-node/--by-hour/--model; shard-stats flags: --by-caller/--by-layer)
 - `daemon/scheduler/peer_tracker.py`: PeerTracker — latency+reliability routing scores + evict()
 - `tests/unit/`: 159 passing tests (config, hardware, pipeline, scheduler, streaming, CLI, tracker, rate_limiter, ledger, wallet, trusted_peers)
 - `SKILLS.md`: Copy-paste patterns for all major subsystems
@@ -365,6 +365,11 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 189: GET /inference/history/by-node adds ?since= filter + since in response; 1 test
 - Sprint 190: GET /shard/history/by-caller adds ?since= filter + since in response; 1 test
 - Quality: 345 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
+- Sprint 196: GET /inference/stats/by-caller (count + avg/p95/min/max latency per caller_node_id; ?min_count=N, ?since=TS; sorted by count desc); dscp infer-stats --by-caller [--min-count N]; 3 integration + 1 CLI tests
+- Sprint 197: dscp peers-summary CLI (GET /peers/summary; peer_count, avg_vram_free_gb, best/worst peer, degraded_count; --degraded-threshold R); 1 integration + 1 CLI test
+- Sprint 198: GET /inference/stats/by-node (count + avg/p95/min/max latency per pipeline node from node_path; ?min_count=N, ?since=TS); dscp infer-stats --by-node [--min-count N]; 2 integration + 1 CLI tests
+- Sprint 199: GET /shard/stats/by-caller (count + avg/p95/min/max latency per caller_node_id; ?min_count=N, ?since=TS); dscp shard-stats --by-caller [--min-count N]; 2 integration + 1 CLI tests
+- Quality: 364 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
 - Push 250+ local commits to origin/master (requires user approval)
@@ -408,7 +413,10 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - `GET /inference/history/export` — full ring buffer as NDJSON (oldest first, for log ingestion)
 - `GET /inference/history/{job_id}` — single job lookup from ring buffer (404 if expired)
 - `GET /inference/stats` — aggregate analytics (count, avg/p50/p95/p99/min/max/total latency, spot_check_pass_rate, jobs_by_model); ?model= scopes to model subset
+- `GET /inference/stats/by-caller` — count + avg/p95/min/max latency grouped by caller_node_id (?min_count=N, ?since=TS; sorted by count desc)
+- `GET /inference/stats/by-node` — count + avg/p95/min/max latency grouped by pipeline node_id from node_path (?min_count=N, ?since=TS; sorted by count desc)
 - `GET /inference/stats/by-hour` — time-series: count + avg/p95 latency per hour bucket; ?hours=N, ?model= filters
+- `GET /shard/stats/by-caller` — count + avg/p95/min/max latency per caller_node_id (?min_count=N, ?since=TS; sorted by count desc)
 - `POST /inference` — single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` — SSE token streaming (per-token idle timeout)
 - `POST /shard` — raw layer execution (pipeline dispatch); records to shard_history
