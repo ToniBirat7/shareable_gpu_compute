@@ -309,6 +309,8 @@ def create_app() -> FastAPI:
         inference_p50_latency_ms: float | None
         inference_p99_latency_ms: float | None
         shard_avg_latency_ms: float | None
+        shard_p50_latency_ms: float | None
+        shard_p99_latency_ms: float | None
         inference_timeout_s: float
         tracker_node_count: int
         min_peers: int
@@ -323,8 +325,11 @@ def create_app() -> FastAPI:
         avg_infer = round(sum(infer_lats) / _il, 1) if _il else None
         infer_p50 = round(infer_lats[min(int(_il * 0.50), _il - 1)], 1) if _il else None
         infer_p99 = round(infer_lats[min(int(_il * 0.99), _il - 1)], 1) if _il else None
-        shard_lats = [s["latency_ms"] for s in _state.shard_history if "latency_ms" in s]
-        shard_avg = round(sum(shard_lats) / len(shard_lats), 1) if shard_lats else None
+        shard_lats = sorted(s["latency_ms"] for s in _state.shard_history if "latency_ms" in s)
+        _sl = len(shard_lats)
+        shard_avg = round(sum(shard_lats) / _sl, 1) if _sl else None
+        shard_p50 = round(shard_lats[min(int(_sl * 0.50), _sl - 1)], 1) if _sl else None
+        shard_p99 = round(shard_lats[min(int(_sl * 0.99), _sl - 1)], 1) if _sl else None
         return HealthResponse(
             node_id=cfg.node_id,
             version=_VERSION,
@@ -341,6 +346,8 @@ def create_app() -> FastAPI:
             inference_p50_latency_ms=infer_p50,
             inference_p99_latency_ms=infer_p99,
             shard_avg_latency_ms=shard_avg,
+            shard_p50_latency_ms=shard_p50,
+            shard_p99_latency_ms=shard_p99,
             inference_timeout_s=_state.inference_timeout_s,
             tracker_node_count=tracker_count,
             min_peers=_state.min_peers,

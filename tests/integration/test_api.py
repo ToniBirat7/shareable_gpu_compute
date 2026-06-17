@@ -4736,3 +4736,19 @@ async def test_metrics_inference_p50(client):
     _state.inference_history.append({"latency_ms": 77.0, "completed_at": 1.0})
     resp2 = await client.get("/metrics")
     assert resp2.json()["inference_p50_latency_ms"] == 77.0
+
+
+async def test_health_shard_p50_p99(client) -> None:
+    from daemon.api.server import _state
+
+    resp = await client.get("/health")
+    assert resp.json()["shard_p50_latency_ms"] is None
+    assert resp.json()["shard_p99_latency_ms"] is None
+
+    for ms in [10.0, 20.0, 30.0, 40.0, 50.0]:
+        _state.shard_history.append({"latency_ms": ms, "completed_at": 1.0})
+    resp2 = await client.get("/health")
+    data = resp2.json()
+    assert data["shard_p50_latency_ms"] == 30.0
+    assert data["shard_p99_latency_ms"] == 50.0
+    assert data["shard_avg_latency_ms"] == 30.0

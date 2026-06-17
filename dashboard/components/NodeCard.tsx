@@ -37,6 +37,8 @@ interface Health {
   inference_p50_latency_ms: number | null;
   inference_p99_latency_ms: number | null;
   shard_avg_latency_ms: number | null;
+  shard_p50_latency_ms: number | null;
+  shard_p99_latency_ms: number | null;
   inference_timeout_s: number;
   tracker_node_count: number;
   min_peers: number;
