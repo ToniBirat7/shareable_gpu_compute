@@ -1890,14 +1890,16 @@ def create_app() -> FastAPI:
         node_map: dict[str, dict[str, Any]] = {}
         for j in jobs:
             jmodel = j.get("model_name") or j.get("model") or "unknown"
+            jcaller = j.get("caller_node_id") or "anonymous"
             for nid in (j.get("node_path") or []):
                 key = nid or "unknown"
                 if key not in node_map:
-                    node_map[key] = {"node_id": key, "count": 0, "latencies": [], "models": {}}
+                    node_map[key] = {"node_id": key, "count": 0, "latencies": [], "models": {}, "callers": {}}
                 node_map[key]["count"] += 1
                 if "latency_ms" in j:
                     node_map[key]["latencies"].append(j["latency_ms"])
                 node_map[key]["models"][jmodel] = node_map[key]["models"].get(jmodel, 0) + 1
+                node_map[key]["callers"][jcaller] = node_map[key]["callers"].get(jcaller, 0) + 1
         total_count = sum(e["count"] for e in node_map.values())
         rows = []
         for entry in node_map.values():
@@ -1906,11 +1908,13 @@ def create_app() -> FastAPI:
             lats = sorted(entry["latencies"])
             _n = len(lats)
             tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
+            tc = max(entry["callers"], key=lambda c: entry["callers"][c]) if entry["callers"] else None
             rows.append({
                 "node_id": entry["node_id"],
                 "count": entry["count"],
                 "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_model": tm,
+                "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,
@@ -2294,14 +2298,16 @@ def create_app() -> FastAPI:
         node_map: dict[str, dict[str, Any]] = {}
         for j in jobs:
             jmodel = j.get("model_name") or j.get("model") or "unknown"
+            jcaller = j.get("caller_node_id") or "anonymous"
             for nid in (j.get("node_path") or []):
                 nid = nid or "unknown"
                 if nid not in node_map:
-                    node_map[nid] = {"node_id": nid, "count": 0, "latencies": [], "models": {}}
+                    node_map[nid] = {"node_id": nid, "count": 0, "latencies": [], "models": {}, "callers": {}}
                 node_map[nid]["count"] += 1
                 if "latency_ms" in j:
                     node_map[nid]["latencies"].append(j["latency_ms"])
                 node_map[nid]["models"][jmodel] = node_map[nid]["models"].get(jmodel, 0) + 1
+                node_map[nid]["callers"][jcaller] = node_map[nid]["callers"].get(jcaller, 0) + 1
         total_count = sum(e["count"] for e in node_map.values())
         rows = []
         for entry in node_map.values():
@@ -2310,11 +2316,13 @@ def create_app() -> FastAPI:
             lats = sorted(entry["latencies"])
             _n = len(lats)
             tm = max(entry["models"], key=lambda m: entry["models"][m]) if entry["models"] else None
+            tc = max(entry["callers"], key=lambda c: entry["callers"][c]) if entry["callers"] else None
             rows.append({
                 "node_id": entry["node_id"],
                 "count": entry["count"],
                 "count_pct": round(entry["count"] / total_count * 100, 1) if total_count else None,
                 "top_model": tm,
+                "top_caller": tc,
                 "avg_latency_ms": round(sum(lats) / _n, 1) if _n else None,
                 "p50_latency_ms": round(lats[min(int(_n * 0.50), _n - 1)], 1) if _n else None,
                 "p95_latency_ms": round(lats[min(int(_n * 0.95), _n - 1)], 1) if _n else None,

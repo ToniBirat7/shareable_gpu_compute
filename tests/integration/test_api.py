@@ -6701,3 +6701,33 @@ async def test_shard_history_by_hour_top_model(client) -> None:
     hours = resp.json()["hours"]
     assert len(hours) == 1
     assert hours[0]["top_model"] == "llama"
+
+
+@pytest.mark.asyncio
+async def test_inference_stats_by_node_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"node_path": ["n1"], "caller_node_id": "alice", "model_name": "llama", "latency_ms": 10.0})
+    _state.inference_history.append({"node_path": ["n1"], "caller_node_id": "alice", "model_name": "tiny", "latency_ms": 20.0})
+    _state.inference_history.append({"node_path": ["n1"], "caller_node_id": "bob", "model_name": "llama", "latency_ms": 30.0})
+
+    resp = await client.get("/inference/stats/by-node")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert len(rows) == 1
+    assert rows[0]["top_caller"] == "alice"
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_node_top_caller(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"node_path": ["n1"], "caller_node_id": "bob", "model_name": "llama", "latency_ms": 10.0})
+    _state.inference_history.append({"node_path": ["n1"], "caller_node_id": "bob", "model_name": "tiny", "latency_ms": 20.0})
+    _state.inference_history.append({"node_path": ["n1"], "caller_node_id": "alice", "model_name": "llama", "latency_ms": 30.0})
+
+    resp = await client.get("/inference/history/by-node")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert len(rows) == 1
+    assert rows[0]["top_caller"] == "bob"
