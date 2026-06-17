@@ -1973,6 +1973,24 @@ async def test_shard_history_by_caller_empty(client):
     assert data["rows"] == []
 
 
+# ── Sprint 125: by-caller ?min_count= filter ─────────────────────────────────
+
+
+async def test_shard_history_by_caller_min_count_filter(client):
+    """GET /shard/history/by-caller?min_count=2 suppresses callers with < 2 shards."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"shard_id": "s1", "caller_node_id": "heavy", "latency_ms": 40.0})
+    _state.shard_history.append({"shard_id": "s2", "caller_node_id": "heavy", "latency_ms": 60.0})
+    _state.shard_history.append({"shard_id": "s3", "caller_node_id": "light", "latency_ms": 30.0})
+
+    resp = await client.get("/shard/history/by-caller", params={"min_count": 2})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["callers"] == 1
+    assert data["rows"][0]["caller_node_id"] == "heavy"
+
+
 # ── Sprint 122: GET /shard/history/by-hour ────────────────────────────────────
 
 
