@@ -325,6 +325,8 @@ def _history(args: argparse.Namespace) -> None:
         by_model_params: dict[str, Any] = {}
         if getattr(args, "min_count", None) is not None:
             by_model_params["min_count"] = args.min_count
+        if getattr(args, "sort", None) is not None:
+            by_model_params["sort"] = args.sort
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-model", params=by_model_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -344,6 +346,8 @@ def _history(args: argparse.Namespace) -> None:
         by_caller_params: dict[str, Any] = {}
         if getattr(args, "min_count", None) is not None:
             by_caller_params["min_count"] = args.min_count
+        if getattr(args, "sort", None) is not None:
+            by_caller_params["sort"] = args.sort
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-caller", params=by_caller_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -390,6 +394,8 @@ def _history(args: argparse.Namespace) -> None:
         by_node_params: dict[str, Any] = {}
         if getattr(args, "min_count", None) is not None:
             by_node_params["min_count"] = args.min_count
+        if getattr(args, "sort", None) is not None:
+            by_node_params["sort"] = args.sort
         try:
             data = httpx.get(f"{_base(args)}/inference/history/by-node", params=by_node_params, timeout=_TIMEOUT).raise_for_status().json()
         except Exception as exc:
@@ -1062,6 +1068,7 @@ def main() -> None:
     p_hist.add_argument("--by-node", action="store_true", dest="by_node", help="Show job counts grouped by pipeline node_id (from node_path)")
     p_hist.add_argument("--by-caller", action="store_true", dest="by_caller", help="Show job counts grouped by caller_node_id")
     p_hist.add_argument("--min-count", dest="min_count", type=int, default=None, metavar="N", help="With --by-node or --by-model: suppress entries with fewer than N jobs")
+    p_hist.add_argument("--sort", default=None, choices=["count", "latency"], help="Sort order for --by-model/--by-caller/--by-node (default: count desc)")
     p_hist.add_argument("--node-path", dest="node_path", default=None, metavar="SUBSTR", help="Filter jobs where node_path contains this substring")
     p_hist.add_argument("--caller", dest="caller", default=None, metavar="SUBSTR", help="Filter jobs by caller_node_id substring (case-insensitive)")
     p_hist.add_argument("--min-latency", dest="min_latency", type=float, default=None, metavar="MS", help="Return only jobs with latency_ms >= MS")

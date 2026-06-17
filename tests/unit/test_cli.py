@@ -1217,6 +1217,17 @@ def test_shard_history_by_caller_passes_min_count_since():
     assert passed_params.get("since") == 500.0
 
 
+def test_history_by_model_passes_sort():
+    rows = [{"model": "llama", "count": 3, "avg_latency_ms": 20.0,
+             "p50_latency_ms": 18.0, "p95_latency_ms": 35.0, "p99_latency_ms": 38.0,
+             "min_latency_ms": 5.0, "max_latency_ms": 42.0, "total_latency_ms": 60.0,
+             "spot_check_count": 0, "spot_check_pass_rate": None}]
+    with patch("httpx.get", return_value=_mock_response({"models": 1, "rows": rows})) as mock_get:
+        _run("history", "--by-model", "--sort", "latency")
+    passed_params = mock_get.call_args[1].get("params") or {}
+    assert passed_params.get("sort") == "latency"
+
+
 def test_shard_history_by_hour_passes_caller():
     hours = [{"hour_ts": 3600, "count": 2, "avg_latency_ms": 10.0,
               "p50_latency_ms": 9.0, "p95_latency_ms": 18.0, "p99_latency_ms": 20.0,
