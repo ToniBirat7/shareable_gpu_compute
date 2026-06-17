@@ -2382,9 +2382,9 @@ def create_app() -> FastAPI:
             caller_lower = caller.lower()
             jobs = [j for j in jobs if caller_lower in (j.get("caller_node_id") or "").lower()]
         buckets: dict[str, dict[str, Any]] = {
-            "passed": {"count": 0, "latencies": [], "models": {}},
-            "failed": {"count": 0, "latencies": [], "models": {}},
-            "unchecked": {"count": 0, "latencies": [], "models": {}},
+            "passed": {"count": 0, "latencies": [], "models": {}, "callers": {}},
+            "failed": {"count": 0, "latencies": [], "models": {}, "callers": {}},
+            "unchecked": {"count": 0, "latencies": [], "models": {}, "callers": {}},
         }
         for j in jobs:
             v = j.get("spot_check_passed")
@@ -2394,6 +2394,8 @@ def create_app() -> FastAPI:
                 buckets[key]["latencies"].append(j["latency_ms"])
             mn = j.get("model_name") or j.get("model") or "unknown"
             buckets[key]["models"][mn] = buckets[key]["models"].get(mn, 0) + 1
+            cid = j.get("caller_node_id") or "anonymous"
+            buckets[key]["callers"][cid] = buckets[key]["callers"].get(cid, 0) + 1
 
         def _bucket_avg(lats: list[float]) -> float | None:
             return round(sum(lats) / len(lats), 1) if lats else None
@@ -2447,6 +2449,9 @@ def create_app() -> FastAPI:
             "top_model_passed": max(buckets["passed"]["models"], key=lambda m: buckets["passed"]["models"][m]) if buckets["passed"]["models"] else None,
             "top_model_failed": max(buckets["failed"]["models"], key=lambda m: buckets["failed"]["models"][m]) if buckets["failed"]["models"] else None,
             "top_model_unchecked": max(buckets["unchecked"]["models"], key=lambda m: buckets["unchecked"]["models"][m]) if buckets["unchecked"]["models"] else None,
+            "top_caller_passed": max(buckets["passed"]["callers"], key=lambda c: buckets["passed"]["callers"][c]) if buckets["passed"]["callers"] else None,
+            "top_caller_failed": max(buckets["failed"]["callers"], key=lambda c: buckets["failed"]["callers"][c]) if buckets["failed"]["callers"] else None,
+            "top_caller_unchecked": max(buckets["unchecked"]["callers"], key=lambda c: buckets["unchecked"]["callers"][c]) if buckets["unchecked"]["callers"] else None,
             "since": since,
             "model_filter": model,
             "caller_filter": caller,
