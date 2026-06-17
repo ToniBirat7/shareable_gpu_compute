@@ -4604,3 +4604,16 @@ async def test_inference_stats_by_model_total_latency(client):
     assert resp.status_code == 200
     rows = resp.json()["rows"]
     assert rows[0]["total_latency_ms"] == 100.0
+
+
+# ── Sprint 253: GET /shard/stats/by-caller adds total_latency_ms ─────────────
+async def test_shard_stats_by_caller_total_latency(client):
+    """GET /shard/stats/by-caller includes total_latency_ms per caller row."""
+    from daemon.api.server import _state
+
+    _state.shard_history.append({"caller_node_id": "w1", "latency_ms": 45.0, "completed_at": 1.0})
+    _state.shard_history.append({"caller_node_id": "w1", "latency_ms": 55.0, "completed_at": 2.0})
+    resp = await client.get("/shard/stats/by-caller")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert rows[0]["total_latency_ms"] == 100.0
