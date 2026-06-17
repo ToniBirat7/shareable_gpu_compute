@@ -1868,16 +1868,23 @@ def create_app() -> FastAPI:
 
     @app.get("/inference/history/by-caller")
     async def inference_history_by_caller(
-        min_count: int | None = None, since: float | None = None, sort: str | None = None
+        min_count: int | None = None,
+        since: float | None = None,
+        sort: str | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
         """Group ring buffer jobs by caller_node_id. Count + avg/p95/p99/min/max latency per caller.
         ?min_count=N suppresses callers with fewer than N jobs. ?since=TS filters by timestamp.
-        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc)."""
+        ?sort=count|latency (default count desc; latency sorts by avg_latency_ms desc).
+        ?model=SUBSTR filters to model_name substring (case-insensitive)."""
         if sort is not None and sort not in ("count", "latency"):
             raise HTTPException(status_code=422, detail="sort must be 'count' or 'latency'")
         jobs = list(_state.inference_history)
         if since is not None:
             jobs = [j for j in jobs if (j.get("timestamp") or j.get("completed_at") or 0.0) >= since]
+        if model is not None:
+            model_lower = model.lower()
+            jobs = [j for j in jobs if model_lower in (j.get("model_name") or j.get("model") or "").lower()]
         caller_map: dict[str, dict[str, Any]] = {}
         for j in jobs:
             cid = j.get("caller_node_id") or "anonymous"
@@ -1907,7 +1914,7 @@ def create_app() -> FastAPI:
             rows.sort(key=lambda r: (r["avg_latency_ms"] or 0.0), reverse=True)
         else:
             rows.sort(key=lambda r: r["count"], reverse=True)
-        return {"callers": len(rows), "rows": rows, "since": since}
+        return {"callers": len(rows), "rows": rows, "since": since, "model_filter": model}
 
     @app.get("/inference/history/by-status")
     async def inference_history_by_status(

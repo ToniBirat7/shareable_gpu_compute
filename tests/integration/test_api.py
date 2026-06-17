@@ -5341,3 +5341,23 @@ async def test_shard_history_by_caller_model_filter(client) -> None:
     assert data["model_filter"] == "tinyllama"
     assert data["callers"] == 1
     assert data["rows"][0]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_inference_history_by_caller_model_filter(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({
+        "caller_node_id": "caller-a", "model_name": "tinyllama",
+        "latency_ms": 10.0, "timestamp": 1.0, "status": "passed",
+    })
+    _state.inference_history.append({
+        "caller_node_id": "caller-a", "model_name": "llama-2",
+        "latency_ms": 20.0, "timestamp": 2.0, "status": "passed",
+    })
+
+    resp = await client.get("/inference/history/by-caller?model=tinyllama")
+    data = resp.json()
+    assert data["model_filter"] == "tinyllama"
+    assert data["callers"] == 1
+    assert data["rows"][0]["count"] == 1
