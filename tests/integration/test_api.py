@@ -4470,3 +4470,18 @@ async def test_inference_history_by_node_p50(client):
     assert len(rows) == 1
     assert "p50_latency_ms" in rows[0]
     assert rows[0]["p50_latency_ms"] == 30.0
+
+
+# ── Sprint 246: GET /shard/history/by-caller adds p50_latency_ms ─────────────
+async def test_shard_history_by_caller_p50(client):
+    """GET /shard/history/by-caller includes p50_latency_ms per caller row."""
+    from daemon.api.server import _state
+
+    for lat in [15.0, 35.0, 55.0]:
+        _state.shard_history.append({"caller_node_id": "c2", "latency_ms": lat, "completed_at": 1.0})
+    resp = await client.get("/shard/history/by-caller")
+    assert resp.status_code == 200
+    rows = resp.json()["rows"]
+    assert len(rows) == 1
+    assert "p50_latency_ms" in rows[0]
+    assert rows[0]["p50_latency_ms"] == 35.0
