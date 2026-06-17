@@ -2226,3 +2226,32 @@ async def test_peers_max_latency_filter(client):
     assert data["count"] == 2
     ids = {p["node_id"] for p in data["peers"]}
     assert ids == {"fast", "medium"}
+
+
+# ── Sprint 133: GET /peers ?max_failures= filter ──────────────────────────────
+
+
+async def test_peers_max_failures_filter(client):
+    """GET /peers?max_failures=0 excludes peers with any failures tracked."""
+    from daemon.api.server import _state
+
+    with patch("daemon.api.server.discover_peers", AsyncMock(return_value=[
+        {"node_id": "clean", "vram_free_gb": 4.0},
+        {"node_id": "faulty", "vram_free_gb": 4.0},
+    ])):
+        mock_disp = MagicMock()
+        mock_disp.tracker.dump.return_value = [
+            {"node_id": "clean", "failures": 0, "avg_latency_ms": 40.0, "reliability": 1.0, "sample_count": 3},
+            {"node_id": "faulty", "failures": 3, "avg_latency_ms": 80.0, "reliability": 0.5, "sample_count": 6},
+        ]
+        mock_disp.tracker.score.return_value = 0.8
+        orig = _state.dispatcher
+        _state.dispatcher = mock_disp
+        try:
+            resp = await client.get("/peers", params={"max_failures": 0})
+        finally:
+            _state.dispatcher = orig
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["peers"][0]["node_id"] == "clean"
