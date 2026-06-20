@@ -190,6 +190,36 @@
       "createdAt": "2026-06-11T10:56:09.483653+00:00",
       "updatedAt": "2026-06-11T10:56:09.483655+00:00",
       "note": null
+    },
+    {
+      "id": "m:complete-sprint-427-verify-model-count-caller-co",
+      "title": "Complete Sprint 427 — verify model_count/caller_count/spot_check_count on all diagnostics endpoints",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-20T05:45:57.252900+00:00",
+      "updatedAt": "2026-06-20T05:45:57.252910+00:00",
+      "note": null
+    },
+    {
+      "id": "m:build-frontend-analytics-dashboard-consuming-the",
+      "title": "Build frontend analytics dashboard consuming the new count and latency fields",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-20T05:45:57.252926+00:00",
+      "updatedAt": "2026-06-20T05:45:57.252928+00:00",
+      "note": null
+    },
+    {
+      "id": "m:write-load-tests-for-high-cardinality-grouped-an",
+      "title": "Write load tests for high-cardinality grouped analytics queries under concurrent inference load",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-20T05:45:57.252938+00:00",
+      "updatedAt": "2026-06-20T05:45:57.252940+00:00",
+      "note": null
     }
   ]
 }

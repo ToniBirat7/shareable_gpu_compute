@@ -258,3 +258,215 @@
 {"id": "commit:96a9f20", "type": "commit", "at": "2026-06-17T06:58:13+00:00", "summary": "feat: dscp peers-summary CLI + tests (Sprint 197)"}
 {"id": "commit:1a0b70a", "type": "commit", "at": "2026-06-17T06:59:41+00:00", "summary": "feat: GET /inference/stats/by-node + dscp infer-stats --by-node (Sprint 198)"}
 {"id": "commit:531d1b4", "type": "commit", "at": "2026-06-17T07:01:02+00:00", "summary": "feat: GET /shard/stats/by-caller + dscp shard-stats --by-caller (Sprint 199)"}
+{"id": "commit:2387089", "type": "commit", "at": "2026-06-17T07:02:21+00:00", "summary": "docs: CLAUDE.md + pulse update — Sprints 196-199 (Sprint 200)"}
+{"id": "commit:e6db711", "type": "commit", "at": "2026-06-17T07:03:42+00:00", "summary": "feat: GET /inference/stats/by-status + dscp infer-stats --by-status (Sprint 201)"}
+{"id": "commit:567c971", "type": "commit", "at": "2026-06-17T07:05:03+00:00", "summary": "feat: GET /shard/stats/by-hour + dscp shard-stats --by-hour (Sprint 202)"}
+{"id": "commit:7450f6d", "type": "commit", "at": "2026-06-17T07:06:25+00:00", "summary": "feat: GET /network/peers + dscp network-peers CLI (Sprint 203)"}
+{"id": "commit:4b2ef16", "type": "commit", "at": "2026-06-17T07:07:40+00:00", "summary": "feat: dscp shard-history --minimal flag (Sprint 204)"}
+{"id": "commit:7223d76", "type": "commit", "at": "2026-06-17T07:09:04+00:00", "summary": "feat: GET /inference/stats/summary + dscp infer-stats --summary (Sprint 205)"}
+{"id": "commit:8c170da", "type": "commit", "at": "2026-06-17T07:10:16+00:00", "summary": "feat: GET /shard/stats/summary + dscp shard-stats --summary (Sprint 206)"}
+{"id": "commit:9dc7978", "type": "commit", "at": "2026-06-17T08:13:05+00:00", "summary": "feat: GET /inference/stats/by-model + dscp infer-stats --by-model (Sprint 207)"}
+{"id": "commit:60b30b1", "type": "commit", "at": "2026-06-17T08:14:40+00:00", "summary": "feat: GET /inference/stats/by-model adds spot_check_count + spot_check_pass_rate per row (Sprint 208)"}
+{"id": "commit:dd4802a", "type": "commit", "at": "2026-06-17T08:16:58+00:00", "summary": "feat: GET /inference/history/by-status adds p95_latency_ms per status bucket (Sprint 209)"}
+{"id": "commit:4780668", "type": "commit", "at": "2026-06-17T08:18:20+00:00", "summary": "feat: GET /inference/stats/by-hour adds p99_latency_ms per bucket (Sprint 210)"}
+{"id": "commit:ae738c2", "type": "commit", "at": "2026-06-17T08:19:12+00:00", "summary": "feat: GET /shard/stats/by-hour adds min_latency_ms + max_latency_ms per bucket (Sprint 211)"}
+{"id": "commit:7d14008", "type": "commit", "at": "2026-06-17T08:20:18+00:00", "summary": "feat: GET /inference/stats/by-hour adds min/max/total_latency_ms per bucket (Sprint 212)"}
+{"id": "commit:7b7e8b4", "type": "commit", "at": "2026-06-17T08:21:44+00:00", "summary": "feat: add p99_latency_ms to /inference/stats/by-caller, /by-node, /shard/stats/by-caller (Sprint 213)"}
+{"id": "commit:aff51d0", "type": "commit", "at": "2026-06-17T08:22:36+00:00", "summary": "docs: CLAUDE.md update (Sprints 200-213, API surface, test count 393)"}
+{"id": "commit:44cebbb", "type": "commit", "at": "2026-06-17T08:23:37+00:00", "summary": "feat: GET /inference/stats/by-model adds p99_latency_ms per model row (Sprint 215)"}
+{"id": "commit:420909c", "type": "commit", "at": "2026-06-17T08:24:31+00:00", "summary": "feat: GET /shard/stats/by-hour adds p99_latency_ms per bucket (Sprint 216)"}
+{"id": "commit:d740946", "type": "commit", "at": "2026-06-17T08:25:55+00:00", "summary": "feat: add p99_latency_ms to /inference/history/by-node + /by-caller (Sprint 217)"}
+{"id": "commit:69c4841", "type": "commit", "at": "2026-06-17T08:27:02+00:00", "summary": "feat: GET /inference/history/by-model adds p99_latency_ms per model row (Sprint 218)"}
+{"id": "commit:103c877", "type": "commit", "at": "2026-06-17T08:28:23+00:00", "summary": "feat: GET /inference/history/by-hour adds min_latency_ms + max_latency_ms per bucket (Sprint 219)"}
+{"id": "commit:9b36012", "type": "commit", "at": "2026-06-17T08:29:27+00:00", "summary": "feat: GET /shard/history/by-hour adds min_latency_ms + max_latency_ms per bucket (Sprint 220)"}
+{"id": "commit:543c04d", "type": "commit", "at": "2026-06-17T08:30:40+00:00", "summary": "feat: GET /inference/stats/by-model adds ?model= substring filter + model_filter in response (Sprint 221)"}
+{"id": "commit:af40b4a", "type": "commit", "at": "2026-06-17T08:31:59+00:00", "summary": "feat: GET /inference/stats/by-caller adds ?sort=count|latency; invalid → 422 (Sprint 222)"}
+{"id": "commit:db44c8b", "type": "commit", "at": "2026-06-17T08:34:28+00:00", "summary": "feat: GET /shard/stats/by-caller adds ?sort=count|latency; invalid → 422 (Sprint 224)"}
+{"id": "commit:9739151", "type": "commit", "at": "2026-06-17T08:33:17+00:00", "summary": "feat: GET /inference/stats/by-node adds ?sort=count|latency; invalid → 422 (Sprint 223)"}
+{"id": "commit:8491726", "type": "commit", "at": "2026-06-17T08:36:50+00:00", "summary": "docs: CLAUDE.md update (Sprints 214-225, API surface, test count 409)"}
+{"id": "commit:19c0a47", "type": "commit", "at": "2026-06-17T08:35:58+00:00", "summary": "feat: GET /inference/stats/by-model adds ?sort=count|latency; invalid → 422 (Sprint 225)"}
+{"id": "commit:8afc4b5", "type": "commit", "at": "2026-06-17T08:38:48+00:00", "summary": "feat: add ?sort=count|latency to /inference/history/by-node + /by-caller; invalid → 422 (Sprint 227)"}
+{"id": "commit:7d08854", "type": "commit", "at": "2026-06-17T08:40:11+00:00", "summary": "feat: GET /shard/history/by-caller adds ?sort=count|latency; invalid → 422 (Sprint 228)"}
+{"id": "commit:9c4545d", "type": "commit", "at": "2026-06-17T08:41:35+00:00", "summary": "feat: GET /inference/history/by-model adds ?sort=count|latency; invalid → 422 (Sprint 229)"}
+{"id": "commit:abbb897", "type": "commit", "at": "2026-06-17T08:42:54+00:00", "summary": "feat: GET /diagnostics adds inference_p99_latency_ms + shard_p99_latency_ms (Sprint 230)"}
+{"id": "commit:47280c9", "type": "commit", "at": "2026-06-17T08:45:51+00:00", "summary": "feat: GET /network/summary adds inference_p99_latency_ms + shard_p99_latency_ms (Sprint 231)"}
+{"id": "commit:5614478", "type": "commit", "at": "2026-06-17T08:47:24+00:00", "summary": "feat: GET /health adds inference_p99_latency_ms (Sprint 232)"}
+{"id": "commit:8172add", "type": "commit", "at": "2026-06-17T08:49:13+00:00", "summary": "feat: GET /metrics adds inference_p99_latency_ms (Sprint 233)"}
+{"id": "commit:da153f9", "type": "commit", "at": "2026-06-17T08:50:31+00:00", "summary": "feat: GET /shard/stats adds recent_p50_latency_ms + dscp shard-stats shows p50 (Sprint 234)"}
+{"id": "commit:0402156", "type": "commit", "at": "2026-06-17T08:52:03+00:00", "summary": "feat: GET /shard/stats/by-layer adds p99/min/max latency + dscp shard-stats --by-layer shows all (Sprint 235)"}
+{"id": "commit:c2b3313", "type": "commit", "at": "2026-06-17T08:52:54+00:00", "summary": "feat: GET /shard/stats/by-hour adds total_latency_ms per bucket (Sprint 236)"}
+{"id": "commit:c859eec", "type": "commit", "at": "2026-06-17T08:55:17+00:00", "summary": "feat: GET /inference/stats/by-caller adds p50_latency_ms per caller row (Sprint 237)"}
+{"id": "commit:50bbc25", "type": "commit", "at": "2026-06-17T08:56:25+00:00", "summary": "feat: GET /inference/stats/by-node adds p50_latency_ms per node row (Sprint 238)"}
+{"id": "commit:e739a3c", "type": "commit", "at": "2026-06-17T08:57:25+00:00", "summary": "feat: GET /shard/stats/by-caller adds p50_latency_ms per caller row (Sprint 239)"}
+{"id": "commit:c6a77d2", "type": "commit", "at": "2026-06-17T08:58:31+00:00", "summary": "feat: GET /shard/stats/by-hour adds p50_latency_ms per bucket (Sprint 240)"}
+{"id": "commit:1ec49a3", "type": "commit", "at": "2026-06-17T08:59:32+00:00", "summary": "feat: inference/history/by-hour + shard/history/by-hour add p50_latency_ms per bucket (Sprint 241)"}
+{"id": "commit:4267826", "type": "commit", "at": "2026-06-17T09:00:56+00:00", "summary": "docs: CLAUDE.md update (Sprints 226-242, 430 tests) (Sprint 243)"}
+{"id": "commit:0eae7ba", "type": "commit", "at": "2026-06-17T09:00:24+00:00", "summary": "feat: GET /inference/stats/by-hour adds p50_latency_ms per bucket (Sprint 242)"}
+{"id": "commit:97d29b9", "type": "commit", "at": "2026-06-17T09:01:51+00:00", "summary": "feat: GET /inference/history/by-caller adds p50_latency_ms per caller row (Sprint 244)"}
+{"id": "commit:8d77c96", "type": "commit", "at": "2026-06-17T09:03:11+00:00", "summary": "feat: GET /inference/history/by-node adds p50_latency_ms per node row (Sprint 245)"}
+{"id": "commit:0912ac4", "type": "commit", "at": "2026-06-17T09:04:06+00:00", "summary": "feat: GET /shard/history/by-caller adds p50_latency_ms per caller row (Sprint 246)"}
+{"id": "commit:cacd737", "type": "commit", "at": "2026-06-17T09:05:01+00:00", "summary": "feat: GET /inference/history/by-model adds p50_latency_ms per model row (Sprint 247)"}
+{"id": "commit:1afb5ab", "type": "commit", "at": "2026-06-17T09:05:59+00:00", "summary": "feat: GET /inference/stats/by-model adds p50_latency_ms per model row (Sprint 248)"}
+{"id": "commit:d3ed4c4", "type": "commit", "at": "2026-06-17T09:07:09+00:00", "summary": "feat: GET /shard/history/by-caller adds total_latency_ms per caller row (Sprint 249)"}
+{"id": "commit:70bc91d", "type": "commit", "at": "2026-06-17T09:08:41+00:00", "summary": "feat: inference/history/by-caller + by-node + by-model add total_latency_ms per row (Sprint 250)"}
+{"id": "commit:bb867c3", "type": "commit", "at": "2026-06-17T09:09:56+00:00", "summary": "feat: inference/stats/by-caller + by-node add total_latency_ms per row (Sprint 251)"}
+{"id": "commit:07c3f99", "type": "commit", "at": "2026-06-17T09:11:49+00:00", "summary": "feat: GET /shard/stats/by-caller adds total_latency_ms per caller row (Sprint 253)"}
+{"id": "commit:b972b00", "type": "commit", "at": "2026-06-17T09:10:54+00:00", "summary": "feat: GET /inference/stats/by-model adds total_latency_ms per model row (Sprint 252)"}
+{"id": "commit:8c6b999", "type": "commit", "at": "2026-06-17T09:13:14+00:00", "summary": "docs: CLAUDE.md update (Sprints 243-254, 444 tests) (Sprint 255)"}
+{"id": "commit:081445e", "type": "commit", "at": "2026-06-17T09:13:00+00:00", "summary": "feat: GET /shard/stats/by-layer adds total_latency_ms per layer range row (Sprint 254)"}
+{"id": "commit:11ebb06", "type": "commit", "at": "2026-06-17T09:14:43+00:00", "summary": "feat: GET /inference/history/by-status adds p99_latency_ms per status bucket (Sprint 256)"}
+{"id": "commit:e0be93b", "type": "commit", "at": "2026-06-17T09:15:51+00:00", "summary": "feat: GET /inference/history/by-status adds p50/min/max/total_latency_ms per status bucket (Sprint 257)"}
+{"id": "commit:d3e19d9", "type": "commit", "at": "2026-06-17T09:17:01+00:00", "summary": "feat: GET /diagnostics adds inference_p50_latency_ms + shard_p50_latency_ms (Sprint 258)"}
+{"id": "commit:9edcabe", "type": "commit", "at": "2026-06-17T09:18:05+00:00", "summary": "feat: GET /network/summary adds inference_p50_latency_ms + shard_p50_latency_ms (Sprint 259)"}
+{"id": "commit:9a20adb", "type": "commit", "at": "2026-06-17T09:19:12+00:00", "summary": "feat: GET /health adds inference_p50_latency_ms + NodeCard Health interface updated (Sprint 260)"}
+{"id": "commit:e9c185c", "type": "commit", "at": "2026-06-17T09:20:17+00:00", "summary": "feat: GET /metrics adds inference_p50_latency_ms + NodeCard Metrics interface updated (Sprint 261)"}
+{"id": "commit:e4cd498", "type": "commit", "at": "2026-06-17T09:24:36+00:00", "summary": "feat: GET /health adds shard_p50_latency_ms + shard_p99_latency_ms (Sprint 262)"}
+{"id": "commit:9a0acb1", "type": "commit", "at": "2026-06-17T09:25:47+00:00", "summary": "feat: GET /metrics adds shard_p50_latency_ms + shard_p99_latency_ms (Sprint 263)"}
+{"id": "commit:0872c7e", "type": "commit", "at": "2026-06-17T09:26:39+00:00", "summary": "feat: Prometheus dscp_inference_p50_latency_ms conditional gauge (Sprint 264)"}
+{"id": "commit:592d18c", "type": "commit", "at": "2026-06-17T09:27:34+00:00", "summary": "feat: Prometheus dscp_shard_p50_latency_ms conditional gauge (Sprint 265)"}
+{"id": "commit:a71fabe", "type": "commit", "at": "2026-06-17T09:28:33+00:00", "summary": "feat: GET /inference/stats/by-status adds p50/p99/min/max latency per status bucket (Sprint 266)"}
+{"id": "commit:538996e", "type": "commit", "at": "2026-06-17T09:29:28+00:00", "summary": "feat: GET /shard/stats/by-layer adds p50_latency_ms per range row (Sprint 267)"}
+{"id": "commit:99e9475", "type": "commit", "at": "2026-06-17T09:31:43+00:00", "summary": "feat: GET /inference/stats adds jobs_by_status breakdown (Sprint 268)"}
+{"id": "commit:2a18145", "type": "commit", "at": "2026-06-17T09:32:49+00:00", "summary": "feat: PeerTracker.dump() adds p50_latency_ms + p99_latency_ms per node (Sprint 269)"}
+{"id": "commit:5712669", "type": "commit", "at": "2026-06-17T09:33:32+00:00", "summary": "feat: PeerTracker.dump() adds min_latency_ms + max_latency_ms per node (Sprint 270)"}
+{"id": "commit:ec9bc56", "type": "commit", "at": "2026-06-17T09:34:22+00:00", "summary": "feat: GET /shard/stats/summary adds p50_latency_ms (Sprint 271)"}
+{"id": "commit:81f2b42", "type": "commit", "at": "2026-06-17T09:35:10+00:00", "summary": "feat: GET /inference/stats/summary adds min/max/total_latency_ms (Sprint 272)"}
+{"id": "commit:28965db", "type": "commit", "at": "2026-06-17T09:36:44+00:00", "summary": "chore: fix ruff I001 import order in test_tracker_scores_p50_p99 + test_tracker_scores_min_max (Sprint 273)"}
+{"id": "commit:7ba20d9", "type": "commit", "at": "2026-06-17T09:37:34+00:00", "summary": "feat: PeerTracker.dump() adds total_latency_ms per node (Sprint 274)"}
+{"id": "commit:1b43f85", "type": "commit", "at": "2026-06-17T09:39:56+00:00", "summary": "feat: GET /network/summary adds shard_min_latency_ms + shard_max_latency_ms (Sprint 276)"}
+{"id": "commit:d8115db", "type": "commit", "at": "2026-06-17T09:39:07+00:00", "summary": "feat: GET /network/summary adds inference_min_latency_ms + inference_max_latency_ms (Sprint 275)"}
+{"id": "commit:8d08c72", "type": "commit", "at": "2026-06-17T09:40:51+00:00", "summary": "feat: GET /diagnostics adds inference_min_latency_ms + inference_max_latency_ms (Sprint 277)"}
+{"id": "commit:fc8009e", "type": "commit", "at": "2026-06-17T09:41:47+00:00", "summary": "feat: GET /diagnostics adds shard_min_latency_ms + shard_max_latency_ms (Sprint 278)"}
+{"id": "commit:8dcb034", "type": "commit", "at": "2026-06-17T09:42:37+00:00", "summary": "feat: GET /shard/stats/summary adds total_latency_ms (Sprint 279)"}
+{"id": "commit:585b64e", "type": "commit", "at": "2026-06-17T09:43:28+00:00", "summary": "docs: CLAUDE.md update (Sprints 262-279, API surface, quality 477 tests) (Sprint 280)"}
+{"id": "commit:868960e", "type": "commit", "at": "2026-06-17T09:45:10+00:00", "summary": "feat: dscp infer-stats --by-status shows p50/p99/min/max latency per status bucket (Sprint 281)"}
+{"id": "commit:db84921", "type": "commit", "at": "2026-06-17T09:46:54+00:00", "summary": "feat: dscp shard-stats --summary shows p50 + total_latency_ms (Sprint 283)"}
+{"id": "commit:cddd7bb", "type": "commit", "at": "2026-06-17T09:46:17+00:00", "summary": "feat: dscp tracker shows p50/p99/min/max latency per node (Sprint 282)"}
+{"id": "commit:8ea6c02", "type": "commit", "at": "2026-06-17T09:47:38+00:00", "summary": "feat: dscp infer-stats --summary shows min/max/total_latency_ms (Sprint 284)"}
+{"id": "commit:860698e", "type": "commit", "at": "2026-06-17T09:49:16+00:00", "summary": "feat: dscp history --by-status shows avg/p50/p95 latency per status bucket (Sprint 285)"}
+{"id": "commit:9d0d2b9", "type": "commit", "at": "2026-06-17T09:50:36+00:00", "summary": "feat: GET /inference/history/by-status adds ?since= filter + since in response (Sprint 286)"}
+{"id": "commit:d48cd15", "type": "commit", "at": "2026-06-17T09:51:42+00:00", "summary": "feat: GET /inference/stats/by-status adds ?model= filter + model_filter in response (Sprint 287)"}
+{"id": "commit:50fef42", "type": "commit", "at": "2026-06-17T09:59:35+00:00", "summary": "feat: dscp infer-stats --by-status adds --model/--since filters (Sprint 288)"}
+{"id": "commit:ea949cc", "type": "commit", "at": "2026-06-17T10:00:53+00:00", "summary": "feat: dscp infer-stats --by-caller/--by-node/--by-model output adds p50+p99 (Sprint 289)"}
+{"id": "commit:d2f45e6", "type": "commit", "at": "2026-06-17T10:02:28+00:00", "summary": "feat: shard-stats/shard-history by-caller/by-hour CLI output adds p50+p99+min+max (Sprint 290)"}
+{"id": "commit:f2710f3", "type": "commit", "at": "2026-06-17T10:03:50+00:00", "summary": "feat: history --by-model/caller/node/hour CLI output adds full latency suite (Sprint 291)"}
+{"id": "commit:33b08a4", "type": "commit", "at": "2026-06-17T10:05:05+00:00", "summary": "feat: dscp infer-stats --by-hour output adds p50+p99+min+max (Sprint 292)"}
+{"id": "commit:8b980e9", "type": "commit", "at": "2026-06-17T10:06:41+00:00", "summary": "feat: GET /inference/history/by-status adds ?model= filter + model_filter in response (Sprint 293)"}
+{"id": "commit:26be731", "type": "commit", "at": "2026-06-17T10:07:57+00:00", "summary": "feat: shard-history --by-caller adds --min-count/--since; --by-hour passes --caller (Sprint 294)"}
+{"id": "commit:006ed58", "type": "commit", "at": "2026-06-17T10:09:08+00:00", "summary": "docs: CLAUDE.md update Sprints 280-294 (Sprint 295)"}
+{"id": "commit:589fdaa", "type": "commit", "at": "2026-06-17T10:10:00+00:00", "summary": "feat: dscp history --by-status output adds p99+min+max per status row (Sprint 296)"}
+{"id": "commit:606e412", "type": "commit", "at": "2026-06-17T10:11:22+00:00", "summary": "feat: dscp history --by-model/--by-caller/--by-node adds --sort count|latency flag (Sprint 297)"}
+{"id": "commit:035978a", "type": "commit", "at": "2026-06-17T10:12:32+00:00", "summary": "feat: dscp infer-stats --by-caller/--by-node/--by-model adds --sort count|latency flag (Sprint 298)"}
+{"id": "commit:46bf512", "type": "commit", "at": "2026-06-17T10:13:40+00:00", "summary": "feat: dscp shard-stats/shard-history --by-caller adds --sort count|latency flag (Sprint 299)"}
+{"id": "commit:1730a81", "type": "commit", "at": "2026-06-17T10:17:44+00:00", "summary": "feat: wire ?since= into dscp infer-stats/history group-by CLI calls (Sprint 300)"}
+{"id": "commit:1f6a1ad", "type": "commit", "at": "2026-06-17T10:22:21+00:00", "summary": "feat: close CLI/API parity gaps — sort+since flags wired to main list + shard-stats (Sprint 301)"}
+{"id": "commit:d27bd03", "type": "commit", "at": "2026-06-17T10:23:51+00:00", "summary": "feat: dscp peers adds filter/sort flags -- --min-vram/--max-latency/--max-failures/--min-reliability/--sort (Sprint 302)"}
+{"id": "commit:d5f3d9d", "type": "commit", "at": "2026-06-17T10:25:17+00:00", "summary": "feat: dscp infer-stats main call passes --model filter to GET /inference/stats (Sprint 303)"}
+{"id": "commit:f7a6ff8", "type": "commit", "at": "2026-06-17T10:29:00+00:00", "summary": "feat: GET /shard/history/by-model + dscp shard-history --by-model (Sprint 304)"}
+{"id": "commit:5fca828", "type": "commit", "at": "2026-06-17T10:30:51+00:00", "summary": "feat: GET /shard/stats/by-model + dscp shard-stats --by-model (Sprint 305)"}
+{"id": "commit:3c573ee", "type": "commit", "at": "2026-06-17T10:32:28+00:00", "summary": "feat: add p50_latency_ms to /shard/history/by-model + /shard/stats/by-model (Sprint 306)"}
+{"id": "commit:ea7499e", "type": "commit", "at": "2026-06-17T10:33:37+00:00", "summary": "feat: add total_latency_ms to /shard/stats/by-model + /shard/history/by-model (Sprint 307)"}
+{"id": "commit:bbf28ef", "type": "commit", "at": "2026-06-17T10:35:00+00:00", "summary": "docs: CLAUDE.md update — Sprints 295-307, API surface, Gotchas (Sprint 308)"}
+{"id": "commit:ca4c14b", "type": "commit", "at": "2026-06-17T10:40:58+00:00", "summary": "feat: GET /shard/history/by-model + /shard/stats/by-model add ?model= substring filter + dscp --model flag (Sprint 309)"}
+{"id": "commit:61ea222", "type": "commit", "at": "2026-06-17T10:43:00+00:00", "summary": "feat: GET /shard/stats/by-hour + /shard/history/by-hour add ?model= substring filter (Sprint 310)"}
+{"id": "commit:4e2fe0d", "type": "commit", "at": "2026-06-17T10:45:13+00:00", "summary": "feat: dscp shard-stats --by-layer shows p50_latency_ms (parity with API Sprint 267) (Sprint 311)"}
+{"id": "commit:b43618a", "type": "commit", "at": "2026-06-17T10:46:33+00:00", "summary": "feat: dscp tracker shows total_latency_ms per node (parity with dump() Sprint 274) (Sprint 312)"}
+{"id": "commit:5fbe2cb", "type": "commit", "at": "2026-06-17T10:47:47+00:00", "summary": "docs: CLAUDE.md update — Sprints 308-312, API surface, Gotchas (Sprint 313)"}
+{"id": "commit:b80efa8", "type": "commit", "at": "2026-06-17T10:48:55+00:00", "summary": "feat: dscp shard-stats/shard-history --by-hour passes --model filter to API (Sprint 314)"}
+{"id": "commit:6f499a0", "type": "commit", "at": "2026-06-17T10:50:41+00:00", "summary": "feat: GET /inference/stats/by-hour adds ?caller= filter + dscp infer-stats --by-hour --caller (Sprint 315)"}
+{"id": "commit:dc609fa", "type": "commit", "at": "2026-06-17T10:52:13+00:00", "summary": "feat: GET /inference/history/by-hour adds ?caller= filter + dscp history --by-hour --caller/--model (Sprint 316)"}
+{"id": "commit:ff4842b", "type": "commit", "at": "2026-06-17T10:53:51+00:00", "summary": "feat: GET /inference/history/by-status adds ?caller= filter + dscp history --by-status --caller (Sprint 317)"}
+{"id": "commit:0c28c17", "type": "commit", "at": "2026-06-17T10:54:28+00:00", "summary": "docs: CLAUDE.md update — Sprints 313-317, API surface, Gotchas (Sprint 318)"}
+{"id": "commit:5ee36d6", "type": "commit", "at": "2026-06-17T10:57:57+00:00", "summary": "feat: GET /inference/stats/by-status adds ?caller= filter + dscp infer-stats --by-status --caller (Sprint 319)"}
+{"id": "commit:e227454", "type": "commit", "at": "2026-06-17T11:00:16+00:00", "summary": "feat: GET /inference/stats/by-caller + /by-node add ?model= filter; dscp infer-stats --by-caller/--by-node --model (Sprint 320)"}
+{"id": "commit:fd51b39", "type": "commit", "at": "2026-06-17T11:02:01+00:00", "summary": "feat: GET /shard/stats/by-caller adds ?model= filter + dscp shard-stats --by-caller --model (Sprint 321)"}
+{"id": "commit:b3824f9", "type": "commit", "at": "2026-06-17T11:56:37+00:00", "summary": "feat: GET /shard/history/by-caller adds ?model= filter + dscp shard-history --by-caller --model (Sprint 322)"}
+{"id": "commit:f6bd916", "type": "commit", "at": "2026-06-17T11:58:22+00:00", "summary": "feat: GET /inference/history/by-caller adds ?model= filter + dscp history --by-caller --model (Sprint 323)"}
+{"id": "commit:717b7c1", "type": "commit", "at": "2026-06-17T12:00:08+00:00", "summary": "feat: GET /inference/history/by-node adds ?model= filter + dscp history --by-node --model (Sprint 324)"}
+{"id": "commit:e8839b8", "type": "commit", "at": "2026-06-17T12:02:18+00:00", "summary": "feat: GET /inference/stats/by-node adds ?caller= filter + dscp infer-stats --by-node --caller (Sprint 325)"}
+{"id": "commit:61f09c9", "type": "commit", "at": "2026-06-17T12:04:05+00:00", "summary": "feat: GET /inference/history/by-node adds ?caller= filter + dscp history --by-node --caller (Sprint 326)"}
+{"id": "commit:49edb75", "type": "commit", "at": "2026-06-17T12:05:52+00:00", "summary": "feat: GET /inference/history/by-model adds ?caller= filter + dscp history --by-model --caller (Sprint 327)"}
+{"id": "commit:c45826d", "type": "commit", "at": "2026-06-17T12:07:41+00:00", "summary": "feat: GET /inference/stats/by-model adds ?caller= filter + dscp infer-stats --by-model --caller (Sprint 328)"}
+{"id": "commit:c826aa7", "type": "commit", "at": "2026-06-17T12:09:49+00:00", "summary": "feat: GET /shard/stats/by-model + /shard/history/by-model add ?caller= filter + CLI wiring (Sprint 329)"}
+{"id": "commit:2fea141", "type": "commit", "at": "2026-06-17T12:11:20+00:00", "summary": "feat: GET /shard/stats/by-layer adds ?model= + ?caller= filters + dscp shard-stats --by-layer --model/--caller (Sprint 330)"}
+{"id": "commit:896a873", "type": "commit", "at": "2026-06-17T12:12:44+00:00", "summary": "docs: CLAUDE.md update (Sprints 322-330, 560 tests, API surface + Gotchas) (Sprint 331)"}
+{"id": "commit:37fc841", "type": "commit", "at": "2026-06-17T12:14:26+00:00", "summary": "feat: GET /shard/stats/by-layer adds ?since= filter + dscp shard-stats --by-layer --since (Sprint 332)"}
+{"id": "commit:365cce6", "type": "commit", "at": "2026-06-17T12:16:42+00:00", "summary": "feat: GET /inference/stats adds ?caller= + ?since= filters + dscp infer-stats --caller/--since (Sprint 333)"}
+{"id": "commit:37f4cf7", "type": "commit", "at": "2026-06-17T12:18:27+00:00", "summary": "feat: GET /shard/history adds ?model= filter + dscp shard-history --model (Sprint 334)"}
+{"id": "commit:4602c7a", "type": "commit", "at": "2026-06-17T12:20:05+00:00", "summary": "feat: GET /inference/stats/summary adds ?model= + ?caller= + ?since= filters + CLI wiring (Sprint 335)"}
+{"id": "commit:1ac4788", "type": "commit", "at": "2026-06-17T12:21:54+00:00", "summary": "feat: GET /shard/stats/summary adds ?model= + ?caller= + ?since= filters + CLI wiring (Sprint 336)"}
+{"id": "commit:f423d2b", "type": "commit", "at": "2026-06-17T12:23:25+00:00", "summary": "feat: GET /shard/history/export + /inference/history/export add ?model= + ?caller= + ?since= filters (Sprint 337)"}
+{"id": "commit:2a4a3ec", "type": "commit", "at": "2026-06-17T12:28:11+00:00", "summary": "feat: /shard/history/minimal + /inference/history/minimal add ?model= + ?caller= + ?since= filters (Sprint 338)"}
+{"id": "commit:3954c86", "type": "commit", "at": "2026-06-17T12:32:18+00:00", "summary": "feat: by-hour endpoints add ?since= absolute timestamp filter (Sprint 339)"}
+{"id": "commit:87630d7", "type": "commit", "at": "2026-06-17T12:35:36+00:00", "summary": "feat: by-caller endpoints add ?caller= filter (Sprint 340)"}
+{"id": "commit:78dda87", "type": "commit", "at": "2026-06-17T12:37:12+00:00", "summary": "feat: /inference/history/by-model adds ?model= filter (Sprint 341)"}
+{"id": "commit:72b59e3", "type": "commit", "at": "2026-06-17T12:39:11+00:00", "summary": "feat: GET /shard/stats adds ?model= + ?caller= + ?since= filters for recent stats (Sprint 342)"}
+{"id": "commit:57fb4aa", "type": "commit", "at": "2026-06-17T12:41:20+00:00", "summary": "docs: CLAUDE.md update (Sprints 338-342, filter parity sweep complete, API surface + Gotchas)"}
+{"id": "commit:ec7c57a", "type": "commit", "at": "2026-06-17T12:42:57+00:00", "summary": "feat: dscp history --export + shard-history --export wire --model/--caller/--since (Sprint 343)"}
+{"id": "commit:f2e80d8", "type": "commit", "at": "2026-06-17T12:49:30+00:00", "summary": "docs: SKILLS.md — filter parity pattern + export filter wiring (Sprint 344)"}
+{"id": "commit:3575a6c", "type": "commit", "at": "2026-06-17T12:51:10+00:00", "summary": "feat: Prometheus adds dscp_shard_avg_latency_ms + dscp_readiness + dscp_active_callers gauges (Sprint 345)"}
+{"id": "commit:aa57a3b", "type": "commit", "at": "2026-06-17T12:56:01+00:00", "summary": "feat: Prometheus dscp_inference_min/max + dscp_shard_min/max latency conditional gauges (Sprint 346)"}
+{"id": "commit:c80c391", "type": "commit", "at": "2026-06-17T12:58:09+00:00", "summary": "feat: GET /diagnostics adds spot_check_pass_rate + active_tasks_pct (Sprint 347)"}
+{"id": "commit:c85f2e2", "type": "commit", "at": "2026-06-17T12:59:20+00:00", "summary": "docs: CLAUDE.md update (Sprints 343-347, 587 tests) (Sprint 348)"}
+{"id": "commit:086c51b", "type": "commit", "at": "2026-06-17T13:02:05+00:00", "summary": "feat: GET /shard/stats/summary adds top_model + GET /health adds spot_check_pass_rate (Sprints 349-350)"}
+{"id": "commit:2054a8d", "type": "commit", "at": "2026-06-17T13:04:06+00:00", "summary": "feat: GET /metrics adds spot_check_pass_rate; NodeCard Metrics interface updated (Sprint 351)"}
+{"id": "commit:4302972", "type": "commit", "at": "2026-06-17T13:05:47+00:00", "summary": "feat: GET /network/summary adds spot_check_pass_rate (Sprint 352)"}
+{"id": "commit:2db9928", "type": "commit", "at": "2026-06-17T13:07:25+00:00", "summary": "test: dscp diagnostics CLI shows spot_check_pass_rate + active_tasks_pct (Sprint 353)"}
+{"id": "commit:eb58366", "type": "commit", "at": "2026-06-17T13:09:03+00:00", "summary": "feat: GET /inference/stats/by-status adds count_pct per status bucket (Sprint 354)"}
+{"id": "commit:5592ad5", "type": "commit", "at": "2026-06-17T13:10:39+00:00", "summary": "feat: GET /inference/history/by-status adds count_pct_passed/failed/unchecked (Sprint 355)"}
+{"id": "commit:00b07a7", "type": "commit", "at": "2026-06-17T13:12:41+00:00", "summary": "feat: GET /shard/stats/by-model + /shard/history/by-model add top_caller per model row (Sprint 356)"}
+{"id": "commit:7cfaf1d", "type": "commit", "at": "2026-06-17T13:13:52+00:00", "summary": "docs: CLAUDE.md update (Sprints 349-356, 596 tests) (Sprint 357)"}
+{"id": "commit:58b411a", "type": "commit", "at": "2026-06-17T13:15:55+00:00", "summary": "feat: GET /inference/history/by-model + /inference/stats/by-model add top_caller per model row (Sprint 358)"}
+{"id": "commit:f17f6da", "type": "commit", "at": "2026-06-17T13:17:55+00:00", "summary": "feat: GET /inference/history/by-node + /inference/stats/by-node add top_model per node row (Sprint 359)"}
+{"id": "commit:34639f6", "type": "commit", "at": "2026-06-17T13:19:58+00:00", "summary": "feat: GET /inference/history/by-caller + /inference/stats/by-caller add top_model per caller row (Sprint 360)"}
+{"id": "commit:2ded52a", "type": "commit", "at": "2026-06-17T13:22:04+00:00", "summary": "feat: GET /shard/stats/by-caller + /shard/history/by-caller add top_model per caller row (Sprint 361)"}
+{"id": "commit:14a655a", "type": "commit", "at": "2026-06-17T13:22:49+00:00", "summary": "docs: CLAUDE.md update (Sprints 358-361, 604 tests) (Sprint 362)"}
+{"id": "commit:5bc8efb", "type": "commit", "at": "2026-06-17T13:24:38+00:00", "summary": "feat: GET /inference/stats/summary adds top_caller (Sprint 363)"}
+{"id": "commit:2a8842d", "type": "commit", "at": "2026-06-17T13:26:30+00:00", "summary": "feat: GET /diagnostics adds top_model (most common model in inference ring buffer) (Sprint 364)"}
+{"id": "commit:e8f9c23", "type": "commit", "at": "2026-06-17T13:30:35+00:00", "summary": "docs: CLAUDE.md update (Sprints 362-365, quality 607 tests) (Sprint 366)"}
+{"id": "commit:2e57eb5", "type": "commit", "at": "2026-06-17T13:30:01+00:00", "summary": "feat: GET /network/summary adds top_model + top_caller from inference ring buffer (Sprint 365)"}
+{"id": "commit:95a53c4", "type": "commit", "at": "2026-06-17T13:33:14+00:00", "summary": "feat: count_pct per bucket on all four by-hour endpoints (Sprints 367-370)"}
+{"id": "commit:c06d6ea", "type": "commit", "at": "2026-06-17T13:38:29+00:00", "summary": "docs: CLAUDE.md update (Sprints 366-380, count_pct sweep, 613 tests) (Sprint 381)"}
+{"id": "commit:02f0211", "type": "commit", "at": "2026-06-17T13:38:02+00:00", "summary": "feat: count_pct per row on all grouped by-model/by-caller/by-node endpoints (Sprints 371-380)"}
+{"id": "commit:61a2358", "type": "commit", "at": "2026-06-17T13:40:46+00:00", "summary": "feat: count_pct on by-layer + jobs_by_caller on inference/stats (Sprints 382-383)"}
+{"id": "commit:eabc6d9", "type": "commit", "at": "2026-06-17T13:43:22+00:00", "summary": "feat: top_caller/top_model per bucket on all four by-hour endpoints (Sprints 384-386)"}
+{"id": "commit:5e16d0d", "type": "commit", "at": "2026-06-17T13:44:23+00:00", "summary": "docs: CLAUDE.md update (Sprints 381-386, top_model/top_caller on by-hour, 620 tests) (Sprint 387)"}
+{"id": "commit:05b023a", "type": "commit", "at": "2026-06-17T13:46:06+00:00", "summary": "feat: total_in_buffer on GET /inference/history + GET /shard/history (Sprints 388-389)"}
+{"id": "commit:d5f9094", "type": "commit", "at": "2026-06-17T13:47:56+00:00", "summary": "feat: GET /peers/summary adds total_vram_free_gb + avg_vram_total_gb (Sprint 390)"}
+{"id": "commit:b791af9", "type": "commit", "at": "2026-06-17T13:50:01+00:00", "summary": "docs: CLAUDE.md update (Sprints 387-391, 624 tests) (Sprint 392)"}
+{"id": "commit:d069fab", "type": "commit", "at": "2026-06-17T13:49:48+00:00", "summary": "feat: GET /network/summary adds total_vram_free_gb from remote peers (Sprint 391)"}
+{"id": "commit:d8251d5", "type": "commit", "at": "2026-06-17T13:51:43+00:00", "summary": "feat: GET /shard/stats/by-layer adds top_caller + top_model per range row (Sprint 393)"}
+{"id": "commit:47ca3bc", "type": "commit", "at": "2026-06-17T13:54:06+00:00", "summary": "feat: top_model per status bucket on inference by-status endpoints (Sprints 394-395)"}
+{"id": "commit:eb0e69b", "type": "commit", "at": "2026-06-17T13:58:25+00:00", "summary": "feat: GET /network/summary adds jobs_by_status breakdown (Sprint 397)"}
+{"id": "commit:9546ad1", "type": "commit", "at": "2026-06-17T13:57:48+00:00", "summary": "feat: GET /diagnostics adds jobs_by_status breakdown (Sprint 396)"}
+{"id": "commit:2d8d909", "type": "commit", "at": "2026-06-17T13:58:59+00:00", "summary": "feat: GET /inference/stats/summary adds jobs_by_status breakdown (Sprint 398)"}
+{"id": "commit:5d30202", "type": "commit", "at": "2026-06-17T13:59:49+00:00", "summary": "feat: GET /diagnostics adds top_caller field (Sprint 399)"}
+{"id": "commit:e0ecb64", "type": "commit", "at": "2026-06-17T14:01:32+00:00", "summary": "feat: GET /shard/stats adds top_model + top_caller fields (Sprint 400)"}
+{"id": "commit:3955a86", "type": "commit", "at": "2026-06-17T14:02:21+00:00", "summary": "feat: GET /inference/stats adds top_model + top_caller fields (Sprint 401)"}
+{"id": "commit:aecbe9d", "type": "commit", "at": "2026-06-17T14:03:14+00:00", "summary": "feat: GET /inference/history adds top_model + top_caller on filtered result (Sprint 402)"}
+{"id": "commit:61fe5eb", "type": "commit", "at": "2026-06-17T14:03:52+00:00", "summary": "feat: GET /shard/history adds top_model + top_caller on filtered result (Sprint 403)"}
+{"id": "commit:4504c6a", "type": "commit", "at": "2026-06-17T14:05:19+00:00", "summary": "fix: mypy type annotation for ns_vram_vals list[float] (Sprint 404)"}
+{"id": "commit:0cb2de3", "type": "commit", "at": "2026-06-17T14:07:34+00:00", "summary": "feat: GET /inference/history/by-status adds top_caller_* per bucket (Sprint 405)"}
+{"id": "commit:e9ca347", "type": "commit", "at": "2026-06-17T14:06:43+00:00", "summary": "docs: CLAUDE.md update (Sprints 392-404, 635 tests)"}
+{"id": "commit:619e4e8", "type": "commit", "at": "2026-06-17T14:08:19+00:00", "summary": "feat: GET /inference/stats/by-status adds top_caller per row (Sprint 406)"}
+{"id": "commit:68ede3c", "type": "commit", "at": "2026-06-17T14:09:04+00:00", "summary": "feat: GET /inference/history/by-hour adds top_caller per bucket (Sprint 407)"}
+{"id": "commit:4907fc3", "type": "commit", "at": "2026-06-17T14:10:24+00:00", "summary": "feat: GET /shard/stats/by-hour adds top_model per bucket (Sprint 409)"}
+{"id": "commit:443f207", "type": "commit", "at": "2026-06-17T14:09:44+00:00", "summary": "feat: GET /inference/stats/by-hour adds top_caller per bucket (Sprint 408)"}
+{"id": "commit:c105e41", "type": "commit", "at": "2026-06-17T14:10:59+00:00", "summary": "feat: GET /shard/history/by-hour adds top_model per bucket (Sprint 410)"}
+{"id": "commit:3c9e84f", "type": "commit", "at": "2026-06-17T14:13:24+00:00", "summary": "feat: inference/stats/by-node + inference/history/by-node add top_caller per row (Sprint 411)"}
+{"id": "commit:95e6dd0", "type": "commit", "at": "2026-06-17T14:15:39+00:00", "summary": "feat: GET /inference/history/by-caller adds spot_check_count + spot_check_pass_rate (Sprint 413)"}
+{"id": "commit:6becb22", "type": "commit", "at": "2026-06-17T14:15:01+00:00", "summary": "feat: GET /inference/stats/by-caller adds spot_check_count + spot_check_pass_rate (Sprint 412)"}
+{"id": "commit:d1afe95", "type": "commit", "at": "2026-06-17T14:19:26+00:00", "summary": "feat: GET /inference/stats/by-node + /inference/history/by-node add spot_check_count + spot_check_pass_rate per node row (Sprint 414)"}
+{"id": "commit:a77886d", "type": "commit", "at": "2026-06-17T14:24:15+00:00", "summary": "feat: add total_in_buffer to all grouped analytics endpoints (Sprint 415)"}
+{"id": "commit:3831e4d", "type": "commit", "at": "2026-06-17T14:25:35+00:00", "summary": "feat: inference/stats/by-hour + inference/history/by-hour add spot_check_count + spot_check_pass_rate per bucket (Sprint 416)"}
+{"id": "commit:463d417", "type": "commit", "at": "2026-06-17T14:27:01+00:00", "summary": "feat: add caller_count per bucket to all by-hour endpoints (Sprint 417)"}
+{"id": "commit:4cf53db", "type": "commit", "at": "2026-06-17T14:28:25+00:00", "summary": "feat: add model_count per bucket to all by-hour endpoints (Sprint 418)"}
+{"id": "commit:2fb1f05", "type": "commit", "at": "2026-06-17T14:29:30+00:00", "summary": "feat: add caller_count + model_count to by-status endpoints (Sprint 419)"}
+{"id": "commit:7858eb9", "type": "commit", "at": "2026-06-17T14:32:02+00:00", "summary": "docs: CLAUDE.md update Sprints 405-419, quality marker 655 tests (Sprint 421)"}
+{"id": "commit:eca7678", "type": "commit", "at": "2026-06-17T14:34:53+00:00", "summary": "feat: add caller_count + model_count to all grouped by-model/by-caller/by-node/by-layer endpoints (Sprint 422)"}
+{"id": "commit:bd53ef2", "type": "commit", "at": "2026-06-17T14:39:56+00:00", "summary": "feat: all grouped endpoints add total_count field (Sprint 423)"}
+{"id": "commit:e5632b9", "type": "commit", "at": "2026-06-17T14:43:31+00:00", "summary": "feat: total_count on by-hour endpoints + total_latency_ms on stats/by-status rows (Sprint 424)"}
+{"id": "commit:2c2a19c", "type": "commit", "at": "2026-06-17T14:46:33+00:00", "summary": "feat: model_count+caller_count on /inference/stats; model_count+recent_total_latency_ms on /shard/stats (Sprint 425)"}
+{"id": "commit:9b182d3", "type": "commit", "at": "2026-06-17T14:48:32+00:00", "summary": "feat: model_count+caller_count on summary endpoints (Sprint 426)"}
+{"id": "commit:d56dfb5", "type": "commit", "at": "2026-06-17T14:50:26+00:00", "summary": "feat: model_count+caller_count+spot_check_count on GET /diagnostics (Sprint 427)"}
+{"id": "ci:default:d56dfb5:failure", "type": "ci", "at": "2026-06-20T05:45:57.257950+00:00", "summary": "CI failure on master"}

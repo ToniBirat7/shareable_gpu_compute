@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "id": "shareable-gpu",
   "name": "Shareable GPU",
-  "description": "Sprints 196-200 complete: GET /inference/stats/by-caller, GET /inference/stats/by-node, GET /shard/stats/by-caller + CLI flags for all three, dscp peers-summary; 364 tests passing",
+  "description": "GPU inference marketplace analytics platform tracking inference stats, latency, spot-check pass rates, and shard distribution grouped by caller, model, node, and status.",
   "status": "active",
   "statusReason": null,
-  "currentFeature": "sprint-199-complete",
-  "currentPhase": "implementation",
+  "currentFeature": "Adding model_count, caller_count, and spot_check_count fields to all grouped analytics and inference history endpoints",
+  "currentPhase": "build",
   "milestones": [
     {
       "id": "m:feasibility-verdict",
@@ -70,6 +70,27 @@
       "due": null,
       "status": "planned",
       "source": "machine"
+    },
+    {
+      "id": "m:sprint-430-analytics-api-field-coverage-complete",
+      "title": "Sprint 430 — analytics API field coverage complete",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
+    },
+    {
+      "id": "m:frontend-analytics-dashboard-v1",
+      "title": "Frontend analytics dashboard v1",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
+    },
+    {
+      "id": "m:public-api-documentation-published",
+      "title": "Public API documentation published",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
     }
   ],
   "links": [],
@@ -82,21 +103,21 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "531d1b4",
-      "subject": "feat: GET /shard/stats/by-caller + dscp shard-stats --by-caller (Sprint 199)",
-      "authoredAt": "2026-06-17T07:01:02+00:00",
-      "ageDays": 0.0
+      "sha": "d56dfb5",
+      "subject": "feat: model_count+caller_count+spot_check_count on GET /diagnostics (Sprint 427)",
+      "authoredAt": "2026-06-17T14:50:26+00:00",
+      "ageDays": 2.6
     },
     "dirty": true,
-    "ahead": 228,
+    "ahead": 439,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-17T07:01:02+00:00",
-      "ageDays": 0.0,
+      "lastCommitAt": "2026-06-17T14:50:26+00:00",
+      "ageDays": 2.6,
       "isCurrent": true,
       "merged": false,
       "linkedPrNumber": null
@@ -104,7 +125,7 @@
     {
       "name": "research/dashboard-ux",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -112,7 +133,7 @@
     {
       "name": "research/incentive-design",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -120,7 +141,7 @@
     {
       "name": "research/security-model",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -128,7 +149,7 @@
     {
       "name": "research/fault-tolerance",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -136,7 +157,7 @@
     {
       "name": "research/hardware-benchmarks",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -144,7 +165,7 @@
     {
       "name": "research/p2p-networking",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -152,7 +173,7 @@
     {
       "name": "research/pipeline-parallelism",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -160,7 +181,7 @@
     {
       "name": "research/prior-art",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -168,7 +189,7 @@
     {
       "name": "research/quantization",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -176,7 +197,7 @@
     {
       "name": "research/tensor-transport",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 6.0,
+      "ageDays": 9.0,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -218,7 +239,7 @@
       "src",
       "tests"
     ],
-    "summary": "Shareable GPU (DSCP — Decentralized Shareable Compute Protocol) is a Python/FastAPI daemon that turns consumer NVIDIA GPUs into a collaborative, peer-to-peer inference cluster. Each node boots a Hivemind DHT on port 31337 for peer discovery and capability advertisement, and exposes a FastAPI REST+WebSocket API on port 8000 for inference, metrics, and credit accounting. A Next.js dashboard (port 3000) polls the daemon's /health, /metrics, and /peers endpoints via SWR, and a legacy Vite+React prototype in src/frontend provides an alternate UI. Quantized HuggingFace models (TinyLlama 1.1B, Llama-2 7B) are loaded with bitsandbytes 4-bit NF4 quantization, and the Dispatcher routes inference jobs either locally or across a pipeline of peers (VRAM-aware layer allocation) with spot-check output validation and a SQLite ledger for credit accounting.",
+    "summary": "FastAPI analytics backend with PostgreSQL serves inference stats, latency, and spot-check pass rates grouped by caller, model, node, and status — with time-bucketed by-hour history variants. Next.js + Tailwind frontend consumes the analytics API. High-sprint velocity (385 commits/7d, Sprint 427) indicates systematic field-by-field coverage expansion across all endpoint families.",
     "overviewDoc": "overview.md",
     "graph": {
       "nodes": [
@@ -400,17 +421,728 @@
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 0,
-    "commitsLast30d": 0,
-    "progress": 26,
-    "activityDaily": [],
-    "activityFrom": null,
-    "activityTotal90d": 0,
-    "contributors": []
+    "commitsLast7d": 385,
+    "commitsLast30d": 439,
+    "progress": 19,
+    "activityDaily": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      15,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      52,
+      0,
+      0,
+      0,
+      34,
+      49,
+      302,
+      0,
+      0,
+      0
+    ],
+    "activityFrom": "2026-03-23",
+    "activityTotal90d": 457,
+    "contributors": [
+      {
+        "name": "ToniBirat7",
+        "commits": 443
+      },
+      {
+        "name": "Birat",
+        "commits": 20
+      },
+      {
+        "name": "copilot-swe-agent[bot]",
+        "commits": 14
+      },
+      {
+        "name": "root",
+        "commits": 1
+      }
+    ]
   },
-  "generatedAt": "2026-06-17T07:02:17.534762+00:00",
-  "generatedBy": "pulse-skill@0.1.0",
-  "commitGraph": [],
+  "generatedAt": "2026-06-20T05:45:57.259248+00:00",
+  "generatedBy": "pulse-deep@0.1.0",
+  "commitGraph": [
+    {
+      "sha": "d56dfb5",
+      "parents": [
+        "9b182d3"
+      ],
+      "refs": [
+        "master"
+      ],
+      "author": "ToniBirat7",
+      "subject": "feat: model_count+caller_count+spot_check_count on GET /diagnostics (Sprint 427)",
+      "at": "2026-06-17T14:50:26+00:00"
+    },
+    {
+      "sha": "9b182d3",
+      "parents": [
+        "2c2a19c"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: model_count+caller_count on summary endpoints (Sprint 426)",
+      "at": "2026-06-17T14:48:32+00:00"
+    },
+    {
+      "sha": "2c2a19c",
+      "parents": [
+        "e5632b9"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: model_count+caller_count on /inference/stats; model_count+recent_total_latency_ms on /shard/stats (Sprint 425)",
+      "at": "2026-06-17T14:46:33+00:00"
+    },
+    {
+      "sha": "e5632b9",
+      "parents": [
+        "bd53ef2"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: total_count on by-hour endpoints + total_latency_ms on stats/by-status rows (Sprint 424)",
+      "at": "2026-06-17T14:43:31+00:00"
+    },
+    {
+      "sha": "bd53ef2",
+      "parents": [
+        "eca7678"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: all grouped endpoints add total_count field (Sprint 423)",
+      "at": "2026-06-17T14:39:56+00:00"
+    },
+    {
+      "sha": "eca7678",
+      "parents": [
+        "7858eb9"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: add caller_count + model_count to all grouped by-model/by-caller/by-node/by-layer endpoints (Sprint 422)",
+      "at": "2026-06-17T14:34:53+00:00"
+    },
+    {
+      "sha": "7858eb9",
+      "parents": [
+        "2fb1f05"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: CLAUDE.md update Sprints 405-419, quality marker 655 tests (Sprint 421)",
+      "at": "2026-06-17T14:32:02+00:00"
+    },
+    {
+      "sha": "2fb1f05",
+      "parents": [
+        "4cf53db"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: add caller_count + model_count to by-status endpoints (Sprint 419)",
+      "at": "2026-06-17T14:29:30+00:00"
+    },
+    {
+      "sha": "4cf53db",
+      "parents": [
+        "463d417"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: add model_count per bucket to all by-hour endpoints (Sprint 418)",
+      "at": "2026-06-17T14:28:25+00:00"
+    },
+    {
+      "sha": "463d417",
+      "parents": [
+        "3831e4d"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: add caller_count per bucket to all by-hour endpoints (Sprint 417)",
+      "at": "2026-06-17T14:27:01+00:00"
+    },
+    {
+      "sha": "3831e4d",
+      "parents": [
+        "a77886d"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: inference/stats/by-hour + inference/history/by-hour add spot_check_count + spot_check_pass_rate per bucket (Sprint 416)",
+      "at": "2026-06-17T14:25:35+00:00"
+    },
+    {
+      "sha": "a77886d",
+      "parents": [
+        "d1afe95"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: add total_in_buffer to all grouped analytics endpoints (Sprint 415)",
+      "at": "2026-06-17T14:24:15+00:00"
+    },
+    {
+      "sha": "d1afe95",
+      "parents": [
+        "95e6dd0"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/stats/by-node + /inference/history/by-node add spot_check_count + spot_check_pass_rate per node row (Sprint 414)",
+      "at": "2026-06-17T14:19:26+00:00"
+    },
+    {
+      "sha": "95e6dd0",
+      "parents": [
+        "6becb22"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/history/by-caller adds spot_check_count + spot_check_pass_rate (Sprint 413)",
+      "at": "2026-06-17T14:15:39+00:00"
+    },
+    {
+      "sha": "6becb22",
+      "parents": [
+        "3c9e84f"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/stats/by-caller adds spot_check_count + spot_check_pass_rate (Sprint 412)",
+      "at": "2026-06-17T14:15:01+00:00"
+    },
+    {
+      "sha": "3c9e84f",
+      "parents": [
+        "c105e41"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: inference/stats/by-node + inference/history/by-node add top_caller per row (Sprint 411)",
+      "at": "2026-06-17T14:13:24+00:00"
+    },
+    {
+      "sha": "c105e41",
+      "parents": [
+        "4907fc3"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /shard/history/by-hour adds top_model per bucket (Sprint 410)",
+      "at": "2026-06-17T14:10:59+00:00"
+    },
+    {
+      "sha": "4907fc3",
+      "parents": [
+        "443f207"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /shard/stats/by-hour adds top_model per bucket (Sprint 409)",
+      "at": "2026-06-17T14:10:24+00:00"
+    },
+    {
+      "sha": "443f207",
+      "parents": [
+        "68ede3c"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/stats/by-hour adds top_caller per bucket (Sprint 408)",
+      "at": "2026-06-17T14:09:44+00:00"
+    },
+    {
+      "sha": "68ede3c",
+      "parents": [
+        "619e4e8"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/history/by-hour adds top_caller per bucket (Sprint 407)",
+      "at": "2026-06-17T14:09:04+00:00"
+    },
+    {
+      "sha": "619e4e8",
+      "parents": [
+        "0cb2de3"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/stats/by-status adds top_caller per row (Sprint 406)",
+      "at": "2026-06-17T14:08:19+00:00"
+    },
+    {
+      "sha": "0cb2de3",
+      "parents": [
+        "e9ca347"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/history/by-status adds top_caller_* per bucket (Sprint 405)",
+      "at": "2026-06-17T14:07:34+00:00"
+    },
+    {
+      "sha": "e9ca347",
+      "parents": [
+        "4504c6a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: CLAUDE.md update (Sprints 392-404, 635 tests)",
+      "at": "2026-06-17T14:06:43+00:00"
+    },
+    {
+      "sha": "4504c6a",
+      "parents": [
+        "61fe5eb"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix: mypy type annotation for ns_vram_vals list[float] (Sprint 404)",
+      "at": "2026-06-17T14:05:19+00:00"
+    },
+    {
+      "sha": "61fe5eb",
+      "parents": [
+        "aecbe9d"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /shard/history adds top_model + top_caller on filtered result (Sprint 403)",
+      "at": "2026-06-17T14:03:52+00:00"
+    },
+    {
+      "sha": "aecbe9d",
+      "parents": [
+        "3955a86"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/history adds top_model + top_caller on filtered result (Sprint 402)",
+      "at": "2026-06-17T14:03:14+00:00"
+    },
+    {
+      "sha": "3955a86",
+      "parents": [
+        "e0ecb64"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/stats adds top_model + top_caller fields (Sprint 401)",
+      "at": "2026-06-17T14:02:21+00:00"
+    },
+    {
+      "sha": "e0ecb64",
+      "parents": [
+        "5d30202"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /shard/stats adds top_model + top_caller fields (Sprint 400)",
+      "at": "2026-06-17T14:01:32+00:00"
+    },
+    {
+      "sha": "5d30202",
+      "parents": [
+        "2d8d909"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /diagnostics adds top_caller field (Sprint 399)",
+      "at": "2026-06-17T13:59:49+00:00"
+    },
+    {
+      "sha": "2d8d909",
+      "parents": [
+        "eb0e69b"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/stats/summary adds jobs_by_status breakdown (Sprint 398)",
+      "at": "2026-06-17T13:58:59+00:00"
+    },
+    {
+      "sha": "eb0e69b",
+      "parents": [
+        "9546ad1"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /network/summary adds jobs_by_status breakdown (Sprint 397)",
+      "at": "2026-06-17T13:58:25+00:00"
+    },
+    {
+      "sha": "9546ad1",
+      "parents": [
+        "47ca3bc"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /diagnostics adds jobs_by_status breakdown (Sprint 396)",
+      "at": "2026-06-17T13:57:48+00:00"
+    },
+    {
+      "sha": "47ca3bc",
+      "parents": [
+        "d8251d5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: top_model per status bucket on inference by-status endpoints (Sprints 394-395)",
+      "at": "2026-06-17T13:54:06+00:00"
+    },
+    {
+      "sha": "d8251d5",
+      "parents": [
+        "b791af9"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /shard/stats/by-layer adds top_caller + top_model per range row (Sprint 393)",
+      "at": "2026-06-17T13:51:43+00:00"
+    },
+    {
+      "sha": "b791af9",
+      "parents": [
+        "d069fab"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: CLAUDE.md update (Sprints 387-391, 624 tests) (Sprint 392)",
+      "at": "2026-06-17T13:50:01+00:00"
+    },
+    {
+      "sha": "d069fab",
+      "parents": [
+        "d5f9094"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /network/summary adds total_vram_free_gb from remote peers (Sprint 391)",
+      "at": "2026-06-17T13:49:48+00:00"
+    },
+    {
+      "sha": "d5f9094",
+      "parents": [
+        "05b023a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /peers/summary adds total_vram_free_gb + avg_vram_total_gb (Sprint 390)",
+      "at": "2026-06-17T13:47:56+00:00"
+    },
+    {
+      "sha": "05b023a",
+      "parents": [
+        "5e16d0d"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: total_in_buffer on GET /inference/history + GET /shard/history (Sprints 388-389)",
+      "at": "2026-06-17T13:46:06+00:00"
+    },
+    {
+      "sha": "5e16d0d",
+      "parents": [
+        "eabc6d9"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: CLAUDE.md update (Sprints 381-386, top_model/top_caller on by-hour, 620 tests) (Sprint 387)",
+      "at": "2026-06-17T13:44:23+00:00"
+    },
+    {
+      "sha": "eabc6d9",
+      "parents": [
+        "61a2358"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: top_caller/top_model per bucket on all four by-hour endpoints (Sprints 384-386)",
+      "at": "2026-06-17T13:43:22+00:00"
+    },
+    {
+      "sha": "61a2358",
+      "parents": [
+        "c06d6ea"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: count_pct on by-layer + jobs_by_caller on inference/stats (Sprints 382-383)",
+      "at": "2026-06-17T13:40:46+00:00"
+    },
+    {
+      "sha": "c06d6ea",
+      "parents": [
+        "02f0211"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: CLAUDE.md update (Sprints 366-380, count_pct sweep, 613 tests) (Sprint 381)",
+      "at": "2026-06-17T13:38:29+00:00"
+    },
+    {
+      "sha": "02f0211",
+      "parents": [
+        "95a53c4"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: count_pct per row on all grouped by-model/by-caller/by-node endpoints (Sprints 371-380)",
+      "at": "2026-06-17T13:38:02+00:00"
+    },
+    {
+      "sha": "95a53c4",
+      "parents": [
+        "e8f9c23"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: count_pct per bucket on all four by-hour endpoints (Sprints 367-370)",
+      "at": "2026-06-17T13:33:14+00:00"
+    },
+    {
+      "sha": "e8f9c23",
+      "parents": [
+        "2e57eb5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: CLAUDE.md update (Sprints 362-365, quality 607 tests) (Sprint 366)",
+      "at": "2026-06-17T13:30:35+00:00"
+    },
+    {
+      "sha": "2e57eb5",
+      "parents": [
+        "2a8842d"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /network/summary adds top_model + top_caller from inference ring buffer (Sprint 365)",
+      "at": "2026-06-17T13:30:01+00:00"
+    },
+    {
+      "sha": "2a8842d",
+      "parents": [
+        "5bc8efb"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /diagnostics adds top_model (most common model in inference ring buffer) (Sprint 364)",
+      "at": "2026-06-17T13:26:30+00:00"
+    },
+    {
+      "sha": "5bc8efb",
+      "parents": [
+        "14a655a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/stats/summary adds top_caller (Sprint 363)",
+      "at": "2026-06-17T13:24:38+00:00"
+    },
+    {
+      "sha": "14a655a",
+      "parents": [
+        "2ded52a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: CLAUDE.md update (Sprints 358-361, 604 tests) (Sprint 362)",
+      "at": "2026-06-17T13:22:49+00:00"
+    },
+    {
+      "sha": "2ded52a",
+      "parents": [
+        "34639f6"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /shard/stats/by-caller + /shard/history/by-caller add top_model per caller row (Sprint 361)",
+      "at": "2026-06-17T13:22:04+00:00"
+    },
+    {
+      "sha": "34639f6",
+      "parents": [
+        "f17f6da"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/history/by-caller + /inference/stats/by-caller add top_model per caller row (Sprint 360)",
+      "at": "2026-06-17T13:19:58+00:00"
+    },
+    {
+      "sha": "f17f6da",
+      "parents": [
+        "58b411a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/history/by-node + /inference/stats/by-node add top_model per node row (Sprint 359)",
+      "at": "2026-06-17T13:17:55+00:00"
+    },
+    {
+      "sha": "58b411a",
+      "parents": [
+        "7cfaf1d"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/history/by-model + /inference/stats/by-model add top_caller per model row (Sprint 358)",
+      "at": "2026-06-17T13:15:55+00:00"
+    },
+    {
+      "sha": "7cfaf1d",
+      "parents": [
+        "00b07a7"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: CLAUDE.md update (Sprints 349-356, 596 tests) (Sprint 357)",
+      "at": "2026-06-17T13:13:52+00:00"
+    },
+    {
+      "sha": "00b07a7",
+      "parents": [
+        "5592ad5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /shard/stats/by-model + /shard/history/by-model add top_caller per model row (Sprint 356)",
+      "at": "2026-06-17T13:12:41+00:00"
+    },
+    {
+      "sha": "5592ad5",
+      "parents": [
+        "eb58366"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/history/by-status adds count_pct_passed/failed/unchecked (Sprint 355)",
+      "at": "2026-06-17T13:10:39+00:00"
+    },
+    {
+      "sha": "eb58366",
+      "parents": [
+        "2db9928"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /inference/stats/by-status adds count_pct per status bucket (Sprint 354)",
+      "at": "2026-06-17T13:09:03+00:00"
+    },
+    {
+      "sha": "2db9928",
+      "parents": [
+        "4302972"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "test: dscp diagnostics CLI shows spot_check_pass_rate + active_tasks_pct (Sprint 353)",
+      "at": "2026-06-17T13:07:25+00:00"
+    },
+    {
+      "sha": "4302972",
+      "parents": [
+        "2054a8d"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /network/summary adds spot_check_pass_rate (Sprint 352)",
+      "at": "2026-06-17T13:05:47+00:00"
+    },
+    {
+      "sha": "2054a8d",
+      "parents": [
+        "086c51b"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: GET /metrics adds spot_check_pass_rate; NodeCard Metrics interface updated (Sprint 351)",
+      "at": "2026-06-17T13:04:06+00:00"
+    }
+  ],
   "pipeline": {
     "graph": {
       "nodes": [
