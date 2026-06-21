@@ -220,6 +220,36 @@
       "createdAt": "2026-06-20T05:45:57.252938+00:00",
       "updatedAt": "2026-06-20T05:45:57.252940+00:00",
       "note": null
+    },
+    {
+      "id": "m:complete-spot-check-count-and-spot-check-pass-ra",
+      "title": "Complete spot_check_count and spot_check_pass_rate coverage on all remaining grouped endpoints",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-21T02:19:29.686666+00:00",
+      "updatedAt": "2026-06-21T02:19:29.686674+00:00",
+      "note": null
+    },
+    {
+      "id": "m:build-frontend-dashboard-with-by-hour-latency-tr",
+      "title": "Build frontend dashboard with by-hour latency trend chart and spot-check pass rate visualization",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-21T02:19:29.686684+00:00",
+      "updatedAt": "2026-06-21T02:19:29.686686+00:00",
+      "note": null
+    },
+    {
+      "id": "m:add-alerting-when-spot-check-pass-rate-for-a-nod",
+      "title": "Add alerting when spot_check_pass_rate for a node drops below configurable threshold",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-21T02:19:29.686695+00:00",
+      "updatedAt": "2026-06-21T02:19:29.686696+00:00",
+      "note": null
     }
   ]
 }

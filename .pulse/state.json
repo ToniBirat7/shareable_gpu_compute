@@ -5,7 +5,7 @@
   "description": "GPU inference marketplace analytics platform tracking inference stats, latency, spot-check pass rates, and shard distribution grouped by caller, model, node, and status.",
   "status": "active",
   "statusReason": null,
-  "currentFeature": "Adding model_count, caller_count, and spot_check_count fields to all grouped analytics and inference history endpoints",
+  "currentFeature": "Adding model_count, caller_count, and spot_check_count aggregate fields to all grouped analytics and inference history endpoints",
   "currentPhase": "build",
   "milestones": [
     {
@@ -91,6 +91,27 @@
       "due": null,
       "status": "pending",
       "source": "machine"
+    },
+    {
+      "id": "m:analytics-api-surface-complete-all-aggregate-fie",
+      "title": "Analytics API surface complete — all aggregate fields on all endpoints",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
+    },
+    {
+      "id": "m:frontend-dashboard-v1-with-real-time-inference-s",
+      "title": "Frontend dashboard v1 with real-time inference stats live",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
+    },
+    {
+      "id": "m:marketplace-beta-with-real-gpu-host-registration",
+      "title": "Marketplace beta with real GPU host registration",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
     }
   ],
   "links": [],
@@ -103,21 +124,21 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "d56dfb5",
-      "subject": "feat: model_count+caller_count+spot_check_count on GET /diagnostics (Sprint 427)",
-      "authoredAt": "2026-06-17T14:50:26+00:00",
-      "ageDays": 2.6
+      "sha": "0556ab0",
+      "subject": "chore(pulse): commit tracked .pulse/ project state",
+      "authoredAt": "2026-06-20T05:46:14+00:00",
+      "ageDays": 0.9
     },
     "dirty": true,
-    "ahead": 439,
+    "ahead": 440,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-17T14:50:26+00:00",
-      "ageDays": 2.6,
+      "lastCommitAt": "2026-06-20T05:46:14+00:00",
+      "ageDays": 0.9,
       "isCurrent": true,
       "merged": false,
       "linkedPrNumber": null
@@ -125,7 +146,7 @@
     {
       "name": "research/dashboard-ux",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -133,7 +154,7 @@
     {
       "name": "research/incentive-design",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -141,7 +162,7 @@
     {
       "name": "research/security-model",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -149,7 +170,7 @@
     {
       "name": "research/fault-tolerance",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -157,7 +178,7 @@
     {
       "name": "research/hardware-benchmarks",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -165,7 +186,7 @@
     {
       "name": "research/p2p-networking",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -173,7 +194,7 @@
     {
       "name": "research/pipeline-parallelism",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -181,7 +202,7 @@
     {
       "name": "research/prior-art",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -189,7 +210,7 @@
     {
       "name": "research/quantization",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -197,7 +218,7 @@
     {
       "name": "research/tensor-transport",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 9.0,
+      "ageDays": 9.8,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -239,7 +260,7 @@
       "src",
       "tests"
     ],
-    "summary": "FastAPI analytics backend with PostgreSQL serves inference stats, latency, and spot-check pass rates grouped by caller, model, node, and status — with time-bucketed by-hour history variants. Next.js + Tailwind frontend consumes the analytics API. High-sprint velocity (385 commits/7d, Sprint 427) indicates systematic field-by-field coverage expansion across all endpoint families.",
+    "summary": "FastAPI backend with comprehensive analytics layer covering GPU inference stats grouped by caller, model, node, and status across time-bucketed and aggregate endpoints. Next.js/React/Tailwind frontend for dashboard visualization. Sprint-driven development systematically expanding API surface with new aggregate fields (655+ tests).",
     "overviewDoc": "overview.md",
     "graph": {
       "nodes": [
@@ -421,11 +442,10 @@
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 385,
-    "commitsLast30d": 439,
+    "commitsLast7d": 386,
+    "commitsLast30d": 440,
     "progress": 19,
     "activityDaily": [
-      0,
       0,
       0,
       0,
@@ -514,14 +534,15 @@
       302,
       0,
       0,
+      1,
       0
     ],
-    "activityFrom": "2026-03-23",
-    "activityTotal90d": 457,
+    "activityFrom": "2026-03-24",
+    "activityTotal90d": 458,
     "contributors": [
       {
         "name": "ToniBirat7",
-        "commits": 443
+        "commits": 444
       },
       {
         "name": "Birat",
@@ -537,17 +558,27 @@
       }
     ]
   },
-  "generatedAt": "2026-06-20T05:45:57.259248+00:00",
+  "generatedAt": "2026-06-21T02:19:29.714834+00:00",
   "generatedBy": "pulse-deep@0.1.0",
   "commitGraph": [
+    {
+      "sha": "0556ab0",
+      "parents": [
+        "d56dfb5"
+      ],
+      "refs": [
+        "master"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(pulse): commit tracked .pulse/ project state",
+      "at": "2026-06-20T05:46:14+00:00"
+    },
     {
       "sha": "d56dfb5",
       "parents": [
         "9b182d3"
       ],
-      "refs": [
-        "master"
-      ],
+      "refs": [],
       "author": "ToniBirat7",
       "subject": "feat: model_count+caller_count+spot_check_count on GET /diagnostics (Sprint 427)",
       "at": "2026-06-17T14:50:26+00:00"
@@ -1131,16 +1162,6 @@
       "author": "ToniBirat7",
       "subject": "feat: GET /network/summary adds spot_check_pass_rate (Sprint 352)",
       "at": "2026-06-17T13:05:47+00:00"
-    },
-    {
-      "sha": "2054a8d",
-      "parents": [
-        "086c51b"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat: GET /metrics adds spot_check_pass_rate; NodeCard Metrics interface updated (Sprint 351)",
-      "at": "2026-06-17T13:04:06+00:00"
     }
   ],
   "pipeline": {
