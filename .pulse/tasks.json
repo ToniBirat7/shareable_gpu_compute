@@ -280,6 +280,36 @@
       "createdAt": "2026-06-22T04:14:31.685768+00:00",
       "updatedAt": "2026-06-22T04:14:31.685769+00:00",
       "note": null
+    },
+    {
+      "id": "m:add-p50-p95-p99-latency-percentile-fields-to-by-",
+      "title": "Add p50/p95/p99 latency percentile fields to by-model and by-caller endpoints",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-22T04:14:48.401221+00:00",
+      "updatedAt": "2026-06-22T04:14:48.401229+00:00",
+      "note": null
+    },
+    {
+      "id": "m:build-frontend-dashboard-charts-for-by-hour-late",
+      "title": "Build frontend dashboard charts for by-hour latency trends and spot-check pass rates",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-22T04:14:48.401238+00:00",
+      "updatedAt": "2026-06-22T04:14:48.401240+00:00",
+      "note": null
+    },
+    {
+      "id": "m:add-billing-integration-map-caller-count-x-model",
+      "title": "Add billing integration: map caller_count x model_count to usage cost per billing period",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-22T04:14:48.401247+00:00",
+      "updatedAt": "2026-06-22T04:14:48.401248+00:00",
+      "note": null
     }
   ]
 }

@@ -5,7 +5,7 @@
   "description": "GPU inference marketplace analytics platform tracking inference stats, latency, spot-check pass rates, and shard distribution grouped by caller, model, node, and status.",
   "status": "active",
   "statusReason": null,
-  "currentFeature": "Adding model_count, caller_count, and spot_check_count aggregate fields to all grouped analytics and inference history endpoints (Sprint 415-427)",
+  "currentFeature": "Adding model_count, caller_count, and spot_check_count aggregate fields to all grouped analytics and inference history endpoints (Sprint 420+)",
   "currentPhase": "build",
   "milestones": [
     {
@@ -130,6 +130,27 @@
     {
       "id": "m:marketplace-alpha-with-live-gpu-host-registratio",
       "title": "Marketplace alpha with live GPU host registration and inference routing",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
+    },
+    {
+      "id": "m:analytics-api-feature-complete-all-aggregate-fie",
+      "title": "Analytics API feature-complete: all aggregate fields on all endpoint groups",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
+    },
+    {
+      "id": "m:frontend-dashboard-v1-showing-real-inference-tra",
+      "title": "Frontend dashboard v1 showing real inference traffic",
+      "due": null,
+      "status": "pending",
+      "source": "machine"
+    },
+    {
+      "id": "m:first-external-gpu-host-onboarded-and-earning",
+      "title": "First external GPU host onboarded and earning",
       "due": null,
       "status": "pending",
       "source": "machine"
@@ -281,7 +302,7 @@
       "src",
       "tests"
     ],
-    "summary": "FastAPI Python backend with Next.js + Tailwind frontend. Analytics endpoints are built in numbered sprints grouped by caller, model, node, and status dimensions. 655+ tests validate the API surface. Systematic sprint series incrementally adds aggregate fields (count, latency, spot-check) across all endpoint groupings.",
+    "summary": "FastAPI Python backend with a Next.js + Tailwind frontend serving an inference analytics platform. The API exposes grouped analytics endpoints (by-model, by-caller, by-node, by-status, by-hour) and is systematically expanding aggregate field coverage across all endpoint groups via a sprint series. Test suite is at 655 tests with CLAUDE.md tracking sprint progress.",
     "overviewDoc": "overview.md",
     "graph": {
       "nodes": [
@@ -579,7 +600,7 @@
       }
     ]
   },
-  "generatedAt": "2026-06-22T04:14:31.691947+00:00",
+  "generatedAt": "2026-06-22T04:14:48.402482+00:00",
   "generatedBy": "pulse-deep@0.1.0",
   "commitGraph": [
     {
