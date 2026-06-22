@@ -250,6 +250,36 @@
       "createdAt": "2026-06-21T02:19:29.686695+00:00",
       "updatedAt": "2026-06-21T02:19:29.686696+00:00",
       "note": null
+    },
+    {
+      "id": "m:build-analytics-dashboard-ui-visualizing-by-mode",
+      "title": "Build analytics dashboard UI visualizing by-model and by-node latency trends over configurable time windows",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-22T04:14:31.685738+00:00",
+      "updatedAt": "2026-06-22T04:14:31.685747+00:00",
+      "note": null
+    },
+    {
+      "id": "m:add-alerting-endpoint-notify-when-spot-check-pas",
+      "title": "Add alerting endpoint: notify when spot_check pass rate drops below a configurable threshold",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-22T04:14:31.685759+00:00",
+      "updatedAt": "2026-06-22T04:14:31.685761+00:00",
+      "note": null
+    },
+    {
+      "id": "m:implement-get-inference-stats-summary-combining-",
+      "title": "Implement GET /inference/stats/summary combining all grouped metrics into a single homepage dashboard response",
+      "status": "open",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-06-22T04:14:31.685768+00:00",
+      "updatedAt": "2026-06-22T04:14:31.685769+00:00",
+      "note": null
     }
   ]
 }
