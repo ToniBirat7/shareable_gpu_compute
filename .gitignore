@@ -39,3 +39,4 @@ dscp_ledger.db
 htmlcov/
 .coverage
 *.egg-info/
+.context-claude
