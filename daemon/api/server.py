@@ -1615,6 +1615,8 @@ def create_app() -> FastAPI:
             "spot_check_pass_rate": ns_spot_rate,
             "top_model": ns_top_model,
             "top_caller": ns_top_caller,
+            "model_count": len(ns_model_counts),
+            "caller_count": len(ns_caller_counts),
             "jobs_by_status": ns_jobs_by_status,
             "peers": enriched,
         }

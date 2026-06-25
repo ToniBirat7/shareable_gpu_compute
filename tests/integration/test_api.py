@@ -7067,3 +7067,21 @@ async def test_diagnostics_model_caller_spot_check_count(client) -> None:
     assert data["model_count"] == 2
     assert data["caller_count"] == 2
     assert data["spot_check_count"] == 0  # uses spot_check field, not spot_check_passed
+
+
+# ── Sprint 428: GET /network/summary model_count + caller_count ──────────────
+
+
+@pytest.mark.asyncio
+async def test_network_summary_model_caller_count(client) -> None:
+    from daemon.api.server import _state
+
+    _state.inference_history.append({"model_name": "m1", "caller_node_id": "c1", "latency_ms": 10.0, "spot_check_passed": None})
+    _state.inference_history.append({"model_name": "m2", "caller_node_id": "c1", "latency_ms": 20.0, "spot_check_passed": None})
+    _state.inference_history.append({"model_name": "m1", "caller_node_id": "c2", "latency_ms": 30.0, "spot_check_passed": None})
+
+    resp = await client.get("/network/summary")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["model_count"] == 2
+    assert data["caller_count"] == 2
