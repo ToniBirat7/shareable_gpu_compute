@@ -1,0 +1,1 @@
+{"nodes": [{"id": "status_command", "label": "/status Command", "type": "component", "source_file": ".claude/commands/status.md", "source_location": "Workflow steps", "confidence": "EXTRACTED", "description": "Claude Code command that analyzes project completion state via git log, tests, lint, TODOs, and CLAUDE.md comparison."}], "edges": [], "hyperedges": []}

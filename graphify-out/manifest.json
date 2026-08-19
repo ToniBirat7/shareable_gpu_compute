@@ -1,0 +1,972 @@
+{
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/settings.json": {
+    "mtime": 1782196365.9128106,
+    "ast_hash": "ba43485525e691f8fd76bf446717cad3",
+    "semantic_hash": "ba43485525e691f8fd76bf446717cad3"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.pulse/state.json": {
+    "mtime": 1782382470.6177552,
+    "ast_hash": "3303d4e84babc7709bc42a251fe874d3",
+    "semantic_hash": "3303d4e84babc7709bc42a251fe874d3"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.pulse/tasks.json": {
+    "mtime": 1782382470.6180267,
+    "ast_hash": "0fc43582032afff8477fd6a0a66113f8",
+    "semantic_hash": "0fc43582032afff8477fd6a0a66113f8"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.pulse/wiki.json": {
+    "mtime": 1782382470.6203494,
+    "ast_hash": "fdad2f132995c663ab29b5ebcc4cb4c5",
+    "semantic_hash": "fdad2f132995c663ab29b5ebcc4cb4c5"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/__init__.py": {
+    "mtime": 1782196365.9149678,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/accounting/__init__.py": {
+    "mtime": 1782196365.9150953,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/accounting/ledger.py": {
+    "mtime": 1782382470.6235697,
+    "ast_hash": "203c7fe548bcb2524590878aa2be064e",
+    "semantic_hash": "203c7fe548bcb2524590878aa2be064e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/api/__init__.py": {
+    "mtime": 1782196365.9153056,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/api/rate_limiter.py": {
+    "mtime": 1782382470.623752,
+    "ast_hash": "17a87f539f6f9e26c54ec73a72dac5bc",
+    "semantic_hash": "17a87f539f6f9e26c54ec73a72dac5bc"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/api/server.py": {
+    "mtime": 1782384507.5816574,
+    "ast_hash": "f7f88a5d6af150ddb5d9db339b3f5c36",
+    "semantic_hash": "f7f88a5d6af150ddb5d9db339b3f5c36"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/cli.py": {
+    "mtime": 1782382470.6252787,
+    "ast_hash": "04ac93c02db9001c09f2e286dee8f9f0",
+    "semantic_hash": "04ac93c02db9001c09f2e286dee8f9f0"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/config.py": {
+    "mtime": 1782382470.6254578,
+    "ast_hash": "98e8af5763b230be80c601a1224e8bde",
+    "semantic_hash": "98e8af5763b230be80c601a1224e8bde"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/execution/__init__.py": {
+    "mtime": 1782196365.9160688,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/execution/checkpoint.py": {
+    "mtime": 1782382470.625663,
+    "ast_hash": "a5c27eddc72bf55b3b023b9fcb786c5b",
+    "semantic_hash": "a5c27eddc72bf55b3b023b9fcb786c5b"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/execution/runner.py": {
+    "mtime": 1782382470.625805,
+    "ast_hash": "f0799c6d6cfc6a50cd410c0f754496a6",
+    "semantic_hash": "f0799c6d6cfc6a50cd410c0f754496a6"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/execution/sandbox.py": {
+    "mtime": 1782382470.6259403,
+    "ast_hash": "ff3162e31716485fedefca1f48d87e56",
+    "semantic_hash": "ff3162e31716485fedefca1f48d87e56"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/main.py": {
+    "mtime": 1782382470.6281307,
+    "ast_hash": "abe977e8af59bc9cf46c823bd7dda1d5",
+    "semantic_hash": "abe977e8af59bc9cf46c823bd7dda1d5"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/models/__init__.py": {
+    "mtime": 1782196365.916574,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/models/loader.py": {
+    "mtime": 1782382470.6283174,
+    "ast_hash": "d2ad3051449d9cbac75205077effbb66",
+    "semantic_hash": "d2ad3051449d9cbac75205077effbb66"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/models/registry.py": {
+    "mtime": 1782382470.6284425,
+    "ast_hash": "e84d91e1f570b1ec7453e33fbfd4e10e",
+    "semantic_hash": "e84d91e1f570b1ec7453e33fbfd4e10e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/node/__init__.py": {
+    "mtime": 1782196365.9168682,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/node/hardware.py": {
+    "mtime": 1782382470.6286137,
+    "ast_hash": "f743f028b75ff780626e4306e6428c59",
+    "semantic_hash": "f743f028b75ff780626e4306e6428c59"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/node/heartbeat.py": {
+    "mtime": 1782382470.6287508,
+    "ast_hash": "28e65098765946eee13fdd8254eee0ce",
+    "semantic_hash": "28e65098765946eee13fdd8254eee0ce"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/node/registry.py": {
+    "mtime": 1782382470.6289058,
+    "ast_hash": "a792e37f64d0193d128ec69a3f6715ac",
+    "semantic_hash": "a792e37f64d0193d128ec69a3f6715ac"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/scheduler/__init__.py": {
+    "mtime": 1782196365.9172573,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/scheduler/dispatcher.py": {
+    "mtime": 1782382470.629127,
+    "ast_hash": "53f43bcd8a8fc02d38f39cdc2f523c81",
+    "semantic_hash": "53f43bcd8a8fc02d38f39cdc2f523c81"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/scheduler/fault.py": {
+    "mtime": 1782382470.6292691,
+    "ast_hash": "e0de2d1f717377cff9149b4ea0829ea0",
+    "semantic_hash": "e0de2d1f717377cff9149b4ea0829ea0"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/scheduler/peer_tracker.py": {
+    "mtime": 1782382470.6294172,
+    "ast_hash": "9c46f09a2901be85c9fe109507c3a4aa",
+    "semantic_hash": "9c46f09a2901be85c9fe109507c3a4aa"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/daemon/scheduler/pipeline.py": {
+    "mtime": 1782382470.6295602,
+    "ast_hash": "64479d81c8057ea8802afe7c033f1082",
+    "semantic_hash": "64479d81c8057ea8802afe7c033f1082"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/app/layout.tsx": {
+    "mtime": 1782382470.630517,
+    "ast_hash": "ddb74f11995fad8683674d0871960476",
+    "semantic_hash": "ddb74f11995fad8683674d0871960476"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/app/page.tsx": {
+    "mtime": 1782382470.6306298,
+    "ast_hash": "59259cc6240cee7b46cdb15f0a061699",
+    "semantic_hash": "59259cc6240cee7b46cdb15f0a061699"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/DiagnosticsPanel.tsx": {
+    "mtime": 1782382470.6308105,
+    "ast_hash": "b40fc3ae9659a071287e5a51f92964a5",
+    "semantic_hash": "b40fc3ae9659a071287e5a51f92964a5"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/GpuSparkline.tsx": {
+    "mtime": 1782382470.6309402,
+    "ast_hash": "26df59338b26a0b9cd1d70208588b3dd",
+    "semantic_hash": "26df59338b26a0b9cd1d70208588b3dd"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/InferenceHistory.tsx": {
+    "mtime": 1782382470.6310618,
+    "ast_hash": "06ec7f9b605543c9f0fd1b42e263f78a",
+    "semantic_hash": "06ec7f9b605543c9f0fd1b42e263f78a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/InferenceStats.tsx": {
+    "mtime": 1782382470.6311903,
+    "ast_hash": "6c1e8fd1f3f35720af22dd873713ba42",
+    "semantic_hash": "6c1e8fd1f3f35720af22dd873713ba42"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/NodeCard.tsx": {
+    "mtime": 1782382470.6313214,
+    "ast_hash": "fdc13467cd1ffc8841231c221f733ee9",
+    "semantic_hash": "fdc13467cd1ffc8841231c221f733ee9"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/PeerList.tsx": {
+    "mtime": 1782382470.6314485,
+    "ast_hash": "2637909cbf8b6cd0893d38a69b89686e",
+    "semantic_hash": "2637909cbf8b6cd0893d38a69b89686e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/TrackerPanel.tsx": {
+    "mtime": 1782382470.6315658,
+    "ast_hash": "36896d4a8dc363393e838b07d8c0fffa",
+    "semantic_hash": "36896d4a8dc363393e838b07d8c0fffa"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/ui/badge.tsx": {
+    "mtime": 1782382470.6317556,
+    "ast_hash": "c15ac488445784cfe1afb353f63e171f",
+    "semantic_hash": "c15ac488445784cfe1afb353f63e171f"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/ui/card.tsx": {
+    "mtime": 1782382470.6318922,
+    "ast_hash": "2b8d5421446cc49c08a5d75936550d50",
+    "semantic_hash": "2b8d5421446cc49c08a5d75936550d50"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/ui/progress.tsx": {
+    "mtime": 1782382470.6320133,
+    "ast_hash": "9b682c729e5e06825b8d0129d6aaec0c",
+    "semantic_hash": "9b682c729e5e06825b8d0129d6aaec0c"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/components/ui/table.tsx": {
+    "mtime": 1782382470.6321323,
+    "ast_hash": "b9db0ea19670b04358ca400a50ad1b85",
+    "semantic_hash": "b9db0ea19670b04358ca400a50ad1b85"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/lib/utils.ts": {
+    "mtime": 1782382470.6323028,
+    "ast_hash": "618d00bf4537ce84f9ba62c5b215fb30",
+    "semantic_hash": "618d00bf4537ce84f9ba62c5b215fb30"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/next.config.mjs": {
+    "mtime": 1782382470.6324031,
+    "ast_hash": "16a8ae1aa76dbd5e719af3c2fa97d8d9",
+    "semantic_hash": "16a8ae1aa76dbd5e719af3c2fa97d8d9"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/package.json": {
+    "mtime": 1782382470.6325054,
+    "ast_hash": "468dcf0560bb721c382fea6baa2e1912",
+    "semantic_hash": "468dcf0560bb721c382fea6baa2e1912"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/postcss.config.mjs": {
+    "mtime": 1782382470.6325996,
+    "ast_hash": "d3fd1d29b05a09ff76b595a70e1e7d50",
+    "semantic_hash": "d3fd1d29b05a09ff76b595a70e1e7d50"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/tailwind.config.ts": {
+    "mtime": 1782382470.6327007,
+    "ast_hash": "bd53f4fed220f87a7bda5427fdc4df97",
+    "semantic_hash": "bd53f4fed220f87a7bda5427fdc4df97"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/dashboard/tsconfig.json": {
+    "mtime": 1782382470.6328,
+    "ast_hash": "fb3479c72198cb7294e17631c80a47ce",
+    "semantic_hash": "fb3479c72198cb7294e17631c80a47ce"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/pyproject.toml": {
+    "mtime": 1782382470.633063,
+    "ast_hash": "82b2dc743ec668442a04c06a6466662c",
+    "semantic_hash": "82b2dc743ec668442a04c06a6466662c"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/scripts/demo.sh": {
+    "mtime": 1782382470.6332455,
+    "ast_hash": "81e14e498b6f59311200144e41455824",
+    "semantic_hash": "81e14e498b6f59311200144e41455824"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/setup_env.sh": {
+    "mtime": 1782196365.9178512,
+    "ast_hash": "84203d3657093645d3eedb088a701c87",
+    "semantic_hash": "84203d3657093645d3eedb088a701c87"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/setup_node.ps1": {
+    "mtime": 1782196365.917962,
+    "ast_hash": "b4198ca181b5bd8b51316e2f998e7bfd",
+    "semantic_hash": "b4198ca181b5bd8b51316e2f998e7bfd"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/shared_training_test.py": {
+    "mtime": 1782196365.9180567,
+    "ast_hash": "8eb6d7ebdba567d52e65708f3df2dd95",
+    "semantic_hash": "8eb6d7ebdba567d52e65708f3df2dd95"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/backend/engine.py": {
+    "mtime": 1782196365.9182475,
+    "ast_hash": "8f52f3875cd7d77d069350bf26163232",
+    "semantic_hash": "8f52f3875cd7d77d069350bf26163232"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/components.json": {
+    "mtime": 1782196365.9195976,
+    "ast_hash": "237367fea9ecc053a2edc802502d67ae",
+    "semantic_hash": "237367fea9ecc053a2edc802502d67ae"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/eslint.config.js": {
+    "mtime": 1782196365.9196947,
+    "ast_hash": "bc484741cdf3591af5da7d9f3da3a647",
+    "semantic_hash": "bc484741cdf3591af5da7d9f3da3a647"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/package.json": {
+    "mtime": 1782196365.9214478,
+    "ast_hash": "e617380ec29efc9b5c8540f20241862b",
+    "semantic_hash": "e617380ec29efc9b5c8540f20241862b"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/postcss.config.js": {
+    "mtime": 1782196365.9215322,
+    "ast_hash": "33fad9c02cb0ec6d6030369ef6347d57",
+    "semantic_hash": "33fad9c02cb0ec6d6030369ef6347d57"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/App.tsx": {
+    "mtime": 1782196365.9223654,
+    "ast_hash": "d61d74579840c170ac90bebed47099cd",
+    "semantic_hash": "d61d74579840c170ac90bebed47099cd"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/NavLink.tsx": {
+    "mtime": 1782196365.922536,
+    "ast_hash": "889a81fd2eb948eb406c9ccabe175918",
+    "semantic_hash": "889a81fd2eb948eb406c9ccabe175918"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/dashboard/ComputeActivityCard.tsx": {
+    "mtime": 1782196365.9227767,
+    "ast_hash": "656b82978dca09a77855d92099df92de",
+    "semantic_hash": "656b82978dca09a77855d92099df92de"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/dashboard/DashboardHeader.tsx": {
+    "mtime": 1782196365.9229228,
+    "ast_hash": "d82e09d7db83bbe550042846fc4023e0",
+    "semantic_hash": "d82e09d7db83bbe550042846fc4023e0"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/dashboard/NodeIdentityCard.tsx": {
+    "mtime": 1782196365.9230597,
+    "ast_hash": "534b14f8f80811c28e62e087bd37691d",
+    "semantic_hash": "534b14f8f80811c28e62e087bd37691d"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/dashboard/PeerNetworkVisualization.tsx": {
+    "mtime": 1782196365.9232073,
+    "ast_hash": "da9d2d6178886ab89694176337da067c",
+    "semantic_hash": "da9d2d6178886ab89694176337da067c"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/dashboard/PerformanceMetricsPanel.tsx": {
+    "mtime": 1782196365.9233363,
+    "ast_hash": "02821738b967cd466d2b73545fc4a65a",
+    "semantic_hash": "02821738b967cd466d2b73545fc4a65a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/dashboard/StatusIndicator.tsx": {
+    "mtime": 1782196365.9234786,
+    "ast_hash": "12d58520c1ee9d81ccc9c602a6de470a",
+    "semantic_hash": "12d58520c1ee9d81ccc9c602a6de470a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/dashboard/SwarmMetricsCard.tsx": {
+    "mtime": 1782196365.9236257,
+    "ast_hash": "72cf9a2ebfa76d5438e4a0dad308d68a",
+    "semantic_hash": "72cf9a2ebfa76d5438e4a0dad308d68a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/accordion.tsx": {
+    "mtime": 1782196365.923831,
+    "ast_hash": "ff8f54b79a7a2bc4fed8c092dd7a1f4b",
+    "semantic_hash": "ff8f54b79a7a2bc4fed8c092dd7a1f4b"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/alert-dialog.tsx": {
+    "mtime": 1782196365.923985,
+    "ast_hash": "9e4e4984ede953adcc023d60c017a968",
+    "semantic_hash": "9e4e4984ede953adcc023d60c017a968"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/alert.tsx": {
+    "mtime": 1782196365.9240994,
+    "ast_hash": "eba34d3096d7c23bcdf5dfb1e725ecff",
+    "semantic_hash": "eba34d3096d7c23bcdf5dfb1e725ecff"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/aspect-ratio.tsx": {
+    "mtime": 1782196365.9242039,
+    "ast_hash": "14c12661aad8c80328c86a18b506c088",
+    "semantic_hash": "14c12661aad8c80328c86a18b506c088"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/avatar.tsx": {
+    "mtime": 1782196365.9243808,
+    "ast_hash": "7b447f617f7d654c70050259fbf6dbc0",
+    "semantic_hash": "7b447f617f7d654c70050259fbf6dbc0"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/badge.tsx": {
+    "mtime": 1782196365.9244921,
+    "ast_hash": "09261d891c581ebf021af2989fe75d60",
+    "semantic_hash": "09261d891c581ebf021af2989fe75d60"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/breadcrumb.tsx": {
+    "mtime": 1782196365.924613,
+    "ast_hash": "c277fb2bb0886444a6c8a00296ad924e",
+    "semantic_hash": "c277fb2bb0886444a6c8a00296ad924e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/button.tsx": {
+    "mtime": 1782196365.9247406,
+    "ast_hash": "67ff5c7e5cf8c8e15d3e0d3bbb6c72ba",
+    "semantic_hash": "67ff5c7e5cf8c8e15d3e0d3bbb6c72ba"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/calendar.tsx": {
+    "mtime": 1782196365.9248703,
+    "ast_hash": "1a2e76319e667991b06dc99e74b9b631",
+    "semantic_hash": "1a2e76319e667991b06dc99e74b9b631"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/card.tsx": {
+    "mtime": 1782196365.9249854,
+    "ast_hash": "0e2d94c650cf4fae76b4c5e0f14dd858",
+    "semantic_hash": "0e2d94c650cf4fae76b4c5e0f14dd858"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/carousel.tsx": {
+    "mtime": 1782196365.9251423,
+    "ast_hash": "7d3e5a6ed21d4690d498e8a60b52868a",
+    "semantic_hash": "7d3e5a6ed21d4690d498e8a60b52868a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/chart.tsx": {
+    "mtime": 1782196365.9253106,
+    "ast_hash": "4360d46060e32c8aafbc140a482a03fa",
+    "semantic_hash": "4360d46060e32c8aafbc140a482a03fa"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/checkbox.tsx": {
+    "mtime": 1782196365.925432,
+    "ast_hash": "76ca6b8de39bdac0ff7620b301077963",
+    "semantic_hash": "76ca6b8de39bdac0ff7620b301077963"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/collapsible.tsx": {
+    "mtime": 1782196365.9255326,
+    "ast_hash": "72fafa9d8b58f83ec9b7c8f141bfdd42",
+    "semantic_hash": "72fafa9d8b58f83ec9b7c8f141bfdd42"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/command.tsx": {
+    "mtime": 1782196365.9256713,
+    "ast_hash": "0390099f76c1a9eeb97041c572c752c0",
+    "semantic_hash": "0390099f76c1a9eeb97041c572c752c0"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/context-menu.tsx": {
+    "mtime": 1782196365.9258244,
+    "ast_hash": "bf02a92d910af3af76b1e417a76cbd6a",
+    "semantic_hash": "bf02a92d910af3af76b1e417a76cbd6a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/dialog.tsx": {
+    "mtime": 1782196365.9259555,
+    "ast_hash": "8c4a577dcf79d0ba30c2749f909fa932",
+    "semantic_hash": "8c4a577dcf79d0ba30c2749f909fa932"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/drawer.tsx": {
+    "mtime": 1782196365.9260764,
+    "ast_hash": "a73521d8fbccde731eae7f2f81f5875b",
+    "semantic_hash": "a73521d8fbccde731eae7f2f81f5875b"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/dropdown-menu.tsx": {
+    "mtime": 1782196365.926227,
+    "ast_hash": "deab6e248bcccb2e52ad13736bf5952e",
+    "semantic_hash": "deab6e248bcccb2e52ad13736bf5952e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/form.tsx": {
+    "mtime": 1782196365.9263663,
+    "ast_hash": "4d27bc8211e0505103bbd930275570c6",
+    "semantic_hash": "4d27bc8211e0505103bbd930275570c6"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/hover-card.tsx": {
+    "mtime": 1782196365.9264884,
+    "ast_hash": "a7927cc49ef796b0c725ecd0869c9f95",
+    "semantic_hash": "a7927cc49ef796b0c725ecd0869c9f95"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/input-otp.tsx": {
+    "mtime": 1782196365.9266076,
+    "ast_hash": "7217a7c6bceca8030298e2252204ae40",
+    "semantic_hash": "7217a7c6bceca8030298e2252204ae40"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/input.tsx": {
+    "mtime": 1782196365.9267201,
+    "ast_hash": "c9e808ff72f69a97513b516a31d5705a",
+    "semantic_hash": "c9e808ff72f69a97513b516a31d5705a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/label.tsx": {
+    "mtime": 1782196365.9268386,
+    "ast_hash": "a8c075269b5971c2ab072603b5166cc2",
+    "semantic_hash": "a8c075269b5971c2ab072603b5166cc2"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/menubar.tsx": {
+    "mtime": 1782196365.926973,
+    "ast_hash": "8d6dd42e35e9410e97a725c64c02f0a6",
+    "semantic_hash": "8d6dd42e35e9410e97a725c64c02f0a6"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/navigation-menu.tsx": {
+    "mtime": 1782196365.9271169,
+    "ast_hash": "2d91ffeee8627f37b4733949b3373a23",
+    "semantic_hash": "2d91ffeee8627f37b4733949b3373a23"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/pagination.tsx": {
+    "mtime": 1782196365.9272435,
+    "ast_hash": "4d09c500f83dd4b754b74d03b79527ba",
+    "semantic_hash": "4d09c500f83dd4b754b74d03b79527ba"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/popover.tsx": {
+    "mtime": 1782196365.9273586,
+    "ast_hash": "63380a8f575f8a1a5277caeb4971919f",
+    "semantic_hash": "63380a8f575f8a1a5277caeb4971919f"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/progress.tsx": {
+    "mtime": 1782196365.9274693,
+    "ast_hash": "b0d4b1791f1da120f5eed107f235edce",
+    "semantic_hash": "b0d4b1791f1da120f5eed107f235edce"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/radio-group.tsx": {
+    "mtime": 1782196365.9275973,
+    "ast_hash": "6c2a4c39fb3f889fe94b854b7198b5ed",
+    "semantic_hash": "6c2a4c39fb3f889fe94b854b7198b5ed"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/resizable.tsx": {
+    "mtime": 1782196365.9277291,
+    "ast_hash": "ed49053e380e461e2ca75f7a3fe67236",
+    "semantic_hash": "ed49053e380e461e2ca75f7a3fe67236"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/scroll-area.tsx": {
+    "mtime": 1782196365.9278414,
+    "ast_hash": "f86e3f716ed7c692309c1a48d85ce2c9",
+    "semantic_hash": "f86e3f716ed7c692309c1a48d85ce2c9"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/select.tsx": {
+    "mtime": 1782196365.9279833,
+    "ast_hash": "7a89fad24599af514ca0e28a9f5c4370",
+    "semantic_hash": "7a89fad24599af514ca0e28a9f5c4370"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/separator.tsx": {
+    "mtime": 1782196365.9281006,
+    "ast_hash": "1810b24a008c00cd43c0b5ad9f3e4c6b",
+    "semantic_hash": "1810b24a008c00cd43c0b5ad9f3e4c6b"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/sheet.tsx": {
+    "mtime": 1782196365.928238,
+    "ast_hash": "d01d85069ebcb54849277fce060ebfea",
+    "semantic_hash": "d01d85069ebcb54849277fce060ebfea"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/sidebar.tsx": {
+    "mtime": 1782196365.9284632,
+    "ast_hash": "47158040377f0ab1d4610e976529ef9c",
+    "semantic_hash": "47158040377f0ab1d4610e976529ef9c"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/skeleton.tsx": {
+    "mtime": 1782196365.9285827,
+    "ast_hash": "6433d7c535e132083b2c1bcb57373fff",
+    "semantic_hash": "6433d7c535e132083b2c1bcb57373fff"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/slider.tsx": {
+    "mtime": 1782196365.9286938,
+    "ast_hash": "977286428ad957ed73e428525450f9cb",
+    "semantic_hash": "977286428ad957ed73e428525450f9cb"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/sonner.tsx": {
+    "mtime": 1782196365.92884,
+    "ast_hash": "f375774f847d020348cd21d524d28c75",
+    "semantic_hash": "f375774f847d020348cd21d524d28c75"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/switch.tsx": {
+    "mtime": 1782196365.928951,
+    "ast_hash": "57fa755b8dcfe75538bc523ac3e0bb0e",
+    "semantic_hash": "57fa755b8dcfe75538bc523ac3e0bb0e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/table.tsx": {
+    "mtime": 1782196365.9290779,
+    "ast_hash": "d73905fa73678181cb9f8baa91b3f222",
+    "semantic_hash": "d73905fa73678181cb9f8baa91b3f222"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/tabs.tsx": {
+    "mtime": 1782196365.929188,
+    "ast_hash": "33c494eaa3811114e89a89fbbb0a1a02",
+    "semantic_hash": "33c494eaa3811114e89a89fbbb0a1a02"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/textarea.tsx": {
+    "mtime": 1782196365.9292984,
+    "ast_hash": "05d1ec7d6c3a836dc5b28d56935174fd",
+    "semantic_hash": "05d1ec7d6c3a836dc5b28d56935174fd"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/toast.tsx": {
+    "mtime": 1782196365.9294446,
+    "ast_hash": "0e2ba363f7d8b176dea467284711fea5",
+    "semantic_hash": "0e2ba363f7d8b176dea467284711fea5"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/toaster.tsx": {
+    "mtime": 1782196365.929561,
+    "ast_hash": "0f5d0fdbcc2d4611e59994af4393e27e",
+    "semantic_hash": "0f5d0fdbcc2d4611e59994af4393e27e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/toggle-group.tsx": {
+    "mtime": 1782196365.9296777,
+    "ast_hash": "fc5bff5bf4bb6714e6eaf85dcdeb65b9",
+    "semantic_hash": "fc5bff5bf4bb6714e6eaf85dcdeb65b9"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/toggle.tsx": {
+    "mtime": 1782196365.9298003,
+    "ast_hash": "2342cfa40b5b31148997f87d1642359e",
+    "semantic_hash": "2342cfa40b5b31148997f87d1642359e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/tooltip.tsx": {
+    "mtime": 1782196365.9299145,
+    "ast_hash": "c050f1e97cf8e200ecf88681073c90cb",
+    "semantic_hash": "c050f1e97cf8e200ecf88681073c90cb"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/components/ui/use-toast.ts": {
+    "mtime": 1782196365.9300227,
+    "ast_hash": "5bff9ea3904b15a9e1908b128c88e75f",
+    "semantic_hash": "5bff9ea3904b15a9e1908b128c88e75f"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/hooks/use-mobile.tsx": {
+    "mtime": 1782196365.9301898,
+    "ast_hash": "1bb3ebac7752b497a78d34e341975bbd",
+    "semantic_hash": "1bb3ebac7752b497a78d34e341975bbd"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/hooks/use-toast.ts": {
+    "mtime": 1782196365.9303412,
+    "ast_hash": "895be3e18021c7c5cd4fac68ea522dd4",
+    "semantic_hash": "895be3e18021c7c5cd4fac68ea522dd4"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/hooks/useNodeStatus.ts": {
+    "mtime": 1782196365.9304438,
+    "ast_hash": "3129e21fb37cbf33cda95ef3984ba634",
+    "semantic_hash": "3129e21fb37cbf33cda95ef3984ba634"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/lib/api.ts": {
+    "mtime": 1782196365.930768,
+    "ast_hash": "7c7f2569d935b4b958d32396bc1073d6",
+    "semantic_hash": "7c7f2569d935b4b958d32396bc1073d6"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/lib/utils.ts": {
+    "mtime": 1782196365.9308913,
+    "ast_hash": "e3f848f1b39f863e6164cf58b5a8e752",
+    "semantic_hash": "e3f848f1b39f863e6164cf58b5a8e752"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/main.tsx": {
+    "mtime": 1782196365.930978,
+    "ast_hash": "3ad492668e71c9fb3069381cb93760ed",
+    "semantic_hash": "3ad492668e71c9fb3069381cb93760ed"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/pages/Index.tsx": {
+    "mtime": 1782196365.9311924,
+    "ast_hash": "943594ce73a151f023d527966c7e7a89",
+    "semantic_hash": "943594ce73a151f023d527966c7e7a89"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/pages/NotFound.tsx": {
+    "mtime": 1782196365.9313152,
+    "ast_hash": "56c0e8759328865e67fc2c480b916804",
+    "semantic_hash": "56c0e8759328865e67fc2c480b916804"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/test/example.test.ts": {
+    "mtime": 1782196365.9314692,
+    "ast_hash": "e9e7bb15aba58b53a65f23498219603e",
+    "semantic_hash": "e9e7bb15aba58b53a65f23498219603e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/test/setup.ts": {
+    "mtime": 1782196365.9315803,
+    "ast_hash": "e70c804c294f3f04e80e7a8351de899e",
+    "semantic_hash": "e70c804c294f3f04e80e7a8351de899e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/src/vite-env.d.ts": {
+    "mtime": 1782196365.9316638,
+    "ast_hash": "8f68c27c3fc38817b2726b20e2d4f1ee",
+    "semantic_hash": "8f68c27c3fc38817b2726b20e2d4f1ee"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/tailwind.config.ts": {
+    "mtime": 1782196365.9317932,
+    "ast_hash": "1bf58f33a5488d35a5c4706f5f0fb384",
+    "semantic_hash": "1bf58f33a5488d35a5c4706f5f0fb384"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/tsconfig.app.json": {
+    "mtime": 1782196365.9318979,
+    "ast_hash": "654d57158ffe0e132769bd5a769d2822",
+    "semantic_hash": "654d57158ffe0e132769bd5a769d2822"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/tsconfig.json": {
+    "mtime": 1782196365.9319797,
+    "ast_hash": "6c3ad8eac9909bbabaf5a45fcc53f90d",
+    "semantic_hash": "6c3ad8eac9909bbabaf5a45fcc53f90d"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/tsconfig.node.json": {
+    "mtime": 1782196365.9320612,
+    "ast_hash": "ea3b5c2d9c1cc5d2b3fb3af706f2ca1a",
+    "semantic_hash": "ea3b5c2d9c1cc5d2b3fb3af706f2ca1a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/vite.config.ts": {
+    "mtime": 1782196365.9321434,
+    "ast_hash": "0a6be5c16a108b56e766f2c46594bf31",
+    "semantic_hash": "0a6be5c16a108b56e766f2c46594bf31"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/vitest.config.ts": {
+    "mtime": 1782196365.9322243,
+    "ast_hash": "8800905cca6b71b675e406a15d2d5b13",
+    "semantic_hash": "8800905cca6b71b675e406a15d2d5b13"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/__init__.py": {
+    "mtime": 1782196365.932299,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/integration/__init__.py": {
+    "mtime": 1782196365.932414,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/integration/test_api.py": {
+    "mtime": 1782384541.4539406,
+    "ast_hash": "a1a3f7a758723149580cc353b8c5436a",
+    "semantic_hash": "a1a3f7a758723149580cc353b8c5436a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/__init__.py": {
+    "mtime": 1782196365.9325292,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_cli.py": {
+    "mtime": 1782382470.6350372,
+    "ast_hash": "01a63495822b8c2a59174e3df6db434f",
+    "semantic_hash": "01a63495822b8c2a59174e3df6db434f"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_config.py": {
+    "mtime": 1782382470.6351876,
+    "ast_hash": "04634b8bc14736cdb290092cf6bbe360",
+    "semantic_hash": "04634b8bc14736cdb290092cf6bbe360"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_dispatcher_routing.py": {
+    "mtime": 1782382470.6354122,
+    "ast_hash": "16c66b0c77a76c062e58c4fd5e73ecc0",
+    "semantic_hash": "16c66b0c77a76c062e58c4fd5e73ecc0"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_dispatcher_streaming.py": {
+    "mtime": 1782382470.6355975,
+    "ast_hash": "cdd1b019a35bff8c86126eebe8d8e0f5",
+    "semantic_hash": "cdd1b019a35bff8c86126eebe8d8e0f5"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_hardware.py": {
+    "mtime": 1782382470.6357877,
+    "ast_hash": "68ad32dab879cf3db25bd1a1d9c3c482",
+    "semantic_hash": "68ad32dab879cf3db25bd1a1d9c3c482"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_ledger.py": {
+    "mtime": 1782382470.6359088,
+    "ast_hash": "6552a7e560d29238a819ae5b9b3cf914",
+    "semantic_hash": "6552a7e560d29238a819ae5b9b3cf914"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_peer_tracker.py": {
+    "mtime": 1782382470.6360545,
+    "ast_hash": "0631ace5b4c52a8aaa0d9da905c6d19b",
+    "semantic_hash": "0631ace5b4c52a8aaa0d9da905c6d19b"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_pipeline.py": {
+    "mtime": 1782382470.6362088,
+    "ast_hash": "440271765aa1cf19e412992c654ac679",
+    "semantic_hash": "440271765aa1cf19e412992c654ac679"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_rate_limiter.py": {
+    "mtime": 1782382470.6363306,
+    "ast_hash": "35f941f1a81a9b036909723cfe11bb25",
+    "semantic_hash": "35f941f1a81a9b036909723cfe11bb25"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_registry.py": {
+    "mtime": 1782382470.6377356,
+    "ast_hash": "39b406f2e0b34f0944de872447762469",
+    "semantic_hash": "39b406f2e0b34f0944de872447762469"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_scheduler.py": {
+    "mtime": 1782382470.6379263,
+    "ast_hash": "8f4426fde40d6e79719d6733c7a98a36",
+    "semantic_hash": "8f4426fde40d6e79719d6733c7a98a36"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_trusted_peers.py": {
+    "mtime": 1782382470.638081,
+    "ast_hash": "6b750a6584873b668814ac896e8d0d24",
+    "semantic_hash": "6b750a6584873b668814ac896e8d0d24"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/tests/unit/test_wallet.py": {
+    "mtime": 1782382470.6382,
+    "ast_hash": "b20c988234ddaa1a8b4452a39150b5a5",
+    "semantic_hash": "b20c988234ddaa1a8b4452a39150b5a5"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/verify_env.py": {
+    "mtime": 1782196365.9329965,
+    "ast_hash": "b48e999640c1896ee394e513ee3e20ac",
+    "semantic_hash": "b48e999640c1896ee394e513ee3e20ac"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/agents/dscp-node-monitor.md": {
+    "mtime": 1782382470.6149542,
+    "ast_hash": "b3a2cfd160ef6e0adff704b73d15c377",
+    "semantic_hash": "b3a2cfd160ef6e0adff704b73d15c377"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/agents/research-synthesizer.md": {
+    "mtime": 1782382470.6153865,
+    "ast_hash": "c9144e47ded46d348182f6702a6280d2",
+    "semantic_hash": "c9144e47ded46d348182f6702a6280d2"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/commands/implement-feature.md": {
+    "mtime": 1782196365.9122198,
+    "ast_hash": "ffaf2741575a09ea037509ca76800b00",
+    "semantic_hash": "ffaf2741575a09ea037509ca76800b00"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/commands/review.md": {
+    "mtime": 1782196365.9123175,
+    "ast_hash": "c6b54ad2a26d4a9e7589212cce09020b",
+    "semantic_hash": "c6b54ad2a26d4a9e7589212cce09020b"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/commands/status.md": {
+    "mtime": 1782196365.9123976,
+    "ast_hash": "7ab642d7f7dc10405fe39d6316063918",
+    "semantic_hash": "7ab642d7f7dc10405fe39d6316063918"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/rules/frontend.md": {
+    "mtime": 1782196365.9125473,
+    "ast_hash": "4698e713a19c9a513f970fcac84a3806",
+    "semantic_hash": "4698e713a19c9a513f970fcac84a3806"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/rules/project-architecture.md": {
+    "mtime": 1782196365.9126465,
+    "ast_hash": "d8eab7dfa966a45a28a143a8e3701673",
+    "semantic_hash": "d8eab7dfa966a45a28a143a8e3701673"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/rules/testing.md": {
+    "mtime": 1782196365.9127355,
+    "ast_hash": "33fe13132f20888c6abb889f96b5f0d9",
+    "semantic_hash": "33fe13132f20888c6abb889f96b5f0d9"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/skills/codebase-navigator/SKILL.md": {
+    "mtime": 1782196365.9130118,
+    "ast_hash": "4e0b8761a972646585b9ff6e7c1f75b5",
+    "semantic_hash": "4e0b8761a972646585b9ff6e7c1f75b5"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/skills/dscp-run.md": {
+    "mtime": 1782382470.6155784,
+    "ast_hash": "306432a689c7754475a9794d2346ff6f",
+    "semantic_hash": "306432a689c7754475a9794d2346ff6f"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/skills/dscp-test.md": {
+    "mtime": 1782382470.6157064,
+    "ast_hash": "59e900f78004aa57e73443b91c5d103f",
+    "semantic_hash": "59e900f78004aa57e73443b91c5d103f"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/skills/inference-pipeline.md": {
+    "mtime": 1782382470.6158495,
+    "ast_hash": "7ea284be78345e4f905428bf1ec7946a",
+    "semantic_hash": "7ea284be78345e4f905428bf1ec7946a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/skills/research-ingest.md": {
+    "mtime": 1782382470.6159937,
+    "ast_hash": "8b9fcd62c14ebf3f09379443d2e81624",
+    "semantic_hash": "8b9fcd62c14ebf3f09379443d2e81624"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.claude/skills/wiki-merge.md": {
+    "mtime": 1782382470.6161306,
+    "ast_hash": "a491e7a729964a94c39876c1a8430f82",
+    "semantic_hash": "a491e7a729964a94c39876c1a8430f82"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.github/workflows/ci.yml": {
+    "mtime": 1782382470.616651,
+    "ast_hash": "66b67debddb222b516fcf963abf444d3",
+    "semantic_hash": "66b67debddb222b516fcf963abf444d3"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.pre-commit-config.yaml": {
+    "mtime": 1782196365.9134035,
+    "ast_hash": "2b2eb3382dc9994936e8cacad6b33a2e",
+    "semantic_hash": "2b2eb3382dc9994936e8cacad6b33a2e"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.pulse/README.md": {
+    "mtime": 1782382470.6171033,
+    "ast_hash": "2ee81561c0d8c1b7836bc1df8ba2766d",
+    "semantic_hash": "2ee81561c0d8c1b7836bc1df8ba2766d"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.pulse/overview.md": {
+    "mtime": 1782382470.6172225,
+    "ast_hash": "8eded118d5657e336b4c1b5c2adc6f0a",
+    "semantic_hash": "8eded118d5657e336b4c1b5c2adc6f0a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.pulse/pipeline.md": {
+    "mtime": 1782382470.617379,
+    "ast_hash": "99ec0ca217ccb6e38541c5bf31ccb617",
+    "semantic_hash": "99ec0ca217ccb6e38541c5bf31ccb617"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/.page-template.md": {
+    "mtime": 1782382470.6205952,
+    "ast_hash": "270e4315c323c7d20c40031451bb4b7d",
+    "semantic_hash": "270e4315c323c7d20c40031451bb4b7d"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/SCHEMA.md": {
+    "mtime": 1782382470.62075,
+    "ast_hash": "eb0c7f0ce0395fb2de2e34e3bc3c95e2",
+    "semantic_hash": "eb0c7f0ce0395fb2de2e34e3bc3c95e2"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/graph/README.md": {
+    "mtime": 1782382470.6210797,
+    "ast_hash": "cc1669de9a79b398065c3d8f689bd931",
+    "semantic_hash": "cc1669de9a79b398065c3d8f689bd931"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/graph/ontology.yaml": {
+    "mtime": 1782382470.621214,
+    "ast_hash": "adbb2513d87ecec56fff16bbf3a00571",
+    "semantic_hash": "adbb2513d87ecec56fff16bbf3a00571"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/index.md": {
+    "mtime": 1782382470.6213343,
+    "ast_hash": "f572ca752d6951990fc7daa2841c2c73",
+    "semantic_hash": "f572ca752d6951990fc7daa2841c2c73"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/log.md": {
+    "mtime": 1782382470.621462,
+    "ast_hash": "34193a708c90157eb0715ddca7812ea9",
+    "semantic_hash": "34193a708c90157eb0715ddca7812ea9"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/synthesis/architecture-decisions.md": {
+    "mtime": 1782382470.621722,
+    "ast_hash": "4d53702ebd96d89469a788636e06bc9a",
+    "semantic_hash": "4d53702ebd96d89469a788636e06bc9a"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/synthesis/domain-index.md": {
+    "mtime": 1782382470.6218808,
+    "ast_hash": "94276089d9fda53bc6b875cb4335e743",
+    "semantic_hash": "94276089d9fda53bc6b875cb4335e743"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/synthesis/feasibility-report.md": {
+    "mtime": 1782382470.6220407,
+    "ast_hash": "68dc4a55494e504cd656c3b182632b09",
+    "semantic_hash": "68dc4a55494e504cd656c3b182632b09"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/.wiki-shareable-gpu/wiki/synthesis/implementation-roadmap.md": {
+    "mtime": 1782382470.6222246,
+    "ast_hash": "7e6851ffcd349cd2f65d23f6b6a32058",
+    "semantic_hash": "7e6851ffcd349cd2f65d23f6b6a32058"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/AGENTS.md": {
+    "mtime": 1782196365.9134862,
+    "ast_hash": "4554cbd49d4be093367624598f599435",
+    "semantic_hash": "4554cbd49d4be093367624598f599435"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/CLAUDE.md": {
+    "mtime": 1782384669.7682524,
+    "ast_hash": "8d326056c2d1b42752def2ff2a76ff6f",
+    "semantic_hash": "8d326056c2d1b42752def2ff2a76ff6f"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/CURRENT_CONTEXT.md": {
+    "mtime": 1782382470.6229045,
+    "ast_hash": "6f9e9b62e2eaab787d6c8de6c4c2ea12",
+    "semantic_hash": "6f9e9b62e2eaab787d6c8de6c4c2ea12"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/README.md": {
+    "mtime": 1782196365.9146752,
+    "ast_hash": "53019e34459f8528aa71393742c03ae0",
+    "semantic_hash": "53019e34459f8528aa71393742c03ae0"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/SKILLS.md": {
+    "mtime": 1782382470.6233246,
+    "ast_hash": "e6eba14abc161a6616bd796159ee4fd4",
+    "semantic_hash": "e6eba14abc161a6616bd796159ee4fd4"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/Second_Peer_Guide.md": {
+    "mtime": 1782196365.91487,
+    "ast_hash": "eee8cb56054bbfbf0d758468f0e4c4ae",
+    "semantic_hash": "eee8cb56054bbfbf0d758468f0e4c4ae"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/docker-compose.yml": {
+    "mtime": 1782382470.632904,
+    "ast_hash": "b61a9fc03dc1d2d6e98d67c24e341c5d",
+    "semantic_hash": "b61a9fc03dc1d2d6e98d67c24e341c5d"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/docs/PROJECT-STATUS.md": {
+    "mtime": 1782196365.9176848,
+    "ast_hash": "bf2839f8af09ed21449e4be6a2329d58",
+    "semantic_hash": "bf2839f8af09ed21449e4be6a2329d58"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/README.md": {
+    "mtime": 1782196365.9184835,
+    "ast_hash": "003aada7e9b20d16262b48dba4442792",
+    "semantic_hash": "003aada7e9b20d16262b48dba4442792"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/index.html": {
+    "mtime": 1782196365.9197898,
+    "ast_hash": "6c27b0570688f094a1a202478864b6e3",
+    "semantic_hash": "6c27b0570688f094a1a202478864b6e3"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/public/robots.txt": {
+    "mtime": 1782196365.9220972,
+    "ast_hash": "a9b03494151fe90e5decd2405400e106",
+    "semantic_hash": "a9b03494151fe90e5decd2405400e106"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/PROJECT_WHITE_PAPER.pdf": {
+    "mtime": 1782196365.9138472,
+    "ast_hash": "cbca4b3ee6393c6e7402c3b53dd75bc6",
+    "semantic_hash": "cbca4b3ee6393c6e7402c3b53dd75bc6"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/PROJECT_WHITE_PAPER_V2.pdf": {
+    "mtime": 1782196365.9145634,
+    "ast_hash": "13d81f7c5b163ff711d01b3d3dbb05dc",
+    "semantic_hash": "13d81f7c5b163ff711d01b3d3dbb05dc"
+  },
+  "/mnt/NewVolume/BIRAT_PROJECTS/shareable_gpu_compute/src/frontend/public/placeholder.svg": {
+    "mtime": 1782196365.922007,
+    "ast_hash": "35707bd9960ba5281c72af927b79291f",
+    "semantic_hash": "35707bd9960ba5281c72af927b79291f"
+  }
+}

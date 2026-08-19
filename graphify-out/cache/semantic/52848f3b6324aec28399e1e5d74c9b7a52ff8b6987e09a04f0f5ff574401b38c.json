@@ -1,0 +1,1 @@
+{"nodes": [{"id": "review_command", "label": "/review Command", "type": "component", "source_file": ".claude/commands/review.md", "source_location": "Workflow steps", "confidence": "EXTRACTED", "description": "Claude Code command that reviews uncommitted changes for bugs, missing error handling, security issues, and convention violations."}], "edges": [], "hyperedges": []}

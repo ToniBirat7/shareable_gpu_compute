@@ -1,0 +1,1 @@
+{"nodes": [{"id": "dscp", "label": "Decentralized Shareable Compute Protocol", "type": "concept", "source_file": ".pulse/overview.md", "source_location": "Vision", "confidence": "EXTRACTED", "description": "A peer-to-peer GPU sharing protocol for distributed LLM inference on consumer hardware, analogous to BitTorrent for GPU compute."}], "edges": [], "hyperedges": []}

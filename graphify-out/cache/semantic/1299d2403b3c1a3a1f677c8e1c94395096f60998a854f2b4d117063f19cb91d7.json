@@ -1,0 +1,1 @@
+{"nodes": [{"id": "placeholder_svg", "label": "placeholder.svg (frontend asset)", "type": "component", "source_file": "src/frontend/public/placeholder.svg", "source_location": "public assets", "confidence": "EXTRACTED", "description": "SVG placeholder image asset used in the early-stage Vite+React frontend prototype."}], "edges": [], "hyperedges": []}
