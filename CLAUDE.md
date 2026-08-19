@@ -607,6 +607,10 @@ resource.setrlimit(resource.RLIMIT_AS, (8 * 2**30, 8 * 2**30))
 - Sprint 426: model_count+caller_count on summary endpoints (/inference/stats/summary, /shard/stats/summary)
 - Sprint 427: model_count+caller_count+spot_check_count on GET /diagnostics
 - Sprint 428: GET /network/summary adds caller_count + model_count (distinct counts from inference ring buffer; accumulators already built for top_model/top_caller); 1 test
+- Sprint 429: remove GitHub Actions CI (.github/workflows/ci.yml deleted). Verification is now local via Docker:
+  `docker compose run --rm test` (664 pass, 1 skip), `ruff check`, `mypy daemon/`.
+  Note: `ruff format --check` fails with ruff >= 0.16 because the code was formatted with ruff 0.4.4
+  (pinned in .pre-commit-config.yaml) while pyproject allows `ruff>=0.4.4` unpinned.
 - Quality: 664 tests passing, 1 skipped; 0 ruff/mypy errors in 25 source files
 
 **Ready to start:**
