@@ -166,21 +166,21 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "0896b6c",
+      "sha": "a22ebd5",
       "subject": "chore(pulse): commit tracked .pulse/ project state",
-      "authoredAt": "2026-06-21T02:19:45+00:00",
-      "ageDays": 1.1
+      "authoredAt": "2026-06-22T04:15:03+00:00",
+      "ageDays": 0.5
     },
     "dirty": true,
-    "ahead": 441,
+    "ahead": 443,
     "behind": 0,
     "ci": "failure"
   },
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-06-21T02:19:45+00:00",
-      "ageDays": 1.1,
+      "lastCommitAt": "2026-06-22T04:15:03+00:00",
+      "ageDays": 0.5,
       "isCurrent": true,
       "merged": false,
       "linkedPrNumber": null
@@ -188,7 +188,7 @@
     {
       "name": "research/dashboard-ux",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -196,7 +196,7 @@
     {
       "name": "research/incentive-design",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -204,7 +204,7 @@
     {
       "name": "research/security-model",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -212,7 +212,7 @@
     {
       "name": "research/fault-tolerance",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -220,7 +220,7 @@
     {
       "name": "research/hardware-benchmarks",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -228,7 +228,7 @@
     {
       "name": "research/p2p-networking",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -236,7 +236,7 @@
     {
       "name": "research/pipeline-parallelism",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -244,7 +244,7 @@
     {
       "name": "research/prior-art",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -252,7 +252,7 @@
     {
       "name": "research/quantization",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -260,7 +260,7 @@
     {
       "name": "research/tensor-transport",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 10.9,
+      "ageDays": 11.4,
       "isCurrent": false,
       "merged": false,
       "linkedPrNumber": null
@@ -484,8 +484,8 @@
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 0,
-    "commitsLast7d": 387,
-    "commitsLast30d": 441,
+    "commitsLast7d": 355,
+    "commitsLast30d": 443,
     "progress": 19,
     "activityDaily": [
       0,
@@ -577,14 +577,14 @@
       0,
       1,
       1,
-      0
+      2
     ],
     "activityFrom": "2026-03-25",
-    "activityTotal90d": 459,
+    "activityTotal90d": 461,
     "contributors": [
       {
         "name": "ToniBirat7",
-        "commits": 445
+        "commits": 447
       },
       {
         "name": "Birat",
@@ -600,17 +600,37 @@
       }
     ]
   },
-  "generatedAt": "2026-06-22T04:14:48.402482+00:00",
-  "generatedBy": "pulse-deep@0.1.0",
+  "generatedAt": "2026-06-22T16:47:52.031668+00:00",
+  "generatedBy": "pulse-autosync@0.1.0",
   "commitGraph": [
+    {
+      "sha": "a22ebd5",
+      "parents": [
+        "ba724e7"
+      ],
+      "refs": [
+        "master"
+      ],
+      "author": "ToniBirat7",
+      "subject": "chore(pulse): commit tracked .pulse/ project state",
+      "at": "2026-06-22T04:15:03+00:00"
+    },
+    {
+      "sha": "ba724e7",
+      "parents": [
+        "0896b6c"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore(pulse): commit tracked .pulse/ project state",
+      "at": "2026-06-22T04:14:48+00:00"
+    },
     {
       "sha": "0896b6c",
       "parents": [
         "0556ab0"
       ],
-      "refs": [
-        "master"
-      ],
+      "refs": [],
       "author": "ToniBirat7",
       "subject": "chore(pulse): commit tracked .pulse/ project state",
       "at": "2026-06-21T02:19:45+00:00"
@@ -1184,26 +1204,6 @@
       "author": "ToniBirat7",
       "subject": "feat: GET /inference/history/by-status adds count_pct_passed/failed/unchecked (Sprint 355)",
       "at": "2026-06-17T13:10:39+00:00"
-    },
-    {
-      "sha": "eb58366",
-      "parents": [
-        "2db9928"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat: GET /inference/stats/by-status adds count_pct per status bucket (Sprint 354)",
-      "at": "2026-06-17T13:09:03+00:00"
-    },
-    {
-      "sha": "2db9928",
-      "parents": [
-        "4302972"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "test: dscp diagnostics CLI shows spot_check_pass_rate + active_tasks_pct (Sprint 353)",
-      "at": "2026-06-17T13:07:25+00:00"
     }
   ],
   "pipeline": {
