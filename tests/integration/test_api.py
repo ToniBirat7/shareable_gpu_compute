@@ -1102,12 +1102,12 @@ async def test_inference_history_minimal_returns_slim_fields(client):
     from daemon.api.server import _state
 
     _state.inference_history.append({
-        "job_id": "m-1", "model": "TinyLlama", "spot_check": "pass",
-        "latency_ms": 42.0, "timestamp": 1000.0, "output": "should not appear",
+        "job_id": "m-1", "model_name": "TinyLlama", "spot_check_passed": True,
+        "latency_ms": 42.0, "completed_at": 1000.0, "output": "should not appear",
     })
     _state.inference_history.append({
-        "job_id": "m-2", "model": "TinyLlama", "spot_check": "unchecked",
-        "latency_ms": 55.0, "timestamp": 2000.0,
+        "job_id": "m-2", "model_name": "TinyLlama",
+        "latency_ms": 55.0, "completed_at": 2000.0,
     })
 
     resp = await client.get("/inference/history/minimal")
@@ -1116,6 +1116,8 @@ async def test_inference_history_minimal_returns_slim_fields(client):
     assert data["count"] == 2
     j = data["jobs"][0]
     assert j["job_id"] == "m-2"
+    assert j["model"] == "TinyLlama"
+    assert j["status"] == "unchecked"  # no spot_check_passed => unchecked
     assert set(j.keys()) == {"job_id", "model", "status", "latency_ms", "timestamp"}
     assert "output" not in j
 
@@ -2908,10 +2910,10 @@ async def test_inference_history_by_model_spot_check_rate(client):
     from daemon.api.server import _state
 
     _state.inference_history.extend([
-        {"model_name": "llama", "latency_ms": 100.0, "spot_check": "pass"},
-        {"model_name": "llama", "latency_ms": 120.0, "spot_check": "fail"},
+        {"model_name": "llama", "latency_ms": 100.0, "spot_check_passed": True},
+        {"model_name": "llama", "latency_ms": 120.0, "spot_check_passed": False},
         {"model_name": "llama", "latency_ms": 110.0},
-        {"model_name": "tiny", "latency_ms": 50.0, "spot_check": "pass"},
+        {"model_name": "tiny", "latency_ms": 50.0, "spot_check_passed": True},
     ])
     resp = await client.get("/inference/history/by-model")
     assert resp.status_code == 200
@@ -5869,9 +5871,9 @@ async def test_prometheus_shard_min_max_latency_gauges(client) -> None:
 async def test_diagnostics_spot_check_pass_rate(client) -> None:
     from daemon.api.server import _state
 
-    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
-    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check": "fail"})
-    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check_passed": False})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "status": "ok", "spot_check_passed": True})
 
     resp = await client.get("/diagnostics")
     assert resp.status_code == 200
@@ -5914,8 +5916,8 @@ async def test_shard_stats_summary_top_model(client) -> None:
 async def test_health_spot_check_pass_rate(client) -> None:
     from daemon.api.server import _state
 
-    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
-    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check": "fail"})
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check_passed": False})
 
     resp = await client.get("/health")
     assert resp.status_code == 200
@@ -5927,9 +5929,9 @@ async def test_health_spot_check_pass_rate(client) -> None:
 async def test_metrics_spot_check_pass_rate(client) -> None:
     from daemon.api.server import _state
 
-    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
-    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
-    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "status": "ok", "spot_check": "fail"})
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "status": "ok", "spot_check_passed": False})
 
     resp = await client.get("/metrics")
     assert resp.status_code == 200
@@ -5941,8 +5943,8 @@ async def test_metrics_spot_check_pass_rate(client) -> None:
 async def test_network_summary_spot_check_pass_rate(client) -> None:
     from daemon.api.server import _state
 
-    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
-    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check": "pass"})
+    _state.inference_history.append({"latency_ms": 10.0, "model_name": "m", "status": "ok", "spot_check_passed": True})
+    _state.inference_history.append({"latency_ms": 20.0, "model_name": "m", "status": "ok", "spot_check_passed": True})
     _state.inference_history.append({"latency_ms": 30.0, "model_name": "m", "status": "ok"})
 
     resp = await client.get("/network/summary")
@@ -7066,7 +7068,7 @@ async def test_diagnostics_model_caller_spot_check_count(client) -> None:
     data = resp.json()
     assert data["model_count"] == 2
     assert data["caller_count"] == 2
-    assert data["spot_check_count"] == 0  # uses spot_check field, not spot_check_passed
+    assert data["spot_check_count"] == 2
 
 
 # ── Sprint 428: GET /network/summary model_count + caller_count ──────────────
@@ -7085,3 +7087,131 @@ async def test_network_summary_model_caller_count(client) -> None:
     data = resp.json()
     assert data["model_count"] == 2
     assert data["caller_count"] == 2
+
+
+# ── Step 5/7/8 regression guards ────────────────────────────────────────────
+
+
+async def test_inference_records_caller_node_id_end_to_end(client):
+    """POST /inference must persist caller_node_id into the ring buffer.
+
+    Regression: the writer omitted caller_node_id entirely, so every
+    ?caller= filter and by-caller grouping saw only "anonymous" in production
+    while tests passed by injecting synthetic records directly.
+    """
+    from unittest.mock import AsyncMock, MagicMock
+
+    from daemon.api.server import _state
+    from daemon.scheduler.dispatcher import InferenceResult
+
+    mock_result = InferenceResult(
+        job_id="e2e-1", text="hi", latency_ms=12.0, node_path=[], output_hash="abc"
+    )
+    orig = (_state.model, _state.tokenizer, _state.dispatcher)
+    _state.model = MagicMock()
+    _state.tokenizer = MagicMock()
+    mock_disp = MagicMock()
+    mock_disp.dispatch = AsyncMock(return_value=mock_result)
+    mock_disp.tracker = MagicMock()
+    mock_disp.tracker.best_remote = MagicMock(return_value=None)
+    _state.dispatcher = mock_disp
+    try:
+        resp = await client.post(
+            "/inference",
+            json={"prompt": "Hi", "max_tokens": 5, "caller_node_id": "node-alpha"},
+        )
+    finally:
+        _state.model, _state.tokenizer, _state.dispatcher = orig
+
+    assert resp.status_code == 200
+    rec = list(_state.inference_history)[-1]
+    assert rec["caller_node_id"] == "node-alpha"
+
+    # and it must be reachable through the caller-scoped analytics
+    filtered = await client.get("/inference/history?caller=node-alpha")
+    assert filtered.status_code == 200
+    assert filtered.json()["count"] == 1
+
+    grouped = await client.get("/inference/history/by-caller")
+    rows = grouped.json()["rows"]
+    assert any(r["caller_node_id"] == "node-alpha" for r in rows)
+
+
+async def test_node_stop_rejects_non_loopback():
+    """/node/stop must refuse remote callers: it os.kill()s the process."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.server import create_app
+
+        app = create_app()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("10.1.2.3", 5555)),
+            base_url="http://test",
+        ) as remote:
+            with patch("os.kill") as killer:
+                resp = await remote.post("/node/stop")
+    assert resp.status_code == 403
+    killer.assert_not_called()
+
+
+async def test_node_stop_allows_loopback(client):
+    """Loopback callers may still stop the node (ASGITransport defaults to 127.0.0.1)."""
+    from unittest.mock import patch
+
+    with patch("os.kill"):
+        resp = await client.post("/node/stop")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "stopping"}
+
+
+async def test_node_stop_allows_trusted_peer_header():
+    """A non-loopback caller in trusted_peers may stop the node via X-DSCP-Node-Id."""
+    from daemon.config import Settings, get_settings
+
+    restricted = Settings(trusted_peers=["admin-node"])  # type: ignore[arg-type]
+
+    mock_dht = MagicMock()
+    mock_dht.get_visible_maddrs.return_value = []
+    mock_dht.shutdown = MagicMock()
+
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.server import create_app
+
+        app = create_app()
+        app.dependency_overrides[get_settings] = lambda: restricted
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("10.1.2.3", 5555)),
+            base_url="http://test",
+        ) as remote:
+            with patch("os.kill"):
+                ok = await remote.post("/node/stop", headers={"X-DSCP-Node-Id": "admin-node"})
+                bad = await remote.post("/node/stop", headers={"X-DSCP-Node-Id": "stranger"})
+
+    assert ok.status_code == 200
+    assert bad.status_code == 403
+
+
+async def test_dht_info_exposes_peer_id_and_bootstrap_multiaddr(client):
+    """GET /dht/info gives the /p2p/<PeerID> multiaddr a peer node needs."""
+    from daemon.api.server import _state
+
+    mock_dht = _state.dht
+    mock_dht.peer_id = "QmTestPeerId"
+    mock_dht.get_visible_maddrs.return_value = ["/ip4/10.0.0.2/tcp/31337"]
+
+    resp = await client.get("/dht/info")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["peer_id"] == "QmTestPeerId"
+    assert "/p2p/QmTestPeerId" in data["bootstrap_multiaddr"]
+    assert data["advertise_url"] and "0.0.0.0" not in data["advertise_url"]

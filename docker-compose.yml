@@ -39,6 +39,10 @@ services:
       DSCP_LOG_LEVEL: INFO
       DSCP_MIN_PEERS: "0"
       DSCP_MAX_CONCURRENT_TASKS: "4"
+      # Routable URL peers use to reach this node (never 0.0.0.0)
+      DSCP_ADVERTISE_URL: http://daemon-bootstrap:8000
+      # Persisted libp2p key => stable PeerID => pinnable /p2p/ multiaddr
+      DSCP_DHT_IDENTITY_PATH: /app/data/dht_identity.key
     volumes:
       - model-cache:/root/.cache/dscp/models
       - ledger-bootstrap:/app/data
@@ -70,7 +74,13 @@ services:
     environment:
       DSCP_PORT: "31337"
       DSCP_API_PORT: "8000"
-      DSCP_BOOTSTRAP_PEERS: /dns4/daemon-bootstrap/tcp/31337
+      # Hivemind needs the PeerID: a multiaddr without /p2p/<PeerID> cannot join.
+      # Get it from the running bootstrap node:
+      #   curl -s localhost:8000/dht/info | python3 -c 'import json,sys;print(json.load(sys.stdin)["bootstrap_multiaddr"])'
+      # then put it in .env as DSCP_BOOTSTRAP_PEERS=...
+      DSCP_BOOTSTRAP_PEERS: ${DSCP_BOOTSTRAP_PEERS:-}
+      DSCP_ADVERTISE_URL: http://daemon-peer:8000
+      DSCP_DHT_IDENTITY_PATH: /app/data/dht_identity.key
       DSCP_DB_PATH: /app/data/dscp_ledger.db
       DSCP_QUANTIZATION: "4bit"
       DSCP_LOG_LEVEL: INFO

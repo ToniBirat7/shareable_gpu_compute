@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     network_id: str = "dscp-mainnet"
     # node_id allowlist for pipeline participation (empty = open, allow all)
     trusted_peers: list[str] = []
+    # URL that remote peers use to reach this node's API. Advertised to the DHT.
+    # Empty = auto-detect from hostname. Never advertise 0.0.0.0: it is not routable
+    # from another host and would make peers call back into themselves.
+    advertise_url: str = ""
+    # Persist the libp2p private key here so this node keeps a stable DHT PeerID
+    # across restarts. Required to pin a /p2p/<PeerID> bootstrap multiaddr.
+    dht_identity_path: Path | None = None
 
     # Model settings
     model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"

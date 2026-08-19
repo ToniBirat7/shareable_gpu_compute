@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import time
 from collections import deque
 from collections.abc import AsyncGenerator
@@ -43,6 +44,18 @@ from daemon.node.registry import create_dht_node, discover_peers
 from daemon.scheduler.dispatcher import Dispatcher, InferenceJob
 
 _PEER_REFRESH_INTERVAL = 30  # seconds — matches heartbeat cadence
+
+# Hosts permitted to shut this node down without a trusted-peer identity.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _spot_check_status(passed: object) -> str:
+    """Map spot_check_passed (True/False/None) to the ?status= vocabulary."""
+    if passed is True:
+        return "passed"
+    if passed is False:
+        return "failed"
+    return "unchecked"
 _VERSION = "0.1.0"
 
 logger = logging.getLogger(__name__)
@@ -134,11 +147,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _state.min_peers = cfg.min_peers
     _state.inference_timeout_s = cfg.inference_timeout_s
     _state.price_per_gpu_second = cfg.price_per_gpu_second
-    _state.api_url = f"http://0.0.0.0:{cfg.api_port}"
+    # Never advertise 0.0.0.0 — it resolves to the *caller's* own loopback,
+    # so remote peers would proxy inference back into themselves.
+    _state.api_url = cfg.advertise_url or f"http://{socket.gethostname()}:{cfg.api_port}"
     _state.shutdown_event = asyncio.Event()
 
     role = "peer" if cfg.bootstrap_peers else "bootstrap"
-    _state.dht = await create_dht_node(cfg.bootstrap_peers, cfg.port, role)
+    # A multiaddr without /p2p/<PeerID> cannot join a Hivemind DHT; it fails
+    # silently and the node looks healthy while being alone in the swarm.
+    bad_maddrs = [m for m in cfg.bootstrap_peers if "/p2p/" not in m]
+    if bad_maddrs:
+        logger.error(
+            "DSCP_BOOTSTRAP_PEERS entries missing /p2p/<PeerID> — DHT join will fail: %s. "
+            "Get the correct value from the bootstrap node: "
+            "curl -s <bootstrap>:8000/dht/info  (or run scripts/bootstrap-maddr.sh)",
+            bad_maddrs,
+        )
+    _state.dht = await create_dht_node(
+        cfg.bootstrap_peers,
+        cfg.port,
+        role,
+        identity_path=str(cfg.dht_identity_path) if cfg.dht_identity_path else None,
+    )
     start_heartbeat(_state.dht, cfg.node_id, api_url=_state.api_url, network_id=cfg.network_id)
 
     _state.dispatcher = Dispatcher()
@@ -331,8 +361,8 @@ def create_app() -> FastAPI:
         shard_avg = round(sum(shard_lats) / _sl, 1) if _sl else None
         shard_p50 = round(shard_lats[min(int(_sl * 0.50), _sl - 1)], 1) if _sl else None
         shard_p99 = round(shard_lats[min(int(_sl * 0.99), _sl - 1)], 1) if _sl else None
-        sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check") == "pass")
-        sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
+        sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check_passed") is True)
+        sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check_passed") is False)
         sc_total = sc_pass + sc_fail
         spot_rate = round(sc_pass / sc_total, 4) if sc_total else None
         return HealthResponse(
@@ -395,8 +425,8 @@ def create_app() -> FastAPI:
         _ms = len(s_lats)
         s_p50 = round(s_lats[min(int(_ms * 0.50), _ms - 1)], 1) if _ms else None
         s_p99 = round(s_lats[min(int(_ms * 0.99), _ms - 1)], 1) if _ms else None
-        m_sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check") == "pass")
-        m_sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
+        m_sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check_passed") is True)
+        m_sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check_passed") is False)
         m_sc_total = m_sc_pass + m_sc_fail
         m_spot_rate = round(m_sc_pass / m_sc_total, 4) if m_sc_total else None
         return MetricsResponse(
@@ -1415,8 +1445,8 @@ def create_app() -> FastAPI:
         rl_enabled = _state.rate_limiter is not None
         rl_max = _state.rate_limiter.max_requests if _state.rate_limiter else cfg.max_requests_per_minute
         active_callers = len(_state.rate_limiter.all_callers()) if _state.rate_limiter else 0
-        sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check") == "pass")
-        sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
+        sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check_passed") is True)
+        sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check_passed") is False)
         sc_total = sc_pass + sc_fail
         spot_check_pass_rate = round(sc_pass / sc_total, 4) if sc_total else None
         max_ct = _state.max_concurrent_tasks
@@ -1568,8 +1598,8 @@ def create_app() -> FastAPI:
         shard_max = round(shard_lats[-1], 1) if _sn else None
         ns_vram_vals: list[float] = [p["vram_free_gb"] for p in peers if p.get("vram_free_gb") is not None]
         ns_total_vram_free = round(sum(ns_vram_vals), 2) if ns_vram_vals else None
-        ns_sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check") == "pass")
-        ns_sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check") == "fail")
+        ns_sc_pass = sum(1 for j in _state.inference_history if j.get("spot_check_passed") is True)
+        ns_sc_fail = sum(1 for j in _state.inference_history if j.get("spot_check_passed") is False)
         ns_sc_total = ns_sc_pass + ns_sc_fail
         ns_spot_rate = round(ns_sc_pass / ns_sc_total, 4) if ns_sc_total else None
         ns_model_counts: dict[str, int] = {}
@@ -2301,10 +2331,10 @@ def create_app() -> FastAPI:
             model_map[mname]["count"] += 1
             if "latency_ms" in j:
                 model_map[mname]["latencies"].append(j["latency_ms"])
-            sc = j.get("spot_check")
-            if sc in ("pass", "fail"):
+            sc = j.get("spot_check_passed")
+            if sc is not None:
                 model_map[mname]["spot_checked"] += 1
-                if sc == "pass":
+                if sc is True:
                     model_map[mname]["spot_passed"] += 1
             cid = j.get("caller_node_id") or "anonymous"
             model_map[mname]["callers"][cid] = model_map[mname]["callers"].get(cid, 0) + 1
@@ -2606,10 +2636,10 @@ def create_app() -> FastAPI:
         for j in reversed(jobs):
             rows.append({
                 "job_id": j.get("job_id"),
-                "model": j.get("model"),
-                "status": j.get("spot_check"),
+                "model": j.get("model_name"),
+                "status": _spot_check_status(j.get("spot_check_passed")),
                 "latency_ms": j.get("latency_ms"),
-                "timestamp": j.get("timestamp"),
+                "timestamp": j.get("timestamp") or j.get("completed_at"),
             })
             if len(rows) >= cap:
                 break
@@ -2648,6 +2678,35 @@ def create_app() -> FastAPI:
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job {job_id!r} not in history (may have expired)")
         return job
+
+    @app.get("/dht/info")
+    async def dht_info(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """DHT identity and reachable multiaddrs.
+
+        Use this to build the ``/p2p/<PeerID>`` bootstrap multiaddr that peer
+        nodes need in DSCP_BOOTSTRAP_PEERS.
+        """
+        if _state.dht is None:
+            raise HTTPException(status_code=503, detail="DHT not started")
+        try:
+            peer_id = str(_state.dht.peer_id)
+        except Exception:
+            peer_id = ""
+        try:
+            maddrs = [str(a) for a in _state.dht.get_visible_maddrs()]
+        except Exception:
+            maddrs = []
+        return {
+            "peer_id": peer_id,
+            "visible_maddrs": maddrs,
+            "dht_port": cfg.port,
+            "advertise_url": _state.api_url,
+            "identity_persisted": cfg.dht_identity_path is not None,
+            # Ready-to-paste value for a peer's DSCP_BOOTSTRAP_PEERS
+            "bootstrap_multiaddr": (
+                f"/dns4/{socket.gethostname()}/tcp/{cfg.port}/p2p/{peer_id}" if peer_id else ""
+            ),
+        }
 
     @app.post("/peers/refresh")
     async def peers_refresh(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
@@ -2913,6 +2972,7 @@ def create_app() -> FastAPI:
             {
                 "job_id": result.job_id,
                 "model_name": req.model_name,
+                "caller_node_id": req.caller_node_id or None,
                 "latency_ms": result.latency_ms,
                 "node_path": result.node_path,
                 "output_hash": result.output_hash,
@@ -3005,6 +3065,7 @@ def create_app() -> FastAPI:
                 {
                     "job_id": job.job_id,
                     "model_name": req.model_name,
+                    "caller_node_id": req.caller_node_id or None,
                     "latency_ms": latency_ms,
                     "node_path": [],
                     "output_hash": None,
@@ -3099,11 +3160,30 @@ def create_app() -> FastAPI:
         return JSONResponse({"status": "alive"})
 
     @app.post("/node/stop")
-    async def stop_node() -> dict[str, str]:
+    async def stop_node(
+        request: Request, cfg: Settings = Depends(get_settings)
+    ) -> dict[str, str]:
+        """Gracefully stop this node.
+
+        Shutdown is privileged. It is allowed only from a loopback address, or
+        from a caller that identifies itself via the ``X-DSCP-Node-Id`` header
+        with a node_id present in the ``trusted_peers`` allowlist.
+        """
         import os
         import signal
 
-        logger.info("Node stop requested via API")
+        client_host = request.client.host if request.client else ""
+        caller = request.headers.get("X-DSCP-Node-Id", "")
+        is_local = client_host in _LOOPBACK_HOSTS
+        is_trusted = bool(cfg.trusted_peers) and caller in cfg.trusted_peers
+        if not (is_local or is_trusted):
+            logger.warning("Rejected /node/stop from %s (caller=%r)", client_host, caller)
+            raise HTTPException(
+                status_code=403,
+                detail="Shutdown restricted to loopback callers or trusted peers",
+            )
+
+        logger.info("Node stop requested via API by %s", client_host)
         if _state.shutdown_event is not None:
             _state.shutdown_event.set()
         os.kill(os.getpid(), signal.SIGTERM)
