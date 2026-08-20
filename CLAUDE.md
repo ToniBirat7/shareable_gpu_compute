@@ -1,8 +1,8 @@
 # DSCP — Decentralized Shareable Compute Protocol
 
-Pool idle consumer GPUs (Nvidia + Apple Silicon) on a campus network so a group can run models
-no single member's machine can hold. Read `docs/ARCHITECTURE.md` first — the project pivoted
-in Aug 2026 from a Python-daemon-everywhere design to a native worker + Python orchestrator.
+Pool a university department's idle GPUs (lab workstations + student laptops) for distributed
+LoRA fine-tuning. Nvidia first; Apple Silicon in v2. Start with `docs/REQUIREMENTS.md`, then
+`docs/DECISIONS.md`.
 
 ## Direction (current)
 Read `docs/DECISIONS.md` (18 locked decisions) before changing anything.
