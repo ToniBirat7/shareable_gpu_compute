@@ -1,11 +1,16 @@
 # AGENTS.md — AI Agent Instructions for DSCP
 
 ## Project Context
-DSCP (Decentralized Shareable Compute Protocol) is a peer-to-peer GPU compute sharing
-protocol for LLM inference. The codebase is split into:
-- `daemon/` — Python backend (compute node daemon)
-- `dashboard/` — Next.js web UI for monitoring and control (Phase 1 in progress)
-- `tests/` — Pytest unit and integration tests
+DSCP pools idle consumer GPUs (Nvidia + Apple Silicon) on a campus network.
+
+**The project pivoted in Aug 2026.** Read `docs/ARCHITECTURE.md` before making changes.
+The student-facing worker will be a Rust binary vendoring llama.cpp; the Python code is now
+the orchestrator, not the thing every participant runs.
+
+- `daemon/` — Python orchestrator (scheduling, ledger, API). Keep and extend.
+- `dashboard/` — Next.js UI for the orchestrator
+- `tests/` — pytest unit + integration
+- Worker client — Rust, not yet written
 
 ## Environment Rules
 - ALWAYS use `uv` for Python. Never suggest pip directly.

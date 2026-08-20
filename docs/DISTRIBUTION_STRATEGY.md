@@ -1,8 +1,9 @@
 # The Client Problem: Shipping a "Just Works" GPU-Sharing Binary
 
-Companion to `FEASIBILITY_REALITY_CHECK.md`.
-That document asked whether the compute math works.
-This one asks the question you raised next: can we ship a thing that people install once and forget?
+Companion to `FEASIBILITY_REALITY_CHECK.md`, which asked whether the compute math works.
+This one asks: can we ship a thing that people install once and forget?
+
+The **language decision lives in `ARCHITECTURE.md` section 2**, which concluded Rust. Everything here (packaging, signing, onboarding) is language-independent.
 
 ---
 
@@ -26,7 +27,7 @@ One useful finding up front, because it changes the previous document's conclusi
 
 | # | Problem | Difficulty | Why |
 |---|---|---|---|
-| 1 | Ship one file per OS that runs | **Easy** | Go/Rust static binary. Genuinely solved. |
+| 1 | Ship one file per OS that runs | **Easy** | Rust static binary. Genuinely solved. |
 | 2 | Use whatever GPU is present | **Hard** | CUDA vs Metal vs ROCm vs Vulkan, times driver versions. Section 3. |
 | 3 | Find and reach other machines | **Medium, was Hard** | Solved by borrowing WireGuard + relay design. Section 4. |
 | 4 | Get past OS gatekeepers without looking like malware | **Medium and expensive** | Your app is a P2P daemon pinning the GPU. That is malware's exact signature. Section 5. |
@@ -81,7 +82,7 @@ And per section 2 of the feasibility document, you have latency headroom: comput
 Three ways to use this:
 
 1. **Require Tailscale as a prerequisite.** Zero networking code. Fastest path to a working pilot. Costs you the "no hassle" promise, since users install two things.
-2. **Embed `tsnet`** (Tailscale as a Go library) so your binary joins a tailnet itself. One install. This is the right long-term answer, and it is why the client should be Go.
+2. **Embed a WireGuard mesh** so the binary joins by itself, one install. The right long-term answer. Note that Tailscale's own embeddable library (`tsnet`) is Go; from Rust the path is either a WireGuard crate plus your own relay, or shelling out to a bundled `tailscaled`. Defer this until the pilot works.
 3. **Self-host `headscale`** (open-source control server) plus your own relay on a cheap VPS, so the university keeps control and there is no third-party dependency. Best for an institutional pitch.
 
 Port forwarding, STUN servers, and hand-rolled NAT traversal: skip all of it. This is a solved problem and solving it again is a year you do not have.
@@ -137,16 +138,18 @@ Concretely: require Tailscale as a prerequisite (option 1 in section 4). It buys
 ### Phase 1: One binary, install script, CLI only
 Target: a CS student is contributing within two minutes.
 
-- **Go**, single static binary, no runtime dependency. (Rust is equally defensible; Go's advantage is that `tsnet` is a Go library and Ollama is readable Go prior art.)
-- **Embed llama.cpp** for GPU backends. Do not write CUDA.
-- **Embed `tsnet`** so the binary joins the tailnet by itself.
+- **Rust**, single static binary, no runtime dependency (see `ARCHITECTURE.md` section 2 for why, over both C++ and Go).
+- **Vendor llama.cpp** for GPU backends. Do not write CUDA.
+- **Require Tailscale as a prerequisite at first**; embed a mesh later. Do not hand-roll NAT traversal.
 - `curl -fsSL <you>/install.sh | sh` on Unix, `.ps1` on Windows, exactly Ollama's shape.
 - Start signing now. Reputation accrues over months, so the certificate you buy in month one is what makes month six painless.
 
 ### Phase 2: Tray app for everyone else
 Only after Phase 1 has real users.
 
-Use **[Tauri](https://tauri.app/)**, not Electron: 3.2 MB versus 85 MB for a hello-world, ~5x less RAM, ~4x faster cold start, and it uses the OS webview instead of bundling Chromium. For a tray utility that idles all day, that difference is the whole product. Your existing Next.js dashboard is largely portable into it.
+First choice is **no desktop framework at all**: serve the UI from the binary over `127.0.0.1` and let the browser render it, as Ollama and exo do. Zero bundle cost, zero extra signing surface. See `ARCHITECTURE.md` section 5.
+
+If a tray icon and reboot-persistence later become the top complaint, use **[Tauri](https://tauri.app/)**, not Electron: 3.2 MB versus 85 MB for a hello-world, ~5x less RAM, ~4x faster cold start, OS webview instead of bundled Chromium. Tauri is Rust, so the language choice already accommodates it.
 
 Non-negotiable features, because they are what "leave it running" actually means:
 - Visible on/off switch, and it must be instant.
@@ -166,7 +169,7 @@ Correctness, then one binary, then GUI, then browser. Every project that inverts
 
 DSCP is Python: FastAPI, PyTorch, Hivemind, SQLModel, 664 tests, and a genuinely good operational surface.
 
-**Python is the wrong language for the client.** Not for the server, not for the orchestrator, not for research. For the thing a student installs on a laptop. That is why Ollama is Go, and it is not a stylistic preference: bundling a Python interpreter, a CUDA-matched PyTorch, and a dependency tree into a signed one-click installer is a category of pain you should decline.
+**Python is the wrong language for the client.** Not for the server, not for the orchestrator, not for research. For the thing a student installs on a laptop. Bundling a Python interpreter, a CUDA-matched PyTorch, and a dependency tree into a signed one-click installer is a category of pain you should decline. Ollama is Go for exactly this reason; we choose Rust for the reasons in `ARCHITECTURE.md` section 2, but the point that matters here is that it is *not Python*.
 
 This does **not** mean rewriting the project. The clean split:
 
@@ -174,7 +177,7 @@ This does **not** mean rewriting the project. The clean split:
 |---|---|---|
 | Orchestrator / scheduler / ledger / dashboard API | Python | **Keep.** Runs on one machine you control. All existing work stands. |
 | Analytics and dashboard | Python + Next.js | **Keep.** Genuinely strong already. |
-| Worker client on student devices | **Go** | **New.** Small: join network, advertise GPU, run assigned layers, report. |
+| Worker client on student devices | **Rust** | **New.** Small: join network, advertise GPU, run assigned layers, report. |
 
 The worker is a much smaller program than the daemon you have already written. It has no analytics surface, no ledger, no config API, no 56 endpoints. It joins, advertises, computes, reports.
 
@@ -194,7 +197,7 @@ Not research. Engineering, with excellent prior art. BOINC has run this playbook
 Yes, in Phase 2. Not first. Build the CLI binary first, because an installer for a broken system is wasted work, and because you need real users before you know what the GUI must do.
 
 **"Which direction?"**
-Go binary, embedding llama.cpp for GPU backends and `tsnet` for networking, distributed via install script, with a Tauri tray app later and a WebGPU page for onboarding. Keep your Python orchestrator. Start code signing before you need it.
+Rust binary vendoring llama.cpp for GPU backends, Tailscale for connectivity, distributed via install script, serving its own web UI over localhost. A WebGPU page for onboarding, and a Tauri tray app only if reboot-persistence becomes the top complaint. Keep the Python orchestrator. Start code signing before you need it. Full reasoning in `ARCHITECTURE.md`.
 
 **The thing I would most want you to take away:** you asked "is the binary hard?" and the honest answer is that the binary is the easy part of the question you asked. The hard parts are that your app looks like a cryptominer to Windows Defender, and that a laptop owner has to *want* to leave it running. Neither is fixed by better code.
 

@@ -1,5 +1,9 @@
 # SKILLS.md — Reusable Patterns for DSCP
 
+> **Scope:** these are patterns for the **Python orchestrator** (`daemon/`), which we keep.
+> They do not describe the Rust worker client, which is the current direction.
+> See `docs/ARCHITECTURE.md`.
+
 ## SKILL: Load a Quantized Model Shard
 ```python
 # daemon/models/loader.py pattern
