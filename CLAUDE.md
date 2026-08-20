@@ -5,15 +5,21 @@ no single member's machine can hold. Read `docs/ARCHITECTURE.md` first — the p
 in Aug 2026 from a Python-daemon-everywhere design to a native worker + Python orchestrator.
 
 ## Direction (current)
-- **Worker** = Rust binary on student devices, vendoring llama.cpp/GGML. Not yet written.
-- **Orchestrator** = the existing Python `daemon/` (scheduling, ledger, dashboard API). Keep.
-- **Inference first.** llama.cpp gives no autograd, so distributed QLoRA is a later fork.
-- Distribute at **layer boundaries**, never at the CUDA driver level (see rCUDA in `docs/PRIOR_ART.md`).
+Read `docs/DECISIONS.md` (18 locked decisions) before changing anything.
+- **Goal:** distributed LoRA/QLoRA fine-tuning across a university's lab machines + student laptops.
+- **Worker** = Rust supervisor + embedded Python/PyTorch runtime. Not yet written.
+- **Orchestrator** = the existing Python `daemon/`. Keep.
+- **Tier 1 first** (headless lab-machine service), Tier 2 tray client later.
+- Topology = G data-parallel groups x P pipeline stages. Never one deep pipeline.
+- Distribute at **layer boundaries**, never at the CUDA driver level (rCUDA rule).
 
 ## Key docs
 | File | Purpose |
 |---|---|
-| `docs/ARCHITECTURE.md` | North star: language choice, runtime, UI, complexity estimates |
+| `docs/REQUIREMENTS.md` | What we are building, for whom, on whose hardware |
+| `docs/DECISIONS.md` | The 18 locked decisions and what each rejected |
+| `docs/ARCHITECTURE.md` | Technical specification |
+| `docs/RESEARCH_FINDINGS.md` | Engine survey, topology math, training bounds |
 | `docs/FEASIBILITY_REALITY_CHECK.md` | What is physically possible; memory + bandwidth math |
 | `docs/PRIOR_ART.md` | What to adopt from Petals/exo/prima.cpp/DiLoCo/DeMo/rCUDA |
 | `docs/NETWORKING.md` | QUIC vs TCP, AP isolation, connectivity |

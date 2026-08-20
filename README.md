@@ -1,56 +1,101 @@
 # DSCP — Decentralized Shareable Compute Protocol
 
-**Status:** research prototype, mid-pivot. Aug 2026.
+**Pool the idle GPUs in a university department so students can fine-tune models no single laptop can handle.**
 
-Pool idle consumer GPUs on a campus network so a group can run models no single member's
-machine can hold.
+A student with a 6 GB RTX 3060 cannot fine-tune a large model. Their department has lab
+workstations sitting idle overnight and classmates with gaming laptops doing nothing at 2am.
+DSCP turns that scattered compute into one pool, and gives back what it takes: contribute while
+you sleep, spend the credits on your own coursework.
 
-A student with a 6 GB RTX 3060 cannot run a 26B model. Their classmates have idle GPUs on the
-same network. DSCP is an attempt to make that pooled VRAM usable, treating Nvidia laptops and
-Apple Silicon Macs as equal peers.
+Open source. Built for a single institution, not the open internet, and most of the design
+follows from that choice.
 
-## Where this actually stands
+**Status:** design complete, implementation starting. See *Where this stands* below.
 
-Being direct, because the previous version of this README oversold it:
+---
 
-- The Python orchestrator is real and well-tested: 672 tests, a 57-endpoint API, live config,
-  Prometheus metrics, a Next.js dashboard, a credits ledger.
-- **The distributed part is not built.** Today it runs a whole model locally or proxies a whole
-  job to one peer. `POST /shard`, the endpoint that would execute a layer range, has zero callers.
-- The native worker client that students would install does not exist yet. It is the next thing.
+## How it works
 
-## Direction
+Two kinds of participant:
 
-Aug 2026 pivot, after a research pass documented in `docs/`:
-
-| Layer | Language | Status |
+| | **Tier 1 — Lab machines** | **Tier 2 — Student laptops** |
 |---|---|---|
-| Worker, on student devices | Rust, vendoring llama.cpp/GGML | Not started |
-| Orchestrator, scheduler, ledger, dashboard | Python (`daemon/`) | Working |
-| Inference kernels | llama.cpp | Adopt, don't write |
+| Enrolled by | sysadmin | the student, opt-in |
+| Runs as | headless background service | system tray app |
+| Availability | always on | elastic, yields instantly |
+| Guards | none needed | battery, thermal, gaming |
+| Incentive | none, departmental infrastructure | earns credits |
 
-Inference first. Distributed QLoRA fine-tuning is a later, separate decision.
+Tier 1 is the point. A volunteer network with no members is useless, and nobody joins something
+useless — which is why Petals cleared every technical bar in 2022 and its public swarm still sits
+near-empty. Lab machines make the pool useful on day one, whether or not any student has installed
+anything. That option only exists because we target an institution.
 
-**Read `docs/ARCHITECTURE.md` before contributing.** It explains why Rust over C++ and Go, why
-the NVIDIA driver cannot be auto-installed, why the UI is served from the binary, and what the
-whole thing realistically costs (4-6 months to a campus pilot, solo).
+A job is split into **G data-parallel groups of P pipeline stages** (roughly 10 x 10 for 100
+devices). Within a group, activations flow across layer boundaries. Across groups, DiLoCo-style
+outer sync every ~500 steps cuts coordination traffic ~500x. Losing one laptop degrades one group
+of ten, not the whole run.
+
+---
+
+## Where this stands
+
+Being direct, because an earlier version of this README oversold it.
+
+**Done:** a working Python orchestrator — 672 passing tests, 57-endpoint API, live config,
+Prometheus metrics, Next.js dashboard, credit ledger. Plus a full design and research pass
+(`docs/`).
+
+**Not done:** the distributed training itself. Today the Python code runs a whole model locally or
+proxies a whole job to one peer. `POST /shard`, which would execute a layer range, has zero
+callers. **The Rust worker does not exist yet.** That is the next thing, and it is most of the
+project.
+
+Honest timeline to the full goal (~100 devices, one-click install), solo and part-time:
+**12-18+ months.**
+
+---
+
+## Design decisions
+
+Sixteen decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
+alternative rejected and why. The load-bearing ones:
+
+- **PyTorch** for training. llama.cpp cannot train — its backward pass is
+  [broken on every modern architecture](https://github.com/ggml-org/llama.cpp/issues/18805).
+- **Rust supervisor + embedded Python runtime.** Rust owns the network, OS integration, and
+  parsing of untrusted tensors from other people's machines. Python owns only the training step.
+- **LoRA/QLoRA first.** ~19 GB across ~4 devices instead of 416 GB for full fine-tuning.
+- **Nvidia first**, Apple Silicon in v2.
+- **Never one deep pipeline.** 100 stages is 49.7% bubble and 1.7 GB of in-flight activations per
+  stage. Hybrid groups instead.
+- **Phi-accrual failure detection**, not fixed timeouts — and optimise *recovery*, not detection.
+- **Public training data only in v1**, plus `--tier1-only` for sensitive work. Sending activations
+  to peers is architecturally split learning, where reconstruction attacks are real.
+
+---
 
 ## Documentation
 
 | File | Purpose |
 |---|---|
-| `docs/ARCHITECTURE.md` | The plan. Language, runtime, UI, complexity. |
-| `docs/FEASIBILITY_REALITY_CHECK.md` | What is physically possible. Memory and bandwidth math. |
-| `docs/PRIOR_ART.md` | Lessons from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA. |
-| `docs/NETWORKING.md` | QUIC vs TCP, campus AP isolation, connectivity. |
-| `docs/DISTRIBUTION_STRATEGY.md` | Packaging, code signing, onboarding friction. |
-| `docs/API.md` | Current orchestrator endpoint reference. |
-| `docs/GOTCHAS.md` | Things that will bite you in `daemon/`. |
-| `docs/PROJECT_HISTORY.md` | Delivery log for the Python phase (historical). |
+| [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | What we are building, for whom, on whose hardware |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | The 16 locked decisions and what each rejected |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Technical specification |
+| [`docs/RESEARCH_FINDINGS.md`](docs/RESEARCH_FINDINGS.md) | Engine survey, topology math, training-from-scratch bounds |
+| [`docs/PRIOR_ART.md`](docs/PRIOR_ART.md) | What to adopt from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
+| [`docs/NETWORKING.md`](docs/NETWORKING.md) | QUIC vs TCP, campus AP isolation, connectivity |
+| [`docs/DISTRIBUTION_STRATEGY.md`](docs/DISTRIBUTION_STRATEGY.md) | Packaging, code signing, onboarding friction |
+| [`docs/FEASIBILITY_REALITY_CHECK.md`](docs/FEASIBILITY_REALITY_CHECK.md) | Memory and bandwidth math; what is physically possible |
+| [`docs/API.md`](docs/API.md), [`docs/GOTCHAS.md`](docs/GOTCHAS.md) | Current orchestrator reference |
+
+New here? Read `REQUIREMENTS.md`, then `DECISIONS.md`.
+
+---
 
 ## Running the orchestrator
 
-Everything runs in Docker; no local Python or Node needed.
+Everything runs in Docker. No local Python or Node needed.
 
 ```bash
 docker compose build
@@ -68,28 +113,32 @@ docker compose up dashboard          # UI on :3000
 **The mounts are not optional.** The Dockerfile bakes `daemon/` and `tests/` at build time, so an
 unmounted run tests the last-built image and reports a false green.
 
-Two-node (needs 2 GPUs and NVIDIA Container Toolkit):
-
-```bash
-docker compose up -d daemon-bootstrap
-./scripts/bootstrap-maddr.sh    # writes the /p2p/<PeerID> multiaddr into .env
-docker compose up daemon-peer
-```
+---
 
 ## Known limitations
 
-`POST /shard` has no callers. `allocate_layers()` ignores latency. `runner.py` base64-encodes
-tensors and predates the current transformers layer API. The `gpu` extra is never installed in
-the test image, so the ML path has no automated coverage. CI was removed in Aug 2026; verification
-is local. These are documented rather than hidden, in `CLAUDE.md` and `docs/GOTCHAS.md`.
+Documented rather than hidden, here and in [`docs/GOTCHAS.md`](docs/GOTCHAS.md):
+
+`POST /shard` has no callers. `allocate_layers()` sorts on VRAM only and ignores latency.
+`runner.py` base64-encodes tensors (33% waste) and predates the current transformers layer API.
+The `gpu` extra is never installed in the test image, so the ML path has no automated coverage.
+CI was removed in Aug 2026; verification is local.
+
+---
 
 ## Research
 
 Ten research domains live on `research/*` branches with wikis in `.wiki-branch-<domain>/`,
-consolidated into `.wiki-shareable-gpu/`. Note that this corpus predates the Aug 2026 pivot and
-measured the **inference decode** case (8 KB activations at seq=1). See
-`docs/FEASIBILITY_REALITY_CHECK.md` section 2 for why training is ~4,000x different.
+consolidated into `.wiki-shareable-gpu/`. That corpus predates the Aug 2026 pivot and measured
+**inference decode** (8 KB activations at seq=1). Training activations are ~4,000x larger — see
+`docs/FEASIBILITY_REALITY_CHECK.md` §2.
+
+## Contributing
+
+The design is settled; the worker is not written. Start with `docs/ARCHITECTURE.md` §9 for build
+order. Phase 0 spikes (network reality check, layer-boundary backward) gate everything else and are
+the most useful place to help.
 
 ## License
 
-No `LICENSE` file yet. Consult the repository owner.
+No `LICENSE` file yet — needs choosing before public release. Consult the repository owner.

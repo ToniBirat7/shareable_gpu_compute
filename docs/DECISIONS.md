@@ -163,8 +163,17 @@ and ARES recover training samples from the activation stream using only the mode
 Rejected for v1: cryptographic and perturbation defences (NoPeek, R³eLU, orthogonal projection).
 Real accuracy and complexity costs, and disproportionate before the system works at all.
 
-**Revisit if** anyone wants to train on private research, medical, or unpublished data. At that
-point this decision must change before that job is allowed to run.
+**Resolved mechanism (3 layers):**
+1. `--dataset-privacy public` submission flag, declared in the UI.
+2. First-*k* layer retention on the submitter's own node.
+3. **`--tier1-only`** forces a job to execute strictly across institutional lab machines, never
+   routing activations to student laptops. This, not first-*k*, is the answer for sensitive data.
+
+**Caveat on first-*k*, which must not be overstated.** The literature shows deeper splits
+progressively weaken reconstruction, but also that privacy risk is **highly non-uniform across
+layers with sharp transitions not predicted by depth alone, and there is no single safe depth
+across architectures**. Treat first-*k* as defence in depth. Measure per base model before
+claiming any specific *k* is safe.
 
 ---
 
@@ -229,6 +238,54 @@ laptops into elastic speedup rather than a hard dependency.
 
 Still open, to be decided when the scheduler is designed: whether jobs may **grow** mid-run as peers
 join, and what prevents one user monopolising the pool.
+
+---
+
+## D17. Jobs grow by adding data-parallel groups, never by resharding a pipeline
+
+**Decided.** Pipeline groups are immutable for the life of a run.
+
+Resharding a pipeline mid-run means moving weight shards and invalidating in-flight state, which
+cascades bubbles through every stage. Instead, newly joining workers are pooled into a **new
+data-parallel group** and admitted at the **next ~500-step DiLoCo outer-sync boundary**, where they
+receive current weights plus outer momentum. Elasticity with zero mid-step disruption.
+
+Node loss *within* a group is handled by standby promotion (D13), not resharding.
+
+Two consequences to engineer for:
+- Admitting a group means a **full model transfer to each of its nodes**, a bandwidth burst at sync
+  boundaries. Schedule against relay capacity.
+- DiLoCo's outer optimizer must tolerate a **varying number of groups** between rounds. Outer
+  momentum assumes a stable participant set; arrival and departure need explicit handling rather
+  than being left to averaging.
+
+---
+
+## D18. Gaming guard: foreground fullscreen primary, foreign GPU load secondary
+
+**Decided.** A Tier 2 worker yields when either signal fires, and yielding is never treated as
+failure.
+
+**Primary — foreground fullscreen.** Windows: `GetForegroundWindow()` then `WS_EX_TOPMOST` or an
+active D3D/Vulkan swapchain. Linux: X11/Wayland `_NET_WM_STATE_FULLSCREEN`.
+
+**Secondary — foreign GPU load.** Non-DSCP GPU utilisation above ~75% for more than 3 consecutive
+seconds.
+
+**On yield:** send `PAUSE_YIELD` over the control plane. The orchestrator pauses dispatch to that
+node **without eviction or a group drain**. This is the same suspicion-versus-action separation as
+D13: yielding is a known state, not a fault.
+
+**Implementation correction.** `nvmlDeviceGetProcessUtilization` **does not work on Windows under
+WDDM**, which always returns `NVML_VALUE_NOT_AVAILABLE` because the Windows kernel-mode driver owns
+memory management rather than the NVIDIA driver. Windows is the primary Tier 2 platform, so
+per-process NVML cannot be the mechanism there. Fall back to **total device utilisation minus our
+own known contribution**, or Windows performance counters / DXGI. Expect this to be
+platform-specific and fiddly.
+
+Also required: battery guard (pause on battery by default) and thermal guard. Note that
+hybrid-graphics laptops may run a game on the dGPU while the desktop composites on the iGPU, which
+complicates both signals.
 
 ---
 

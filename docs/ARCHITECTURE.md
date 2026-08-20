@@ -1,222 +1,235 @@
-# Architecture: The Native Client Direction
+# Architecture
 
-Supersedes the Python-daemon-first architecture.
-Read `PRIOR_ART.md` for what we are adopting, `NETWORKING.md` for transport, `FEASIBILITY_REALITY_CHECK.md` for what is physically possible.
+Authoritative technical specification. Aligned to `DECISIONS.md` D1-D16.
 
----
-
-## 1. What changed
-
-The original design was a Python FastAPI daemon that every participant runs. That produced a good orchestrator and an unusable client.
-
-The pivot: **the thing a student installs is a native binary. The thing that coordinates them stays Python.**
-
-| Layer | Language | Status |
-|---|---|---|
-| Worker client, on student devices | **Rust** | New. The actual project. |
-| Orchestrator, scheduler, ledger, dashboard API | **Python** (existing) | Keep. Runs on one machine we control. |
-| Inference kernels | **C/C++** (llama.cpp, vendored) | Adopt. Do not write. |
-
-This is the same split [INTELLECT-2](https://arxiv.org/html/2505.07291v1) arrived at: a deliberately centralised orchestrator with lightweight distributed workers.
+- **What** we are building and for whom: `REQUIREMENTS.md`
+- **Why** these choices: `DECISIONS.md`, `RESEARCH_FINDINGS.md`
+- **What we borrow**: `PRIOR_ART.md`
 
 ---
 
-## 2. Why not C++, given that CUDA is C++
+## 1. System shape
 
-This was the sharpest question raised, and the reasoning behind it is half right.
-
-**The premise is correct:** CUDA is a C++ dialect. Metal shaders are C++-adjacent. Every fast GPU kernel in existence is written in one of them.
-
-**The conclusion does not follow, because we are not writing kernels.**
-
-llama.cpp/GGML already contains hand-tuned CUDA kernels, hand-written Metal Shading Language kernels, Vulkan, ROCm, and CPU backends, with runtime selection between them. Reimplementing any of that is years of work to arrive somewhere worse.
-
-So the real question is not *which language talks to CUDA best*. It is:
-
-> Which language best writes a **secure, correct, cross-platform networked daemon** that calls a C API?
-
-Break down what the worker binary actually does, by volume of code:
-
-| Responsibility | Share of the code |
-|---|---|
-| Networking, peer state, reconnection, relay fallback | ~40% |
-| Job/layer state machine, failure handling, retries | ~25% |
-| Packaging, updates, config, platform detection | ~15% |
-| Local web UI and metrics | ~10% |
-| **FFI calls into GGML** | **~10%** |
-
-Roughly 10% of this binary touches the GPU. The other 90% is exactly the kind of code where C++'s weaknesses are most expensive and Rust's strengths are most valuable.
-
-### The security argument, which is decisive
-
-The worker **deserializes tensors sent by other students' machines**. That is untrusted binary input parsed by a long-running network daemon. In C++ that is the classic memory-corruption surface: a malformed safetensors header is a heap overflow away from arbitrary code execution on a classmate's laptop.
-
-We are asking people to run this on their personal machines. Shipping a memory-unsafe network parser to do that is not a defensible choice when a safe option exists at no performance cost on this path.
-
-### Where C++ would be right
-
-If the novel contribution lived **inside** the inference engine, C++ would win, because you would be modifying GGML internals continuously and FFI would be pure friction. That is exactly what prima.cpp did: it forked llama.cpp to implement piped-ring parallelism and the Halda layer-assignment solver, in C++, correctly.
-
-But prima.cpp already exists and is ahead of us there. Our contribution is the layer above: campus-scale membership, trust, connectivity through AP isolation, and onboarding. That is network and systems code.
-
-### The decision rule
-
-> Novel work inside the compute graph → fork llama.cpp in C++.
-> Novel work in networking, trust, and orchestration → Rust calling llama.cpp over FFI.
-
-Ours is the second. **Rust.**
-
-### Honest comparison
-
-| | Rust | C++ | Go |
-|---|---|---|---|
-| FFI to llama.cpp's C API | Clean | Native | cgo, real per-call overhead |
-| Memory safety parsing peer data | **Yes** | No | Yes |
-| Async networking | tokio, best-in-class | Manual or Asio | Excellent |
-| QUIC library | `quinn`, mature | Fragmented | `quic-go` |
-| Dependency management | cargo, works | vcpkg/conan, painful | modules, works |
-| Cross-compile to 3 platforms | Good | Painful | Best |
-| GUI path later | Tauri, same language | Qt, heavy | Wails, weaker |
-| Speed to first working version | Medium | Slow | **Fastest** |
-| Contributors you can recruit on campus | Few | Some | Few |
-
-Go's case is real and it is speed-to-ship. It loses on two specifics: cgo overhead at an FFI boundary crossed per token, and GC pauses in a pipeline stage where a stall cascades into bubbles across every peer. Both are avoidable in Rust at the cost of a steeper learning curve.
-
-**If you are solo, part-time, and want something running this semester, Go is the defensible pragmatic choice.** If this is a thesis or a multi-year project, Rust is the better foundation. Pick deliberately; either beats Python for the client.
-
----
-
-## 3. "Auto-installs everything" - the hard limit
-
-The goal was: one binary, installs every dependency, connects, works.
-
-Achievable, with one exception that no amount of engineering removes.
-
-**You cannot auto-install the NVIDIA kernel driver.** It is a kernel module. It requires root/admin, sometimes a reboot, and the user-space CUDA components cannot load it without those privileges. No bundling strategy changes this.
-
-What that means in practice:
-
-| Component | Bundleable? |
-|---|---|
-| NVIDIA **kernel driver** | **No.** Requires admin. Hard limit. |
-| CUDA runtime, cuBLAS | **Yes.** Ship them, no admin needed, if a driver exists. |
-| Metal | **Nothing to do.** Ships with macOS. |
-| Vulkan loader | Usually present; bundleable |
-| GGML backends | Yes, compiled into the binary |
-| Model weights | Yes, fetch on first use |
-
-This is less bad than it sounds. **Our target user has a gaming laptop, which means a driver is already installed** because they play games. The realistic failure mode is a stale driver, not a missing one.
-
-So the honest promise is not "auto-installs everything". It is:
-
-> **One binary. Everything bundled except the GPU driver, which you already have. If you don't, we tell you exactly what to install, in one sentence.**
-
-That is achievable and worth building. Detect driver presence and version at startup, degrade to Vulkan then CPU rather than failing, and never show a stack trace to a student.
-
----
-
-## 4. Runtime: vendor llama.cpp
-
-Use llama.cpp/GGML as the compute engine, statically linked.
-
-**Why not MLX for Macs**, despite MLX being 15-25% faster on Apple Silicon: MLX is macOS-only. Maintaining two engines to gain 20% on half the fleet is the wrong trade for a project whose entire premise is heterogeneity. llama.cpp's Metal backend is hand-tuned MSL and fast enough. Revisit only if Mac performance becomes the binding constraint.
-
-**Consequence to accept consciously:** llama.cpp gives inference, not a training-capable autograd graph. This commits us to **inference first**. Distributed QLoRA fine-tuning (Tier 2 in the feasibility doc) needs a training-capable backend, which realistically means PyTorch, which means Python, which means a worse install story. That is a later fork in the road, and it should be taken only after Tier 1 works.
-
----
-
-## 5. UI: serve it from the binary
-
-Not Electron. Not Tauri. Not initially.
-
-**The binary serves a local web UI on `127.0.0.1`.** Ollama and exo both do this, and exo's is at `localhost:52415`.
-
-| Approach | Bundle cost | Verdict |
-|---|---|---|
-| **Local web server in the binary** | ~0 MB | **This.** Browser is the UI. |
-| Tauri | ~3 MB | Later, if a tray icon becomes essential |
-| Electron | ~85 MB | No |
-
-The existing Next.js dashboard can be built to static files and embedded in the Rust binary with `rust-embed`. One binary, real UI, no framework, no extra signing surface.
-
-Add a Tauri tray app only when "it must survive reboot and show a tray icon" becomes the top complaint. At that point Tauri is the answer, and it is Rust, so the language choice already accommodates it.
-
----
-
-## 6. Target architecture
+A single institution runs one orchestrator. Workers are enrolled lab machines and volunteered student laptops. Users submit LoRA/QLoRA fine-tuning jobs against openly licensed base models and pay in credits earned by contributing.
 
 ```
-                       ORCHESTRATOR  (Python, one machine, existing code)
-                       - membership, scheduling, layer assignment
-                       - ledger, credits, analytics
-                       - dashboard API
-                              |
-                    control plane: QUIC
-                              |
-        +---------------------+---------------------+
-        |                     |                     |
-    WORKER (Rust)         WORKER (Rust)         WORKER (Rust)
-    RTX 3060 laptop       M2 MacBook Air        RTX 4070 desktop
-    layers 0-7            layers 8-15           layers 16-23
-        |                     |                     |
-        +---- data plane: TCP (QUIC behind a trait) + safetensors ----+
-                     activation tensors, layer to layer
+                    ORCHESTRATOR (Python, one machine, institution-run)
+                    ├─ auth (university SSO), multi-tenant job queue
+                    ├─ topology solver: choose G groups x P stages
+                    ├─ phi-accrual health, standby pool, churn recovery
+                    ├─ credit ledger, spot-check verification
+                    └─ dashboard API (Next.js)
+                                    │
+                        control plane: QUIC
+                        connectivity: self-hosted headscale + relay
+                                    │
+        ┌───────────────────────────┼───────────────────────────┐
+        │                           │                           │
+   TIER 1 WORKER              TIER 1 WORKER              TIER 2 WORKER
+   lab workstation            lab workstation            student laptop
+   headless service           headless service           tray app + guards
+   always on                  always on                  elastic, opt-in
+        │                           │                           │
+        └──── data plane: TCP (QUIC behind a trait), safetensors, raw binary ────┘
+                     activations forward, activation-gradients backward
 ```
 
-Each worker is: join mesh → advertise capability → receive layer assignment → mmap its shard → run forward pass on its range → hand the activation to the next stage → report.
-
-No ledger, no analytics, no 56 endpoints. Those live in the orchestrator. The worker is deliberately small.
+Every worker is the same binary in two modes. Tier 1 runs headless as a system service; Tier 2 adds a tray UI and yield guards. One codebase, one protocol.
 
 ---
 
-## 7. Complexity, honestly
+## 2. Worker internals
 
-Solo, part-time. Multiply by 1.5-2 if you are also taking classes.
+Per D4, the worker is two processes so that PyTorch and one-click installation can coexist.
 
-| Component | Effort | Risk |
+```
+dscp-worker  (Rust, native, signed, ~15-30 MB binary)
+├─ install / update / self-check
+├─ service mode (Tier 1) or tray mode (Tier 2)
+├─ connectivity: headscale join, relay fallback
+├─ transport: QUIC control, TCP bulk, both behind one trait
+├─ tensor framing, safetensors, raw binary on the wire
+├─ yield guards (Tier 2 only): battery, thermal, gaming
+├─ model cache: mmap, hard cap, LRU, usage visible
+└─ supervises ──► trainer process
+                  ├─ embedded Python, isolated in the install dir
+                  ├─ PyTorch + PEFT
+                  └─ forward / backward over its assigned layer range
+     local socket IPC between the two
+```
+
+**Rust owns everything touching the network or the OS.** Untrusted tensors arriving from other people's machines are parsed in a memory-safe language before anything reaches the interpreter. That was the argument for Rust and it survives the move to PyTorch.
+
+**Python owns only the training step.** The environment is fetched on first launch and isolated inside the install directory. It never touches a system Python.
+
+**Installer size, stated honestly.** A CUDA-capable PyTorch stack is gigabytes, not the 25 MB an earlier plan claimed. A comparable desktop product measures ~10 GB on Windows. Stage it: small signed installer, runtime fetched on first launch, visible progress.
+
+**Hard limit.** The NVIDIA kernel driver cannot be auto-installed by anyone; it needs admin. Tier 1 machines are admin-provisioned anyway. Tier 2 users have a driver because they game. Detect, degrade, and explain in one sentence.
+
+---
+
+## 3. Parallelism topology
+
+Per D6: **G data-parallel groups of P pipeline stages.** Never one deep pipeline.
+
+```
+100 devices = 10 groups x 10 stages
+
+within a group : pipeline parallel
+                 activations at layer boundaries, latency-sensitive
+                 8.3% bubble at 100 micro-batches, 168 MB in flight per stage
+
+across groups  : data parallel, DiLoCo outer sync every ~500 steps
+                 latency-tolerant, ~500x less traffic than per-step sync
+```
+
+The arithmetic that forces this: bubble is `(p-1)/(m+p-1)`, so p=100 with m=100 is **49.7% idle**, and 1F1B holds activations for up to `p` in-flight micro-batches, which is **1.7 GB per stage** on a 6 GB device that also holds its weight shard and optimizer state. It is memory-infeasible before it is bandwidth-infeasible.
+
+This also puts DiLoCo and DeMo where they actually work. Both are **data-parallel** methods requiring a full replica per participant; a single group collectively holds one replica, so DiLoCo governs group-to-group sync, not intra-pipeline traffic. Compress with DCT top-k, and use **error feedback via momentum subtraction** or convergence silently degrades.
+
+### Topology solving
+
+The orchestrator reads live VRAM, latency, and throughput per peer and chooses G and P. This is prima.cpp's `Halda` framing (placement as an NP-hard joint optimisation over compute, communication, disk, and memory) extended from inference to training.
+
+Constraints the solver must respect:
+- Tier 1 machines anchor every group; Tier 2 fills remaining stages.
+- Stages within a group should be network-local to each other where possible.
+- Memory-weighted assignment: layers proportional to available VRAM, per exo's approach.
+- The submitter's own node holds the first *k* layers (§6).
+
+---
+
+## 4. Job lifecycle
+
+1. **Submit.** Authenticated user queues a LoRA job: base model, dataset, privacy flag, credit budget.
+2. **Admit.** Orchestrator checks credit balance and sizes the job **against Tier 1 capacity alone** (D16), so it can run without depending on volunteers being present.
+3. **Plan.** Solver picks G and P, assigns layer ranges, designates warm standbys.
+4. **Stage.** Workers `mmap` their weight shard from local cache or fetch it once.
+5. **Run.** Micro-batches flow through each pipeline group; activations forward, activation-gradients backward. Per Petals' ownership split, **workers hold frozen base layers and never update them**; the submitting client owns the adapter weights.
+6. **Sync.** Every ~500 steps, groups exchange outer momentum (DiLoCo).
+7. **Settle.** Credits debited from submitter, credited to contributors by verified completed micro-batches.
+
+### Elasticity
+
+**Pipeline groups are never resharded mid-run.** Moving weight shards and invalidating in-flight state mid-step causes cascading bubbles.
+
+Instead: **new capacity forms new data-parallel groups, admitted at the next outer-sync boundary.** A joining laptop is pooled with others into `G_new`, receives current weights plus outer momentum at the 500-step boundary, and starts contributing. Zero mid-step disruption.
+
+Two implementation notes this creates:
+- Admitting a new group means a **full model transfer to each of its nodes**, which is a bandwidth burst at sync boundaries. Schedule it against the relay's capacity.
+- DiLoCo's outer optimizer must tolerate a **varying number of groups** between sync rounds. Outer momentum assumes a stable participant set; group departure and arrival need explicit handling rather than being left to averaging.
+
+Loss of a single node inside a group is handled by recovery (§5), not by resharding.
+
+---
+
+## 5. Health, failure, and recovery
+
+Per D13. Three points, in order of importance.
+
+**Suspicion is continuous, not boolean.** A phi-accrual detector fits mean and variance of recent heartbeat inter-arrival times and emits a suspicion score. Different thresholds drive different actions:
+
+| Suspicion | Action |
+|---|---|
+| low | normal dispatch |
+| rising | stop dispatching new micro-batches to this node |
+| high | drain the group, promote a standby, reassign the layer range |
+
+A fixed short timeout is rejected: it cannot separate "dead" from "slow", and campus Wi-Fi shows multi-second spikes under contention. Every false eviction costs a real drain.
+
+**Recovery is the bottleneck, not detection.** A standby must page in its weight shard, which is tens of seconds even with `mmap`. Detecting in 2 s rather than 10 s changes nothing when recovery takes 60 s. Therefore:
+- Keep **warm standbys** with shards already paged for each active group.
+- Adopt **Petals' client-side activation caching**: the client caches the activation sent into each stage, so a replacement replays from the cached input rather than restarting the job.
+
+**Roaming is not failure.** QUIC connection migration keys sessions on Connection ID rather than the IP/port 4-tuple, so a laptop moving between access points keeps its session across an IP change. The failure detector must consult transport state and must not evict a migrating node.
+
+**Yielding is not failure either.** A Tier 2 worker that hits a guard sends a `PAUSE_YIELD` control frame. The orchestrator pauses dispatch to that node without triggering eviction or a group drain.
+
+---
+
+## 6. Privacy
+
+Per D12. This is a safety property, not a feature.
+
+Sending intermediate activations to peer machines is architecturally **split learning**, where reconstruction attacks are documented and active. Activations retain substantial information about raw inputs, and attacks such as UnSplit and ARES recover training samples from the activation stream using only the model architecture and no auxiliary data.
+
+Three layers of defence:
+
+**1. Policy.** v1 is public-training-data-only, declared in the UI and carried as a submission flag (`--dataset-privacy public`).
+
+**2. First-*k* layer retention.** The submitter's own node always holds layers `0..k`, so raw-adjacent activations never leave the machine that owns the data.
+
+> **Calibrate *k* by measurement, not by assumption.** The literature is clear that deeper splits progressively weaken reconstruction, but equally clear that **privacy risk is highly non-uniform across layers with sharp transitions not predicted by depth alone, and there is no single safe depth across architectures.** Treat first-*k* as defence in depth that reduces leakage. Do not present it as a guarantee, and measure per base model before claiming a specific *k* is safe.
+
+**3. `--tier1-only`.** Private or unpublished research data forces execution strictly across institutional lab machines in controlled labs. Activations never route to student laptops. This, not first-*k*, is the real answer for sensitive data.
+
+---
+
+## 7. Tier 2 yield guards
+
+A Tier 2 worker must be invisible to its owner. Too eager and it never contributes; too lax and someone's game stutters and they uninstall.
+
+**Primary signal: foreground fullscreen.**
+- Windows: `GetForegroundWindow()`, then check for `WS_EX_TOPMOST` or an active D3D/Vulkan swapchain.
+- Linux: X11/Wayland `_NET_WM_STATE_FULLSCREEN`.
+
+**Secondary signal: foreign GPU load.** Yield when non-DSCP GPU utilisation exceeds ~75% for more than 3 consecutive seconds.
+
+> **Implementation correction.** `nvmlDeviceGetProcessUtilization` **does not work on Windows under WDDM**, which returns `NVML_VALUE_NOT_AVAILABLE` because the Windows kernel-mode driver owns memory management rather than the NVIDIA driver. Windows is the primary Tier 2 platform, so per-process NVML cannot be the mechanism there. Fall back to **total device utilisation minus our own known contribution**, or to Windows performance counters / DXGI. Budget for this being platform-specific and fiddly.
+
+**Also required:** battery guard (pause on battery by default), thermal guard (yield above a temperature threshold), and note that hybrid-graphics laptops may run the game on the dGPU while the desktop composites on the iGPU, which complicates both signals.
+
+On any guard firing: `PAUSE_YIELD`, no eviction.
+
+---
+
+## 8. Transport
+
+Per D5, D7, D8.
+
+| Plane | Protocol | Rationale |
 |---|---|---|
-| Tier 0 network validation (AP isolation test) | **Days** | None. Do this first. |
-| Rust worker skeleton: config, state machine, orchestrator protocol | 3-4 weeks | Low |
-| llama.cpp FFI + layer-range execution | 4-6 weeks | **High.** Slicing a GGUF into layer ranges across processes is the real technical work. |
-| Transport: TCP data plane + QUIC control plane | 3-4 weeks | Medium |
-| Connectivity: require Tailscale | **2 days** | None |
-| Connectivity: embedded mesh + relay | 6-8 weeks | High. Defer. |
-| Orchestrator adaptation (existing Python) | 2-3 weeks | Low. Most of it exists. |
-| Packaging, signing, notarization, 3 platforms | 3-4 weeks + ongoing tail | Medium. Start early; reputation accrues over months. |
-| Embedded web UI | 1-2 weeks | Low |
-| **Working 3-node campus pilot** | **4-6 months** | |
-| **Something a stranger installs successfully** | **9-12 months** | |
+| Control | QUIC | Connection migration for roaming laptops; stream independence; 0-RTT; mandatory TLS 1.3 |
+| Data | TCP first, QUIC behind a trait | QUIC costs 2-4x CPU per byte and macOS lacks UDP GSO; benchmark on real hardware before switching |
+| Connectivity | self-hosted headscale + relay | Every connection starts relayed and upgrades opportunistically, so connectivity never depends on hole-punching |
 
-The single highest-risk item is llama.cpp layer-range execution. Everything else is known work. **Spike that first**, before committing to any of the surrounding architecture: get two processes on one machine to run layers 0-7 and 8-15 of a real GGUF and produce correct output. If that spike fails or takes two months, the whole plan changes.
+**Not HTTP/3** (HTTP semantics are overhead on a tensor path). **Not gRPC** (heavy codegen for one header plus a blob). **Not `torch.distributed`** across nodes: Gloo is slow and segfaults above ~1 GB gradient packets, and collectives assume a fabric we do not have. **Not mDNS or UDP broadcast** for discovery: that is exactly what campus AP isolation blocks.
 
-Cost that is not effort: ~$99/yr Apple Developer, ~$10/mo Windows signing (or free via SignPath for OSS), ~$5/mo VPS if self-hosting a relay.
+Wire format is **safetensors as raw binary**. Base64 inflates every transfer 33% and costs two CPU passes per hop.
 
 ---
 
-## 8. What happens to the existing Python code
+## 9. Build order
 
-Nothing is thrown away, but the framing changes.
+Per D11, Tier 1 first. It has no tray, no guards, no consent flow, no signing urgency, and no non-technical users.
 
-**Keep and reuse:** `daemon/scheduler/` (allocation, peer tracking), `daemon/accounting/ledger.py`, `daemon/api/server.py` as the orchestrator API, the Next.js dashboard, and the test suite around all of it. This becomes the orchestrator, which is a legitimate and necessary component.
+| Phase | Deliverable | Gate to pass |
+|---|---|---|
+| **0** | Network reality check | Two machines on the target network open a socket. Throughput, latency, jitter measured. *Days.* |
+| **0** | Layer-boundary backward spike | Two processes, one machine: forward and backward across a stage boundary, gradients match a single-process baseline. *Weeks. Highest risk.* |
+| **1** | Tier 1 headless service, 3-4 lab machines | One LoRA job completes end to end across real machines. |
+| **2** | Topology solver + churn recovery | Kill a node mid-run; the job survives via standby promotion. |
+| **3** | Hybrid topology | 2 groups x 2 stages with DiLoCo sync between them. Convergence matches single-group baseline. |
+| **4** | Tier 2 tray client | Guards, consent, signing, notarization. Students join. |
+| **5** | Scale + credits | ~100 devices, multi-tenant queue, ledger settlement. |
 
-**Becomes reference, not product:** `daemon/execution/runner.py` and `POST /shard`. The *shape* is right, and it is the one part of the codebase built on the correct principle (distribute at layer boundaries, per the rCUDA rule). The implementation is superseded by the Rust worker.
+**Phase 0 gates everything.** If the backward-across-a-boundary spike fails or takes months, the plan changes rather than the schedule slipping.
 
-**Delete when the worker exists:** `src/` (pre-migration skeleton), the conda/WSL setup scripts, `shared_training_test.py`.
-
-**Known-stale, already flagged:** `runner.py` still base64-encodes tensors (33% waste), `allocate_layers()` sorts on VRAM only and ignores latency, `POST /shard` has zero callers, and the `gpu` extra pins transformers 5.8.1 against a `>=4.40` constraint with layer-call code that predates the current API.
+Honest timeline for D10 (real deployment, ~100 devices, one-click), solo and part-time: **12-18+ months.** Phases 0-2 are roughly the first 4-6.
 
 ---
 
-## 9. Answers to the questions asked
+## 10. Reused from the existing codebase
 
-**Why not C++, since CUDA is C++?** Because we are not writing CUDA. ~90% of the worker is networking and state machines, and it parses untrusted input from peers. Rust wins there at no cost on the 10% that touches the GPU. C++ would be right if we were forking GGML internals, which prima.cpp already did better than we would.
+The Python work is not discarded. It becomes the orchestrator.
 
-**Can one binary auto-install everything?** Everything except the NVIDIA kernel driver, which needs admin and cannot be bundled by anyone. Our users have one already because they game. Detect, degrade, and explain clearly.
-
-**What about the UI?** Serve it from the binary over localhost and let the browser render it. Zero bundle cost. Tauri later if a tray icon becomes essential.
-
-**QUIC and HTTP/3?** QUIC for the control plane, chiefly for connection migration when laptops roam between access points. TCP for bulk tensors until measurement says otherwise, because macOS lacks UDP GSO and QUIC costs 2-4x CPU per byte. Not HTTP/3: HTTP semantics are overhead on a tensor path. Details in `NETWORKING.md`.
-
-**What is the complexity?** 4-6 months to a working campus pilot, 9-12 to something a stranger can install, solo and part-time. The dominant risk is layer-range execution against llama.cpp. Spike it before anything else.
-
-**Is Python wrong?** For the client, yes. For the orchestrator, no. Keep it there.
+| Existing | Fate |
+|---|---|
+| `daemon/api/server.py` | Orchestrator API. Keep, extend for job queue and auth. |
+| `daemon/scheduler/` | Basis for the topology solver. `allocate_layers()` needs latency-awareness, currently VRAM-only. |
+| `daemon/scheduler/peer_tracker.py` | Basis for phi-accrual health. Currently exponential-decay scoring. |
+| `daemon/accounting/ledger.py` | Credit ledger. Needs per-micro-batch metering, not GPU-seconds (D14). |
+| `dashboard/` | Orchestrator dashboard. Keep. |
+| `tests/` | 672 tests. Keep. |
+| `daemon/execution/runner.py`, `POST /shard` | **Reference, not product.** Right shape, superseded by the Rust worker. Its base64 encoding is explicitly dropped. |
+| `daemon/models/loader.py` | Superseded. The worker loads its own shard via PyTorch. |
