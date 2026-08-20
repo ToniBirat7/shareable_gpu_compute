@@ -2,7 +2,7 @@
 
 Decisions we hold to unless new evidence overturns them. Each records the alternative rejected and why, so we do not silently re-litigate.
 
-Status: **provisional pending the closed-network requirements conversation.** Revise deliberately, with a dated note, not by drift.
+Requirements captured in `REQUIREMENTS.md`. Revise deliberately, with a dated note, not by drift.
 
 ---
 
@@ -38,7 +38,7 @@ Why: it removes the single largest source of engine risk and keeps PyTorch viabl
 
 Cost accepted honestly: this excludes a large share of student laptops and weakens the "use the idle compute around you" premise. It is a sequencing decision, not a permanent one.
 
-**Open for the requirements conversation:** whether Macs should still *join* the network in v1 as CPU-only or coordination-only participants, rather than being excluded entirely.
+**Resolved by `REQUIREMENTS.md`:** Tier 2 is explicitly RTX 3060/4060/5060-class laptops, so Nvidia-first matches the stated cohort. Macs return in v2.
 
 ---
 
@@ -128,6 +128,107 @@ This matches INTELLECT-2, which chose a centralised orchestrator deliberately an
 This is the full product: signed installers, tray app, churn handling, non-technical users. Realistically **12-18+ months** solo. Every milestone in the demo tier (4-10 devices, manual setup, Tailscale prerequisite, ugly CLI) is a prerequisite, not an alternative.
 
 Sequencing that follows: get 4 devices fine-tuning with manual setup, then harden, then package, then scale. Do not build the installer for something that does not yet work.
+
+---
+
+## D11. Ship the Tier 1 headless service before the Tier 2 tray client
+
+**Decided.** v1 is the lab-machine service, not the student laptop app.
+
+Tier 1 (`REQUIREMENTS.md` §1) is admin-enrolled workstations running a headless background
+service. No tray, no battery/thermal/gaming guards, no consent flow, no urgent signing, no
+non-technical users. It is a dramatically smaller v1 than 100 student laptops and it produces a
+**working network that Tier 2 clients can later join**.
+
+It also solves the cold-start problem that emptied Petals' swarm: the pool is useful on day one
+regardless of how many students have installed anything.
+
+Sequencing: Tier 1 service → distributed LoRA proven on stable hardware → tray client and guards →
+open to students.
+
+---
+
+## D12. Public training data only in v1, plus data-locality scheduling
+
+**Decided.** The pool is declared public-data-only, enforced by policy and stated in the UI.
+Additionally, the scheduler keeps the **first k layers on the submitter's own machine** so that
+raw-adjacent activations never leave it.
+
+Why this is not optional: sending intermediate activations to peer machines is architecturally
+identical to split learning, where reconstruction attacks are documented and active. Activations
+retain substantial information about raw inputs several layers deep, and attacks such as UnSplit
+and ARES recover training samples from the activation stream using only the model architecture.
+**A classmate running a worker can potentially reconstruct another student's training data.**
+
+Rejected for v1: cryptographic and perturbation defences (NoPeek, R³eLU, orthogonal projection).
+Real accuracy and complexity costs, and disproportionate before the system works at all.
+
+**Revisit if** anyone wants to train on private research, medical, or unpublished data. At that
+point this decision must change before that job is allowed to run.
+
+---
+
+## D13. Phi-accrual failure detection, and optimise recovery over detection
+
+**Decided.** No fixed heartbeat timeout. Use a **phi-accrual detector** that fits mean and variance
+of recent inter-arrival times and emits a continuous suspicion score, with different thresholds
+driving different actions: stop dispatching new micro-batches at low suspicion, drain and reassign
+only at high suspicion.
+
+Rejected: the sub-2-second fixed timeout. A short fixed threshold on a jittery shared medium cannot
+distinguish "dead" from "slow", and campus Wi-Fi shows multi-second spikes under contention. Every
+false eviction costs a real group drain and reassignment.
+
+**Detection speed is not the bottleneck.** Reassignment requires a standby to page in its weight
+shard, which is tens of seconds even with `mmap`. Detecting in 2 s rather than 10 s changes nothing
+when recovery takes 60 s. Invest in **warm standbys with shards already paged** and **Petals-style
+client-side activation caching**, so a replacement replays from the cached stage input instead of
+restarting the job.
+
+**Constraint:** QUIC connection migration (D7) means a laptop roaming between access points keeps
+its session across an IP change. The failure detector must not treat that as a failure. Transport
+and detector have to agree.
+
+---
+
+## D14. Credits meter verified work, not attachment time
+
+**Decided.** Credit accrual is based on **completed, verified micro-batches**, not wall-clock time
+connected.
+
+Why: a node that joins a pipeline group and then leaves mid-step has *negative* value. It stalled
+every other node in its group and forced a recovery. Per-second accrual rewards exactly the
+behaviour that hurts the pool most.
+
+Also decided: meter in useful FLOPs or completed micro-batches rather than GPU-seconds, because a
+4090-second and a 3060-second are not the same good. Verification is **spot-check re-execution with
+output hashing**, proportionate for a closed cohort with real identities. zkML is not viable at
+these overheads.
+
+---
+
+## D15. Hard cap on local model cache, with the number visible
+
+**Decided.** `mmap`-cached base models are capped, LRU-evicted, and the current usage is shown in
+the tray or status output.
+
+A single 8B model at 4-bit is ~5 GB. Several across a term is tens of GB on a personal laptop.
+Students uninstall over a surprise 50 GB, and that is a rational response. Default cap to be set
+from real measurement; the requirement is that it exists and is visible.
+
+---
+
+## D16. Gang scheduling is anchored on Tier 1
+
+**Decided.** Jobs are sized to run on Tier 1 lab machines alone, and **accelerated** when Tier 2
+students are online, rather than requiring N volunteers to be simultaneously present.
+
+A job needing 20 volunteer peers for 45 minutes needs all 20 at once, which is gang scheduling under
+churn. Anchoring on the always-available Tier 1 core makes the problem tractable and turns student
+laptops into elastic speedup rather than a hard dependency.
+
+Still open, to be decided when the scheduler is designed: whether jobs may **grow** mid-run as peers
+join, and what prevents one user monopolising the pool.
 
 ---
 
