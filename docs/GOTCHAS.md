@@ -1,0 +1,98 @@
+# DSCP Gotchas (full list)
+
+Complete list moved out of CLAUDE.md on 2026-08-20.
+The highest-impact entries stay inline in CLAUDE.md.
+
+- `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
+- `get_settings()` is `lru_cache`'d — env vars must be set before first import.
+- `/inference` wired in Sprint 2; `DSCP_LOAD_MODEL=0` skips GPU load in tests.
+- Old `src/` directory is the pre-migration skeleton; safe to remove after verification.
+- `tool.uv.dev-dependencies` is deprecated; move to `dependency-groups.dev` in future.
+- `max_concurrent_tasks` is stored in `_state.max_concurrent_tasks` (not cfg) — PATCH /config updates it live; autouse fixture resets it to 0 between tests.
+- `min_peers` is stored in `_state.min_peers` (not cfg) — PATCH /config updates it live; autouse fixture resets it to 0; _peer_refresh_loop reads _state.min_peers each cycle so patches take effect on next DHT tick.
+- ConfigPatch uses `Field(ge=...)` bounds: max_requests_per_minute ge=1, max_concurrent_tasks ge=0, min_peers ge=0 — negative values return 422 automatically.
+- `_state.inference_history` is `deque(maxlen=100)` initialized on the singleton after class definition — not a class attribute; autouse fixture calls `.clear()` between tests.
+- `_state.shard_history` is `deque(maxlen=50)` initialized the same way; autouse fixture calls `.clear()` between tests.
+- `_state.shard_count` and `shard_total_latency_ms` are int/float on the class — also reset by autouse fixture.
+- Pydantic models for request bodies (e.g. ConfigPatch) must be at module level — inner-function models get classified as query params by FastAPI's `get_type_hints()`.
+- `dscp history --job-id X` calls GET /inference/history/{job_id}; without --job-id calls GET /inference/history?limit=N.
+- `dscp history --model SUBSTR` passes ?model= filter; `--since TS` passes ?since= timestamp; both can combine with --limit.
+- `_state.remote_peers` is also reset to `[]` in the autouse fixture (added Sprint 81 after test ordering bug).
+- In `/inference/stats`, the `by_model` loop uses `mname` not `model` — avoid shadowing the `model` query param (found Sprint 91).
+- `GET /tracker/scores ?sort=` validated against enum: reliability|latency|failures; invalid → 422 (same pattern as `?status=` on /inference/history).
+- `GET /inference/stats ?model=` returns `model_filter` field in response so callers can confirm what filter was applied.
+- Pydantic models used as FastAPI body params must be module-level — inner-function models get misclassified as query params (hit in Sprint 31 with ConfigPatch).
+- `_timeout_aiter()` uses `asyncio.timeout()` (Python 3.11+); raises `TimeoutError` (not `asyncio.TimeoutError` directly) — caught by `except Exception` in dispatch_stream fallback.
+- `GET /tracker/scores ?max_latency=` keeps only nodes where `avg_latency_ms` is not None AND <= threshold — nodes with no latency data are excluded (mirrors `?max_latency=` on /peers).
+- `GET /shard/history/by-caller` registered before `GET /shard/history` (literal before param); `GET /inference/history/by-model`, `by-status`, `by-hour`, `by-node` all registered before `/{job_id}`.
+- `/shard/history/by-caller` and `/inference/history/by-model` use `sorted()` on latencies before p95 calc — list is sorted in-place variable, not the original accumulator.
+- `GET /version` git_commit: subprocess fallback to `"unknown"` on any exception (git not available in container without `.git` dir).
+- `GET /inference/history/by-node` counts a job once per node_id in node_path — a job with 2 nodes increments both node counts; avg_latency is the inference job latency, not per-node shard latency.
+- `GET /inference/history/by-hour ?hours=N` computes cutoff relative to the most-recent job's completed_at (not wall clock) — tests can inject arbitrary timestamps and still get deterministic windowing.
+- `GET /network/summary` swarm_avg_latency_ms/swarm_avg_reliability: None when no peers have tracker history (freshly discovered peers with no measurements are excluded).
+- `inference_timeout_s` is stored in `_state.inference_timeout_s` (not cfg) — initialized from cfg at startup; PATCH /config updates live; /inference + /shard read _state; autouse fixture resets to 30.0.
+- `price_per_gpu_second` is stored in `_state.price_per_gpu_second` (not cfg) — initialized from cfg at startup; PATCH /config updates live (gt=0); /inference, GET /config, GET /credits all read _state; autouse fixture resets to 0.001.
+- `dscp config-set` coerces values: `true`/`false` → bool, integer strings → int, float strings → float, else string; `inference_timeout_s=60.5` sends float correctly.
+- `GET /shard/stats caller_count`: distinct non-None caller_node_id values in ring buffer; resets when ring buffer clears.
+- `GET /peers ?max_failures=N`: keeps peers where tracker failures == 0 is fine, and peers with no tracker data (failures key missing) also pass since `p.get("failures") or 0` returns 0.
+- `GET /inference/history ?max_latency=N`: excludes jobs with no `latency_ms` key (None → not counted). `?min_latency=N` includes them as 0 via `(j.get("latency_ms") or 0.0)`.
+- `GET /inference/history/by-model` min/max latency: from the sorted latency list — `lats[0]` and `lats[-1]`. None when no latency data for that model.
+- `GET /network/summary` min/max_reliability_peer: None when no peers have tracker reliability data. min = worst (lowest reliability), max = best (highest).
+- `dscp config-set` type coercion order: bool check first ("true"/"false"), then int, then float, then string — ensures `rate_limit_enabled=true` sends bool not string.
+- `GET /tracker/scores` best_node/worst_node: computed from rel_rows (nodes with non-None reliability only). None when no tracker data. best = max reliability node_id, worst = min.
+- `GET /inference/history/by-model` spot_check_pass_rate: tracks pass/fail from spot_check field ("pass"/"fail"), ignores unchecked. None when sc_total == 0.
+- `GET /peers ?min_reliability=R`: uses `(p.get("reliability") or 0.0)` — peers without tracker reliability data get 0.0 and are filtered out when R > 0.
+- `GET /inference/stats` min/max latency: `lats[0]` and `lats[-1]` from sorted latency list; None in empty response.
+- `_state.price_per_gpu_second` autouse reset to 0.001 — same pattern as inference_timeout_s = 30.0.
+- `GET /inference/history ?sort=`: 4 values: newest (reversed deque, default), oldest (deque order), latency_asc, latency_desc. Invalid → 422. Same pattern on /shard/history.
+- `GET /inference/history/minimal` and `/shard/history/minimal` registered before their param counterpart (`/{job_id}` / `/export`); FastAPI requires literal routes first.
+- `GET /inference/history/by-caller` uses `caller_node_id` field (not `node_path`); anonymous callers get "anonymous" key.
+- `GET /diagnostics active_callers`: `len(_state.rate_limiter.all_callers())` when rate limiter active; 0 when None. `all_callers()` skips keys with empty trimmed window (stale callers not counted).
+- `GET /diagnostics/minimal shard_count + inference_history_count`: O(1) — `_state.shard_count` (int) and `len(_state.inference_history)` (deque). No ring-buffer scan needed.
+- `GET /peers/summary` registered before `GET /peers/{node_id}` — FastAPI route ordering: literal "summary" must come before path param `{node_id}`.
+- `GET /inference/history/by-model ?since=`: falls back to `j.get("timestamp") or j.get("completed_at") or 0.0` — checks both field names for cross-sprint compat.
+- `GET /inference/history/by-caller ?since=` and `/by-node ?since=`: same fallback pattern (timestamp → completed_at → 0.0). ?since= returns `since` field in response.
+- `GET /shard/history/by-caller ?since=`: uses `completed_at` field (shard records use `completed_at`, not `timestamp`).
+- Shard history records include `model_name` field (added Sprint 304 from `req.model_name`); older ring-buffer entries without it fall back to `"unknown"` in by-model grouping via `s.get("model_name") or "unknown"`.
+- `dscp peers` now passes filter/sort params (?min_vram, ?max_latency, ?max_failures, ?min_reliability, ?sort); no-filter calls pass `params=None` (not empty dict) to avoid empty query string.
+- `dscp infer-stats --model` now passed to main GET /inference/stats call as well as --by-status/--by-hour/--by-model.
+- `GET /inference/stats/by-hour`: separate from `/inference/history/by-hour` — aggregates stats (avg/p95 only) per bucket rather than raw job records. Registered before /rate-limit/status.
+- `dscp infer-stats --by-hour`: `p_infer_stats` named parser (was bare `sub.add_parser`); now accepts `--hours N` and `--model SUBSTR` flags.
+- `GET /peers/summary degraded_count`: peers with `reliability < degraded_threshold` from tracker; peers with no tracker data (reliability=None) are NOT counted as degraded.
+- `GET /tracker/scores` swarm_avg_*: computed from filtered rows only (after applying ?min_reliability, ?max_latency, ?max_failures) — filtered view, not global tracker state.
+- `GET /health` tracker_node_count: `_state.dispatcher.tracker.dump()` length; requires explicit `_state.dispatcher = None` guard in tests (autouse does not reset dispatcher).
+- `GET /inference/history/by-status` avg_latency_ms_* keys: one per bucket status (passed/failed/unchecked); None when bucket has 0 jobs with latency data.
+- `POST /peers/refresh` previous_count: captured before refresh; dht=None path returns previous_count=0. Tests that set _state.dht must restore it in finally block.
+- `GET /rate-limit/status` disabled path: returns window_seconds=60 hardcoded (60s is the global sliding window — same as the enabled path's RateLimiter.window).
+- `GET /version` platform/arch: uses Python's `platform.system()` and `platform.machine()` — "Linux"/"x86_64" in container; "unknown" fallback not needed (these never throw).
+- `GET /shard/history/by-model + /shard/stats/by-model ?model=`: substring filter applied before grouping; `model_filter` field echoed in response. Same pattern as `?model=` on `/inference/history/by-model`.
+- `GET /shard/stats/by-hour + /shard/history/by-hour ?model=`: applied after `?caller=` filter; `model_filter` echoed in response. Both by-hour endpoints now support `?caller=` AND `?model=`.
+- `dscp shard-stats --by-layer` output: shows avg/p50/p95/p99/min/max per row (p50 added Sprint 311 to match API Sprint 267).
+- `dscp tracker` output: shows avg/p50/p99/min/max/total/samples per node (total added Sprint 312 to match `dump()` Sprint 274).
+- `?model=` on `dscp shard-stats/shard-history --by-model`: uses `getattr(args, "model", None)` — a separate `--model` arg on p_shard_stats/p_sh parsers, independent of `--caller`.
+- `GET /inference/stats/by-hour ?caller=`: filters jobs by `caller_node_id` substring (case-insensitive) before hour bucketing; `caller_filter` echoed in response. `dscp infer-stats --by-hour --caller SUBSTR` wired.
+- `GET /inference/history/by-hour ?caller=`: same pattern; `dscp history --by-hour --caller/--model` both wired (both params already exist on p_hist).
+- `GET /inference/history/by-status ?caller=`: applied after `?model=` and `?since=` filters; `caller_filter` echoed in response. `dscp history --by-status --caller` wired.
+- `?caller=` filter sweep (Sprints 322-330): added to `/shard/history/by-caller` (?model=), `/inference/history/by-caller` (?model=), `/inference/history/by-node` (?model= + ?caller=), `/inference/stats/by-node` (?caller=), `/inference/history/by-model` (?caller=), `/inference/stats/by-model` (?caller=), `/shard/stats/by-model` (?caller=), `/shard/history/by-model` (?caller=), `/shard/stats/by-layer` (?model= + ?caller=).
+- `GET /shard/stats/by-layer` now accepts ?model= and ?caller= — pre-filters shard_history before grouping by layer range; `model_filter` + `caller_filter` echoed in response. CLI: `--model` + `--caller` passed as `params` dict (None when empty).
+- `GET /inference/history/by-model ?caller=` and `/inference/stats/by-model ?caller=`: filter by `caller_node_id` substring before grouping by model name; `caller_filter` echoed in response. CLI: `--caller` wired into `--by-model` block on p_hist/p_infer_stats parsers.
+- Filter parity sweep (Sprints 332-342): all analytics/history/stats endpoints now support `?model=`, `?caller=`, `?since=` where applicable. Exceptions: single-record endpoints (`/{job_id}`), action endpoints (refresh/stop), peer/network endpoints (these filter by VRAM/latency/reliability, not model/caller/since).
+- `GET /shard/stats ?model=/?caller=/?since=`: only scopes ring-buffer "recent_" fields; all-time stats (`total_shards_served`, `avg_latency_ms`, `total_latency_ms`) remain unfiltered global counters.
+- by-hour endpoints `?since=` vs `?hours=`: `?since=TS` is an absolute cutoff; `?hours=N` is relative to the most-recent record's timestamp. Both can combine — since is applied first, then hours window from whatever remains.
+- by-caller endpoints `?caller=SUBSTR`: filters the shard/job records before grouping — so only entries matching caller_node_id substring are bucketed; used to narrow the grouped output to a specific caller substring. Not the same as grouping by caller (which always happens).
+- `GET /inference/history/by-model ?model=SUBSTR`: substring filters model names before grouping — effectively shows only matching model rows in the by-model output. Echoes `model_filter` in response.
+- `/shard/history/minimal` and `/inference/history/minimal`: now accept `?model=`, `?caller=`, `?since=` (Sprint 338); both CLI `--minimal` blocks wire all three flags; filter applied before the `cap` limit.
+- `GET /inference/stats` now accepts `?caller=` + `?since=` in addition to `?model=` (Sprint 333); all three echoed in response as `model_filter`/`caller_filter`/`since`.
+- CLI export blocks (`--export`): wire `?model=`, `?caller=`, `?since=` filters via `exp_params` dict (Sprint 343); `params=None` when dict is empty to avoid empty query string.
+- Prometheus conditional blocks: `if hist_latencies:` — already sorted list; `[0]` = min, `[-1]` = max (Sprint 346). Both always-on (avg, shard_avg, readiness, active_callers) and conditional (p50/p95/p99/min/max) gauges coexist.
+- `GET /diagnostics spot_check_pass_rate`: counts `spot_check == "pass"` and `"fail"` from ring buffer; None when sc_total == 0. Ignores unchecked entries (no spot_check field). Same pattern used in /health, /metrics, /network/summary.
+- `GET /inference/stats/by-status count_pct`: `round(cnt / total * 100, 1)` per row; None when total == 0 (no jobs). Same pattern on /inference/history/by-status as `count_pct_passed/failed/unchecked`.
+- `count_pct` on by-hour endpoints: `total_count = sum(b["count"] for b in buckets.values())` computed before result loop; `round(b["count"] / total_count * 100, 1) if total_count else None` per bucket. Same on all 4 by-hour endpoints (Sprints 367-370).
+- `count_pct` on grouped by-model/by-caller/by-node endpoints: `total_count = sum(e["count"] for e in <map>.values())` computed before rows loop; added to each row. 10 endpoints covered (Sprints 371-380). Note: `shard_stats_by_model` uses `rows_sm` variable not `rows`; both need `total_count` before the loop.
+- `GET /shard/stats/by-model + /shard/history/by-model top_caller`: caller_node_id with max shard count for that model; "anonymous" when caller_node_id is None; None when no shards for model (impossible since loop only adds entries with shards).
+- `GET /diagnostics active_tasks_pct`: `round(active_tasks / max_concurrent_tasks * 100, 1)` when max_concurrent_tasks > 0; None when max = 0 (unlimited mode).
+- `total_in_buffer` on grouped endpoints (Sprints 415+): `len(_state.inference_history)` or `len(_state.shard_history)` — unfiltered ring-buffer size returned alongside filtered grouped rows so callers can see filtering impact.
+- `spot_check_count + spot_check_pass_rate` on by-node/by-caller/by-hour (Sprints 412-416): tracks `sc_total/sc_passed` per entry in accumulator; pass_rate = `round(sc_passed/sc_total, 4) if sc_total else None`. Shard endpoints do NOT get these fields (shard records have no spot_check_passed field).
+- `caller_count/model_count` on by-hour endpoints (Sprints 417-418): `len(callers_dict)` / `len(models_dict)` per bucket — distinct unique counts, not sum of raw entries.
+- `caller_count/model_count` on by-status endpoints (Sprint 419): `/inference/stats/by-status` uses per-row fields (row-based format); `/inference/history/by-status` uses flat `caller_count_passed/failed/unchecked` keys (flat-key format matching existing by-status pattern).
+

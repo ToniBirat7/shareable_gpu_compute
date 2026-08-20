@@ -149,6 +149,33 @@ Two things worth internalising:
 
 ---
 
+## 5b. Who is actively closing the gap, right now
+
+This is the encouraging part, and it is recent enough that it did not exist when this project started.
+
+**DiLoCoX (2026)** combines pipeline parallelism with a dual-optimizer policy, one-step-delay communication overlap, and adaptive gradient compression.
+It trained a **107B model over a 1 Gbps link** with a 1000x compression ratio, reaching 3,728 tokens/s where vanilla AllReduce managed 10.4.
+A 357x speedup, and a real result.
+The catch: 20 nodes of 8x A800-40G each. 160 datacenter GPUs. Per-node hardware nothing like a laptop.
+
+**Heterogeneous Low-Bandwidth Pre-Training of LLMs (2026)** is closer to your idea than anything else published.
+Resource-limited participants are **grouped to jointly instantiate one model replica via pipeline parallelism**, each hosting one stage, communicating over 100 Mb/s to 1 Gb/s links.
+Inter-stage traffic is compressed by projecting activations and gradients onto a low-rank subspace, achieving 87.5% to 99.9% compression.
+Architecturally, that is precisely what you described.
+The catch: tested at 178M, 512M, and 1B parameters, and at 87.5% compression on a 512M model, loss degraded 3.3%.
+Two orders of magnitude below a 26B target.
+
+The honest summary: **the exact thing you want is an active research frontier as of 2026.**
+Multiple groups are working on it.
+There are results at 1B on low-bandwidth heterogeneous links, and results at 107B on datacenter hardware.
+There is nothing yet at 26B on laptops, and the gap between those two result sets is where your project would have to live.
+
+That is not a reason to stop. It is a reason to be precise about which end of that gap you are targeting, and to expect that the answer is closer to 1B than to 26B for a first working system.
+
+Note also that **prima.cpp** is meaningfully ahead of DSCP on the Tier 1 inference problem specifically. Worth studying before duplicating effort.
+
+---
+
 ## 6. Honest status of this repo against that vision
 
 Relevant because the gap is larger than the docs suggest:
@@ -217,6 +244,7 @@ If you build this, build it for one lab or one department first, where "I'll run
 
 | Question | Answer |
 |---|---|
+| Is "is it feasible?" the right question? | No. It is feasible at 1B and impossible at 26B-full-finetune, so the answer is a curve. Ask instead: *at what model size, on what network, for what training method does this stop working* - and answer it empirically on hardware you already own. |
 | Is the core idea sound? | Yes. Four shipped systems prove the mechanism. |
 | Is bandwidth the blocker? | No. Compute dominates at training sizes; the square-cube law favours you. |
 | Can you full fine-tune a 26B on 6 GB laptops? | No. 416 GB. Not close. |
@@ -238,6 +266,7 @@ The idea is good. It is roughly 5-10x more work than it appears, the interesting
 - [Distributed Inference and Fine-tuning of LLMs Over The Internet](https://arxiv.org/pdf/2312.08361)
 - [INTELLECT-2: Reasoning Model Trained Through Globally Decentralized RL](https://arxiv.org/html/2505.07291v1)
 - [Beyond A Single AI Cluster: A Survey of Decentralized LLM Training](https://arxiv.org/pdf/2503.11023)
+- [DiLoCoX: A Low-Communication Large-Scale Training Framework for Decentralized Cluster](https://arxiv.org/pdf/2506.21263)
 - [DiLoCo: Distributed Low-Communication Training](https://arxiv.org/abs/2311.08105) / [OpenDiLoCo](https://www.primeintellect.ai/blog/opendiloco)
 - [GPUnion: Autonomous GPU Sharing on Campus](https://arxiv.org/html/2507.18928)
 - [Attack of the Bubbles: Straggler-Resilient Pipeline Parallelism (NSDI '26)](https://www.usenix.org/conference/nsdi26/presentation/wu-tianyuan)
