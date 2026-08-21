@@ -21,6 +21,7 @@ Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
 | `docs/ARCHITECTURE.md` | Technical specification |
 | `docs/RESEARCH_FINDINGS.md` | Engine survey, topology math, training bounds |
 | `docs/MODEL_SUPPORT.md` | Which architectures we split and why not the rest |
+| `docs/SPIKE1_RUNBOOK.md` | Network reality check: how to run it, what results mean |
 | `docs/FEASIBILITY_REALITY_CHECK.md` | What is physically possible; memory + bandwidth math |
 | `docs/PRIOR_ART.md` | What to adopt from Petals/exo/prima.cpp/DiLoCo/DeMo/rCUDA |
 | `docs/NETWORKING.md` | QUIC vs TCP, AP isolation, connectivity |

@@ -43,3 +43,6 @@ htmlcov/
 
 # Generated knowledge graph (regenerable, indexes change constantly)
 graphify-out/
+
+# Spike results (local measurements, not source)
+spike1-result-*.json
