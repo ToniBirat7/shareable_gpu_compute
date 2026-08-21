@@ -1,0 +1,162 @@
+"""What has to cross a pipeline stage boundary, and how to drive one stage.
+
+A decoder block is not a function of its hidden state alone. It also needs the
+rotary embeddings, the position ids and the causal mask, and none of those are
+recoverable from the activation tensor a peer sends over the wire. Any stage
+past the first therefore has two choices: receive them, or rebuild them. This
+module rebuilds them, because they are cheap to compute from `(batch, seq)` and
+expensive to ship every microbatch.
+
+`daemon/execution/runner.py` calls `layers[i](hidden)[0]`, which predates all of
+this and cannot work on any recent transformers: `position_embeddings` is a
+required argument. Spike 5 measures the real contract against real weights, so
+what is written here is observed rather than assumed.
+
+Torch and transformers are imported inside functions on purpose. The test image
+does not install the `gpu` extra, so this module has to stay importable without
+them.
+"""
+
+from __future__ import annotations
+
+import inspect
+from typing import Any
+
+# transformers wires a decoder block up with more keyword arguments than any one
+# version uses. We offer the full set and pass only what the installed version's
+# signature accepts, which keeps one call site working across versions.
+_BOUNDARY_KEYS = (
+    "attention_mask",
+    "position_ids",
+    "position_embeddings",
+    "cache_position",
+    "past_key_value",
+    "past_key_values",
+    "use_cache",
+)
+
+
+def find_decoder_layers(model: Any) -> tuple[str, Any]:
+    """Locate the decoder block list, without hard-coding `model.model.layers`.
+
+    Returns `(dotted_path, module_list)`. The convention holds across the
+    Llama-family architectures in D19, but a version bump that moved it would
+    otherwise show up as a confusing failure much deeper in a run.
+    """
+    import torch
+
+    candidates = [
+        (path, mod)
+        for path, mod in model.named_modules()
+        if isinstance(mod, torch.nn.ModuleList) and len(mod) > 1
+    ]
+    if not candidates:
+        raise ValueError(
+            f"{type(model).__name__} has no ModuleList of decoder blocks; "
+            f"it cannot be split at layer boundaries"
+        )
+    candidates.sort(key=lambda kv: len(kv[1]), reverse=True)
+    return candidates[0]
+
+
+def build_prologue(model: Any, input_ids: Any) -> tuple[Any, dict[str, Any], dict[str, str]]:
+    """Embed the tokens and build everything the blocks need alongside them.
+
+    Only the stage holding layer 0 can run this: it owns the embedding table and
+    the rotary module. Returns `(hidden_states, boundary_kwargs, how)`, where
+    `how` records which mechanism was used for each piece so a version change is
+    visible rather than silent.
+    """
+    import torch
+
+    inner = model.model
+    _, seq = input_ids.shape
+    device = input_ids.device
+    how: dict[str, str] = {}
+
+    hidden = inner.embed_tokens(input_ids)
+    cache_position = torch.arange(seq, device=device)
+    position_ids = cache_position.unsqueeze(0)
+
+    pos_emb = None
+    if hasattr(inner, "rotary_emb"):
+        pos_emb = inner.rotary_emb(hidden, position_ids)
+        how["rotary"] = "model.rotary_emb(hidden, position_ids)"
+    else:
+        how["rotary"] = "absent (block computes its own)"
+
+    mask, how["mask"] = _causal_mask(inner, hidden, cache_position, position_ids)
+
+    kwargs: dict[str, Any] = {
+        "attention_mask": mask,
+        "position_ids": position_ids,
+        "position_embeddings": pos_emb,
+        "cache_position": cache_position,
+        "past_key_value": None,
+        "past_key_values": None,
+        # Training never wants a KV cache, and a populated cache silently makes a
+        # replayed forward attend over a doubled sequence.
+        "use_cache": False,
+    }
+    return hidden, kwargs, how
+
+
+def _causal_mask(inner: Any, hidden: Any, cache_position: Any, position_ids: Any) -> tuple[Any, str]:
+    """Build the causal mask however this transformers version wants it built.
+
+    None is a valid answer: with no padding, SDPA and flash attention apply
+    causality themselves.
+    """
+    try:
+        from transformers.masking_utils import create_causal_mask
+    except ImportError:
+        pass
+    else:
+        available = {
+            "config": inner.config,
+            "input_embeds": hidden,
+            "inputs_embeds": hidden,
+            "attention_mask": None,
+            "cache_position": cache_position,
+            "past_key_values": None,
+            "position_ids": position_ids,
+        }
+        accepted = set(inspect.signature(create_causal_mask).parameters)
+        try:
+            return (
+                create_causal_mask(**{k: v for k, v in available.items() if k in accepted}),
+                "transformers.masking_utils.create_causal_mask",
+            )
+        except Exception as exc:
+            return None, f"None (create_causal_mask raised {type(exc).__name__})"
+
+    update = getattr(inner, "_update_causal_mask", None)
+    if callable(update):
+        try:
+            return update(None, hidden, cache_position, None, False), "model._update_causal_mask"
+        except Exception as exc:
+            return None, f"None (_update_causal_mask raised {type(exc).__name__})"
+    return None, "None (attention kernel applies causality)"
+
+
+def call_layer(layer: Any, hidden: Any, kwargs: dict[str, Any]) -> Any:
+    """Run one decoder block, passing only the arguments it accepts."""
+    accepted = set(inspect.signature(layer.forward).parameters)
+    passed = {k: v for k, v in kwargs.items() if k in _BOUNDARY_KEYS and k in accepted}
+    out = layer(hidden, **passed)
+    return out[0] if isinstance(out, tuple) else out
+
+
+def run_layers(layers: Any, hidden: Any, kwargs: dict[str, Any], start: int, end: int) -> Any:
+    """Run the half-open layer range `[start, end)` this stage owns."""
+    for i in range(start, end):
+        hidden = call_layer(layers[i], hidden, kwargs)
+    return hidden
+
+
+def run_epilogue(model: Any, hidden: Any) -> Any:
+    """Final norm and language-model head, owned by the last stage."""
+    norm = getattr(model.model, "norm", None)
+    if norm is not None:
+        hidden = norm(hidden)
+    return model.lm_head(hidden)
