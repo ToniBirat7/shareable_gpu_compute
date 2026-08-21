@@ -289,6 +289,43 @@ complicates both signals.
 
 ---
 
+## D19. Support dense decoder-only transformers; run everything else single-node
+
+**Decided.** We split **dense decoder-only transformers** (Tier A). MoE decoder-only is v2.
+Anything that fits on one device runs on one device. Encoder-decoder, U-Net and diffusion are out
+of scope.
+
+Rejected: "support every architecture." The architectures that are hard to split are the same ones
+that never need splitting. ResNet-50 is 25.6M parameters (0.05 GB in bf16) and fits on a 6 GB
+laptop a hundred times over; distributing it would add network latency to a workload with no memory
+pressure to relieve. llama.cpp's RPC documentation states the general case directly: if the model
+fits on one node, distributing it makes it slower.
+
+Pipeline parallelism needs a deep, mostly-linear chain of similar-cost blocks with narrow
+interfaces and no long-range connections crossing cuts. Decoder-only transformers satisfy all
+three. CNNs and U-Nets fail the third: a skip from layer *i* to layer *j* must propagate through
+every intervening stage as an identity mapping, and for U-Net-style long skips this dominates
+inter-stage traffic.
+
+**The mechanism** is the `nn.ModuleList` convention: practically every decoder-only model in
+`transformers` exposes its blocks at `model.model.layers`, so a contiguous slice is a valid stage.
+PEFT relies on the same convention. `torch.distributed.pipelining` (ex-PiPPy) does tracer-based
+splitting and is worth reading, but it is alpha with expected API changes, so it is a reference and
+fallback rather than a dependency.
+
+**Four properties the splitter must actually handle** (everything else — attention variant, RoPE
+flavour, norm placement, activation — is internal to a block and invisible to us):
+tied embeddings (co-location constraint), MoE layers (indivisible, heavy), non-uniform layers
+(Gemma 3's local/global interleave changes per-layer KV memory), and non-block modules (the
+embedding table can be several GB).
+
+**Fail loudly on anything unprofiled.** Reject at submission rather than splitting on a guess.
+Silently mis-splitting produces wrong gradients, which is worse than a refusal.
+
+Full analysis in `MODEL_SUPPORT.md`.
+
+---
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.

@@ -5,7 +5,7 @@ LoRA fine-tuning. Nvidia first; Apple Silicon in v2. Start with `docs/REQUIREMEN
 `docs/DECISIONS.md`.
 
 ## Direction (current)
-Read `docs/DECISIONS.md` (18 locked decisions) before changing anything.
+Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
 - **Goal:** distributed LoRA/QLoRA fine-tuning across a university's lab machines + student laptops.
 - **Worker** = Rust supervisor + embedded Python/PyTorch runtime. Not yet written.
 - **Orchestrator** = the existing Python `daemon/`. Keep.
@@ -17,9 +17,10 @@ Read `docs/DECISIONS.md` (18 locked decisions) before changing anything.
 | File | Purpose |
 |---|---|
 | `docs/REQUIREMENTS.md` | What we are building, for whom, on whose hardware |
-| `docs/DECISIONS.md` | The 18 locked decisions and what each rejected |
+| `docs/DECISIONS.md` | The 19 locked decisions and what each rejected |
 | `docs/ARCHITECTURE.md` | Technical specification |
 | `docs/RESEARCH_FINDINGS.md` | Engine survey, topology math, training bounds |
+| `docs/MODEL_SUPPORT.md` | Which architectures we split and why not the rest |
 | `docs/FEASIBILITY_REALITY_CHECK.md` | What is physically possible; memory + bandwidth math |
 | `docs/PRIOR_ART.md` | What to adopt from Petals/exo/prima.cpp/DiLoCo/DeMo/rCUDA |
 | `docs/NETWORKING.md` | QUIC vs TCP, AP isolation, connectivity |

@@ -58,7 +58,7 @@ Honest timeline to the full goal (~100 devices, one-click install), solo and par
 
 ## Design decisions
 
-Eighteen decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
+Nineteen decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
 alternative rejected and why. The load-bearing ones:
 
 - **PyTorch** for training. llama.cpp cannot train — its backward pass is
@@ -80,9 +80,10 @@ alternative rejected and why. The load-bearing ones:
 | File | Purpose |
 |---|---|
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | What we are building, for whom, on whose hardware |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | The 18 locked decisions and what each rejected |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | The 19 locked decisions and what each rejected |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Technical specification |
 | [`docs/RESEARCH_FINDINGS.md`](docs/RESEARCH_FINDINGS.md) | Engine survey, topology math, training-from-scratch bounds |
+| [`docs/MODEL_SUPPORT.md`](docs/MODEL_SUPPORT.md) | Which architectures we split, and why the rest run single-node |
 | [`docs/PRIOR_ART.md`](docs/PRIOR_ART.md) | What to adopt from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
 | [`docs/NETWORKING.md`](docs/NETWORKING.md) | QUIC vs TCP, campus AP isolation, connectivity |
 | [`docs/DISTRIBUTION_STRATEGY.md`](docs/DISTRIBUTION_STRATEGY.md) | Packaging, code signing, onboarding friction |

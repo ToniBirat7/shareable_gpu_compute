@@ -1,0 +1,216 @@
+# Model Architecture Support
+
+Which architectures we split, which we deliberately do not, and what the splitter must understand.
+
+---
+
+## 1. The headline: "support everything" is a scope error
+
+The instinct is that a general platform must handle every architecture — transformers, MoE, ResNet,
+VGG, U-Net, plain MLPs. It should not, and the reason is arithmetic rather than engineering
+laziness.
+
+**The architectures that are hard to split are the same ones that never need splitting.**
+
+Assume 6 GB usable on an RTX 3060:
+
+| Model | Params | bf16 | 4-bit | Needs distributing? |
+|---|---|---|---|---|
+| ResNet-18 | 11.7M | 0.02 GB | 0.01 GB | No |
+| ResNet-50 | 25.6M | 0.05 GB | 0.01 GB | No |
+| ViT-tiny | 21.7M | 0.04 GB | 0.01 GB | No |
+| VGG-16 | 138M | 0.28 GB | 0.07 GB | No |
+| BERT-large | 340M | 0.68 GB | 0.17 GB | No |
+| SmolLM2-1.7B | 1.7B | 3.40 GB | 0.85 GB | No |
+| Llama-3.2-3B | 3B | 6.00 GB | 1.50 GB | No |
+| Qwen3-8B | 8B | 16.0 GB | 4.00 GB | No (at 4-bit) |
+| **Gemma-3-27B** | 27B | 54.0 GB | 13.5 GB | **Yes, ~3 nodes** |
+| **Mixtral-8x7B** | 47B | 94.0 GB | 23.5 GB | **Yes, ~5 nodes** |
+| **Llama-3.1-70B** | 70B | 140 GB | 35.0 GB | **Yes, ~7 nodes** |
+
+Every convolutional and vision model in that table fits on a single laptop several times over. And
+per [llama.cpp's own RPC documentation](https://sharedllm.org/blog/llama-cpp-rpc-distributed-inference.html):
+
+> if the model fits on one node, adding RPC workers will likely slow things down
+
+Distributing ResNet-50 across four laptops would be **strictly worse** than running it on one. We
+would add network latency to a workload that has no memory pressure to relieve. Supporting it is
+not a feature; it is a way to make users' jobs slower.
+
+**The rule:** we distribute models that do not fit on one device. Everything else runs locally, on
+one worker, and that is the correct answer rather than a limitation. The orchestrator should detect
+this case and schedule a single-node job.
+
+---
+
+## 2. What makes a model splittable
+
+Pipeline parallelism needs a **deep, mostly-linear chain of similar-cost blocks**. Three properties:
+
+1. **Uniform repeated blocks.** N structurally identical layers in sequence, so any boundary is a
+   valid cut and cost per stage is predictable.
+2. **Narrow interfaces.** One tensor crosses each boundary. Cut cost is `seq_len x hidden x dtype`,
+   independent of where you cut.
+3. **No long-range connections crossing cuts.** Data flows forward one block at a time.
+
+Decoder-only transformers satisfy all three, which is why they are the only architecture family
+that both needs distribution and tolerates it.
+
+### Where the others fail
+
+**CNNs and U-Nets fail property 3.** Skip connections from layer *i* to layer *j* must
+[propagate through every stage in between as identity mappings, adding copy operations across
+devices](https://arxiv.org/pdf/2210.09147). For U-Net-style long skips, this
+[dominates inter-stage traffic in naive pipeline parallelism](https://arxiv.org/pdf/2606.19163).
+A residual *inside* a transformer block is fine because it never crosses a boundary; a residual
+*spanning* blocks is the problem.
+
+**Encoder-decoder models** (T5, Whisper) have cross-attention from every decoder layer back to the
+encoder output, so the encoder output must be resident at, or shipped to, every decoder stage.
+
+**Plain MLPs and small classifiers** fail property 1 in the sense that matters: they are not deep
+enough for stages to be worth the network hop.
+
+---
+
+## 3. The support matrix
+
+| Tier | Family | Examples | Status |
+|---|---|---|---|
+| **A** | Dense decoder-only transformer | Llama 3.x, Qwen 2.5/3, Gemma 2/3, Mistral, Phi, SmolLM2, DeepSeek-R1-Distill | **v1 target** |
+| **B** | MoE decoder-only | Mixtral, DeepSeek-V3, Qwen-MoE | **v2**, §5 |
+| **C** | Fits on one device | ResNet, VGG, ViT, BERT, anything under ~8B at 4-bit | **Single-node path.** Supported by running locally, not by splitting. |
+| **D** | Encoder-decoder, U-Net, diffusion | T5, Whisper, Stable Diffusion | **Out of scope.** Long-range connections make pipeline splitting pathological, and none of them need it at these sizes. |
+
+Tier A is not a narrow bet. It is essentially everything anyone wants to LoRA fine-tune, and it is
+the only family where a student genuinely cannot proceed alone.
+
+---
+
+## 4. Variation inside Tier A, and what actually matters
+
+Tier A models differ in many ways. Most are irrelevant to us. Sorting them is the useful work.
+
+**Irrelevant to splitting** — internal to a block, so the splitter never sees them:
+attention variant (MHA / MQA / GQA / MLA), RoPE variant and base frequency, norm type and placement
+(pre/post RMSNorm), activation function (SwiGLU, GeGLU), QK-norm, attention soft-capping.
+
+Gemma 3 is a good stress test: it interleaves **5 local sliding-window (1024-token) layers per 1
+global layer**, uses GQA with both pre- and post-norm, and runs **different RoPE base frequencies**
+on local (10k) versus global (1M) layers. None of that changes where we can cut. All of it changes
+**per-layer KV-cache memory**, which the memory estimator must know.
+
+**Relevant to splitting** — the splitter must handle exactly these four:
+
+| Property | Why it matters | Handling |
+|---|---|---|
+| **Tied embeddings** | `embed_tokens` and `lm_head` share one weight tensor. If the first and last stage differ, one weight is needed in two places. | Detect `config.tie_word_embeddings`. Either co-locate both on one stage, or replicate and keep gradients synchronised. |
+| **MoE layers** | An MoE layer must stay whole in one stage, and holds far more parameters than a dense one. | §5 |
+| **Non-uniform layers** | Local vs global attention (Gemma 3) changes per-layer KV memory; some models have wider first/last blocks. | Memory-weighted assignment per layer, not uniform layer counts. |
+| **Non-block modules** | Embedding table and final norm + `lm_head` are large and sit outside the block list. | Assign explicitly; the embedding table alone can be several GB at large vocab. |
+
+**Everything else is a config field we read and ignore.**
+
+### The mechanism: the ModuleList convention
+
+Practically every decoder-only model in `transformers` exposes its blocks as an `nn.ModuleList`,
+conventionally at `model.model.layers` (some older ones use `h`). PEFT relies on the same
+convention for adapter placement, and supports `target_modules="all-linear"` to avoid
+per-architecture module-name tables.
+
+That gives us a generic split handle:
+
+```
+blocks = model.model.layers          # nn.ModuleList, length = num_hidden_layers
+stage_k = blocks[start:end]          # a contiguous slice is a valid pipeline stage
+```
+
+This is the whole trick, and it is why Tier A is tractable while "all architectures" is not.
+
+**Do not hand-roll graph partitioning first.** `torch.distributed.pipelining` (migrated from
+PiPPy) does tracer-based splitting with arbitrary split points and reconstructs the module
+hierarchy per partition. It is **alpha with API changes expected**, so treat it as a reference
+implementation and a fallback rather than a dependency. The ModuleList slice is simpler, more
+predictable, and sufficient for Tier A.
+
+---
+
+## 5. MoE, and why it is v2
+
+MoE is attractive here: total memory scales with all experts while compute scales only with the
+active ones, which matches a pool of many weak GPUs. It is also the hardest thing in Tier B.
+
+**An MoE layer cannot be split across stages.** Standard practice is that
+[the entire MoE layer, gating network and all its experts, resides within a single pipeline
+stage](https://apxml.com/courses/mixture-of-experts/chapter-4-scaling-moe-distributed-training/pipeline-parallelism-moe),
+because splitting one means routing tokens across the stage boundary for every token.
+
+Three consequences:
+
+1. **Stage memory becomes wildly uneven.** A stage holding MoE layers carries far more parameters
+   than a dense one. Uniform layer-count assignment produces stages that do not fit. Memory-weighted
+   assignment is mandatory, not an optimisation.
+2. **Expert parallelism is a different axis.** Splitting experts across devices is a third
+   parallelism dimension alongside pipeline and data, and it produces irregular all-to-all traffic
+   driven by dynamic routing. On shared Wi-Fi, all-to-all is the worst possible pattern.
+3. **Load imbalance is unsolved at device level.** Auxiliary load-balancing losses, expert-choice
+   routing, and DeepSeek-V3's bias adjustment all operate at the routing level and
+   [cannot correct device-level imbalance caused by expert placement](https://arxiv.org/pdf/2605.05049).
+
+**v2 approach:** treat each MoE layer as an indivisible, heavy unit in the memory-weighted
+assignment. Do not attempt expert parallelism. That gets Mixtral-class models working without
+opening the all-to-all problem.
+
+---
+
+## 6. What the orchestrator needs from a model
+
+A small, mechanical profile per model, derived once from the HF config and cached:
+
+```
+architecture family        dense-decoder | moe-decoder | single-node
+num_hidden_layers          block count
+blocks_path                "model.layers"
+per_layer_param_bytes[]    per-layer, not averaged (MoE and non-uniform layers differ)
+per_layer_kv_bytes[]       per-layer at target seq_len (local vs global attention differ)
+embedding_bytes            often several GB at large vocab
+lm_head_bytes
+tie_word_embeddings        bool -> co-location constraint
+moe_layer_indices[]        indivisible units
+hidden_size, dtype         -> boundary tensor size = seq_len x hidden x dtype
+```
+
+From this the solver computes stage assignment, and `hidden_size x seq_len x dtype` gives the
+cut cost, which is uniform across boundaries.
+
+**Fail loudly on anything unprofiled.** A model we cannot profile should be rejected at submission
+with a clear message, not split on a guess. Silently mis-splitting produces wrong gradients, which
+is far worse than a refusal.
+
+---
+
+## 7. Practical scope for v1
+
+Support **one architecture family, properly**: dense decoder-only transformers, LoRA fine-tuning,
+4-bit base.
+
+Validate against a deliberately awkward set:
+- **SmolLM2-1.7B** — small enough to debug, real transformer, fast iteration.
+- **Llama-3.2-3B** — the reference shape.
+- **Qwen3-8B** — first model genuinely needing 2 nodes at 4-bit.
+- **Gemma-3-12B/27B** — non-uniform layers (local/global interleave), the hardest Tier A case.
+
+If those four work through one code path, Tier A is done. Mixtral comes after.
+
+---
+
+## Sources
+
+- [Gemma 3 Technical Report](https://arxiv.org/pdf/2503.19786) — local/global interleave, dual RoPE frequency, GQA
+- [Pipeline Parallelism — PyTorch docs](https://docs.pytorch.org/docs/main/distributed.pipelining.html) — tracer-based splitting, alpha status
+- [Pipeline Parallelism for MoE Models](https://apxml.com/courses/mixture-of-experts/chapter-4-scaling-moe-distributed-training/pipeline-parallelism-moe) — MoE layers stay within one stage
+- [Piper: Efficient Large-Scale MoE Training](https://arxiv.org/pdf/2605.05049) — device-level expert imbalance
+- [PARTIME](https://arxiv.org/pdf/2210.09147) — skip connections as identity mappings across stages
+- [Pulse: Automatic Pipeline Parallelism for Diffusion Models](https://arxiv.org/pdf/2606.19163) — long skips dominating inter-stage traffic
+- [PEFT LoRA docs](https://huggingface.co/docs/peft/en/package_reference/lora) — ModuleList convention, `all-linear`
+- [llama.cpp RPC backend](https://sharedllm.org/blog/llama-cpp-rpc-distributed-inference.html) — distribution costs speed when the model already fits
