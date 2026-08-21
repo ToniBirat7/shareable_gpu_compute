@@ -51,16 +51,27 @@ Now the surprise. Run the arithmetic on whether that actually matters:
 
 | Link | Time to move 33.6 MB |
 |---|---|
-| Campus WiFi (~400 Mbps effective) | 0.67 s |
+| **Real Wi-Fi, measured 2026-08-21** | **1.78 s best, 3.99 s worst** |
+| Campus WiFi (~400 Mbps, *estimated*) | 0.67 s |
 | 1 GbE wired | 0.27 s |
 | Thunderbolt 5 | 0.003 s |
+
+> **Measured, and the estimate was wrong.** Spike 1 put two laptops on real Wi-Fi and got
+> **67-213 Mbps effective**, not ~400. See `SPIKE1_RESULTS.md`. Everything below this point was
+> computed from the estimate; the corrected conclusion follows the compute table.
 
 | Compute | Time per micro-batch (4B active params, seq 2048, fwd+bwd) |
 |---|---|
 | RTX 3060 laptop | ~4.1 s |
 | RTX 4090 | ~0.7 s |
 
-**Compute takes ~6x longer than communication, even on WiFi.** Bandwidth is not your bottleneck.
+**Estimated: compute takes ~6x longer than communication.** **Measured: between 2.3x and 1.0x.**
+
+In the worst measured direction, moving one activation took **3.99 s** and computing on it took
+**4.10 s**. Compute still meets or exceeds communication, so the square-cube law holds
+directionally, but the comfortable margin does not exist. Bandwidth is not the *dominant* cost, and
+it is no longer negligible either. D6 was revised accordingly: shorter pipeline groups, and
+link-aware placement.
 
 This is not luck. It is the [square-cube law that the SWARM Parallelism paper](https://arxiv.org/abs/2301.11913) identified: matrix multiply compute scales as O(n³) while activation transfer scales as O(n²), so **the bigger the model, the more compute-bound each network hop becomes.** Large models are *easier* to distribute over slow links than small ones. SWARM trained a 13B-class model on preemptible T4s over **under 200 Mb/s**, and reported only 10-20% GPU idle at 500 Mb/s and tolerable efficiency at 100 ms round-trip latency.
 

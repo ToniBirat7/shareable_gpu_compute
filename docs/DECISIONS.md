@@ -84,8 +84,29 @@ A 100-stage pipeline is 49.7% bubble at 100 micro-batches, and 1F1B requires 1.7
 
 Consequences:
 - **DiLoCo/DeMo apply between groups, not within them.** They are data-parallel and need a full replica per participant; each *group* collectively holds one replica. That is where the 500x communication reduction lands.
-- Churn is survivable: losing a device kills one group of ten, not the whole run.
+- Churn is survivable: losing a device kills one group, not the whole run.
 - The orchestrator's hardest job is **choosing G and P** and assigning devices to groups by capability and network locality. That is the real research contribution, close to what prima.cpp's `Halda` does for inference.
+
+### Revised 2026-08-21 after Spike 1 measurement
+
+Spike 1 measured real Wi-Fi and the planning assumption was wrong by ~6x. Effective bandwidth was
+**67-213 Mbps, not ~400**, so a 33.6 MB boundary transfer takes **1.78 s best case and 3.99 s
+worst**, not 0.67 s. Against 4.10 s of compute, the margin falls from **6.1x to between 2.3x and
+1.0x**. See `SPIKE1_RESULTS.md`.
+
+Two changes follow:
+
+**Prefer shorter pipelines.** Target **4-6 stages per group** rather than 10, and recover scale
+through more data-parallel groups. With a ~1-2x compute-to-communication margin, every extra stage
+adds a hop that no longer hides behind compute. Shorter groups also shorten churn recovery, since
+fewer peers are disrupted per failure.
+
+**The solver needs per-link, per-direction throughput, not just VRAM.** Spike 1 found a **2.7x
+asymmetry between two laptops in the same building** (26.6 vs 9.8 MB/s sustained), caused by one
+machine's 162 Mbit/s receive path, and the *better-specified* radio was the slower uploader. The
+two peers were also on different 5 GHz channels, so traffic crossed two wireless hops. Hardware
+specs do not predict link quality; the solver must measure actual pairwise directional throughput
+and place the slowest links at the fewest boundaries.
 
 ---
 
