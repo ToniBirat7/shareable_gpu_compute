@@ -1,0 +1,227 @@
+"""Tests for the G x P topology solver.
+
+Where possible these use numbers measured in the spikes rather than invented
+ones, so a regression shows up as a contradiction with reality.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from daemon.scheduler.topology import (
+    PREFERRED_STAGES_MAX,
+    ModelProfile,
+    Peer,
+    TopologyError,
+    solve,
+)
+
+GB = 1_000_000_000
+
+
+def uniform_model(layers: int, layer_gb: float, hidden: int = 2048, **kw) -> ModelProfile:
+    n = int(layer_gb * GB)
+    return ModelProfile(
+        name=kw.pop("name", "test-model"),
+        hidden_size=hidden,
+        per_layer_bytes=tuple([n] * layers),
+        per_layer_kv_bytes=tuple([0] * layers),
+        embedding_bytes=kw.pop("embedding_bytes", 0),
+        lm_head_bytes=kw.pop("lm_head_bytes", 0),
+        **kw,
+    )
+
+
+def pool(n: int, vram: float = 5.5, tier: int = 1, prefix: str = "n") -> list[Peer]:
+    return [Peer(f"{prefix}{i}", tier, vram, 12.7) for i in range(n)]
+
+
+def fast_links(peers: list[Peer], mbps: float = 25.0) -> dict[tuple[str, str], float]:
+    return {
+        (a.node_id, b.node_id): mbps
+        for a in peers
+        for b in peers
+        if a.node_id != b.node_id
+    }
+
+
+# ───────────────────────── basic assignment ─────────────────────────
+
+
+def test_every_layer_assigned_exactly_once():
+    peers = pool(4)
+    m = uniform_model(24, 0.5)
+    plan = solve(peers, fast_links(peers), m)
+    for group in plan.groups:
+        covered: list[int] = []
+        for s in group.stages:
+            covered.extend(range(s.layer_start, s.layer_end))
+        assert covered == list(range(24)), "layers must tile the model with no gap or overlap"
+
+
+def test_stage_count_respects_d6_preference():
+    peers = pool(8)
+    plan = solve(peers, fast_links(peers), uniform_model(24, 0.2))
+    assert PREFERRED_STAGES_MAX >= plan.stages_per_group >= 4
+
+
+def test_embedding_and_head_land_on_first_and_last_stages():
+    peers = pool(4)
+    m = uniform_model(16, 0.5, embedding_bytes=GB // 2, lm_head_bytes=GB // 2)
+    plan = solve(peers, fast_links(peers), m)
+    stages = plan.groups[0].stages
+    assert stages[0].holds_embedding and not stages[0].holds_head
+    assert stages[-1].holds_head and not stages[-1].holds_embedding
+
+
+# ───────────────────────── capacity ─────────────────────────
+
+
+def test_refuses_when_pool_cannot_hold_the_model():
+    peers = pool(4, vram=2.0)
+    with pytest.raises(TopologyError, match="offers only"):
+        solve(peers, fast_links(peers), uniform_model(24, 1.0))
+
+
+def test_no_stage_exceeds_its_peers_usable_vram():
+    peers = pool(6, vram=4.0)
+    plan = solve(peers, fast_links(peers), uniform_model(24, 0.3))
+    by_id = {p.node_id: p for p in peers}
+    for group in plan.groups:
+        for s in group.stages:
+            assert s.bytes_required / 1e9 <= by_id[s.node_id].usable_gb
+
+
+def test_memory_weighted_assignment_favours_larger_peers():
+    peers = [
+        Peer("big", 1, 12.0, 20.0),
+        Peer("small_a", 1, 3.0, 8.0),
+        Peer("small_b", 1, 3.0, 8.0),
+        Peer("small_c", 1, 3.0, 8.0),
+    ]
+    plan = solve(peers, fast_links(peers), uniform_model(24, 0.2))
+    layers = {s.node_id: s.num_layers for s in plan.groups[0].stages}
+    assert layers["big"] > layers["small_a"], "a peer with 4x the VRAM should hold more layers"
+
+
+def test_moe_layers_make_stages_uneven_without_breaking_capacity():
+    """Per-layer costs are never averaged (D19): an MoE layer is far heavier."""
+    per_layer = [GB // 5] * 12
+    for i in (3, 7):  # two MoE layers
+        per_layer[i] = GB * 2
+    m = ModelProfile(
+        name="moe",
+        hidden_size=2048,
+        per_layer_bytes=tuple(per_layer),
+        per_layer_kv_bytes=tuple([0] * 12),
+        embedding_bytes=0,
+        lm_head_bytes=0,
+        moe_layer_indices=frozenset({3, 7}),
+    )
+    peers = pool(4, vram=6.0)
+    plan = solve(peers, fast_links(peers), m)
+    by_id = {p.node_id: p for p in peers}
+    for s in plan.groups[0].stages:
+        assert s.bytes_required / 1e9 <= by_id[s.node_id].usable_gb
+
+
+# ───────────────────────── link awareness (Spike 1) ─────────────────────────
+
+
+def test_slowest_link_is_reported_per_group():
+    peers = pool(4)
+    links = fast_links(peers, 25.0)
+    links[("n1", "n2")] = 3.0
+    links[("n2", "n1")] = 3.0
+    plan = solve(peers, links, uniform_model(16, 0.5))
+    assert plan.groups[0].slowest_link_mbps <= 25.0
+
+
+def test_boundary_time_uses_measured_asymmetric_link():
+    """Spike 1 measured 26.6 MB/s one way and 9.8 the other between two laptops."""
+    peers = pool(4)
+    links = fast_links(peers, 26.6)
+    for a in peers:
+        for b in peers:
+            if a.node_id != b.node_id:
+                links[(b.node_id, a.node_id)] = 9.8
+    plan = solve(peers, links, uniform_model(16, 0.5, hidden=4096))
+    # 2048 x 4096 x 2 bytes = 16.8 MB, doubled for forward + backward
+    assert plan.activation_bytes == 2048 * 4096 * 2
+    secs = plan.slowest_boundary_seconds()
+    assert 2.0 < secs < 5.0, f"expected seconds-scale transfer on real Wi-Fi, got {secs}"
+
+
+# ───────────────────────── D12 and D16 ─────────────────────────
+
+
+def test_submitter_keeps_the_first_k_layers():
+    peers = pool(4)
+    plan = solve(
+        peers, fast_links(peers), uniform_model(24, 0.3),
+        submitter_id="n2", pinned_first_k=4,
+    )
+    first = plan.groups[0].stages[0]
+    assert first.node_id == "n2"
+    assert (first.layer_start, first.layer_end) == (0, 4)
+
+
+def test_pinning_more_layers_than_exist_is_refused():
+    peers = pool(4)
+    with pytest.raises(TopologyError):
+        solve(
+            peers, fast_links(peers), uniform_model(8, 0.3),
+            submitter_id="n0", pinned_first_k=99,
+        )
+
+
+def test_warns_when_no_tier1_anchor_exists():
+    peers = pool(4, tier=2)
+    plan = solve(peers, fast_links(peers), uniform_model(16, 0.5))
+    assert any("Tier 1" in w for w in plan.warnings)
+
+
+def test_groups_are_capped_by_available_lab_anchors():
+    lab = pool(1, vram=8.0, tier=1, prefix="lab")
+    laptops = pool(7, vram=8.0, tier=2, prefix="lap")
+    peers = lab + laptops
+    plan = solve(peers, fast_links(peers), uniform_model(16, 0.4))
+    assert plan.num_groups == 1, "one lab machine anchors at most one group"
+    assert any("anchored by a Tier 1" in w for w in plan.warnings)
+
+
+def test_two_lab_machines_allow_two_groups():
+    lab = pool(2, vram=8.0, tier=1, prefix="lab")
+    laptops = pool(6, vram=8.0, tier=2, prefix="lap")
+    peers = lab + laptops
+    plan = solve(peers, fast_links(peers), uniform_model(16, 0.4))
+    assert plan.num_groups == 2
+    for group in plan.groups:
+        assert any(s.node_id.startswith("lab") for s in group.stages)
+
+
+# ───────────────────────── tied embeddings (D19) ─────────────────────────
+
+
+def test_tied_embeddings_are_replicated_and_charged_for():
+    """The base is frozen under D2, so replication is safe. It is not free."""
+    peers = pool(4, vram=6.0)
+    m = uniform_model(16, 0.2, embedding_bytes=GB, lm_head_bytes=0, tie_word_embeddings=True)
+    plan = solve(peers, fast_links(peers), m)
+    stages = plan.groups[0].stages
+    layer_cost = sum(m.per_layer_bytes[stages[-1].layer_start:stages[-1].layer_end])
+    assert stages[-1].bytes_required >= layer_cost + m.embedding_bytes
+
+
+# ───────────────────────── refusal, not guessing ─────────────────────────
+
+
+def test_empty_pool_is_refused():
+    with pytest.raises(TopologyError, match="no peers"):
+        solve([], {}, uniform_model(8, 0.1))
+
+
+def test_too_few_peers_for_required_stages_is_refused():
+    peers = pool(2, vram=1.0)
+    with pytest.raises(TopologyError):
+        solve(peers, fast_links(peers), uniform_model(24, 1.0))
