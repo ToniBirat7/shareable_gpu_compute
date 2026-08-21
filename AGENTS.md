@@ -31,7 +31,6 @@ the orchestrator, not the thing every participant runs.
 - Use FastAPI `Depends()` for shared state injection (settings, dht, ledger).
 - All config lives in `daemon/config.py` (pydantic-settings). Never hardcode ports or paths.
 - Inter-node communication goes through Hivemind DHT. No direct sockets between peers.
-- Reference `SKILLS.md` for reusable code patterns before writing from scratch.
 
 ## Testing Rules
 - Every new module needs a test in `tests/unit/test_<module>.py`.

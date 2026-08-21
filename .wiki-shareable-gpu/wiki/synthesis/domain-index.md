@@ -11,6 +11,12 @@ sources: []
 
 **Key finding:** 10 research domains mapped to git branches. Each branch holds a `.wiki-branch-<domain>/` wiki. This page tracks status and links to per-domain synthesis findings.
 
+> **Where the raw wikis live (2026-08-21):** the `.wiki-branch-*` directories were removed from
+> `master` and exist only on their `research/*` branches, all of which are pushed. To read one:
+> `git show research/prior-art:.wiki-branch-prior-art/wiki/synthesis/domain-findings.md`.
+> Note also that this research predates the Aug 2026 training pivot and measured inference decode;
+> see `docs/RESEARCH_FINDINGS.md` for what changed.
+
 ---
 
 ## Domain Map

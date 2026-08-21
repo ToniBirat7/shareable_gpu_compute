@@ -40,3 +40,6 @@ htmlcov/
 .coverage
 *.egg-info/
 .context-claude
+
+# Generated knowledge graph (regenerable, indexes change constantly)
+graphify-out/

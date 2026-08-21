@@ -58,7 +58,7 @@ Honest timeline to the full goal (~100 devices, one-click install), solo and par
 
 ## Design decisions
 
-Sixteen decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
+Eighteen decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
 alternative rejected and why. The load-bearing ones:
 
 - **PyTorch** for training. llama.cpp cannot train — its backward pass is
@@ -80,7 +80,7 @@ alternative rejected and why. The load-bearing ones:
 | File | Purpose |
 |---|---|
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | What we are building, for whom, on whose hardware |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | The 16 locked decisions and what each rejected |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | The 18 locked decisions and what each rejected |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Technical specification |
 | [`docs/RESEARCH_FINDINGS.md`](docs/RESEARCH_FINDINGS.md) | Engine survey, topology math, training-from-scratch bounds |
 | [`docs/PRIOR_ART.md`](docs/PRIOR_ART.md) | What to adopt from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
@@ -128,10 +128,13 @@ CI was removed in Aug 2026; verification is local.
 
 ## Research
 
-Ten research domains live on `research/*` branches with wikis in `.wiki-branch-<domain>/`,
-consolidated into `.wiki-shareable-gpu/`. That corpus predates the Aug 2026 pivot and measured
-**inference decode** (8 KB activations at seq=1). Training activations are ~4,000x larger — see
-`docs/FEASIBILITY_REALITY_CHECK.md` §2.
+The consolidated research wiki is in [`.wiki-shareable-gpu/`](.wiki-shareable-gpu/). The ten raw
+domain wikis live only on their `research/*` branches (`git checkout research/prior-art`), not on
+`master`.
+
+That corpus predates the Aug 2026 pivot and measured **inference decode** (8 KB activations at
+seq=1). Training activations are ~4,000x larger, so read it alongside
+[`docs/FEASIBILITY_REALITY_CHECK.md`](docs/FEASIBILITY_REALITY_CHECK.md) §2 rather than on its own.
 
 ## Contributing
 
