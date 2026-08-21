@@ -351,7 +351,11 @@ Full analysis in `MODEL_SUPPORT.md`.
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.
 
-1. **Network reality.** Can two laptops on the target network open a socket at all? Throughput, latency, jitter. *Days.* Blocks everything.
-2. **Layer-boundary backward.** Two processes, one machine: forward across a stage boundary, backward across it, correct gradients versus a single-process baseline. *Weeks.* Highest technical risk.
+1. ~~**Network reality.**~~ **PASSED 2026-08-21.** Direct TCP and UDP both work, no AP isolation.
+   Throughput was 6x below the planning assumption, which revised D6. See `SPIKE1_RESULTS.md`.
+2. ~~**Layer-boundary backward.**~~ **PASSED 2026-08-21.** All 53 parameter gradients are
+   **bit-identical** to a single-process baseline across two spawned processes exchanging tensors
+   as serialised bytes. Zero difference, not merely within tolerance. `scripts/spike2_boundary_autograd.py`.
+   This was the highest technical risk in the project and it is retired.
 3. **Embedded runtime install.** Ship a Rust binary that fetches an isolated Python+PyTorch env and runs one training step, on a clean Windows machine. *Weeks.* Validates D4 end to end.
 4. **Hybrid topology on 4 devices.** 2 groups x 2 stages with DiLoCo sync between groups. Prove convergence before scaling.
