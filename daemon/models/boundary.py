@@ -59,23 +59,31 @@ def find_decoder_layers(model: Any) -> tuple[str, Any]:
     return candidates[0]
 
 
-def build_prologue(model: Any, input_ids: Any) -> tuple[Any, dict[str, Any], dict[str, str]]:
-    """Embed the tokens and build everything the blocks need alongside them.
+def boundary_kwargs(
+    model: Any, hidden: Any, *, attention_mask: Any = None
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Rebuild what the blocks need, from an activation tensor alone.
 
-    Only the stage holding layer 0 can run this: it owns the embedding table and
-    the rotary module. Returns `(hidden_states, boundary_kwargs, how)`, where
-    `how` records which mechanism was used for each piece so a version change is
-    visible rather than silent.
+    This is the entry point for every stage past the first. A peer sends only a
+    `(batch, seq, hidden)` tensor, but that is enough: positions are `arange(seq)`
+    and the rotary module is part of the shard, so nothing has to be shipped
+    alongside the activation.
+
+    The exception is padding. With a ragged batch the causal mask also encodes
+    which positions are real, and that cannot be recovered from the activation
+    shape, so `attention_mask` has to cross the boundary. Callers that pad must
+    pass it. We do not pad: samples are packed to a fixed length.
+
+    Returns `(kwargs, how)`, where `how` records which mechanism produced each
+    piece so a transformers change is visible rather than silent.
     """
     import torch
 
     inner = model.model
-    _, seq = input_ids.shape
-    device = input_ids.device
+    seq = hidden.shape[1]
     how: dict[str, str] = {}
 
-    hidden = inner.embed_tokens(input_ids)
-    cache_position = torch.arange(seq, device=device)
+    cache_position = torch.arange(seq, device=hidden.device)
     position_ids = cache_position.unsqueeze(0)
 
     pos_emb = None
@@ -85,7 +93,7 @@ def build_prologue(model: Any, input_ids: Any) -> tuple[Any, dict[str, Any], dic
     else:
         how["rotary"] = "absent (block computes its own)"
 
-    mask, how["mask"] = _causal_mask(inner, hidden, cache_position, position_ids)
+    mask, how["mask"] = _causal_mask(inner, hidden, cache_position, position_ids, attention_mask)
 
     kwargs: dict[str, Any] = {
         "attention_mask": mask,
@@ -98,10 +106,23 @@ def build_prologue(model: Any, input_ids: Any) -> tuple[Any, dict[str, Any], dic
         # replayed forward attend over a doubled sequence.
         "use_cache": False,
     }
+    return kwargs, how
+
+
+def build_prologue(model: Any, input_ids: Any) -> tuple[Any, dict[str, Any], dict[str, str]]:
+    """Embed the tokens, then build the same kwargs every other stage rebuilds.
+
+    Only the stage holding layer 0 can run this, because only it owns the
+    embedding table.
+    """
+    hidden = model.model.embed_tokens(input_ids)
+    kwargs, how = boundary_kwargs(model, hidden)
     return hidden, kwargs, how
 
 
-def _causal_mask(inner: Any, hidden: Any, cache_position: Any, position_ids: Any) -> tuple[Any, str]:
+def _causal_mask(
+    inner: Any, hidden: Any, cache_position: Any, position_ids: Any, attention_mask: Any = None
+) -> tuple[Any, str]:
     """Build the causal mask however this transformers version wants it built.
 
     None is a valid answer: with no padding, SDPA and flash attention apply
@@ -116,7 +137,7 @@ def _causal_mask(inner: Any, hidden: Any, cache_position: Any, position_ids: Any
             "config": inner.config,
             "input_embeds": hidden,
             "inputs_embeds": hidden,
-            "attention_mask": None,
+            "attention_mask": attention_mask,
             "cache_position": cache_position,
             "past_key_values": None,
             "position_ids": position_ids,
@@ -133,7 +154,10 @@ def _causal_mask(inner: Any, hidden: Any, cache_position: Any, position_ids: Any
     update = getattr(inner, "_update_causal_mask", None)
     if callable(update):
         try:
-            return update(None, hidden, cache_position, None, False), "model._update_causal_mask"
+            return (
+                update(attention_mask, hidden, cache_position, None, False),
+                "model._update_causal_mask",
+            )
         except Exception as exc:
             return None, f"None (_update_causal_mask raised {type(exc).__name__})"
     return None, "None (attention kernel applies causality)"

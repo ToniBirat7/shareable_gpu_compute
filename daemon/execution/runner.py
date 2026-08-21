@@ -1,4 +1,12 @@
-"""Execute a forward-pass shard on this node and return activations."""
+"""Execute a forward-pass shard on this node and return activations.
+
+The layer call goes through `daemon.models.boundary`, which Spike 5 validated
+against real weights: split and unsplit forwards agree bit for bit.
+
+Two known-stale things remain here, both pre-existing and both documented in
+CLAUDE.md rather than fixed as part of that spike: tensors are base64-encoded,
+which wastes a third of every payload, and `POST /shard` still has no callers.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +16,8 @@ import logging
 from typing import Any
 
 from pydantic import BaseModel
+
+from daemon.models.boundary import boundary_kwargs, find_decoder_layers, run_layers
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +67,16 @@ async def run_shard(request: TaskRequest, model: Any, node_id: str) -> TaskResul
     start_event.record()
 
     with torch.inference_mode():
-        hidden = input_tensor
-        layers = list(model.model.layers)  # HuggingFace LLaMA-family
-        for idx in range(request.layer_start, request.layer_end):
-            hidden = layers[idx](hidden)[0]
+        # This used to be `layers[idx](hidden)[0]`, which had no callers and so
+        # was never run. It could not have worked: Spike 5 measured what a block
+        # is actually handed, and `position_embeddings` is required. The rotary
+        # embeddings and positions are rebuilt here from the activation's own
+        # shape, so a peer still sends nothing but the tensor.
+        _, layers = find_decoder_layers(model)
+        kwargs, _ = boundary_kwargs(model, input_tensor)
+        hidden = run_layers(
+            layers, input_tensor, kwargs, request.layer_start, request.layer_end
+        )
 
     end_event.record()
     torch.cuda.synchronize()
