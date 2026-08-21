@@ -230,10 +230,9 @@ Why: a node that joins a pipeline group and then leaves mid-step has *negative* 
 every other node in its group and forced a recovery. Per-second accrual rewards exactly the
 behaviour that hurts the pool most.
 
-Also decided: meter in useful FLOPs or completed micro-batches rather than GPU-seconds, because a
-4090-second and a 3060-second are not the same good. Verification is **spot-check re-execution with
-output hashing**, proportionate for a closed cohort with real identities. zkML is not viable at
-these overheads.
+Also decided: meter in useful FLOPs or completed micro-batches rather than GPU-seconds, because a 4090-second and a 3060-second are not the same good.
+
+**Verification must use a tolerance, never exact comparison or hashing.** Spike 2b measured this directly: the same computation on an AMD Ryzen 5 6600H and an Intel i7-12700H produced gradients differing by up to **1.49e-08**, while identical code on one machine was bit-exact. Different BLAS microkernels and SIMD paths reorder floating-point reductions, and float addition is not associative. **An honest peer on different hardware produces different bits**, so output hashing would flag every heterogeneous node as a cheat. Compare within a tolerance calibrated against measured cross-hardware divergence (0.125 ULP at float32 here; expect more in bf16 and more again across CUDA architectures). zkML remains non-viable at these overheads.
 
 ---
 
@@ -357,5 +356,6 @@ In order. Each is days-to-weeks and each is cheap relative to being wrong.
    **bit-identical** to a single-process baseline across two spawned processes exchanging tensors
    as serialised bytes. Zero difference, not merely within tolerance. `scripts/spike2_boundary_autograd.py`.
    This was the highest technical risk in the project and it is retired.
+2b. ~~**Layer boundary over the network.**~~ **PASSED 2026-08-21.** Stage A on one laptop, stage B on another, activation and gradient crossing a real Wi-Fi TCP socket. Bit-exact on identical hardware; 1.49e-08 divergence across AMD/Intel, which is hardware float rounding rather than a boundary defect. Boundary round trip 64.5 ms for a 65.5 KB activation. `scripts/spike2b_network_autograd.py`, results in `SPIKE2_RESULTS.md`.
 3. **Embedded runtime install.** Ship a Rust binary that fetches an isolated Python+PyTorch env and runs one training step, on a clean Windows machine. *Weeks.* Validates D4 end to end.
 4. **Hybrid topology on 4 devices.** 2 groups x 2 stages with DiLoCo sync between groups. Prove convergence before scaling.
