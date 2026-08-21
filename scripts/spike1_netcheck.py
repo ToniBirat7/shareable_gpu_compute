@@ -199,8 +199,22 @@ def run_client(server_ip: str) -> dict:
     result: dict = {"role": "client", "host": info, "server_ip": server_ip}
 
     same_subnet = _same_24(info["local_ip"], server_ip)
+    is_private = _is_private(server_ip)
     result["same_/24_subnet"] = same_subnet
+    result["target_is_private_ip"] = is_private
     print(f"  same /24 subnet: {same_subnet}")
+    if not is_private:
+        print()
+        print("  " + "!" * 58)
+        print("  WARNING: the target is a PUBLIC internet address, not a local peer.")
+        print("  Spike 1 measures whether two machines on the SAME Wi-Fi can reach")
+        print("  each other. A result against a public host does not answer that,")
+        print("  and must not be recorded as an AP-isolation finding.")
+        print("  Use your friend's local address instead (192.168.x.x / 10.x.x.x).")
+        print("  " + "!" * 58)
+    elif not same_subnet:
+        print("  NOTE: private address but a different /24. Confirm you are both on")
+        print("        the same SSID and not on a guest network or hotspot.")
     print()
 
     # ---- 1. TCP reachability: THE question ----
@@ -217,9 +231,19 @@ def run_client(server_ip: str) -> dict:
         result["tcp_connect_error"] = str(exc)
         print(f"        FAILED: {exc}")
         print()
-        print("  >>> Direct peer-to-peer is NOT possible on this network.")
-        print("  >>> This is the AP / client-isolation case. It is a real result,")
-        print("  >>> not a broken test: it makes the relay path (D8) mandatory.")
+        print("  Could not connect. There are FOUR causes and they are NOT equivalent.")
+        print("  Rule them out in this order before concluding anything:")
+        print()
+        print("    1. No server running on the target. Most common by far.")
+        print("       On the other machine: python3 spike1_netcheck.py server")
+        print("       It must print 'SPIKE 1 - SERVER' and sit waiting.")
+        print("    2. Host firewall on the server machine dropping inbound.")
+        print("       Windows Defender does this silently. See docs/SPIKE1_RUNBOOK.md.")
+        print("    3. Target is not on your local network (see the subnet warning above).")
+        print("    4. AP / client isolation - the network blocks peer traffic.")
+        print()
+        print("  >>> Only conclude (4) after the SAME test fails in BOTH directions")
+        print("  >>> with a confirmed-running server and the firewall allowed.")
         _udp_probe(server_ip, result)
         _broadcast_probe(result)
         _write(result, "client")
@@ -379,6 +403,18 @@ def _broadcast_probe(result: dict) -> None:
     print("                   -> check the SERVER window for '[broadcast] datagram from ...'")
 
 
+def _is_private(ip: str) -> bool:
+    """RFC1918 / loopback / link-local. Spike 1 is a local-network test."""
+    try:
+        o = [int(x) for x in ip.split(".")]
+    except Exception:
+        return False
+    if len(o) != 4:
+        return False
+    return (o[0] == 10 or o[0] == 127 or (o[0] == 172 and 16 <= o[1] <= 31)
+            or (o[0] == 192 and o[1] == 168) or (o[0] == 169 and o[1] == 254))
+
+
 def _same_24(a: str, b: str) -> bool:
     try:
         return a.rsplit(".", 1)[0] == b.rsplit(".", 1)[0]
@@ -421,6 +457,14 @@ def main() -> None:
         pass
     if len(sys.argv) < 2 or sys.argv[1] not in ("server", "client"):
         print(__doc__)
+        print("ERROR: no mode given. This script does nothing without 'server' or 'client'.")
+        print()
+        print("  On the machine that HOSTS:    python3 spike1_netcheck.py server")
+        print("  On the machine that TESTS:    python3 spike1_netcheck.py client <ip>")
+        print()
+        print("  Note: piping over ssh ('python3 -') passes NO arguments, so it lands")
+        print("  here and exits without ever starting a server. Copy the file across")
+        print("  and run it with an explicit mode instead.")
         sys.exit(1)
     if sys.argv[1] == "server":
         run_server()
