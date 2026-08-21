@@ -30,6 +30,7 @@ close to a single-process baseline that saw the same total data.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import multiprocessing as mp
 import socket
@@ -260,10 +261,8 @@ class Group:
 
     def shutdown(self):
         for s in range(self.nstages):
-            try:
+            with contextlib.suppress(OSError):
                 send(self.socks[s], {"op": "shutdown"})
-            except OSError:
-                pass
             self.socks[s].close()
         for p in self.procs:
             p.join(timeout=10)
@@ -306,7 +305,7 @@ def main() -> int:
     print(f"  torch {torch.__version__} | {a.groups} groups x {a.stages} stages "
           f"= {a.groups * a.stages} processes")
     print(f"  {LAYERS} layers, hidden {HIDDEN} | {a.steps} steps, outer sync every {a.sync}")
-    print(f"  each group trains on its OWN data shard (true data parallelism)")
+    print("  each group trains on its OWN data shard (true data parallelism)")
     print()
 
     print("[1/3] single-process baseline over the same total data")

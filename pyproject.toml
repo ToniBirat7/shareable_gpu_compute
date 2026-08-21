@@ -1,7 +1,7 @@
 [project]
 name = "dscp"
 version = "0.1.0"
-description = "Decentralized Shareable Compute Protocol — distributed LLM inference on consumer GPUs"
+description = "Decentralized Shareable Compute Protocol - distributed LoRA fine-tuning on consumer GPUs"
 requires-python = ">=3.11"
 readme = "README.md"
 license = { text = "MIT" }

@@ -28,6 +28,7 @@ CUDA backward is non-deterministic at ~1e-6, which would mask a real bug.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import socket
 import struct
@@ -272,10 +273,8 @@ def compare(ref: dict, got: dict) -> bool:
 
 
 def main() -> int:
-    try:
+    with contextlib.suppress(Exception):
         sys.stdout.reconfigure(line_buffering=True)
-    except Exception:
-        pass
     # DSCP_THREADS=1 pins both sides to a single thread. Float addition is not
     # associative, so differing thread counts produce different reduction trees
     # and therefore different rounding. Pinning isolates that from genuine

@@ -24,6 +24,7 @@ Writes spike1-result-<role>.json next to itself. Send both files back.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import platform
 import socket
@@ -124,17 +125,15 @@ def run_server() -> dict:
                         break
                     if counter_name == "udp":
                         udp_seen += 1
-                        try:
+                        with contextlib.suppress(OSError):
                             s.sendto(b"pong" + data[4:], addr)
-                        except OSError:
-                            pass
                     else:
                         bcast_seen += 1
                         print(f"  [broadcast] datagram from {addr[0]}")
 
             try:
                 conn, addr = tcp.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
 
             print(f"  [tcp] connection from {addr[0]}:{addr[1]}")
@@ -154,7 +153,9 @@ def run_server() -> dict:
     finally:
         result["udp_datagrams_received"] = udp_seen
         result["broadcast_datagrams_received"] = bcast_seen
-        tcp.close(); udp.close(); bcast.close()
+        tcp.close()
+        udp.close()
+        bcast.close()
     return result
 
 
@@ -363,7 +364,7 @@ def _udp_probe(server_ip: str, result: dict) -> None:
         try:
             s.recvfrom(2048)
             got += 1
-        except (socket.timeout, OSError):
+        except (TimeoutError, OSError):
             break
     s.close()
     result["udp_sent"] = 20
@@ -437,7 +438,7 @@ def _summarise(r: dict) -> None:
     if tp:
         up = tp["upload_MBps"]
         print(f"  33.6 MB activation      : {tp['upload_s']:.2f} s up ({up:.1f} MB/s)")
-        print(f"  Doc estimate was 0.67 s at ~400 Mbps effective.")
+        print("  Doc estimate was 0.67 s at ~400 Mbps effective.")
         print(f"    -> {'FASTER than' if tp['upload_s'] < 0.67 else 'SLOWER than'} the planning assumption.")
     print()
     print("  Send both spike1-result-*.json files back for analysis.")
@@ -451,10 +452,9 @@ def _write(result: dict, role: str) -> None:
 
 
 def main() -> None:
-    try:  # unbuffered output: the server operator must see events as they happen
+    # unbuffered output: the server operator must see events as they happen
+    with contextlib.suppress(Exception):
         sys.stdout.reconfigure(line_buffering=True)
-    except Exception:
-        pass
     if len(sys.argv) < 2 or sys.argv[1] not in ("server", "client"):
         print(__doc__)
         print("ERROR: no mode given. This script does nothing without 'server' or 'client'.")

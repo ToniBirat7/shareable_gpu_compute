@@ -34,7 +34,7 @@ Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
 
 ## Commands (Python orchestrator)
 - Tests: `docker compose run --rm -v "$(pwd)/daemon:/app/daemon:ro" -v "$(pwd)/tests:/app/tests:ro" test uv run pytest tests/ -q`
-- Lint / types: same wrapper with `uv run ruff check daemon/ tests/` / `uv run mypy daemon/`
+- Lint / types: same wrapper with `uv run ruff check daemon/ tests/ scripts/` / `uv run mypy daemon/`
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/bootstrap-maddr.sh && docker compose up daemon-peer`
 

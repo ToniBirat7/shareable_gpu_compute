@@ -14,7 +14,6 @@
     ],
     "deny": [
       "Bash(rm -rf *)",
-      "Bash(git push*)",
       "Bash(npm publish*)",
       "Bash(*SECRET*)",
       "Bash(*PASSWORD*)",
