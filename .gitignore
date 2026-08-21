@@ -46,3 +46,6 @@ graphify-out/
 
 # Spike results (local measurements, not source)
 spike1-result-*.json
+
+# Rust worker build artifacts (target dir lives on the external HDD)
+worker/target/

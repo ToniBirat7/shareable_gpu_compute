@@ -1,0 +1,324 @@
+//! Spike 3: the native supervisor from D4.
+//!
+//! Validates the half of the architecture that is not PyTorch: a single native
+//! binary that provisions an isolated Python runtime, launches the trainer as a
+//! child process, talks to it over a local socket, and supervises its lifetime.
+//!
+//! The split exists because D1 chose PyTorch (llama.cpp cannot train) while D10
+//! wants a one-click install. Rust owns everything facing the network and the
+//! OS; Python owns only the training step. Untrusted tensors from peers are
+//! framed and length-checked here, in a memory-safe language, before anything
+//! reaches the interpreter.
+//!
+//!   dscp-worker doctor      what is on this machine, and can we run
+//!   dscp-worker provision   ensure the embedded runtime exists
+//!   dscp-worker run         provision, launch the trainer, run one step
+//!
+//! Paths default to the external HDD so the system disk stays free; override
+//! with DSCP_HOME.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const DEFAULT_HOME: &str = "/run/media/tonibirat/TOSHIBA_EXT/dscp";
+const IPC_PORT: u16 = 47610;
+
+fn home() -> PathBuf {
+    std::env::var("DSCP_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(DEFAULT_HOME))
+}
+
+fn python_path() -> PathBuf {
+    home().join("runtime/py312/bin/python3.12")
+}
+
+// ───────────────────────── doctor ─────────────────────────
+
+/// Everything that can stop this machine from participating, checked up front
+/// and reported in one place rather than failing later in the middle of a job.
+struct Diagnosis {
+    ok: bool,
+}
+
+fn doctor() -> Diagnosis {
+    println!("=== dscp-worker doctor ===");
+    let h = home();
+    println!("  DSCP_HOME        : {}", h.display());
+
+    let mut ok = true;
+
+    // 1. storage present and writable
+    match std::fs::create_dir_all(&h).and_then(|_| {
+        let probe = h.join(".write_probe");
+        std::fs::write(&probe, b"x")?;
+        std::fs::remove_file(&probe)
+    }) {
+        Ok(_) => println!("  storage writable : yes"),
+        Err(e) => {
+            println!("  storage writable : NO ({e})");
+            ok = false;
+        }
+    }
+
+    // 2. symlink support. Standard venvs and uv both require it, so a runtime
+    //    cannot be built in place here. We ship a relocatable interpreter
+    //    instead, which is why this is a warning and not a failure.
+    let link = h.join(".link_probe");
+    let _ = std::fs::remove_file(&link);
+    match std::os::unix::fs::symlink("/tmp", &link) {
+        Ok(_) => {
+            println!("  symlinks         : yes");
+            let _ = std::fs::remove_file(&link);
+        }
+        Err(_) => println!(
+            "  symlinks         : NO (filesystem limitation)\n\
+             \x20                     -> standard venv and `uv venv` cannot be used here.\n\
+             \x20                     -> relocatable interpreter is used instead. This is handled."
+        ),
+    }
+
+    // 3. embedded runtime
+    let py = python_path();
+    if py.exists() {
+        match Command::new(&py).arg("--version").output() {
+            Ok(o) => println!(
+                "  python runtime   : {}",
+                String::from_utf8_lossy(&o.stdout).trim()
+            ),
+            Err(e) => {
+                println!("  python runtime   : present but not executable ({e})");
+                ok = false;
+            }
+        }
+        let has_torch = Command::new(&py)
+            .args(["-c", "import torch;print(torch.__version__)"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        match has_torch {
+            Some(v) => println!("  torch            : {v}"),
+            None => println!("  torch            : NOT INSTALLED (run `provision`)"),
+        }
+    } else {
+        println!("  python runtime   : NOT PROVISIONED (run `provision`)");
+    }
+
+    // 4. GPU. Absence is not fatal: CPU is a valid, if slow, contribution, and
+    //    per D4 the kernel driver cannot be auto-installed by anyone.
+    match Command::new("nvidia-smi")
+        .args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"])
+        .output()
+    {
+        Ok(o) if o.status.success() => {
+            let s = String::from_utf8_lossy(&o.stdout);
+            println!("  gpu              : {}", s.trim());
+        }
+        _ => println!(
+            "  gpu              : none detected (CPU-only contribution is still valid)"
+        ),
+    }
+
+    println!("  verdict          : {}", if ok { "READY" } else { "BLOCKED" });
+    Diagnosis { ok }
+}
+
+// ─────────────────────── provisioning ───────────────────────
+
+fn provision() -> Result<(), String> {
+    let py = python_path();
+    if !py.exists() {
+        return Err(format!(
+            "no interpreter at {}\n\
+             The supervisor ships a relocatable interpreter; it is not built in place, \
+             because this filesystem has no symlink support.",
+            py.display()
+        ));
+    }
+    let torch_ok = Command::new(&py)
+        .args(["-c", "import torch"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if torch_ok {
+        println!("  runtime already provisioned");
+        return Ok(());
+    }
+    println!("  installing torch into the embedded runtime (staged, cached on HDD)...");
+    let status = Command::new(&py)
+        .args([
+            "-m", "pip", "install", "--no-warn-script-location",
+            "torch", "--index-url", "https://download.pytorch.org/whl/cpu",
+        ])
+        .env("PIP_CACHE_DIR", home().join("pip-cache"))
+        .status()
+        .map_err(|e| format!("pip failed to start: {e}"))?;
+    if !status.success() {
+        return Err("pip install failed".into());
+    }
+    Ok(())
+}
+
+// ─────────────────── supervised trainer ───────────────────
+
+/// Length-prefixed framing, identical in shape to the peer wire format in
+/// spike2b. Every read is bounded, so a malformed or hostile length cannot make
+/// the supervisor allocate without limit.
+const MAX_FRAME: u64 = 256 * 1024 * 1024;
+
+fn send_frame(s: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
+    s.write_all(&(payload.len() as u64).to_be_bytes())?;
+    s.write_all(payload)?;
+    s.flush()
+}
+
+fn recv_frame(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut len = [0u8; 8];
+    s.read_exact(&mut len)?;
+    let n = u64::from_be_bytes(len);
+    if n > MAX_FRAME {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("frame of {n} bytes exceeds the {MAX_FRAME} limit"),
+        ));
+    }
+    let mut buf = vec![0u8; n as usize];
+    s.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+struct Trainer {
+    child: Child,
+}
+
+impl Trainer {
+    fn spawn(script: &Path) -> Result<Self, String> {
+        let child = Command::new(python_path())
+            .arg("-u")
+            .arg(script)
+            .arg(IPC_PORT.to_string())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not start trainer: {e}"))?;
+        Ok(Trainer { child })
+    }
+}
+
+impl Drop for Trainer {
+    /// The supervisor owns the child's lifetime. If we exit for any reason the
+    /// trainer must not be left holding VRAM.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn run() -> Result<(), String> {
+    let d = doctor();
+    if !d.ok {
+        return Err("machine is not ready; see doctor output above".into());
+    }
+    println!();
+    provision()?;
+    println!();
+
+    let script = std::env::current_dir()
+        .map_err(|e| e.to_string())?
+        .join("worker/trainer.py");
+    if !script.exists() {
+        return Err(format!("trainer not found at {}", script.display()));
+    }
+
+    // Listen before spawning, so the child never races a missing socket.
+    let listener = TcpListener::bind(("127.0.0.1", IPC_PORT))
+        .map_err(|e| format!("could not bind IPC port {IPC_PORT}: {e}"))?;
+    listener
+        .set_nonblocking(false)
+        .map_err(|e| e.to_string())?;
+
+    println!("=== supervising trainer ===");
+    let t0 = Instant::now();
+    let mut trainer = Trainer::spawn(&script)?;
+
+    // Drain the child's stderr on a thread so a full pipe can never deadlock it.
+    if let Some(err) = trainer.child.stderr.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                if !line.contains("UserWarning") && !line.contains("_conversion_method") {
+                    eprintln!("  [trainer] {line}");
+                }
+            }
+        });
+    }
+    if let Some(out) = trainer.child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                println!("  [trainer] {line}");
+            }
+        });
+    }
+
+    let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+    sock.set_read_timeout(Some(Duration::from_secs(180)))
+        .map_err(|e| e.to_string())?;
+    println!("  trainer connected in {:?}", t0.elapsed());
+
+    // One training step, requested by the supervisor and executed by Python.
+    let req = serde_json::json!({ "op": "train_step", "layers": 4, "hidden": 256 });
+    send_frame(&mut sock, req.to_string().as_bytes()).map_err(|e| format!("send: {e}"))?;
+
+    let raw = recv_frame(&mut sock).map_err(|e| format!("recv: {e}"))?;
+    let resp: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|e| format!("bad response: {e}"))?;
+
+    println!();
+    println!("=== result ===");
+    println!("  loss           : {}", resp["loss"]);
+    println!("  grad_norm      : {}", resp["grad_norm"]);
+    println!("  params         : {}", resp["params"]);
+    println!("  torch          : {}", resp["torch"]);
+    println!("  device         : {}", resp["device"]);
+    println!("  step wall time : {} ms", resp["step_ms"]);
+
+    send_frame(&mut sock, b"{\"op\":\"shutdown\"}").ok();
+    let code = trainer.child.wait().map_err(|e| e.to_string())?;
+    println!("  trainer exited : {code}");
+    println!("  total elapsed  : {:?}", t0.elapsed());
+
+    let ok = resp["loss"].as_f64().is_some_and(|v| v.is_finite())
+        && resp["grad_norm"].as_f64().is_some_and(|v| v > 0.0);
+    if !ok {
+        return Err("trainer returned a non-finite loss or a zero gradient".into());
+    }
+    Ok(())
+}
+
+fn main() {
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    let result = match arg.as_str() {
+        "doctor" => {
+            doctor();
+            Ok(())
+        }
+        "provision" => provision(),
+        "run" => run(),
+        _ => {
+            eprintln!("usage: dscp-worker <doctor|provision|run>");
+            std::process::exit(2);
+        }
+    };
+    match result {
+        Ok(()) => {
+            println!("\nPASS");
+        }
+        Err(e) => {
+            eprintln!("\nFAIL: {e}");
+            std::process::exit(1);
+        }
+    }
+}

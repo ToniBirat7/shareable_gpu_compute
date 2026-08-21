@@ -1,0 +1,4 @@
+# Build artifacts live on the external HDD to keep the system disk free.
+# CARGO_HOME is set by scripts/worker-env.sh (config.toml cannot set it).
+[build]
+target-dir = "/run/media/tonibirat/TOSHIBA_EXT/dscp/target"
