@@ -36,6 +36,53 @@ fn python_path() -> PathBuf {
     home().join("runtime/py312/bin/python3.12")
 }
 
+// ─────────────────── CUDA wheel selection ───────────────────
+
+/// The NVIDIA driver version, as reported by the kernel module.
+fn driver_version() -> Option<f64> {
+    let out = Command::new("nvidia-smi")
+        .args(["--query-gpu=driver_version", "--format=csv,noheader"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    let first = s.lines().next()?.trim();
+    // "610.57.04" -> 610.57
+    let mut it = first.split('.');
+    let major = it.next()?;
+    let minor = it.next().unwrap_or("0");
+    format!("{major}.{minor}").parse().ok()
+}
+
+/// Which PyTorch wheel index this machine can actually use.
+///
+/// CUDA 12.x has minor-version compatibility, so one cu126 build covers every
+/// driver from 525 onwards. Picking a single index for the whole pool keeps all
+/// peers on the same torch build, which matters more than matching each
+/// machine's exact CUDA version: peers exchange raw tensors, and identical
+/// kernels keep the numerical tolerance in D14 tight.
+fn torch_index() -> (String, String) {
+    if let Ok(custom) = std::env::var("DSCP_TORCH_INDEX") {
+        return (custom, "DSCP_TORCH_INDEX override".into());
+    }
+    match driver_version() {
+        Some(v) if v >= 525.60 => (
+            "https://download.pytorch.org/whl/cu126".into(),
+            format!("driver {v} supports CUDA 12.x"),
+        ),
+        Some(v) => (
+            "https://download.pytorch.org/whl/cpu".into(),
+            format!("driver {v} is older than 525.60; update it to contribute GPU"),
+        ),
+        None => (
+            "https://download.pytorch.org/whl/cpu".into(),
+            "no NVIDIA driver detected".into(),
+        ),
+    }
+}
+
 // ───────────────────────── doctor ─────────────────────────
 
 /// Everything that can stop this machine from participating, checked up front
@@ -101,7 +148,31 @@ fn doctor() -> Diagnosis {
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
         match has_torch {
-            Some(v) => println!("  torch            : {v}"),
+            Some(v) => {
+                println!("  torch            : {v}");
+                // A CPU wheel on a CUDA machine imports cleanly and then
+                // silently trains on the CPU, so ask torch directly.
+                let cuda = Command::new(&py)
+                    .args([
+                        "-c",
+                        "import torch;print(torch.cuda.is_available(), \
+                         torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')",
+                    ])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_else(|| "False".into());
+                if cuda.starts_with("True") {
+                    println!("  torch cuda       : yes {}", cuda.trim_start_matches("True"));
+                } else {
+                    println!(
+                        "  torch cuda       : NO -> this build trains on the CPU.\n\
+                         \x20                     -> reinstall with `provision` if a GPU is present."
+                    );
+                    ok = false;
+                }
+            }
             None => println!("  torch            : NOT INSTALLED (run `provision`)"),
         }
     } else {
@@ -117,6 +188,11 @@ fn doctor() -> Diagnosis {
         Ok(o) if o.status.success() => {
             let s = String::from_utf8_lossy(&o.stdout);
             println!("  gpu              : {}", s.trim());
+            if let Some(v) = driver_version() {
+                println!("  nvidia driver    : {v}");
+            }
+            let (idx, why) = torch_index();
+            println!("  wheel index      : {idx}\n\x20                     ({why})");
         }
         _ => println!(
             "  gpu              : none detected (CPU-only contribution is still valid)"
@@ -139,26 +215,76 @@ fn provision() -> Result<(), String> {
             py.display()
         ));
     }
-    let torch_ok = Command::new(&py)
-        .args(["-c", "import torch"])
+    let (index, why) = torch_index();
+    let want_gpu = index.ends_with("cu126");
+
+    // "import torch" succeeding is not enough. A CPU wheel on a CUDA machine
+    // imports cleanly and then trains an order of magnitude slower without
+    // saying so, so a runtime that cannot see the GPU counts as unprovisioned.
+    let probe = if want_gpu {
+        "import torch,transformers;assert torch.cuda.is_available()"
+    } else {
+        "import torch,transformers"
+    };
+    let ready = Command::new(&py)
+        .args(["-c", probe])
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if torch_ok {
+    if ready {
         println!("  runtime already provisioned");
         return Ok(());
     }
-    println!("  installing torch into the embedded runtime (staged, cached on HDD)...");
+
+    // pip unpacks each wheel before installing it, and the CUDA wheel set is
+    // several gigabytes. The default /tmp is tmpfs on most Linux desktops, so
+    // leaving TMPDIR alone spends that in RAM and can trip an OOM killer
+    // mid-install. Stage it next to the cache instead.
+    let tmp = home().join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+
+    println!("  torch from {index}\n    ({why})");
     let status = Command::new(&py)
         .args([
-            "-m", "pip", "install", "--no-warn-script-location",
-            "torch", "--index-url", "https://download.pytorch.org/whl/cpu",
+            "-m", "pip", "install", "--no-warn-script-location", "--no-input",
+            "torch", "--index-url", &index,
         ])
         .env("PIP_CACHE_DIR", home().join("pip-cache"))
+        .env("TMPDIR", &tmp)
         .status()
         .map_err(|e| format!("pip failed to start: {e}"))?;
     if !status.success() {
-        return Err("pip install failed".into());
+        return Err("pip install of torch failed".into());
+    }
+
+    // transformers comes from PyPI, not the torch index, which carries only the
+    // torch stack.
+    println!("  installing transformers...");
+    let status = Command::new(&py)
+        .args([
+            "-m", "pip", "install", "--no-warn-script-location", "--no-input",
+            "transformers", "safetensors",
+        ])
+        .env("PIP_CACHE_DIR", home().join("pip-cache"))
+        .env("TMPDIR", &tmp)
+        .status()
+        .map_err(|e| format!("pip failed to start: {e}"))?;
+    if !status.success() {
+        return Err("pip install of transformers failed".into());
+    }
+
+    if want_gpu {
+        let sees_gpu = Command::new(&py)
+            .args(["-c", "import torch;assert torch.cuda.is_available()"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !sees_gpu {
+            return Err(
+                "torch installed but cannot see the GPU. The driver is present, so this is \
+                 usually a CPU wheel left over from an earlier install.".into(),
+            );
+        }
     }
     Ok(())
 }
