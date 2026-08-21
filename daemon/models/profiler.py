@@ -1,0 +1,214 @@
+"""Build a `ModelProfile` from a HuggingFace `config.json`.
+
+The topology solver needs per-layer costs, and `config.json` is a few kilobytes,
+so a model can be planned without downloading any weights.
+
+Only four properties actually affect where a model can be cut (D19). Everything
+else in a config - attention variant, RoPE flavour, norm placement, activation -
+is internal to a block and invisible to the splitter:
+
+  1. tied embeddings      one tensor needed at both ends of the pipeline
+  2. MoE layers           indivisible, and far heavier than a dense layer
+  3. non-uniform layers   Gemma 3 interleaves local and global attention, so
+                          per-layer KV footprints differ within one model
+  4. non-block modules    the embedding table alone can be gigabytes
+
+`profile_config` refuses anything it cannot account for rather than guessing.
+A wrong profile produces a wrong split, which produces wrong gradients; a
+refusal is merely inconvenient.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from daemon.scheduler.topology import ModelProfile
+
+# Architectures whose blocks form a uniform ModuleList we can slice (D19 Tier A/B).
+SUPPORTED_MODEL_TYPES = frozenset(
+    {
+        "llama", "qwen2", "qwen3", "mistral", "gemma", "gemma2", "gemma3_text",
+        "phi3", "smollm", "starcoder2", "cohere", "olmo", "olmo2",
+        "mixtral", "qwen2_moe", "qwen3_moe", "deepseek_v2", "deepseek_v3",
+    }
+)
+
+DTYPE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 1, "nf4": 0.5, "4bit": 0.5}
+
+
+class ProfileError(ValueError):
+    """Raised when a config cannot be profiled. Never guess a profile."""
+
+
+def _text_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Multimodal configs (Gemma 3, Llava) nest the language model.
+
+    Returning the wrapper would give a config with no `num_hidden_layers`,
+    so this must happen before any field is read.
+    """
+    for key in ("text_config", "llm_config", "language_config"):
+        if isinstance(cfg.get(key), dict):
+            nested = dict(cfg[key])
+            # Some fields live only on the wrapper. Inherit them rather than
+            # losing them, but let the nested value win where both exist.
+            for inherited in ("tie_word_embeddings", "torch_dtype"):
+                if inherited not in nested and inherited in cfg:
+                    nested[inherited] = cfg[inherited]
+            return nested
+    return cfg
+
+
+def _require(cfg: dict[str, Any], key: str) -> int:
+    v = cfg.get(key)
+    if not isinstance(v, int):
+        raise ProfileError(f"config is missing required integer field {key!r}")
+    return v
+
+
+def _head_dim(cfg: dict[str, Any], hidden: int, heads: int) -> int:
+    """Gemma 3 sets head_dim explicitly and it is NOT hidden/heads.
+
+    Gemma-3-4B has hidden 2560 with 8 heads but head_dim 256, so deriving it
+    would understate attention parameters by 20%.
+    """
+    hd = cfg.get("head_dim")
+    if isinstance(hd, int) and hd > 0:
+        return hd
+    if heads <= 0:
+        raise ProfileError("num_attention_heads must be positive")
+    return hidden // heads
+
+
+def _moe_fields(cfg: dict[str, Any]) -> tuple[int, int]:
+    """Return (num_experts, expert_intermediate). (0, 0) for a dense model."""
+    for k in ("num_local_experts", "num_experts", "n_routed_experts"):
+        n = cfg.get(k)
+        if isinstance(n, int) and n > 1:
+            inter = cfg.get("moe_intermediate_size") or cfg.get("intermediate_size")
+            if not isinstance(inter, int):
+                raise ProfileError(f"MoE config has {k}={n} but no usable intermediate size")
+            return n, inter
+    return 0, 0
+
+
+def _sliding_layers(cfg: dict[str, Any], n_layers: int) -> frozenset[int]:
+    """Indices of layers using sliding-window rather than global attention.
+
+    Gemma 3 interleaves 5 local layers per global layer via
+    `sliding_window_pattern`. HF marks a layer sliding when
+    `(idx + 1) % pattern != 0`, so every `pattern`-th layer is global.
+    This does not change where we can cut, but it changes per-layer KV cost,
+    which the memory-weighted assignment depends on.
+    """
+    window = cfg.get("sliding_window")
+    if not isinstance(window, int) or window <= 0:
+        return frozenset()
+    pattern = cfg.get("sliding_window_pattern") or cfg.get("layer_types")
+    if isinstance(pattern, int) and pattern > 1:
+        return frozenset(i for i in range(n_layers) if (i + 1) % pattern != 0)
+    if isinstance(pattern, list):
+        return frozenset(
+            i for i, t in enumerate(pattern) if isinstance(t, str) and "sliding" in t
+        )
+    # A window with no pattern means every layer slides (Mistral-style).
+    return frozenset(range(n_layers))
+
+
+def profile_config(
+    cfg: dict[str, Any],
+    *,
+    name: str = "",
+    dtype: str = "bfloat16",
+    seq_len: int = 2048,
+) -> ModelProfile:
+    """Turn a parsed `config.json` into a `ModelProfile`.
+
+    `dtype` is the *stored* weight precision: pass "nf4" or "4bit" for a
+    quantised base, which is the D2 default.
+    """
+    cfg = _text_config(cfg)
+
+    mtype = cfg.get("model_type", "")
+    if mtype and mtype not in SUPPORTED_MODEL_TYPES:
+        raise ProfileError(
+            f"model_type {mtype!r} is not a known uniform-block architecture. "
+            f"Profile it explicitly before splitting; guessing would risk a "
+            f"wrong split and therefore wrong gradients."
+        )
+
+    if dtype not in DTYPE_BYTES:
+        raise ProfileError(f"unknown dtype {dtype!r}; expected one of {sorted(DTYPE_BYTES)}")
+    wb = DTYPE_BYTES[dtype]
+
+    layers = _require(cfg, "num_hidden_layers")
+    hidden = _require(cfg, "hidden_size")
+    heads = _require(cfg, "num_attention_heads")
+    vocab = _require(cfg, "vocab_size")
+    kv_heads = cfg.get("num_key_value_heads")
+    if not isinstance(kv_heads, int) or kv_heads <= 0:
+        kv_heads = heads  # pre-GQA models
+    inter = cfg.get("intermediate_size")
+    if not isinstance(inter, int):
+        raise ProfileError("config is missing intermediate_size")
+
+    hd = _head_dim(cfg, hidden, heads)
+    n_experts, expert_inter = _moe_fields(cfg)
+    sliding = _sliding_layers(cfg, layers)
+    window = cfg.get("sliding_window") if sliding else None
+
+    # attention block: q, k, v, o. GQA shrinks k and v only.
+    attn_params = hidden * (heads * hd) + 2 * hidden * (kv_heads * hd) + (heads * hd) * hidden
+    dense_mlp = 3 * hidden * inter          # gate, up, down
+    moe_mlp = n_experts * 3 * hidden * expert_inter + hidden * n_experts if n_experts else 0
+    norms = 2 * hidden
+
+    per_layer_bytes: list[int] = []
+    per_layer_kv_bytes: list[int] = []
+    for i in range(layers):
+        mlp = moe_mlp if n_experts else dense_mlp
+        per_layer_bytes.append(int((attn_params + mlp + norms) * wb))
+        # KV cache is always held at runtime precision, never quantised to nf4.
+        eff_seq = min(seq_len, window) if (i in sliding and isinstance(window, int)) else seq_len
+        per_layer_kv_bytes.append(2 * eff_seq * kv_heads * hd * 2)
+
+    # HF's PretrainedConfig defaults tie_word_embeddings to True, and several
+    # architectures (Gemma 3 among them) omit the field entirely. Defaulting to
+    # False here silently added a whole duplicate embedding table - 671M params
+    # for Gemma-3-4B, a 15% overcount that would mis-size the tail stage.
+    tied = bool(cfg.get("tie_word_embeddings", True))
+    embedding_bytes = int(vocab * hidden * wb)
+    lm_head_bytes = 0 if tied else int(vocab * hidden * wb)
+
+    return ModelProfile(
+        name=name or cfg.get("_name_or_path", "") or mtype or "unknown",
+        hidden_size=hidden,
+        per_layer_bytes=tuple(per_layer_bytes),
+        per_layer_kv_bytes=tuple(per_layer_kv_bytes),
+        embedding_bytes=embedding_bytes,
+        lm_head_bytes=lm_head_bytes,
+        tie_word_embeddings=tied,
+        moe_layer_indices=frozenset(range(layers)) if n_experts else frozenset(),
+    )
+
+
+def profile_file(path: str | Path, **kw: Any) -> ModelProfile:
+    p = Path(path)
+    try:
+        cfg = json.loads(p.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ProfileError(f"could not read {p}: {exc}") from exc
+    kw.setdefault("name", p.stem)
+    return profile_config(cfg, **kw)
+
+
+def estimate_parameters(profile: ModelProfile, dtype: str = "bfloat16") -> int:
+    """Recover an approximate parameter count from a profile.
+
+    Useful as a sanity check: a profile whose implied parameter count is far
+    from the model's advertised size means a field was misread.
+    """
+    wb = DTYPE_BYTES[dtype]
+    weight_bytes = sum(profile.per_layer_bytes) + profile.embedding_bytes + profile.lm_head_bytes
+    return int(weight_bytes / wb)
