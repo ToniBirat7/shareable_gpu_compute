@@ -24,6 +24,7 @@ Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
 | `docs/SPIKE1_RUNBOOK.md` | Network reality check: how to run it, what results mean |
 | `docs/SPIKE1_RESULTS.md` | Measured Wi-Fi numbers; why D6 was revised |
 | `docs/SPIKE2_RESULTS.md` | Boundary autograd proven exact; why D14 was revised |
+| `docs/SPIKE3_RESULTS.md` | Rust supervisor + embedded runtime; filesystem constraints |
 | `docs/FEASIBILITY_REALITY_CHECK.md` | What is physically possible; memory + bandwidth math |
 | `docs/PRIOR_ART.md` | What to adopt from Petals/exo/prima.cpp/DiLoCo/DeMo/rCUDA |
 | `docs/NETWORKING.md` | QUIC vs TCP, AP isolation, connectivity |

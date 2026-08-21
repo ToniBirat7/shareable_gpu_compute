@@ -87,6 +87,7 @@ alternative rejected and why. The load-bearing ones:
 | [`docs/SPIKE1_RUNBOOK.md`](docs/SPIKE1_RUNBOOK.md) | Spike 1: network reality check, how to run it and read it |
 | [`docs/SPIKE1_RESULTS.md`](docs/SPIKE1_RESULTS.md) | Spike 1 measured results and what they changed |
 | [`docs/SPIKE2_RESULTS.md`](docs/SPIKE2_RESULTS.md) | Spike 2/2b: boundary autograd proven bit-exact |
+| [`docs/SPIKE3_RESULTS.md`](docs/SPIKE3_RESULTS.md) | Spike 3: Rust supervisor + embedded PyTorch runtime |
 | [`docs/PRIOR_ART.md`](docs/PRIOR_ART.md) | What to adopt from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
 | [`docs/NETWORKING.md`](docs/NETWORKING.md) | QUIC vs TCP, campus AP isolation, connectivity |
 | [`docs/DISTRIBUTION_STRATEGY.md`](docs/DISTRIBUTION_STRATEGY.md) | Packaging, code signing, onboarding friction |
