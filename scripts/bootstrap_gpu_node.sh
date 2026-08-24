@@ -53,8 +53,20 @@ export TMPDIR="$DSCP_HOME/tmp"
 export PIP_CACHE_DIR="$DSCP_HOME/pip-cache"
 
 if [ ! -x "$PY" ]; then
-  BASE_PY=$(command -v python3.12 || command -v python3)
-  echo "  creating from $BASE_PY ($("$BASE_PY" --version))"
+  # Not just "python3". A machine's default can be newer than the torch wheels:
+  # this was found on an Arch box whose python3 is 3.14 while the pool runs
+  # 3.12. Preference order is closest-to-the-pool first, then descending.
+  # CPython versions do not have to match across nodes; the torch version does,
+  # because that is what fixes the CUDA kernels.
+  BASE_PY=""
+  for cand in python3.12 python3.13 python3.11 python3.10 python3.14 python3; do
+    if command -v "$cand" >/dev/null 2>&1; then BASE_PY=$(command -v "$cand"); break; fi
+  done
+  if [ -z "$BASE_PY" ]; then
+    echo "  no python3 found at all"
+    exit 1
+  fi
+  echo "  creating from $BASE_PY ($("$BASE_PY" --version 2>&1))"
   if ! "$BASE_PY" -m venv "$VENV" 2>/dev/null; then
     echo "  venv creation failed. This is the Spike 3 filesystem case: venv needs"
     echo "  symlinks and NTFS/exFAT do not have them. Put DSCP_HOME on a native"
