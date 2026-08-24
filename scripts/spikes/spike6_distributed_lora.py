@@ -48,7 +48,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
 from daemon.models.boundary import (  # noqa: E402

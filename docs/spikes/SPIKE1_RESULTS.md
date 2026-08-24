@@ -1,4 +1,4 @@
-# Spike 1 Results — 2026-08-21, "Nepa works" Wi-Fi
+# Spike 1 Results - 2026-08-21, "Nepa works" Wi-Fi
 
 Two Linux laptops, same SSID, measured in both directions.
 Raw tool: `scripts/spike1_netcheck.py`.
@@ -18,7 +18,7 @@ Raw tool: `scripts/spike1_netcheck.py`.
 |---|---|
 | Direct TCP peer-to-peer | **YES**, both directions |
 | UDP (QUIC precondition) | **YES**, 20/20 replies both directions |
-| UDP broadcast | **Received** — `[broadcast] datagram from 192.168.10.22` |
+| UDP broadcast | **Received** - `[broadcast] datagram from 192.168.10.22` |
 | ICMP / ARP | Works; ARP resolves to the peer's MAC on `wlan0` |
 | AP / client isolation | **None on this network** |
 
@@ -36,7 +36,7 @@ what distinguishes the two, since client isolation blocks layer-2 forwarding and
 | | A → B | B → A |
 |---|---|---|
 | p50 | 3.32 ms | 3.5 ms |
-| p95 | 14.24 ms | — |
+| p95 | 14.24 ms | - |
 | p99 | 31.62 ms | 18.6 ms |
 | max | 74.72 ms | 22.5 ms |
 | **jitter ratio (max/p50)** | **22.5x** | **6.5x** |
@@ -57,7 +57,7 @@ evict healthy nodes repeatedly, and each false eviction costs a real group drain
 ### The compute-to-communication margin collapsed
 
 `FEASIBILITY_REALITY_CHECK.md` §2 assumed ~400 Mbps effective, giving 0.67 s per 33.6 MB boundary
-against 4.10 s of compute on a 3060 laptop — a **6.1x** margin, and the basis for concluding
+against 4.10 s of compute on a 3060 laptop - a **6.1x** margin, and the basis for concluding
 "bandwidth is not your bottleneck."
 
 Measured:
@@ -82,7 +82,7 @@ The cause is **A's receive path**: 162 Mbit/s rx on a 40 MHz channel. B's upload
 what A can receive, not by what B can send. Achieved throughput lands at roughly 50-60% of the
 limiting PHY rate in both directions, which is normal for Wi-Fi.
 
-The two machines are also **on different 5 GHz channels — 5220 and 5785 MHz — so they are
+The two machines are also **on different 5 GHz channels - 5220 and 5785 MHz - so they are
 associated with different radios or different access points.** Traffic crosses two wireless hops
 plus whatever backhaul links them.
 

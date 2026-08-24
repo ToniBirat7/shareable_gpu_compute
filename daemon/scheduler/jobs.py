@@ -1,6 +1,6 @@
 """Job submission, admission and planning.
 
-Implements steps 1 to 3 of the lifecycle in `docs/ARCHITECTURE.md` §4: submit,
+Implements steps 1 to 3 of the lifecycle in `docs/design/ARCHITECTURE.md` §4: submit,
 admit, plan. Staging, running, outer sync and settlement are not here.
 
 The rule that shapes everything is D16. **A job is admitted against Tier 1

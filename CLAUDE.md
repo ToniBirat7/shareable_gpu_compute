@@ -1,7 +1,7 @@
-# DSCP — Decentralized Shareable Compute Protocol
+# DSCP - Decentralized Shareable Compute Protocol
 
 Pool a university department's idle GPUs (lab workstations + student laptops) for distributed
-LoRA fine-tuning. Nvidia first; Apple Silicon in v2. Start with `docs/REQUIREMENTS.md`, then
+LoRA fine-tuning. Nvidia first; Apple Silicon in v2. Start with `docs/design/REQUIREMENTS.md`, then
 `docs/DECISIONS.md`.
 
 ## Direction (current)
@@ -14,33 +14,16 @@ Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
 - Distribute at **layer boundaries**, never at the CUDA driver level (rCUDA rule).
 
 ## Key docs
-| File | Purpose |
-|---|---|
-| `docs/REQUIREMENTS.md` | What we are building, for whom, on whose hardware |
-| `docs/DECISIONS.md` | The 19 locked decisions and what each rejected |
-| `docs/ARCHITECTURE.md` | Technical specification |
-| `docs/RESEARCH_FINDINGS.md` | Engine survey, topology math, training bounds |
-| `docs/MODEL_SUPPORT.md` | Which architectures we split and why not the rest |
-| `docs/SPIKE1_RUNBOOK.md` | Network reality check: how to run it, what results mean |
-| `docs/SPIKE1_RESULTS.md` | Measured Wi-Fi numbers; why D6 was revised |
-| `docs/SPIKE2_RESULTS.md` | Boundary autograd proven exact; why D14 was revised |
-| `docs/SPIKE3_RESULTS.md` | Rust supervisor + embedded runtime; filesystem constraints |
-| `docs/SPIKE4_RESULTS.md` | Hybrid topology + DiLoCo convergence |
-| `docs/SPIKE5_RESULTS.md` | Real-weight slicing; the measured stage boundary contract |
-| `docs/SPIKE6_RESULTS.md` | Distributed LoRA; wire format, bytes per step, what the 2-node run adds |
-| `docs/PIPELINE.md` | Microbatching and 1F1B: what it buys, measured memory, the two shutdown bugs |
-| `docs/ORCHESTRATOR.md` | Worker heartbeats, phi-accrual health, job admission and planning |
-| `docs/FEASIBILITY_REALITY_CHECK.md` | What is physically possible; memory + bandwidth math |
-| `docs/PRIOR_ART.md` | What to adopt from Petals/exo/prima.cpp/DiLoCo/DeMo/rCUDA |
-| `docs/NETWORKING.md` | QUIC vs TCP, AP isolation, connectivity |
-| `docs/DISTRIBUTION_STRATEGY.md` | Packaging, signing, onboarding |
-| `docs/API.md`, `docs/GOTCHAS.md` | Existing Python orchestrator reference |
+**Start at [`docs/README.md`](docs/README.md)** - it indexes every document, maps how they relate,
+and says which to read for which question. Not duplicated here so the two cannot drift.
+
+`docs/DECISIONS.md` is the authority. If anything contradicts it, the other thing is stale.
 
 ## Commands (Python orchestrator)
-- Tests: `docker compose run --rm -v "$(pwd)/daemon:/app/daemon:ro" -v "$(pwd)/tests:/app/tests:ro" test uv run pytest tests/ -q`
-- Lint / types: same wrapper with `uv run ruff check daemon/ tests/ scripts/` / `uv run mypy daemon/`
+- Tests: `./scripts/ops/test.sh` (wraps the compose run with every mount the suite needs)
+- Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
-- 2-node: `docker compose up -d daemon-bootstrap && ./scripts/bootstrap-maddr.sh && docker compose up daemon-peer`
+- 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
 
 ## Gotchas
 - **Always mount `daemon/` and `tests/` when testing.** The Dockerfile bakes source at build time,

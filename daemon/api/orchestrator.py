@@ -1,6 +1,6 @@
 """Orchestrator endpoints: workers register and heartbeat, users submit jobs.
 
-Steps 1 to 3 of the lifecycle in `docs/ARCHITECTURE.md` §4. Not staging, running,
+Steps 1 to 3 of the lifecycle in `docs/design/ARCHITECTURE.md` §4. Not staging, running,
 outer sync or settlement, and deliberately not auth or credits: those are real
 requirements, and stubbing them here would make the surface look finished when
 the accounting behind it does not exist.

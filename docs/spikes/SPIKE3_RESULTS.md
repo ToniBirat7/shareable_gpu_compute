@@ -1,4 +1,4 @@
-# Spike 3 Results — Rust Supervisor + Embedded PyTorch Runtime
+# Spike 3 Results - Rust Supervisor + Embedded PyTorch Runtime
 
 **Question:** can one native binary provision an isolated Python runtime, supervise it, and run a
 training step, with no user setup? That is D4, and D10's one-click install depends on it.
@@ -55,9 +55,9 @@ The drive is `fuseblk` (exFAT; earlier drafts of this doc said NTFS). Execution 
 
 | Approach | Result |
 |---|---|
-| `python -m venv` | **fails** — creates `lib64 -> lib` regardless |
-| `python -m venv --copies` | **fails** — same, `--copies` does not cover it |
-| `uv venv` | **fails** — symlinks the interpreter into `bin/python` |
+| `python -m venv` | **fails** - creates `lib64 -> lib` regardless |
+| `python -m venv --copies` | **fails** - same, `--copies` does not cover it |
+| `uv venv` | **fails** - symlinks the interpreter into `bin/python` |
 | **Relocatable standalone interpreter, copied with `cp -rL`** | **works** |
 
 This is the finding that matters: **the embedded runtime cannot be a virtual environment.** It must

@@ -1,0 +1,141 @@
+# Documentation map
+
+Start here. Every document in this project, what it answers, and the order it makes sense in.
+
+One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
+the other document is stale and should be fixed. Nineteen decisions are locked there, each with
+what it rejected and why.
+
+## Read this first, depending on what you need
+
+| If you want to | Read, in order |
+|---|---|
+| Understand the project at all | [`../README.md`](../README.md), then [`DECISIONS.md`](DECISIONS.md) |
+| Change anything | [`DECISIONS.md`](DECISIONS.md), then the design doc for the area |
+| Know if this is even possible | [`research/FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) |
+| Know what we actually measured | [`spikes/`](spikes/), newest first |
+| Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md) |
+| Work on training internals | [`design/PIPELINE.md`](design/PIPELINE.md), [`spikes/SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md), [`spikes/SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) |
+| Ship it to a machine | [`design/DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md), [`spikes/SPIKE3_RESULTS.md`](spikes/SPIKE3_RESULTS.md) |
+
+## How the documents relate
+
+Research constrains the decisions; the decisions constrain the design; the spikes test the design
+and have sent three decisions back for revision.
+
+```mermaid
+graph TD
+    REQ["design/REQUIREMENTS<br/>who and what for"]
+    FEAS["research/FEASIBILITY<br/>what is physically possible"]
+    PRIOR["research/PRIOR_ART<br/>what others solved"]
+    RES["research/RESEARCH_FINDINGS<br/>engines, topology math"]
+    DEC["DECISIONS<br/>19 locked, the authority"]
+    ARCH["design/ARCHITECTURE<br/>the specification"]
+    MODEL["design/MODEL_SUPPORT"]
+    NET["design/NETWORKING"]
+    DIST["design/DISTRIBUTION_STRATEGY"]
+    PIPE["design/PIPELINE<br/>1F1B, microbatching"]
+    ORCH["design/ORCHESTRATOR<br/>heartbeats, jobs"]
+    API["reference/API + GOTCHAS"]
+    S1["spikes/SPIKE1<br/>Wi-Fi reality"]
+    S2["spikes/SPIKE2<br/>boundary autograd"]
+    S3["spikes/SPIKE3<br/>Rust + runtime"]
+    S4["spikes/SPIKE4<br/>hybrid topology"]
+    S5["spikes/SPIKE5<br/>real-weight slicing"]
+    S6["spikes/SPIKE6<br/>distributed LoRA"]
+
+    REQ --> DEC
+    FEAS --> DEC
+    PRIOR --> DEC
+    RES --> DEC
+    DEC --> ARCH
+    ARCH --> MODEL
+    ARCH --> NET
+    ARCH --> DIST
+    ARCH --> PIPE
+    ARCH --> ORCH
+    ORCH --> API
+    S1 -.revised D6.-> DEC
+    S2 -.revised D14.-> DEC
+    S3 -.revised D4.-> DEC
+    S4 --> PIPE
+    S5 --> PIPE
+    S6 --> PIPE
+    S6 --> ORCH
+```
+
+Dotted edges are the ones worth noticing: **three of six spikes sent a decision back for
+revision.** That is the point of running them before building.
+
+## Every document
+
+### The authority
+
+| Document | Answers |
+|---|---|
+| [`DECISIONS.md`](DECISIONS.md) | The 19 locked decisions, what each rejected, and which spike revised it |
+
+### `design/` - what we are building
+
+| Document | Answers |
+|---|---|
+| [`REQUIREMENTS.md`](design/REQUIREMENTS.md) | Who this is for, on whose hardware, and what counts as done |
+| [`ARCHITECTURE.md`](design/ARCHITECTURE.md) | The specification: topology, job lifecycle, failure, privacy |
+| [`MODEL_SUPPORT.md`](design/MODEL_SUPPORT.md) | Which architectures we split, and why the rest stay single-node |
+| [`NETWORKING.md`](design/NETWORKING.md) | QUIC against TCP, AP isolation, how peers reach each other |
+| [`DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md) | Packaging, signing, one-click install, honest installer size |
+| [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |
+| [`ORCHESTRATOR.md`](design/ORCHESTRATOR.md) | Worker heartbeats, phi-accrual health, job admission and planning |
+
+### `research/` - why the decisions are what they are
+
+| Document | Answers |
+|---|---|
+| [`FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) | Memory and bandwidth arithmetic; what is impossible regardless of engineering |
+| [`RESEARCH_FINDINGS.md`](research/RESEARCH_FINDINGS.md) | Engine survey, topology maths, training bounds |
+| [`PRIOR_ART.md`](research/PRIOR_ART.md) | What to take from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
+
+### `spikes/` - what we actually measured
+
+Each spike was run before the thing it validates was built. Results are measurements, not claims.
+
+| Document | Measured | Consequence |
+|---|---|---|
+| [`SPIKE1_RUNBOOK.md`](spikes/SPIKE1_RUNBOOK.md) | how to run the network check | the method, so results are reproducible |
+| [`SPIKE1_RESULTS.md`](spikes/SPIKE1_RESULTS.md) | 26.6 and 9.8 MB/s between two laptops | **revised D6**: 4-6 stages, not 10 |
+| [`SPIKE2_RESULTS.md`](spikes/SPIKE2_RESULTS.md) | autograd exact across a boundary | **revised D14**: tolerance, not hashing |
+| [`SPIKE3_RESULTS.md`](spikes/SPIKE3_RESULTS.md) | Rust supervisor, embedded runtime, filesystem limits | **revised D4**: relocatable interpreter, not a venv |
+| [`SPIKE4_RESULTS.md`](spikes/SPIKE4_RESULTS.md) | hybrid topology and DiLoCo convergence | confirmed the G x P shape |
+| [`SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md) | 19/19 on real weights; the true boundary contract | fixed `runner.py`, which could never have worked |
+| [`SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) | two machines, two GPUs, `max diff 0.000e+00` | the first real distributed training run |
+
+### `reference/` - operating the existing Python daemon
+
+| Document | Answers |
+|---|---|
+| [`API.md`](reference/API.md) | Endpoint reference for the daemon |
+| [`GOTCHAS.md`](reference/GOTCHAS.md) | Things that will bite you, found the hard way |
+
+## Where the code lives
+
+| Path | Holds |
+|---|---|
+| `daemon/` | the orchestrator: API, scheduler, model profiling, wire format |
+| `daemon/scheduler/` | topology solver, phi-accrual failure detection, job queue |
+| `daemon/pipeline/` | 1F1B scheduling |
+| `daemon/net/` | the data plane: framing and the duplex channel |
+| `daemon/models/` | config profiling and the stage boundary contract |
+| `worker/` | the Rust supervisor and its embedded Python trainer |
+| `scripts/spikes/` | the spike programs, each producing one of the results above |
+| `scripts/ops/` | provisioning and node setup |
+| `tests/` | unit and integration; no GPU required |
+| `dashboard/` | the web UI |
+
+## Conventions for these documents
+
+- One sentence per line in long markdown, so diffs are readable.
+- No em dashes.
+- A results document records what was measured, including what it does **not** establish.
+- If a document and `DECISIONS.md` disagree, fix the document.
+- `tests/unit/test_docs.py` enforces that this index lists every document and that no document
+  references one that does not exist. Adding a document without listing it here fails the suite.

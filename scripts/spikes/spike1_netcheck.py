@@ -37,7 +37,7 @@ PORT_TCP = 47600
 PORT_UDP = 47601
 PORT_BCAST = 47602
 
-# Payload sizes that matter, from docs/FEASIBILITY_REALITY_CHECK.md
+# Payload sizes that matter, from docs/research/FEASIBILITY_REALITY_CHECK.md
 PAYLOADS = [
     ("decode activation (seq=1)", 8 * 1024),
     ("small", 1 * 1024 * 1024),
@@ -239,7 +239,7 @@ def run_client(server_ip: str) -> dict:
         print("       On the other machine: python3 spike1_netcheck.py server")
         print("       It must print 'SPIKE 1 - SERVER' and sit waiting.")
         print("    2. Host firewall on the server machine dropping inbound.")
-        print("       Windows Defender does this silently. See docs/SPIKE1_RUNBOOK.md.")
+        print("       Windows Defender does this silently. See docs/spikes/SPIKE1_RUNBOOK.md.")
         print("    3. Target is not on your local network (see the subnet warning above).")
         print("    4. AP / client isolation - the network blocks peer traffic.")
         print()

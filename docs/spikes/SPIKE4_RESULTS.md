@@ -1,4 +1,4 @@
-# Spike 4 Results — Hybrid Topology (G groups x P stages + DiLoCo)
+# Spike 4 Results - Hybrid Topology (G groups x P stages + DiLoCo)
 
 **Question:** does D6's topology actually converge? G data-parallel groups, each a P-stage
 pipeline, synchronised across groups by DiLoCo rather than every step.
@@ -24,7 +24,7 @@ coordination than per-step synchronisation.
   PASS
 ```
 
-Both runs start at 5.72, which is `ln(256)` — exactly chance for a 256-token vocabulary — and both
+Both runs start at 5.72, which is `ln(256)` - exactly chance for a 256-token vocabulary - and both
 reach effectively zero. The hybrid tracks the baseline to within 0.68% of the distance travelled.
 
 ---
@@ -62,12 +62,12 @@ trainer is built, its smoke test needs a task with a known-achievable loss.
 
 ## 4. What the implementation does
 
-**Within a group** — pipeline parallelism. Stage 0 holds embedding + blocks[0:2], stage 1 holds
+**Within a group** - pipeline parallelism. Stage 0 holds embedding + blocks[0:2], stage 1 holds
 blocks[2:4] + norm + head. Activations forward, gradients back, over local sockets with the same
 length-prefixed framing as Spikes 2b and 3. Spike 2 already proved this exact, so it is machinery
 here rather than the question.
 
-**Across groups** — DiLoCo. Each group trains on its **own disjoint data shard** with a local AdamW
+**Across groups** - DiLoCo. Each group trains on its **own disjoint data shard** with a local AdamW
 inner optimizer. Every H steps:
 
 ```

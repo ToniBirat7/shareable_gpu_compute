@@ -9,7 +9,7 @@ Companion to `DECISIONS.md` (how) and `RESEARCH_FINDINGS.md` (why it is possible
 
 The deployment target is a single institution: one university department, its labs, and its students.
 
-### Tier 1 — Lab machines (static baseline)
+### Tier 1 - Lab machines (static baseline)
 
 GPU workstations in CS/AI labs, enrolled directly by sysadmins.
 
@@ -18,7 +18,7 @@ GPU workstations in CS/AI labs, enrolled directly by sysadmins.
 - **No individual incentive required.** These are departmental infrastructure.
 - Continuously donate compute to maintain a **baseline credit buffer**, so a student who joins today can run something today.
 
-### Tier 2 — Student laptops (elastic swarm)
+### Tier 2 - Student laptops (elastic swarm)
 
 Personal gaming laptops, RTX 3060/4060/5060 class.
 

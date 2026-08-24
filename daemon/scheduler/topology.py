@@ -20,7 +20,7 @@ Constraints encoded here, each traceable to a decision:
        volunteers being simultaneously present
   D19  MoE layers are indivisible and heavy; per-layer cost is never averaged
 
-See `docs/SPIKE1_RESULTS.md` and `docs/DECISIONS.md`.
+See `docs/spikes/SPIKE1_RESULTS.md` and `docs/DECISIONS.md`.
 """
 
 from __future__ import annotations

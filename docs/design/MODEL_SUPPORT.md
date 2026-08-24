@@ -6,7 +6,7 @@ Which architectures we split, which we deliberately do not, and what the splitte
 
 ## 1. The headline: "support everything" is a scope error
 
-The instinct is that a general platform must handle every architecture — transformers, MoE, ResNet,
+The instinct is that a general platform must handle every architecture - transformers, MoE, ResNet,
 VGG, U-Net, plain MLPs. It should not, and the reason is arithmetic rather than engineering
 laziness.
 
@@ -91,7 +91,7 @@ the only family where a student genuinely cannot proceed alone.
 
 Tier A models differ in many ways. Most are irrelevant to us. Sorting them is the useful work.
 
-**Irrelevant to splitting** — internal to a block, so the splitter never sees them:
+**Irrelevant to splitting** - internal to a block, so the splitter never sees them:
 attention variant (MHA / MQA / GQA / MLA), RoPE variant and base frequency, norm type and placement
 (pre/post RMSNorm), activation function (SwiGLU, GeGLU), QK-norm, attention soft-capping.
 
@@ -100,7 +100,7 @@ global layer**, uses GQA with both pre- and post-norm, and runs **different RoPE
 on local (10k) versus global (1M) layers. None of that changes where we can cut. All of it changes
 **per-layer KV-cache memory**, which the memory estimator must know.
 
-**Relevant to splitting** — the splitter must handle exactly these four:
+**Relevant to splitting** - the splitter must handle exactly these four:
 
 | Property | Why it matters | Handling |
 |---|---|---|
@@ -195,10 +195,10 @@ Support **one architecture family, properly**: dense decoder-only transformers, 
 4-bit base.
 
 Validate against a deliberately awkward set:
-- **SmolLM2-1.7B** — small enough to debug, real transformer, fast iteration.
-- **Llama-3.2-3B** — the reference shape.
-- **Qwen3-8B** — first model genuinely needing 2 nodes at 4-bit.
-- **Gemma-3-12B/27B** — non-uniform layers (local/global interleave), the hardest Tier A case.
+- **SmolLM2-1.7B** - small enough to debug, real transformer, fast iteration.
+- **Llama-3.2-3B** - the reference shape.
+- **Qwen3-8B** - first model genuinely needing 2 nodes at 4-bit.
+- **Gemma-3-12B/27B** - non-uniform layers (local/global interleave), the hardest Tier A case.
 
 If those four work through one code path, Tier A is done. Mixtral comes after.
 
@@ -206,11 +206,11 @@ If those four work through one code path, Tier A is done. Mixtral comes after.
 
 ## Sources
 
-- [Gemma 3 Technical Report](https://arxiv.org/pdf/2503.19786) — local/global interleave, dual RoPE frequency, GQA
-- [Pipeline Parallelism — PyTorch docs](https://docs.pytorch.org/docs/main/distributed.pipelining.html) — tracer-based splitting, alpha status
-- [Pipeline Parallelism for MoE Models](https://apxml.com/courses/mixture-of-experts/chapter-4-scaling-moe-distributed-training/pipeline-parallelism-moe) — MoE layers stay within one stage
-- [Piper: Efficient Large-Scale MoE Training](https://arxiv.org/pdf/2605.05049) — device-level expert imbalance
-- [PARTIME](https://arxiv.org/pdf/2210.09147) — skip connections as identity mappings across stages
-- [Pulse: Automatic Pipeline Parallelism for Diffusion Models](https://arxiv.org/pdf/2606.19163) — long skips dominating inter-stage traffic
-- [PEFT LoRA docs](https://huggingface.co/docs/peft/en/package_reference/lora) — ModuleList convention, `all-linear`
-- [llama.cpp RPC backend](https://sharedllm.org/blog/llama-cpp-rpc-distributed-inference.html) — distribution costs speed when the model already fits
+- [Gemma 3 Technical Report](https://arxiv.org/pdf/2503.19786) - local/global interleave, dual RoPE frequency, GQA
+- [Pipeline Parallelism - PyTorch docs](https://docs.pytorch.org/docs/main/distributed.pipelining.html) - tracer-based splitting, alpha status
+- [Pipeline Parallelism for MoE Models](https://apxml.com/courses/mixture-of-experts/chapter-4-scaling-moe-distributed-training/pipeline-parallelism-moe) - MoE layers stay within one stage
+- [Piper: Efficient Large-Scale MoE Training](https://arxiv.org/pdf/2605.05049) - device-level expert imbalance
+- [PARTIME](https://arxiv.org/pdf/2210.09147) - skip connections as identity mappings across stages
+- [Pulse: Automatic Pipeline Parallelism for Diffusion Models](https://arxiv.org/pdf/2606.19163) - long skips dominating inter-stage traffic
+- [PEFT LoRA docs](https://huggingface.co/docs/peft/en/package_reference/lora) - ModuleList convention, `all-linear`
+- [llama.cpp RPC backend](https://sharedllm.org/blog/llama-cpp-rpc-distributed-inference.html) - distribution costs speed when the model already fits

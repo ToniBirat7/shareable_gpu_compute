@@ -1,4 +1,4 @@
-# Spike 1 Runbook — Network Reality Check
+# Spike 1 Runbook - Network Reality Check
 
 **Question:** can two machines on this Wi-Fi actually talk to each other, and how well?
 
@@ -14,7 +14,7 @@ project assumes an answer to this, so measure it before writing any more code.
 **Python 3.8+ on both machines.** Check with `python3 --version` (macOS/Linux) or `python --version`
 (Windows). If Windows has none, install from python.org and tick *"Add Python to PATH"*.
 
-**Both machines on the same Wi-Fi** — the one you are testing, not a phone hotspot.
+**Both machines on the same Wi-Fi** - the one you are testing, not a phone hotspot.
 
 **Copy `scripts/spike1_netcheck.py` to your friend's machine.** USB stick, email, whatever. It is
 one file, stdlib only, and it installs nothing.
@@ -25,9 +25,9 @@ one file, stdlib only, and it installs nothing.
 
 If the connection fails, there are two completely different causes with the same symptom:
 
-- **AP / client isolation** — the network blocks peer traffic. Architectural, unfixable by us, and
+- **AP / client isolation** - the network blocks peer traffic. Architectural, unfixable by us, and
   makes D8's relay mandatory.
-- **Host firewall** — the *server* machine is dropping the inbound connection. Windows Defender
+- **Host firewall** - the *server* machine is dropping the inbound connection. Windows Defender
   Firewall does this by default and often blocks silently rather than prompting.
 
 Mistaking the second for the first would send the whole project down the wrong path.
@@ -63,7 +63,7 @@ It prints its own IP address and waits. Have them read it out.
 python3 spike1_netcheck.py client <their-ip>
 ```
 
-Takes about a minute. Leave both windows visible — the server prints `[broadcast] datagram from ...`
+Takes about a minute. Leave both windows visible - the server prints `[broadcast] datagram from ...`
 if broadcast discovery reaches it, and that line only appears on the server side.
 
 ### Round 2: swap
@@ -96,7 +96,7 @@ ratio above ~10x means the straggler problem is real and D13's phi-accrual detec
 lifting. Loopback on a quiet machine already shows ~20x, so expect worse over Wi-Fi.
 
 **33.6 MB transfer time.** This is one training activation plus its gradient at seq=2048, hidden=4096,
-bf16 — the real per-boundary cost from `FEASIBILITY_REALITY_CHECK.md` §2. The planning assumption
+bf16 - the real per-boundary cost from `FEASIBILITY_REALITY_CHECK.md` §2. The planning assumption
 was **0.67 s** at ~400 Mbps effective. Compare against compute, which is ~4.1 s per micro-batch on
 a 3060 laptop:
 
@@ -125,15 +125,15 @@ ones.
 
 ## Troubleshooting
 
-**"Address already in use"** — a previous server is still running. Close that window, or wait ~30 s.
+**"Address already in use"** - a previous server is still running. Close that window, or wait ~30 s.
 
-**Client hangs at "TCP reachability"** — it will time out after 10 s on its own. That timeout *is*
+**Client hangs at "TCP reachability"** - it will time out after 10 s on its own. That timeout *is*
 the result.
 
-**`python3: command not found` on Windows** — use `python` instead of `python3`.
+**`python3: command not found` on Windows** - use `python` instead of `python3`.
 
-**Corporate VPN active on either machine** — turn it off. It will route peer traffic somewhere
+**Corporate VPN active on either machine** - turn it off. It will route peer traffic somewhere
 unexpected and invalidate the measurement.
 
-**Both machines show the same IP** — you are behind different NATs, or one is on a hotspot. Confirm
+**Both machines show the same IP** - you are behind different NATs, or one is on a hotspot. Confirm
 both are on the same SSID.

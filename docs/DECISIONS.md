@@ -288,10 +288,10 @@ Two consequences to engineer for:
 **Decided.** A Tier 2 worker yields when either signal fires, and yielding is never treated as
 failure.
 
-**Primary — foreground fullscreen.** Windows: `GetForegroundWindow()` then `WS_EX_TOPMOST` or an
+**Primary - foreground fullscreen.** Windows: `GetForegroundWindow()` then `WS_EX_TOPMOST` or an
 active D3D/Vulkan swapchain. Linux: X11/Wayland `_NET_WM_STATE_FULLSCREEN`.
 
-**Secondary — foreign GPU load.** Non-DSCP GPU utilisation above ~75% for more than 3 consecutive
+**Secondary - foreign GPU load.** Non-DSCP GPU utilisation above ~75% for more than 3 consecutive
 seconds.
 
 **On yield:** send `PAUSE_YIELD` over the control plane. The orchestrator pauses dispatch to that
@@ -335,8 +335,8 @@ PEFT relies on the same convention. `torch.distributed.pipelining` (ex-PiPPy) do
 splitting and is worth reading, but it is alpha with expected API changes, so it is a reference and
 fallback rather than a dependency.
 
-**Four properties the splitter must actually handle** (everything else — attention variant, RoPE
-flavour, norm placement, activation — is internal to a block and invisible to us):
+**Four properties the splitter must actually handle** (everything else - attention variant, RoPE
+flavour, norm placement, activation - is internal to a block and invisible to us):
 tied embeddings (co-location constraint), MoE layers (indivisible, heavy), non-uniform layers
 (Gemma 3's local/global interleave changes per-layer KV memory), and non-block modules (the
 embedding table can be several GB).

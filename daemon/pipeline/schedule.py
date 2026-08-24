@@ -23,7 +23,7 @@ list of operations per stage, which makes the ordering properties testable on
 their own, and those are exactly the properties that deadlock a real run at 3am
 if they are wrong.
 
-See `docs/RESEARCH_FINDINGS.md` for the arithmetic and D6 for why p stays at 4-6.
+See `docs/research/RESEARCH_FINDINGS.md` for the arithmetic and D6 for why p stays at 4-6.
 """
 
 from __future__ import annotations

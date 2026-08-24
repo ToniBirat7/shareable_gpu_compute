@@ -5,7 +5,7 @@ than discovered on two machines. A wrong order does not produce a wrong number;
 it produces both peers blocked on a read, which is the worst failure mode this
 system has.
 
-Several tests pin figures that `docs/RESEARCH_FINDINGS.md`, `docs/ARCHITECTURE.md`
+Several tests pin figures that `docs/research/RESEARCH_FINDINGS.md`, `docs/design/ARCHITECTURE.md`
 and D6 already quote, so the prose and the code cannot drift apart silently.
 """
 

@@ -1,4 +1,4 @@
-# Spike 2 + 2b Results — 2026-08-21
+# Spike 2 + 2b Results - 2026-08-21
 
 **Question:** does splitting a model at a layer boundary preserve gradients, across a process
 boundary and then across a network?
@@ -8,7 +8,7 @@ the way changed D14.
 
 ---
 
-## 1. Spike 2 — process boundary, one machine
+## 1. Spike 2 - process boundary, one machine
 
 A 4-layer hidden-256 transformer split after layer 2 across two `spawn`-context processes sharing
 nothing in memory. Stage A ran embedding + blocks[0:2] and shipped the activation as serialised
@@ -23,7 +23,7 @@ bit-exact identical  : 53/53
 worst abs difference : 0.000e+00
 ```
 
-**PASS.** Not "within tolerance" — bit-identical.
+**PASS.** Not "within tolerance" - bit-identical.
 
 Two deliberate choices:
 
@@ -31,13 +31,13 @@ Two deliberate choices:
 hidden=4096, in milliseconds rather than minutes.
 
 **CPU float32.** CUDA backward uses atomic reductions and autotuned kernels, so two runs of the
-*same* single-process model differ by ~1e-6 — indistinguishable from a real boundary bug. CPU is
+*same* single-process model differ by ~1e-6 - indistinguishable from a real boundary bug. CPU is
 bit-exact reproducible, so any mismatch would have been a genuine defect. It also sidestepped the
 only available GPU having 1.2 GB free at 87 °C.
 
 ---
 
-## 2. Spike 2b — the same boundary, over Wi-Fi
+## 2. Spike 2b - the same boundary, over Wi-Fi
 
 Identical split, but the boundary is now a TCP socket between two laptops on the same Wi-Fi.
 
@@ -79,7 +79,7 @@ worst observed difference     : 1.490e-08
                               = 0.125 ULP
 ```
 
-An eighth of one unit in the last place — an order of magnitude *below* float32 resolution. For
+An eighth of one unit in the last place - an order of magnitude *below* float32 resolution. For
 training this is irrelevant; ordinary float32 noise is larger.
 
 ### Transport measurements
@@ -99,7 +99,7 @@ Consistent with Spike 1's 3.3 ms p50 latency plus serialisation and two small tr
 that cannot work.
 
 An honest peer on different hardware produces **different bits** for the same computation. Hashing
-outputs would flag every heterogeneous node in the pool as a cheat — and heterogeneity is the
+outputs would flag every heterogeneous node in the pool as a cheat - and heterogeneity is the
 entire premise of the project.
 
 **D14 revised:** verification compares within a **tolerance**, calibrated against measured

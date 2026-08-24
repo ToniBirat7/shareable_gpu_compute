@@ -49,7 +49,7 @@ SPLIT_AT = 2  # stage A holds layers [0,2), stage B holds [2,4)
 
 class Block(nn.Module):
     """Pre-norm transformer block. Residuals stay inside the block, which is
-    precisely why a block boundary is a clean cut (see docs/MODEL_SUPPORT.md)."""
+    precisely why a block boundary is a clean cut (see docs/design/MODEL_SUPPORT.md)."""
 
     def __init__(self, hidden: int, heads: int):
         super().__init__()

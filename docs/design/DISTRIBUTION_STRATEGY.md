@@ -90,7 +90,7 @@ puts it first.
 
 ## 5. Delivery per tier
 
-### Tier 1 — lab machines (v1)
+### Tier 1 - lab machines (v1)
 
 Admin-installed, headless, no UI, no guards, no consent flow, no signing urgency.
 
@@ -102,7 +102,7 @@ curl -fsSL https://<host>/install.sh | sudo sh     # Linux
 Windows equivalent registers a Windows Service. This is the entire v1 distribution story and it is
 a few hundred lines modelled on Ollama's installer.
 
-### Tier 2 — student laptops (later)
+### Tier 2 - student laptops (later)
 
 Signed `.exe` / `.dmg` / AppImage with a system tray, the D18 yield guards, a visible on/off
 switch, and a live view of contribution and credits earned.
