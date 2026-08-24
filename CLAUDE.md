@@ -28,6 +28,7 @@ Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
 | `docs/SPIKE4_RESULTS.md` | Hybrid topology + DiLoCo convergence |
 | `docs/SPIKE5_RESULTS.md` | Real-weight slicing; the measured stage boundary contract |
 | `docs/SPIKE6_RESULTS.md` | Distributed LoRA; wire format, bytes per step, what the 2-node run adds |
+| `docs/PIPELINE.md` | Microbatching and 1F1B: what it buys, measured memory, the two shutdown bugs |
 | `docs/FEASIBILITY_REALITY_CHECK.md` | What is physically possible; memory + bandwidth math |
 | `docs/PRIOR_ART.md` | What to adopt from Petals/exo/prima.cpp/DiLoCo/DeMo/rCUDA |
 | `docs/NETWORKING.md` | QUIC vs TCP, AP isolation, connectivity |

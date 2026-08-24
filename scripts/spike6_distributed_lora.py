@@ -43,6 +43,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -56,7 +57,8 @@ from daemon.models.boundary import (  # noqa: E402
     run_epilogue,
     run_layers,
 )
-from daemon.net.wire import recv_message, recv_tensor, send_json, send_tensor  # noqa: E402
+from daemon.net.channel import Channel  # noqa: E402
+from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 
 PORT = 47600  # verified open both ways by the scoped ufw rules from Spike 1
 SEED = 1234
@@ -130,17 +132,22 @@ def apply_lora(layers, indices) -> list[nn.Parameter]:
 # ──────────────────────────── data ────────────────────────────
 
 
-def fixed_batches(model_dir: Path, steps: int):
-    """Both nodes build the identical batches, so labels never cross the wire."""
+def fixed_batches(model_dir: Path, count: int):
+    """`count` microbatches, identical on both nodes.
+
+    Both sides build these from the same corpus and the same slicing, so stage B
+    can score a microbatch stage A never sent it. Under D12 that is the point:
+    the submitter's raw data never leaves the submitter.
+    """
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(model_dir)
     ids = tok(CORPUS * 64, return_tensors="pt").input_ids[0]
-    need = steps * BATCH * (SEQ + 1)
+    need = count * BATCH * (SEQ + 1)
     if ids.numel() < need:
         ids = ids.repeat(need // ids.numel() + 1)
-    ids = ids[:need].view(steps, BATCH, SEQ + 1)
-    return [(ids[s, :, :-1].contiguous(), ids[s, :, 1:].contiguous()) for s in range(steps)]
+    ids = ids[:need].view(count, BATCH, SEQ + 1)
+    return [(ids[i, :, :-1].contiguous(), ids[i, :, 1:].contiguous()) for i in range(count)]
 
 
 def load_stage(model_dir: Path, device, keep: str, split_at: int):
@@ -191,36 +198,47 @@ def loss_fn(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
 
 
 def role_solo(args, device, model_dir: Path) -> dict:
-    """Both halves in one process: the reference a distributed run must match."""
+    """Both halves in one process: the reference a distributed run must match.
+
+    The microbatch loop is plain accumulation rather than 1F1B, because with one
+    process there is nothing to overlap. What matters is that the arithmetic is
+    identical: the same microbatches, each scaled by 1/m, accumulated into the
+    same adapters before one optimiser step.
+    """
+    m = args.microbatches
     model, layers, own, n = load_stage(model_dir, device, "all", args.split_at)
     trainable = apply_lora(layers, range(n))
     opt = torch.optim.AdamW(trainable, lr=LR)
-    batches = fixed_batches(model_dir, args.steps)
-    print(f"SOLO  {n} layers, cut at {args.split_at}, "
+    micro = fixed_batches(model_dir, args.steps * m)
+    print(f"SOLO  {n} layers, cut at {args.split_at}, {m} microbatch(es) per step, "
           f"{sum(p.numel() for p in trainable) / 1e3:.1f}K trainable params", flush=True)
 
     losses, t0 = [], time.perf_counter()
-    for step, (ids, labels) in enumerate(batches):
-        ids, labels = ids.to(device), labels.to(device)
-        hidden = model.model.embed_tokens(ids)
-        kwargs, _ = boundary_kwargs(model, hidden)
-        hidden = run_layers(layers, hidden, kwargs, 0, args.split_at)
-        # Cut and rejoin exactly where the network would, so the graphs match.
-        cut = hidden.detach().requires_grad_(True)
-        kwargs_b, _ = boundary_kwargs(model, cut)
-        out = run_layers(layers, cut, kwargs_b, args.split_at, n)
-        loss = loss_fn(run_epilogue(model, out), labels)
+    for step in range(args.steps):
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        hidden.backward(cut.grad)
+        total = 0.0
+        for j in range(m):
+            ids, labels = micro[step * m + j]
+            ids, labels = ids.to(device), labels.to(device)
+            hidden = model.model.embed_tokens(ids)
+            kwargs, _ = boundary_kwargs(model, hidden)
+            hidden = run_layers(layers, hidden, kwargs, 0, args.split_at)
+            # Cut and rejoin exactly where the network would, so the graphs match.
+            cut = hidden.detach().requires_grad_(True)
+            kwargs_b, _ = boundary_kwargs(model, cut)
+            out = run_layers(layers, cut, kwargs_b, args.split_at, n)
+            loss = loss_fn(run_epilogue(model, out), labels)
+            (loss / m).backward()
+            hidden.backward(cut.grad)
+            total += loss.item()
         opt.step()
-        losses.append(loss.item())
+        losses.append(total / m)
         if step % 4 == 0 or step == args.steps - 1:
-            print(f"  step {step:3d}  loss {loss.item():.6f}", flush=True)
+            print(f"  step {step:3d}  loss {losses[-1]:.6f}", flush=True)
     wall = time.perf_counter() - t0
     peak = report_mem("solo", device)
     return {"role": "solo", "losses": losses, "wall_s": wall,
-            "steps": args.steps, "peak_vram_mb": peak}
+            "steps": args.steps, "peak_vram_mb": peak, "microbatches": m}
 
 
 def warmup(model, layers, args, n, device, role: str) -> None:
@@ -244,6 +262,63 @@ def warmup(model, layers, args, n, device, role: str) -> None:
     if device.type == "cuda":
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
+
+
+def _connect(peer: str, port: int) -> socket.socket:
+    """Connect to the peer, and explain it properly when that fails.
+
+    Spike 1 spent real time on a failure that looked like AP isolation and was
+    two host firewalls. The distinguishing test is cheap and belongs here rather
+    than in a person's head: **client isolation drops layer 2**, so if ping
+    answers and the port does not, the AP is fine and a firewall is not.
+    """
+    try:
+        sock = socket.create_connection((peer, port), timeout=CONNECT_TIMEOUT_S)
+        # create_connection's timeout persists on the socket and would then apply
+        # to every recv. It is a connect deadline, not a data one: a first step on
+        # a cold machine can take far longer than any sane connect timeout while
+        # CUDA loads cuBLAS and cuDNN, and inheriting it here killed a run that
+        # was otherwise working. Deciding a peer is dead is D13's detector's job.
+        sock.settimeout(None)
+        return sock
+    except (TimeoutError, OSError) as exc:
+        reachable = subprocess.run(
+            ["ping", "-c", "2", "-W", "2", peer], capture_output=True, check=False
+        ).returncode == 0
+        print(f"\ncannot reach {peer}:{port}  ({type(exc).__name__}: {exc})", flush=True)
+        if reachable:
+            me = _my_address_towards(peer)
+            print(
+                f"  {peer} answers ping, so the path is fine and the AP is not isolating\n"
+                f"  clients. A listening port that still times out is a firewall on\n"
+                f"  {peer}. On that machine:\n\n"
+                f"      sudo ufw allow from {me} to any port {port} proto tcp\n\n"
+                f"  Scoped to this host on purpose: `ufw allow {port}/tcp` would open it\n"
+                f"  to everyone on a shared network.\n"
+                f"  Better still, give --listen to whichever node has administrable rules\n"
+                f"  and let this one dial out.",
+                flush=True,
+            )
+        else:
+            print(
+                f"  {peer} does not answer ping either, so this is not a port problem.\n"
+                f"  Check both machines are on the same network and that the address is\n"
+                f"  current; DHCP leases move.",
+                flush=True,
+            )
+        raise SystemExit(1) from exc
+
+
+def _my_address_towards(peer: str) -> str:
+    """The source address the kernel would actually use to reach `peer`."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect((peer, 9))  # UDP connect sends nothing; it only picks a route
+        return str(probe.getsockname()[0])
+    except OSError:
+        return "<this machine>"
+    finally:
+        probe.close()
 
 
 def establish(args, who: str) -> socket.socket:
@@ -279,139 +354,106 @@ def establish(args, who: str) -> socket.socket:
 
 
 def role_b(args, device, model_dir: Path) -> dict:
-    """Owns layers [split_at, N), the norm and the head. Computes the loss."""
+    """Owns layers [split_at, N), the norm and the head. Computes the loss.
+
+    Its 1F1B schedule has no warmup: the last stage computes the loss itself, so
+    it can start backward on microbatch 0 the moment that forward finishes.
+    """
+    m = args.microbatches
     model, layers, own, n = load_stage(model_dir, device, "b", args.split_at)
     trainable = apply_lora(layers, own)
     opt = torch.optim.AdamW(trainable, lr=LR)
-    batches = fixed_batches(model_dir, args.steps)
-
+    micro = fixed_batches(model_dir, args.steps * m)
+    sched = stage_schedule(1, 2, m)
     print(f"STAGE B  layers[{args.split_at}:{n}] + norm + head, "
           f"{sum(p.numel() for p in trainable) / 1e3:.1f}K trainable params", flush=True)
+    print(f"  schedule {list(sched)}", flush=True)
     warmup(model, layers, args, n, device, "b")
-    conn = establish(args, "STAGE B")
+    chan = Channel(establish(args, "STAGE B"))
 
-    losses, up, down, t0 = [], 0, 0, time.perf_counter()
-    for step, (_, labels) in enumerate(batches):
-        labels = labels.to(device)
-        payload, nbytes = recv_tensor(conn)
-        up += nbytes
-        # The activation arrives as a leaf. requires_grad_ makes autograd deposit
-        # dL/d(activation) into .grad, which is precisely what A needs back.
-        cut = payload.to(device).requires_grad_(True)
-        kwargs, _ = boundary_kwargs(model, cut)
-        out = run_layers(layers, cut, kwargs, args.split_at, n)
-        loss = loss_fn(run_epilogue(model, out), labels)
+    losses, t0 = [], time.perf_counter()
+    for step in range(args.steps):
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        down += send_tensor(conn, cut.grad)
+        held: dict[int, tuple[Any, Any]] = {}   # microbatch -> (input leaf, loss)
+        total = 0.0
+        for op in sched:
+            k = op.microbatch
+            if op.kind is OpKind.FORWARD:
+                cut = chan.recv_tensor().to(device).requires_grad_(True)
+                labels = micro[step * m + k][1].to(device)
+                out = run_layers(layers, cut, boundary_kwargs(model, cut)[0], args.split_at, n)
+                loss = loss_fn(run_epilogue(model, out), labels)
+                held[k] = (cut, loss)
+                total += loss.item()
+            else:
+                cut, loss = held.pop(k)
+                # 1/m so the accumulated gradient is the mean over the step's
+                # whole batch, matching a single un-microbatched step.
+                (loss / m).backward()
+                chan.send_tensor(cut.grad)
         opt.step()
-        losses.append(loss.item())
+        losses.append(total / m)
         if step % 4 == 0 or step == args.steps - 1:
-            print(f"  step {step:3d}  loss {loss.item():.6f}", flush=True)
+            print(f"  step {step:3d}  loss {losses[-1]:.6f}", flush=True)
     wall = time.perf_counter() - t0
-    send_json(conn, {"done": True, "losses": losses})
-    conn.close()
+    chan.send_json({"done": True, "losses": losses})
+    chan.close()
     peak = report_mem("stage B", device)
     return {"role": "b", "losses": losses, "wall_s": wall, "steps": args.steps,
-            "bytes_in": up, "bytes_out": down, "peak_vram_mb": peak}
-
-
-def _connect(peer: str, port: int) -> socket.socket:
-    """Connect to stage B, and explain it properly when that fails.
-
-    Spike 1 spent real time on a failure that looked like AP isolation and was
-    two host firewalls. The distinguishing test is cheap and worth doing here
-    rather than in a person's head: **client isolation drops layer 2**, so if
-    ping answers and the port does not, the AP is fine and a firewall is not.
-    """
-    try:
-        sock = socket.create_connection((peer, port), timeout=CONNECT_TIMEOUT_S)
-        # create_connection's timeout persists on the socket and would then
-        # apply to every recv. It is a connect deadline, not a data one: the
-        # first step on a cold machine can take far longer than any sane
-        # connect timeout while CUDA loads cuBLAS and cuDNN, and inheriting it
-        # here killed a run that was working. Detecting a dead peer is D13's
-        # phi-accrual detector's job, not an accident of how we dialled.
-        sock.settimeout(None)
-        return sock
-    except (TimeoutError, OSError) as exc:
-        reachable = subprocess.run(
-            ["ping", "-c", "2", "-W", "2", peer],
-            capture_output=True, check=False,
-        ).returncode == 0
-        print(f"\ncannot reach {peer}:{port}  ({type(exc).__name__}: {exc})", flush=True)
-        if reachable:
-            me = _my_address_towards(peer)
-            print(
-                f"  {peer} answers ping, so the network path is fine and the AP is not\n"
-                f"  isolating clients. A listening port that still times out is a firewall\n"
-                f"  on {peer}. On that machine:\n\n"
-                f"      sudo ufw allow from {me} to any port {port} proto tcp\n\n"
-                f"  Scoped to this host on purpose: it is a laptop on a shared network,\n"
-                f"  and `ufw allow {port}/tcp` would open it to everyone on the subnet.",
-                flush=True,
-            )
-        else:
-            print(
-                f"  {peer} does not answer ping either, so this is not a port problem.\n"
-                f"  Check both machines are on the same network and that the address is\n"
-                f"  current; DHCP leases move.",
-                flush=True,
-            )
-        raise SystemExit(1) from exc
-
-
-def _my_address_towards(peer: str) -> str:
-    """The source address the kernel would actually use to reach `peer`."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect((peer, 9))  # UDP connect sends nothing; it just picks a route
-        return str(probe.getsockname()[0])
-    except OSError:
-        return "<this machine>"
-    finally:
-        probe.close()
+            "bytes_in": chan.bytes_received, "bytes_out": chan.bytes_sent,
+            "peak_vram_mb": peak, "microbatches": m}
 
 
 def role_a(args, device, model_dir: Path) -> dict:
-    """Owns the embedding and layers [0, split_at). Holds the data."""
+    """Owns the embedding and layers [0, split_at). Holds the data.
+
+    Its schedule warms up by `p - 1 - i` forwards, which for two stages is one.
+    That single extra forward is the whole overlap: while stage B works on
+    microbatch 0, stage A is already computing microbatch 1, and the activation
+    for 1 crosses the wire while both are busy.
+    """
+    m = args.microbatches
     model, layers, own, n = load_stage(model_dir, device, "a", args.split_at)
     trainable = apply_lora(layers, own)
     opt = torch.optim.AdamW(trainable, lr=LR)
-    batches = fixed_batches(model_dir, args.steps)
-
+    micro = fixed_batches(model_dir, args.steps * m)
+    sched = stage_schedule(0, 2, m)
     print(f"STAGE A  embedding + layers[0:{args.split_at}], "
           f"{sum(p.numel() for p in trainable) / 1e3:.1f}K trainable params", flush=True)
+    print(f"  schedule {list(sched)}", flush=True)
     warmup(model, layers, args, n, device, "a")
-    sock = establish(args, "STAGE A")
+    chan = Channel(establish(args, "STAGE A"))
 
-    sent = recvd = 0
     step_times: list[float] = []
     t0 = time.perf_counter()
-    for step, (ids, _) in enumerate(batches):
+    for step in range(args.steps):
         ts = time.perf_counter()
-        ids = ids.to(device)
-        hidden = model.model.embed_tokens(ids)
-        kwargs, _ = boundary_kwargs(model, hidden)
-        hidden = run_layers(layers, hidden, kwargs, 0, args.split_at)
-        if device.type == "cuda":
-            torch.cuda.synchronize()
-        sent += send_tensor(sock, hidden)
-        grad, nbytes = recv_tensor(sock)
-        recvd += nbytes
         opt.zero_grad(set_to_none=True)
-        hidden.backward(grad.to(device))
+        held: dict[int, Any] = {}
+        for op in sched:
+            k = op.microbatch
+            if op.kind is OpKind.FORWARD:
+                ids = micro[step * m + k][0].to(device)
+                hidden = model.model.embed_tokens(ids)
+                hidden = run_layers(
+                    layers, hidden, boundary_kwargs(model, hidden)[0], 0, args.split_at
+                )
+                held[k] = hidden
+                chan.send_tensor(hidden)
+            else:
+                held.pop(k).backward(chan.recv_tensor().to(device))
         opt.step()
         step_times.append(time.perf_counter() - ts)
         if step % 4 == 0 or step == args.steps - 1:
             print(f"  step {step:3d}  {step_times[-1] * 1000:.0f} ms", flush=True)
     wall = time.perf_counter() - t0
-    _, tail, _ = recv_message(sock)
-    sock.close()
+    _, tail = chan.recv()
     peak = report_mem("stage A", device)
-    return {"role": "a", "losses": tail["losses"], "wall_s": wall, "steps": args.steps,
-            "bytes_out": sent, "bytes_in": recvd, "peak_vram_mb": peak,
-            "step_times_s": step_times}
+    result = {"role": "a", "losses": tail["losses"], "wall_s": wall, "steps": args.steps,
+              "bytes_out": chan.bytes_sent, "bytes_in": chan.bytes_received,
+              "peak_vram_mb": peak, "step_times_s": step_times, "microbatches": m}
+    chan.close()
+    return result
 
 
 # ──────────────────────────── main ────────────────────────────
@@ -439,6 +481,10 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--split-at", type=int, default=15)
     ap.add_argument("--steps", type=int, default=STEPS)
+    ap.add_argument("--microbatches", "-m", type=int, default=1,
+                    help="microbatches per optimiser step. 1 is the sequential schedule "
+                         "Spike 6 first ran; the bubble is (p-1)/(m+p-1), so 4 takes two "
+                         "stages from 50%% idle to 20%%.")
     ap.add_argument("--model", default=None)
     ap.add_argument("--compare", default=None, help="a solo result JSON to check against")
     ap.add_argument("--device", default=None, choices=("cuda", "cpu"),
@@ -500,7 +546,7 @@ def main() -> int:
         result["max_abs_diff_vs_reference"] = worst
         ok = ok and agree
 
-    out = REPO / f"spike6-result-{args.role}-{device.type}.json"
+    out = REPO / f"spike6-result-{args.role}-{device.type}-m{args.microbatches}.json"
     out.write_text(json.dumps(result, indent=2))
     print(f"  wrote {out}", flush=True)
     return 0 if ok else 1

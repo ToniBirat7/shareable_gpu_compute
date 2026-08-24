@@ -25,10 +25,13 @@ FILES=(
   daemon/models/boundary.py
   daemon/net/__init__.py
   daemon/net/wire.py
+  daemon/net/channel.py
+  daemon/pipeline/__init__.py
+  daemon/pipeline/schedule.py
 )
 
 echo "== syncing to $HOST:~/$ROOT"
-ssh -o BatchMode=yes "$HOST" "mkdir -p ~/$ROOT/scripts ~/$ROOT/daemon/models ~/$ROOT/daemon/net"
+ssh -o BatchMode=yes "$HOST" "mkdir -p ~/$ROOT/scripts ~/$ROOT/daemon/models ~/$ROOT/daemon/net ~/$ROOT/daemon/pipeline"
 for f in "${FILES[@]}"; do
   scp -q -o BatchMode=yes "$HERE/$f" "$HOST:~/$ROOT/$f"
   echo "  $f"
@@ -41,7 +44,10 @@ echo "== verifying on $HOST"
 ssh -o BatchMode=yes "$HOST" "cd ~/$ROOT && ~/dscp/runtime/py312/bin/python3 -c '
 import sys; sys.path.insert(0, \".\")
 from daemon.net.wire import send_tensor, recv_tensor, MAX_FRAME
+from daemon.net.channel import Channel
 from daemon.models.boundary import boundary_kwargs, find_decoder_layers
+from daemon.pipeline.schedule import stage_schedule, bubble_fraction
 print(\"  imports resolve, MAX_FRAME\", MAX_FRAME)
+print(\"  1F1B p=2 m=4 stage0:\", list(stage_schedule(0,2,4)), \"bubble %.0f%%\" % (bubble_fraction(2,4)*100))
 '"
 echo "== ready"
