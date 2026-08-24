@@ -214,3 +214,50 @@ If those four work through one code path, Tier A is done. Mixtral comes after.
 - [Pulse: Automatic Pipeline Parallelism for Diffusion Models](https://arxiv.org/pdf/2606.19163) - long skips dominating inter-stage traffic
 - [PEFT LoRA docs](https://huggingface.co/docs/peft/en/package_reference/lora) - ModuleList convention, `all-linear`
 - [llama.cpp RPC backend](https://sharedllm.org/blog/llama-cpp-rpc-distributed-inference.html) - distribution costs speed when the model already fits
+
+
+---
+
+## What actually fits, measured
+
+Sizing a job and running it are different questions, and they disagreed until
+2026-08-24: the orchestrator planned in `nf4` while the trainer hardcoded
+`float32`. The same model is 33 GB at one and about 4 GB at the other, so a job
+could be admitted and then fail on load. The dtype now travels with the plan.
+
+On four peers with 5.7 GB free each, against the committed fixture configs:
+
+| Model | Params | float32 | bfloat16 | nf4 |
+|---|---|---|---|---|
+| SmolLM2-135M | 0.1B | fits | fits | fits |
+| Llama-3.2-3B | 3.2B | fits | fits | fits |
+| Gemma-3-4B | 3.9B | no | fits | fits |
+| Qwen2.5-7B | 7.6B | no | fits | fits |
+| Qwen3-8B | 8.2B | no | fits | fits |
+| Mixtral-8x7B | 46.7B | no | no | no |
+
+Precision is the difference between a 135M toy and an 8B model on the same
+hardware. Mixtral stays out of reach at any precision on this pool, which is
+what D19 means by refusing rather than guessing.
+
+### Measured on real weights, SmolLM2-1.7B at bfloat16
+
+| | |
+|---|---|
+| Whole model | 3.4 GB |
+| Stage `[0:12]` resident | 1812 MB |
+| Stage `[12:24]` resident | 1812 MB |
+
+Each half is 53% rather than 50% because the tied embedding is replicated: 1.61
+GB of layers plus 0.20 GB of embedding table on each end. Spike 5 predicted
+exactly that and charged it to both end stages.
+
+This is the whole thesis in one measurement. The model does not fit on a 6 GB
+card beside anything else, and each half fits with room to spare.
+
+### bfloat16 is a GPU optimisation, not a general one
+
+It halves what crosses the wire, 0.59 MB per step against 1.18 MB, because the
+activation is half as wide. But on CPU it costs about **67 s per step against
+1 s** for float32: there is no CPU fast path and the arithmetic is emulated.
+Do not reach for it to make a CPU run cheaper.
