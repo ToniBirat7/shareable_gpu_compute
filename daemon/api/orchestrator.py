@@ -182,6 +182,7 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         "node_id": node_id,
         "job_id": a.job_id,
         "model_name": a.model_name,
+        "dtype": a.dtype,
         "group_id": a.group_id,
         "stage_index": a.stage_index,
         "total_stages": a.total_stages,
@@ -255,6 +256,7 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
 
     job = _jobs.submit(
         body.model_name, profile,
+        dtype=body.dtype,
         seq_len=body.seq_len,
         submitter_id=body.submitter_id,
         pinned_first_k=body.pinned_first_k,

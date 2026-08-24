@@ -314,3 +314,14 @@ async def test_a_node_with_two_links_is_given_two_distinct_ports(client):
             if e is not None and e["listen_port"] is not None
         ]
         assert len(ports) == len(set(ports))
+
+
+async def test_the_dtype_a_job_was_planned_at_is_handed_to_the_worker(client):
+    """Otherwise a stage loads a precision the planner never sized for."""
+    ids = await lab_pool(client)
+    await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+    })
+    for n in ids:
+        a = (await client.get(f"/api/v1/workers/{n}/assignment")).json()
+        assert a["dtype"] == "bfloat16"

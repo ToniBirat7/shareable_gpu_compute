@@ -414,3 +414,34 @@ def test_a_group_of_only_laptops_still_picks_a_deterministic_listener():
             # With no lab machine anywhere, the upper stage answers.
             assert stages[j].downstream.listen_port is not None
             assert stages[j + 1].upstream.dial is not None
+
+
+# ───────────────────── precision travels with the plan ─────────────────────
+
+
+def test_the_planned_dtype_reaches_every_worker():
+    """A plan is only valid for the dtype it was sized against.
+
+    The orchestrator defaults to nf4 while the trainer used to hardcode
+    float32, so a job admitted as "4 GB, fits on four laptops" would have tried
+    to load 33 GB and died. The planner and the stage have to agree.
+    """
+    reg = WorkerRegistry()
+    for i in range(4):
+        reg.register(WorkerReport(node_id=f"lab{i}", tier=1, vram_free_gb=8.0,
+                                  host=f"10.0.0.{i}"), at=0.0)
+    t = 0.0
+    for i in range(4):
+        t = beat(reg, f"lab{i}", count=10)
+    all_links(reg)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.2), dtype="bfloat16"), now=t)
+    assert job.dtype == "bfloat16"
+    assert {a.dtype for a in assignments_for_plan(job, reg)} == {"bfloat16"}
+
+
+def test_the_default_precision_is_the_one_d2_asks_for():
+    """D2 makes QLoRA the default, so an unqualified job is planned at nf4."""
+    reg = WorkerRegistry()
+    q = JobQueue(reg)
+    assert q.submit("m", model()).dtype == "nf4"

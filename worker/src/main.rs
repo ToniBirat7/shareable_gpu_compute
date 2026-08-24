@@ -482,8 +482,8 @@ fn agent() -> Result<(), String> {
         match poller.assignment() {
             Ok(Some(a)) => {
                 println!(
-                    "\n  assigned {} layers [{}:{}] of {} as stage {} of {}",
-                    a.job_id, a.layer_start, a.layer_end, a.model_name,
+                    "\n  assigned {} layers [{}:{}] of {} ({}) as stage {} of {}",
+                    a.job_id, a.layer_start, a.layer_end, a.model_name, a.dtype,
                     a.stage_index, a.total_stages
                 );
                 return launch_trainer(&a);
@@ -539,6 +539,9 @@ fn launch_trainer(a: &client::Assignment) -> Result<(), String> {
         .arg("--model-dir").arg(&model_dir)
         .arg("--layer-start").arg(a.layer_start.to_string())
         .arg("--layer-end").arg(a.layer_end.to_string());
+    if !a.dtype.is_empty() {
+        cmd.arg("--dtype").arg(&a.dtype);
+    }
     add_link(&mut cmd, "upstream", a.upstream.as_ref())?;
     add_link(&mut cmd, "downstream", a.downstream.as_ref())?;
 

@@ -49,6 +49,11 @@ class Job:
     job_id: str
     model_name: str
     profile: ModelProfile
+    # The precision the profile was computed at. A plan is only valid for the
+    # dtype it was sized against: the same model is 33 GB at float32 and 4 GB at
+    # nf4, so a stage that loads a different one from the planner assumed will
+    # not fit the VRAM the planner promised.
+    dtype: str = "nf4"
     seq_len: int = 2048
     submitter_id: str | None = None
     pinned_first_k: int = 0
@@ -75,6 +80,7 @@ class JobQueue:
         model_name: str,
         profile: ModelProfile,
         *,
+        dtype: str = "nf4",
         seq_len: int = 2048,
         submitter_id: str | None = None,
         pinned_first_k: int = 0,
@@ -84,6 +90,7 @@ class JobQueue:
             job_id=job_id or uuid.uuid4().hex[:12],
             model_name=model_name,
             profile=profile,
+            dtype=dtype,
             seq_len=seq_len,
             submitter_id=submitter_id,
             pinned_first_k=pinned_first_k,
@@ -205,6 +212,7 @@ class Assignment:
 
     job_id: str
     model_name: str
+    dtype: str
     node_id: str
     group_id: int
     stage_index: int
@@ -277,6 +285,7 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
                 Assignment(
                     job_id=job.job_id,
                     model_name=job.model_name,
+                    dtype=job.dtype,
                     node_id=stage.node_id,
                     group_id=group.group_id,
                     stage_index=i,

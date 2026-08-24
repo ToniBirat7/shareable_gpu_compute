@@ -75,6 +75,10 @@ pub struct Assignment {
     pub job_id: String,
     #[serde(default)]
     pub model_name: String,
+    /// The precision the job was planned at. Loading a different one makes the
+    /// plan wrong: the same model is 33 GB at float32 and about 4 GB at nf4.
+    #[serde(default)]
+    pub dtype: String,
     #[serde(default)]
     pub stage_index: u32,
     #[serde(default)]

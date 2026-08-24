@@ -80,7 +80,10 @@ class LoRALinear(nn.Module):
     layers came before, which this stage never saw.
     """
 
-    def __init__(self, base: nn.Linear, layer_idx: int, name: str, rank: int, alpha: int):
+    def __init__(
+        self, base: nn.Linear, layer_idx: int, name: str, rank: int, alpha: int,
+        compute_dtype: torch.dtype = torch.float32,
+    ):
         super().__init__()
         self.base = base
         for p in self.base.parameters():
@@ -91,23 +94,33 @@ class LoRALinear(nn.Module):
         # ever reproduce a single-process baseline.
         slot = LORA_TARGETS.index(name)
         g = torch.Generator(device="cpu").manual_seed(SEED + 1000 * layer_idx + slot)
-        a = torch.empty(rank, base.in_features)
+        a = torch.empty(rank, base.in_features, dtype=compute_dtype)
         nn.init.kaiming_uniform_(a, a=math.sqrt(5), generator=g)
         self.lora_a = nn.Parameter(a)
         # B starts at zero, so the adapted model begins identical to the base.
-        self.lora_b = nn.Parameter(torch.zeros(base.out_features, rank))
+        self.lora_b = nn.Parameter(torch.zeros(base.out_features, rank, dtype=compute_dtype))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.base(x) + (x @ self.lora_a.T @ self.lora_b.T) * self.scale
+        # The base may be quantised while the adapter is not, so the update is
+        # computed in the adapter's dtype and cast back to whatever the base
+        # returned rather than assuming they agree.
+        base = self.base(x)
+        delta = (x.to(self.lora_a.dtype) @ self.lora_a.T @ self.lora_b.T) * self.scale
+        return base + delta.to(base.dtype)
 
 
-def apply_lora(layers: Any, indices: range, rank: int, alpha: int) -> list[nn.Parameter]:
+def apply_lora(
+    layers: Any, indices: range, rank: int, alpha: int,
+    compute_dtype: torch.dtype = torch.float32,
+) -> list[nn.Parameter]:
     trainable: list[nn.Parameter] = []
     for idx in indices:
         attn = layers[idx].self_attn
         for name in LORA_TARGETS:
             base = getattr(attn, name)
-            wrapped = LoRALinear(base, idx, name, rank, alpha).to(base.weight.device)
+            wrapped = LoRALinear(
+                base, idx, name, rank, alpha, compute_dtype
+            ).to(base.weight.device)
             setattr(attn, name, wrapped)
             trainable.extend([wrapped.lora_a, wrapped.lora_b])
     return trainable
@@ -116,19 +129,59 @@ def apply_lora(layers: Any, indices: range, rank: int, alpha: int) -> list[nn.Pa
 # ─────────────────────── model, partially resident ───────────────────────
 
 
-def load_stage(model_dir: Path, device: torch.device, start: int, end: int):
-    """Load the model and keep only this stage's layers on the device.
+# What the planner's dtype names mean to torch. The planner sizes a job in one
+# of these, and loading a different one makes the plan wrong: the same model is
+# 33 GB at float32 and about 4 GB at nf4.
+TORCH_DTYPES = {
+    "float32": torch.float32,
+    "bfloat16": torch.bfloat16,
+    "float16": torch.float16,
+}
+QUANTISED = {"nf4", "4bit", "int8", "8bit"}
 
-    Unowned layers are replaced before anything reaches the GPU, so residency
+
+def load_stage(
+    model_dir: Path, device: torch.device, start: int, end: int, dtype: str
+) -> tuple[Any, Any, int]:
+    """Load the model at the planned precision, keeping only this stage's layers.
+
+    Unowned layers are replaced before anything reaches the device, so residency
     reflects the split rather than the whole model. Spike 5 measured a middle
     stage at 19% of the full model this way.
     """
     from transformers import AutoModelForCausalLM
 
+    kwargs: dict[str, Any] = {}
+    if dtype in QUANTISED:
+        # QLoRA (D2). bitsandbytes keeps the base in 4-bit and the adapters in
+        # a compute dtype, which is the whole reason an 8B model fits on
+        # laptops at all.
+        try:
+            from transformers import BitsAndBytesConfig
+        except ImportError as exc:  # pragma: no cover - environment dependent
+            raise SystemExit(f"{dtype} needs bitsandbytes: {exc}") from exc
+        kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=dtype in ("nf4", "4bit"),
+            load_in_8bit=dtype in ("int8", "8bit"),
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_use_double_quant=True,
+        )
+        kwargs["device_map"] = {"": device.index or 0} if device.type == "cuda" else None
+    elif dtype in TORCH_DTYPES:
+        kwargs["dtype"] = TORCH_DTYPES[dtype]
+    else:
+        raise SystemExit(
+            f"unknown dtype {dtype!r}; expected one of "
+            f"{sorted(set(TORCH_DTYPES) | QUANTISED)}"
+        )
+
     try:
-        model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch.float32)
+        model = AutoModelForCausalLM.from_pretrained(model_dir, **kwargs)
     except TypeError:  # `torch_dtype` was renamed `dtype` in transformers 5.x
-        model = AutoModelForCausalLM.from_pretrained(model_dir, torch_dtype=torch.float32)
+        if "dtype" in kwargs:
+            kwargs["torch_dtype"] = kwargs.pop("dtype")
+        model = AutoModelForCausalLM.from_pretrained(model_dir, **kwargs)
     model.eval()
     _, layers = find_decoder_layers(model)
     total = len(layers)
@@ -138,7 +191,10 @@ def load_stage(model_dir: Path, device: torch.device, start: int, end: int):
     for i in range(total):
         if not start <= i < end:
             layers[i] = nn.Identity()
-    model.to(device)
+    # A quantised model is already placed by device_map; moving it again is at
+    # best wasted work and at worst breaks the bitsandbytes parameter types.
+    if dtype not in QUANTISED:
+        model.to(device)
     for p in model.parameters():
         p.requires_grad_(False)
     return model, layers, total
@@ -239,10 +295,15 @@ def vram_mb(device: torch.device) -> float:
 def train(args, device: torch.device) -> int:
     model_dir = Path(args.model_dir)
     model, layers, total_layers = load_stage(
-        model_dir, device, args.layer_start, args.layer_end
+        model_dir, device, args.layer_start, args.layer_end, args.dtype
     )
+    # Adapters train in a dtype autograd is happy with. float16 gradients
+    # underflow without a loss scaler, so bfloat16 is used for both half
+    # precisions and for the quantised bases.
+    compute_dtype = torch.float32 if args.dtype == "float32" else torch.bfloat16
     trainable = apply_lora(
-        layers, range(args.layer_start, args.layer_end), args.lora_rank, args.lora_alpha
+        layers, range(args.layer_start, args.layer_end), args.lora_rank,
+        args.lora_alpha, compute_dtype
     )
     opt = torch.optim.AdamW(trainable, lr=args.lr)
 
@@ -260,7 +321,7 @@ def train(args, device: torch.device) -> int:
     emit(
         event="ready", job_id=args.job_id, stage=args.stage_idx,
         total_stages=args.total_stages, layers=[args.layer_start, args.layer_end],
-        trainable_params=sum(p.numel() for p in trainable),
+        trainable_params=sum(p.numel() for p in trainable), dtype=args.dtype,
         schedule=[str(o) for o in sched], device=str(device),
     )
 
@@ -272,7 +333,8 @@ def train(args, device: torch.device) -> int:
         h = (
             model.model.embed_tokens(torch.zeros(1, 8, dtype=torch.long, device=device))
             if first
-            else torch.zeros(1, 8, model.config.hidden_size, device=device)
+            else torch.zeros(1, 8, model.config.hidden_size, device=device,
+                             dtype=compute_dtype)
         )
         run_layers(layers, h, boundary_kwargs(model, h)[0], args.layer_start, args.layer_end)
     if device.type == "cuda":
@@ -387,6 +449,9 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--lora-rank", type=int, default=8)
     ap.add_argument("--lora-alpha", type=int, default=16)
+    ap.add_argument("--dtype", default="float32",
+                    help="the precision the job was planned at. A plan is only "
+                         "valid for its own dtype.")
     ap.add_argument("--device", default=None, choices=("cuda", "cpu"))
     args = ap.parse_args()
 
