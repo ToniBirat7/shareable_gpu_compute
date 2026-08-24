@@ -267,7 +267,9 @@ def create_app() -> FastAPI:
     # its own module. This file is already 3200 lines of the inference-era API.
     from daemon.api.orchestrator import router as orchestrator_router
 
-    app.include_router(orchestrator_router, tags=["orchestrator"])
+    # Versioned prefix: this surface is new, nothing depends on it yet, and it
+    # is the one external programs (the Rust worker, a CLI) will build against.
+    app.include_router(orchestrator_router, prefix="/api/v1", tags=["orchestrator"])
 
     app.add_middleware(
         CORSMiddleware,

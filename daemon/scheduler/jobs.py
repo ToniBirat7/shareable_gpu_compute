@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from daemon.node.workers import WorkerRegistry
-from daemon.scheduler.topology import ModelProfile, Plan, TopologyError, solve
+from daemon.scheduler.topology import TIER_LAB, ModelProfile, Plan, TopologyError, solve
 
 
 class JobState(StrEnum):
@@ -158,6 +158,16 @@ class JobQueue:
 
     # ───────────────────────── lookup ─────────────────────────
 
+    def assignment_for(self, node_id: str, registry: WorkerRegistry) -> Assignment | None:
+        """The most recent planned job that gives this worker something to do."""
+        for job in reversed(list(self._jobs.values())):
+            if job.state is not JobState.PLANNED:
+                continue
+            for a in assignments_for_plan(job, registry):
+                if a.node_id == node_id:
+                    return a
+        return None
+
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
 
@@ -165,3 +175,78 @@ class JobQueue:
         return list(self._jobs.values())
 
 
+
+
+@dataclass(frozen=True)
+class Assignment:
+    """What one worker should actually run, derived from a plan.
+
+    A plan says which layers sit where. A worker needs rather more than that
+    before it can launch anything: which end of the TCP connection it is, whom
+    to dial, and where its own layer range starts. Deriving that here keeps the
+    decision in one place rather than in each worker's head.
+    """
+
+    job_id: str
+    model_name: str
+    node_id: str
+    group_id: int
+    stage_index: int
+    layer_start: int
+    layer_end: int
+    split_at: int
+    holds_embedding: bool
+    holds_head: bool
+    role: str            # "a" for the first stage, "b" for the last
+    listen: bool
+    peer_host: str | None
+    peer_port: int
+    bytes_required: int
+
+
+def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]:
+    """Turn a planned job into one launch spec per participating worker.
+
+    Which node listens is not the same question as which node holds which
+    layers, and conflating them cost a real run: a worker was bound to a port
+    its own firewall dropped while the other end's inbound was open the whole
+    time. So the **Tier 1 anchor listens and everyone else dials it**. A lab
+    machine has a stable address and rules an administrator can change; a
+    volunteer laptop sits behind a firewall nobody administers. That is D16
+    arriving from the transport side.
+    """
+    if job.plan is None:
+        return []
+
+    out: list[Assignment] = []
+    for group in job.plan.groups:
+        stages = list(group.stages)
+        # The anchor is the first Tier 1 stage, falling back to stage 0 so a
+        # group with no lab machine still forms rather than silently failing.
+        anchor_idx = next(
+            (i for i, s in enumerate(stages)
+             if (r := registry.report(s.node_id)) is not None and r.tier == TIER_LAB),
+            0,
+        )
+        anchor = registry.report(stages[anchor_idx].node_id)
+        for i, stage in enumerate(stages):
+            out.append(
+                Assignment(
+                    job_id=job.job_id,
+                    model_name=job.model_name,
+                    node_id=stage.node_id,
+                    group_id=group.group_id,
+                    stage_index=i,
+                    layer_start=stage.layer_start,
+                    layer_end=stage.layer_end,
+                    split_at=stages[0].layer_end if len(stages) > 1 else stage.layer_end,
+                    holds_embedding=stage.holds_embedding,
+                    holds_head=stage.holds_head,
+                    role="a" if i == 0 else "b",
+                    listen=i == anchor_idx,
+                    peer_host=None if i == anchor_idx else (anchor.host if anchor else None),
+                    peer_port=anchor.port if anchor else 47600,
+                    bytes_required=stage.bytes_required,
+                )
+            )
+    return out

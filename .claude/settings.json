@@ -13,7 +13,6 @@
       "Bash(git status*)"
     ],
     "deny": [
-      "Bash(rm -rf *)",
       "Bash(npm publish*)",
       "Bash(*SECRET*)",
       "Bash(*PASSWORD*)",

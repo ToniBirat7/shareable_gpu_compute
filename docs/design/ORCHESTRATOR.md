@@ -142,21 +142,81 @@ means megabits. An 8x error in a scheduler whose whole job is bandwidth. It is
 
 ## Endpoints
 
+All under `/api/v1`. Versioned because this is the surface external programs
+build against: the Rust worker, and a CLI later.
+
 | | |
 |---|---|
-| `POST /worker/register` | node_id, tier, VRAM, TFLOPS |
-| `POST /worker/heartbeat` | liveness, optional VRAM refresh, optional yield |
-| `POST /worker/link` | measured directional throughput, MB/s |
-| `GET /workers` | health, phi, seconds since heartbeat, unmeasured link count |
-| `DELETE /workers/{id}` | remove a worker |
-| `POST /jobs` | model name plus a verbatim HuggingFace `config.json` |
-| `GET /jobs`, `GET /jobs/{id}` | state, reason, warnings, assignments |
+| `POST /api/v1/workers/register` | node_id, tier, VRAM, the address peers should dial |
+| `POST /api/v1/workers/heartbeat` | liveness, optional VRAM refresh, optional yield |
+| `POST /api/v1/workers/link` | measured directional throughput, MB/s |
+| `GET /api/v1/workers` | health, phi, seconds since heartbeat, unmeasured link count |
+| `GET /api/v1/workers/{id}/assignment` | what this worker should run, if anything |
+| `DELETE /api/v1/workers/{id}` | remove a worker |
+| `POST /api/v1/jobs` | model name plus a verbatim HuggingFace `config.json` |
+| `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}` | state, reason, warnings, assignments |
 
 A job is planned from a few kilobytes of JSON. No weights are downloaded to
 decide whether it can run at all.
 
 A heartbeat from an unregistered node returns **409, not 404**: the endpoint is
 right, the worker simply has not said what it is, and the fix is to register.
+
+## The worker joins by itself
+
+`dscp-worker agent` registers, heartbeats on a background thread, then polls for
+an assignment and launches the trainer against it.
+
+```
+DSCP_ORCHESTRATOR=http://orchestrator:8000 DSCP_NODE_ID=lab-3 DSCP_TIER=1 dscp-worker agent
+```
+
+Polled rather than pushed: a worker knows when it is ready to ask, and the
+orchestrator does not hold a connection open to every laptop on campus.
+`assigned: false` is the normal answer and is not an error.
+
+**Tier is declared, never detected.** Whether a machine is departmental
+infrastructure or a student's laptop is an administrative fact (D16). Inferring
+it from hardware would put somebody's gaming laptop in the anchor set that jobs
+are admitted against.
+
+Three things the worker reports because the orchestrator cannot work them out:
+
+- **Free VRAM, not total.** A lab machine with someone logged in has less to
+  offer than its spec sheet says, and D18's guard depends on that being honest.
+- **The address peers should dial**, taken from the routing table rather than
+  from the HTTP connection. A worker behind NAT sees a different source address
+  than the one its peers on the LAN must use.
+- **Yielding.** D18's guard firing is a decision that machine made, and D13 is
+  explicit that it must be told rather than inferred from silence.
+
+`tflops` is left at zero rather than guessed. The solver weights placement by
+capability, and an invented number corrupts a plan more quietly than a missing
+one.
+
+### Blocking, not async
+
+The supervisor is otherwise plain `std::net`, and one heartbeat every thirty
+seconds does not justify a second concurrency model beside it. The loop runs on
+a `std::thread` with a blocking client. Adding `reqwest` with `rustls` took the
+binary from 512 KB to **2.4 MB**, which is real but is noise against the 11 GB
+embedded Python runtime it supervises.
+
+### Two ports, and they are not interchangeable
+
+`47610` is the loopback socket between the supervisor and the Python child it
+supervises. `47600` is the data plane, and the one Spike 1's scoped firewall
+rules actually open. Registering the wrong one advertises an address no peer can
+reach, and it surfaces as a connection timeout at the far end of a job rather
+than at registration. The first end-to-end run advertised 47610.
+
+### Who listens is decided centrally
+
+Which half of the model a node holds and which end of the TCP connection it is
+are separate questions, and conflating them cost a real run. The **Tier 1 anchor
+listens and everyone else dials it**: a lab machine has a stable address and
+rules an administrator can change, while a volunteer laptop sits behind a
+firewall nobody administers. The orchestrator decides, so no worker has to guess.
 
 ## What is left
 

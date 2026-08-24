@@ -17,7 +17,7 @@ import pytest
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.jobs import JobQueue, JobState
+from daemon.scheduler.jobs import JobQueue, JobState, assignments_for_plan
 from daemon.scheduler.topology import ModelProfile
 
 GB = 1_000_000_000
@@ -269,3 +269,121 @@ def test_a_rejected_job_stays_rejected_when_planned():
     job = q.plan(q.submit("m", model()), now=t)
     assert job.state is JobState.REJECTED
     assert job.plan is None
+
+
+# ───────────────────── assignments (what a worker launches) ─────────────────────
+
+
+def planned_pool(vram: float = 8.0):
+    """Four lab machines and two laptops, planned.
+
+    Four is the floor, not a round number: D16 admits against Tier 1 alone and
+    D6 wants 4-6 stages, so a job can never be admitted on fewer lab machines
+    however many volunteers are online.
+    """
+    reg = WorkerRegistry()
+    for i in range(4):
+        reg.register(WorkerReport(node_id=f"lab{i}", tier=1, vram_free_gb=vram,
+                                  tflops=12.7, host=f"192.168.10.{10 + i}"), at=0.0)
+    for i in range(2):
+        reg.register(WorkerReport(node_id=f"lap{i}", tier=2, vram_free_gb=vram,
+                                  tflops=10.0, host=f"192.168.10.{20 + i}"), at=0.0)
+    t = 0.0
+    for n in list(reg.links()) or [f"lab{i}" for i in range(4)] + [f"lap{i}" for i in range(2)]:
+        t = beat(reg, n, count=10)
+    all_links(reg)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.2)), now=t)
+    assert job.state is JobState.PLANNED, job.reason
+    return reg, q, job, t
+
+
+def test_exactly_one_worker_per_group_listens():
+    """Two listeners means nobody connects; none means everybody blocks."""
+    reg, q, job, t = planned_pool()
+    for group in job.plan.groups:
+        ids = {s.node_id for s in group.stages}
+        listeners = [a for a in assignments_for_plan(job, reg)
+                     if a.node_id in ids and a.listen]
+        assert len(listeners) == 1, f"group {group.group_id} has {len(listeners)} listeners"
+
+
+def test_the_listener_is_a_lab_machine_and_everyone_else_dials_it():
+    """Which half of the model a node holds and which end of the socket it is
+    are separate questions. Conflating them cost a real run: a laptop was bound
+    to a port its own firewall dropped while the lab machine's inbound was open.
+    A lab machine has a stable address and rules an administrator can change.
+    """
+    reg, q, job, t = planned_pool()
+    assignments = assignments_for_plan(job, reg)
+    for group in job.plan.groups:
+        ids = {s.node_id for s in group.stages}
+        mine = [a for a in assignments if a.node_id in ids]
+        listener = next(a for a in mine if a.listen)
+        assert reg.report(listener.node_id).tier == 1
+        assert listener.peer_host is None
+        for a in mine:
+            if not a.listen:
+                assert a.peer_host == reg.report(listener.node_id).host
+
+
+def test_every_assigned_worker_gets_a_role_and_a_layer_range():
+    reg, q, job, t = planned_pool()
+    assignments = assignments_for_plan(job, reg)
+    for group in job.plan.groups:
+        ids = {s.node_id for s in group.stages}
+        mine = sorted((a for a in assignments if a.node_id in ids),
+                      key=lambda a: a.stage_index)
+        assert mine[0].role == "a" and mine[-1].role == "b"
+        covered: list[int] = []
+        for a in mine:
+            covered.extend(range(a.layer_start, a.layer_end))
+        assert covered == list(range(16))
+
+
+def test_split_at_is_where_the_first_stage_ends():
+    """The trainer takes --split-at, so it has to match the plan exactly.
+
+    Only meaningful for a two-stage group, which is all the trainer supports
+    today. A deeper pipeline needs every boundary, not one.
+    """
+    reg, q, job, t = planned_pool()
+    for group in job.plan.groups:
+        ids = {s.node_id for s in group.stages}
+        mine = sorted((a for a in assignments_for_plan(job, reg) if a.node_id in ids),
+                      key=lambda a: a.stage_index)
+        assert all(a.split_at == mine[0].layer_end for a in mine)
+
+
+def test_a_worker_with_no_planned_job_has_no_assignment():
+    reg = WorkerRegistry()
+    reg.register(WorkerReport(node_id="lab0", tier=1, vram_free_gb=8.0), at=0.0)
+    q = JobQueue(reg)
+    assert q.assignment_for("lab0", reg) is None
+
+
+def test_an_unplanned_job_yields_no_assignments():
+    reg = WorkerRegistry()
+    q = JobQueue(reg)
+    assert assignments_for_plan(q.submit("m", model()), reg) == []
+
+
+def test_a_group_with_no_lab_machine_still_forms_with_stage_zero_listening():
+    """Admission forbids this, but the derivation must not silently produce a
+    group where nobody listens."""
+    reg = WorkerRegistry()
+    for i in range(4):
+        reg.register(WorkerReport(node_id=f"lap{i}", tier=2, vram_free_gb=8.0,
+                                  host=f"10.0.0.{i}"), at=0.0)
+    t = 0.0
+    for i in range(4):
+        t = beat(reg, f"lap{i}", count=10)
+    all_links(reg)
+    q = JobQueue(reg)
+    job = q.submit("m", model())
+    job.state = JobState.PLANNED
+    from daemon.scheduler.topology import solve
+    job.plan = solve(reg.dispatchable_peers(t), reg.links(), job.profile)
+    listeners = [a for a in assignments_for_plan(job, reg) if a.listen]
+    assert len(listeners) == 1
+    assert listeners[0].stage_index == 0

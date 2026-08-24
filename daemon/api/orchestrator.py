@@ -60,6 +60,11 @@ class RegisterBody(BaseModel):
     tflops: float = 0.0
     gpu_name: str = ""
     runtime: str = ""
+    # Reported, not taken from the HTTP connection: a worker behind NAT sees a
+    # different source address than the one its peers must dial.
+    host: str = ""
+    port: int = 47600
+    compute_capability: str = ""
 
 
 class HeartbeatBody(BaseModel):
@@ -89,13 +94,15 @@ class SubmitBody(BaseModel):
 # ───────────────────────── workers ─────────────────────────
 
 
-@router.post("/worker/register")
+@router.post("/workers/register")
 def register_worker(body: RegisterBody) -> dict[str, Any]:
     try:
         report = WorkerReport(
             node_id=body.node_id, tier=body.tier, vram_free_gb=body.vram_free_gb,
             vram_total_gb=body.vram_total_gb, tflops=body.tflops,
             gpu_name=body.gpu_name, runtime=body.runtime,
+            host=body.host, port=body.port,
+            compute_capability=body.compute_capability,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -103,7 +110,7 @@ def register_worker(body: RegisterBody) -> dict[str, Any]:
     return {"node_id": report.node_id, "tier": report.tier, "registered": True}
 
 
-@router.post("/worker/heartbeat")
+@router.post("/workers/heartbeat")
 def worker_heartbeat(body: HeartbeatBody) -> dict[str, Any]:
     try:
         if body.yielded is not None:
@@ -121,7 +128,7 @@ def worker_heartbeat(body: HeartbeatBody) -> dict[str, Any]:
     }
 
 
-@router.post("/worker/link")
+@router.post("/workers/link")
 def record_link(body: LinkBody) -> dict[str, Any]:
     _registry.record_link(body.src, body.dst, body.mb_s)
     return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s}
@@ -146,6 +153,41 @@ def list_workers() -> dict[str, Any]:
             }
             for v in views
         ],
+    }
+
+
+@router.get("/workers/{node_id}/assignment")
+def worker_assignment(node_id: str) -> dict[str, Any]:
+    """What this worker should run, if anything.
+
+    Polled rather than pushed: a worker knows when it is ready to ask, and the
+    orchestrator does not have to hold a connection open to every laptop on
+    campus. `assigned: false` is the normal answer and is not an error.
+    """
+    if _registry.report(node_id) is None:
+        raise HTTPException(
+            status_code=409, detail=f"{node_id} must register before asking for work"
+        )
+    a = _jobs.assignment_for(node_id, _registry)
+    if a is None:
+        return {"assigned": False, "node_id": node_id}
+    return {
+        "assigned": True,
+        "node_id": node_id,
+        "job_id": a.job_id,
+        "model_name": a.model_name,
+        "group_id": a.group_id,
+        "stage_index": a.stage_index,
+        "layer_start": a.layer_start,
+        "layer_end": a.layer_end,
+        "split_at": a.split_at,
+        "holds_embedding": a.holds_embedding,
+        "holds_head": a.holds_head,
+        "role": a.role,
+        "listen": a.listen,
+        "peer_host": a.peer_host,
+        "peer_port": a.peer_port,
+        "bytes_required": a.bytes_required,
     }
 
 

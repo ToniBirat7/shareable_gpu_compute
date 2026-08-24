@@ -7,6 +7,10 @@ description = "DSCP worker: native supervisor for an embedded PyTorch training r
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# blocking, not async: the supervisor is otherwise entirely blocking std::net,
+# and one heartbeat every 30 s does not justify a second concurrency model.
+# rustls rather than native-tls so provisioning never needs system OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 
 [profile.release]
 opt-level = "z"

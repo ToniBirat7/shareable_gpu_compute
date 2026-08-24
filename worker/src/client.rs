@@ -1,0 +1,273 @@
+//! Talking to the orchestrator: register, heartbeat, ask for work.
+//!
+//! One institution runs one orchestrator (D9), so a worker that can reach it
+//! simply tells it what it has. There is no DHT and no discovery here.
+//!
+//! Blocking, not async. The rest of this supervisor is plain `std::net`, and a
+//! heartbeat every thirty seconds does not justify carrying a second
+//! concurrency model beside it. The loop runs on its own thread.
+//!
+//! Three things this reports that the orchestrator cannot work out for itself:
+//!
+//! - **Free VRAM, not total.** A lab machine with someone logged in has less to
+//!   offer than its spec sheet says, and D18's guard depends on that being said
+//!   honestly.
+//! - **The address peers should dial.** Taken from the routing table, not from
+//!   the HTTP connection: a worker behind NAT sees a different source address
+//!   than the one its peers on the same LAN must use.
+//! - **Yielding.** D18's guard firing is a decision this machine made, and D13
+//!   is explicit that it must be told rather than inferred from silence.
+
+use std::net::UdpSocket;
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+/// D13 fits suspicion to observed inter-arrival times, so the interval only has
+/// to be regular; the detector learns whatever value this is.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Long enough to ride out the multi-second Wi-Fi spikes Spike 1 measured,
+/// short enough that a wedged orchestrator does not stall the loop.
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Serialize)]
+struct RegisterBody<'a> {
+    node_id: &'a str,
+    tier: u8,
+    vram_free_gb: f64,
+    vram_total_gb: f64,
+    tflops: f64,
+    gpu_name: String,
+    runtime: String,
+    host: String,
+    port: u16,
+    compute_capability: String,
+}
+
+#[derive(Serialize)]
+struct HeartbeatBody<'a> {
+    node_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vram_free_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    yielded: Option<bool>,
+}
+
+/// What the orchestrator says this worker should run.
+#[derive(Deserialize, Debug, Clone)]
+pub struct Assignment {
+    pub assigned: bool,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default)]
+    pub layer_start: u32,
+    #[serde(default)]
+    pub layer_end: u32,
+    #[serde(default)]
+    pub split_at: u32,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub listen: bool,
+    #[serde(default)]
+    pub peer_host: Option<String>,
+    #[serde(default = "default_port")]
+    pub peer_port: u16,
+}
+
+fn default_port() -> u16 {
+    47600
+}
+
+/// What this machine has, as measured rather than assumed.
+#[derive(Debug, Clone, Default)]
+pub struct HostFacts {
+    pub gpu_name: String,
+    pub vram_free_gb: f64,
+    pub vram_total_gb: f64,
+    pub compute_capability: String,
+    pub runtime: String,
+}
+
+pub fn probe_host() -> HostFacts {
+    let mut facts = HostFacts::default();
+    if let Ok(out) = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.free,memory.total,compute_cap",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(line) = text.lines().next() {
+                let f: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+                if f.len() >= 4 {
+                    facts.gpu_name = f[0].to_string();
+                    // nvidia-smi reports MiB; the orchestrator plans in GB.
+                    facts.vram_free_gb = f[1].parse::<f64>().unwrap_or(0.0) * 1.048576 / 1000.0;
+                    facts.vram_total_gb = f[2].parse::<f64>().unwrap_or(0.0) * 1.048576 / 1000.0;
+                    // "8.6" becomes "sm_86", which is how everything else names it.
+                    facts.compute_capability =
+                        format!("sm_{}", f[3].replace('.', ""));
+                }
+            }
+        }
+    }
+    facts
+}
+
+/// The address a peer on the same network would have to dial to reach us.
+///
+/// A UDP connect sends nothing; it only makes the kernel pick a route, which is
+/// the point. Asking the hostname resolver instead returns whatever /etc/hosts
+/// says, which on a laptop is usually 127.0.0.1.
+pub fn local_address_towards(orchestrator: &str) -> String {
+    let target = orchestrator
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect((target, 9)).is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+pub struct Client {
+    base: String,
+    node_id: String,
+    tier: u8,
+    data_port: u16,
+    http: reqwest::blocking::Client,
+}
+
+impl Client {
+    pub fn new(base: &str, node_id: &str, tier: u8, data_port: u16) -> Result<Self, String> {
+        let http = reqwest::blocking::Client::builder()
+            .timeout(HTTP_TIMEOUT)
+            .build()
+            .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
+        Ok(Self {
+            base: base.trim_end_matches('/').to_string(),
+            node_id: node_id.to_string(),
+            tier,
+            data_port,
+            http,
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}/api/v1{}", self.base, path)
+    }
+
+    pub fn register(&self) -> Result<(), String> {
+        let facts = probe_host();
+        let body = RegisterBody {
+            node_id: &self.node_id,
+            tier: self.tier,
+            vram_free_gb: facts.vram_free_gb,
+            vram_total_gb: facts.vram_total_gb,
+            // Left at zero rather than guessed. The solver weights by measured
+            // capability, and inventing a number here would corrupt a plan more
+            // quietly than reporting nothing.
+            tflops: 0.0,
+            gpu_name: facts.gpu_name,
+            runtime: facts.runtime,
+            host: local_address_towards(&self.base),
+            port: self.data_port,
+            compute_capability: facts.compute_capability,
+        };
+        let resp = self
+            .http
+            .post(self.url("/workers/register"))
+            .json(&body)
+            .send()
+            .map_err(|e| format!("register failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "register rejected with {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            ));
+        }
+        Ok(())
+    }
+
+    /// One heartbeat. Refreshes free VRAM, because it moves.
+    pub fn heartbeat(&self, yielded: Option<bool>) -> Result<(), String> {
+        let facts = probe_host();
+        let body = HeartbeatBody {
+            node_id: &self.node_id,
+            vram_free_gb: Some(facts.vram_free_gb),
+            yielded,
+        };
+        let resp = self
+            .http
+            .post(self.url("/workers/heartbeat"))
+            .json(&body)
+            .send()
+            .map_err(|e| format!("heartbeat failed: {e}"))?;
+        // 409 means the orchestrator restarted and has forgotten us. Say so, so
+        // the caller can register again rather than heartbeat into a void.
+        if resp.status().as_u16() == 409 {
+            return Err("unregistered".into());
+        }
+        if !resp.status().is_success() {
+            return Err(format!("heartbeat rejected with {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub fn assignment(&self) -> Result<Option<Assignment>, String> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/workers/{}/assignment", self.node_id)))
+            .send()
+            .map_err(|e| format!("assignment poll failed: {e}"))?;
+        if resp.status().as_u16() == 409 {
+            return Err("unregistered".into());
+        }
+        if !resp.status().is_success() {
+            return Err(format!("assignment poll rejected with {}", resp.status()));
+        }
+        let a: Assignment = resp
+            .json()
+            .map_err(|e| format!("assignment was not what we expected: {e}"))?;
+        Ok(if a.assigned { Some(a) } else { None })
+    }
+
+    /// Heartbeat forever on a background thread.
+    ///
+    /// A failed beat is logged and retried rather than fatal: D13 treats a gap
+    /// as rising suspicion, not death, and a worker that exits on one missed
+    /// request would turn a two-second Wi-Fi spike into a group drain.
+    pub fn spawn_heartbeat(self) -> thread::JoinHandle<()> {
+        thread::spawn(move || loop {
+            match self.heartbeat(None) {
+                Ok(()) => {}
+                Err(e) if e == "unregistered" => {
+                    eprintln!("  orchestrator forgot us; registering again");
+                    if let Err(e) = self.register() {
+                        eprintln!("  re-register failed: {e}");
+                    }
+                }
+                Err(e) => eprintln!("  heartbeat: {e}"),
+            }
+            thread::sleep(HEARTBEAT_INTERVAL);
+        })
+    }
+}

@@ -25,7 +25,7 @@ unknown rather than average.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from daemon.scheduler.failure import NodeHealth, PhiDetector
 from daemon.scheduler.topology import TIER_LAB, Peer
@@ -47,6 +47,12 @@ class WorkerReport:
     tflops: float = 0.0
     gpu_name: str = ""
     runtime: str = ""
+    # Where a peer reaches this worker for the data plane. Reported rather than
+    # inferred from the HTTP connection: a worker behind NAT sees a different
+    # source address than the one its peers on the LAN must dial.
+    host: str = ""
+    port: int = 47600
+    compute_capability: str = ""
 
     def __post_init__(self) -> None:
         if not self.node_id:
@@ -102,11 +108,7 @@ class WorkerRegistry:
             raise KeyError(f"{node_id} has not registered")
         if vram_free_gb is not None:
             old = self._workers[node_id]
-            self._workers[node_id] = WorkerReport(
-                node_id=old.node_id, tier=old.tier, vram_free_gb=vram_free_gb,
-                vram_total_gb=old.vram_total_gb, tflops=old.tflops,
-                gpu_name=old.gpu_name, runtime=old.runtime,
-            )
+            self._workers[node_id] = replace(old, vram_free_gb=vram_free_gb)
         self.detector.heartbeat(node_id, at=at)
 
     def set_yielded(self, node_id: str, yielded: bool = True) -> None:
@@ -146,6 +148,9 @@ class WorkerRegistry:
             for v in self.snapshot(now)
             if v.dispatchable
         ]
+
+    def report(self, node_id: str) -> WorkerReport | None:
+        return self._workers.get(node_id)
 
     def tier1_peers(self, now: float | None = None) -> list[Peer]:
         """The anchor set a job is admitted against (D16)."""

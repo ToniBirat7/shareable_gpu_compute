@@ -13,9 +13,12 @@
 //!   dscp-worker doctor      what is on this machine, and can we run
 //!   dscp-worker provision   ensure the embedded runtime exists
 //!   dscp-worker run         provision, launch the trainer, run one step
+//!   dscp-worker agent       join an orchestrator: register, heartbeat, take work
 //!
 //! Paths default to the external HDD so the system disk stays free; override
 //! with DSCP_HOME.
+
+mod client;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,6 +28,15 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_HOME: &str = "/run/media/tonibirat/TOSHIBA_EXT/dscp";
 const IPC_PORT: u16 = 47610;
+
+/// Where *peers* reach this worker, which is not IPC_PORT.
+///
+/// IPC_PORT is the loopback socket between this supervisor and the Python child
+/// it supervises. The data plane is 47600, which is the port Spike 1's scoped
+/// firewall rules actually open. Registering the wrong one advertises an
+/// address no peer can reach, and the failure surfaces as a connection timeout
+/// at the far end of a job rather than here.
+const DATA_PORT: u16 = 47600;
 
 fn home() -> PathBuf {
     std::env::var("DSCP_HOME")
@@ -424,6 +436,111 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+
+// ─────────────────────── orchestrator agent ───────────────────────
+
+/// Join an orchestrator and stay joined.
+///
+/// Registers, heartbeats on a background thread, then polls for an assignment
+/// and launches the trainer against it. Polling rather than being pushed to: a
+/// worker knows when it is ready to ask, and the orchestrator does not have to
+/// hold a connection open to every laptop on campus.
+fn agent() -> Result<(), String> {
+    let base = std::env::var("DSCP_ORCHESTRATOR")
+        .unwrap_or_else(|_| "http://127.0.0.1:8000".to_string());
+    let node_id = std::env::var("DSCP_NODE_ID").unwrap_or_else(|_| {
+        std::process::Command::new("hostname")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "unnamed-worker".to_string())
+    });
+    // Tier is declared, not detected. Whether a machine is departmental
+    // infrastructure or somebody's laptop is an administrative fact (D16), and
+    // guessing it from hardware would put a student's laptop in the anchor set.
+    let tier: u8 = std::env::var("DSCP_TIER").ok().and_then(|t| t.parse().ok()).unwrap_or(2);
+
+    let facts = client::probe_host();
+    println!("=== dscp-worker agent ===");
+    println!("  orchestrator     : {base}");
+    println!("  node_id          : {node_id}");
+    println!("  tier             : {tier}");
+    println!("  gpu              : {} {}", facts.gpu_name, facts.compute_capability);
+    println!("  vram free        : {:.2} GB of {:.2}", facts.vram_free_gb, facts.vram_total_gb);
+    println!("  reachable at     : {}", client::local_address_towards(&base));
+
+    let c = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+    c.register()?;
+    println!("  registered");
+
+    let poller = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+    let _beat = c.spawn_heartbeat();
+    println!("  heartbeating every {}s", client::HEARTBEAT_INTERVAL.as_secs());
+
+    loop {
+        match poller.assignment() {
+            Ok(Some(a)) => {
+                println!(
+                    "\n  assigned {} layers [{}:{}] of {} as stage {} ({})",
+                    a.job_id, a.layer_start, a.layer_end, a.model_name, a.role,
+                    if a.listen { "listening" } else { "dialling" }
+                );
+                return launch_trainer(&a);
+            }
+            Ok(None) => {}
+            Err(e) if e == "unregistered" => {
+                eprintln!("  orchestrator forgot us; registering again");
+                poller.register()?;
+            }
+            Err(e) => eprintln!("  {e}"),
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+/// Launch the embedded runtime against an assignment.
+///
+/// The arguments mirror the plan exactly. `--split-at` in particular has to
+/// match, since a stage that disagrees about where the model was cut computes
+/// the wrong layers and produces wrong gradients without failing.
+fn launch_trainer(a: &client::Assignment) -> Result<(), String> {
+    let py = python_path();
+    if !py.exists() {
+        return Err(format!("no runtime at {}; run `provision` first", py.display()));
+    }
+    // Where the trainer lives differs by machine: a peer gets a synced subset
+    // under DSCP_HOME, while a development box runs it from the repo. Both are
+    // legitimate, so it is configurable rather than assumed.
+    let script = std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| {
+        home().join("dscp_run/scripts/spikes/spike6_distributed_lora.py")
+    });
+    if !script.exists() {
+        return Err(format!(
+            "no trainer at {}. Set DSCP_TRAINER, or sync one with scripts/ops/sync_node_b.sh",
+            script.display()
+        ));
+    }
+
+    let mut cmd = Command::new(&py);
+    cmd.arg(&script)
+        .arg("--role").arg(&a.role)
+        .arg("--split-at").arg(a.split_at.to_string());
+    if a.listen {
+        cmd.arg("--listen");
+    } else {
+        let host = a.peer_host.clone().ok_or("assignment says dial but names no peer")?;
+        cmd.arg("--peer").arg(host).arg("--port").arg(a.peer_port.to_string());
+    }
+
+    println!("  launching {}", py.display());
+    let status = cmd.status().map_err(|e| format!("could not start the trainer: {e}"))?;
+    if !status.success() {
+        return Err(format!("trainer exited with {status}"));
+    }
+    Ok(())
+}
+
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
     let result = match arg.as_str() {
@@ -433,8 +550,9 @@ fn main() {
         }
         "provision" => provision(),
         "run" => run(),
+        "agent" => agent(),
         _ => {
-            eprintln!("usage: dscp-worker <doctor|provision|run>");
+            eprintln!("usage: dscp-worker <doctor|provision|run|agent>");
             std::process::exit(2);
         }
     };
