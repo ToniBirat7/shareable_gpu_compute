@@ -27,6 +27,7 @@ Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
 | `docs/SPIKE3_RESULTS.md` | Rust supervisor + embedded runtime; filesystem constraints |
 | `docs/SPIKE4_RESULTS.md` | Hybrid topology + DiLoCo convergence |
 | `docs/SPIKE5_RESULTS.md` | Real-weight slicing; the measured stage boundary contract |
+| `docs/SPIKE6_RESULTS.md` | Distributed LoRA; wire format, bytes per step, what the 2-node run adds |
 | `docs/FEASIBILITY_REALITY_CHECK.md` | What is physically possible; memory + bandwidth math |
 | `docs/PRIOR_ART.md` | What to adopt from Petals/exo/prima.cpp/DiLoCo/DeMo/rCUDA |
 | `docs/NETWORKING.md` | QUIC vs TCP, AP isolation, connectivity |
@@ -54,11 +55,16 @@ Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
 - `DSCP_LOAD_MODEL=0` skips GPU load in tests.
 
 ## Known-stale in `daemon/` (documented, not fixed)
-`POST /shard` has zero callers - pipeline parallelism is specified, not wired. `runner.py`
-base64-encodes tensors (33% waste). The `gpu` extra is never installed in the test image, so the
-whole ML path has zero automated coverage; `daemon/models/boundary.py` is split so that the part
-which does not need torch is still unit tested. `allocate_layers()` is superseded by
-`daemon/scheduler/topology.py` but not yet deleted.
+`POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
+never installed in the test image, so the whole ML path has zero automated coverage;
+`daemon/models/boundary.py` and `daemon/net/wire.py` are each split so the half that does not need
+torch is still unit tested. `allocate_layers()` is the *inference* dispatcher's allocator and is
+still called by `dispatcher.plan()`; `daemon/scheduler/topology.py` supersedes it for training but
+does not replace it, so it is live code, not an orphan.
+
+`runner.py`'s base64 is not a bug to fix in place: a JSON body cannot carry raw bytes. The tensor
+path is `daemon/net/wire.py` over a socket (D7), which measures 33.3% smaller on a real
+activation. `POST /shard` stays JSON because it is control, not data.
 
 Fixed in Spike 5: `runner.py` called `layers[i](hidden)` without `position_embeddings`. The real
 contract is `position_embeddings`, `position_ids`, `use_cache` and nothing else - a stage rebuilds
