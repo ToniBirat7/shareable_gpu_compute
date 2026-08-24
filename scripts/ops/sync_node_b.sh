@@ -19,6 +19,7 @@ ROOT="${2:-dscp_run}"          # relative to the remote home directory
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 FILES=(
+  worker/trainer.py
   scripts/spikes/spike6_distributed_lora.py
   daemon/__init__.py
   daemon/models/__init__.py
@@ -31,7 +32,7 @@ FILES=(
 )
 
 echo "== syncing to $HOST:~/$ROOT"
-ssh -o BatchMode=yes "$HOST" "mkdir -p ~/$ROOT/scripts/spikes ~/$ROOT/daemon/models ~/$ROOT/daemon/net ~/$ROOT/daemon/pipeline"
+ssh -o BatchMode=yes "$HOST" "mkdir -p ~/$ROOT/scripts/spikes ~/$ROOT/worker ~/$ROOT/daemon/models ~/$ROOT/daemon/net ~/$ROOT/daemon/pipeline"
 for f in "${FILES[@]}"; do
   scp -q -o BatchMode=yes "$HERE/$f" "$HOST:~/$ROOT/$f"
   echo "  $f"

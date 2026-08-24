@@ -28,6 +28,7 @@ Usage, as the supervisor invokes it:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import socket
@@ -406,10 +407,20 @@ def train(args, device: torch.device) -> int:
         emit(**record)
 
     wall = time.perf_counter() - t0
-    if last and down is None and up is not None:
-        # The last stage owns the loss curve; hand it back so stage 0 can report
-        # a result without every stage having to agree on one.
-        up.send_json({"event": "result", "losses": losses})
+
+    # Flush before counting. The writer runs on its own thread, so reading the
+    # counters straight after the loop misses whatever is still in flight: a
+    # six-step run reported five gradients sent while the peer had received all
+    # six. The bytes were fine; the number was not.
+    #
+    # Suppressed because by now a peer that finished first has legitimately hung
+    # up, and a closed channel must not stop this stage reporting its own result.
+    # Reporting goes to stdout, never over the peer link: the link carries
+    # tensors, and each stage tells the supervisor its own outcome.
+    for ch in (down, up):
+        if ch is not None:
+            with contextlib.suppress(Exception):
+                ch.drain()
 
     emit(
         event="done", job_id=args.job_id, stage=args.stage_idx, steps=args.steps,

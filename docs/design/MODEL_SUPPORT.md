@@ -261,3 +261,65 @@ It halves what crosses the wire, 0.59 MB per step against 1.18 MB, because the
 activation is half as wide. But on CPU it costs about **67 s per step against
 1 s** for float32: there is no CPU fast path and the arithmetic is emulated.
 Do not reach for it to make a CPU run cheaper.
+
+
+## Benchmark: SmolLM2-1.7B across two laptops
+
+The first run of a model that does not fit on one card. 24 layers cut at 12,
+bfloat16, two RTX 3060 laptops on ordinary Wi-Fi.
+
+```
+node A  layers [0:12]  + embedding      192.168.10.123, listening
+node B  layers [12:24] + norm + head    dials A
+```
+
+| | one card | node A | node B |
+|---|---|---|---|
+| Peak VRAM | 4814.6 MB | **2390.7 MB** | **2673.8 MB** |
+| Wall, 6 steps | 8.4 s | 9.5 s | 9.4 s |
+| Loss | 0.9568 -> 0.7368 | | 0.9568 -> 0.7368 |
+
+**`max |diff| = 0.000e+00`.** Splitting a 1.7B model across two machines gives
+bit-identical results to running it on one.
+
+The single-card figure is the point: 4814.6 MB of a 5753 MB card, with nothing
+else running. Anything else on that GPU and the job does not start. Split, the
+largest stage is 2673.8 MB, which leaves room for a student to keep using their
+laptop.
+
+2390.7 + 2673.8 = 5064.5 MB against 4814.6 undivided, **1.05x**. The split costs
+5% more in total because the tied embedding sits on both ends. The per-machine
+number is what decides whether a laptop can join, and it is 56% of the whole.
+
+### What crosses the wire
+
+The activation is `batch x seq x hidden x 2` = 2 x 256 x 2048 x 2 = **2.097 MB**
+per hop, four times the 135M model's, because hidden went from 576 to 2048.
+Both nodes reported 12583446 bytes each way over 6 steps, which is exactly
+6 x 2.097 MB in both directions.
+
+Projected onto Spike 1's measured link:
+
+| | |
+|---|---|
+| A to B at 26.6 MB/s | 79 ms |
+| B to A at 9.8 MB/s | 214 ms |
+| Network per step | **293 ms** |
+
+Against roughly a second of compute per step, that is a margin near 3x, still
+inside the band Spike 1 collapsed the estimate to. The asymmetry matters more
+than the total: the slow direction carries the gradient and costs nearly three
+times the fast one, so **which peer sits at which end of the cut is not
+arbitrary**.
+
+### Two bugs this run found
+
+**Byte accounting was read before the writer flushed.** A six-step run reported
+five gradients sent while the peer had received all six. The bytes were fine;
+the count was not. Counters are read after draining now.
+
+**The last stage was sending its loss curve back up the peer link**, where no
+stage read it. The peer that finished first hung up, the other saw EOF, and the
+drain turned an ordinary shutdown into a failure. The link carries tensors;
+each stage reports its own outcome on stdout, which is what the supervisor
+reads.
