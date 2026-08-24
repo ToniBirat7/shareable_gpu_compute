@@ -263,36 +263,54 @@ async def test_after_planning_each_worker_can_fetch_its_own_stage(client):
     assert sorted(covered) == list(range(30)), "the stages must tile the model"
 
 
-async def test_exactly_one_worker_is_told_to_listen(client):
-    """Two listeners and nobody connects; none and everybody blocks on a read."""
+async def test_each_link_has_one_listener_and_one_dialler(client):
+    """Two listeners and nobody connects; none and both block on a read."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
     })
-    assignments = [
-        (await client.get(f"/api/v1/workers/{n}/assignment")).json() for n in ids
-    ]
-    listeners = [a for a in assignments if a["listen"]]
-    assert len(listeners) == 1
-    assert listeners[0]["peer_host"] is None
-    for a in assignments:
-        if not a["listen"]:
-            # Everyone else must be pointed at the listener, on the data-plane
-            # port rather than the supervisor's loopback IPC port.
-            assert a["peer_host"] == "192.168.10.10"
-            assert a["peer_port"] == 47600
+    stages = sorted(
+        [(await client.get(f"/api/v1/workers/{n}/assignment")).json() for n in ids],
+        key=lambda a: a["stage_index"],
+    )
+    assert stages[0]["upstream"] is None
+    assert stages[-1]["downstream"] is None
+    for j in range(len(stages) - 1):
+        down, up = stages[j]["downstream"], stages[j + 1]["upstream"]
+        assert down is not None and up is not None
+        ends = [down, up]
+        listeners = [e for e in ends if e["listen_port"] is not None]
+        diallers = [e for e in ends if e["dial"] is not None]
+        assert len(listeners) == 1 and len(diallers) == 1
+        assert diallers[0]["dial"].endswith(f":{listeners[0]['listen_port']}")
 
 
-async def test_the_registered_address_is_what_peers_are_given(client):
-    """Reported by the worker, not taken from the HTTP connection: behind NAT
-    those differ, and the wrong one is unreachable."""
+async def test_a_dialler_is_given_the_registered_address(client):
+    """Reported by the worker, not read off the HTTP connection: behind NAT
+    those differ and the wrong one is unreachable."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
     })
-    dialers = [
-        a for a in [(await client.get(f"/api/v1/workers/{n}/assignment")).json() for n in ids]
-        if not a["listen"]
+    stages = [(await client.get(f"/api/v1/workers/{n}/assignment")).json() for n in ids]
+    dials = [
+        e["dial"] for a in stages for e in (a["upstream"], a["downstream"])
+        if e is not None and e["dial"] is not None
     ]
-    assert dialers, "a multi-stage plan must have someone dialling"
-    assert all(d["peer_host"].startswith("192.168.10.") for d in dialers)
+    assert dials, "a multi-stage plan must have someone dialling"
+    assert all(d.startswith("192.168.10.") for d in dials)
+
+
+async def test_a_node_with_two_links_is_given_two_distinct_ports(client):
+    """Otherwise its second bind fails with the port already in use."""
+    ids = await lab_pool(client)
+    await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+    })
+    for n in ids:
+        a = (await client.get(f"/api/v1/workers/{n}/assignment")).json()
+        ports = [
+            e["listen_port"] for e in (a["upstream"], a["downstream"])
+            if e is not None and e["listen_port"] is not None
+        ]
+        assert len(ports) == len(set(ports))

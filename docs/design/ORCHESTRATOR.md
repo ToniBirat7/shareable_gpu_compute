@@ -210,13 +210,68 @@ rules actually open. Registering the wrong one advertises an address no peer can
 reach, and it surfaces as a connection timeout at the far end of a job rather
 than at registration. The first end-to-end run advertised 47610.
 
-### Who listens is decided centrally
+### Who listens is decided centrally, per link
 
 Which half of the model a node holds and which end of the TCP connection it is
-are separate questions, and conflating them cost a real run. The **Tier 1 anchor
-listens and everyone else dials it**: a lab machine has a stable address and
-rules an administrator can change, while a volunteer laptop sits behind a
-firewall nobody administers. The orchestrator decides, so no worker has to guess.
+are separate questions, and conflating them cost a real run.
+
+Every adjacent pair of stages gets one connection, and for each the **Tier 1
+machine answers and the other dials**. A lab machine has a stable address and
+rules an administrator can change; a volunteer laptop sits behind a firewall
+nobody administers. The orchestrator decides, so no worker has to guess.
+
+An earlier version pointed every stage at a single anchor. That is right for two
+stages and wrong for more: stage 3 would have dialled stage 0, which is not its
+neighbour. Each stage now gets its actual `upstream` and `downstream`:
+
+```
+stage 0/4  lab-1     layers [0:8]    up=none              down=listen:47600
+stage 1/4  lab-2     layers [8:16]   up=dial :47600       down=listen:47601
+stage 2/4  lab-3     layers [16:24]  up=dial :47601       down=listen:47602
+stage 3/4  lab-real  layers [24:30]  up=dial :47602       down=none
+```
+
+Link `j` listens on `base + j`, so a node holding two links does not try to bind
+one port twice. **A group of P stages needs P-1 consecutive ports reachable** on
+whichever machines answer, which is a firewall requirement worth stating: Spike
+1's scoped rules opened one port, not a range.
+
+## The trainer
+
+`worker/trainer.py` runs one stage. The supervisor launches it with the
+assignment translated into flags:
+
+```
+trainer.py --job-id J --stage-idx 3 --total-stages 4 \
+    --model-dir DIR --layer-start 24 --layer-end 30 \
+    --upstream-dial 192.168.10.12:47602
+```
+
+It is the spike code promoted, not rewritten: the same profiler, boundary
+contract, wire format and 1F1B schedule the spikes validated. A two-stage run
+reproduces the Spike 6 single-process baseline to **`0.000e+00`**, and three
+stages produce exactly the schedules `stage_schedule` predicts:
+
+```
+stage 0:  F0 F1 F2 B0 B1 B2     peak in flight 3
+stage 1:  F0 F1 B0 F2 B1 B2     peak in flight 2
+stage 2:  F0 B0 F1 B1 F2 B2     peak in flight 1
+```
+
+Progress is one JSON object per line on stdout, so the supervisor follows it
+without parsing prose; human notes go to stderr so the two never interleave.
+
+```json
+{"event": "step", "stage": 1, "step": 7, "ms": 1233.9, "vram_mb": 0.0, "loss": 0.836397}
+```
+
+The per-step `loss` is rounded for reading. The `done` event carries full
+precision, because that is what gets compared against a reference curve and six
+decimals cannot tell an exact reproduction from a near one.
+
+Only the ends load data: the first stage embeds it, the last scores it. Middle
+stages never see tokens at all, which is D12 falling out of the structure rather
+than being enforced.
 
 ## What is left
 

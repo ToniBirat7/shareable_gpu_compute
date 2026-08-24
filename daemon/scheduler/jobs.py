@@ -26,8 +26,15 @@ import uuid
 from dataclasses import dataclass
 from enum import StrEnum
 
-from daemon.node.workers import WorkerRegistry
-from daemon.scheduler.topology import TIER_LAB, ModelProfile, Plan, TopologyError, solve
+from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.scheduler.topology import (
+    TIER_LAB,
+    ModelProfile,
+    Plan,
+    Stage,
+    TopologyError,
+    solve,
+)
 
 
 class JobState(StrEnum):
@@ -178,13 +185,22 @@ class JobQueue:
 
 
 @dataclass(frozen=True)
+class Link:
+    """One end of a connection to an adjacent stage.
+
+    Exactly one of `listen_port` and `dial` is set.
+    """
+
+    listen_port: int | None = None
+    dial: str | None = None      # "host:port"
+
+
+@dataclass(frozen=True)
 class Assignment:
     """What one worker should actually run, derived from a plan.
 
-    A plan says which layers sit where. A worker needs rather more than that
-    before it can launch anything: which end of the TCP connection it is, whom
-    to dial, and where its own layer range starts. Deriving that here keeps the
-    decision in one place rather than in each worker's head.
+    A plan says which layers sit where. A worker needs more before it can
+    launch: which layers, and for each neighbour whether it answers or dials.
     """
 
     job_id: str
@@ -192,43 +208,70 @@ class Assignment:
     node_id: str
     group_id: int
     stage_index: int
+    total_stages: int
     layer_start: int
     layer_end: int
-    split_at: int
     holds_embedding: bool
     holds_head: bool
-    role: str            # "a" for the first stage, "b" for the last
-    listen: bool
-    peer_host: str | None
-    peer_port: int
+    upstream: Link | None        # toward stage_index - 1
+    downstream: Link | None      # toward stage_index + 1
     bytes_required: int
 
 
-def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]:
-    """Turn a planned job into one launch spec per participating worker.
+def _link_owners(
+    stages: list[Stage], reports: list[WorkerReport | None]
+) -> list[tuple[int, int]]:
+    """For each adjacent pair, which stage answers and on which port.
 
-    Which node listens is not the same question as which node holds which
-    layers, and conflating them cost a real run: a worker was bound to a port
-    its own firewall dropped while the other end's inbound was open the whole
-    time. So the **Tier 1 anchor listens and everyone else dials it**. A lab
-    machine has a stable address and rules an administrator can change; a
-    volunteer laptop sits behind a firewall nobody administers. That is D16
-    arriving from the transport side.
+    **The Tier 1 machine answers and the other dials.** Conflating "which layers
+    do I hold" with "which end of the socket am I" cost a real run: a laptop was
+    bound to a port its own firewall dropped while the lab machine's inbound was
+    open the whole time. A lab machine has a stable address and rules an
+    administrator can change; a volunteer laptop does not. D16, seen from the
+    transport side.
+
+    Link `j` listens on `base + j`, so a node holding two links does not try to
+    bind one port twice. A group of P stages needs P-1 consecutive ports
+    reachable on whichever machines answer.
     """
+    owners: list[tuple[int, int]] = []
+    for j in range(len(stages) - 1):
+        upper, lower = reports[j], reports[j + 1]
+        upper_is_lab = upper is not None and upper.tier == TIER_LAB
+        lower_is_lab = lower is not None and lower.tier == TIER_LAB
+        # With two lab machines or none, the upper stage answers, so the result
+        # is deterministic rather than dependent on iteration order.
+        listener = j if upper_is_lab or not lower_is_lab else j + 1
+        owner = reports[listener]
+        base = owner.port if owner is not None else 47600
+        owners.append((listener, base + j))
+    return owners
+
+
+def _end_of_link(
+    j: int, me: int, owners: list[tuple[int, int]], reports: list[WorkerReport | None]
+) -> Link | None:
+    """This stage's end of link `j`, or None when it has no such link."""
+    if not 0 <= j < len(owners):
+        return None
+    listener, port = owners[j]
+    if listener == me:
+        return Link(listen_port=port)
+    other = reports[listener]
+    host = other.host if other is not None and other.host else ""
+    return Link(dial=f"{host}:{port}")
+
+
+def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]:
+    """Turn a planned job into one launch spec per participating worker."""
     if job.plan is None:
         return []
 
     out: list[Assignment] = []
     for group in job.plan.groups:
         stages = list(group.stages)
-        # The anchor is the first Tier 1 stage, falling back to stage 0 so a
-        # group with no lab machine still forms rather than silently failing.
-        anchor_idx = next(
-            (i for i, s in enumerate(stages)
-             if (r := registry.report(s.node_id)) is not None and r.tier == TIER_LAB),
-            0,
-        )
-        anchor = registry.report(stages[anchor_idx].node_id)
+        reports = [registry.report(s.node_id) for s in stages]
+        owners = _link_owners(stages, reports)
         for i, stage in enumerate(stages):
             out.append(
                 Assignment(
@@ -237,15 +280,13 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
                     node_id=stage.node_id,
                     group_id=group.group_id,
                     stage_index=i,
+                    total_stages=len(stages),
                     layer_start=stage.layer_start,
                     layer_end=stage.layer_end,
-                    split_at=stages[0].layer_end if len(stages) > 1 else stage.layer_end,
                     holds_embedding=stage.holds_embedding,
                     holds_head=stage.holds_head,
-                    role="a" if i == 0 else "b",
-                    listen=i == anchor_idx,
-                    peer_host=None if i == anchor_idx else (anchor.host if anchor else None),
-                    peer_port=anchor.port if anchor else 47600,
+                    upstream=_end_of_link(i - 1, i, owners, reports),
+                    downstream=_end_of_link(i, i, owners, reports),
                     bytes_required=stage.bytes_required,
                 )
             )

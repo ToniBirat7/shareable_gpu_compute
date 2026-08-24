@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from daemon.models.profiler import ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
-from daemon.scheduler.jobs import Job, JobQueue, JobState
+from daemon.scheduler.jobs import Job, JobQueue, JobState, Link
 from daemon.scheduler.topology import TopologyError
 
 router = APIRouter()
@@ -171,6 +171,12 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
     a = _jobs.assignment_for(node_id, _registry)
     if a is None:
         return {"assigned": False, "node_id": node_id}
+
+    def link(x: Link | None) -> dict[str, Any] | None:
+        if x is None:
+            return None
+        return {"listen_port": x.listen_port, "dial": x.dial}
+
     return {
         "assigned": True,
         "node_id": node_id,
@@ -178,15 +184,13 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         "model_name": a.model_name,
         "group_id": a.group_id,
         "stage_index": a.stage_index,
+        "total_stages": a.total_stages,
         "layer_start": a.layer_start,
         "layer_end": a.layer_end,
-        "split_at": a.split_at,
         "holds_embedding": a.holds_embedding,
         "holds_head": a.holds_head,
-        "role": a.role,
-        "listen": a.listen,
-        "peer_host": a.peer_host,
-        "peer_port": a.peer_port,
+        "upstream": link(a.upstream),
+        "downstream": link(a.downstream),
         "bytes_required": a.bytes_required,
     }
 

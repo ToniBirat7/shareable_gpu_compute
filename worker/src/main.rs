@@ -482,9 +482,9 @@ fn agent() -> Result<(), String> {
         match poller.assignment() {
             Ok(Some(a)) => {
                 println!(
-                    "\n  assigned {} layers [{}:{}] of {} as stage {} ({})",
-                    a.job_id, a.layer_start, a.layer_end, a.model_name, a.role,
-                    if a.listen { "listening" } else { "dialling" }
+                    "\n  assigned {} layers [{}:{}] of {} as stage {} of {}",
+                    a.job_id, a.layer_start, a.layer_end, a.model_name,
+                    a.stage_index, a.total_stages
                 );
                 return launch_trainer(&a);
             }
@@ -501,19 +501,19 @@ fn agent() -> Result<(), String> {
 
 /// Launch the embedded runtime against an assignment.
 ///
-/// The arguments mirror the plan exactly. `--split-at` in particular has to
-/// match, since a stage that disagrees about where the model was cut computes
-/// the wrong layers and produces wrong gradients without failing.
+/// The arguments mirror the plan exactly. The layer range in particular has to
+/// match: a stage that disagrees about which layers it owns computes the wrong
+/// ones and produces wrong gradients without failing.
 fn launch_trainer(a: &client::Assignment) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
         return Err(format!("no runtime at {}; run `provision` first", py.display()));
     }
     // Where the trainer lives differs by machine: a peer gets a synced subset
-    // under DSCP_HOME, while a development box runs it from the repo. Both are
+    // under DSCP_HOME, a development box runs it from the repo. Both are
     // legitimate, so it is configurable rather than assumed.
     let script = std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| {
-        home().join("dscp_run/scripts/spikes/spike6_distributed_lora.py")
+        home().join("dscp_run/worker/trainer.py")
     });
     if !script.exists() {
         return Err(format!(
@@ -521,22 +521,48 @@ fn launch_trainer(a: &client::Assignment) -> Result<(), String> {
             script.display()
         ));
     }
+    let model_dir = std::env::var("DSCP_MODEL_DIR").map(PathBuf::from).unwrap_or_else(|_| {
+        home().join("models").join(&a.model_name)
+    });
+    if !model_dir.exists() {
+        return Err(format!(
+            "no weights at {}. Set DSCP_MODEL_DIR, or fetch the model first.",
+            model_dir.display()
+        ));
+    }
 
     let mut cmd = Command::new(&py);
     cmd.arg(&script)
-        .arg("--role").arg(&a.role)
-        .arg("--split-at").arg(a.split_at.to_string());
-    if a.listen {
-        cmd.arg("--listen");
-    } else {
-        let host = a.peer_host.clone().ok_or("assignment says dial but names no peer")?;
-        cmd.arg("--peer").arg(host).arg("--port").arg(a.peer_port.to_string());
-    }
+        .arg("--job-id").arg(&a.job_id)
+        .arg("--stage-idx").arg(a.stage_index.to_string())
+        .arg("--total-stages").arg(a.total_stages.to_string())
+        .arg("--model-dir").arg(&model_dir)
+        .arg("--layer-start").arg(a.layer_start.to_string())
+        .arg("--layer-end").arg(a.layer_end.to_string());
+    add_link(&mut cmd, "upstream", a.upstream.as_ref())?;
+    add_link(&mut cmd, "downstream", a.downstream.as_ref())?;
 
     println!("  launching {}", py.display());
     let status = cmd.status().map_err(|e| format!("could not start the trainer: {e}"))?;
     if !status.success() {
         return Err(format!("trainer exited with {status}"));
+    }
+    Ok(())
+}
+
+/// Translate one link into the trainer's flags. A link that is neither answered
+/// nor dialled is a planning bug, and saying so here beats a stage that quietly
+/// waits forever.
+fn add_link(cmd: &mut Command, side: &str, link: Option<&client::Link>) -> Result<(), String> {
+    let Some(link) = link else { return Ok(()) };
+    match (&link.listen_port, &link.dial) {
+        (Some(port), None) => {
+            cmd.arg(format!("--{side}-listen")).arg(port.to_string());
+        }
+        (None, Some(addr)) => {
+            cmd.arg(format!("--{side}-dial")).arg(addr);
+        }
+        _ => return Err(format!("{side} link is neither answered nor dialled")),
     }
     Ok(())
 }

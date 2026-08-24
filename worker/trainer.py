@@ -1,132 +1,411 @@
 #!/usr/bin/env python3
-"""The Python half of D4: a trainer supervised by the Rust worker.
+"""The trainer: one pipeline stage of a LoRA fine-tuning job.
 
-It owns exactly one responsibility - run a training step - and nothing else. No
-networking to peers, no discovery, no lifecycle. Those belong to the supervisor,
-which is memory-safe and faces the network.
+Launched by `dscp-worker` against an assignment from the orchestrator. It owns
+exactly one thing, the layers it was given, and knows nothing about scheduling,
+discovery or who else is in the job. That is the D4 split: the supervisor faces
+the network and the lifecycle, this faces the GPU.
 
-The supervisor listens first, then spawns this with the port as argv[1]. Frames
-are length-prefixed the same way as the peer wire format in spike2b, so there is
-one framing convention across the whole system.
+Everything here is production code that the spikes validated:
+
+    daemon/models/profiler.py   plan the model from config.json, no weights
+    daemon/models/boundary.py   what a decoder block actually needs (Spike 5)
+    daemon/net/wire.py          framed safetensors, bounded (Spike 6)
+    daemon/net/channel.py       duplex I/O, so 1F1B cannot deadlock
+    daemon/pipeline/schedule.py 1F1B ordering and its memory bound
+
+Progress goes to stdout as one JSON object per line, so the supervisor can
+follow it without parsing prose and report status onward. Human-readable notes
+go to stderr, so the two never interleave.
+
+Usage, as the supervisor invokes it:
+
+    trainer.py --job-id J --stage-idx 0 --total-stages 2 \
+        --model-dir DIR --layer-start 0 --layer-end 15 \
+        --downstream-listen 47600
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import math
 import socket
-import struct
 import sys
 import time
+from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
 
-MAX_FRAME = 256 * 1024 * 1024
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from daemon.models.boundary import (  # noqa: E402
+    boundary_kwargs,
+    find_decoder_layers,
+    run_epilogue,
+    run_layers,
+)
+from daemon.net.channel import Channel  # noqa: E402
+from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
+
+SEED = 1234
+LORA_TARGETS = ("q_proj", "v_proj")
+# How long to keep trying to reach a peer that has not finished loading. A cold
+# start pages cuBLAS and cuDNN in from disk, which Spike 6 measured at ~55 s.
+DIAL_TIMEOUT_S = 180.0
 
 
-def send(sock: socket.socket, obj: dict) -> None:
-    payload = json.dumps(obj).encode()
-    sock.sendall(struct.pack("!Q", len(payload)) + payload)
+def emit(**fields: Any) -> None:
+    """One JSON object per line on stdout. The supervisor's only input."""
+    print(json.dumps(fields), flush=True)
 
 
-def recv(sock: socket.socket) -> dict:
-    (n,) = struct.unpack("!Q", _exact(sock, 8))
-    if n > MAX_FRAME:
-        raise ValueError(f"frame of {n} bytes exceeds limit")
-    return json.loads(_exact(sock, n))
+def note(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
 
 
-def _exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(min(1 << 20, n - len(buf)))
-        if not chunk:
-            raise ConnectionError("supervisor closed the connection")
-        buf.extend(chunk)
-    return bytes(buf)
+# ──────────────────────────── LoRA ────────────────────────────
 
 
-class Block(nn.Module):
-    def __init__(self, hidden: int, heads: int = 4):
+class LoRALinear(nn.Module):
+    """A frozen base projection plus a trainable low-rank update.
+
+    Hand-rolled rather than peft for one reason that matters here: the seed is
+    derived from the **layer index**, so a stage holding layers 20 to 30 builds
+    exactly the adapters it would have built as part of a single process. A
+    global RNG stream cannot do that, because its state depends on how many
+    layers came before, which this stage never saw.
+    """
+
+    def __init__(self, base: nn.Linear, layer_idx: int, name: str, rank: int, alpha: int):
         super().__init__()
-        self.n1 = nn.LayerNorm(hidden)
-        self.attn = nn.MultiheadAttention(hidden, heads, batch_first=True)
-        self.n2 = nn.LayerNorm(hidden)
-        self.mlp = nn.Sequential(
-            nn.Linear(hidden, hidden * 4), nn.GELU(), nn.Linear(hidden * 4, hidden)
-        )
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad_(False)
+        self.scale = alpha / rank
+        # Not hash(name): PYTHONHASHSEED is randomised per process, so two nodes
+        # would seed the same adapter differently and no distributed run could
+        # ever reproduce a single-process baseline.
+        slot = LORA_TARGETS.index(name)
+        g = torch.Generator(device="cpu").manual_seed(SEED + 1000 * layer_idx + slot)
+        a = torch.empty(rank, base.in_features)
+        nn.init.kaiming_uniform_(a, a=math.sqrt(5), generator=g)
+        self.lora_a = nn.Parameter(a)
+        # B starts at zero, so the adapted model begins identical to the base.
+        self.lora_b = nn.Parameter(torch.zeros(base.out_features, rank))
 
-    def forward(self, x):
-        h = self.n1(x)
-        a, _ = self.attn(h, h, h, need_weights=False)
-        x = x + a
-        return x + self.mlp(self.n2(x))
-
-
-def train_step(layers: int, hidden: int) -> dict:
-    torch.manual_seed(1234)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    vocab, batch, seq = 512, 2, 32
-
-    model = nn.Sequential(*[Block(hidden) for _ in range(layers)]).to(device)
-    embed = nn.Embedding(vocab, hidden).to(device)
-    head = nn.Linear(hidden, vocab).to(device)
-
-    g = torch.Generator().manual_seed(99)
-    ids = torch.randint(0, vocab, (batch, seq), generator=g).to(device)
-    tgt = torch.randint(0, vocab, (batch, seq), generator=g).to(device)
-
-    t0 = time.perf_counter()
-    loss = nn.functional.cross_entropy(
-        head(model(embed(ids))).view(-1, vocab), tgt.view(-1)
-    )
-    loss.backward()
-    if device == "cuda":
-        torch.cuda.synchronize()
-    step_ms = (time.perf_counter() - t0) * 1000
-
-    params = list(model.parameters()) + list(embed.parameters()) + list(head.parameters())
-    total = sum(p.numel() for p in params)
-    gnorm = torch.sqrt(
-        sum((p.grad.detach() ** 2).sum() for p in params if p.grad is not None)
-    ).item()
-
-    return {
-        "loss": round(loss.item(), 10),
-        "grad_norm": round(gnorm, 6),
-        "params": total,
-        "torch": torch.__version__,
-        "device": device,
-        "step_ms": round(step_ms, 2),
-    }
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.base(x) + (x @ self.lora_a.T @ self.lora_b.T) * self.scale
 
 
-def main() -> int:
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 47610
-    sock = socket.create_connection(("127.0.0.1", port), timeout=30)
-    print(f"connected to supervisor on :{port}", flush=True)
+def apply_lora(layers: Any, indices: range, rank: int, alpha: int) -> list[nn.Parameter]:
+    trainable: list[nn.Parameter] = []
+    for idx in indices:
+        attn = layers[idx].self_attn
+        for name in LORA_TARGETS:
+            base = getattr(attn, name)
+            wrapped = LoRALinear(base, idx, name, rank, alpha).to(base.weight.device)
+            setattr(attn, name, wrapped)
+            trainable.extend([wrapped.lora_a, wrapped.lora_b])
+    return trainable
 
-    while True:
+
+# ─────────────────────── model, partially resident ───────────────────────
+
+
+def load_stage(model_dir: Path, device: torch.device, start: int, end: int):
+    """Load the model and keep only this stage's layers on the device.
+
+    Unowned layers are replaced before anything reaches the GPU, so residency
+    reflects the split rather than the whole model. Spike 5 measured a middle
+    stage at 19% of the full model this way.
+    """
+    from transformers import AutoModelForCausalLM
+
+    try:
+        model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch.float32)
+    except TypeError:  # `torch_dtype` was renamed `dtype` in transformers 5.x
+        model = AutoModelForCausalLM.from_pretrained(model_dir, torch_dtype=torch.float32)
+    model.eval()
+    _, layers = find_decoder_layers(model)
+    total = len(layers)
+    if not 0 <= start < end <= total:
+        raise SystemExit(f"layers [{start}:{end}] outside a {total}-layer model")
+
+    for i in range(total):
+        if not start <= i < end:
+            layers[i] = nn.Identity()
+    model.to(device)
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model, layers, total
+
+
+# ─────────────────────────── connections ───────────────────────────
+
+
+def listen_once(port: int) -> socket.socket:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", port))
+    srv.listen(1)
+    note(f"  listening on :{port}")
+    conn, addr = srv.accept()
+    srv.close()
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    note(f"  peer connected from {addr[0]}")
+    return conn
+
+
+def dial(spec: str) -> socket.socket:
+    """Connect to `host:port`, retrying while the peer finishes loading.
+
+    Retrying is not politeness. Stages start at different times and a cold CUDA
+    init takes tens of seconds, so a single attempt turns an ordinary start-up
+    race into a failed job.
+    """
+    host, _, port_s = spec.rpartition(":")
+    port = int(port_s)
+    deadline = time.monotonic() + DIAL_TIMEOUT_S
+    last = ""
+    while time.monotonic() < deadline:
         try:
-            req = recv(sock)
-        except (ConnectionError, OSError):
-            break
-        op = req.get("op")
-        if op == "shutdown":
-            print("shutdown requested", flush=True)
-            break
-        if op == "train_step":
-            print(f"running train_step layers={req['layers']} hidden={req['hidden']}", flush=True)
-            try:
-                send(sock, train_step(int(req["layers"]), int(req["hidden"])))
-            except Exception as exc:  # report failures instead of dying silently
-                send(sock, {"error": str(exc), "loss": None, "grad_norm": 0})
-        else:
-            send(sock, {"error": f"unknown op {op!r}", "loss": None, "grad_norm": 0})
+            s = socket.create_connection((host, port), timeout=10)
+            # A connect deadline is not a data deadline: the first step on a
+            # cold machine can outlast any sane connect timeout, and inheriting
+            # it here killed a working run once already.
+            s.settimeout(None)
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            note(f"  connected to {host}:{port}")
+            return s
+        except OSError as exc:
+            last = str(exc)
+            time.sleep(2.0)
+    raise SystemExit(f"could not reach {host}:{port} within {DIAL_TIMEOUT_S:.0f}s ({last})")
 
-    sock.close()
+
+def open_link(listen_port: int | None, dial_spec: str | None) -> Channel | None:
+    if listen_port is not None:
+        return Channel(listen_once(listen_port))
+    if dial_spec:
+        return Channel(dial(dial_spec))
+    return None
+
+
+# ─────────────────────────── data ───────────────────────────
+
+# Repetitive on purpose. A pretrained model already scores real text well, so a
+# corpus it can memorise moves the loss far enough to compare two runs.
+CORPUS = (
+    "The department pools idle GPUs so students can fine-tune models no single "
+    "laptop can hold. Lab machines anchor every group. Student laptops join and "
+    "leave. The scheduler splits the model at layer boundaries, never below. "
+)
+
+
+def fixed_batches(model_dir: Path, count: int, batch: int, seq: int):
+    """Identical microbatches on every node, from the same corpus and slicing.
+
+    This is why labels never cross the wire: the last stage scores a batch the
+    first stage never sent it. Under D12 the submitter's raw data stays put.
+    """
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(model_dir)
+    ids = tok(CORPUS * 64, return_tensors="pt").input_ids[0]
+    need = count * batch * (seq + 1)
+    if ids.numel() < need:
+        ids = ids.repeat(need // ids.numel() + 1)
+    ids = ids[:need].view(count, batch, seq + 1)
+    return [(ids[i, :, :-1].contiguous(), ids[i, :, 1:].contiguous()) for i in range(count)]
+
+
+def loss_fn(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    return nn.functional.cross_entropy(
+        logits.float().reshape(-1, logits.shape[-1]), labels.reshape(-1)
+    )
+
+
+def vram_mb(device: torch.device) -> float:
+    return torch.cuda.max_memory_allocated() / 1e6 if device.type == "cuda" else 0.0
+
+
+# ─────────────────────────── the loop ───────────────────────────
+
+
+def train(args, device: torch.device) -> int:
+    model_dir = Path(args.model_dir)
+    model, layers, total_layers = load_stage(
+        model_dir, device, args.layer_start, args.layer_end
+    )
+    trainable = apply_lora(
+        layers, range(args.layer_start, args.layer_end), args.lora_rank, args.lora_alpha
+    )
+    opt = torch.optim.AdamW(trainable, lr=args.lr)
+
+    first = args.stage_idx == 0
+    last = args.stage_idx == args.total_stages - 1
+    sched = stage_schedule(args.stage_idx, args.total_stages, args.microbatches)
+
+    # Only the ends need data: the first embeds it, the last scores it.
+    micro = (
+        fixed_batches(model_dir, args.steps * args.microbatches, args.batch, args.seq)
+        if first or last
+        else []
+    )
+
+    emit(
+        event="ready", job_id=args.job_id, stage=args.stage_idx,
+        total_stages=args.total_stages, layers=[args.layer_start, args.layer_end],
+        trainable_params=sum(p.numel() for p in trainable),
+        schedule=[str(o) for o in sched], device=str(device),
+    )
+
+    # Warm up before a peer is waiting on us. The first CUDA op pays for context
+    # setup and for cuBLAS and cuDNN being paged in, which on a slow disk is tens
+    # of seconds; paying it inside step 0 makes a cold start look like a network
+    # fault. It did, once.
+    with torch.no_grad():
+        h = (
+            model.model.embed_tokens(torch.zeros(1, 8, dtype=torch.long, device=device))
+            if first
+            else torch.zeros(1, 8, model.config.hidden_size, device=device)
+        )
+        run_layers(layers, h, boundary_kwargs(model, h)[0], args.layer_start, args.layer_end)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+
+    up = open_link(args.upstream_listen, args.upstream_dial)
+    down = open_link(args.downstream_listen, args.downstream_dial)
+    if not first and up is None:
+        raise SystemExit("a stage after the first needs an upstream link")
+    if not last and down is None:
+        raise SystemExit("a stage before the last needs a downstream link")
+
+    emit(event="connected", job_id=args.job_id, stage=args.stage_idx)
+
+    losses: list[float] = []
+    t0 = time.perf_counter()
+    for step in range(args.steps):
+        opt.zero_grad(set_to_none=True)
+        held_in: dict[int, torch.Tensor] = {}    # detached leaf we must return a grad for
+        held_out: dict[int, torch.Tensor] = {}   # our output, still attached
+        held_loss: dict[int, torch.Tensor] = {}
+        total = 0.0
+        t_step = time.perf_counter()
+
+        for op in sched:
+            k = op.microbatch
+            if op.kind is OpKind.FORWARD:
+                if first:
+                    ids = micro[step * args.microbatches + k][0].to(device)
+                    x = model.model.embed_tokens(ids)
+                else:
+                    assert up is not None
+                    x = up.recv_tensor().to(device).requires_grad_(True)
+                    held_in[k] = x
+                y = run_layers(
+                    layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end
+                )
+                if last:
+                    labels = micro[step * args.microbatches + k][1].to(device)
+                    loss = loss_fn(run_epilogue(model, y), labels)
+                    held_loss[k] = loss
+                    total += loss.item()
+                else:
+                    assert down is not None
+                    held_out[k] = y
+                    down.send_tensor(y)
+            else:
+                if last:
+                    # 1/m so the accumulated gradient is the mean over the whole
+                    # step, matching one un-microbatched step exactly.
+                    (held_loss.pop(k) / args.microbatches).backward()
+                else:
+                    assert down is not None
+                    held_out.pop(k).backward(down.recv_tensor().to(device))
+                if not first:
+                    assert up is not None
+                    up.send_tensor(held_in.pop(k).grad)
+
+        opt.step()
+        elapsed_ms = (time.perf_counter() - t_step) * 1000
+        record: dict[str, Any] = {
+            "event": "step", "job_id": args.job_id, "stage": args.stage_idx,
+            "step": step, "ms": round(elapsed_ms, 1), "vram_mb": round(vram_mb(device), 1),
+        }
+        if last:
+            losses.append(total / args.microbatches)
+            record["loss"] = round(losses[-1], 6)
+        emit(**record)
+
+    wall = time.perf_counter() - t0
+    if last and down is None and up is not None:
+        # The last stage owns the loss curve; hand it back so stage 0 can report
+        # a result without every stage having to agree on one.
+        up.send_json({"event": "result", "losses": losses})
+
+    emit(
+        event="done", job_id=args.job_id, stage=args.stage_idx, steps=args.steps,
+        wall_s=round(wall, 2), peak_vram_mb=round(vram_mb(device), 1),
+        bytes_sent=(up.bytes_sent if up else 0) + (down.bytes_sent if down else 0),
+        bytes_received=(up.bytes_received if up else 0) + (down.bytes_received if down else 0),
+        # Full precision, not rounded. The per-step "loss" above is rounded for
+        # reading; this one gets compared against a reference curve, and six
+        # decimals is not enough to tell an exact reproduction from a near one.
+        losses=losses or None,
+    )
+    for ch in (down, up):
+        if ch is not None:
+            ch.close()
     return 0
 
 
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Run one pipeline stage of a LoRA job.")
+    ap.add_argument("--job-id", default="local")
+    ap.add_argument("--stage-idx", type=int, required=True)
+    ap.add_argument("--total-stages", type=int, required=True)
+    ap.add_argument("--model-dir", required=True)
+    ap.add_argument("--layer-start", type=int, required=True)
+    ap.add_argument("--layer-end", type=int, required=True)
+    # Each link is either answered or dialled. Which end does which is the
+    # orchestrator's decision, not this process's: a volunteer laptop sits
+    # behind a firewall nobody administers, so the anchor listens.
+    ap.add_argument("--upstream-listen", type=int, default=None)
+    ap.add_argument("--upstream-dial", default=None, metavar="HOST:PORT")
+    ap.add_argument("--downstream-listen", type=int, default=None)
+    ap.add_argument("--downstream-dial", default=None, metavar="HOST:PORT")
+    ap.add_argument("--steps", type=int, default=24)
+    ap.add_argument("--microbatches", "-m", type=int, default=1)
+    ap.add_argument("--batch", type=int, default=2)
+    ap.add_argument("--seq", type=int, default=256)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--lora-rank", type=int, default=8)
+    ap.add_argument("--lora-alpha", type=int, default=16)
+    ap.add_argument("--device", default=None, choices=("cuda", "cpu"))
+    args = ap.parse_args()
+
+    if args.upstream_listen and args.upstream_dial:
+        raise SystemExit("an upstream link is either answered or dialled, not both")
+    if args.downstream_listen and args.downstream_dial:
+        raise SystemExit("a downstream link is either answered or dialled, not both")
+
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    torch.manual_seed(SEED)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    try:
+        return train(args, device)
+    except Exception as exc:  # noqa: BLE001 - the supervisor needs this as data
+        emit(event="error", job_id=args.job_id, stage=args.stage_idx,
+             error=f"{type(exc).__name__}: {exc}")
+        raise
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

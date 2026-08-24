@@ -56,6 +56,17 @@ struct HeartbeatBody<'a> {
     yielded: Option<bool>,
 }
 
+/// One end of a connection to an adjacent stage.
+///
+/// Exactly one field is set. Which end answers is the orchestrator's decision,
+/// not this worker's: a volunteer sits behind a firewall nobody administers, so
+/// the Tier 1 machine listens.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct Link {
+    pub listen_port: Option<u16>,
+    pub dial: Option<String>,
+}
+
 /// What the orchestrator says this worker should run.
 #[derive(Deserialize, Debug, Clone)]
 pub struct Assignment {
@@ -65,23 +76,17 @@ pub struct Assignment {
     #[serde(default)]
     pub model_name: String,
     #[serde(default)]
+    pub stage_index: u32,
+    #[serde(default)]
+    pub total_stages: u32,
+    #[serde(default)]
     pub layer_start: u32,
     #[serde(default)]
     pub layer_end: u32,
     #[serde(default)]
-    pub split_at: u32,
+    pub upstream: Option<Link>,
     #[serde(default)]
-    pub role: String,
-    #[serde(default)]
-    pub listen: bool,
-    #[serde(default)]
-    pub peer_host: Option<String>,
-    #[serde(default = "default_port")]
-    pub peer_port: u16,
-}
-
-fn default_port() -> u16 {
-    47600
+    pub downstream: Option<Link>,
 }
 
 /// What this machine has, as measured rather than assumed.
