@@ -1,0 +1,238 @@
+"""Orchestrator endpoints: workers register and heartbeat, users submit jobs.
+
+Steps 1 to 3 of the lifecycle in `docs/ARCHITECTURE.md` §4. Not staging, running,
+outer sync or settlement, and deliberately not auth or credits: those are real
+requirements, and stubbing them here would make the surface look finished when
+the accounting behind it does not exist.
+
+Kept in its own router rather than added to `server.py`, which is already 3200
+lines of the inference-era surface.
+
+Everything is in-memory. One institution runs one orchestrator (D9), and a
+restart losing the worker set is recoverable in one heartbeat interval; a job
+queue that survives restarts needs the ledger, which is not built.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from daemon.models.profiler import ProfileError, profile_config
+from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.scheduler.jobs import Job, JobQueue, JobState
+from daemon.scheduler.topology import TopologyError
+
+router = APIRouter()
+
+# One institution, one orchestrator (D9). Module level so the router can be
+# mounted without threading state through every call site.
+_registry = WorkerRegistry()
+_jobs = JobQueue(_registry)
+
+
+def reset_state() -> None:
+    """Drop all workers and jobs. For tests, and for a deliberate restart."""
+    global _registry, _jobs
+    _registry = WorkerRegistry()
+    _jobs = JobQueue(_registry)
+
+
+def get_registry() -> WorkerRegistry:
+    return _registry
+
+
+def get_queue() -> JobQueue:
+    return _jobs
+
+
+# ───────────────────────── request bodies ─────────────────────────
+# Module level: FastAPI cannot resolve body models defined inside a function.
+
+
+class RegisterBody(BaseModel):
+    node_id: str
+    tier: int = Field(ge=1, le=2)
+    vram_free_gb: float = Field(ge=0)
+    vram_total_gb: float = 0.0
+    tflops: float = 0.0
+    gpu_name: str = ""
+    runtime: str = ""
+
+
+class HeartbeatBody(BaseModel):
+    node_id: str
+    vram_free_gb: float | None = None
+    # PAUSE_YIELD and its release (D18). Told to us, never inferred from timing.
+    yielded: bool | None = None
+
+
+class LinkBody(BaseModel):
+    src: str
+    dst: str
+    mb_s: float = Field(gt=0, description="measured throughput in MB/s, directional")
+
+
+class SubmitBody(BaseModel):
+    model_name: str
+    # The HuggingFace config.json verbatim. A few kilobytes of JSON is enough to
+    # plan a job, so nothing is downloaded to decide whether it can run at all.
+    config: dict[str, Any]
+    dtype: str = "nf4"
+    seq_len: int = 2048
+    submitter_id: str | None = None
+    pinned_first_k: int = 0
+
+
+# ───────────────────────── workers ─────────────────────────
+
+
+@router.post("/worker/register")
+def register_worker(body: RegisterBody) -> dict[str, Any]:
+    try:
+        report = WorkerReport(
+            node_id=body.node_id, tier=body.tier, vram_free_gb=body.vram_free_gb,
+            vram_total_gb=body.vram_total_gb, tflops=body.tflops,
+            gpu_name=body.gpu_name, runtime=body.runtime,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _registry.register(report)
+    return {"node_id": report.node_id, "tier": report.tier, "registered": True}
+
+
+@router.post("/worker/heartbeat")
+def worker_heartbeat(body: HeartbeatBody) -> dict[str, Any]:
+    try:
+        if body.yielded is not None:
+            _registry.set_yielded(body.node_id, body.yielded)
+        _registry.heartbeat(body.node_id, vram_free_gb=body.vram_free_gb)
+    except KeyError as exc:
+        # 409, not 404: the worker exists, it just has not told us what it is.
+        # The correct response is to register, which a 404 would not suggest.
+        raise HTTPException(
+            status_code=409, detail=f"{body.node_id} must register before heartbeating"
+        ) from exc
+    return {
+        "node_id": body.node_id,
+        "health": _registry.detector.status(body.node_id).value,
+    }
+
+
+@router.post("/worker/link")
+def record_link(body: LinkBody) -> dict[str, Any]:
+    _registry.record_link(body.src, body.dst, body.mb_s)
+    return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s}
+
+
+@router.get("/workers")
+def list_workers() -> dict[str, Any]:
+    views = _registry.snapshot()
+    return {
+        "count": len(views),
+        "dispatchable": sum(1 for v in views if v.dispatchable),
+        "unmeasured_links": len(_registry.unmeasured_pairs()),
+        "workers": [
+            {
+                "node_id": v.report.node_id,
+                "tier": v.report.tier,
+                "vram_free_gb": v.report.vram_free_gb,
+                "gpu_name": v.report.gpu_name,
+                "health": v.health.value,
+                "phi": round(v.phi, 2),
+                "seconds_since_heartbeat": round(v.seconds_since_heartbeat, 1),
+            }
+            for v in views
+        ],
+    }
+
+
+@router.delete("/workers/{node_id}")
+def drop_worker(node_id: str) -> dict[str, Any]:
+    _registry.drop(node_id)
+    return {"node_id": node_id, "dropped": True}
+
+
+# ───────────────────────── jobs ─────────────────────────
+
+
+def _job_json(job: Job) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "job_id": job.job_id,
+        "model_name": job.model_name,
+        "state": job.state.value,
+        "reason": job.reason,
+        "warnings": list(job.warnings),
+        "layers": job.profile.num_layers,
+    }
+    if job.plan is not None:
+        boundary = job.plan.slowest_boundary_seconds()
+        out["plan"] = {
+            "groups": job.plan.num_groups,
+            "stages_per_group": job.plan.stages_per_group,
+            "activation_bytes": job.plan.activation_bytes,
+            # None rather than a number when links are unmeasured. Reporting a
+            # figure here would imply the communication cost is known.
+            "slowest_boundary_seconds": None if boundary == float("inf") else round(boundary, 3),
+            "assignments": [
+                {
+                    "group": g.group_id,
+                    "stages": [
+                        {
+                            "node_id": s.node_id,
+                            "layers": [s.layer_start, s.layer_end],
+                            "holds_embedding": s.holds_embedding,
+                            "holds_head": s.holds_head,
+                            "bytes_required": s.bytes_required,
+                        }
+                        for s in g.stages
+                    ],
+                }
+                for g in job.plan.groups
+            ],
+        }
+    return out
+
+
+@router.post("/jobs")
+def submit_job(body: SubmitBody) -> dict[str, Any]:
+    try:
+        profile = profile_config(
+            body.config, name=body.model_name, dtype=body.dtype, seq_len=body.seq_len
+        )
+    except ProfileError as exc:
+        # The profiler refuses rather than guesses, and so do we: a wrong profile
+        # produces a wrong split, which produces wrong gradients.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    job = _jobs.submit(
+        body.model_name, profile,
+        seq_len=body.seq_len,
+        submitter_id=body.submitter_id,
+        pinned_first_k=body.pinned_first_k,
+    )
+    try:
+        _jobs.plan(job)
+    except TopologyError as exc:  # pragma: no cover - plan() handles its own
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if job.state is JobState.REJECTED:
+        # 409: the request is valid, the pool cannot honour it right now.
+        raise HTTPException(status_code=409, detail={"job": _job_json(job)})
+    return _job_json(job)
+
+
+@router.get("/jobs")
+def list_jobs() -> dict[str, Any]:
+    jobs = _jobs.all()
+    return {"count": len(jobs), "jobs": [_job_json(j) for j in jobs]}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str) -> dict[str, Any]:
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    return _job_json(job)

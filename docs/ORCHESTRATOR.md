@@ -1,0 +1,167 @@
+# Orchestrator: workers, health, and the job queue
+
+Steps 1 to 3 of the lifecycle in `ARCHITECTURE.md` §4, wired together: a worker
+registers and heartbeats, a user submits a job, and the solver plans it against
+whoever is actually online.
+
+| Module | Job |
+|---|---|
+| `daemon/scheduler/failure.py` | phi-accrual suspicion per node (D13) |
+| `daemon/node/workers.py` | who is online, and which peers the solver may use |
+| `daemon/scheduler/jobs.py` | submit, admit against Tier 1 (D16), plan |
+| `daemon/api/orchestrator.py` | the HTTP surface for all of it |
+
+Not built, and deliberately not stubbed: auth, credits, dataset transfer,
+staging, dispatch, DiLoCo sync, settlement. A stub would make the surface look
+finished when the accounting behind it does not exist.
+
+## Heartbeats are HTTP, not DHT
+
+`daemon/node/registry.py` advertises capabilities over a hivemind DHT, which
+suited the peer-to-peer inference design. D9 has one institution running one
+orchestrator, and a worker that can reach it can simply tell it. The DHT path is
+left alone; nothing new depends on it.
+
+## Suspicion is continuous (D13)
+
+A fixed timeout cannot separate "dead" from "slow", and Spike 1 measured
+multi-second spikes on the Wi-Fi this runs on. Every false eviction costs a real
+group drain, and recovery is tens of seconds even with warm standbys, so a
+detector that is merely fast is worth very little.
+
+The detector fits the mean and variance of each node's own heartbeat intervals
+and reports phi, the negative log10 of the probability that a gap this long is
+normal *for that node*. Measured, with 30 s heartbeats:
+
+| Node | Behaviour | Silent 55 s |
+|---|---|---|
+| lab machine | metronomic | **draining** |
+| student laptop | erratic Wi-Fi | **healthy** |
+
+Same wall-clock silence, opposite verdicts, which is the entire point. A shared
+deadline would evict the laptop for being on a shared network.
+
+Thresholds: `suspect` at phi 3 stops new dispatch, roughly a 1-in-1000 chance of
+being wrong. `drain` at phi 8 drains the group and promotes a standby, roughly
+1-in-100,000,000, because it is expensive.
+
+### Two states that are not failures
+
+Neither is inferred from timing, because guessing them from timing is exactly
+the mistake this module exists to avoid. Both are reported by the worker:
+
+- **Yielded.** D18's gaming guard fired. The laptop stepped aside; evicting it
+  would drain a group for a machine behaving as designed.
+- **Migrating.** QUIC keys a session on its Connection ID, so a laptop moving
+  between access points keeps the session across an IP change.
+
+### The floor on the deviation has to scale
+
+A metronomic node has near-zero measured variance, so any jitter reads as
+certain death. An absolute floor alone is not enough either: it collapses the
+graded response, so a node goes from healthy to drain-worthy within a couple of
+seconds and SUSPECT never fires. The floor is `max(2 s, 10% of the mean)`, which
+keeps the middle band open and widens it for jittery links.
+
+## Admission is against Tier 1 alone (D16)
+
+Admission and planning ask different questions, and both answers are kept:
+
+```
+admit   can this run on the lab machines alone?      -> yes, or rejected with a reason
+plan    what should it use given who is online now?  -> the actual assignment
+```
+
+A job that only fits when eight volunteers happen to be online is a gang
+scheduling problem under churn, and it fails at the worst moment rather than at
+submission. So it is refused up front:
+
+```
+POST /jobs  ->  409
+  REJECTED: Tier 1 alone cannot hold this job:
+            Qwen3-8B needs 4 stages but only 3 peers are available
+```
+
+Three lab machines and two laptops were online. The laptops could have made up
+the stage count. That is precisely what D16 says not to count on.
+
+Add a fourth lab machine and the same request plans:
+
+```
+POST /jobs  ->  200
+  Qwen3-8B  36 layers  state=planned
+  1 group x 4 stages, boundary 1.261 s
+    lab-a  layers  0-4    0.73 GB  (embedding)
+    lab-b  layers  4-16   1.26 GB
+    lab-c  layers 16-26   1.05 GB
+    lab-d  layers 26-36   1.36 GB  (head)
+```
+
+## Liveness has to reach the solver
+
+`topology.solve()` has no notion of a node being gone: a `Peer` is capacity, not
+presence. It will happily place a pipeline stage on a machine that stopped
+answering two minutes ago. Planning against `registry.dispatchable_peers()`
+rather than against membership is what prevents that, and it is the reason the
+registry exists at all rather than a dict of reports.
+
+## Unmeasured links are unknown, not free
+
+`Plan.slowest_boundary_seconds()` used to skip any link with no measurement,
+so a plan built entirely on unmeasured links reported **zero** communication
+cost. That is the most dangerous direction to be wrong in: it makes every
+compute-to-communication comparison pass.
+
+It now returns infinity, the API reports `slowest_boundary_seconds: null`
+rather than a number, and the job carries a warning. There is no default
+throughput to fall back on, because Spike 1 found a 2.7x directional difference
+between two laptops of the same model in the same building. Hardware does not
+predict link quality.
+
+## A bug this found: pinning silently dropped layers
+
+D12 pins the first `k` layers to the submitter. When `k` was **smaller** than
+the submitter's memory-weighted share, its share was lowered to `k` and nothing
+took up the slack.
+
+A 36-layer Qwen3-8B planned onto 30 layers. Stages read `0-4, 4-14, 14-22,
+22-30`, the last six layers were never assigned to anyone, and nothing raised.
+The run would have trained a truncated model and produced wrong gradients with
+no error anywhere.
+
+It survived because the existing test inspected only the first stage. There is
+now a parametrised test asserting the layers tile the model exactly, across four
+model sizes and five pin depths, and `solve()` checks the invariant directly
+rather than assuming it.
+
+## A naming trap, fixed
+
+`Group.slowest_link_mbps` was megabytes per second, while "mbps" conventionally
+means megabits. An 8x error in a scheduler whose whole job is bandwidth. It is
+`slowest_link_mb_s` now.
+
+## Endpoints
+
+| | |
+|---|---|
+| `POST /worker/register` | node_id, tier, VRAM, TFLOPS |
+| `POST /worker/heartbeat` | liveness, optional VRAM refresh, optional yield |
+| `POST /worker/link` | measured directional throughput, MB/s |
+| `GET /workers` | health, phi, seconds since heartbeat, unmeasured link count |
+| `DELETE /workers/{id}` | remove a worker |
+| `POST /jobs` | model name plus a verbatim HuggingFace `config.json` |
+| `GET /jobs`, `GET /jobs/{id}` | state, reason, warnings, assignments |
+
+A job is planned from a few kilobytes of JSON. No weights are downloaded to
+decide whether it can run at all.
+
+A heartbeat from an unregistered node returns **409, not 404**: the endpoint is
+right, the worker simply has not said what it is, and the fix is to register.
+
+## What is left
+
+- Dispatch. A plan is produced and nothing acts on it yet.
+- Auth and credits, without which admission is capacity-only.
+- Persistence. State is in memory; a restart loses the worker set, which one
+  heartbeat interval restores, and the job queue, which needs the ledger.
+- The Rust worker does not call any of this yet.

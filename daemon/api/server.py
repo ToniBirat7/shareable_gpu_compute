@@ -263,6 +263,12 @@ def create_app() -> FastAPI:
     cfg = get_settings()
     app = FastAPI(title="DSCP Daemon", version="0.1.0", lifespan=lifespan)
 
+    # Orchestrator surface (worker registration, heartbeats, job queue) lives in
+    # its own module. This file is already 3200 lines of the inference-era API.
+    from daemon.api.orchestrator import router as orchestrator_router
+
+    app.include_router(orchestrator_router, tags=["orchestrator"])
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins,

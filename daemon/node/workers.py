@@ -1,0 +1,178 @@
+"""The live worker set, and how it becomes solver input.
+
+This is the join between two halves that until now did not touch. `dscp-worker`
+knows what a machine has; `daemon/scheduler/topology.py` decides where a model
+goes. The registry holds what workers report, ages it with the phi-accrual
+detector from D13, and hands the solver only the peers that are actually
+dispatchable right now.
+
+Filtering matters more than it sounds. `topology.solve()` will happily place a
+pipeline stage on a node that stopped answering two minutes ago, because a
+`Peer` carries no notion of liveness. Planning against the registry's snapshot
+instead of its membership list is what keeps that from happening.
+
+Heartbeats here are HTTP to the orchestrator, not DHT records. `registry.py`
+advertises capabilities over hivemind, which suited the peer-to-peer inference
+design; D9 has one institution running one orchestrator, and a worker that can
+reach it can simply tell it.
+
+On links: there is no default throughput, deliberately. Spike 1 found a 2.7x
+directional difference between two laptops of the same model in the same
+building, so hardware does not predict link quality and an unmeasured link is
+unknown rather than average.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+from daemon.scheduler.failure import NodeHealth, PhiDetector
+from daemon.scheduler.topology import TIER_LAB, Peer
+
+
+@dataclass(frozen=True)
+class WorkerReport:
+    """What a worker says about itself.
+
+    Free VRAM rather than total: a lab machine with someone logged in, or a
+    laptop running a game, has less to offer than its spec sheet says, and D18's
+    guard depends on that being reported honestly.
+    """
+
+    node_id: str
+    tier: int
+    vram_free_gb: float
+    vram_total_gb: float = 0.0
+    tflops: float = 0.0
+    gpu_name: str = ""
+    runtime: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.node_id:
+            raise ValueError("a worker needs a node_id")
+        if self.tier not in (1, 2):
+            raise ValueError(f"tier must be 1 or 2, got {self.tier}")
+        if self.vram_free_gb < 0:
+            raise ValueError("vram_free_gb cannot be negative")
+
+
+@dataclass(frozen=True)
+class WorkerView:
+    """A worker plus what the detector currently thinks of it."""
+
+    report: WorkerReport
+    health: NodeHealth
+    phi: float
+    seconds_since_heartbeat: float
+
+    @property
+    def dispatchable(self) -> bool:
+        return self.health is NodeHealth.HEALTHY
+
+
+class WorkerRegistry:
+    """Who is online, how healthy, and what the solver may use."""
+
+    def __init__(self, detector: PhiDetector | None = None):
+        self.detector = detector or PhiDetector()
+        self._workers: dict[str, WorkerReport] = {}
+        self._links: dict[tuple[str, str], float] = {}
+
+    # ───────────────────────── membership ─────────────────────────
+
+    def register(self, report: WorkerReport, at: float | None = None) -> None:
+        """Add or replace a worker. Registration counts as a heartbeat."""
+        self._workers[report.node_id] = report
+        self.detector.heartbeat(report.node_id, at=at)
+
+    def heartbeat(
+        self,
+        node_id: str,
+        vram_free_gb: float | None = None,
+        at: float | None = None,
+    ) -> None:
+        """Record liveness, and refresh free VRAM if the worker reported it.
+
+        Unknown nodes are rejected rather than implicitly created: a heartbeat
+        carries no capabilities, so accepting one would put a worker in the pool
+        with no idea what it can hold.
+        """
+        if node_id not in self._workers:
+            raise KeyError(f"{node_id} has not registered")
+        if vram_free_gb is not None:
+            old = self._workers[node_id]
+            self._workers[node_id] = WorkerReport(
+                node_id=old.node_id, tier=old.tier, vram_free_gb=vram_free_gb,
+                vram_total_gb=old.vram_total_gb, tflops=old.tflops,
+                gpu_name=old.gpu_name, runtime=old.runtime,
+            )
+        self.detector.heartbeat(node_id, at=at)
+
+    def set_yielded(self, node_id: str, yielded: bool = True) -> None:
+        """D18's gaming guard fired, or released. Not a failure."""
+        if node_id not in self._workers:
+            raise KeyError(f"{node_id} has not registered")
+        self.detector.set_yielded(node_id, yielded)
+
+    def drop(self, node_id: str) -> None:
+        self._workers.pop(node_id, None)
+        self.detector.forget(node_id)
+
+    # ───────────────────────── observation ─────────────────────────
+
+    def snapshot(self, now: float | None = None) -> list[WorkerView]:
+        t = time.monotonic() if now is None else now
+        views = [
+            WorkerView(
+                report=report,
+                health=self.detector.status(node_id, now=t),
+                phi=self.detector.phi(node_id, now=t),
+                seconds_since_heartbeat=self.detector.seconds_since_heartbeat(node_id, t) or 0.0,
+            )
+            for node_id, report in self._workers.items()
+        ]
+        return sorted(views, key=lambda v: (v.report.tier, v.report.node_id))
+
+    def dispatchable_peers(self, now: float | None = None) -> list[Peer]:
+        """Exactly the peers the solver may place work on."""
+        return [
+            Peer(
+                node_id=v.report.node_id,
+                tier=v.report.tier,
+                vram_free_gb=v.report.vram_free_gb,
+                tflops=v.report.tflops,
+            )
+            for v in self.snapshot(now)
+            if v.dispatchable
+        ]
+
+    def tier1_peers(self, now: float | None = None) -> list[Peer]:
+        """The anchor set a job is admitted against (D16)."""
+        return [p for p in self.dispatchable_peers(now) if p.tier == TIER_LAB]
+
+    # ───────────────────────── links ─────────────────────────
+
+    def record_link(self, src: str, dst: str, mb_s: float) -> None:
+        """Measured, directional throughput. Spike 1: the directions differ."""
+        if mb_s <= 0:
+            raise ValueError("throughput must be positive; absence is not zero")
+        self._links[(src, dst)] = mb_s
+
+    def links(self) -> dict[tuple[str, str], float]:
+        return dict(self._links)
+
+    def unmeasured_pairs(self, now: float | None = None) -> list[tuple[str, str]]:
+        """Ordered pairs of dispatchable peers with no measurement either way.
+
+        A plan resting on these is a plan whose communication cost is unknown,
+        which `Plan.slowest_boundary_seconds()` now reports as infinite rather
+        than as free.
+        """
+        ids = [p.node_id for p in self.dispatchable_peers(now)]
+        return [
+            (a, b) for a in ids for b in ids
+            if a != b and (a, b) not in self._links
+        ]
+
+

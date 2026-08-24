@@ -36,9 +36,9 @@ def pool(n: int, vram: float = 5.5, tier: int = 1, prefix: str = "n") -> list[Pe
     return [Peer(f"{prefix}{i}", tier, vram, 12.7) for i in range(n)]
 
 
-def fast_links(peers: list[Peer], mbps: float = 25.0) -> dict[tuple[str, str], float]:
+def fast_links(peers: list[Peer], mb_s: float = 25.0) -> dict[tuple[str, str], float]:
     return {
-        (a.node_id, b.node_id): mbps
+        (a.node_id, b.node_id): mb_s
         for a in peers
         for b in peers
         if a.node_id != b.node_id
@@ -134,7 +134,7 @@ def test_slowest_link_is_reported_per_group():
     links[("n1", "n2")] = 3.0
     links[("n2", "n1")] = 3.0
     plan = solve(peers, links, uniform_model(16, 0.5))
-    assert plan.groups[0].slowest_link_mbps <= 25.0
+    assert plan.groups[0].slowest_link_mb_s <= 25.0
 
 
 def test_boundary_time_uses_measured_asymmetric_link():
@@ -164,6 +164,30 @@ def test_submitter_keeps_the_first_k_layers():
     first = plan.groups[0].stages[0]
     assert first.node_id == "n2"
     assert (first.layer_start, first.layer_end) == (0, 4)
+
+
+@pytest.mark.parametrize("layers", [16, 24, 30, 36])
+@pytest.mark.parametrize("k", [1, 2, 4, 7, 8])
+def test_pinning_never_loses_layers(layers, k):
+    """Regression: pinning fewer layers than the submitter's share dropped them.
+
+    `shares[0]` was lowered to `k` and nothing took up the slack, so a 36-layer
+    model planned onto 30 layers and the last six were never executed. The plan
+    looked valid, the run would have produced wrong gradients, and nothing would
+    have raised. This is the check that was missing: the earlier test only
+    inspected the first stage.
+    """
+    peers = pool(4, vram=8.0)
+    plan = solve(
+        peers, fast_links(peers), uniform_model(layers, 0.2),
+        submitter_id="n2", pinned_first_k=k,
+    )
+    covered: list[int] = []
+    for stage in plan.groups[0].stages:
+        assert stage.num_layers >= 1, "a stage with no layers is not a stage"
+        covered.extend(range(stage.layer_start, stage.layer_end))
+    assert covered == list(range(layers))
+    assert plan.groups[0].stages[0].num_layers == k
 
 
 def test_pinning_more_layers_than_exist_is_refused():

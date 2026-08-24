@@ -25,6 +25,7 @@ See `docs/SPIKE1_RESULTS.md` and `docs/DECISIONS.md`.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 # D6, revised after Spike 1. Deeper pipelines add hops that no longer hide
@@ -103,7 +104,10 @@ class Stage:
 class Group:
     group_id: int
     stages: tuple[Stage, ...]
-    slowest_link_mbps: float
+    # MB/s, not megabits. The field was called `mbps`, which conventionally
+    # means megabits per second and would read 8x wrong to anyone who trusted
+    # the name in a scheduler whose whole job is bandwidth.
+    slowest_link_mb_s: float
 
 
 @dataclass(frozen=True)
@@ -127,10 +131,20 @@ class Plan:
         """
         worst = 0.0
         for g in self.groups:
-            if g.slowest_link_mbps <= 0:
-                continue
-            worst = max(worst, 2 * self.activation_bytes / (g.slowest_link_mbps * 1e6))
+            if g.slowest_link_mb_s <= 0:
+                # Unmeasured, not fast. Skipping it used to make a plan built
+                # entirely on unmeasured links report zero communication cost,
+                # which is the most dangerous direction to be wrong in: it makes
+                # any compute-to-communication comparison pass. Spike 1 is the
+                # reason there is no default to fall back on. Hardware does not
+                # predict link quality, so an unmeasured link is unknown.
+                return math.inf
+            worst = max(worst, 2 * self.activation_bytes / (g.slowest_link_mb_s * 1e6))
         return worst
+
+    @property
+    def has_unmeasured_links(self) -> bool:
+        return any(g.slowest_link_mb_s <= 0 for g in self.groups)
 
 
 class TopologyError(ValueError):
@@ -181,17 +195,43 @@ def _assign_layers(
             raise TopologyError(f"pinned_first_k={pinned_first_k} exceeds {n} layers")
         deficit = pinned_first_k - shares[0]
         shares[0] = pinned_first_k
-        i = len(shares) - 1
-        while deficit > 0 and i > 0:
-            take = min(deficit, shares[i] - 1)
-            shares[i] -= take
-            deficit -= take
-            i -= 1
         if deficit > 0:
-            raise TopologyError(
-                f"cannot pin {pinned_first_k} layers to the submitter without "
-                f"starving the remaining {len(shares) - 1} stages"
-            )
+            # The submitter wants more than its memory-weighted share. Take from
+            # the tail, never below one layer per stage.
+            i = len(shares) - 1
+            while deficit > 0 and i > 0:
+                take = min(deficit, shares[i] - 1)
+                shares[i] -= take
+                deficit -= take
+                i -= 1
+            if deficit > 0:
+                raise TopologyError(
+                    f"cannot pin {pinned_first_k} layers to the submitter without "
+                    f"starving the remaining {len(shares) - 1} stages"
+                )
+        elif deficit < 0:
+            # The submitter wants *fewer* layers than its share. Those layers
+            # have to go somewhere. They used to be dropped: shares[0] shrank
+            # and nothing took up the slack, so a 36-layer model planned onto
+            # 30 layers and the last six were silently never executed. Wrong
+            # gradients, no error.
+            surplus = -deficit
+            if len(shares) == 1:
+                raise TopologyError(
+                    f"cannot pin only {pinned_first_k} of {n} layers with a single stage"
+                )
+            i = 1
+            while surplus > 0:
+                shares[i] += 1
+                surplus -= 1
+                i = i + 1 if i + 1 < len(shares) else 1
+
+    # Every layer must be assigned exactly once. This is the invariant the
+    # pinning arithmetic broke, so it is checked rather than assumed.
+    if sum(shares) != n:
+        raise TopologyError(
+            f"internal: shares sum to {sum(shares)} for a {n}-layer model"
+        )
 
     stages: list[Stage] = []
     cursor = 0
