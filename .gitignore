@@ -44,8 +44,11 @@ htmlcov/
 # Generated knowledge graph (regenerable, indexes change constantly)
 graphify-out/
 
-# Spike results (local measurements, not source)
+# Spike results: local measurements, not source. results/README.md explains
+# why they are kept on disk rather than deleted.
 spike*-result-*.json
+results/*
+!results/README.md
 
 # Rust worker build artifacts (target dir lives on the external HDD)
 worker/target/

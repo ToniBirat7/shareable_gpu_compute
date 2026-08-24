@@ -32,7 +32,9 @@ def all_docs() -> list[Path]:
 
 def prose_sources() -> list[Path]:
     """Everywhere a doc might be referenced from."""
-    files = [REPO / "README.md", REPO / "CLAUDE.md", INDEX]
+    # AGENTS.md included deliberately: it was missed here, drifted out of date,
+    # and ended up contradicting a locked decision with nothing to catch it.
+    files = [REPO / "README.md", REPO / "CLAUDE.md", REPO / "AGENTS.md", INDEX]
     files += list(DOCS.rglob("*.md"))
     files += list((REPO / "daemon").rglob("*.py"))
     files += list((REPO / "scripts").rglob("*.py"))
@@ -119,7 +121,7 @@ def test_doc_paths_named_in_the_project_instructions_exist():
 # ───────────────────── house style ─────────────────────
 
 
-@pytest.mark.parametrize("path", ["docs", "README.md", "CLAUDE.md"])
+@pytest.mark.parametrize("path", ["docs", "README.md", "CLAUDE.md", "AGENTS.md"])
 def test_no_em_dashes(path):
     """A stated project convention, so it is enforced rather than remembered."""
     target = REPO / path

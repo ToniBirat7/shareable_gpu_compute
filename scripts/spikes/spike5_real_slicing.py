@@ -105,6 +105,17 @@ def forward_split(model, layers, hidden, kwargs, boundaries):
     return run_epilogue(model, hidden)
 
 
+def _results_dir(repo: Path) -> Path:
+    """Measurements land in results/, not scattered at the repo root.
+
+    Gitignored: these are local measurements, not source. The one that matters
+    is the reference curve a later run compares against.
+    """
+    d = repo / "results"
+    d.mkdir(exist_ok=True)
+    return d
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="/run/media/tonibirat/TOSHIBA_EXT/dscp/models/SmolLM2-135M")
@@ -352,7 +363,7 @@ def main() -> int:
     if device.type == "cuda":
         print(f"  peak GPU memory: {torch.cuda.max_memory_allocated() / 1e6:.1f} MB")
 
-    out_path = REPO / f"spike5-result-{device.type}.json"
+    out_path = _results_dir(REPO) / f"spike5-result-{device.type}.json"
     out_path.write_text(json.dumps({
         "transformers": transformers.__version__,
         "torch": torch.__version__,

@@ -486,3 +486,28 @@
 {"id": "session-end:2026-06-25T12:52:09.101010+00:00", "type": "session-end", "at": "2026-06-25T12:52:09.101010+00:00", "summary": "Claude session ended"}
 {"id": "session-end:2026-06-25T12:52:16.400212+00:00", "type": "session-end", "at": "2026-06-25T12:52:16.400212+00:00", "summary": "Claude session ended"}
 {"id": "session-end:2026-06-25T12:52:25.506435+00:00", "type": "session-end", "at": "2026-06-25T12:52:25.506435+00:00", "summary": "Claude session ended"}
+{"id": "commit:dd24f29", "type": "commit", "at": "2026-08-24T16:04:15+00:00", "summary": "docs: an index that maps the set, and tests that keep it honest"}
+{"id": "commit:7f3ff82", "type": "commit", "at": "2026-08-24T15:40:12+00:00", "summary": "feat(orchestrator): worker heartbeats, phi-accrual health, job admission"}
+{"id": "commit:8c1a4b2", "type": "commit", "at": "2026-08-24T15:19:16+00:00", "summary": "feat(pipeline): 1F1B scheduling, and a channel that does not deadlock under it"}
+{"id": "commit:e037f88", "type": "commit", "at": "2026-08-24T13:41:27+00:00", "summary": "feat(spike6): two machines, two GPUs, over Wi-Fi, exact"}
+{"id": "commit:5b2363c", "type": "commit", "at": "2026-08-24T13:14:28+00:00", "summary": "feat(spike6): the distributed run reproduces the baseline exactly, on CPU"}
+{"id": "commit:a96283d", "type": "commit", "at": "2026-08-24T13:10:00+00:00", "summary": "feat(net): one wire format for the data plane, bounded and tested"}
+{"id": "commit:45001b3", "type": "commit", "at": "2026-08-24T12:48:11+00:00", "summary": "feat(spikes): add Spike 6 distributed LoRA script and bootstrap fix"}
+{"id": "commit:db830ac", "type": "commit", "at": "2026-08-21T16:19:56+00:00", "summary": "feat(spike5): the plan holds against real weights, 19/19 on GPU"}
+{"id": "commit:e1bbb89", "type": "commit", "at": "2026-08-21T16:00:30+00:00", "summary": "chore: bring scripts/ under lint, restore the rm -rf guard"}
+{"id": "commit:7600a0d", "type": "commit", "at": "2026-08-21T16:00:23+00:00", "summary": "feat(models): the stage boundary contract as a module"}
+{"id": "commit:771956b", "type": "commit", "at": "2026-08-21T16:00:12+00:00", "summary": "feat(worker): provision a CUDA runtime, not a CPU one"}
+{"id": "commit:ece60a6", "type": "commit", "at": "2026-08-21T15:31:29+00:00", "summary": "feat(models): config profiler feeding the topology solver"}
+{"id": "commit:72d037f", "type": "commit", "at": "2026-08-21T15:19:08+00:00", "summary": "feat(scheduler): Halda-style G x P topology solver"}
+{"id": "commit:ca296fb", "type": "commit", "at": "2026-08-21T14:47:17+00:00", "summary": "feat(spike4): hybrid topology converges; all four blocking spikes now pass"}
+{"id": "commit:cedba38", "type": "commit", "at": "2026-08-21T13:20:15+00:00", "summary": "docs(spike3): record results; revise D4 provisioning"}
+{"id": "commit:bbd14ff", "type": "commit", "at": "2026-08-21T13:17:13+00:00", "summary": "feat(spike3): Rust supervisor + embedded PyTorch runtime"}
+{"id": "commit:17447dd", "type": "commit", "at": "2026-08-21T12:58:08+00:00", "summary": "feat(spike2b): boundary autograd over Wi-Fi; revises D14 verification"}
+{"id": "commit:a5a4452", "type": "commit", "at": "2026-08-21T12:43:33+00:00", "summary": "feat(spike2): autograd survives a process boundary, bit-exactly"}
+{"id": "commit:1171f08", "type": "commit", "at": "2026-08-21T12:21:09+00:00", "summary": "docs(spike1): record measured Wi-Fi results; revise D6"}
+{"id": "commit:44c41fd", "type": "commit", "at": "2026-08-21T11:57:39+00:00", "summary": "fix(spike1): stop the script asserting AP isolation on any timeout"}
+{"id": "commit:08815e0", "type": "commit", "at": "2026-08-21T11:51:12+00:00", "summary": "feat(spike1): network reality check tooling and runbook"}
+{"id": "commit:d2d9e4c", "type": "commit", "at": "2026-08-21T11:24:51+00:00", "summary": "docs: scope model architecture support (D19 + MODEL_SUPPORT.md)"}
+{"id": "commit:cae6d38", "type": "commit", "at": "2026-08-21T09:59:53+00:00", "summary": "chore: remove artifacts from the pre-pivot direction"}
+{"id": "commit:335531a", "type": "commit", "at": "2026-08-20T17:42:02+00:00", "summary": "docs: fix stale CLAUDE.md header (Nvidia-first per D3, correct entry point)"}
+{"id": "commit:6ed08fc", "type": "commit", "at": "2026-08-20T17:41:51+00:00", "summary": "docs: rewrite ARCHITECTURE and README against D1-D18"}

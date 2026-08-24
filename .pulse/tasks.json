@@ -32,36 +32,6 @@
       "note": null
     },
     {
-      "id": "m:init-10-research-domain-wiki-branches",
-      "title": "Init 10 research-domain wiki branches",
-      "status": "todo",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-11T05:55:58.891276+00:00",
-      "updatedAt": "2026-06-11T05:55:58.891286+00:00",
-      "note": null
-    },
-    {
-      "id": "m:research-hivemind-dht-feasibility-and-nat-traver",
-      "title": "Research Hivemind DHT feasibility and NAT traversal limits",
-      "status": "todo",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-11T05:55:58.891295+00:00",
-      "updatedAt": "2026-06-11T05:55:58.891296+00:00",
-      "note": null
-    },
-    {
-      "id": "m:model-tinyllama-1-1b-2-node-pipeline-latency-the",
-      "title": "Model TinyLlama-1.1B 2-node pipeline latency (theoretical)",
-      "status": "todo",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-11T05:55:58.891302+00:00",
-      "updatedAt": "2026-06-11T05:55:58.891304+00:00",
-      "note": null
-    },
-    {
       "id": "m:survey-prior-art-petals-exo-llama-cpp-distribute",
       "title": "Survey prior art: Petals, Exo, llama.cpp distributed",
       "status": "todo",
@@ -109,26 +79,6 @@
       "locked": false,
       "createdAt": "2026-06-11T06:43:51.022906+00:00",
       "updatedAt": "2026-06-11T06:43:51.022907+00:00",
-      "note": null
-    },
-    {
-      "id": "m:wire-dispatcher-dispatch-connect-inference-to-ru",
-      "title": "Wire Dispatcher.dispatch() — connect /inference to run_shard() pipeline (issues #7/#8)",
-      "status": "todo",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-11T06:43:51.022915+00:00",
-      "updatedAt": "2026-06-11T06:43:51.022916+00:00",
-      "note": null
-    },
-    {
-      "id": "m:write-integration-test-2-node-tinyllama-subproce",
-      "title": "Write integration test: 2-node TinyLlama subprocess test (issue #16)",
-      "status": "todo",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-11T06:43:51.022921+00:00",
-      "updatedAt": "2026-06-11T06:43:51.022923+00:00",
       "note": null
     },
     {
@@ -192,16 +142,6 @@
       "note": null
     },
     {
-      "id": "m:complete-sprint-427-verify-model-count-caller-co",
-      "title": "Complete Sprint 427 — verify model_count/caller_count/spot_check_count on all diagnostics endpoints",
-      "status": "open",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-20T05:45:57.252900+00:00",
-      "updatedAt": "2026-06-20T05:45:57.252910+00:00",
-      "note": null
-    },
-    {
       "id": "m:build-frontend-analytics-dashboard-consuming-the",
       "title": "Build frontend analytics dashboard consuming the new count and latency fields",
       "status": "open",
@@ -209,46 +149,6 @@
       "locked": false,
       "createdAt": "2026-06-20T05:45:57.252926+00:00",
       "updatedAt": "2026-06-20T05:45:57.252928+00:00",
-      "note": null
-    },
-    {
-      "id": "m:write-load-tests-for-high-cardinality-grouped-an",
-      "title": "Write load tests for high-cardinality grouped analytics queries under concurrent inference load",
-      "status": "open",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-20T05:45:57.252938+00:00",
-      "updatedAt": "2026-06-20T05:45:57.252940+00:00",
-      "note": null
-    },
-    {
-      "id": "m:complete-spot-check-count-and-spot-check-pass-ra",
-      "title": "Complete spot_check_count and spot_check_pass_rate coverage on all remaining grouped endpoints",
-      "status": "open",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-21T02:19:29.686666+00:00",
-      "updatedAt": "2026-06-21T02:19:29.686674+00:00",
-      "note": null
-    },
-    {
-      "id": "m:build-frontend-dashboard-with-by-hour-latency-tr",
-      "title": "Build frontend dashboard with by-hour latency trend chart and spot-check pass rate visualization",
-      "status": "open",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-21T02:19:29.686684+00:00",
-      "updatedAt": "2026-06-21T02:19:29.686686+00:00",
-      "note": null
-    },
-    {
-      "id": "m:add-alerting-when-spot-check-pass-rate-for-a-nod",
-      "title": "Add alerting when spot_check_pass_rate for a node drops below configurable threshold",
-      "status": "open",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-21T02:19:29.686695+00:00",
-      "updatedAt": "2026-06-21T02:19:29.686696+00:00",
       "note": null
     },
     {
@@ -262,26 +162,6 @@
       "note": null
     },
     {
-      "id": "m:add-alerting-endpoint-notify-when-spot-check-pas",
-      "title": "Add alerting endpoint: notify when spot_check pass rate drops below a configurable threshold",
-      "status": "open",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-22T04:14:31.685759+00:00",
-      "updatedAt": "2026-06-22T04:14:31.685761+00:00",
-      "note": null
-    },
-    {
-      "id": "m:implement-get-inference-stats-summary-combining-",
-      "title": "Implement GET /inference/stats/summary combining all grouped metrics into a single homepage dashboard response",
-      "status": "open",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-22T04:14:31.685768+00:00",
-      "updatedAt": "2026-06-22T04:14:31.685769+00:00",
-      "note": null
-    },
-    {
       "id": "m:add-p50-p95-p99-latency-percentile-fields-to-by-",
       "title": "Add p50/p95/p99 latency percentile fields to by-model and by-caller endpoints",
       "status": "open",
@@ -292,16 +172,6 @@
       "note": null
     },
     {
-      "id": "m:build-frontend-dashboard-charts-for-by-hour-late",
-      "title": "Build frontend dashboard charts for by-hour latency trends and spot-check pass rates",
-      "status": "open",
-      "source": "machine",
-      "locked": false,
-      "createdAt": "2026-06-22T04:14:48.401238+00:00",
-      "updatedAt": "2026-06-22T04:14:48.401240+00:00",
-      "note": null
-    },
-    {
       "id": "m:add-billing-integration-map-caller-count-x-model",
       "title": "Add billing integration: map caller_count x model_count to usage cost per billing period",
       "status": "open",
@@ -309,6 +179,66 @@
       "locked": false,
       "createdAt": "2026-06-22T04:14:48.401247+00:00",
       "updatedAt": "2026-06-22T04:14:48.401248+00:00",
+      "note": null
+    },
+    {
+      "id": "m:dispatch-act-on-a-plan-the-orchestrator-produces",
+      "title": "Dispatch: act on a plan. The orchestrator produces assignments and nothing executes them yet",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-08-24T16:18:32.588055+00:00",
+      "updatedAt": "2026-08-24T16:20:54.395512+00:00",
+      "note": null
+    },
+    {
+      "id": "m:wire-dscp-worker-to-post-worker-register-and-wor",
+      "title": "Wire dscp-worker to POST /worker/register and /worker/heartbeat",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-08-24T16:18:32.588068+00:00",
+      "updatedAt": "2026-08-24T16:20:54.395525+00:00",
+      "note": null
+    },
+    {
+      "id": "m:measure-1f1b-overlap-on-two-machines-the-m-4-run",
+      "title": "Measure 1F1B overlap on two machines; the m=4 run so far shared one GPU so no speedup was possible",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-08-24T16:18:32.588077+00:00",
+      "updatedAt": "2026-08-24T16:20:54.395532+00:00",
+      "note": null
+    },
+    {
+      "id": "m:calibrate-d14-tolerance-against-a-non-rtx-3060-p",
+      "title": "Calibrate D14 tolerance against a non-RTX-3060 peer; identical GPUs cannot answer it",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-08-24T16:18:32.588082+00:00",
+      "updatedAt": "2026-08-24T16:20:54.395536+00:00",
+      "note": null
+    },
+    {
+      "id": "m:persist-the-job-queue-it-is-in-memory-and-a-rest",
+      "title": "Persist the job queue; it is in-memory and a restart loses it",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-08-24T16:18:32.588087+00:00",
+      "updatedAt": "2026-08-24T16:20:54.395540+00:00",
+      "note": null
+    },
+    {
+      "id": "m:delete-or-migrate-the-legacy-inference-surface-i",
+      "title": "Delete or migrate the legacy inference surface in daemon/api/server.py (3200 lines)",
+      "status": "todo",
+      "source": "machine",
+      "locked": false,
+      "createdAt": "2026-08-24T16:19:51.566467+00:00",
+      "updatedAt": "2026-08-24T16:20:54.395545+00:00",
       "note": null
     }
   ]

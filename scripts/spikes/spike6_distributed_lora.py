@@ -470,6 +470,17 @@ def default_model_dir() -> Path:
     return Path.home() / "dscp/models/SmolLM2-135M"
 
 
+def _results_dir(repo: Path) -> Path:
+    """Measurements land in results/, not scattered at the repo root.
+
+    Gitignored: these are local measurements, not source. The one that matters
+    is the reference curve a later run compares against.
+    """
+    d = repo / "results"
+    d.mkdir(exist_ok=True)
+    return d
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--role", choices=("solo", "a", "b"), required=True)
@@ -546,7 +557,7 @@ def main() -> int:
         result["max_abs_diff_vs_reference"] = worst
         ok = ok and agree
 
-    out = REPO / f"spike6-result-{args.role}-{device.type}-m{args.microbatches}.json"
+    out = _results_dir(REPO) / f"spike6-result-{args.role}-{device.type}-m{args.microbatches}.json"
     out.write_text(json.dumps(result, indent=2))
     print(f"  wrote {out}", flush=True)
     return 0 if ok else 1
