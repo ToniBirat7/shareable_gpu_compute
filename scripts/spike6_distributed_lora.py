@@ -35,12 +35,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import io
 import json
 import math
 import os
 import socket
-import struct
 import sys
 import time
 from pathlib import Path
@@ -57,6 +55,7 @@ from daemon.models.boundary import (  # noqa: E402
     run_epilogue,
     run_layers,
 )
+from daemon.net.wire import recv_message, recv_tensor, send_json, send_tensor  # noqa: E402
 
 PORT = 47600  # verified open both ways by the scoped ufw rules from Spike 1
 SEED = 1234
@@ -66,7 +65,6 @@ LORA_ALPHA = 16
 LORA_TARGETS = ("q_proj", "v_proj")
 STEPS = 24
 LR = 1e-3
-MAX_FRAME = 256 * 1024 * 1024  # bound every read, as the Rust supervisor does
 
 # Repetitive on purpose. A pretrained model already scores real text well, so a
 # corpus it can memorise gives a loss curve that moves far enough to compare
@@ -77,40 +75,6 @@ CORPUS = (
     "laptop can hold. Lab machines anchor every group. Student laptops join and "
     "leave. The scheduler splits the model at layer boundaries, never below. "
 )
-
-
-# ──────────────────── length-prefixed wire (as in spike 2b) ────────────────────
-
-
-def dumps(obj) -> bytes:
-    if isinstance(obj, torch.Tensor):
-        obj = obj.contiguous()
-    buf = io.BytesIO()
-    torch.save(obj, buf)
-    return buf.getvalue()
-
-
-def send(sock: socket.socket, obj) -> int:
-    payload = dumps(obj)
-    sock.sendall(struct.pack("!Q", len(payload)) + payload)
-    return len(payload)
-
-
-def recv(sock: socket.socket):
-    (n,) = struct.unpack("!Q", _exact(sock, 8))
-    if n > MAX_FRAME:
-        raise ValueError(f"frame of {n} bytes exceeds the {MAX_FRAME} byte bound")
-    return torch.load(io.BytesIO(_exact(sock, n)), weights_only=True), n
-
-
-def _exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(min(1 << 20, n - len(buf)))
-        if not chunk:
-            raise ConnectionError(f"peer closed after {len(buf)}/{n} bytes")
-        buf.extend(chunk)
-    return bytes(buf)
 
 
 # ──────────────────────────── LoRA ────────────────────────────
@@ -278,7 +242,7 @@ def role_b(args, device, model_dir: Path) -> dict:
     losses, up, down, t0 = [], 0, 0, time.perf_counter()
     for step, (_, labels) in enumerate(batches):
         labels = labels.to(device)
-        payload, nbytes = recv(conn)
+        payload, nbytes = recv_tensor(conn)
         up += nbytes
         # The activation arrives as a leaf. requires_grad_ makes autograd deposit
         # dL/d(activation) into .grad, which is precisely what A needs back.
@@ -288,13 +252,13 @@ def role_b(args, device, model_dir: Path) -> dict:
         loss = loss_fn(run_epilogue(model, out), labels)
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        down += send(conn, cut.grad.detach().cpu())
+        down += send_tensor(conn, cut.grad)
         opt.step()
         losses.append(loss.item())
         if step % 4 == 0 or step == args.steps - 1:
             print(f"  step {step:3d}  loss {loss.item():.6f}", flush=True)
     wall = time.perf_counter() - t0
-    send(conn, {"done": True, "losses": losses})
+    send_json(conn, {"done": True, "losses": losses})
     conn.close()
     srv.close()
     peak = report_mem("stage B", device)
@@ -326,8 +290,8 @@ def role_a(args, device, model_dir: Path) -> dict:
         hidden = run_layers(layers, hidden, kwargs, 0, args.split_at)
         if device.type == "cuda":
             torch.cuda.synchronize()
-        sent += send(sock, hidden.detach().cpu())
-        grad, nbytes = recv(sock)
+        sent += send_tensor(sock, hidden)
+        grad, nbytes = recv_tensor(sock)
         recvd += nbytes
         opt.zero_grad(set_to_none=True)
         hidden.backward(grad.to(device))
@@ -336,7 +300,7 @@ def role_a(args, device, model_dir: Path) -> dict:
         if step % 4 == 0 or step == args.steps - 1:
             print(f"  step {step:3d}  {step_times[-1] * 1000:.0f} ms", flush=True)
     wall = time.perf_counter() - t0
-    tail, _ = recv(sock)
+    _, tail, _ = recv_message(sock)
     sock.close()
     peak = report_mem("stage A", device)
     return {"role": "a", "losses": tail["losses"], "wall_s": wall, "steps": args.steps,
@@ -367,6 +331,9 @@ def main() -> int:
     ap.add_argument("--steps", type=int, default=STEPS)
     ap.add_argument("--model", default=None)
     ap.add_argument("--compare", default=None, help="a solo result JSON to check against")
+    ap.add_argument("--device", default=None, choices=("cuda", "cpu"),
+                    help="force a device; the protocol is device-independent, so a CPU "
+                         "run validates correctness while the GPU is busy")
     args = ap.parse_args()
 
     model_dir = Path(args.model) if args.model else default_model_dir()
@@ -375,14 +342,15 @@ def main() -> int:
 
     import transformers
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     torch.manual_seed(SEED)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
         print(f"{torch.cuda.get_device_name(0)}  torch {torch.__version__}  "
               f"transformers {transformers.__version__}", flush=True)
     else:
-        print("WARNING: no CUDA, running on CPU", flush=True)
+        print(f"CPU  torch {torch.__version__}  transformers {transformers.__version__}",
+              flush=True)
 
     result = {"solo": role_solo, "a": role_a, "b": role_b}[args.role](args, device, model_dir)
     result.update({
@@ -419,7 +387,7 @@ def main() -> int:
         result["max_abs_diff_vs_reference"] = worst
         ok = ok and agree
 
-    out = REPO / f"spike6-result-{args.role}.json"
+    out = REPO / f"spike6-result-{args.role}-{device.type}.json"
     out.write_text(json.dumps(result, indent=2))
     print(f"  wrote {out}", flush=True)
     return 0 if ok else 1
