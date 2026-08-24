@@ -23,7 +23,7 @@ Three things are done and one remains.
 | Solo baseline on one GPU | done |
 | Two processes over a socket, CPU, loopback | done, matches the baseline exactly |
 | The wire format underneath it | done, `daemon/net/wire.py`, 15 tests |
-| Two machines, two GPUs, over Wi-Fi | **pending, blocked only on GPU availability** |
+| Two machines, two GPUs, over Wi-Fi | done, matches the baseline exactly |
 
 ---
 
@@ -129,20 +129,95 @@ activation-sized frame only completes if the peer is reading.
 The stage protocol guarantees that by being two processes taking turns.
 A single process over a socketpair does not, which is exactly how it was found.
 
-## 5. What is left
+## 5. Two machines, two GPUs, over Wi-Fi
 
-The two-node run over Wi-Fi. Node B is provisioned and verified (torch 2.13.0+cu126,
-transformers 5.8.1, sm86, 5.91 GB free) and the stage code is synced to it by
-`scripts/sync_node_b.sh`. TCP 47600 is open in both directions, tested by listening on each end
-rather than by reading firewall rules.
+Node A (192.168.10.123) held the embedding and layers [0:15]; node B (192.168.10.22) held
+[15:30], the norm and the head. Both RTX 3060 Laptop, both torch 2.13.0+cu126, real Wi-Fi.
 
-What that run adds over what is already proven is narrow, and worth stating so the result is not
-oversold:
+```
+loss 1.089517 -> 0.262929 over 24 steps in 14.9 s
+2.36 MB per step across the wire
+[PASS] matches spike6-result-solo.json: max |diff| 0.000e+00 (0.00e+00 relative)
+```
 
-- two *different* GPUs rather than one, so kernels may schedule differently. This is the first
-  measurement that can move D14's tolerance.
-- real Wi-Fi instead of loopback, so the 165 ms projection above becomes a measurement.
-- two machines whose clocks, thermals and background load are independent.
+**Exactly the solo curve, to every digit.**
 
-Everything else, the protocol, the framing, the boundary reconstruction, the gradient hand-back and
-the split optimiser, is already settled.
+| | solo, 1 GPU | stage A | stage B |
+|---|---|---|---|
+| Wall, 24 steps | 17.2 s | 14.9 s | 14.9 s |
+| Peak VRAM | 1535.6 MB | 691.4 MB | 984.5 MB |
+| First loss | 1.089517 | 1.089517 | 1.089517 |
+| Last loss | 0.262929 | 0.262929 | 0.262929 |
+
+Step time: 2012 ms for step 0, then a median of **549 ms** (min 488).
+
+### The distributed run being faster is not a speedup
+
+It is tempting to read 14.9 s against 17.2 s as parallelism. It is not.
+There is one microbatch in flight, so the two GPUs work in sequence and the total layer-work is
+unchanged; adding a network hop can only cost time.
+
+The explanation is contention. Node A's card was shared with another process holding 2.4 GB, and
+node B's was idle, so moving half the layers onto B moved them onto a faster GPU.
+**Real pipeline speedup needs microbatching**, so that stage A works on batch *k+1* while stage B
+works on *k*. That is the `(p-1)/(m+p-1)` bubble term, and nothing here exercises it.
+
+### Both ends carry the embedding, and the memory shows it
+
+691.4 + 984.5 = 1676 MB against solo's 1536 MB. The split costs *more* total memory, not less,
+because the embedding table is tied: node A needs it to embed and node B needs it as the output
+head, so both hold a copy.
+Spike 5 predicted exactly this and charged it to both end stages. Here it is on two machines.
+
+What the split does buy is the **per-machine** figure, which is what actually decides whether a
+laptop can join: no node exceeded 985 MB for a model that needs 1536 MB undivided.
+
+### What this does and does not say about D14
+
+D14 exists because two machines might not agree. These two agreed bit for bit, which is a
+stronger result than the tolerance D14 provisions for.
+
+It should not be over-read. Both nodes run **the same GPU model and the same torch build**, so
+they run the same kernels; agreement is close to expected. The open question D14 was written for
+is heterogeneous hardware, and this run says nothing about it.
+The next useful measurement is a peer with a different GPU, not another 3060.
+
+## 6. Three things that broke, and what each was
+
+None of these were in the training code. All three are the kind of thing only a real two-machine
+run surfaces.
+
+**A connect timeout became a data timeout.** `socket.create_connection(..., timeout=30)` leaves
+that timeout on the socket, so it then applied to every `recv`. Node A's first CUDA op took
+longer than 30 s while cuBLAS and cuDNN paged in from a slow external disk, so node B gave up
+mid-step and node A died on a broken pipe. A connect deadline is not a data deadline; deciding a
+peer is gone is D13's detector's job, not a leftover from how we dialled.
+Both stages now warm up with a tiny forward *before* the peer is waiting on them.
+
+**The wrong node was listening.** Node B was bound to a port its own firewall dropped, while node
+A's inbound was open the whole time. Ping answered and the port did not, which is conclusive:
+client isolation drops layer 2, so a reachable host with an unreachable listening port is a
+firewall, not the AP. Spike 1 spent real time on that same distinction.
+
+The fix generalises, and it is D16 arriving from the other direction. Which half of the model a
+node holds and which end of the TCP connection it is are *separate questions*. A volunteer laptop
+sits behind a firewall nobody administers, so it should dial out; the Tier 1 lab machine has a
+stable address and rules someone can change, so it should answer. Petals and DERP land in the
+same place. `--listen` therefore belongs to whichever node is the anchor, not to a fixed stage,
+and no firewall rule was needed on the volunteer's machine at all.
+
+**The runtime disappeared mid-session.** Node A's external drive unmounted, taking torch,
+transformers and the weights with it. The device was still attached and remounting fixed it, but a
+worker whose runtime lives on removable media can lose it without warning, and `doctor` checking
+once at startup does not cover that.
+
+Related, and worth correcting: that drive is **exFAT**, not NTFS as `SPIKE3_RESULTS.md` says. The
+conclusion there is unaffected, since exFAT has no symlinks either, but the name was wrong.
+
+## 7. What is left
+
+- **A peer with a different GPU.** The only way to make D14's tolerance a measured number rather
+  than a provision.
+- **Microbatching**, without which there is no pipeline overlap and no real speedup.
+- **More than two stages**, and more than one data-parallel group, which is where DiLoCo's outer
+  optimiser starts to matter.

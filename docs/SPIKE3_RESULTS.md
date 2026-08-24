@@ -51,7 +51,7 @@ drives, network shares, and FAT-formatted media.
 
 ### 2.1 Symlinks are the binding constraint, and both venv tools need them
 
-The drive is `fuseblk` (NTFS). Execution works. Symlinks do not: `Function not implemented (errno 38)`.
+The drive is `fuseblk` (exFAT; earlier drafts of this doc said NTFS). Execution works. Symlinks do not: `Function not implemented (errno 38)`.
 
 | Approach | Result |
 |---|---|
@@ -77,7 +77,7 @@ Correct for a system Python. Wrong for a private runtime we own outright and no 
 touches. The provisioner disables the marker. **This is not `--break-system-packages` on a system
 interpreter**, which would be reckless; it is removing a marker that does not apply.
 
-### 2.3 NTFS is slow for many small files
+### 2.3 The filesystem is slow for many small files
 
 Installing CPU torch took **several minutes** to unpack 2.3 GB across thousands of files, versus
 well under a minute on the internal disk. `import torch` failed midway with

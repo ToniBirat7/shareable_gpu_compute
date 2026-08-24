@@ -39,6 +39,7 @@ import json
 import math
 import os
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -65,6 +66,7 @@ LORA_ALPHA = 16
 LORA_TARGETS = ("q_proj", "v_proj")
 STEPS = 24
 LR = 1e-3
+CONNECT_TIMEOUT_S = 30
 
 # Repetitive on purpose. A pretrained model already scores real text well, so a
 # corpus it can memorise gives a loss curve that moves far enough to compare
@@ -221,6 +223,61 @@ def role_solo(args, device, model_dir: Path) -> dict:
             "steps": args.steps, "peak_vram_mb": peak}
 
 
+def warmup(model, layers, args, n, device, role: str) -> None:
+    """Run one tiny forward before the peer is waiting on us.
+
+    The first CUDA op in a process pays for context setup and for cuBLAS and
+    cuDNN being paged in, which on a slow disk is tens of seconds. Paying that
+    inside step 0, with a peer already blocked on a read, makes a cold start
+    look exactly like a network fault. It did.
+    """
+    with torch.no_grad():
+        if role == "a":
+            ids = torch.zeros(1, 8, dtype=torch.long, device=device)
+            hidden = model.model.embed_tokens(ids)
+            kwargs, _ = boundary_kwargs(model, hidden)
+            run_layers(layers, hidden, kwargs, 0, args.split_at)
+        else:
+            hidden = torch.zeros(1, 8, model.config.hidden_size, device=device)
+            kwargs, _ = boundary_kwargs(model, hidden)
+            run_epilogue(model, run_layers(layers, hidden, kwargs, args.split_at, n))
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+
+
+def establish(args, who: str) -> socket.socket:
+    """Return the connected socket, whichever end this process is.
+
+    Which half of the model a node holds and which end of the TCP connection it
+    is are separate questions, and conflating them cost a run: node B was
+    listening on a port its own firewall dropped, while node A's inbound was
+    open the whole time.
+
+    The general rule this exposes is D16's, arrived at from the other side. A
+    volunteer laptop sits behind a firewall nobody administers, so it should
+    dial out; the Tier 1 lab machine is the one with a stable address and rules
+    someone can change, so it should answer. Petals and DERP land in the same
+    place. `--listen` therefore belongs to whichever node is the anchor, not to
+    a fixed stage.
+    """
+    if args.listen:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", args.port))
+        srv.listen(1)
+        print(f"{who} listening on :{args.port}", flush=True)
+        conn, addr = srv.accept()
+        srv.close()
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        print(f"  peer connected from {addr[0]}", flush=True)
+        return conn
+    conn = _connect(args.peer, args.port)
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    print(f"  connected to {args.peer}:{args.port}", flush=True)
+    return conn
+
+
 def role_b(args, device, model_dir: Path) -> dict:
     """Owns layers [split_at, N), the norm and the head. Computes the loss."""
     model, layers, own, n = load_stage(model_dir, device, "b", args.split_at)
@@ -228,16 +285,10 @@ def role_b(args, device, model_dir: Path) -> dict:
     opt = torch.optim.AdamW(trainable, lr=LR)
     batches = fixed_batches(model_dir, args.steps)
 
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", args.port))
-    srv.listen(1)
-    print(f"STAGE B ready on :{args.port}  layers[{args.split_at}:{n}] + norm + head", flush=True)
-    print(f"  {sum(p.numel() for p in trainable) / 1e3:.1f}K trainable params", flush=True)
-
-    conn, addr = srv.accept()
-    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    print(f"  stage A connected from {addr[0]}", flush=True)
+    print(f"STAGE B  layers[{args.split_at}:{n}] + norm + head, "
+          f"{sum(p.numel() for p in trainable) / 1e3:.1f}K trainable params", flush=True)
+    warmup(model, layers, args, n, device, "b")
+    conn = establish(args, "STAGE B")
 
     losses, up, down, t0 = [], 0, 0, time.perf_counter()
     for step, (_, labels) in enumerate(batches):
@@ -260,10 +311,66 @@ def role_b(args, device, model_dir: Path) -> dict:
     wall = time.perf_counter() - t0
     send_json(conn, {"done": True, "losses": losses})
     conn.close()
-    srv.close()
     peak = report_mem("stage B", device)
     return {"role": "b", "losses": losses, "wall_s": wall, "steps": args.steps,
             "bytes_in": up, "bytes_out": down, "peak_vram_mb": peak}
+
+
+def _connect(peer: str, port: int) -> socket.socket:
+    """Connect to stage B, and explain it properly when that fails.
+
+    Spike 1 spent real time on a failure that looked like AP isolation and was
+    two host firewalls. The distinguishing test is cheap and worth doing here
+    rather than in a person's head: **client isolation drops layer 2**, so if
+    ping answers and the port does not, the AP is fine and a firewall is not.
+    """
+    try:
+        sock = socket.create_connection((peer, port), timeout=CONNECT_TIMEOUT_S)
+        # create_connection's timeout persists on the socket and would then
+        # apply to every recv. It is a connect deadline, not a data one: the
+        # first step on a cold machine can take far longer than any sane
+        # connect timeout while CUDA loads cuBLAS and cuDNN, and inheriting it
+        # here killed a run that was working. Detecting a dead peer is D13's
+        # phi-accrual detector's job, not an accident of how we dialled.
+        sock.settimeout(None)
+        return sock
+    except (TimeoutError, OSError) as exc:
+        reachable = subprocess.run(
+            ["ping", "-c", "2", "-W", "2", peer],
+            capture_output=True, check=False,
+        ).returncode == 0
+        print(f"\ncannot reach {peer}:{port}  ({type(exc).__name__}: {exc})", flush=True)
+        if reachable:
+            me = _my_address_towards(peer)
+            print(
+                f"  {peer} answers ping, so the network path is fine and the AP is not\n"
+                f"  isolating clients. A listening port that still times out is a firewall\n"
+                f"  on {peer}. On that machine:\n\n"
+                f"      sudo ufw allow from {me} to any port {port} proto tcp\n\n"
+                f"  Scoped to this host on purpose: it is a laptop on a shared network,\n"
+                f"  and `ufw allow {port}/tcp` would open it to everyone on the subnet.",
+                flush=True,
+            )
+        else:
+            print(
+                f"  {peer} does not answer ping either, so this is not a port problem.\n"
+                f"  Check both machines are on the same network and that the address is\n"
+                f"  current; DHCP leases move.",
+                flush=True,
+            )
+        raise SystemExit(1) from exc
+
+
+def _my_address_towards(peer: str) -> str:
+    """The source address the kernel would actually use to reach `peer`."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect((peer, 9))  # UDP connect sends nothing; it just picks a route
+        return str(probe.getsockname()[0])
+    except OSError:
+        return "<this machine>"
+    finally:
+        probe.close()
 
 
 def role_a(args, device, model_dir: Path) -> dict:
@@ -273,11 +380,10 @@ def role_a(args, device, model_dir: Path) -> dict:
     opt = torch.optim.AdamW(trainable, lr=LR)
     batches = fixed_batches(model_dir, args.steps)
 
-    sock = socket.create_connection((args.peer, args.port), timeout=120)
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    print(f"STAGE A connected to {args.peer}:{args.port}  "
-          f"embedding + layers[0:{args.split_at}]", flush=True)
-    print(f"  {sum(p.numel() for p in trainable) / 1e3:.1f}K trainable params", flush=True)
+    print(f"STAGE A  embedding + layers[0:{args.split_at}], "
+          f"{sum(p.numel() for p in trainable) / 1e3:.1f}K trainable params", flush=True)
+    warmup(model, layers, args, n, device, "a")
+    sock = establish(args, "STAGE A")
 
     sent = recvd = 0
     step_times: list[float] = []
@@ -325,7 +431,11 @@ def default_model_dir() -> Path:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--role", choices=("solo", "a", "b"), required=True)
-    ap.add_argument("--peer", default="192.168.10.22", help="stage B address, for role a")
+    ap.add_argument("--peer", default=None, help="the other node's address, if this one dials")
+    ap.add_argument("--listen", action="store_true",
+                    help="answer instead of dial. Belongs to whichever node has a stable "
+                         "address and administrable firewall rules, which is the Tier 1 "
+                         "anchor, not a fixed stage.")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--split-at", type=int, default=15)
     ap.add_argument("--steps", type=int, default=STEPS)
@@ -335,6 +445,9 @@ def main() -> int:
                     help="force a device; the protocol is device-independent, so a CPU "
                          "run validates correctness while the GPU is busy")
     args = ap.parse_args()
+
+    if args.role != "solo" and not args.listen and not args.peer:
+        raise SystemExit("a networked role needs either --listen or --peer <address>")
 
     model_dir = Path(args.model) if args.model else default_model_dir()
     if not (model_dir / "config.json").exists():
