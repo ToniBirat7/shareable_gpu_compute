@@ -23,6 +23,7 @@ and says which to read for which question. Not duplicated here so the two cannot
 - Tests: `./scripts/ops/test.sh` (wraps the compose run with every mount the suite needs)
 - Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
+- Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py`
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
 
 ## Gotchas

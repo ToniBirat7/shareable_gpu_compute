@@ -154,10 +154,25 @@ build against: the Rust worker, and a CLI later.
 | `GET /api/v1/workers/{id}/assignment` | what this worker should run, if anything |
 | `DELETE /api/v1/workers/{id}` | remove a worker |
 | `POST /api/v1/jobs` | model name plus a verbatim HuggingFace `config.json` |
-| `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}` | state, reason, warnings, assignments |
+| `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}` | state, reason, warnings, assignments, progress |
+| `POST /api/v1/jobs/{id}/progress` | a worker forwarding its trainer's own JSON lines |
 
 A job is planned from a few kilobytes of JSON. No weights are downloaded to
 decide whether it can run at all.
+
+### Running the surface on its own
+
+`daemon/main.py` starts a hivemind DHT and the inference-era API alongside this,
+and `docker compose up daemon-bootstrap` reserves a GPU to do it. Neither is
+needed to run workers or develop the dashboard:
+
+```
+uv run scripts/ops/orchestrator.py --port 8000
+```
+
+Same router, same prefix, same state. It binds to loopback by default, because
+this surface has no authentication at all and a campus network is not the place
+to find that out by accident.
 
 A heartbeat from an unregistered node returns **409, not 404**: the endpoint is
 right, the worker simply has not said what it is, and the fix is to register.
@@ -173,6 +188,44 @@ DSCP_ORCHESTRATOR=http://orchestrator:8000 DSCP_NODE_ID=lab-3 DSCP_TIER=1 dscp-w
 
 Polled rather than pushed: a worker knows when it is ready to ask, and the
 orchestrator does not hold a connection open to every laptop on campus.
+
+## Running is observed, not driven
+
+Nothing dispatches. A job becomes `running` because a worker forwarded its
+trainer's output, and a plan nobody picks up stays `planned` forever. Calling it
+running at plan time would be the orchestrator reporting its own intent as fact.
+
+The trainer already writes one JSON object per line to stdout, because the
+supervisor has to follow it anyway. `dscp-worker` now reads that pipe on a
+dedicated thread and POSTs the lines onward in batches, verbatim. Reshaping them
+would mean the supervisor had to understand them, and it does not.
+
+Four things this design turns on:
+
+**The reporter is `node_id`, checked against the plan.** The stage index inside
+an event cannot identify anyone: a job with several data-parallel groups has
+several stages numbered zero, on different machines, doing different work.
+
+**Reading is never allowed to block on the network.** A pipe that is not drained
+fills, and a full pipe blocks the trainer inside `print`. Reporting happens on
+its own thread so a stalled orchestrator cannot stall a training run.
+
+**A lost batch costs resolution, not correctness.** The trainer's final `done`
+event carries the whole loss curve at full precision, so a run that dropped
+batches still ends with a complete one. That is why a failed POST is logged and
+the run continues.
+
+**The curve is thinned, never cropped.** A loss curve is most interesting where
+it falls fastest, which is at the start, so a recent-window buffer would discard
+exactly the interesting part. `LossSeries` doubles its stride instead: a run of
+any length costs the same memory and still looks like itself.
+
+A job is `done` only when **every** stage says so. The stage holding the head
+finishes while the others are still flushing gradients, and settling there would
+settle before the work was done. Failure is terminal in the other direction: a
+`done` arriving after another stage errored must not walk a failed job back to
+complete. And a terminal job stops being handed out, which is what stops a
+worker relaunching the same stage on every poll.
 `assigned: false` is the normal answer and is not an error.
 
 **Tier is declared, never detected.** Whether a machine is departmental

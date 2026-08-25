@@ -325,3 +325,119 @@ async def test_the_dtype_a_job_was_planned_at_is_handed_to_the_worker(client):
     for n in ids:
         a = (await client.get(f"/api/v1/workers/{n}/assignment")).json()
         assert a["dtype"] == "bfloat16"
+
+
+# ───────────────────────── progress ─────────────────────────
+
+
+async def planned(client, dtype: str = "bfloat16"):
+    """A job planned across four lab machines, and the nodes holding its stages."""
+    await lab_pool(client)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": dtype,
+    })).json()
+    nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
+    return job["job_id"], nodes
+
+
+async def test_a_planned_job_lists_its_stages_before_they_report(client):
+    job_id, nodes = await planned(client)
+    body = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+    reported = [s["node_id"] for s in body["progress"]["stages"]]
+    assert sorted(reported) == sorted(nodes)
+    assert all(s["state"] == "assigned" for s in body["progress"]["stages"])
+
+
+async def test_forwarded_trainer_output_becomes_job_state(client):
+    job_id, nodes = await planned(client)
+    r = await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": nodes[0],
+        "events": [
+            {"event": "ready", "stage": 0},
+            {"event": "connected", "stage": 0},
+            {"event": "step", "step": 0, "ms": 91.4, "vram_mb": 550.4},
+        ],
+    })
+    assert r.status_code == 200
+    assert r.json() == {
+        "job_id": job_id, "node_id": nodes[0],
+        "received": 3, "applied": 3, "state": "running",
+    }
+
+
+async def test_the_loss_curve_comes_back_on_the_job(client):
+    job_id, nodes = await planned(client)
+    last = nodes[-1]
+    await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": last,
+        "events": [
+            {"event": "step", "step": i, "loss": 1.09 - i * 0.1} for i in range(4)
+        ],
+    })
+    curve = (await client.get(f"/api/v1/jobs/{job_id}")).json()["progress"]["losses"]["0"]
+    assert [p["step"] for p in curve["points"]] == [0, 1, 2, 3]
+    assert curve["points"][0]["loss"] == pytest.approx(1.09)
+    assert curve["stride"] == 1
+
+
+async def test_a_worker_cannot_report_on_a_job_it_holds_no_stage_of(client):
+    """The reporter is checked against the plan. A stage index in an event
+    cannot identify anyone: several groups have a stage numbered 0."""
+    job_id, _ = await planned(client)
+    r = await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": "stranger", "events": [{"event": "step", "step": 0}],
+    })
+    assert r.status_code == 409
+    assert "holds no stage" in r.json()["detail"]
+
+
+async def test_progress_for_an_unknown_job_is_not_found(client):
+    r = await client.post("/api/v1/jobs/nope/progress", json={
+        "node_id": "lab0", "events": [],
+    })
+    assert r.status_code == 404
+
+
+async def test_a_job_reaches_done_only_when_every_stage_has(client):
+    job_id, nodes = await planned(client)
+    for n in nodes[:-1]:
+        r = await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+            "node_id": n, "events": [{"event": "done", "steps": 8, "wall_s": 3.2}],
+        })
+        assert r.json()["state"] == "running"
+    r = await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": nodes[-1], "events": [{"event": "done", "steps": 8, "wall_s": 3.4}],
+    })
+    assert r.json()["state"] == "done"
+
+
+async def test_a_finished_job_stops_being_handed_out(client):
+    """Otherwise the next poll relaunches the same stage."""
+    job_id, nodes = await planned(client)
+    for n in nodes:
+        await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+            "node_id": n, "events": [{"event": "done", "steps": 8}],
+        })
+    a = (await client.get(f"/api/v1/workers/{nodes[0]}/assignment")).json()
+    assert a["assigned"] is False
+
+
+async def test_a_stage_erroring_fails_the_job_and_says_why(client):
+    job_id, nodes = await planned(client)
+    await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": nodes[1],
+        "events": [{"event": "error", "error": "RuntimeError: CUDA out of memory"}],
+    })
+    body = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+    assert body["state"] == "failed"
+    assert "CUDA out of memory" in body["reason"]
+
+
+async def test_an_oversized_batch_of_events_is_refused(client):
+    """One POST must not hand the orchestrator an unbounded list."""
+    job_id, nodes = await planned(client)
+    r = await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": nodes[0],
+        "events": [{"event": "step", "step": i} for i in range(600)],
+    })
+    assert r.status_code == 422

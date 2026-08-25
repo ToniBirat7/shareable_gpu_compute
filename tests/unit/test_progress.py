@@ -1,0 +1,280 @@
+"""Tests for job progress: the loss curve, the per-stage view, and job state.
+
+Three things are worth pinning here.
+
+A loss curve has to survive a long run without eating memory and without losing
+the part that matters. Cropping to a recent window would throw away the steep
+early descent, which is the only part anyone looks at.
+
+A worker retrying a failed POST resends events it already sent. That must not
+draw the same step twice or walk a finished job backwards.
+
+And job state has to follow the reports rather than lead them. Nothing
+dispatches, so a plan nobody picks up is still just a plan.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.scheduler.jobs import JobQueue, JobState
+from daemon.scheduler.progress import JobProgress, LossSeries
+from daemon.scheduler.topology import ModelProfile
+
+GB = 1_000_000_000
+
+
+# ───────────────────────── the curve ─────────────────────────
+
+
+def test_a_short_run_keeps_every_point():
+    s = LossSeries(capacity=512)
+    for i in range(100):
+        s.add(i, 1.0 - i / 200)
+    assert len(s.points) == 100
+    assert s.stride == 1
+
+
+def test_a_long_run_is_thinned_not_cropped():
+    """The steep early descent is the interesting part. A recent-window buffer
+    would drop exactly that, so the curve halves its resolution instead."""
+    s = LossSeries(capacity=64)
+    for i in range(10_000):
+        s.add(i, 1.0 / (i + 1))
+    assert len(s.points) <= 64
+    assert s.points[0][0] == 0, "step 0 must survive any amount of thinning"
+    assert s.points[-1][0] >= 9_000, "and so must the recent end"
+    assert s.stride > 1
+
+
+def test_thinning_is_bounded_in_memory_however_long_the_run():
+    s = LossSeries(capacity=32)
+    for i in range(1_000_000):
+        s.add(i, 0.5)
+    assert len(s.points) <= 32
+
+
+def test_a_thinned_curve_keeps_at_least_half_its_capacity():
+    """Otherwise a halving right after a fill leaves a chart with a handful of
+    points and a user concludes the run stopped."""
+    for total in (65, 130, 260, 1030):
+        s = LossSeries(capacity=64)
+        for i in range(total):
+            s.add(i, 1.0)
+        assert len(s.points) >= 32, (total, len(s.points))
+
+
+def test_a_resent_step_is_not_drawn_twice():
+    s = LossSeries()
+    assert s.add(4, 0.9) is True
+    assert s.add(4, 0.9) is False
+    assert s.add(3, 0.95) is False
+    assert len(s.points) == 1
+
+
+def test_a_series_needs_room_for_two_points():
+    with pytest.raises(ValueError):
+        LossSeries(capacity=1)
+
+
+# ───────────────────────── the stage view ─────────────────────────
+
+
+def two_stages() -> JobProgress:
+    p = JobProgress()
+    p.track("lab0", 0, 0)
+    p.track("lab1", 0, 1)
+    return p
+
+
+def test_a_tracked_stage_starts_as_assigned_not_as_running():
+    p = two_stages()
+    assert [s.state for s in p.stages.values()] == ["assigned", "assigned"]
+    assert p.started is False
+
+
+def test_an_untracked_node_cannot_report():
+    """Otherwise any worker can invent progress for a job it was not given."""
+    p = two_stages()
+    with pytest.raises(KeyError):
+        p.accept("stranger", {"event": "step", "step": 0})
+
+
+def test_only_the_stage_that_computes_a_loss_contributes_to_the_curve():
+    p = two_stages()
+    p.accept("lab0", {"event": "step", "step": 0, "ms": 12.0})
+    p.accept("lab1", {"event": "step", "step": 0, "ms": 14.0, "loss": 1.09})
+    assert p.losses[0].points == [(0, 1.09)]
+    assert p.stages["lab0"].step == 0
+
+
+def test_each_data_parallel_group_gets_its_own_curve():
+    """Two groups train on different data. Merging them draws a zigzag between
+    two curves that are both fine."""
+    p = JobProgress()
+    p.track("a", 0, 0)
+    p.track("b", 1, 0)
+    p.accept("a", {"event": "step", "step": 0, "loss": 1.0})
+    p.accept("b", {"event": "step", "step": 0, "loss": 2.0})
+    assert p.losses[0].points == [(0, 1.0)]
+    assert p.losses[1].points == [(0, 2.0)]
+
+
+def test_an_unknown_event_kind_is_ignored_rather_than_refused():
+    """A worker one version ahead must not cost us the steps around its new
+    event. The applied count is what makes the skew visible."""
+    p = two_stages()
+    assert p.accept("lab0", {"event": "checkpointed", "path": "x"}) is False
+    assert p.stages["lab0"].state == "assigned"
+
+
+def test_a_completed_run_reports_its_totals():
+    p = two_stages()
+    p.accept("lab1", {
+        "event": "done", "steps": 24, "wall_s": 14.9, "peak_vram_mb": 984.5,
+        "bytes_sent": 100, "bytes_received": 200,
+    })
+    s = p.stages["lab1"]
+    assert (s.steps, s.wall_s, s.peak_vram_mb) == (24, 14.9, 984.5)
+    assert s.finished is True
+
+
+def test_the_done_event_fills_a_curve_a_late_supervisor_missed():
+    """The done event carries the full curve. A supervisor that attached late
+    still ends up with one."""
+    p = JobProgress()
+    p.track("solo", 0, 0)
+    p.accept("solo", {"event": "done", "steps": 3, "losses": [1.0, 0.7, 0.4]})
+    assert [v for _, v in p.losses[0].points] == [1.0, 0.7, 0.4]
+
+
+def test_a_job_is_complete_only_when_every_stage_says_so():
+    """The stage holding the head finishes while the others still flush
+    gradients. Settling there would settle before the work was done."""
+    p = two_stages()
+    p.accept("lab1", {"event": "done", "steps": 24})
+    assert p.complete is False
+    p.accept("lab0", {"event": "done", "steps": 24})
+    assert p.complete is True
+
+
+def test_any_stage_erroring_fails_the_job():
+    p = two_stages()
+    p.accept("lab0", {"event": "error", "error": "RuntimeError: out of memory"})
+    assert p.failed is True
+    assert "out of memory" in p.stages["lab0"].error
+
+
+# ───────────────────────── job state ─────────────────────────
+
+
+def model(layers: int = 16, layer_gb: float = 0.2) -> ModelProfile:
+    n = int(layer_gb * GB)
+    return ModelProfile(
+        name="test-model",
+        hidden_size=2048,
+        per_layer_bytes=tuple([n] * layers),
+        per_layer_kv_bytes=tuple([0] * layers),
+        embedding_bytes=0,
+        lm_head_bytes=0,
+    )
+
+
+def planned_job():
+    reg = WorkerRegistry()
+    ids = [f"lab{i}" for i in range(4)]
+    for i, node in enumerate(ids):
+        reg.register(
+            WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
+                         host=f"192.168.10.{10 + i}"),
+            at=0.0,
+        )
+    for a in ids:
+        for b in ids:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    t = 0.0
+    for _ in range(10):
+        t += 30.0
+        for node in ids:
+            reg.heartbeat(node, at=t)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model()), now=t)
+    assert job.state is JobState.PLANNED
+    return q, job
+
+
+def stage_ids(job) -> list[str]:
+    return [s.node_id for s in job.progress.stages.values()]
+
+
+def test_planning_names_the_stages_before_any_of_them_speaks():
+    """A cold start spends a minute loading weights. Without this the dashboard
+    shows an empty job and a slow start looks like a dead one."""
+    _, job = planned_job()
+    assert job.progress.stages
+    assert all(s.state == "assigned" for s in job.progress.stages.values())
+
+
+def test_a_plan_nobody_picks_up_stays_planned():
+    """Nothing dispatches. Calling it running because it was planned would be
+    the orchestrator reporting its own intent as fact."""
+    _, job = planned_job()
+    assert job.state is JobState.PLANNED
+
+
+def test_the_first_forwarded_step_moves_the_job_to_running():
+    q, job = planned_job()
+    q.record_progress(job, stage_ids(job)[0], [{"event": "step", "step": 0, "ms": 9.0}])
+    assert job.state is JobState.RUNNING
+
+
+def test_a_job_is_done_when_every_stage_is():
+    q, job = planned_job()
+    nodes = stage_ids(job)
+    for n in nodes[:-1]:
+        q.record_progress(job, n, [{"event": "done", "steps": 4}])
+        assert job.state is not JobState.DONE
+    q.record_progress(job, nodes[-1], [{"event": "done", "steps": 4}])
+    assert job.state is JobState.DONE
+
+
+def test_failure_is_terminal_even_if_another_stage_finishes_after_it():
+    """A stage that had already flushed reports done a moment later. It must not
+    walk a failed job back to complete."""
+    q, job = planned_job()
+    nodes = stage_ids(job)
+    q.record_progress(job, nodes[0], [{"event": "error", "error": "boom"}])
+    assert job.state is JobState.FAILED
+    for n in nodes[1:]:
+        q.record_progress(job, n, [{"event": "done", "steps": 4}])
+    assert job.state is JobState.FAILED
+
+
+def test_a_finished_job_is_not_handed_out_again():
+    """Otherwise a worker that polls after its trainer exits relaunches the same
+    stage forever."""
+    q, job = planned_job()
+    nodes = stage_ids(job)
+    assert q.assignment_for(nodes[0], q.registry) is not None
+    for n in nodes:
+        q.record_progress(job, n, [{"event": "done", "steps": 4}])
+    assert q.assignment_for(nodes[0], q.registry) is None
+
+
+def test_a_running_job_still_answers_a_stage_that_asks_again():
+    """A trainer that died can rejoin a job the others are still working on."""
+    q, job = planned_job()
+    nodes = stage_ids(job)
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 0}])
+    assert q.assignment_for(nodes[1], q.registry) is not None
+
+
+def test_resent_events_are_counted_out_rather_than_applied_twice():
+    q, job = planned_job()
+    node = stage_ids(job)[0]
+    batch = [{"event": "step", "step": 0}, {"event": "step", "step": 1}]
+    assert q.record_progress(job, node, batch) == 2
+    assert q.record_progress(job, node, batch) == 0
+    assert job.progress.stages[node].step == 1

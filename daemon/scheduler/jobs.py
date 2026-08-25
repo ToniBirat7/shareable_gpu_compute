@@ -23,10 +23,11 @@ queued in the hope that enough volunteers appear.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
     TIER_LAB,
     ModelProfile,
@@ -42,6 +43,18 @@ class JobState(StrEnum):
     ADMITTED = "admitted"
     PLANNED = "planned"
     REJECTED = "rejected"
+    # Reached only by what the workers report, never by the orchestrator
+    # deciding a job ought to have started. Nothing dispatches, so a plan that
+    # no one picks up stays PLANNED, which is the truth about it.
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+
+
+# A job in one of these has finished, one way or the other, and must not be
+# handed out again. Without this a worker that polls after its trainer exits is
+# told to run the same stage forever.
+TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED)
 
 
 @dataclass
@@ -61,11 +74,15 @@ class Job:
     reason: str = ""
     plan: Plan | None = None
     warnings: tuple[str, ...] = ()
+    progress: JobProgress = field(default_factory=JobProgress)
 
     @property
     def anchored(self) -> bool:
         """Whether this job could run on Tier 1 alone, which is what D16 asks."""
-        return self.state in (JobState.ADMITTED, JobState.PLANNED)
+        return self.state in (
+            JobState.ADMITTED, JobState.PLANNED,
+            JobState.RUNNING, JobState.DONE,
+        )
 
 
 class JobQueue:
@@ -148,6 +165,7 @@ class JobQueue:
                 pinned_first_k=job.pinned_first_k,
             )
             job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
+            self._register_stages(job)
             return job
 
         job.plan = plan
@@ -162,7 +180,44 @@ class JobQueue:
                 "the boundary time for this plan is unknown, not zero"
             )
         job.warnings = tuple(warnings)
+        self._register_stages(job)
         return job
+
+    def _register_stages(self, job: Job) -> None:
+        """Name the stages a plan created, before any of them has spoken.
+
+        Weight loading is the slowest part of a cold start, so without this the
+        dashboard shows an empty job for the minute that takes and a user cannot
+        tell a slow start from a dead one.
+        """
+        job.progress = JobProgress()
+        for a in assignments_for_plan(job, self.registry):
+            job.progress.track(a.node_id, a.group_id, a.stage_index)
+
+    def record_progress(
+        self, job: Job, node_id: str, events: list[dict[str, object]]
+    ) -> int:
+        """Fold a worker's forwarded trainer output into the job. Returns applied count.
+
+        The job state follows the reports rather than leading them. An error from
+        any stage fails the job, because a pipeline missing a stage computes
+        nothing, and it is terminal: a later `done` from a stage that had already
+        flushed must not walk a failed job back to complete.
+        """
+        applied = sum(1 for e in events if job.progress.accept(node_id, e))
+        if job.state in TERMINAL:
+            return applied
+        if job.progress.failed:
+            job.state = JobState.FAILED
+            job.reason = next(
+                (s.error for s in job.progress.stages.values() if s.state == "error"), ""
+            )
+        elif job.progress.complete:
+            job.state = JobState.DONE
+            job.reason = "every stage reported done"
+        elif job.progress.started:
+            job.state = JobState.RUNNING
+        return applied
 
     def _reject(self, job: Job, reason: str) -> Job:
         job.state = JobState.REJECTED
@@ -175,7 +230,10 @@ class JobQueue:
     def assignment_for(self, node_id: str, registry: WorkerRegistry) -> Assignment | None:
         """The most recent planned job that gives this worker something to do."""
         for job in reversed(list(self._jobs.values())):
-            if job.state is not JobState.PLANNED:
+            # RUNNING too: a stage whose trainer died can ask again and rejoin a
+            # job the others are still working on. Terminal states cannot, which
+            # is what stops a finished job being relaunched on every poll.
+            if job.state not in (JobState.PLANNED, JobState.RUNNING):
                 continue
             for a in assignments_for_plan(job, registry):
                 if a.node_id == node_id:

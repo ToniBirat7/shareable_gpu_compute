@@ -1,9 +1,14 @@
 """Orchestrator endpoints: workers register and heartbeat, users submit jobs.
 
-Steps 1 to 3 of the lifecycle in `docs/design/ARCHITECTURE.md` §4. Not staging, running,
-outer sync or settlement, and deliberately not auth or credits: those are real
-requirements, and stubbing them here would make the surface look finished when
-the accounting behind it does not exist.
+Steps 1 to 3 of the lifecycle in `docs/design/ARCHITECTURE.md` §4, plus as much of
+step 5 as the workers themselves report. Not staging, outer sync or settlement,
+and deliberately not auth or credits: those are real requirements, and stubbing
+them here would make the surface look finished when the accounting behind it does
+not exist.
+
+Running is observed, not driven. Nothing dispatches a plan; a job becomes RUNNING
+because a worker forwarded its trainer's output, and stays PLANNED forever if no
+one picks it up. That is the honest reading of a system with no dispatcher yet.
 
 Kept in its own router rather than added to `server.py`, which is already 3200
 lines of the inference-era surface.
@@ -78,6 +83,15 @@ class LinkBody(BaseModel):
     src: str
     dst: str
     mb_s: float = Field(gt=0, description="measured throughput in MB/s, directional")
+
+
+# What a worker forwards from its trainer. The events are the trainer's own JSON
+# lines, passed through verbatim rather than reshaped by the supervisor: the
+# supervisor would have to understand them to reshape them, and it does not need
+# to. Bounded so one POST cannot hand the orchestrator an unbounded list.
+class ProgressBody(BaseModel):
+    node_id: str
+    events: list[dict[str, Any]] = Field(default_factory=list, max_length=512)
 
 
 class SubmitBody(BaseModel):
@@ -213,6 +227,7 @@ def _job_json(job: Job) -> dict[str, Any]:
         "reason": job.reason,
         "warnings": list(job.warnings),
         "layers": job.profile.num_layers,
+        "progress": job.progress.as_json(),
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
@@ -270,6 +285,36 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         # 409: the request is valid, the pool cannot honour it right now.
         raise HTTPException(status_code=409, detail={"job": _job_json(job)})
     return _job_json(job)
+
+
+@router.post("/jobs/{job_id}/progress")
+def report_progress(job_id: str, body: ProgressBody) -> dict[str, Any]:
+    """A worker forwards what its trainer said.
+
+    The reporter is identified by `node_id` and checked against the plan, not
+    trusted from the events. A job with several data-parallel groups has several
+    stages numbered 0 on different machines, so the stage index in an event
+    cannot say who sent it.
+    """
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    try:
+        applied = _jobs.record_progress(job, body.node_id, body.events)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=409, detail=f"{body.node_id} holds no stage of job {job_id}"
+        ) from exc
+    return {
+        "job_id": job_id,
+        "node_id": body.node_id,
+        "received": len(body.events),
+        # Not always equal to `received`: a resent batch and an event kind this
+        # orchestrator does not know are both counted out here rather than
+        # silently absorbed.
+        "applied": applied,
+        "state": job.state.value,
+    }
 
 
 @router.get("/jobs")

@@ -24,6 +24,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 const DEFAULT_HOME: &str = "/run/media/tonibirat/TOSHIBA_EXT/dscp";
@@ -486,7 +488,7 @@ fn agent() -> Result<(), String> {
                     a.job_id, a.layer_start, a.layer_end, a.model_name, a.dtype,
                     a.stage_index, a.total_stages
                 );
-                return launch_trainer(&a);
+                return launch_trainer(&a, &base, &node_id, tier);
             }
             Ok(None) => {}
             Err(e) if e == "unregistered" => {
@@ -504,7 +506,12 @@ fn agent() -> Result<(), String> {
 /// The arguments mirror the plan exactly. The layer range in particular has to
 /// match: a stage that disagrees about which layers it owns computes the wrong
 /// ones and produces wrong gradients without failing.
-fn launch_trainer(a: &client::Assignment) -> Result<(), String> {
+fn launch_trainer(
+    a: &client::Assignment,
+    base: &str,
+    node_id: &str,
+    tier: u8,
+) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
         return Err(format!("no runtime at {}; run `provision` first", py.display()));
@@ -546,11 +553,110 @@ fn launch_trainer(a: &client::Assignment) -> Result<(), String> {
     add_link(&mut cmd, "downstream", a.downstream.as_ref())?;
 
     println!("  launching {}", py.display());
-    let status = cmd.status().map_err(|e| format!("could not start the trainer: {e}"))?;
+    // stdout is captured so it can be forwarded; stderr is not, because the
+    // trainer writes human notes there and they belong on the operator's
+    // terminal unchanged.
+    cmd.stdout(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not start the trainer: {e}"))?;
+    let stdout = child.stdout.take().ok_or("the trainer has no stdout")?;
+
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    let reporter = spawn_reporter(rx, base, node_id, tier, &a.job_id);
+
+    // Read on this thread, and do nothing slow here. A pipe that is not drained
+    // fills, and a full pipe blocks the trainer inside `print`, which would turn
+    // a stalled orchestrator into a stalled training run. The reporting thread
+    // is where the network is allowed to be slow.
+    for line in BufReader::new(stdout).lines() {
+        let line = line.map_err(|e| format!("reading trainer output: {e}"))?;
+        println!("{line}");
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            if v.is_object() && tx.send(v).is_err() {
+                break;
+            }
+        }
+    }
+    drop(tx);
+    if let Some(r) = reporter {
+        let _ = r.join();
+    }
+
+    let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
     if !status.success() {
         return Err(format!("trainer exited with {status}"));
     }
     Ok(())
+}
+
+/// How many events to carry in one POST, and how long to wait to fill it.
+///
+/// A step is tens to hundreds of milliseconds, so two seconds is a handful of
+/// events and a dashboard that is never more than that far behind.
+const PROGRESS_BATCH: usize = 64;
+const PROGRESS_FLUSH: Duration = Duration::from_secs(2);
+/// What a failed POST may hold on to for the next attempt. Bounded, because a
+/// long outage must not grow the supervisor without limit, and bounded well
+/// under the orchestrator's own per-request cap so a carried-over batch is
+/// never refused for being too big.
+const PROGRESS_CARRY: usize = 256;
+
+/// Batch trainer events and POST them, on a thread of its own.
+///
+/// Returns None when there is no orchestrator to report to, which is the normal
+/// case for a manual run: the trainer still prints, nothing is forwarded.
+fn spawn_reporter(
+    rx: mpsc::Receiver<serde_json::Value>,
+    base: &str,
+    node_id: &str,
+    tier: u8,
+    job_id: &str,
+) -> Option<thread::JoinHandle<()>> {
+    let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("  not reporting progress: {e}");
+            return None;
+        }
+    };
+    let job_id = job_id.to_string();
+    Some(thread::spawn(move || {
+        let mut batch: Vec<serde_json::Value> = Vec::new();
+        loop {
+            match rx.recv_timeout(PROGRESS_FLUSH) {
+                Ok(v) => {
+                    batch.push(v);
+                    if batch.len() < PROGRESS_BATCH {
+                        continue;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // The trainer's stdout closed. Send what is left and stop.
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    flush(&c, &job_id, &mut batch);
+                    return;
+                }
+            }
+            flush(&c, &job_id, &mut batch);
+        }
+    }))
+}
+
+/// Send a batch, or keep it for the next attempt if the orchestrator is not
+/// answering. Dropping the oldest costs resolution on a chart: the `done` event
+/// carries the whole curve, so the end result is complete either way.
+fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) {
+    if batch.is_empty() {
+        return;
+    }
+    match c.report_progress(job_id, batch) {
+        Ok(()) => batch.clear(),
+        Err(e) => {
+            eprintln!("  progress: {e}");
+            if batch.len() > PROGRESS_CARRY {
+                batch.drain(..batch.len() - PROGRESS_CARRY);
+            }
+        }
+    }
 }
 
 /// Translate one link into the trainer's flags. A link that is neither answered

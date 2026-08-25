@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Serve the orchestrator surface on its own, without the inference-era daemon.
+
+`daemon/main.py` starts everything: a hivemind DHT, the model loader, the 3200
+line inference API. That is right for a node that serves inference, and wrong
+for the two things people actually need the orchestrator for right now, which
+are running workers against it and developing the dashboard. Neither needs a
+GPU, and `docker compose up daemon-bootstrap` reserves one and fails without
+hivemind installed.
+
+Same router, same `/api/v1` prefix, same module-level state. Nothing here is a
+second implementation; it is the same one with less around it.
+
+    uv run scripts/ops/orchestrator.py            # 127.0.0.1:8000
+    uv run scripts/ops/orchestrator.py --port 8123 --host 0.0.0.0
+
+Bind to 0.0.0.0 when real workers on the LAN have to reach it. The default is
+loopback because this has no authentication at all (see the router's docstring),
+and a campus network is not the place to discover that by accident.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from daemon.api.orchestrator import router  # noqa: E402
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="DSCP Orchestrator", version="0.1.0")
+    app.include_router(router, prefix="/api/v1", tags=["orchestrator"])
+    # The dashboard is a separate origin in development, so without this every
+    # fetch from it fails in the browser and nowhere else.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "surface": "orchestrator"}
+
+    return app
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    args = p.parse_args()
+    print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
+    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

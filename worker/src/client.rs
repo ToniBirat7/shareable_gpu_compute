@@ -17,6 +17,10 @@
 //!   than the one its peers on the same LAN must use.
 //! - **Yielding.** D18's guard firing is a decision this machine made, and D13
 //!   is explicit that it must be told rather than inferred from silence.
+//! - **What the trainer is doing.** The trainer already writes one JSON object
+//!   per line to stdout because this supervisor has to follow it anyway. Those
+//!   lines are forwarded verbatim rather than reshaped: reshaping them would
+//!   mean understanding them, and the supervisor does not need to.
 
 use std::net::UdpSocket;
 use std::process::Command;
@@ -45,6 +49,17 @@ struct RegisterBody<'a> {
     host: String,
     port: u16,
     compute_capability: String,
+}
+
+/// A batch of the trainer's own JSON lines, passed straight through.
+///
+/// `node_id` is what identifies the reporter. The stage index inside an event
+/// cannot: a job with several data-parallel groups has several stages numbered
+/// zero, on different machines, doing different work.
+#[derive(Serialize)]
+struct ProgressBody<'a> {
+    node_id: &'a str,
+    events: &'a [serde_json::Value],
 }
 
 #[derive(Serialize)]
@@ -257,6 +272,38 @@ impl Client {
             .json()
             .map_err(|e| format!("assignment was not what we expected: {e}"))?;
         Ok(if a.assigned { Some(a) } else { None })
+    }
+
+    /// Forward a batch of trainer output to the orchestrator.
+    ///
+    /// Losing a batch costs resolution on a chart, not correctness: the
+    /// trainer's final `done` event carries the whole loss curve at full
+    /// precision, so a run that dropped batches still ends with a complete one.
+    /// That is why the caller logs a failure and carries on rather than
+    /// stopping a training run over a reporting hop.
+    pub fn report_progress(
+        &self,
+        job_id: &str,
+        events: &[serde_json::Value],
+    ) -> Result<(), String> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let body = ProgressBody { node_id: &self.node_id, events };
+        let resp = self
+            .http
+            .post(self.url(&format!("/jobs/{job_id}/progress")))
+            .json(&body)
+            .send()
+            .map_err(|e| format!("progress report failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "progress report rejected with {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            ));
+        }
+        Ok(())
     }
 
     /// Heartbeat forever on a background thread.

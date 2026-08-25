@@ -1,0 +1,220 @@
+"""What a running job is actually doing, assembled from what its stages report.
+
+Step 5 of the lifecycle in `docs/design/ARCHITECTURE.md` §4. Everything before it
+(submit, admit, plan) decides where a job goes; this is the first thing here that
+observes it once it is going.
+
+The trainer already emits one JSON object per line on stdout, because the
+supervisor has to follow it anyway. This turns that stream into job state:
+`dscp-worker` forwards the lines it reads, and the orchestrator folds them into a
+per-stage view plus a loss curve.
+
+Three things shape the design.
+
+**The reporter is identified by node_id, never by the stage index in the event.**
+A job with G data-parallel groups has G stages numbered 0, and they are different
+machines doing different work. The orchestrator maps node_id to (group, stage)
+through the plan it made, so a stage cannot claim to be one it was not given.
+
+**Loss is per group.** Only the last stage of a group computes a loss, and each
+group computes its own on its own data. Merging them into one series would draw a
+zigzag between two curves that are both fine.
+
+**The series is bounded but keeps its shape.** A loss curve is most interesting
+where it falls fastest, which is at the start, so keeping only a recent window is
+exactly the wrong trade. `LossSeries` halves its resolution instead of dropping
+its history, so a run of any length costs the same memory and still looks like
+itself.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+# Points kept per group before the curve is thinned. 512 draws smoothly at any
+# chart size, and a run long enough to exceed it is thinned rather than cropped.
+SERIES_CAPACITY = 512
+
+
+class LossSeries:
+    """A loss curve in bounded memory that keeps its overall shape.
+
+    When it fills, the stride doubles and every second point is dropped. The
+    curve stays the same curve at half the resolution, so the early descent is
+    still visible after ten thousand steps.
+    """
+
+    def __init__(self, capacity: int = SERIES_CAPACITY):
+        if capacity < 2:
+            raise ValueError("a series needs room for at least two points")
+        self.capacity = capacity
+        self.stride = 1
+        self.points: list[tuple[int, float]] = []
+        self.last_step = -1
+
+    def add(self, step: int, loss: float) -> bool:
+        """Record a step. Returns False for a step already seen.
+
+        A worker that retries a failed POST resends events it already sent, so
+        this has to be idempotent in the direction that matters: a duplicate must
+        not appear twice on the curve.
+        """
+        if step <= self.last_step:
+            return False
+        self.last_step = step
+        if step % self.stride == 0:
+            self.points.append((step, loss))
+            if len(self.points) > self.capacity:
+                self.stride *= 2
+                self.points = [p for p in self.points if p[0] % self.stride == 0]
+        return True
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "stride": self.stride,
+            "last_step": self.last_step,
+            "points": [{"step": s, "loss": v} for s, v in self.points],
+        }
+
+
+@dataclass
+class StageProgress:
+    """One worker's stage of one job, as it last described itself."""
+
+    node_id: str
+    group_id: int
+    stage_index: int
+    # "assigned" until the stage says otherwise. The trainer's own vocabulary
+    # from there: ready, connected, running, done, error.
+    state: str = "assigned"
+    step: int = -1
+    steps: int | None = None
+    ms: float = 0.0
+    vram_mb: float = 0.0
+    peak_vram_mb: float = 0.0
+    wall_s: float = 0.0
+    bytes_sent: int = 0
+    bytes_received: int = 0
+    error: str = ""
+
+    @property
+    def finished(self) -> bool:
+        return self.state in ("done", "error")
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "group": self.group_id,
+            "stage": self.stage_index,
+            "state": self.state,
+            "step": self.step,
+            "steps": self.steps,
+            "ms": self.ms,
+            "vram_mb": self.vram_mb,
+            "peak_vram_mb": self.peak_vram_mb,
+            "wall_s": self.wall_s,
+            "bytes_sent": self.bytes_sent,
+            "bytes_received": self.bytes_received,
+            "error": self.error,
+        }
+
+
+@dataclass
+class JobProgress:
+    """Every stage of one job, plus a loss curve per data-parallel group."""
+
+    stages: dict[str, StageProgress] = field(default_factory=dict)
+    losses: dict[int, LossSeries] = field(default_factory=dict)
+
+    def track(self, node_id: str, group_id: int, stage_index: int) -> StageProgress:
+        """Register a stage the plan assigned, before it has said anything.
+
+        Called at plan time so the dashboard shows the shape of the job while its
+        machines are still loading weights, which on a cold disk is a minute of
+        looking like nothing is happening.
+        """
+        sp = self.stages.get(node_id)
+        if sp is None:
+            sp = StageProgress(node_id=node_id, group_id=group_id, stage_index=stage_index)
+            self.stages[node_id] = sp
+        return sp
+
+    def accept(self, node_id: str, event: dict[str, Any]) -> bool:
+        """Fold one trainer event in. Returns whether it changed anything.
+
+        Unknown event names are ignored rather than rejected. A worker may be a
+        version ahead and emitting something this orchestrator has not learned
+        yet; refusing the whole batch over one line would lose the steps around
+        it. The count of applied events comes back to the caller, so a version
+        skew shows up as a number rather than as silence.
+        """
+        sp = self.stages.get(node_id)
+        if sp is None:
+            raise KeyError(f"{node_id} holds no stage of this job")
+        kind = event.get("event")
+
+        if kind == "ready":
+            sp.state = "ready"
+            return True
+        if kind == "connected":
+            sp.state = "connected"
+            return True
+        if kind == "step":
+            step = int(event.get("step", -1))
+            if step <= sp.step:
+                return False       # a resend of a batch we already folded in
+            sp.state = "running"
+            sp.step = step
+            sp.ms = float(event.get("ms", 0.0))
+            sp.vram_mb = float(event.get("vram_mb", 0.0))
+            if "loss" in event:
+                series = self.losses.setdefault(sp.group_id, LossSeries())
+                series.add(step, float(event["loss"]))
+            return True
+        if kind == "done":
+            sp.state = "done"
+            sp.steps = int(event["steps"]) if "steps" in event else None
+            sp.wall_s = float(event.get("wall_s", 0.0))
+            sp.peak_vram_mb = float(event.get("peak_vram_mb", 0.0))
+            sp.bytes_sent = int(event.get("bytes_sent", 0))
+            sp.bytes_received = int(event.get("bytes_received", 0))
+            # The done event carries the full-precision curve. Trust the
+            # per-step events for the shape and this only for what they missed:
+            # a supervisor that started late still gets a complete curve.
+            for i, v in enumerate(event.get("losses") or []):
+                self.losses.setdefault(sp.group_id, LossSeries()).add(i, float(v))
+            return True
+        if kind == "error":
+            sp.state = "error"
+            sp.error = str(event.get("error", "unspecified"))
+            return True
+        return False
+
+    # ───────────────────────── derived ─────────────────────────
+
+    @property
+    def started(self) -> bool:
+        return any(s.state != "assigned" for s in self.stages.values())
+
+    @property
+    def failed(self) -> bool:
+        return any(s.state == "error" for s in self.stages.values())
+
+    @property
+    def complete(self) -> bool:
+        """Every assigned stage reported done.
+
+        Deliberately not "the last stage reported done". A stage that owns the
+        head finishes while the others are still flushing gradients, and calling
+        the job complete there would settle it before its work was.
+        """
+        return bool(self.stages) and all(s.state == "done" for s in self.stages.values())
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "stages": [s.as_json() for s in sorted(
+                self.stages.values(), key=lambda s: (s.group_id, s.stage_index)
+            )],
+            "losses": {str(g): s.as_json() for g, s in sorted(self.losses.items())},
+        }
