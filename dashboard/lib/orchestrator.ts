@@ -84,6 +84,8 @@ export interface Job {
   reason: string;
   warnings: string[];
   layers: number;
+  restarts: number;
+  resume_step: number;
   progress: { stages: StageProgress[]; losses: Record<string, LossCurve> };
   adapter: AdapterStatus;
   plan?: {
@@ -122,7 +124,13 @@ export interface DispatcherStatus {
   stall_after_s: number;
   start_within_s: number;
   ticks: number;
-  last: { planned: string[]; replanned: string[]; failed: { job_id: string; reason: string }[] };
+  max_restarts: number;
+  last: {
+    planned: string[];
+    replanned: string[];
+    recovered: { job_id: string; reason: string }[];
+    failed: { job_id: string; reason: string }[];
+  };
 }
 
 // ───────────────────────── presentation ─────────────────────────

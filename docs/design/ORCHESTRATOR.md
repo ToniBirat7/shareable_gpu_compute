@@ -189,6 +189,12 @@ build against: the Rust worker, and a CLI later.
 | `POST /api/v1/jobs` | model name plus a verbatim HuggingFace `config.json` |
 | `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}` | state, reason, warnings, assignments, progress |
 | `POST /api/v1/jobs/{id}/progress` | a worker forwarding its trainer's own JSON lines |
+| `POST /api/v1/jobs/{id}/adapter` | one stage's LoRA weights, raw safetensors |
+| `GET /api/v1/jobs/{id}/adapter` | the finished adapter, merged; 409 if incomplete |
+| `GET /api/v1/jobs/{id}/adapter/config` | `adapter_config.json`, PEFT's schema |
+| `GET /api/v1/jobs/{id}/resume` | the checkpoint a recovering job continues from |
+| `GET /api/v1/credits`, `/credits/{node}` | D14 balances, verified share separate |
+| `GET /api/v1/dispatcher`, `POST /dispatcher/tick` | what the watching loop is doing |
 
 A job is planned from a few kilobytes of JSON. No weights are downloaded to
 decide whether it can run at all.
@@ -468,10 +474,29 @@ worker is already loading weights, which is a cold minute of reporting nothing,
 and re-planning from under it would leave it computing layers that nobody will
 send activations to. The handout is recorded for precisely this reason.
 
-**It fails a job that has gone quiet.** Not recovers. D13 puts recovery on warm
-standbys with shards already paged in and there are none, so a stage that dies
-ends the run. Saying so beats a dashboard showing `running` for a job whose
-machine went home hours ago.
+**It recovers a job that lost a machine, if it can.** D13 puts recovery ahead of
+detection, and the reason is worth restating: a replacement has to page in a
+weight shard either way, so detecting in two seconds rather than ten changes
+nothing. What matters is that the work already done survives.
+
+A running job whose machine stops answering is re-planned onto whoever is left
+and **resumed from the last checkpoint every stage reached**. A closed laptop lid
+costs the steps since that checkpoint rather than the whole run, which is the
+difference between a pool of student laptops being usable and being a lottery.
+
+It refuses to recover without a checkpoint every stage reached. Re-planning
+without one would restart from step zero under a job that says it has been
+training for an hour, which is worse than failing, because the failure is at
+least visible. It also refuses when the re-plan lands on the same machines,
+including the quiet one: nothing has changed, so restarting would lose the same
+steps again, and again. Recoveries are capped at three, because a pool that keeps
+losing machines is telling you something and a job that restarts forever burns
+GPUs making the same small progress over and over.
+
+The resume point is the **lowest** step any stage checkpointed at, not the
+highest. Stages checkpoint independently, so at any instant one may be a step
+ahead of the others, and resuming from the highest would replay the rest from a
+point they never reached.
 
 It does not dispatch in the push sense. Workers poll (D9), so the loop shapes
 what a poll will find rather than sending anything anywhere.
@@ -510,3 +535,66 @@ credit as its own column.
 A failed run still settles for the steps it finished. D14 meters completed
 micro-batches, and twenty of twenty-four is twenty steps of real work however the
 run ended.
+
+
+## What recovery is, and what it is not
+
+This is a **restart with a replacement**, not the live re-stitch D13 imagines,
+and the difference is worth being precise about because the gap is where the
+next work is.
+
+**Every stage restarts, not just the replaced one.** A group's TCP links are
+established at launch and the topology is fixed for the run, so a new machine
+cannot be spliced into a live pipeline. Replacing one stage therefore restarts
+all of them from the checkpoint. D13's warm standby, with its shard already
+paged in and the client replaying cached activations into it, would restart only
+the missing stage. That is a real improvement and it is not built.
+
+**The checkpoint carries LoRA weights, not optimiser state.** Adam's first and
+second moments are left behind, so a resumed run's trajectory differs slightly
+from an uninterrupted one while they rebuild. Measured on SmolLM2-135M at nf4:
+three steps after a resume the loss was 1.941 against 1.899 for the run that was
+never interrupted. The weights are what a student downloads, and keeping the
+optimiser out of that file keeps the artefact clean; a separate state file is
+the obvious fix and is not built either.
+
+**Checkpointing costs a write every 20 steps** on each stage. That interval is a
+trade rather than a measurement: longer and a lost machine costs more, shorter
+and every stage stops to write a file. Twenty steps is seconds of work on any
+model this pool can hold.
+
+## Loading the artefact
+
+Adapters are written and read in PEFT's key convention, so the pair a job
+produces loads anywhere:
+
+```python
+from peft import PeftModel
+base = AutoModelForCausalLM.from_pretrained("HuggingFaceTB/SmolLM2-1.7B")
+model = PeftModel.from_pretrained(base, "./adapter")
+```
+
+That convention is also what makes recovery work at all: a checkpoint is the
+whole model's adapter, keyed by layer, so the machine that takes over a dead
+node's range reads exactly the same file the node itself would have.
+
+### Why `/resume` is a different endpoint from `/adapter`
+
+They look like the same bytes and they are not the same question, which is why
+one of them has to be frozen.
+
+`/adapter` is the artefact: assembled on demand from the shards of whichever
+stages are running now, and refused if that set has a hole in it. `/resume` is
+the checkpoint: one merged file written at the moment a job was recovered.
+
+Sharing an endpoint does not work, and the way it fails is instructive. A
+replacement asking `/adapter` for its checkpoint is itself one of the current
+stages, and it has uploaded nothing, so the set is by definition incomplete and
+the answer is always 409. Worse, the shards from the machine that went away may
+not line up with the new split, so merging them would collide on a layer. The
+resume point is therefore frozen **before** anything moves, and the shards are
+cleared behind it.
+
+Found live: a replacement fetched its checkpoint, got a 409, logged
+`starting fresh`, and quietly retrained a job the orchestrator had already
+resumed at step 59.

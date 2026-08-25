@@ -22,10 +22,27 @@ worker is already loading weights, which takes a cold minute and reports nothing
 and re-planning from under it would leave it computing layers that no one will
 send activations to.
 
-**It fails a job that has gone quiet.** Not recovers. D13 puts recovery on warm
-standbys with shards already paged in, and there are none, so a stage that dies
-ends the run. Saying so beats a dashboard showing `running` for a job whose
-machine went home hours ago.
+**It recovers a job that lost a machine, if it can.** D13 puts recovery ahead of
+detection: a standby has to page in a weight shard either way, so detecting in
+two seconds rather than ten changes nothing. What matters is that the work
+already done is not thrown away.
+
+So a running job whose machine stops answering is re-planned onto whoever is
+left and **resumed from the last checkpoint every stage reached**, rather than
+failed. A closed laptop lid costs the steps since that checkpoint instead of the
+whole run, which is the difference between a pool of student laptops being
+usable and being a lottery.
+
+Two honest limits, both of which are why this is a restart rather than the live
+re-stitch D13 imagines. The pipeline's sockets are established at launch, so
+replacing a stage means every stage restarts, not just the replaced one. And the
+checkpoint carries LoRA weights but not the optimiser's moments, so a resumed
+run's trajectory differs slightly from an uninterrupted one while Adam rebuilds
+its estimates: measured at 1.941 against 1.899 three steps after a resume.
+
+It still fails when it cannot recover: no replacement machine, or no checkpoint
+every stage reached. Saying so beats a dashboard showing `running` for a job
+whose machine went home hours ago.
 
 What it does not do is dispatch in the push sense. Workers poll (D9: the
 orchestrator does not hold a connection open to every laptop on campus), so this
@@ -56,6 +73,14 @@ START_WITHIN_S = 600.0
 # a node that was merely slow.
 INTERVAL_S = 10.0
 
+# How many times a job may be recovered before it is allowed to fail.
+#
+# Bounded because a pool that keeps losing machines is telling you something,
+# and a job that restarts forever burns the pool's GPUs making the same small
+# amount of progress over and over. Three is enough to ride out a couple of
+# laptops closing and few enough to notice.
+MAX_RESTARTS = 3
+
 
 @dataclass
 class DispatchReport:
@@ -63,11 +88,12 @@ class DispatchReport:
 
     planned: list[str] = field(default_factory=list)
     replanned: list[str] = field(default_factory=list)
+    recovered: list[tuple[str, str]] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def acted(self) -> bool:
-        return bool(self.planned or self.replanned or self.failed)
+        return bool(self.planned or self.replanned or self.recovered or self.failed)
 
 
 class Dispatcher:
@@ -81,12 +107,14 @@ class Dispatcher:
         interval_s: float = INTERVAL_S,
         stall_after_s: float = STALL_AFTER_S,
         start_within_s: float = START_WITHIN_S,
+        max_restarts: int = MAX_RESTARTS,
     ):
         self.registry = registry
         self.queue = queue
         self.interval_s = interval_s
         self.stall_after_s = stall_after_s
         self.start_within_s = start_within_s
+        self.max_restarts = max_restarts
         self.ticks = 0
         self.last_report = DispatchReport()
         self._stop = threading.Event()
@@ -115,7 +143,7 @@ class Dispatcher:
                 continue
 
             if job.state is JobState.RUNNING:
-                self._tend_running(job, t, report)
+                self._tend_running(job, live, t, report)
 
         self.ticks += 1
         self.last_report = report
@@ -147,22 +175,105 @@ class Dispatcher:
         else:
             report.failed.append((job.job_id, job.reason))
 
-    def _tend_running(self, job: Job, t: float, report: DispatchReport) -> None:
+    def _tend_running(
+        self, job: Job, live: set[str], t: float, report: DispatchReport
+    ) -> None:
+        # Ask the detector about this job's own machines first. D13 exists to
+        # answer "is this node gone", and waiting two minutes for a report that
+        # is never coming ignores an answer already sitting in the registry.
+        # It is also the only signal that works when the rest of the pipeline
+        # keeps reporting: a stage that dies stalls its peers eventually, but
+        # "eventually" is not a detector.
+        gone = sorted(set(job.progress.stages) - live)
+        if gone:
+            why = f"{', '.join(gone)} stopped answering"
+            if not self._recover(job, t, report, why):
+                self._fail(job, report, why)
+            return
+
         last = job.last_report_at
         if last is None:
             # Running with no timestamp means restored from storage before its
             # first report landed. Start the clock rather than judge it.
             job.last_report_at = t
             return
-        if t - last > self.stall_after_s:
-            quiet = sorted(
-                s.node_id for s in job.progress.stages.values() if s.state != "done"
-            )
-            self._fail(
-                job, report,
-                f"no progress for {self.stall_after_s:.0f}s; "
-                f"stage(s) {', '.join(quiet) or 'unknown'} stopped reporting",
-            )
+        if t - last <= self.stall_after_s:
+            return
+
+        # Every machine is still answering, so this is a trainer that died
+        # without taking its supervisor with it. Same remedy, different cause,
+        # and the reason says which so an operator is not sent to check a
+        # network that is fine.
+        quiet = sorted(
+            s.node_id for s in job.progress.stages.values() if s.state != "done"
+        )
+        why = (
+            f"every machine is answering but no stage has reported for "
+            f"{self.stall_after_s:.0f}s; stage(s) {', '.join(quiet) or 'unknown'} "
+            "stopped reporting"
+        )
+        if not self._recover(job, t, report, why):
+            self._fail(job, report, why)
+
+    def _recover(self, job: Job, t: float, report: DispatchReport, why: str) -> bool:
+        """Re-plan onto whoever is left and resume. Returns whether it could.
+
+        Refuses without a checkpoint every stage reached. Re-planning without one
+        would silently restart the run from zero under a job that says it has
+        been training for an hour, which is worse than failing: the failure is at
+        least visible.
+        """
+        if job.restarts >= self.max_restarts:
+            return False
+        # Frozen before anything moves. Once the job is re-planned the shards
+        # belong to a stage set that no longer exists, and the replacement has
+        # not uploaded anything, so there would be nothing left to assemble a
+        # resume point out of. Found live: a replacement fetched its checkpoint,
+        # got a 409, and started the job again from zero.
+        step = self.queue.freeze_checkpoint(job, at=t)
+        if step < 0:
+            return False
+
+        before = set(job.progress.stages)
+        was = job.resume_step
+
+        # The resume point is set **before** the job becomes assignable, not
+        # after. `plan()` makes it PLANNED, and workers poll every few seconds:
+        # anyone fetching in the window between that and this assignment gets an
+        # assignment saying "start from scratch" and quietly retrains from zero.
+        # Caught live, by a replacement that took over at step 0 of a job the
+        # orchestrator had already resumed at step 99.
+        job.resume_step = step
+        job.state = JobState.ADMITTED     # eligible to be planned again
+        job.handed_out_at = None
+        job.last_report_at = None
+        replanned = self.queue.plan(job, now=t)
+        if replanned.state is not JobState.PLANNED:
+            # Rejected: there is nothing left that can hold the job. It has
+            # already recorded why, and that reason is more useful than the
+            # stall that led here.
+            return True
+        after = set(job.progress.stages)
+        if after == before:
+            # The solver put it back on the same machines, including the quiet
+            # one. Nothing has changed, so restarting would only lose the steps
+            # since the checkpoint again, and again.
+            job.resume_step = was
+            job.state = JobState.RUNNING
+            return False
+
+        # Only now, with a new stage set confirmed, are the old shards safe to
+        # drop: they belong to an arrangement that no longer exists and their
+        # layer split may not match the new one.
+        self.queue.clear_shards(job)
+        job.restarts += 1
+        job.reason = (
+            f"restarted from step {step} after {why}; "
+            f"attempt {job.restarts} of {self.max_restarts}"
+        )
+        self.queue._persist(job, progress=True)  # noqa: SLF001 - same package
+        report.recovered.append((job.job_id, job.reason))
+        return True
 
     def _fail(self, job: Job, report: DispatchReport, reason: str) -> None:
         # Through the queue rather than by assignment, so the store hears about

@@ -91,6 +91,11 @@ class Job:
     # Settlement runs once. A job that reaches a terminal state twice, which a
     # restart plus a late report can do, must not be paid for twice.
     settled: bool = False
+    # Recovery (D13). A job whose machine went away is re-planned onto whoever
+    # is left and resumed from the last checkpoint every stage reached, rather
+    # than started again or abandoned.
+    restarts: int = 0
+    resume_step: int = -1
 
     @property
     def started(self) -> bool:
@@ -234,17 +239,25 @@ class JobQueue:
                 pinned_first_k=job.pinned_first_k,
             )
         except TopologyError as exc:
-            # Admission already proved Tier 1 alone works, so a failure here is
-            # about the wider pool, not the job. Fall back rather than reject.
+            # Admission proved Tier 1 alone worked *when it ran*, so a failure
+            # here is usually about the wider pool. Usually: a job being
+            # re-planned after a machine went away skips admission, and the
+            # anchor set may have shrunk since. The fallback is therefore tried
+            # rather than assumed, because letting the solver's exception escape
+            # turns a pool that got smaller into a 500.
+            try:
+                fallback = solve(
+                    self.registry.tier1_peers(now),
+                    self.registry.links(),
+                    job.profile,
+                    seq_len=job.seq_len,
+                    submitter_id=job.submitter_id,
+                    pinned_first_k=job.pinned_first_k,
+                )
+            except TopologyError as anchor_exc:
+                return self._reject(job, f"nothing left that can hold this job: {anchor_exc}")
             job.state = JobState.PLANNED
-            job.plan = solve(
-                self.registry.tier1_peers(now),
-                self.registry.links(),
-                job.profile,
-                seq_len=job.seq_len,
-                submitter_id=job.submitter_id,
-                pinned_first_k=job.pinned_first_k,
-            )
+            job.plan = fallback
             job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
             self._register_stages(job)
             return job
@@ -271,7 +284,13 @@ class JobQueue:
         dashboard shows an empty job for the minute that takes and a user cannot
         tell a slow start from a dead one.
         """
+        # The curves belong to the job, not to the machines that happened to be
+        # holding it. A re-plan replaces the stages; wiping the loss history
+        # with them would make a recovered job look like a new one and lose the
+        # only record that the first attempt happened.
+        losses = job.progress.losses
         job.progress = JobProgress()
+        job.progress.losses = losses
         for a in assignments_for_plan(job, self.registry):
             job.progress.track(a.node_id, a.group_id, a.stage_index)
         self._persist(job, progress=True)
@@ -392,7 +411,8 @@ class JobQueue:
 
     def record_adapter(
         self, job: Job, node_id: str, blob: bytes, *,
-        rank: int, alpha: int, targets: str, at: float | None = None,
+        rank: int, alpha: int, targets: str, step: int = -1,
+        at: float | None = None,
     ) -> None:
         """Take one stage's LoRA weights.
 
@@ -407,7 +427,7 @@ class JobQueue:
             raise RuntimeError("this orchestrator has no store; adapters cannot be kept")
         self.store.put_adapter(
             job.job_id, node_id, blob,
-            tensors=0, rank=rank, alpha=alpha, targets=targets,
+            tensors=0, rank=rank, alpha=alpha, targets=targets, step=step,
             at=at if at is not None else time.time(),
         )
 
@@ -425,6 +445,68 @@ class JobQueue:
             "complete": bool(expected) and not missing,
             "shards": shards,
         }
+
+    def checkpoint_step(self, job: Job) -> int:
+        """The last step every stage of this job has a shard for, or -1.
+
+        The **lowest** step across the shards, not the highest. Stages
+        checkpoint independently, so at any instant one may be a step ahead;
+        resuming from the highest would replay the others from a point they
+        never reached and quietly train some layers on data others had already
+        seen.
+        """
+        if self.store is None:
+            return -1
+        rows = self.store.adapter_meta(job.job_id)
+        have = {r["node_id"]: int(r["step"]) for r in rows}
+        if not job.progress.stages or any(n not in have for n in job.progress.stages):
+            return -1
+        return min(have[n] for n in job.progress.stages)
+
+    def freeze_checkpoint(self, job: Job, at: float | None = None) -> int:
+        """Turn the current shards into one resume file. Does not drop them.
+
+        Called when a job is about to be re-planned. The resume file is a
+        complete adapter that any arrangement of stages can read: each one takes
+        the keys for the layers it now holds.
+
+        Clearing is a separate step (`clear_shards`) and happens only once the
+        re-plan has actually succeeded. Doing both here would mean a re-plan
+        that changed nothing had still destroyed the shards, leaving the job
+        running with no way to be recovered a second time.
+
+        Returns the step it froze at, or -1 if there was nothing complete to
+        freeze.
+        """
+        step = self.checkpoint_step(job)
+        if step < 0 or self.store is None:
+            return -1
+        shards = self.store.adapter_shards(job.job_id)
+        try:
+            blob, _ = merge(shards, job.profile.num_layers)
+        except AdapterError:
+            # Incomplete or overlapping. Not a checkpoint, and pretending it is
+            # would resume some layers from a point they never reached.
+            return -1
+        self.store.put_resume(job.job_id, blob, step, at if at is not None else time.time())
+        return step
+
+    def clear_shards(self, job: Job) -> None:
+        """Drop the shards, once their contents are safely frozen.
+
+        The new stage set uploads its own. Keeping the old ones risks a merge
+        where two shards claim the same layer because the split moved under
+        them.
+        """
+        if self.store is not None:
+            self.store.clear_adapters(job.job_id)
+
+    def resume_checkpoint(self, job: Job) -> tuple[bytes, int]:
+        """The frozen checkpoint this job resumes from."""
+        got = self.store.get_resume(job.job_id) if self.store else None
+        if got is None:
+            raise AdapterError(f"job {job.job_id} has no checkpoint to resume from")
+        return got
 
     def merged_adapter(self, job: Job) -> tuple[bytes, list[str]]:
         """The finished adapter, or a refusal that says exactly what is wrong.
@@ -536,6 +618,10 @@ class Assignment:
     upstream: Link | None        # toward stage_index - 1
     downstream: Link | None      # toward stage_index + 1
     bytes_required: int
+    # Set when this job is picking up after a machine went away. The worker
+    # fetches the merged adapter and hands the trainer the layers it needs; -1
+    # means start from scratch.
+    resume_step: int = -1
 
 
 def _link_owners(
@@ -609,6 +695,7 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
                     upstream=_end_of_link(i - 1, i, owners, reports),
                     downstream=_end_of_link(i, i, owners, reports),
                     bytes_required=stage.bytes_required,
+                    resume_step=job.resume_step,
                 )
             )
     return out

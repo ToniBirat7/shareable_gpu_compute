@@ -259,6 +259,9 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         "upstream": link(a.upstream),
         "downstream": link(a.downstream),
         "bytes_required": a.bytes_required,
+        # -1 unless this job is resuming. The worker fetches the merged adapter
+        # and starts the trainer from this step rather than from zero.
+        "resume_step": a.resume_step,
     }
 
 
@@ -279,6 +282,8 @@ def _job_json(job: Job) -> dict[str, Any]:
         "reason": job.reason,
         "warnings": list(job.warnings),
         "layers": job.profile.num_layers,
+        "restarts": job.restarts,
+        "resume_step": job.resume_step,
         "progress": job.progress.as_json(),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.
@@ -448,9 +453,11 @@ def dispatcher_status() -> dict[str, Any]:
         "stall_after_s": _dispatcher.stall_after_s,
         "start_within_s": _dispatcher.start_within_s,
         "ticks": _dispatcher.ticks,
+        "max_restarts": _dispatcher.max_restarts,
         "last": {
             "planned": r.planned,
             "replanned": r.replanned,
+            "recovered": [{"job_id": j, "reason": why} for j, why in r.recovered],
             "failed": [{"job_id": j, "reason": why} for j, why in r.failed],
         },
     }
@@ -463,6 +470,7 @@ def dispatcher_tick() -> dict[str, Any]:
     return {
         "planned": r.planned,
         "replanned": r.replanned,
+        "recovered": [{"job_id": j, "reason": why} for j, why in r.recovered],
         "failed": [{"job_id": j, "reason": why} for j, why in r.failed],
     }
 
@@ -483,6 +491,7 @@ async def upload_adapter(
     rank: int = 8,
     alpha: int = 16,
     targets: str = "q_proj,v_proj",
+    step: int = -1,
 ) -> dict[str, Any]:
     """One stage's LoRA weights, as raw safetensors bytes.
 
@@ -504,7 +513,7 @@ async def upload_adapter(
         )
     try:
         _jobs.record_adapter(
-            job, node_id, blob, rank=rank, alpha=alpha, targets=targets
+            job, node_id, blob, rank=rank, alpha=alpha, targets=targets, step=step
         )
     except KeyError as exc:
         raise HTTPException(
@@ -544,6 +553,32 @@ def download_adapter(job_id: str) -> Response:
     if warnings:
         headers["x-dscp-warnings"] = "; ".join(warnings)
     return Response(content=blob, media_type="application/octet-stream", headers=headers)
+
+
+@router.get("/jobs/{job_id}/resume")
+def download_resume(job_id: str) -> Response:
+    """The checkpoint a recovering job continues from.
+
+    Separate from `/adapter`, which is the finished artefact. They answer
+    different questions and have different completeness rules: this one is
+    frozen at recovery time and is complete by construction, while that one is
+    assembled from the shards of whichever stages are running now.
+    """
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    try:
+        blob, step = _jobs.resume_checkpoint(job)
+    except AdapterError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(
+        content=blob,
+        media_type="application/octet-stream",
+        headers={
+            "content-disposition": 'attachment; filename="resume.safetensors"',
+            "x-dscp-step": str(step),
+        },
+    )
 
 
 @router.get("/jobs/{job_id}/adapter/config")

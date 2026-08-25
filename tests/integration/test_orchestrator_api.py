@@ -518,7 +518,9 @@ async def test_credits_for_an_unknown_job_are_not_found(client):
 async def test_the_dispatcher_reports_what_it_is_doing(client):
     body = (await client.get("/api/v1/dispatcher")).json()
     assert body["ticks"] == 0
-    assert body["last"] == {"planned": [], "replanned": [], "failed": []}
+    assert body["last"] == {
+        "planned": [], "replanned": [], "recovered": [], "failed": [],
+    }
     await client.post("/api/v1/dispatcher/tick")
     assert (await client.get("/api/v1/dispatcher")).json()["ticks"] == 1
 

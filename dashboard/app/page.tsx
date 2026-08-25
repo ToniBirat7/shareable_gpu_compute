@@ -153,8 +153,14 @@ export default function Desk() {
           {disp && (
             <Card title="Dispatcher" note="plans what can be planned, fails what has gone quiet">
               <Row label="Ticks" value={disp.ticks} />
+              <Row label="Restarts allowed" value={disp.max_restarts} />
               <Row label="Stall threshold" value={`${disp.stall_after_s}s`} />
               <Row label="Must start within" value={`${disp.start_within_s}s`} />
+              {disp.last.recovered.length > 0 && (
+                <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--warn)]">
+                  {disp.last.recovered[0].reason}
+                </p>
+              )}
               {disp.last.failed.length > 0 && (
                 <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--crit)]">
                   {disp.last.failed[0].reason}

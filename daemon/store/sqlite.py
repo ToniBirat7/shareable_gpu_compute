@@ -107,8 +107,27 @@ CREATE TABLE IF NOT EXISTS adapters (
     rank      INTEGER NOT NULL DEFAULT 0,
     alpha     INTEGER NOT NULL DEFAULT 0,
     targets   TEXT NOT NULL DEFAULT '',
+    -- The step this shard was taken at. A job resumes from the lowest step any
+    -- stage reached, because that is the last point every stage agrees on.
+    step      INTEGER NOT NULL DEFAULT -1,
     at        REAL NOT NULL,
     PRIMARY KEY (job_id, node_id)
+);
+
+-- The checkpoint a job resumes from, frozen at the moment it was recovered.
+--
+-- Kept separately from the shards, and this is the whole point: the shards
+-- belong to the stage set that is running now, and a recovery replaces that
+-- set. Assembling a resume point out of the current shards therefore cannot
+-- work, because the machine that just took over has not uploaded anything yet,
+-- and the shards of the machine that went away may not even line up with the
+-- new split. Freeze one merged file at recovery time and the question does not
+-- arise.
+CREATE TABLE IF NOT EXISTS resume (
+    job_id TEXT PRIMARY KEY,
+    blob   BLOB NOT NULL,
+    step   INTEGER NOT NULL,
+    at     REAL NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS credits_by_node ON credits (node_id);
@@ -375,13 +394,13 @@ class Store:
 
     def put_adapter(
         self, job_id: str, node_id: str, blob: bytes, *,
-        tensors: int, rank: int, alpha: int, targets: str, at: float,
+        tensors: int, rank: int, alpha: int, targets: str, at: float, step: int = -1,
     ) -> None:
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO adapters (job_id, node_id, blob, tensors, "
-                "bytes, rank, alpha, targets, at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (job_id, node_id, blob, tensors, len(blob), rank, alpha, targets, at),
+                "bytes, rank, alpha, targets, step, at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (job_id, node_id, blob, tensors, len(blob), rank, alpha, targets, step, at),
             )
             self._db.commit()
 
@@ -396,8 +415,33 @@ class Store:
         """Everything about the shards except the bytes, which are large."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT node_id, tensors, bytes, rank, alpha, targets, at "
+                "SELECT node_id, tensors, bytes, rank, alpha, targets, step, at "
                 "FROM adapters WHERE job_id = ? ORDER BY node_id",
                 (job_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def put_resume(self, job_id: str, blob: bytes, step: int, at: float) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO resume (job_id, blob, step, at) VALUES (?,?,?,?)",
+                (job_id, blob, step, at),
+            )
+            self._db.commit()
+
+    def get_resume(self, job_id: str) -> tuple[bytes, int] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT blob, step FROM resume WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        return (bytes(row["blob"]), int(row["step"])) if row else None
+
+    def clear_adapters(self, job_id: str) -> None:
+        """Drop the shards. Called once their contents are safely frozen.
+
+        The new stage set will upload its own, and keeping the old ones risks a
+        merge where two shards claim the same layer because the split moved.
+        """
+        with self._lock:
+            self._db.execute("DELETE FROM adapters WHERE job_id = ?", (job_id,))
+            self._db.commit()

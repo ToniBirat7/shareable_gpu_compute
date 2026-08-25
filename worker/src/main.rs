@@ -634,6 +634,30 @@ fn launch_trainer(
         .join("adapters")
         .join(format!("{}-stage{}.safetensors", a.job_id, a.stage_index));
     cmd.arg("--adapter-out").arg(&adapter);
+    // Checkpoint during the run, not only at the end, because the end is
+    // exactly what a machine that goes away never reaches. The interval is a
+    // trade: too long and a lost node costs more, too short and every stage
+    // stops to write a file. Twenty steps is seconds of work on any model
+    // this pool can hold.
+    cmd.arg("--checkpoint-every").arg("20");
+
+    // Resuming. The merged adapter is the whole model's, because a re-plan
+    // moves layers between machines and this stage may now hold a range that
+    // belonged to the node that disappeared.
+    if a.resume_step >= 0 {
+        let resume = home().join("adapters").join(format!("{}-resume.safetensors", a.job_id));
+        let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
+        match c.fetch_adapter(&a.job_id, &resume) {
+            Ok(bytes) => {
+                println!("  resuming from step {} ({bytes} bytes)", a.resume_step);
+                cmd.arg("--adapter-in").arg(&resume);
+                cmd.arg("--start-step").arg(a.resume_step.to_string());
+            }
+            // Starting from scratch is a worse outcome than resuming and a much
+            // better one than not running, so this is a warning, not a failure.
+            Err(e) => eprintln!("  could not fetch the checkpoint, starting fresh: {e}"),
+        }
+    }
 
     println!("  launching {}", py.display());
     // stdout is captured so it can be forwarded; stderr is not, because the
@@ -660,6 +684,10 @@ fn launch_trainer(
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
             if v.is_object() {
                 if v["event"] == "adapter" {
+                    // Uploaded as it happens, not only at the end. A checkpoint
+                    // that never left the machine that wrote it is no use to
+                    // the job that has to recover without that machine.
+                    upload(base, node_id, tier, &a.job_id, &v);
                     saved = Some(v.clone());
                 }
                 if tx.send(v).is_err() {
@@ -678,34 +706,37 @@ fn launch_trainer(
         return Err(format!("trainer exited with {status}"));
     }
 
-    // The point of the whole job. Reported loudly on failure rather than
-    // swallowed: the training succeeded, and a run that produced nothing a
-    // student can take away has still wasted everyone's GPUs.
-    match &saved {
-        Some(v) => {
-            let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
-            let targets = v["targets"]
-                .as_array()
-                .map(|a| {
-                    a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(",")
-                })
-                .unwrap_or_else(|| "q_proj,v_proj".to_string());
-            match client::Client::new(base, node_id, tier, DATA_PORT).and_then(|c| {
-                c.upload_adapter(
-                    &a.job_id,
-                    &path,
-                    v["rank"].as_u64().unwrap_or(8) as u32,
-                    v["alpha"].as_u64().unwrap_or(16) as u32,
-                    &targets,
-                )
-            }) {
-                Ok(what) => println!("  adapter uploaded ({what})"),
-                Err(e) => eprintln!("  ADAPTER NOT UPLOADED: {e}"),
-            }
-        }
-        None => eprintln!("  the trainer saved no adapter; this job produced no weights"),
+    if saved.is_none() {
+        eprintln!("  the trainer saved no adapter; this job produced no weights");
     }
     Ok(())
+}
+
+/// Send one adapter, whether it is a checkpoint or the finished thing.
+///
+/// The point of the whole job, so a failure is reported loudly even though the
+/// training itself succeeded: a run that produced nothing a student can take
+/// away has still spent everyone's GPUs.
+fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value) {
+    let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
+    let targets = v["targets"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","))
+        .unwrap_or_else(|| "q_proj,v_proj".to_string());
+    let step = v["step"].as_i64().unwrap_or(-1);
+    match client::Client::new(base, node_id, tier, DATA_PORT).and_then(|c| {
+        c.upload_adapter(
+            job_id,
+            &path,
+            v["rank"].as_u64().unwrap_or(8) as u32,
+            v["alpha"].as_u64().unwrap_or(16) as u32,
+            &targets,
+            step,
+        )
+    }) {
+        Ok(what) => println!("  adapter uploaded at step {step} ({what})"),
+        Err(e) => eprintln!("  ADAPTER NOT UPLOADED: {e}"),
+    }
 }
 
 /// How many events to carry in one POST, and how long to wait to fill it.

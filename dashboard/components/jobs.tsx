@@ -422,6 +422,13 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           <div className="flex items-center gap-1.5">
             <Chip>{job.layers} layers</Chip>
             {job.plan && <Chip>{job.plan.groups}G x {job.plan.stages_per_group}P</Chip>}
+            {/* A recovered job is not a fresh one, and the curve above it spans
+                both attempts. Saying so is the only way to read it correctly. */}
+            {job.restarts > 0 && (
+              <Chip tone="warn">
+                recovered {job.restarts}x
+              </Chip>
+            )}
             <Chip tone={jobTone(job.state)}>{job.state}</Chip>
           </div>
         }
@@ -435,6 +442,13 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             {w}
           </p>
         ))}
+        {job.restarts > 0 && job.resume_step >= 0 && (
+          <p className="mb-3 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+            A machine went away and the job was re-planned onto what was left,
+            resuming from step {job.resume_step}. Everything before that point was
+            trained by a different set of stages, and the curve spans both.
+          </p>
+        )}
         {stages.length > 0 && <PlanBar stages={stages} layers={job.layers} />}
         {job.plan && (
           <div className="mt-3 grid gap-x-6 sm:grid-cols-2">

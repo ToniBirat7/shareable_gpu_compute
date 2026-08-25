@@ -106,6 +106,14 @@ pub struct Assignment {
     pub upstream: Option<Link>,
     #[serde(default)]
     pub downstream: Option<Link>,
+    /// Where to pick up, when this job is recovering from a machine that went
+    /// away. -1 means start from scratch, which is the usual answer.
+    #[serde(default = "no_resume")]
+    pub resume_step: i64,
+}
+
+fn no_resume() -> i64 {
+    -1
 }
 
 /// What this machine has, as measured rather than assumed.
@@ -345,6 +353,7 @@ impl Client {
         rank: u32,
         alpha: u32,
         targets: &str,
+        step: i64,
     ) -> Result<String, String> {
         let blob = std::fs::read(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -357,6 +366,7 @@ impl Client {
                 ("rank", &rank.to_string()),
                 ("alpha", &alpha.to_string()),
                 ("targets", targets),
+                ("step", &step.to_string()),
             ])
             .header("content-type", "application/octet-stream")
             // The default 10 s covers a request, not a 20 MB upload over
@@ -373,6 +383,34 @@ impl Client {
             ));
         }
         Ok(format!("{bytes} bytes"))
+    }
+
+    /// Fetch the merged adapter to resume a job from.
+    ///
+    /// The whole model's weights, not this stage's: a re-plan moves layers
+    /// between machines, so the stage that takes over a dead node's range needs
+    /// the same file the node itself would have read. The trainer picks out the
+    /// keys for the layers it now holds.
+    pub fn fetch_adapter(&self, job_id: &str, into: &std::path::Path) -> Result<u64, String> {
+        let resp = self
+            .http
+            // The resume endpoint, not the artefact one. That one is
+            // assembled from the shards of whichever stages are running now,
+            // and the stage asking this question is one that has not uploaded
+            // anything yet, so it would always be told the set is incomplete.
+            .get(self.url(&format!("/jobs/{job_id}/resume")))
+            .timeout(Duration::from_secs(180))
+            .send()
+            .map_err(|e| format!("adapter fetch failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("adapter fetch rejected with {}", resp.status()));
+        }
+        let blob = resp.bytes().map_err(|e| format!("adapter body failed: {e}"))?;
+        if let Some(dir) = into.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
+        }
+        std::fs::write(into, &blob).map_err(|e| format!("cannot write {into:?}: {e}"))?;
+        Ok(blob.len() as u64)
     }
 
     /// Heartbeat forever on a background thread.

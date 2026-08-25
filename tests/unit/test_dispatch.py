@@ -9,6 +9,8 @@ cold minute either way.
 
 from __future__ import annotations
 
+import pytest
+
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
 from daemon.scheduler.jobs import JobQueue, JobState
@@ -169,3 +171,208 @@ def test_one_bad_job_does_not_stop_the_loop_seeing_the_others():
     d, q, job, reg, ids = planned()
     job.plan = None                        # a shape tick() has to survive
     assert d.tick(now=300.0) is not None
+
+
+# ───────────────────────── recovery (D13) ─────────────────────────
+
+
+def shard(layers) -> bytes:
+    from daemon.models.adapter import Tensor, write
+
+    return write([
+        Tensor(name=f"base_model.model.model.layers.{i}.self_attn.{t}.lora_{ab}.weight",
+               dtype="F32", shape=(2, 4), data=b"\x01" * 32)
+        for i in layers for t in ("q_proj", "v_proj") for ab in ("A", "B")
+    ])
+
+
+def running(spare: int = 1, checkpoint_at: int | None = 40, now: float = 300.0):
+    """A running job, optionally with a checkpoint and a spare machine."""
+    from daemon.store.sqlite import Store
+
+    reg, ids = pool(n=4 + spare, upto=now)
+    q = JobQueue(reg, Store())
+    job = q.plan(q.submit("m", model()), now=now)
+    nodes = sorted(job.progress.stages)
+    for n in nodes:
+        q.record_progress(job, n, [{"event": "step", "step": 10}], at=now)
+    if checkpoint_at is not None:
+        spans = {s.node_id: range(s.layer_start, s.layer_end)
+                 for g in job.plan.groups for s in g.stages}
+        for n in nodes:
+            q.record_adapter(job, n, shard(spans[n]), rank=8, alpha=16,
+                             targets="q_proj,v_proj", step=checkpoint_at, at=now)
+    return Dispatcher(reg, q), q, job, reg, ids, nodes
+
+
+def silence(reg, ids, gone, upto: float, start: float = 300.0) -> None:
+    beat(reg, [n for n in ids if n != gone], upto=upto, start=start)
+
+
+def test_a_machine_that_stops_answering_is_noticed_without_waiting_for_silence():
+    """The registry already knows. Waiting two minutes for a report that is
+    never coming ignores an answer sitting right there, and it is the only
+    signal that works while the rest of the pipeline is still reporting."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    # Everyone else is still reporting, so the stall clock never fires.
+    for n in nodes[1:]:
+        q.record_progress(job, n, [{"event": "step", "step": 50}], at=900.0)
+    report = d.tick(now=900.0)
+    assert job.state is JobState.PLANNED
+    assert report.recovered
+    assert nodes[0] in report.recovered[0][1]
+
+
+def test_a_dead_trainer_under_a_live_machine_says_so():
+    """Same remedy, different cause. An operator sent to check a network that
+    is fine has been sent to the wrong place."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None)
+    beat(reg, ids, upto=900.0, start=300.0)      # every machine still answering
+    d.tick(now=900.0)
+    assert job.state is JobState.FAILED
+    assert "every machine is answering" in job.reason
+
+
+def test_a_lost_machine_restarts_the_job_from_its_checkpoint(client=None):
+    """D13 puts recovery ahead of detection. A closed laptop lid should cost the
+    steps since the last checkpoint, not the whole run."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    report = d.tick(now=900.0)
+    assert job.state is JobState.PLANNED
+    assert job.restarts == 1
+    assert job.resume_step == 40
+    assert report.recovered and report.recovered[0][0] == job.job_id
+    assert nodes[0] not in job.progress.stages
+
+
+def test_the_loss_curve_survives_a_restart():
+    """The curve belongs to the job, not the machines holding it. Wiping it
+    would make a recovered job look like a new one."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    q.record_progress(job, nodes[-1], [{"event": "step", "step": 11, "loss": 0.7}], at=300.0)
+    before = list(job.progress.losses[0].points)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+    assert job.progress.losses[0].points == before
+
+
+def test_without_a_checkpoint_it_fails_rather_than_silently_starting_over():
+    """Re-planning with nothing to resume from would restart at step zero under
+    a job that says it has been training for an hour. The failure is visible;
+    that would not be."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+    assert job.state is JobState.FAILED
+    assert job.restarts == 0
+
+
+def test_a_checkpoint_only_some_stages_reached_is_not_a_checkpoint():
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None)
+    spans = {s.node_id: range(s.layer_start, s.layer_end)
+             for g in job.plan.groups for s in g.stages}
+    q.record_adapter(job, nodes[0], shard(spans[nodes[0]]), rank=8, alpha=16,
+                     targets="q_proj,v_proj", step=40, at=300.0)
+    assert q.checkpoint_step(job) == -1
+
+
+def test_the_resume_point_is_the_lowest_step_every_stage_reached():
+    """Not the highest. Stages checkpoint independently, so one may be a step
+    ahead, and resuming there would replay the others from a point they never
+    reached."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    spans = {s.node_id: range(s.layer_start, s.layer_end)
+             for g in job.plan.groups for s in g.stages}
+    q.record_adapter(job, nodes[1], shard(spans[nodes[1]]), rank=8, alpha=16,
+                     targets="q_proj,v_proj", step=60, at=300.0)
+    assert q.checkpoint_step(job) == 40
+
+
+def test_with_nowhere_else_to_put_the_work_the_job_ends():
+    """Four stages and one machine gone leaves three. There is nowhere for the
+    work to go, and the solver's own reason is more useful than the stall."""
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+    assert job.state is JobState.REJECTED
+    assert "nothing left" in job.reason
+    assert job.restarts == 0
+
+
+def test_restarts_are_bounded():
+    """A pool that keeps losing machines is telling you something, and a job
+    that restarts forever burns GPUs making the same progress over and over."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    job.restarts = d.max_restarts
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+    assert job.state is JobState.FAILED
+
+
+def test_the_replacement_is_told_where_to_pick_up():
+    from daemon.scheduler.jobs import assignments_for_plan
+
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+    assert all(a.resume_step == 40 for a in assignments_for_plan(job, reg))
+
+
+def test_the_resume_point_is_set_before_the_job_becomes_assignable():
+    """A worker polling between the re-plan and the resume point being recorded
+    gets an assignment saying "start from scratch" and quietly retrains from
+    zero. Caught live: a replacement took over at step 0 of a job the
+    orchestrator had already resumed at step 99."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+
+    seen: list[int] = []
+    real = q.plan
+
+    def watched(j, now=None):
+        # Whatever a poll would have seen at the moment the job became
+        # assignable again.
+        seen.append(j.resume_step)
+        return real(j, now=now)
+
+    q.plan = watched  # type: ignore[method-assign]
+    d.tick(now=900.0)
+    assert seen and all(v == 40 for v in seen), seen
+
+
+def test_the_checkpoint_is_frozen_before_the_stage_set_changes():
+    """The shards belong to the stages running now, and recovery replaces them.
+    A replacement that asked for its checkpoint after the re-plan got a 409,
+    because it was itself a stage that had uploaded nothing, and started the job
+    again from zero. Found live."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+
+    blob, step = q.resume_checkpoint(job)
+    assert step == 40
+    from daemon.models.adapter import read
+    assert {t.layer for t in read(blob)[0]} == set(range(job.profile.num_layers))
+    # And the shards are gone, so the new stage set cannot merge with a split
+    # that has moved under it.
+    assert q.store.adapter_shards(job.job_id) == {}
+
+
+def test_a_job_that_never_checkpointed_has_nothing_to_resume_from():
+    from daemon.models.adapter import AdapterError
+
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None)
+    with pytest.raises(AdapterError):
+        q.resume_checkpoint(job)
+
+
+def test_a_replan_that_changes_nothing_leaves_the_job_recoverable():
+    """Freezing and clearing in one step meant a re-plan that put the job back
+    on the same machines had still destroyed the shards, so the next attempt
+    found no checkpoint and the job could never be recovered at all."""
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    assert q.checkpoint_step(job) == 40
+    q.freeze_checkpoint(job, at=300.0)
+    assert q.checkpoint_step(job) == 40, "freezing must not consume the shards"

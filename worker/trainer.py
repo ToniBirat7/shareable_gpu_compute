@@ -131,6 +131,36 @@ def apply_lora(
     return trainable
 
 
+def load_adapter(model: Any, path: Path) -> int:
+    """Resume from a checkpoint, taking only the layers this stage holds.
+
+    The file is the whole model's adapter, because that is the artefact the
+    orchestrator assembles and the only thing it can hand back. A stage picks
+    its own keys out of it and ignores the rest, so the same file resumes any
+    stage of any re-plan: a machine taking over a dead node's layers reads the
+    same checkpoint as the machine that had them before.
+
+    Missing keys are not an error. A stage may legitimately hold layers that
+    were never adapted, and starting those from scratch is correct.
+    """
+    from safetensors.torch import load_file
+
+    saved = load_file(str(path))
+    loaded = 0
+    for mod_path, mod in model.named_modules():
+        if not isinstance(mod, LoRALinear):
+            continue
+        a = saved.get(f"base_model.model.{mod_path}.lora_A.weight")
+        b = saved.get(f"base_model.model.{mod_path}.lora_B.weight")
+        if a is None or b is None:
+            continue
+        with torch.no_grad():
+            mod.lora_a.copy_(a.to(mod.lora_a.device, mod.lora_a.dtype))
+            mod.lora_b.copy_(b.to(mod.lora_b.device, mod.lora_b.dtype))
+        loaded += 2
+    return loaded
+
+
 def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
     """Write this stage's adapter weights, in the convention PEFT reads.
 
@@ -328,6 +358,27 @@ def vram_mb(device: torch.device) -> float:
 # ─────────────────────────── the loop ───────────────────────────
 
 
+def _write_adapter(model: Any, args: Any, *, step: int, checkpoint: bool) -> None:
+    """Save and announce, or announce that saving failed.
+
+    A failed save must not look like a failed run. The training really happened
+    and the loss curve is real; only the write did not, and the two are
+    different outcomes with different remedies.
+    """
+    if not args.adapter_out:
+        return
+    try:
+        count, size = save_adapter(model, Path(args.adapter_out), args.model_dir)
+        emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
+             path=str(args.adapter_out), tensors=count, bytes=size,
+             rank=args.lora_rank, alpha=args.lora_alpha, targets=list(LORA_TARGETS),
+             layers=[args.layer_start, args.layer_end],
+             step=step, checkpoint=checkpoint)
+    except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
+        emit(event="adapter_failed", job_id=args.job_id, stage=args.stage_idx,
+             error=f"{type(exc).__name__}: {exc}")
+
+
 def train(args, device: torch.device) -> int:
     model_dir = Path(args.model_dir)
     model, layers, total_layers = load_stage(
@@ -341,6 +392,11 @@ def train(args, device: torch.device) -> int:
         layers, range(args.layer_start, args.layer_end), args.lora_rank,
         args.lora_alpha, compute_dtype
     )
+    # Resume, if this run is picking up after a machine went away. Before the
+    # optimiser exists, so it never sees the pre-resume parameters.
+    if args.adapter_in:
+        n = load_adapter(model, Path(args.adapter_in))
+        note(f"resumed {n} adapter tensors from {args.adapter_in}")
     opt = torch.optim.AdamW(trainable, lr=args.lr)
 
     first = args.stage_idx == 0
@@ -437,14 +493,24 @@ def train(args, device: torch.device) -> int:
 
         opt.step()
         elapsed_ms = (time.perf_counter() - t_step) * 1000
+        # The absolute step, so a resumed run continues its curve rather than
+        # drawing a second one from zero over the top of the first.
+        absolute = args.start_step + step
         record: dict[str, Any] = {
             "event": "step", "job_id": args.job_id, "stage": args.stage_idx,
-            "step": step, "ms": round(elapsed_ms, 1), "vram_mb": round(vram_mb(device), 1),
+            "step": absolute, "ms": round(elapsed_ms, 1),
+            "vram_mb": round(vram_mb(device), 1),
         }
         if last:
             losses.append(total / args.microbatches)
             record["loss"] = round(losses[-1], 6)
         emit(**record)
+
+        # What turns a machine going away from the end of a job into the loss of
+        # at most this many steps. Written during the run rather than only at the
+        # end, because the end is exactly what a dead node never reaches.
+        if args.checkpoint_every and (step + 1) % args.checkpoint_every == 0:
+            _write_adapter(model, args, step=absolute, checkpoint=True)
 
     wall = time.perf_counter() - t0
 
@@ -464,18 +530,7 @@ def train(args, device: torch.device) -> int:
 
     # Saved before the done event, so a supervisor that acts on `done` finds the
     # file already there rather than racing the write.
-    if args.adapter_out:
-        try:
-            count, size = save_adapter(model, Path(args.adapter_out), args.model_dir)
-            emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
-                 path=str(args.adapter_out), tensors=count, bytes=size,
-                 rank=args.lora_rank, alpha=args.lora_alpha, targets=list(LORA_TARGETS),
-                 layers=[args.layer_start, args.layer_end])
-        except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
-            # A failed save must not look like a failed run. The training really
-            # happened, and the loss curve below it is real.
-            emit(event="adapter_failed", job_id=args.job_id, stage=args.stage_idx,
-                 error=f"{type(exc).__name__}: {exc}")
+    _write_adapter(model, args, step=args.start_step + args.steps - 1, checkpoint=False)
 
     emit(
         event="done", job_id=args.job_id, stage=args.stage_idx, steps=args.steps,
@@ -521,6 +576,12 @@ def main() -> int:
     ap.add_argument("--device", default=None, choices=("cuda", "cpu"))
     ap.add_argument("--adapter-out", default=None, metavar="PATH",
                     help="where to write this stage's LoRA weights when training ends")
+    ap.add_argument("--adapter-in", default=None, metavar="PATH",
+                    help="resume from a checkpoint; only this stage's layers are read")
+    ap.add_argument("--checkpoint-every", type=int, default=0, metavar="N",
+                    help="also save every N steps, so a lost node costs N steps not the run")
+    ap.add_argument("--start-step", type=int, default=0,
+                    help="the step this run resumes at, so the loss curve continues")
     args = ap.parse_args()
 
     if args.upstream_listen and args.upstream_dial:
