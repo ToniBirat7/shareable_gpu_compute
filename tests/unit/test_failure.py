@@ -43,12 +43,41 @@ def test_an_unknown_node_is_unknown_not_dead():
     assert d.phi("never-seen") == 0.0
 
 
-def test_a_node_is_never_suspected_before_there_are_enough_samples():
-    """Startup is when heartbeats are least regular and eviction is most wrong."""
+def test_startup_jitter_does_not_accuse_a_node_that_has_not_shown_a_rhythm():
+    """Startup is when heartbeats are least regular and eviction is most wrong.
+
+    A node with two samples has not demonstrated an interval, so a late beat is
+    judged against the nominal one with a deliberately wide spread. One interval
+    of silence has to remain unremarkable.
+    """
     d = PhiDetector()
     t = feed(d, "new", [30.0, 30.0])  # below MIN_SAMPLES
-    assert d.phi("new", now=t + 600) == 0.0
-    assert d.status("new", now=t + 600) is NodeHealth.HEALTHY
+    assert d.status("new", now=t + 45) is NodeHealth.HEALTHY
+    assert d.status("new", now=t + 60) is NodeHealth.HEALTHY
+
+
+def test_a_node_that_registers_and_dies_does_not_stay_healthy_forever():
+    """The blind spot this replaced: below MIN_SAMPLES the detector reported
+    zero suspicion, so a worker that registered and never beat again never
+    accumulated the samples that would have accused it. It sat in
+    `dispatchable_peers()` indefinitely, which is precisely the "solver places a
+    stage on a machine that stopped answering" failure the registry exists to
+    prevent. Four dead workers held healthy for seven minutes before this."""
+    d = PhiDetector()
+    d.heartbeat("ghost", at=0.0)  # registration, and nothing after it
+    assert d.status("ghost", now=30.0) is NodeHealth.HEALTHY
+    assert d.status("ghost", now=120.0) is NodeHealth.DRAINING
+    assert d.dispatchable("ghost", now=120.0) is False
+
+
+def test_not_knowing_a_rhythm_makes_the_detector_slower_to_accuse_not_faster():
+    """Otherwise the fallback would be more aggressive than the real thing, and
+    a node would be safest once it had stopped telling us anything."""
+    unknown = PhiDetector()
+    unknown.heartbeat("a", at=0.0)
+    known = PhiDetector()
+    t = feed(known, "b", regular(n=40, interval=30.0))
+    assert unknown.phi("a", now=90.0) < known.phi("b", now=t + 90.0)
 
 
 def test_suspicion_is_nil_immediately_after_a_heartbeat():
@@ -222,3 +251,23 @@ def test_interval_stats_report_what_was_observed():
     assert std == pytest.approx(0.0, abs=1e-9)
     assert n == 20
     assert d.interval_stats("nobody") == (0.0, 0.0, 0)
+
+
+def test_one_short_gap_does_not_become_a_node_s_rhythm():
+    """A worker whose first heartbeat follows its registration by a fraction of
+    a second has not shown a rhythm of a fraction of a second. Taking that as
+    the mean read every real 30 s beat as catastrophically late, and declared
+    four healthy workers draining twenty seconds after they joined."""
+    d = PhiDetector()
+    d.heartbeat("lab", at=0.0)     # registration counts as a heartbeat
+    d.heartbeat("lab", at=0.3)     # and the supervisor beat again at once
+    assert d.status("lab", now=20.7) is NodeHealth.HEALTHY
+    assert d.status("lab", now=45.0) is NodeHealth.HEALTHY
+
+
+def test_a_slow_node_is_judged_against_its_own_pace_not_the_nominal_one():
+    """The nominal interval is a floor, not a default. A node that legitimately
+    beats every two minutes must not be accused for keeping its own pace."""
+    d = PhiDetector()
+    t = feed(d, "slow", [120.0, 120.0])
+    assert d.status("slow", now=t + 130) is NodeHealth.HEALTHY

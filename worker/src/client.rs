@@ -313,6 +313,12 @@ impl Client {
     /// request would turn a two-second Wi-Fi spike into a group drain.
     pub fn spawn_heartbeat(self) -> thread::JoinHandle<()> {
         thread::spawn(move || loop {
+            // Sleep first. Registration already counts as a heartbeat, so
+            // beating immediately after it records an interval of a fraction of
+            // a second, and the detector then reads every real 30 s beat as
+            // catastrophically late. It declared four healthy workers draining
+            // twenty seconds after they joined.
+            thread::sleep(HEARTBEAT_INTERVAL);
             match self.heartbeat(None) {
                 Ok(()) => {}
                 Err(e) if e == "unregistered" => {
@@ -323,7 +329,6 @@ impl Client {
                 }
                 Err(e) => eprintln!("  heartbeat: {e}"),
             }
-            thread::sleep(HEARTBEAT_INTERVAL);
         })
     }
 }

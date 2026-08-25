@@ -621,14 +621,10 @@ fn spawn_reporter(
     let job_id = job_id.to_string();
     Some(thread::spawn(move || {
         let mut batch: Vec<serde_json::Value> = Vec::new();
+        let mut sent_at = Instant::now();
         loop {
             match rx.recv_timeout(PROGRESS_FLUSH) {
-                Ok(v) => {
-                    batch.push(v);
-                    if batch.len() < PROGRESS_BATCH {
-                        continue;
-                    }
-                }
+                Ok(v) => batch.push(v),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // The trainer's stdout closed. Send what is left and stop.
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -636,9 +632,23 @@ fn spawn_reporter(
                     return;
                 }
             }
-            flush(&c, &job_id, &mut batch);
+            if should_flush(batch.len(), sent_at.elapsed()) {
+                flush(&c, &job_id, &mut batch);
+                sent_at = Instant::now();
+            }
         }
     }))
+}
+
+/// Whether to send now.
+///
+/// The deadline runs from the last *send*, not from the last event received. A
+/// receive timeout looks like it does the same job and does not: a step every
+/// half second resets it forever, so a run reported nothing at all until it
+/// filled a batch of 64, which is half a minute of a dashboard showing a job
+/// that had been training the whole time.
+fn should_flush(pending: usize, since_sent: Duration) -> bool {
+    pending > 0 && (pending >= PROGRESS_BATCH || since_sent >= PROGRESS_FLUSH)
 }
 
 /// Send a batch, or keep it for the next attempt if the orchestrator is not
@@ -699,5 +709,29 @@ fn main() {
             eprintln!("\nFAIL: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_batch_goes_at_once() {
+        assert!(should_flush(PROGRESS_BATCH, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_steady_stream_still_flushes_on_the_deadline() {
+        // The bug this replaced: the deadline was a receive timeout, so events
+        // arriving faster than it reset it forever and nothing was ever sent.
+        assert!(!should_flush(3, Duration::from_millis(500)));
+        assert!(should_flush(3, PROGRESS_FLUSH));
+    }
+
+    #[test]
+    fn an_empty_batch_is_never_sent() {
+        assert!(!should_flush(0, Duration::from_secs(3600)));
     }
 }

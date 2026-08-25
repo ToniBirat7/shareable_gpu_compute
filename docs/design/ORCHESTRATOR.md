@@ -134,6 +134,39 @@ now a parametrised test asserting the layers tile the model exactly, across four
 model sizes and five pin depths, and `solve()` checks the invariant directly
 rather than assuming it.
 
+## Two bugs the dashboard found on its first live run
+
+Both were invisible to the test suite and obvious the moment real workers and a
+real browser were pointed at the thing.
+
+**A worker that registered and died stayed healthy forever.** The phi detector
+returned zero suspicion below five recorded intervals, on the reasoning that
+startup is when heartbeats are least regular and eviction is most wrong. True,
+but it made "we have not learned this node's rhythm" mean "this node is fine",
+with no bound at all: a worker that registers and never beats again never
+accumulates intervals, so it never leaves that branch. Four dead workers sat at
+phi 0.0 and `dispatchable` for seven minutes, which is exactly the "solver places
+a stage on a machine that stopped answering" failure the registry exists to
+prevent. Below five samples the detector now judges against the nominal interval
+with a wide spread, so silence is evidence even before a rhythm is known.
+
+**And the fix immediately exposed a second one.** `spawn_heartbeat` beat once
+straight after `register()`, and registration already counts as a heartbeat. The
+first recorded interval was therefore a fraction of a second, which the detector
+took for the node's rhythm and used to declare four healthy workers draining
+twenty seconds after they joined. The supervisor sleeps first now, and the
+nominal interval is a floor rather than a default, so neither half can cause it
+alone.
+
+The second bug had been there all along. The first one was hiding it.
+
+**A third, on the reporting path.** The supervisor batched trainer events with
+`recv_timeout`, which is a receive deadline, not a send deadline: a step every
+half second reset it forever, so nothing was sent until a batch of 64 filled.
+Runs still ended correct, because the `done` event carries the whole curve, and
+that is precisely why no test caught it. Live, it was half a minute of a
+dashboard showing nothing for a job that had been training the whole time.
+
 ## A naming trap, fixed
 
 `Group.slowest_link_mbps` was megabytes per second, while "mbps" conventionally
@@ -333,3 +366,27 @@ than being enforced.
 - Persistence. State is in memory; a restart loses the worker set, which one
   heartbeat interval restores, and the job queue, which needs the ledger.
 - The Rust worker does not call any of this yet.
+
+
+## The dashboard
+
+`dashboard/` is a Next.js app pointed at `NEXT_PUBLIC_DAEMON_URL` and reading
+`/api/v1`. Three things on one page: the worker fleet, a submission form, and the
+loss curve of the selected job.
+
+```
+uv run scripts/ops/orchestrator.py &
+cd dashboard && npm install && npm run dev
+```
+
+The inference-era components are still in `dashboard/components/` and are no
+longer mounted. They read a different set of endpoints on the same daemon, none
+of them under `/api/v1`, so a page carrying both would always have half of itself
+unreachable depending on which surface is running.
+
+Two details worth keeping. The VRAM bar fills with what is **free**, matching the
+number beside it, because free is the only figure the planner sizes against and a
+used-fill makes a busy machine look like a full one. And a job with several
+data-parallel groups draws one line per group: they train on different data and
+each computes its own loss, so a single merged series would be a zigzag between
+two curves that are both fine.

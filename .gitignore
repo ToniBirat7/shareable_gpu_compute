@@ -52,3 +52,10 @@ results/*
 
 # Rust worker build artifacts (target dir lives on the external HDD)
 worker/target/
+
+# Next.js generated
+dashboard/next-env.d.ts
+dashboard/tsconfig.tsbuildinfo
+
+# Playwright MCP screenshots and snapshots
+.playwright-mcp/

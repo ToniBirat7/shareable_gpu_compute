@@ -441,3 +441,16 @@ async def test_an_oversized_batch_of_events_is_refused(client):
         "events": [{"event": "step", "step": i} for i in range(600)],
     })
     assert r.status_code == 422
+
+
+async def test_the_fleet_view_says_what_a_machine_is_and_where_it_is(client):
+    """Free VRAM alone cannot tell a busy lab GPU from a small laptop, and an
+    unreachable dial address is the failure that looks most like a network
+    fault and is not one."""
+    await lab_pool(client, n=1)
+    w = (await client.get("/api/v1/workers")).json()["workers"][0]
+    assert w["vram_total_gb"] == 8.0
+    assert w["compute_capability"] == "sm_86"
+    assert w["host"] == "192.168.10.10"
+    assert w["port"] == 47600
+    assert w["dispatchable"] is True

@@ -160,8 +160,19 @@ def list_workers() -> dict[str, Any]:
                 "node_id": v.report.node_id,
                 "tier": v.report.tier,
                 "vram_free_gb": v.report.vram_free_gb,
+                # Free alone cannot say whether a machine is busy or small. A
+                # lab GPU with 3 GB free of 6 is somebody using it; a laptop
+                # with 3 GB free of 4 is a laptop.
+                "vram_total_gb": v.report.vram_total_gb,
                 "gpu_name": v.report.gpu_name,
+                "compute_capability": v.report.compute_capability,
+                # Where peers dial, which is not where the HTTP request came
+                # from. Shown because an unreachable address is the failure that
+                # looks most like a network fault and is not one.
+                "host": v.report.host,
+                "port": v.report.port,
                 "health": v.health.value,
+                "dispatchable": v.dispatchable,
                 "phi": round(v.phi, 2),
                 "seconds_since_heartbeat": round(v.seconds_since_heartbeat, 1),
             }

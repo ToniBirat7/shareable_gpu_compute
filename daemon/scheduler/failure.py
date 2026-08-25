@@ -27,6 +27,11 @@ Two states are deliberately not failures, both from D13:
 
 Neither is inferred. Both are told to the detector, because guessing them from
 timing is precisely the mistake this module exists to avoid.
+
+A node that has not yet shown a rhythm is judged against the nominal heartbeat
+interval, generously, rather than assumed healthy. Assuming healthy is unbounded
+in the wrong direction: a worker that registers and dies immediately never
+accumulates any intervals at all, so it would stay dispatchable forever.
 """
 
 from __future__ import annotations
@@ -37,10 +42,28 @@ from collections import deque
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-# Enough samples to have any idea of the variance. Below this the detector
-# reports zero suspicion rather than guessing, because the alternative is
-# evicting healthy nodes during startup, when heartbeats are least regular.
+# Enough samples to have any idea of a node's *own* variance. Below this the
+# detector cannot judge a node against its own history, which is the whole point
+# of phi accrual, so it falls back to the nominal interval below.
+#
+# It used to return zero suspicion here instead, and that was wrong in the worst
+# direction. A node that registers and dies immediately never accumulates any
+# intervals, so it never left this branch: it read healthy forever and stayed in
+# `dispatchable_peers()`, which is exactly the "solver places a stage on a
+# machine that stopped answering" failure the registry exists to prevent. Found
+# by watching four dead workers sit at phi 0.0 for seven minutes.
 MIN_SAMPLES = 5
+
+# What to assume a heartbeat interval is before a node has demonstrated one.
+# This is the worker's own HEARTBEAT_INTERVAL; a node that beats faster is
+# judged generously until it has shown us, which is the safe direction.
+BOOTSTRAP_INTERVAL_SECONDS = 30.0
+
+# Deliberately wide: half the interval. Not knowing a node's rhythm is a reason
+# to be slow to accuse it, so it takes about three missed beats to reach SUSPECT
+# and four to reach DRAINING. A node with learned intervals is judged far faster
+# than that, because by then the detector knows what late means for it.
+BOOTSTRAP_STD_FRACTION = 0.5
 
 # Rolling window. Long enough to see the shape of a link, short enough to track
 # a machine whose conditions change (thermals, a student joining a call).
@@ -115,10 +138,12 @@ class PhiDetector:
         thresholds: Thresholds | None = None,
         min_samples: int = MIN_SAMPLES,
         min_std_seconds: float = MIN_STD_SECONDS,
+        bootstrap_interval_seconds: float = BOOTSTRAP_INTERVAL_SECONDS,
     ):
         self.thresholds = thresholds or Thresholds()
         self.min_samples = min_samples
         self.min_std = min_std_seconds
+        self.bootstrap_interval = bootstrap_interval_seconds
         self._nodes: dict[str, _NodeState] = {}
 
     # ───────────────────────── input ─────────────────────────
@@ -157,15 +182,29 @@ class PhiDetector:
     # ───────────────────────── output ─────────────────────────
 
     def phi(self, node_id: str, now: float | None = None) -> float:
-        """Suspicion for one node. 0.0 when there is not enough to say."""
+        """Suspicion for one node. 0.0 for a node never seen at all."""
         state = self._nodes.get(node_id)
-        if state is None or len(state.intervals) < self.min_samples:
-            return 0.0
-        if state.last_seen is None:
+        if state is None or state.last_seen is None:
             return 0.0
         elapsed = (time.monotonic() if now is None else now) - state.last_seen
         if elapsed <= 0:
             return 0.0
+        if len(state.intervals) < self.min_samples:
+            # Not enough to judge this node against itself. Silence is still
+            # evidence, so it is judged against the nominal interval with a wide
+            # spread rather than waved through.
+            #
+            # The nominal is a *floor*, not a default. A handful of samples
+            # cannot establish that a node's true interval is much shorter than
+            # nominal, and treating one anomalous short gap as its rhythm reads
+            # every later beat as catastrophically late. A worker whose first
+            # heartbeat followed its registration by a fraction of a second was
+            # declared draining twenty seconds in. Above the floor the observed
+            # mean is used, so a node that genuinely beats slowly is not accused
+            # for keeping its own pace.
+            observed = sum(state.intervals) / len(state.intervals) if state.intervals else 0.0
+            mean = max(self.bootstrap_interval, observed)
+            return _phi(elapsed, mean, max(self.min_std, BOOTSTRAP_STD_FRACTION * mean))
         mean = sum(state.intervals) / len(state.intervals)
         var = sum((x - mean) ** 2 for x in state.intervals) / len(state.intervals)
         std = max(math.sqrt(var), self.min_std, MIN_STD_FRACTION_OF_MEAN * mean)

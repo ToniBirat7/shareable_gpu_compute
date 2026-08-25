@@ -445,3 +445,24 @@ def test_the_default_precision_is_the_one_d2_asks_for():
     reg = WorkerRegistry()
     q = JobQueue(reg)
     assert q.submit("m", model()).dtype == "nf4"
+
+
+def test_a_worker_that_registers_and_dies_stops_being_dispatchable():
+    """The registry exists to stop the solver placing a stage on a machine that
+    is no longer answering. A worker that never beat after registering used to
+    slip through: with no intervals recorded it never accrued suspicion."""
+    reg = WorkerRegistry()
+    reg.register(lab(0), at=0.0)
+    assert [p.node_id for p in reg.dispatchable_peers(now=30.0)] == ["lab0"]
+    assert reg.dispatchable_peers(now=300.0) == []
+
+
+def test_a_job_is_not_admitted_against_anchors_that_have_gone_quiet():
+    """D16 anchors admission on Tier 1. An anchor that stopped answering is not
+    capacity, and admitting against it promises a job a machine that is gone."""
+    reg = WorkerRegistry()
+    for i in range(4):
+        reg.register(lab(i), at=0.0)
+    q = JobQueue(reg)
+    assert q.plan(q.submit("m", model()), now=30.0).state is JobState.PLANNED
+    assert q.plan(q.submit("m", model()), now=300.0).state is JobState.REJECTED
