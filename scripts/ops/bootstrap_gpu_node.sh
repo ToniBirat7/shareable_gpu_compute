@@ -96,6 +96,17 @@ else
   "$PY" -m pip install --no-input "transformers==$TRANSFORMERS_VERSION" "safetensors>=0.4.3"
 fi
 
+# QLoRA (D2) is the whole reason an 8B model fits on a 6 GB laptop, and `nf4` is
+# the precision a job is submitted with unless someone changes it. Leaving this
+# out meant every job at the default precision planned, got assigned, loaded a
+# model for a cold minute, and died on an import.
+say "bitsandbytes + accelerate"
+if "$PY" -c "import bitsandbytes,accelerate" 2>/dev/null; then
+  echo "  present"
+else
+  "$PY" -m pip install --no-input bitsandbytes accelerate
+fi
+
 # ── 4. the model, as plain files ─────────────────────────────────────────
 # Not the HF cache: a closed campus network has no huggingface.co, so the
 # weights have to be a directory that can be copied between machines.

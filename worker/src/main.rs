@@ -216,6 +216,27 @@ fn doctor() -> Diagnosis {
                     .filter(|o| o.status.success())
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                     .unwrap_or_else(|| "False".into());
+                // Reported explicitly because `nf4` is the precision a job is
+                // submitted with unless someone changes it. Without this the
+                // first sign is a run that plans, gets assigned, loads a model
+                // for a cold minute and then dies on an import.
+                let quant = Command::new(&py)
+                    .args(["-c", "import bitsandbytes;print(bitsandbytes.__version__)"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+                match quant {
+                    Some(v) => println!("  quantisation     : bitsandbytes {v} (nf4, int8)"),
+                    None => {
+                        println!(
+                            "  quantisation     : NO -> nf4 and int8 jobs cannot run here.\n\
+                             \x20                     -> `provision` installs bitsandbytes."
+                        );
+                        ok = false;
+                    }
+                }
+
                 if cuda.starts_with("True") {
                     println!("  torch cuda       : yes {}", cuda.trim_start_matches("True"));
                 } else {
@@ -274,9 +295,16 @@ fn provision() -> Result<(), String> {
     // "import torch" succeeding is not enough. A CPU wheel on a CUDA machine
     // imports cleanly and then trains an order of magnitude slower without
     // saying so, so a runtime that cannot see the GPU counts as unprovisioned.
+    // bitsandbytes is in the probe, not an afterthought. Every quantised
+    // precision needs it, `nf4` is the default a job is submitted with, and
+    // without it a run gets all the way through planning, assignment and a cold
+    // model load before failing. A runtime that cannot execute the default
+    // precision is not provisioned.
     let probe = if want_gpu {
-        "import torch,transformers;assert torch.cuda.is_available()"
+        "import torch,transformers,bitsandbytes;assert torch.cuda.is_available()"
     } else {
+        // bitsandbytes has no CPU path worth having, and a CPU-only machine is
+        // not going to be asked for a quantised stage.
         "import torch,transformers"
     };
     let ready = Command::new(&py)
@@ -311,13 +339,22 @@ fn provision() -> Result<(), String> {
     }
 
     // transformers comes from PyPI, not the torch index, which carries only the
-    // torch stack.
-    println!("  installing transformers...");
+    // torch stack. bitsandbytes and accelerate come with it: QLoRA (D2) is the
+    // whole reason an 8B model fits on a laptop, and `nf4` is what a job is
+    // submitted with unless someone changes it.
+    println!("  installing transformers, bitsandbytes, accelerate...");
+    let mut pkgs = vec!["transformers", "safetensors"];
+    if want_gpu {
+        pkgs.extend(["bitsandbytes", "accelerate"]);
+    }
     let status = Command::new(&py)
-        .args([
-            "-m", "pip", "install", "--no-warn-script-location", "--no-input",
-            "transformers", "safetensors",
-        ])
+        .args(
+            ["-m", "pip", "install", "--no-warn-script-location", "--no-input"]
+                .iter()
+                .copied()
+                .chain(pkgs)
+                .collect::<Vec<_>>(),
+        )
         .env("PIP_CACHE_DIR", home().join("pip-cache"))
         .env("TMPDIR", &tmp)
         .status()
@@ -772,9 +809,15 @@ fn add_link(cmd: &mut Command, side: &str, link: Option<&client::Link>) -> Resul
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
     let result = match arg.as_str() {
+        // A doctor that prints BLOCKED and exits zero is worse than no doctor:
+        // `dscp-worker doctor && dscp-worker provision` sails straight past it,
+        // and so does every setup script anyone writes around this.
         "doctor" => {
-            doctor();
-            Ok(())
+            if doctor().ok {
+                Ok(())
+            } else {
+                Err("this machine cannot run a job yet; see the verdict above".to_string())
+            }
         }
         "provision" => provision(),
         "run" => run(),

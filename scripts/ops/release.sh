@@ -29,15 +29,20 @@ export RUSTFLAGS="-C target-feature=+crt-static"
 echo "==> building $TARGET (static)"
 (cd worker && cargo build --release --target "$TARGET")
 
-BIN="worker/target/$TARGET/release/dscp-worker"
-[ -f "$BIN" ] || BIN="${CARGO_TARGET_DIR:-}/$TARGET/release/dscp-worker"
-[ -f "$BIN" ] || { echo "no binary produced; check CARGO_TARGET_DIR" >&2; exit 1; }
+# Ask cargo where it put things rather than guessing. This repo's
+# .cargo/config.toml redirects target-dir to an external drive to keep the
+# system disk free, so every guess here was wrong and the script reported "no
+# binary produced" immediately after a build that had just succeeded.
+TARGET_DIR=$(cd worker && cargo metadata --format-version 1 --no-deps   | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+BIN="$TARGET_DIR/$TARGET/release/dscp-worker"
+[ -f "$BIN" ] || { echo "cargo built nothing at $BIN" >&2; exit 1; }
 
-# A dynamic binary here would mean RUSTFLAGS did not take, and it would run fine
+# A dynamic binary would mean RUSTFLAGS did not take, and it would run perfectly
 # on this machine and fail on every other one. Worth failing the build over.
-if ldd "$BIN" 2>&1 | grep -qv "statically linked"; then
+LINKAGE=$(ldd "$BIN" 2>&1 || true)
+if ! printf '%s' "$LINKAGE" | grep -q "statically linked"; then
   echo "refusing to ship a dynamically linked binary:" >&2
-  ldd "$BIN" >&2
+  printf '%s\n' "$LINKAGE" >&2
   exit 1
 fi
 
