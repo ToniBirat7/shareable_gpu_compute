@@ -324,6 +324,11 @@ def train(args, device: torch.device) -> int:
         total_stages=args.total_stages, layers=[args.layer_start, args.layer_end],
         trainable_params=sum(p.numel() for p in trainable), dtype=args.dtype,
         schedule=[str(o) for o in sched], device=str(device),
+        # Said once here rather than repeated on every step. The orchestrator
+        # meters credit in FLOPs (D14) and cannot work these out for itself:
+        # batch and microbatch count are the trainer's own arguments.
+        microbatches=args.microbatches,
+        tokens_per_step=args.microbatches * args.batch * args.seq,
     )
 
     # Warm up before a peer is waiting on us. The first CUDA op pays for context

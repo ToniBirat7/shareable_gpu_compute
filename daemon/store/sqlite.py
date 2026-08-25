@@ -1,0 +1,348 @@
+"""Jobs, progress and credits that survive a restart.
+
+What is persisted, and what deliberately is not.
+
+**Jobs are.** A job carries a plan, a loss curve and, once credits exist, a debt.
+Losing that on restart loses the record of work that really happened.
+
+**Workers are not.** A worker is recoverable in one heartbeat interval, and a
+resurrected row is worse than an absent one: it would claim a machine is present
+when nothing has heard from it since before the restart. Liveness is the one
+thing a database cannot remember on a node's behalf.
+
+Plain `sqlite3` rather than the SQLModel used by `daemon/accounting/ledger.py`.
+That module keeps a module-level engine and a session per call, which is a lot of
+lifecycle to get right for four tables of flat rows. Explicit SQL is also the
+honest choice for something whose whole job is to be inspectable after a crash.
+
+Threading: FastAPI runs sync endpoints in a threadpool and the dispatcher runs on
+a thread of its own, so the connection is opened with `check_same_thread=False`
+and every statement goes through one lock. SQLite serialises writers anyway; the
+lock just makes that explicit instead of surfacing as a sporadic error.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from daemon.scheduler.topology import Group, ModelProfile, Plan, Stage
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    job_id          TEXT PRIMARY KEY,
+    model_name      TEXT NOT NULL,
+    dtype           TEXT NOT NULL,
+    seq_len         INTEGER NOT NULL,
+    submitter_id    TEXT,
+    pinned_first_k  INTEGER NOT NULL DEFAULT 0,
+    state           TEXT NOT NULL,
+    reason          TEXT NOT NULL DEFAULT '',
+    warnings        TEXT NOT NULL DEFAULT '[]',
+    profile         TEXT NOT NULL,
+    plan            TEXT,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stages (
+    job_id          TEXT NOT NULL,
+    node_id         TEXT NOT NULL,
+    group_id        INTEGER NOT NULL,
+    stage_index     INTEGER NOT NULL,
+    state           TEXT NOT NULL,
+    step            INTEGER NOT NULL DEFAULT -1,
+    steps           INTEGER,
+    ms              REAL NOT NULL DEFAULT 0,
+    vram_mb         REAL NOT NULL DEFAULT 0,
+    peak_vram_mb    REAL NOT NULL DEFAULT 0,
+    wall_s          REAL NOT NULL DEFAULT 0,
+    bytes_sent      INTEGER NOT NULL DEFAULT 0,
+    bytes_received  INTEGER NOT NULL DEFAULT 0,
+    error           TEXT NOT NULL DEFAULT '',
+    microbatches    INTEGER NOT NULL DEFAULT 1,
+    tokens_per_step INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (job_id, node_id)
+);
+
+-- One row per drawn point, not per step. The in-memory series thins itself as a
+-- run grows, and writing every step would make the table the one place that
+-- disagrees with the curve everyone is looking at.
+CREATE TABLE IF NOT EXISTS losses (
+    job_id    TEXT NOT NULL,
+    group_id  INTEGER NOT NULL,
+    step      INTEGER NOT NULL,
+    loss      REAL NOT NULL,
+    PRIMARY KEY (job_id, group_id, step)
+);
+
+CREATE TABLE IF NOT EXISTS credits (
+    entry_id    TEXT PRIMARY KEY,
+    job_id      TEXT NOT NULL,
+    node_id     TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    flops       REAL NOT NULL DEFAULT 0,
+    microbatches INTEGER NOT NULL DEFAULT 0,
+    credits     REAL NOT NULL,
+    verified    INTEGER NOT NULL DEFAULT 0,
+    at          REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS credits_by_node ON credits (node_id);
+CREATE INDEX IF NOT EXISTS credits_by_job ON credits (job_id);
+"""
+
+
+# ───────────────────── dataclass <-> JSON ─────────────────────
+# Kept here rather than on the dataclasses. The solver has no reason to know
+# about storage, and a `to_json` on a frozen dataclass invites someone to treat
+# the wire shape and the storage shape as the same thing, which they are not.
+
+
+def profile_to_json(p: ModelProfile) -> str:
+    return json.dumps({
+        "name": p.name,
+        "hidden_size": p.hidden_size,
+        "per_layer_bytes": list(p.per_layer_bytes),
+        "per_layer_kv_bytes": list(p.per_layer_kv_bytes),
+        "embedding_bytes": p.embedding_bytes,
+        "lm_head_bytes": p.lm_head_bytes,
+        "tie_word_embeddings": p.tie_word_embeddings,
+        "moe_layer_indices": sorted(p.moe_layer_indices),
+    })
+
+
+def profile_from_json(s: str) -> ModelProfile:
+    d = json.loads(s)
+    return ModelProfile(
+        name=d["name"],
+        hidden_size=d["hidden_size"],
+        per_layer_bytes=tuple(d["per_layer_bytes"]),
+        per_layer_kv_bytes=tuple(d["per_layer_kv_bytes"]),
+        embedding_bytes=d["embedding_bytes"],
+        lm_head_bytes=d["lm_head_bytes"],
+        tie_word_embeddings=d["tie_word_embeddings"],
+        moe_layer_indices=frozenset(d["moe_layer_indices"]),
+    )
+
+
+def plan_to_json(p: Plan | None) -> str | None:
+    if p is None:
+        return None
+    return json.dumps({
+        "stages_per_group": p.stages_per_group,
+        "unassigned": list(p.unassigned),
+        "activation_bytes": p.activation_bytes,
+        "warnings": list(p.warnings),
+        "groups": [
+            {
+                "group_id": g.group_id,
+                "slowest_link_mb_s": g.slowest_link_mb_s,
+                "stages": [
+                    {
+                        "node_id": s.node_id,
+                        "layer_start": s.layer_start,
+                        "layer_end": s.layer_end,
+                        "holds_embedding": s.holds_embedding,
+                        "holds_head": s.holds_head,
+                        "bytes_required": s.bytes_required,
+                    }
+                    for s in g.stages
+                ],
+            }
+            for g in p.groups
+        ],
+    })
+
+
+def plan_from_json(s: str | None) -> Plan | None:
+    if not s:
+        return None
+    d = json.loads(s)
+    return Plan(
+        groups=tuple(
+            Group(
+                group_id=g["group_id"],
+                slowest_link_mb_s=g["slowest_link_mb_s"],
+                stages=tuple(Stage(**st) for st in g["stages"]),
+            )
+            for g in d["groups"]
+        ),
+        stages_per_group=d["stages_per_group"],
+        unassigned=tuple(d["unassigned"]),
+        activation_bytes=d["activation_bytes"],
+        warnings=tuple(d["warnings"]),
+    )
+
+
+class Store:
+    """Everything the orchestrator must not forget."""
+
+    def __init__(self, path: str | Path = ":memory:"):
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(self.path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        # WAL so a reader (the API) never blocks behind a writer (the
+        # dispatcher). Harmless on :memory:, where it is simply ignored.
+        with self._lock:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.executescript(SCHEMA)
+            self._db.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    # ───────────────────────── jobs ─────────────────────────
+
+    def save_job(self, job: Any) -> None:
+        """Insert or update one job. Called on every state change.
+
+        Whole-row upsert rather than a diff: a job is a few kilobytes and the
+        alternative is a set of narrow updates that can disagree with each other
+        after a crash between two of them.
+        """
+        now = time.time()
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO jobs (job_id, model_name, dtype, seq_len, submitter_id,
+                                  pinned_first_k, state, reason, warnings, profile,
+                                  plan, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    state=excluded.state, reason=excluded.reason,
+                    warnings=excluded.warnings, plan=excluded.plan,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    job.job_id, job.model_name, job.dtype, job.seq_len,
+                    job.submitter_id, job.pinned_first_k, str(job.state),
+                    job.reason, json.dumps(list(job.warnings)),
+                    profile_to_json(job.profile), plan_to_json(job.plan), now, now,
+                ),
+            )
+            self._db.commit()
+
+    def save_progress(self, job: Any) -> None:
+        """Persist the stage rows and any new curve points for one job."""
+        with self._lock:
+            for s in job.progress.stages.values():
+                self._db.execute(
+                    """
+                    INSERT INTO stages (job_id, node_id, group_id, stage_index, state,
+                                        step, steps, ms, vram_mb, peak_vram_mb, wall_s,
+                                        bytes_sent, bytes_received, error,
+                                        microbatches, tokens_per_step)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(job_id, node_id) DO UPDATE SET
+                        state=excluded.state, step=excluded.step, steps=excluded.steps,
+                        ms=excluded.ms, vram_mb=excluded.vram_mb,
+                        peak_vram_mb=excluded.peak_vram_mb, wall_s=excluded.wall_s,
+                        bytes_sent=excluded.bytes_sent,
+                        bytes_received=excluded.bytes_received, error=excluded.error,
+                        microbatches=excluded.microbatches,
+                        tokens_per_step=excluded.tokens_per_step
+                    """,
+                    (
+                        job.job_id, s.node_id, s.group_id, s.stage_index, s.state,
+                        s.step, s.steps, s.ms, s.vram_mb, s.peak_vram_mb, s.wall_s,
+                        s.bytes_sent, s.bytes_received, s.error,
+                        s.microbatches, s.tokens_per_step,
+                    ),
+                )
+            for gid, series in job.progress.losses.items():
+                self._db.executemany(
+                    "INSERT OR REPLACE INTO losses (job_id, group_id, step, loss) "
+                    "VALUES (?,?,?,?)",
+                    [(job.job_id, gid, step, loss) for step, loss in series.points],
+                )
+                # Drop what the live series has since thinned away. Without this
+                # the table grows past the curve and becomes the one place that
+                # disagrees with the chart everyone is reading: a 4000-step run
+                # stored 1250 rows for a curve of 500.
+                if series.stride > 1:
+                    self._db.execute(
+                        "DELETE FROM losses WHERE job_id = ? AND group_id = ? "
+                        "AND step % ? != 0",
+                        (job.job_id, gid, series.stride),
+                    )
+            self._db.commit()
+
+    def load_jobs(self) -> list[dict[str, Any]]:
+        """Every stored job with its stages and curve, oldest first."""
+        with self._lock:
+            jobs = self._db.execute("SELECT * FROM jobs ORDER BY created_at").fetchall()
+            stages = self._db.execute("SELECT * FROM stages").fetchall()
+            losses = self._db.execute(
+                "SELECT * FROM losses ORDER BY step"
+            ).fetchall()
+
+        by_job_stages: dict[str, list[sqlite3.Row]] = {}
+        for r in stages:
+            by_job_stages.setdefault(r["job_id"], []).append(r)
+        by_job_losses: dict[str, dict[int, list[tuple[int, float]]]] = {}
+        for r in losses:
+            by_job_losses.setdefault(r["job_id"], {}).setdefault(
+                r["group_id"], []
+            ).append((r["step"], r["loss"]))
+
+        return [
+            {
+                "row": dict(j),
+                "profile": profile_from_json(j["profile"]),
+                "plan": plan_from_json(j["plan"]),
+                "warnings": tuple(json.loads(j["warnings"])),
+                "stages": [dict(s) for s in by_job_stages.get(j["job_id"], [])],
+                "losses": by_job_losses.get(j["job_id"], {}),
+            }
+            for j in jobs
+        ]
+
+    # ───────────────────────── credits ─────────────────────────
+
+    def add_credit_entry(self, entry: Any) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO credits (entry_id, job_id, node_id, kind, "
+                "flops, microbatches, credits, verified, at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    entry.entry_id, entry.job_id, entry.node_id, entry.kind,
+                    entry.flops, entry.microbatches, entry.credits,
+                    int(entry.verified), entry.at,
+                ),
+            )
+            self._db.commit()
+
+    def credit_entries(self, job_id: str | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM credits"
+        args: tuple[Any, ...] = ()
+        if job_id is not None:
+            sql += " WHERE job_id = ?"
+            args = (job_id,)
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY at", args).fetchall()
+        return [dict(r) for r in rows]
+
+    def balances(self) -> list[dict[str, Any]]:
+        """Net credits per node, and how much of it is verified work."""
+        with self._lock:
+            rows = self._db.execute(
+                """
+                SELECT node_id,
+                       SUM(credits)                                AS balance,
+                       SUM(CASE WHEN verified THEN credits ELSE 0 END) AS verified_credits,
+                       SUM(flops)                                  AS flops,
+                       SUM(microbatches)                           AS microbatches,
+                       COUNT(*)                                    AS entries
+                FROM credits GROUP BY node_id ORDER BY balance DESC
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]

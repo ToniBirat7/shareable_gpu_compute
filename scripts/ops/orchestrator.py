@@ -31,10 +31,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+import daemon.api.orchestrator as orch  # noqa: E402
 from daemon.api.orchestrator import router  # noqa: E402
 
+# Beside the ledger the inference daemon already keeps, and separate from it:
+# that one meters GPU-seconds for inference, which is precisely what D14 rejects
+# for training.
+DEFAULT_DB = "data/orchestrator.db"
 
-def create_app() -> FastAPI:
+
+def create_app(db_path: str | None = DEFAULT_DB) -> FastAPI:
     app = FastAPI(title="DSCP Orchestrator", version="0.1.0")
     app.include_router(router, prefix="/api/v1", tags=["orchestrator"])
     # The dashboard is a separate origin in development, so without this every
@@ -50,6 +56,14 @@ def create_app() -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok", "surface": "orchestrator"}
 
+    @app.on_event("startup")
+    def _up() -> None:
+        orch.start(db_path)
+
+    @app.on_event("shutdown")
+    def _down() -> None:
+        orch.stop()
+
     return app
 
 
@@ -57,9 +71,12 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--db", default=DEFAULT_DB,
+                   help="SQLite file for jobs and credits; ':memory:' to keep nothing")
     args = p.parse_args()
     print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
-    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info")
+    print(f"  jobs and credits: {args.db}", flush=True)
+    uvicorn.run(create_app(args.db), host=args.host, port=args.port, log_level="info")
     return 0
 
 

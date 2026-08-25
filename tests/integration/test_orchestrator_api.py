@@ -454,3 +454,100 @@ async def test_the_fleet_view_says_what_a_machine_is_and_where_it_is(client):
     assert w["host"] == "192.168.10.10"
     assert w["port"] == 47600
     assert w["dispatchable"] is True
+
+
+# ───────────────────────── credits and the dispatcher ─────────────────────────
+
+
+async def finished(client, submitter: str = "lab0", steps: int = 24):
+    """A job every stage has reported done, so it has settled."""
+    await lab_pool(client)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "dtype": "bfloat16", "submitter_id": submitter,
+    })).json()
+    nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
+    for n in nodes:
+        await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
+            "node_id": n,
+            "events": [
+                {"event": "ready", "microbatches": 2, "tokens_per_step": 1024},
+                {"event": "done", "steps": steps},
+            ],
+        })
+    return job["job_id"], nodes
+
+
+async def test_a_finished_job_pays_the_pool_and_bills_the_submitter(client):
+    job_id, nodes = await finished(client)
+    body = (await client.get("/api/v1/credits")).json()
+    balances = {r["node_id"]: r for r in body["balances"]}
+    assert all(n in balances for n in nodes)
+    # Every job debits its submitter exactly what it credited the pool.
+    assert body["net"] == 0.0
+    assert balances["lab0"]["microbatches"] == 24 * 2
+
+
+async def test_one_node_s_entries_can_be_read_on_their_own(client):
+    job_id, nodes = await finished(client)
+    body = (await client.get(f"/api/v1/credits/{nodes[-1]}")).json()
+    assert body["balance"] > 0
+    assert body["entries"][0]["job_id"] == job_id
+    assert body["entries"][0]["kind"] == "earned"
+
+
+async def test_an_unknown_node_has_a_zero_balance_not_an_error(client):
+    """Asking about a node that has never earned anything is a fair question."""
+    body = (await client.get("/api/v1/credits/nobody")).json()
+    assert body == {
+        "node_id": "nobody", "balance": 0.0, "verified_credits": 0.0, "entries": [],
+    }
+
+
+async def test_a_job_reports_what_it_settled(client):
+    job_id, nodes = await finished(client)
+    body = (await client.get(f"/api/v1/jobs/{job_id}/credits")).json()
+    assert body["settled"] is True
+    assert len(body["entries"]) == len(nodes) + 1  # every stage, plus the bill
+
+
+async def test_credits_for_an_unknown_job_are_not_found(client):
+    assert (await client.get("/api/v1/jobs/nope/credits")).status_code == 404
+
+
+async def test_the_dispatcher_reports_what_it_is_doing(client):
+    body = (await client.get("/api/v1/dispatcher")).json()
+    assert body["ticks"] == 0
+    assert body["last"] == {"planned": [], "replanned": [], "failed": []}
+    await client.post("/api/v1/dispatcher/tick")
+    assert (await client.get("/api/v1/dispatcher")).json()["ticks"] == 1
+
+
+async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
+    """The body is whatever a worker sent. A 500 loses the well formed events in
+    the same batch and tells the worker to retry a batch that will fail again."""
+    await lab_pool(client)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+    })).json()
+    node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+    r = await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
+        "node_id": node,
+        "events": [
+            {"event": "step", "step": 0, "loss": None},
+            {"event": "step", "step": 1, "loss": "not a number"},
+            {"event": "step", "step": 2, "loss": 0.5},
+        ],
+    })
+    assert r.status_code == 200
+    assert r.json()["applied"] == 1
+    body = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()
+    assert body["progress"]["stages"][0]["step"] == 2
+
+
+async def test_the_net_is_summed_from_entries_not_from_rounded_rows(client):
+    """Per-node balances are rounded for reading. Summing those produced a net of
+    1e-06 on a ledger that balanced exactly, which is the one number that must
+    not be approximate: it is the check that no entry lost its counterpart."""
+    await finished(client, steps=7)
+    assert (await client.get("/api/v1/credits")).json()["net"] == 0.0

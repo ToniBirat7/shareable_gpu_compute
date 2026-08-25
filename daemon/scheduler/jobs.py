@@ -22,10 +22,13 @@ queued in the hope that enough volunteers appear.
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import TYPE_CHECKING, Any
 
+from daemon.accounting.credits import CreditEntry, meter
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
@@ -36,6 +39,9 @@ from daemon.scheduler.topology import (
     TopologyError,
     solve,
 )
+
+if TYPE_CHECKING:  # a store is optional, and importing it here would not be
+    from daemon.store.sqlite import Store
 
 
 class JobState(StrEnum):
@@ -75,6 +81,20 @@ class Job:
     plan: Plan | None = None
     warnings: tuple[str, ...] = ()
     progress: JobProgress = field(default_factory=JobProgress)
+    # Both on the monotonic clock, and deliberately not persisted: a monotonic
+    # reading from before a restart means nothing after it. A restored job gets
+    # a fresh grace period, which is honest, because after a restart we really
+    # do not know how long a stage has been quiet.
+    handed_out_at: float | None = None
+    last_report_at: float | None = None
+    # Settlement runs once. A job that reaches a terminal state twice, which a
+    # restart plus a late report can do, must not be paid for twice.
+    settled: bool = False
+
+    @property
+    def started(self) -> bool:
+        """Whether any stage has reported. Not the same as having been planned."""
+        return self.progress.started
 
     @property
     def anchored(self) -> bool:
@@ -86,11 +106,69 @@ class Job:
 
 
 class JobQueue:
-    """Submit, admit, plan. Deliberately small and synchronous."""
+    """Submit, admit, plan. Deliberately small and synchronous.
 
-    def __init__(self, registry: WorkerRegistry):
+    A store is optional. Without one everything works exactly as before and
+    nothing survives a restart, which is the right shape for tests and for a
+    deliberately ephemeral run.
+    """
+
+    def __init__(self, registry: WorkerRegistry, store: Store | None = None):
         self.registry = registry
+        self.store = store
         self._jobs: dict[str, Job] = {}
+        # Held in memory as well as in the store, so the credit surface works
+        # identically with and without persistence. The store is for surviving a
+        # restart, not for being the only copy.
+        self._credits: list[CreditEntry] = []
+        if store is not None:
+            self._restore(store)
+
+    def _restore(self, store: Store) -> None:
+        """Bring back what was running when the process stopped.
+
+        A job that was RUNNING stays RUNNING, which is not optimism. The data
+        plane is peer to peer: stages talk to each other over their own sockets
+        and only *report* to the orchestrator, so a run genuinely continues
+        across an orchestrator restart and its next progress POST lands on a job
+        that remembers it. If the workers really did die with it, the dispatcher
+        notices the silence and fails the job with a reason.
+        """
+        for rec in store.load_jobs():
+            row = rec["row"]
+            job = Job(
+                job_id=row["job_id"], model_name=row["model_name"],
+                profile=rec["profile"], dtype=row["dtype"], seq_len=row["seq_len"],
+                submitter_id=row["submitter_id"], pinned_first_k=row["pinned_first_k"],
+                state=JobState(row["state"]), reason=row["reason"],
+                plan=rec["plan"], warnings=rec["warnings"],
+                progress=JobProgress.restore(rec["stages"], rec["losses"]),
+            )
+            if job.state is JobState.RUNNING:
+                # A fresh grace period rather than a judgement. After a restart
+                # we genuinely do not know how long a stage has been quiet, and
+                # the monotonic clock that would have told us has been reset.
+                job.last_report_at = time.monotonic()
+            self._jobs[job.job_id] = job
+
+        for row in store.credit_entries():
+            self._credits.append(CreditEntry(
+                entry_id=row["entry_id"], job_id=row["job_id"], node_id=row["node_id"],
+                kind=row["kind"], flops=row["flops"], microbatches=row["microbatches"],
+                credits=row["credits"], verified=bool(row["verified"]), at=row["at"],
+            ))
+        # A job with entries against it has been paid. Without this a restart
+        # would settle every finished job a second time.
+        settled = {e.job_id for e in self._credits}
+        for job in self._jobs.values():
+            job.settled = job.job_id in settled
+
+    def _persist(self, job: Job, progress: bool = False) -> None:
+        if self.store is None:
+            return
+        self.store.save_job(job)
+        if progress:
+            self.store.save_progress(job)
 
     def submit(
         self,
@@ -113,6 +191,7 @@ class JobQueue:
             pinned_first_k=pinned_first_k,
         )
         self._jobs[job.job_id] = job
+        self._persist(job)
         return job
 
     def admit(self, job: Job, now: float | None = None) -> Job:
@@ -133,6 +212,7 @@ class JobQueue:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}")
         job.state = JobState.ADMITTED
         job.reason = f"anchored on {len(anchors)} Tier 1 machine(s)"
+        self._persist(job)
         return job
 
     def plan(self, job: Job, now: float | None = None) -> Job:
@@ -193,9 +273,11 @@ class JobQueue:
         job.progress = JobProgress()
         for a in assignments_for_plan(job, self.registry):
             job.progress.track(a.node_id, a.group_id, a.stage_index)
+        self._persist(job, progress=True)
 
     def record_progress(
-        self, job: Job, node_id: str, events: list[dict[str, object]]
+        self, job: Job, node_id: str, events: list[dict[str, object]],
+        at: float | None = None,
     ) -> int:
         """Fold a worker's forwarded trainer output into the job. Returns applied count.
 
@@ -204,7 +286,9 @@ class JobQueue:
         nothing, and it is terminal: a later `done` from a stage that had already
         flushed must not walk a failed job back to complete.
         """
-        applied = sum(1 for e in events if job.progress.accept(node_id, e))
+        applied = sum(1 for e in events if self._apply(job, node_id, e))
+        if applied:
+            job.last_report_at = time.monotonic() if at is None else at
         if job.state in TERMINAL:
             return applied
         if job.progress.failed:
@@ -217,18 +301,29 @@ class JobQueue:
             job.reason = "every stage reported done"
         elif job.progress.started:
             job.state = JobState.RUNNING
+        if job.state in TERMINAL:
+            self.settle(job)
+        self._persist(job, progress=True)
         return applied
 
     def _reject(self, job: Job, reason: str) -> Job:
         job.state = JobState.REJECTED
         job.reason = reason
         job.plan = None
+        self._persist(job)
         return job
 
     # ───────────────────────── lookup ─────────────────────────
 
-    def assignment_for(self, node_id: str, registry: WorkerRegistry) -> Assignment | None:
-        """The most recent planned job that gives this worker something to do."""
+    def assignment_for(
+        self, node_id: str, registry: WorkerRegistry, at: float | None = None
+    ) -> Assignment | None:
+        """The most recent planned job that gives this worker something to do.
+
+        `at` is on the monotonic clock and injectable for the same reason the
+        registry's is: a test that cannot say when something happened has to
+        wait for it to really happen.
+        """
         for job in reversed(list(self._jobs.values())):
             # RUNNING too: a stage whose trainer died can ask again and rejoin a
             # job the others are still working on. Terminal states cannot, which
@@ -237,14 +332,106 @@ class JobQueue:
                 continue
             for a in assignments_for_plan(job, registry):
                 if a.node_id == node_id:
+                    # Recorded because it makes the plan binding. A worker that
+                    # has fetched this is already loading weights, which takes
+                    # a cold minute and reports nothing, so re-planning the job
+                    # from under it would leave it computing layers no one is
+                    # sending activations to.
+                    if job.handed_out_at is None:
+                        job.handed_out_at = time.monotonic() if at is None else at
                     return a
         return None
+
+    def mark_failed(self, job: Job, reason: str) -> Job:
+        """Terminal, and recorded. The dispatcher's only write path."""
+        job.state = JobState.FAILED
+        job.reason = reason
+        self.settle(job)
+        self._persist(job, progress=True)
+        return job
+
+    @staticmethod
+    def _apply(job: Job, node_id: str, event: dict[str, object]) -> bool:
+        """One event, counted out rather than fatal if it is malformed.
+
+        The body of a progress POST is whatever a worker sent. A step with a
+        null loss or a string where a number belongs is a bug somewhere, but
+        turning it into a 500 loses the well formed events in the same batch and
+        tells the worker to retry a batch that will fail again. An unknown event
+        kind is already handled this way; a broken one is the same problem.
+
+        KeyError is not caught: a node reporting on a job it holds no stage of
+        is not malformed data, it is the wrong worker, and the endpoint answers
+        409 for it.
+        """
+        try:
+            return job.progress.accept(node_id, event)
+        except (TypeError, ValueError):
+            return False
+
+    def settle(self, job: Job, at: float | None = None) -> list[CreditEntry]:
+        """Pay out D14 credits for a finished job. Once.
+
+        A failed job settles too, for whatever its stages actually completed.
+        D14 meters completed micro-batches, and twenty of twenty-four steps is
+        twenty steps of real work regardless of how the run ended. Refusing to
+        pay for it would be metering outcomes, which is not what was decided.
+        """
+        if job.settled:
+            return []
+        entries = meter(job, at if at is not None else time.time())
+        job.settled = True
+        self._credits.extend(entries)
+        if self.store is not None:
+            for e in entries:
+                self.store.add_credit_entry(e)
+        return entries
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
 
     def all(self) -> list[Job]:
         return list(self._jobs.values())
+
+    def credit_entries(self, job_id: str | None = None) -> list[CreditEntry]:
+        if job_id is None:
+            return list(self._credits)
+        return [e for e in self._credits if e.job_id == job_id]
+
+    def balances(self) -> list[dict[str, Any]]:
+        """Net credit per node, with verified work reported separately.
+
+        Separately because they are different claims. A balance says what the
+        pool owes; the verified share says how much of it another machine
+        corroborated. Adding them together would hide exactly the number that
+        matters when someone disputes a bill.
+        """
+        acc: dict[str, dict[str, float]] = {}
+        for e in self._credits:
+            a = acc.setdefault(e.node_id, {
+                "balance": 0.0, "verified_credits": 0.0,
+                "flops": 0.0, "microbatches": 0.0, "entries": 0.0,
+            })
+            a["balance"] += e.credits
+            if e.verified:
+                a["verified_credits"] += e.credits
+            a["flops"] += e.flops
+            a["microbatches"] += e.microbatches
+            a["entries"] += 1
+        return sorted(
+            (
+                {
+                    "node_id": n,
+                    "balance": round(v["balance"], 6),
+                    "verified_credits": round(v["verified_credits"], 6),
+                    "flops": v["flops"],
+                    "microbatches": int(v["microbatches"]),
+                    "entries": int(v["entries"]),
+                }
+                for n, v in acc.items()
+            ),
+            key=lambda r: -float(r["balance"]),
+        )
 
 
 

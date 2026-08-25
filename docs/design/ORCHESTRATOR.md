@@ -390,3 +390,90 @@ used-fill makes a busy machine look like a full one. And a job with several
 data-parallel groups draws one line per group: they train on different data and
 each computes its own loss, so a single merged series would be a zigzag between
 two curves that are both fine.
+
+
+## What survives a restart, and what must not
+
+Jobs, their curves and their credits are written to SQLite as they change.
+**Workers are not, and that is not an omission.** A worker row is a claim about
+the present, and a database is the one thing that cannot check it: restoring one
+would assert that a machine is online when nothing has heard from it since before
+the restart. A real worker re-establishes itself in one heartbeat interval.
+
+The consequence worth stating plainly: **an orchestrator restart does not kill a
+running job.** The data plane is peer to peer, so stages hold sockets to each
+other and only *report* here. A run genuinely continues across the restart, and
+its next progress POST lands on a job that remembers it. If the workers really
+did die alongside the orchestrator, the dispatcher notices the silence and fails
+the job with a reason rather than leaving it `running` forever.
+
+Storage is optional. Without a database path everything behaves exactly as
+before and nothing outlives the process, which is the right shape for tests and
+for a deliberately ephemeral run.
+
+    uv run scripts/ops/orchestrator.py --db data/orchestrator.db   # the default
+    uv run scripts/ops/orchestrator.py --db :memory:               # keep nothing
+
+## The dispatcher
+
+Planning used to happen once, at submission, against whoever was online that
+second, and nothing ever looked at a job again. Two things followed, both bad: a
+job admitted on Tier 1 but planned onto a thin pool kept its thin plan after ten
+laptops joined, and a job whose stage died stayed `running` forever, because
+`running` was only ever set by a report arriving and nothing watched for one that
+did not.
+
+The loop does three things.
+
+**It plans what can now be planned.** A job D16 admitted against Tier 1 is
+re-planned as the pool grows. Not queuing in hope, which D16 forbids: the job was
+already proved to fit the anchor set, and the wider pool is acceleration.
+
+**It re-plans a job that lost a worker before anyone picked it up.** Safe exactly
+while no assignment has been fetched. Once one has, the plan is binding: that
+worker is already loading weights, which is a cold minute of reporting nothing,
+and re-planning from under it would leave it computing layers that nobody will
+send activations to. The handout is recorded for precisely this reason.
+
+**It fails a job that has gone quiet.** Not recovers. D13 puts recovery on warm
+standbys with shards already paged in and there are none, so a stage that dies
+ends the run. Saying so beats a dashboard showing `running` for a job whose
+machine went home hours ago.
+
+It does not dispatch in the push sense. Workers poll (D9), so the loop shapes
+what a poll will find rather than sending anything anywhere.
+
+## Credits (D14)
+
+D14 is a decision about incentives before it is one about arithmetic. A node that
+joins a group and leaves mid-step has **negative** value: it stalled everyone
+else in its group and forced a recovery. Per-second accrual pays exactly that.
+
+So accrual is per unit of finished work, metered in FLOPs rather than
+GPU-seconds, because a 4090-second and a 3060-second are not the same good. For a
+stage holding `L` layers over `T` tokens, one step is `6 x params(L) x T`, the
+usual 2ND forward plus 4ND backward. Parameters come from the plan that sized
+them; tokens come from the trainer, which is the only thing that knows its own
+batch size and microbatch count and now says so in its `ready` event. Nothing is
+inferred from wall clock. One credit is one PFLOP of finished work.
+
+**What "verified" means here, precisely.** D14 requires verification within a
+tolerance rather than by hashing, because Spike 2b measured honest peers on
+different CPUs producing float32 gradients differing by up to 1.49e-08, so
+hashing would flag every heterogeneous node as a cheat. That comparison needs the
+same microbatch computed twice, and nothing recomputes anything yet, so this does
+not claim it.
+
+What can be checked today is corroboration inside a pipeline group. Stages of one
+group run in lockstep, so their step counts have to agree; a stage is credited for
+the **median** of its group and marked verified only when its own claim matches
+it. A stage claiming a hundred steps beside peers that ran twenty-four is paid for
+twenty-four and marked unverified. The median rather than the minimum, so one
+crashed stage does not zero the earnings of the three that ran to the end beside
+it. That is a real check on a real lie, and it is not the same thing as verifying
+the arithmetic, so every entry says which it is and balances report verified
+credit as its own column.
+
+A failed run still settles for the steps it finished. D14 meters completed
+micro-batches, and twenty of twenty-four is twenty steps of real work however the
+run ended.

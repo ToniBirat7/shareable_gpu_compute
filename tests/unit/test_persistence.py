@@ -1,0 +1,153 @@
+"""Tests for the SQLite store and what it deliberately does not remember.
+
+The interesting cases are all about the boundary between what survives a restart
+and what must not. A job that ran is a fact about the past and has to come back.
+A worker that was online is a claim about the present, and a database is the one
+thing that cannot check it.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.scheduler.jobs import JobQueue, JobState
+from daemon.scheduler.topology import ModelProfile
+from daemon.store.sqlite import Store, plan_from_json, plan_to_json
+
+GB = 1_000_000_000
+
+
+def model(layers: int = 16, layer_gb: float = 0.2) -> ModelProfile:
+    n = int(layer_gb * GB)
+    return ModelProfile(
+        name="test-model", hidden_size=2048,
+        per_layer_bytes=tuple([n] * layers), per_layer_kv_bytes=tuple([0] * layers),
+        embedding_bytes=0, lm_head_bytes=0,
+    )
+
+
+def pool(reg: WorkerRegistry, n: int = 4, now: float = 300.0) -> WorkerRegistry:
+    ids = [f"lab{i}" for i in range(n)]
+    for i, node in enumerate(ids):
+        reg.register(
+            WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
+                         host=f"192.168.10.{10 + i}"),
+            at=0.0,
+        )
+    t = 0.0
+    while t < now:
+        t += 30.0
+        for node in ids:
+            reg.heartbeat(node, at=t)
+    for a in ids:
+        for b in ids:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    return reg
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> str:
+    return str(tmp_path / "orch.db")
+
+
+def running_job(store: Store, now: float = 300.0):
+    reg = pool(WorkerRegistry(), now=now)
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=now)
+    nodes = [s.node_id for s in job.progress.stages.values()]
+    for i, n in enumerate(nodes):
+        # Only the last stage computes a loss, exactly as the trainer does.
+        step: dict = {"event": "step", "step": 0}
+        if i == len(nodes) - 1:
+            step["loss"] = 1.5
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 2, "tokens_per_step": 1024}, step,
+        ])
+    return q, job, nodes
+
+
+# ───────────────────────── round trips ─────────────────────────
+
+
+def test_a_plan_survives_being_written_and_read_back():
+    reg = pool(WorkerRegistry())
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model()), now=300.0)
+    assert plan_from_json(plan_to_json(job.plan)) == job.plan
+
+
+def test_a_job_and_its_curve_come_back_after_a_restart(db):
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    last = nodes[-1]
+    q.record_progress(job, last, [
+        {"event": "step", "step": s, "loss": 1.0 - s * 0.1} for s in range(1, 5)
+    ])
+    store.close()
+
+    back = JobQueue(WorkerRegistry(), Store(db))
+    restored = back.get(job.job_id)
+    assert restored is not None
+    assert restored.model_name == job.model_name
+    assert restored.profile == job.profile
+    assert restored.plan == job.plan
+    assert [s.node_id for s in restored.progress.stages.values()] == \
+        [s.node_id for s in job.progress.stages.values()]
+    assert [p[1] for p in restored.progress.losses[0].points] == \
+        [p[1] for p in job.progress.losses[0].points]
+
+
+def test_a_restart_does_not_kill_a_run_that_is_still_going(db):
+    """The data plane is peer to peer. Stages talk to each other over their own
+    sockets and only report here, so a run genuinely continues across an
+    orchestrator restart and its next report must land on a job that knows it."""
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    assert job.state is JobState.RUNNING
+    store.close()
+
+    back = JobQueue(WorkerRegistry(), Store(db))
+    restored = back.get(job.job_id)
+    assert restored.state is JobState.RUNNING
+    assert back.record_progress(restored, nodes[0], [{"event": "step", "step": 9}]) == 1
+
+
+def test_workers_are_not_persisted(db):
+    """A stored worker row is a claim that a machine is present, which is the one
+    thing a database cannot check on its behalf. One heartbeat re-establishes it."""
+    store = Store(db)
+    pool(WorkerRegistry(), n=4)
+    JobQueue(WorkerRegistry(), store)
+    store.close()
+
+    reg = WorkerRegistry()
+    JobQueue(reg, Store(db))
+    assert reg.snapshot() == []
+
+
+def test_a_job_with_no_store_still_works():
+    """Persistence is optional. Without it everything behaves as before."""
+    q = JobQueue(pool(WorkerRegistry()))
+    assert q.plan(q.submit("m", model()), now=300.0).state is JobState.PLANNED
+
+
+def test_the_curve_is_stored_as_it_is_drawn_not_step_by_step(db):
+    """The live series thins itself as a run grows. Storing every step would make
+    the table the one place that disagrees with the chart everyone is reading."""
+    store = Store(db)
+    reg = pool(WorkerRegistry())
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("m", model()), now=300.0)
+    last = list(job.progress.stages.values())[-1].node_id
+    for base in range(0, 4000, 100):
+        q.record_progress(job, last, [
+            {"event": "step", "step": s, "loss": 1.0 / (s + 1)}
+            for s in range(base, base + 100)
+        ])
+    stored = store.load_jobs()[0]["losses"][0]
+    assert len(stored) == len(job.progress.losses[0].points)
+    store.close()

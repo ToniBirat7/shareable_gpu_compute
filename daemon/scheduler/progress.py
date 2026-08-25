@@ -77,6 +77,20 @@ class LossSeries:
             "points": [{"step": s, "loss": v} for s, v in self.points],
         }
 
+    @classmethod
+    def from_points(cls, points: list[tuple[int, float]]) -> LossSeries:
+        """Rebuild a curve from storage.
+
+        Replayed through `add` rather than assigned, so a series restored from a
+        long run thins itself exactly as the live one did. The stride may end up
+        coarser than it was, never finer, which is the safe direction: it can
+        only ever claim less resolution than it has.
+        """
+        series = cls()
+        for step, loss in sorted(points):
+            series.add(step, loss)
+        return series
+
 
 @dataclass
 class StageProgress:
@@ -97,6 +111,11 @@ class StageProgress:
     bytes_sent: int = 0
     bytes_received: int = 0
     error: str = ""
+    # From the `ready` event. The orchestrator meters credit in FLOPs and cannot
+    # derive these: batch size and microbatch count are the trainer's arguments,
+    # not the plan's.
+    microbatches: int = 1
+    tokens_per_step: int = 0
 
     @property
     def finished(self) -> bool:
@@ -117,6 +136,8 @@ class StageProgress:
             "bytes_sent": self.bytes_sent,
             "bytes_received": self.bytes_received,
             "error": self.error,
+            "microbatches": self.microbatches,
+            "tokens_per_step": self.tokens_per_step,
         }
 
 
@@ -126,6 +147,25 @@ class JobProgress:
 
     stages: dict[str, StageProgress] = field(default_factory=dict)
     losses: dict[int, LossSeries] = field(default_factory=dict)
+
+    @classmethod
+    def restore(
+        cls, stages: list[dict[str, Any]], losses: dict[int, list[tuple[int, float]]]
+    ) -> JobProgress:
+        """Rebuild from storage, as it was."""
+        p = cls()
+        for row in stages:
+            p.stages[row["node_id"]] = StageProgress(
+                node_id=row["node_id"], group_id=row["group_id"],
+                stage_index=row["stage_index"], state=row["state"], step=row["step"],
+                steps=row["steps"], ms=row["ms"], vram_mb=row["vram_mb"],
+                peak_vram_mb=row["peak_vram_mb"], wall_s=row["wall_s"],
+                bytes_sent=row["bytes_sent"], bytes_received=row["bytes_received"],
+                error=row["error"], microbatches=row["microbatches"],
+                tokens_per_step=row["tokens_per_step"],
+            )
+        p.losses = {g: LossSeries.from_points(pts) for g, pts in losses.items()}
+        return p
 
     def track(self, node_id: str, group_id: int, stage_index: int) -> StageProgress:
         """Register a stage the plan assigned, before it has said anything.
@@ -156,6 +196,8 @@ class JobProgress:
 
         if kind == "ready":
             sp.state = "ready"
+            sp.microbatches = int(event.get("microbatches", 1))
+            sp.tokens_per_step = int(event.get("tokens_per_step", 0))
             return True
         if kind == "connected":
             sp.state = "connected"

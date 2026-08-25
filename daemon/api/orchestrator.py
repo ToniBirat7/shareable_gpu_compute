@@ -13,9 +13,11 @@ one picks it up. That is the honest reading of a system with no dispatcher yet.
 Kept in its own router rather than added to `server.py`, which is already 3200
 lines of the inference-era surface.
 
-Everything is in-memory. One institution runs one orchestrator (D9), and a
-restart losing the worker set is recoverable in one heartbeat interval; a job
-queue that survives restarts needs the ledger, which is not built.
+Jobs, their curves and their credits are persisted when a database path is
+given, and held only in memory when it is not. **Workers are never persisted.**
+One institution runs one orchestrator (D9) and a worker is recoverable in one
+heartbeat interval, so a stored worker row would only ever be a claim that a
+machine is present when nothing has heard from it since before the restart.
 """
 
 from __future__ import annotations
@@ -27,22 +29,36 @@ from pydantic import BaseModel, Field
 
 from daemon.models.profiler import ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.scheduler.dispatch import Dispatcher
 from daemon.scheduler.jobs import Job, JobQueue, JobState, Link
 from daemon.scheduler.topology import TopologyError
+from daemon.store.sqlite import Store
 
 router = APIRouter()
 
 # One institution, one orchestrator (D9). Module level so the router can be
 # mounted without threading state through every call site.
 _registry = WorkerRegistry()
+_store: Store | None = None
 _jobs = JobQueue(_registry)
+_dispatcher = Dispatcher(_registry, _jobs)
 
 
-def reset_state() -> None:
-    """Drop all workers and jobs. For tests, and for a deliberate restart."""
-    global _registry, _jobs
+def reset_state(db_path: str | None = None) -> None:
+    """Rebuild every piece of orchestrator state.
+
+    With a path, jobs and credits are restored from it; without one, everything
+    starts empty. Tests call it with no path, which is also what makes each test
+    independent of the last.
+    """
+    global _registry, _jobs, _store, _dispatcher
+    _dispatcher.stop()
+    if _store is not None:
+        _store.close()
     _registry = WorkerRegistry()
-    _jobs = JobQueue(_registry)
+    _store = Store(db_path) if db_path else None
+    _jobs = JobQueue(_registry, _store)
+    _dispatcher = Dispatcher(_registry, _jobs)
 
 
 def get_registry() -> WorkerRegistry:
@@ -51,6 +67,29 @@ def get_registry() -> WorkerRegistry:
 
 def get_queue() -> JobQueue:
     return _jobs
+
+
+def get_dispatcher() -> Dispatcher:
+    return _dispatcher
+
+
+def start(db_path: str | None = None) -> Dispatcher:
+    """Bring the orchestrator up: restore what was stored, start watching.
+
+    Called by whatever process serves this router, and by nothing else.
+    Deliberately not run at import or inside `create_app`: the test suite builds
+    an app per test, and a background thread per test is a way to make a suite
+    flaky rather than a way to test a loop. Tests call `Dispatcher.tick()`.
+    """
+    reset_state(db_path)
+    _dispatcher.start()
+    return _dispatcher
+
+
+def stop() -> None:
+    _dispatcher.stop()
+    if _store is not None:
+        _store.close()
 
 
 # ───────────────────────── request bodies ─────────────────────────
@@ -328,6 +367,18 @@ def report_progress(job_id: str, body: ProgressBody) -> dict[str, Any]:
     }
 
 
+@router.get("/jobs/{job_id}/credits")
+def job_credits(job_id: str) -> dict[str, Any]:
+    if _jobs.get(job_id) is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    entries = _jobs.credit_entries(job_id)
+    return {
+        "job_id": job_id,
+        "settled": bool(entries),
+        "entries": [e.as_json() for e in entries],
+    }
+
+
 @router.get("/jobs")
 def list_jobs() -> dict[str, Any]:
     jobs = _jobs.all()
@@ -340,3 +391,70 @@ def get_job(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     return _job_json(job)
+
+
+# ───────────────────────── credits (D14) ─────────────────────────
+
+
+@router.get("/credits")
+def credits() -> dict[str, Any]:
+    """Net credit per node, with the verified share reported separately.
+
+    Separately because they answer different questions. The balance is what the
+    pool owes; the verified share is how much of it another machine corroborated.
+    Summing them would hide the one number that matters in a dispute.
+    """
+    rows = _jobs.balances()
+    return {
+        "nodes": len(rows),
+        # Summed from the entries, not from the rows above: those are rounded for
+        # reading, and summing them produced a net of 1e-06 on a ledger that
+        # balanced exactly. The claim this number makes is that every job debited
+        # its submitter what it credited the pool, so it has to be the real sum.
+        "net": round(sum(e.credits for e in _jobs.credit_entries()), 9),
+        "balances": rows,
+    }
+
+
+@router.get("/credits/{node_id}")
+def credits_for(node_id: str) -> dict[str, Any]:
+    entries = [e for e in _jobs.credit_entries() if e.node_id == node_id]
+    row = next((r for r in _jobs.balances() if r["node_id"] == node_id), None)
+    return {
+        "node_id": node_id,
+        "balance": row["balance"] if row else 0.0,
+        "verified_credits": row["verified_credits"] if row else 0.0,
+        "entries": [e.as_json() for e in entries],
+    }
+
+
+# ───────────────────────── the dispatcher ─────────────────────────
+
+
+@router.get("/dispatcher")
+def dispatcher_status() -> dict[str, Any]:
+    """What the watching loop is doing, so a stuck one is visible."""
+    r = _dispatcher.last_report
+    return {
+        "running": _dispatcher._thread is not None,  # noqa: SLF001 - its own module
+        "interval_s": _dispatcher.interval_s,
+        "stall_after_s": _dispatcher.stall_after_s,
+        "start_within_s": _dispatcher.start_within_s,
+        "ticks": _dispatcher.ticks,
+        "last": {
+            "planned": r.planned,
+            "replanned": r.replanned,
+            "failed": [{"job_id": j, "reason": why} for j, why in r.failed],
+        },
+    }
+
+
+@router.post("/dispatcher/tick")
+def dispatcher_tick() -> dict[str, Any]:
+    """Run one pass now. For operators and for tests; the loop runs anyway."""
+    r = _dispatcher.tick()
+    return {
+        "planned": r.planned,
+        "replanned": r.replanned,
+        "failed": [{"job_id": j, "reason": why} for j, why in r.failed],
+    }
