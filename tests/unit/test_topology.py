@@ -60,9 +60,35 @@ def test_every_layer_assigned_exactly_once():
 
 
 def test_stage_count_respects_d6_preference():
+    """D6's 4-to-6 is a ceiling, not a range.
+
+    It used to be read as both, and `max(p_min, 4)` forced pipelines deeper than
+    they needed to be. D6's revision says the opposite in as many words: prefer
+    shorter pipelines and recover scale through more data-parallel groups.
+    """
     peers = pool(8)
     plan = solve(peers, fast_links(peers), uniform_model(24, 0.2))
-    assert PREFERRED_STAGES_MAX >= plan.stages_per_group >= 4
+    assert plan.stages_per_group <= PREFERRED_STAGES_MAX
+
+
+def test_a_model_that_fits_on_one_machine_is_not_split():
+    """Every stage past the first buys a boundary transfer nobody wanted, and
+    Spike 1 measured those at 1.78 to 3.99 s against 4.10 s of compute. A pool
+    of three was refusing a 4.40 GB model that fits on one 12 GB card."""
+    peers = [Peer("big", 1, 12.4, 30.0), Peer("a", 2, 6.1, 12.7), Peer("b", 2, 6.1, 12.7)]
+    plan = solve(peers, fast_links(peers), uniform_model(36, 0.12))
+    assert plan.stages_per_group == 1
+    only = plan.groups[0].stages[0]
+    assert (only.layer_start, only.layer_end) == (0, 36)
+    assert only.holds_embedding and only.holds_head
+
+
+def test_more_machines_become_more_groups_not_a_deeper_pipeline():
+    """The other half of D6's revision: scale comes from G, never from P."""
+    small = solve(pool(4, vram=8.0), fast_links(pool(4, vram=8.0)), uniform_model(16, 0.9))
+    big = solve(pool(8, vram=8.0), fast_links(pool(8, vram=8.0)), uniform_model(16, 0.9))
+    assert big.stages_per_group == small.stages_per_group
+    assert big.num_groups > small.num_groups
 
 
 def test_embedding_and_head_land_on_first_and_last_stages():
@@ -99,7 +125,11 @@ def test_memory_weighted_assignment_favours_larger_peers():
         Peer("small_b", 1, 3.0, 8.0),
         Peer("small_c", 1, 3.0, 8.0),
     ]
-    plan = solve(peers, fast_links(peers), uniform_model(24, 0.2))
+    # Sized to land between the two: too big for `big` alone, so the model is
+    # actually split and the weighting is observable, and small enough that the
+    # pool can hold it. With the stage floor gone, a model that fits on one
+    # machine is put on one machine and there is nothing to weigh.
+    plan = solve(peers, fast_links(peers), uniform_model(24, 0.55))
     layers = {s.node_id: s.num_layers for s in plan.groups[0].stages}
     assert layers["big"] > layers["small_a"], "a peer with 4x the VRAM should hold more layers"
 
@@ -168,26 +198,54 @@ def test_submitter_keeps_the_first_k_layers():
 
 @pytest.mark.parametrize("layers", [16, 24, 30, 36])
 @pytest.mark.parametrize("k", [1, 2, 4, 7, 8])
-def test_pinning_never_loses_layers(layers, k):
+# 0.2 GB a layer fits on one machine; 0.6 does not and forces a split. 0.6 is
+# also the heaviest that lets the largest pin here, 8 layers, still fit on the
+# 7.5 GB a peer has usable: pinning more than a machine can hold is a legitimate
+# refusal and not what this test is about.
+@pytest.mark.parametrize("layer_gb", [0.2, 0.6])
+def test_pinning_never_loses_layers(layers, k, layer_gb):
     """Regression: pinning fewer layers than the submitter's share dropped them.
 
     `shares[0]` was lowered to `k` and nothing took up the slack, so a 36-layer
     model planned onto 30 layers and the last six were never executed. The plan
     looked valid, the run would have produced wrong gradients, and nothing would
-    have raised. This is the check that was missing: the earlier test only
-    inspected the first stage.
+    have raised.
+
+    Both regimes, because the stage count is no longer floored: one layer weight
+    fits on a single machine and the other does not, and the invariant has to
+    hold either way.
     """
     peers = pool(4, vram=8.0)
     plan = solve(
-        peers, fast_links(peers), uniform_model(layers, 0.2),
+        peers, fast_links(peers), uniform_model(layers, layer_gb),
         submitter_id="n2", pinned_first_k=k,
     )
+    stages = plan.groups[0].stages
     covered: list[int] = []
-    for stage in plan.groups[0].stages:
+    for stage in stages:
         assert stage.num_layers >= 1, "a stage with no layers is not a stage"
         covered.extend(range(stage.layer_start, stage.layer_end))
     assert covered == list(range(layers))
-    assert plan.groups[0].stages[0].num_layers == k
+
+    # D12 asks that layers 0..k sit on the submitter. Holding *more* than that
+    # is not a violation, and a single stage holds all of them.
+    assert stages[0].num_layers >= k
+    if len(stages) > 1:
+        assert stages[0].num_layers == k
+
+
+def test_a_single_stage_satisfies_the_privacy_pin_by_holding_everything():
+    """D12 keeps raw-adjacent activations on the submitter's machine. With one
+    stage they never leave any machine, so the pin is satisfied rather than
+    impossible. This used to raise."""
+    peers = [Peer("big", 1, 12.4, 30.0)]
+    plan = solve(
+        peers, fast_links(peers), uniform_model(24, 0.2),
+        submitter_id="big", pinned_first_k=4,
+    )
+    only = plan.groups[0].stages[0]
+    assert only.node_id == "big"
+    assert (only.layer_start, only.layer_end) == (0, 24)
 
 
 def test_pinning_more_layers_than_exist_is_refused():

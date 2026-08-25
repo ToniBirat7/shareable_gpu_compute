@@ -16,6 +16,20 @@ import pytest
 
 CONFIGS = Path(__file__).resolve().parents[1] / "fixtures" / "configs"
 
+# The model these tests plan.
+#
+# It has to be one that genuinely needs several machines. SmolLM2-135M is
+# 0.32 GB at bfloat16 and now lands on a single 8 GB card, which is the right
+# answer for a 135M model and no use at all for testing what happens *between*
+# stages: links, listeners and diallers, per-stage assignment, adapter shards.
+#
+# Qwen3-8B at bfloat16 is 16.7 GB across 36 layers, so four 8 GB machines split
+# it three ways. Before the pipeline floor was removed, every plan was four
+# stages whatever the model, and the model's size did not matter here.
+SPLIT_SLUG = "qwen3-8b"
+SPLIT_NAME = "Qwen3-8B"
+SPLIT_LAYERS = 36
+
 
 @pytest.fixture(autouse=True)
 def _clean_state(monkeypatch):
@@ -51,6 +65,23 @@ async def enrol(client, node_id: str, tier: int, vram: float = 8.0):
         "node_id": node_id, "tier": tier, "vram_free_gb": vram,
         "vram_total_gb": vram, "tflops": 12.7, "gpu_name": "RTX 3060",
     })
+
+
+async def assigned_stages(client, ids):
+    """The machines that actually got a stage, in pipeline order.
+
+    Not every machine in the pool does. The solver uses the fewest stages that
+    fit and recovers scale through data-parallel groups (D6), so a pool of four
+    running a three-stage plan leaves one spare. Asking every registered node
+    for an assignment and expecting one is a question about the old floor, not
+    about the surface.
+    """
+    out = []
+    for n in ids:
+        a = (await client.get(f"/api/v1/workers/{n}/assignment")).json()
+        if a["assigned"]:
+            out.append(a)
+    return sorted(out, key=lambda a: a["stage_index"])
 
 
 async def mesh(client, ids, mb_s: float = 25.0):
@@ -128,17 +159,17 @@ async def test_a_job_is_planned_across_the_lab_machines(client):
     await mesh(client, ids)
 
     r = await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["state"] == "planned"
-    assert body["layers"] == 30
+    assert body["layers"] == SPLIT_LAYERS
     plan = body["plan"]
     covered = []
     for stage in plan["assignments"][0]["stages"]:
         covered.extend(range(*stage["layers"]))
-    assert covered == list(range(30)), "every layer assigned exactly once"
+    assert covered == list(range(SPLIT_LAYERS)), "every layer assigned exactly once"
     assert plan["slowest_boundary_seconds"] is not None
 
 
@@ -149,7 +180,7 @@ async def test_a_job_with_no_lab_machine_online_is_refused(client):
     await mesh(client, [f"lap{i}" for i in range(4)])
 
     r = await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
     })
     assert r.status_code == 409
     assert "Tier 1" in r.json()["detail"]["job"]["reason"]
@@ -184,7 +215,7 @@ async def test_a_plan_over_unmeasured_links_reports_no_boundary_time(client):
     for i in range(4):
         await enrol(client, f"lab{i}", 1, vram=8.0)
     r = await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })
     body = r.json()
     assert body["plan"]["slowest_boundary_seconds"] is None
@@ -197,7 +228,7 @@ async def test_a_submitted_job_can_be_fetched_and_listed(client):
         await enrol(client, n, 1)
     await mesh(client, ids)
     job_id = (await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })).json()["job_id"]
 
     assert (await client.get(f"/api/v1/jobs/{job_id}")).json()["job_id"] == job_id
@@ -212,7 +243,7 @@ async def test_the_submitter_keeps_the_first_layers_when_asked(client):
         await enrol(client, n, 1)
     await mesh(client, ids)
     body = (await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
         "dtype": "bfloat16", "submitter_id": "lab2", "pinned_first_k": 4,
     })).json()
     first = body["plan"]["assignments"][0]["stages"][0]
@@ -253,26 +284,27 @@ async def test_a_registered_worker_with_no_job_is_simply_unassigned(client):
 async def test_after_planning_each_worker_can_fetch_its_own_stage(client):
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })
+    stages = await assigned_stages(client, ids)
     covered: list[int] = []
-    for node in ids:
-        a = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
-        assert a["assigned"] is True
+    for a in stages:
         covered.extend(range(a["layer_start"], a["layer_end"]))
-    assert sorted(covered) == list(range(30)), "the stages must tile the model"
+    assert sorted(covered) == list(range(SPLIT_LAYERS)), "the stages must tile the model"
+    # A shallower plan than the pool is deep leaves machines over, and they are
+    # told so plainly rather than handed an empty assignment.
+    spare = [n for n in ids if n not in {a["node_id"] for a in stages}]
+    for n in spare:
+        assert (await client.get(f"/api/v1/workers/{n}/assignment")).json()["assigned"] is False
 
 
 async def test_each_link_has_one_listener_and_one_dialler(client):
     """Two listeners and nobody connects; none and both block on a read."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })
-    stages = sorted(
-        [(await client.get(f"/api/v1/workers/{n}/assignment")).json() for n in ids],
-        key=lambda a: a["stage_index"],
-    )
+    stages = await assigned_stages(client, ids)
     assert stages[0]["upstream"] is None
     assert stages[-1]["downstream"] is None
     for j in range(len(stages) - 1):
@@ -290,9 +322,9 @@ async def test_a_dialler_is_given_the_registered_address(client):
     those differ and the wrong one is unreachable."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })
-    stages = [(await client.get(f"/api/v1/workers/{n}/assignment")).json() for n in ids]
+    stages = await assigned_stages(client, ids)
     dials = [
         e["dial"] for a in stages for e in (a["upstream"], a["downstream"])
         if e is not None and e["dial"] is not None
@@ -305,10 +337,9 @@ async def test_a_node_with_two_links_is_given_two_distinct_ports(client):
     """Otherwise its second bind fails with the port already in use."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })
-    for n in ids:
-        a = (await client.get(f"/api/v1/workers/{n}/assignment")).json()
+    for a in await assigned_stages(client, ids):
         ports = [
             e["listen_port"] for e in (a["upstream"], a["downstream"])
             if e is not None and e["listen_port"] is not None
@@ -320,10 +351,9 @@ async def test_the_dtype_a_job_was_planned_at_is_handed_to_the_worker(client):
     """Otherwise a stage loads a precision the planner never sized for."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })
-    for n in ids:
-        a = (await client.get(f"/api/v1/workers/{n}/assignment")).json()
+    for a in await assigned_stages(client, ids):
         assert a["dtype"] == "bfloat16"
 
 
@@ -334,7 +364,7 @@ async def planned(client, dtype: str = "bfloat16"):
     """A job planned across four lab machines, and the nodes holding its stages."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": dtype,
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": dtype,
     })).json()
     nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
     return job["job_id"], nodes
@@ -463,7 +493,7 @@ async def finished(client, submitter: str = "lab0", steps: int = 24):
     """A job every stage has reported done, so it has settled."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
         "dtype": "bfloat16", "submitter_id": submitter,
     })).json()
     nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
@@ -530,7 +560,7 @@ async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
     the same batch and tells the worker to retry a batch that will fail again."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
     })).json()
     node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
     r = await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
@@ -578,7 +608,7 @@ async def planned_with_store(client, tmp_path):
     reset_state(str(tmp_path / "orch.db"))
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
     })).json()
     spans = {
         s["node_id"]: range(s["layers"][0], s["layers"][1])
@@ -603,7 +633,7 @@ async def test_the_stages_shards_become_one_downloadable_adapter(client, tmp_pat
 
     from daemon.models.adapter import read
     tensors, _ = read(r.content)
-    assert {t.layer for t in tensors} == set(range(30))
+    assert {t.layer for t in tensors} == set(range(SPLIT_LAYERS))
 
 
 async def test_a_partial_adapter_is_refused_rather_than_served(client, tmp_path):
@@ -647,7 +677,7 @@ async def test_the_config_is_peft_s_so_the_pair_loads_anywhere(client, tmp_path)
     cfg = (await client.get(f"/api/v1/jobs/{job_id}/adapter/config")).json()
     assert cfg["peft_type"] == "LORA"
     assert (cfg["r"], cfg["lora_alpha"]) == (16, 32)
-    assert cfg["base_model_name_or_path"] == "SmolLM2-135M"
+    assert cfg["base_model_name_or_path"] == SPLIT_NAME
 
 
 async def test_a_node_that_holds_no_stage_cannot_upload(client, tmp_path):
@@ -677,7 +707,7 @@ async def test_an_orchestrator_with_no_store_refuses_the_upload(client):
     download that will never work."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
     })).json()
     node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
     r = await client.post(

@@ -20,7 +20,14 @@ from daemon.store.sqlite import Store, plan_from_json, plan_to_json
 GB = 1_000_000_000
 
 
-def model(layers: int = 16, layer_gb: float = 0.2) -> ModelProfile:
+def model(layers: int = 16, layer_gb: float = 1.8) -> ModelProfile:
+    """Heavy enough to need every stage of a four-machine pool.
+
+    16 x 1.8 GB is 28.8 GB against 30 GB of usable VRAM across four 8 GB peers.
+    The weight used not to matter: the solver floored every plan at four stages
+    whatever the model. Now the size is what decides the depth, and everything
+    in this file is about behaviour across several stages.
+    """
     n = int(layer_gb * GB)
     return ModelProfile(
         name="test-model", hidden_size=2048,

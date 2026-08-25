@@ -30,7 +30,19 @@ from dataclasses import dataclass, field
 
 # D6, revised after Spike 1. Deeper pipelines add hops that no longer hide
 # behind compute now that the margin is 1-2x rather than 6x.
-PREFERRED_STAGES_MIN = 4
+#
+# There is deliberately no minimum. There used to be, `max(p_min, 4)`, which
+# read D6's "target 4-6 stages per group" as a floor and so forced pipelines
+# *deeper* than they needed to be. D6's revision asks for the opposite in as
+# many words: "prefer shorter pipelines, and recover scale through more
+# data-parallel groups." Pipeline depth is how a model that does not fit is made
+# to fit. It is not a way to go faster, and every stage past the first buys a
+# boundary transfer nobody wanted.
+#
+# The floor was invisible while every machine was a 6 GB laptop and everything
+# interesting needed four of them. A 12 GB card joined and Qwen3-8B at nf4,
+# 4.40 GB, which fits on that card alone, was refused for wanting four stages
+# from a pool of three.
 PREFERRED_STAGES_MAX = 6
 TIER_LAB = 1
 TIER_LAPTOP = 2
@@ -193,38 +205,49 @@ def _assign_layers(
     if pinned_first_k > 0:
         if pinned_first_k > n:
             raise TopologyError(f"pinned_first_k={pinned_first_k} exceeds {n} layers")
-        deficit = pinned_first_k - shares[0]
+        # The submitter takes exactly its pinned prefix and the rest is shared
+        # out again, by capacity, over everyone else. One rule for both
+        # directions: it does not matter whether the pin is larger or smaller
+        # than the memory-weighted share it replaces.
+        #
+        # It used to be two branches, and the smaller-than-share one handed the
+        # surplus round-robin starting at stage 1, which ignored capacity
+        # entirely and reliably overloaded that stage. The four-stage floor hid
+        # it by leaving more stages to spread across.
+        rest = list(range(1, len(shares)))
+        remaining = n - pinned_first_k
+        if remaining < len(rest):
+            raise TopologyError(
+                f"cannot pin {pinned_first_k} layers to the submitter without "
+                f"starving the remaining {len(rest)} stages"
+            )
         shares[0] = pinned_first_k
-        if deficit > 0:
-            # The submitter wants more than its memory-weighted share. Take from
-            # the tail, never below one layer per stage.
-            i = len(shares) - 1
-            while deficit > 0 and i > 0:
-                take = min(deficit, shares[i] - 1)
-                shares[i] -= take
-                deficit -= take
-                i -= 1
-            if deficit > 0:
-                raise TopologyError(
-                    f"cannot pin {pinned_first_k} layers to the submitter without "
-                    f"starving the remaining {len(shares) - 1} stages"
-                )
-        elif deficit < 0:
-            # The submitter wants *fewer* layers than its share. Those layers
-            # have to go somewhere. They used to be dropped: shares[0] shrank
-            # and nothing took up the slack, so a 36-layer model planned onto
-            # 30 layers and the last six were silently never executed. Wrong
-            # gradients, no error.
-            surplus = -deficit
-            if len(shares) == 1:
-                raise TopologyError(
-                    f"cannot pin only {pinned_first_k} of {n} layers with a single stage"
-                )
-            i = 1
-            while surplus > 0:
-                shares[i] += 1
-                surplus -= 1
-                i = i + 1 if i + 1 < len(shares) else 1
+        if rest:
+            rest_cap = sum(capacity[i] for i in rest)
+            if rest_cap <= 0:
+                raise TopologyError("no usable VRAM outside the submitter's stage")
+            for i in rest:
+                shares[i] = max(int(remaining * capacity[i] / rest_cap), 1)
+            # Rounding leaves the total off by a layer or two either way. Correct
+            # it against the stage that can best afford to move, so the fix does
+            # not undo the weighting it is fixing.
+            while sum(shares) > n:
+                # Take from whichever stage is carrying most relative to what it
+                # can hold, never below one layer: a stage with no layers is not
+                # a stage.
+                movable = [j for j in rest if shares[j] > 1]
+                if not movable:
+                    break
+                shares[max(movable, key=lambda j: shares[j] / capacity[j])] -= 1
+            while sum(shares) < n:
+                shares[min(rest, key=lambda j: shares[j] / capacity[j])] += 1
+        else:
+            # One stage holds every layer, so it holds layers 0..k as well. D12
+            # asks that raw-adjacent activations never leave the submitter's
+            # machine; with a single stage they never leave any machine at all.
+            # The pin is satisfied, not violated. This used to raise, and was
+            # unreachable while the solver forced four stages.
+            shares[0] = n
 
     # Every layer must be assigned exactly once. This is the invariant the
     # pinning arithmetic broke, so it is checked rather than assumed.
@@ -294,6 +317,76 @@ def _order_by_link(
     return best_order
 
 
+def _build_groups(
+    peers: list[Peer],
+    links: dict[tuple[str, str], float],
+    model: ModelProfile,
+    lab: list[Peer],
+    *,
+    stages_per_group: int,
+    max_groups: int | None,
+    submitter_id: str | None,
+    pinned_first_k: int,
+) -> tuple[list[Group], int, list[str]]:
+    """One candidate arrangement at a fixed pipeline depth, or a refusal.
+
+    Split out of `solve` so a depth that does not work can be discarded and the
+    next one tried, rather than ending the whole attempt.
+    """
+    notes: list[str] = []
+    n_groups = len(peers) // stages_per_group
+    if max_groups is not None:
+        n_groups = min(n_groups, max_groups)
+    if n_groups < 1:
+        raise TopologyError("not enough peers to form even one group")
+    if lab and n_groups > len(lab):
+        n_groups = len(lab)
+        notes.append(
+            f"limited to {n_groups} group(s) so each is anchored by a Tier 1 "
+            f"machine (D16); more groups would depend on volunteers alone"
+        )
+
+    # Anchor each group with a lab machine, then fill by capability so no group
+    # is systematically starved.
+    laptops = sorted(
+        (p for p in peers if p.tier != TIER_LAB),
+        key=lambda p: (p.usable_gb, p.tflops),
+        reverse=True,
+    )
+    lab_sorted = sorted(lab, key=lambda p: (p.usable_gb, p.tflops), reverse=True)
+
+    buckets: list[list[Peer]] = [[] for _ in range(n_groups)]
+    for g in range(n_groups):
+        if g < len(lab_sorted):
+            buckets[g].append(lab_sorted[g])
+    spare = lab_sorted[n_groups:] + laptops
+    gi = 0
+    while spare and any(len(b) < stages_per_group for b in buckets):
+        if len(buckets[gi % n_groups]) < stages_per_group:
+            buckets[gi % n_groups].append(spare.pop(0))
+        gi += 1
+
+    groups: list[Group] = []
+    for g, members in enumerate(buckets):
+        if len(members) < stages_per_group:
+            raise TopologyError(
+                f"group {g} has {len(members)} of {stages_per_group} stages"
+            )
+        ordered = _order_by_link(members, links)
+        if submitter_id is not None and pinned_first_k > 0:
+            sub = next((p for p in ordered if p.node_id == submitter_id), None)
+            if sub is not None:
+                ordered.remove(sub)
+                ordered.insert(0, sub)
+        stages = _assign_layers(model, ordered, pinned_first_k if g == 0 else 0)
+        hops = [
+            links.get((a.node_id, b.node_id), 0.0)
+            for a, b in zip(ordered, ordered[1:], strict=False)
+        ]
+        groups.append(Group(g, stages, min(hops) if hops else 0.0))
+    return groups, n_groups, notes
+
+
 def solve(
     peers: list[Peer],
     links: dict[tuple[str, str], float],
@@ -321,70 +414,50 @@ def solve(
             "being simultaneously present, which D16 exists to avoid"
         )
 
+    # The fewest stages that fit, and no more. See PREFERRED_STAGES_MAX above
+    # for why there is no floor.
     p_min = _min_stages(model, peers)
-    stages_per_group = max(p_min, PREFERRED_STAGES_MIN)
-    if stages_per_group > PREFERRED_STAGES_MAX:
-        warnings.append(
-            f"{stages_per_group} stages needed to fit {model.name}, above the "
-            f"D6 preference of {PREFERRED_STAGES_MAX}; each extra hop costs "
-            f"transfer time that no longer hides behind compute"
-        )
-    if stages_per_group > len(peers):
+    if p_min > len(peers):
         raise TopologyError(
-            f"{model.name} needs {stages_per_group} stages but only "
+            f"{model.name} needs {p_min} stages but only "
             f"{len(peers)} peers are available"
         )
 
-    n_groups = len(peers) // stages_per_group
-    if max_groups is not None:
-        n_groups = min(n_groups, max_groups)
-    if n_groups < 1:
-        raise TopologyError("not enough peers to form even one group")
-    if lab and n_groups > len(lab):
-        n_groups = len(lab)
-        warnings.append(
-            f"limited to {n_groups} group(s) so each is anchored by a Tier 1 "
-            f"machine (D16); more groups would depend on volunteers alone"
-        )
-
-    # Anchor each group with a lab machine, then fill by capability so no group
-    # is systematically starved.
-    laptops = sorted(
-        (p for p in peers if p.tier != TIER_LAB),
-        key=lambda p: (p.usable_gb, p.tflops),
-        reverse=True,
-    )
-    lab_sorted = sorted(lab, key=lambda p: (p.usable_gb, p.tflops), reverse=True)
-
-    buckets: list[list[Peer]] = [[] for _ in range(n_groups)]
-    for g in range(n_groups):
-        if g < len(lab_sorted):
-            buckets[g].append(lab_sorted[g])
-    pool = lab_sorted[n_groups:] + laptops
-    gi = 0
-    while pool and any(len(b) < stages_per_group for b in buckets):
-        if len(buckets[gi % n_groups]) < stages_per_group:
-            buckets[gi % n_groups].append(pool.pop(0))
-        gi += 1
-
-    groups: list[Group] = []
-    for g, members in enumerate(buckets):
-        if len(members) < stages_per_group:
-            raise TopologyError(
-                f"group {g} has {len(members)} of {stages_per_group} stages"
+    # `_min_stages` answers "how few stages could hold this model" and cannot
+    # answer "how few stages can hold it *given the pin*". Pinning skews the
+    # distribution: eight layers held on the submitter can leave the next stage
+    # with more than it can carry, at a stage count that would have been fine
+    # for an even split. So the minimum is a starting point and the loop tries
+    # deeper pipelines rather than giving up on the first refusal.
+    last_error: TopologyError | None = None
+    for stages_per_group in range(p_min, len(peers) + 1):
+        try:
+            groups, n_groups, group_notes = _build_groups(
+                peers, links, model, lab,
+                stages_per_group=stages_per_group,
+                max_groups=max_groups,
+                submitter_id=submitter_id,
+                pinned_first_k=pinned_first_k,
             )
-        ordered = _order_by_link(members, links)
-        if submitter_id is not None and pinned_first_k > 0:
-            sub = next((p for p in ordered if p.node_id == submitter_id), None)
-            if sub is not None:
-                ordered.remove(sub)
-                ordered.insert(0, sub)
-        stages = _assign_layers(model, ordered, pinned_first_k if g == 0 else 0)
-        hops = [
-            links.get((a.node_id, b.node_id), 0.0)
-            for a, b in zip(ordered, ordered[1:], strict=False)
-        ]
-        groups.append(Group(g, stages, min(hops) if hops else 0.0))
+        except TopologyError as exc:
+            last_error = exc
+            continue
+        warnings.extend(group_notes)
+        if stages_per_group > p_min:
+            warnings.append(
+                f"{stages_per_group} stages rather than the {p_min} the model "
+                f"needs, because pinning {pinned_first_k} layers to the "
+                f"submitter does not fit any shallower arrangement"
+            )
+        if stages_per_group > PREFERRED_STAGES_MAX:
+            warnings.append(
+                f"{stages_per_group} stages needed to fit {model.name}, above the "
+                f"D6 preference of {PREFERRED_STAGES_MAX}; each extra hop costs "
+                f"transfer time that no longer hides behind compute"
+            )
+        break
+    else:
+        raise last_error or TopologyError("no arrangement of these peers fits")
 
     assigned = {s.node_id for grp in groups for s in grp.stages}
     unassigned = tuple(p.node_id for p in peers if p.node_id not in assigned)

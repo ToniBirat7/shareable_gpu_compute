@@ -23,7 +23,10 @@ from daemon.scheduler.topology import ModelProfile
 GB = 1_000_000_000
 
 
-def model(layers: int = 16, layer_gb: float = 0.2, hidden: int = 2048) -> ModelProfile:
+def model(layers: int = 16, layer_gb: float = 1.8, hidden: int = 2048) -> ModelProfile:
+    """Heavy enough to need every stage of a four-machine pool. See the note in
+    tests/unit/test_dispatch.py: the solver no longer floors pipeline depth, so
+    a model's weight is what decides how many stages it gets."""
     n = int(layer_gb * GB)
     return ModelProfile(
         name="test-model",

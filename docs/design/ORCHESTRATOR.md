@@ -167,6 +167,54 @@ Runs still ended correct, because the `done` event carries the whole curve, and
 that is precisely why no test caught it. Live, it was half a minute of a
 dashboard showing nothing for a job that had been training the whole time.
 
+## The pipeline depth floor, removed
+
+The solver computed `stages_per_group = max(p_min, 4)`, reading D6's "target 4-6
+stages per group" as a range. D6's revision after Spike 1 says the opposite in as
+many words: **"prefer shorter pipelines, and recover scale through more
+data-parallel groups."** Pipeline depth is how a model that does not fit is made
+to fit. It is not a way to go faster, and every stage past the first buys a
+boundary transfer that Spike 1 measured at 1.78 to 3.99 s against 4.10 s of
+compute.
+
+The floor was invisible while every machine in the pool was a 6 GB laptop and
+everything interesting needed four of them. A 12 GB card joined, and Qwen3-8B at
+nf4 - 4.40 GB, which fits on that card alone - was refused for wanting four
+stages from a pool of three.
+
+The same pool now:
+
+| model | precision | size | plan |
+|---|---|---|---|
+| SmolLM2-135M | bfloat16 | 0.32 GB | 1G x 1P, all 30 layers on the 12 GB card |
+| Qwen3-8B | nf4 | 4.40 GB | 1G x 1P, all 36 layers on the 12 GB card |
+| Qwen3-8B | bfloat16 | 16.68 GB | 1G x 3P, 19 / 9 / 8 layers |
+| Mixtral-8x7B | nf4 | 23.62 GB | refused: the pool offers 21.60 GB |
+
+The three-stage split is the memory weighting doing its job: 19, 9 and 8 layers
+against 11.4, 5.1 and 5.1 GB of usable VRAM.
+
+### Three things this exposed underneath it
+
+**A single stage could not satisfy the privacy pin.** D12 keeps layers 0..k on
+the submitter's machine, and pinning fewer layers than a stage's share used to
+raise `cannot pin only k of n layers with a single stage`. With one stage the
+layers never leave any machine, so the pin is satisfied rather than impossible.
+Unreachable while the floor stood.
+
+**Surplus from a pin was redistributed round-robin, ignoring capacity.** When the
+submitter was pinned to fewer layers than its share, the remainder was handed out
+starting at stage 1 and cycling, which reliably overloaded that stage. It is
+distributed by capacity now, in one branch that covers both directions rather
+than two that covered one each. The floor hid it by leaving more stages to spread
+across.
+
+**The stage count ignored the pin.** `_min_stages` answers "how few stages could
+hold this model" and cannot answer "how few given that k layers are nailed to the
+first one". A pin skews the distribution, so an arrangement that is fine for an
+even split can overflow the second stage. `solve` now tries deeper pipelines
+rather than giving up on the first refusal, and says in a warning when it had to.
+
 ## A naming trap, fixed
 
 `Group.slowest_link_mbps` was megabytes per second, while "mbps" conventionally
