@@ -45,6 +45,7 @@ graph TD
     S5["spikes/SPIKE5<br/>real-weight slicing"]
     S6["spikes/SPIKE6<br/>distributed LoRA"]
     S7["spikes/SPIKE7<br/>MoE slicing"]
+    S8["spikes/SPIKE8<br/>tolerance calibration"]
 
     REQ --> DEC
     FEAS --> DEC
@@ -61,6 +62,7 @@ graph TD
     S2 -.revised D14.-> DEC
     S3 -.revised D4.-> DEC
     ARCH --> S7
+    S8 -.calibrated D14.-> DEC
     S4 --> PIPE
     S5 --> PIPE
     S6 --> PIPE
@@ -112,6 +114,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | [`SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md) | 19/19 on real weights; the true boundary contract | fixed `runner.py`, which could never have worked |
 | [`SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) | two machines, two GPUs, `max diff 0.000e+00` | the first real distributed training run |
 | [`SPIKE7_RESULTS.md`](spikes/SPIKE7_RESULTS.md) | Mixtral-8x7B plans onto six 6 GB laptops | whether MoE needs expert parallelism, and why it does not |
+| [`SPIKE8_RESULTS.md`](spikes/SPIKE8_RESULTS.md) | CPU vs CUDA diverges 144x more than CPU vs CPU | what D14's verification tolerance actually has to be |
 
 ### `reference/` - operating the existing Python daemon
 

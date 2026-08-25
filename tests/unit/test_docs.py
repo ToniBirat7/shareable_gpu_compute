@@ -138,10 +138,14 @@ def test_every_spike_result_says_how_to_reproduce_it():
     """A measurement nobody can reproduce is an anecdote.
 
     Most spikes are a Python program under `scripts/spikes/`. Spike 3 is not:
-    its subject is the Rust supervisor, so it points at `worker/` instead. The
-    requirement is a reproduction path, not a particular language.
+    its subject is the Rust supervisor, so it points at `worker/` instead.
+    Spike 8 is not either: its subject is a calibration that has to be re-run on
+    every new piece of hardware, so the program lives with the other operational
+    tools rather than with the one-off experiments. The requirement is a
+    reproduction path, not a particular language or a particular directory.
     """
     scripts = {p.name for p in (REPO / "scripts" / "spikes").glob("*.py")}
+    ops = {p.name for p in (REPO / "scripts" / "ops").glob("*.py")}
     missing = []
     for doc in sorted((DOCS / "spikes").glob("SPIKE*_RESULTS.md")):
         n = doc.name.split("_")[0].removeprefix("SPIKE").lower()
@@ -150,8 +154,12 @@ def test_every_spike_result_says_how_to_reproduce_it():
         text = doc.read_text()
         if "cargo" in text or "dscp-worker" in text or "worker/" in text:
             continue
+        # A named tool that actually exists counts. A named tool that does not
+        # is worse than nothing: it reads as reproducible and is not.
+        if any(f"scripts/ops/{name}" in text for name in ops):
+            continue
         missing.append(doc.name)
     assert not missing, (
-        f"results with no reproduction path: {missing}. Name the script under "
-        f"scripts/spikes/, or the binary that produced them."
+        f"results with no reproduction path: {missing}. Name a script that "
+        f"exists under scripts/, or the binary that produced them."
     )
