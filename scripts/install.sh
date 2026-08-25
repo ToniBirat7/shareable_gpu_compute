@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install dscp-worker on a machine that is going to lend its GPU.
 #
-#   curl -sSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
 #
 # What it does, in full: downloads one static binary, puts it in ~/.local/bin,
 # and creates ~/.dscp. It does not touch anything else, does not need root, and

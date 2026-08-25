@@ -75,6 +75,6 @@ Ready. To publish, run this yourself:
 
 Then a student installs with:
 
-  curl -sSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
 NEXT
 fi

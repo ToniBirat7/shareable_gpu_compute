@@ -32,12 +32,28 @@ not a partial result, it is a different model that says nothing about being one.
 ## Installing a worker
 
 ```
-curl -sSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
 ```
 
 One static binary into `~/.local/bin`, and `~/.dscp` for everything it owns.
 No root. Nothing starts, because provisioning takes minutes and joining a pool
 is a decision rather than a side effect of an install.
+
+> **This needs the repository to be public.** GitHub release assets inherit the
+> repository's visibility, and so does `raw.githubusercontent.com`, so on a
+> private repository both the script and the binary return 404 to anyone who is
+> not signed in. There is no per-release override. v0.1.0 was published to a
+> private repository and every download path 404s; the installer works, and
+> there is nothing for it to reach.
+>
+> Two ways forward. Make the repository public, and the line above works
+> unchanged. Or keep it private and hand out the binary another way, which is
+> what `DSCP_DIST` is for.
+
+Note the `-f`. Without it curl prints its error body and `sh` executes it, so an
+unreachable script becomes `sh: line 1: 404:: command not found` rather than a
+clear failure. Piping an unauthenticated response into a shell is worth doing
+carefully.
 
 ```
 dscp-worker doctor      what this machine has, and whether it can run
