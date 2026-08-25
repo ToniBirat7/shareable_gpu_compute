@@ -28,7 +28,17 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const DEFAULT_HOME: &str = "/run/media/tonibirat/TOSHIBA_EXT/dscp";
+/// Where everything this worker owns lives, when nobody says otherwise.
+///
+/// `~/.dscp`, because this binary is meant to be installed on other people's
+/// laptops. It used to be one developer's external drive, which is a fine
+/// default for exactly one machine and wrong for every other one.
+fn default_home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".dscp")
+}
 const IPC_PORT: u16 = 47610;
 
 /// Where *peers* reach this worker, which is not IPC_PORT.
@@ -41,13 +51,42 @@ const IPC_PORT: u16 = 47610;
 const DATA_PORT: u16 = 47600;
 
 fn home() -> PathBuf {
-    std::env::var("DSCP_HOME")
+    std::env::var_os("DSCP_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(DEFAULT_HOME))
+        .unwrap_or_else(default_home)
 }
 
+/// The embedded interpreter, whichever version provisioning settled on.
+///
+/// It used to be `runtime/py312/bin/python3.12` literally. That is only correct
+/// on a machine whose base interpreter was 3.12: the bootstrap walks a
+/// preference list because a volunteer's laptop is as likely to be ahead of the
+/// wheels as behind them, and it settles on 3.13 on the second test machine
+/// here. A venv always provides `bin/python3` whatever it was built from, so
+/// that is what is looked for, and the directory name is treated as a name
+/// rather than as a claim about the version inside it.
 fn python_path() -> PathBuf {
-    home().join("runtime/py312/bin/python3.12")
+    let runtime = home().join("runtime");
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(&runtime)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    // Sorted so the answer does not depend on directory order.
+    candidates.sort();
+    for dir in &candidates {
+        let py = dir.join("bin/python3");
+        if py.exists() {
+            return py;
+        }
+    }
+    // Nothing provisioned yet. Name the path provisioning will create, so the
+    // error a caller prints tells them where to look.
+    runtime.join("py312/bin/python3")
 }
 
 // ─────────────────── CUDA wheel selection ───────────────────
@@ -552,6 +591,13 @@ fn launch_trainer(
     add_link(&mut cmd, "upstream", a.upstream.as_ref())?;
     add_link(&mut cmd, "downstream", a.downstream.as_ref())?;
 
+    // Where this stage writes the weights it trained. Named by job and stage so
+    // two jobs on one machine cannot overwrite each other's output.
+    let adapter = home()
+        .join("adapters")
+        .join(format!("{}-stage{}.safetensors", a.job_id, a.stage_index));
+    cmd.arg("--adapter-out").arg(&adapter);
+
     println!("  launching {}", py.display());
     // stdout is captured so it can be forwarded; stderr is not, because the
     // trainer writes human notes there and they belong on the operator's
@@ -562,6 +608,10 @@ fn launch_trainer(
 
     let (tx, rx) = mpsc::channel::<serde_json::Value>();
     let reporter = spawn_reporter(rx, base, node_id, tier, &a.job_id);
+    // Captured while reading, uploaded after the child exits. Sending 20 MB
+    // from inside the read loop would stop draining the pipe, and a pipe that
+    // is not drained blocks the trainer inside `print`.
+    let mut saved: Option<serde_json::Value> = None;
 
     // Read on this thread, and do nothing slow here. A pipe that is not drained
     // fills, and a full pipe blocks the trainer inside `print`, which would turn
@@ -571,8 +621,13 @@ fn launch_trainer(
         let line = line.map_err(|e| format!("reading trainer output: {e}"))?;
         println!("{line}");
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-            if v.is_object() && tx.send(v).is_err() {
-                break;
+            if v.is_object() {
+                if v["event"] == "adapter" {
+                    saved = Some(v.clone());
+                }
+                if tx.send(v).is_err() {
+                    break;
+                }
             }
         }
     }
@@ -584,6 +639,34 @@ fn launch_trainer(
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
     if !status.success() {
         return Err(format!("trainer exited with {status}"));
+    }
+
+    // The point of the whole job. Reported loudly on failure rather than
+    // swallowed: the training succeeded, and a run that produced nothing a
+    // student can take away has still wasted everyone's GPUs.
+    match &saved {
+        Some(v) => {
+            let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
+            let targets = v["targets"]
+                .as_array()
+                .map(|a| {
+                    a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(",")
+                })
+                .unwrap_or_else(|| "q_proj,v_proj".to_string());
+            match client::Client::new(base, node_id, tier, DATA_PORT).and_then(|c| {
+                c.upload_adapter(
+                    &a.job_id,
+                    &path,
+                    v["rank"].as_u64().unwrap_or(8) as u32,
+                    v["alpha"].as_u64().unwrap_or(16) as u32,
+                    &targets,
+                )
+            }) {
+                Ok(what) => println!("  adapter uploaded ({what})"),
+                Err(e) => eprintln!("  ADAPTER NOT UPLOADED: {e}"),
+            }
+        }
+        None => eprintln!("  the trainer saved no adapter; this job produced no weights"),
     }
     Ok(())
 }

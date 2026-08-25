@@ -551,3 +551,135 @@ async def test_the_net_is_summed_from_entries_not_from_rounded_rows(client):
     not be approximate: it is the check that no entry lost its counterpart."""
     await finished(client, steps=7)
     assert (await client.get("/api/v1/credits")).json()["net"] == 0.0
+
+
+# ───────────────────────── the artefact ─────────────────────────
+
+
+def lora_shard(layers, targets=("q_proj", "v_proj")) -> bytes:
+    """One stage's adapter weights, in the convention the trainer writes."""
+    from daemon.models.adapter import Tensor, write
+
+    return write([
+        Tensor(
+            name=f"base_model.model.model.layers.{i}.self_attn.{t}.lora_{ab}.weight",
+            dtype="F32", shape=(2, 4), data=b"\x01" * 32,
+        )
+        for i in layers for t in targets for ab in ("A", "B")
+    ])
+
+
+async def planned_with_store(client, tmp_path):
+    """A planned job on an orchestrator that has somewhere to keep things."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orch.db"))
+    await lab_pool(client)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"), "dtype": "bfloat16",
+    })).json()
+    spans = {
+        s["node_id"]: range(s["layers"][0], s["layers"][1])
+        for g in job["plan"]["assignments"] for s in g["stages"]
+    }
+    return job["job_id"], spans
+
+
+async def test_the_stages_shards_become_one_downloadable_adapter(client, tmp_path):
+    job_id, spans = await planned_with_store(client, tmp_path)
+    for node, layers in spans.items():
+        r = await client.post(
+            f"/api/v1/jobs/{job_id}/adapter",
+            params={"node_id": node, "rank": 8, "alpha": 16},
+            content=lora_shard(layers),
+        )
+        assert r.status_code == 200
+
+    r = await client.get(f"/api/v1/jobs/{job_id}/adapter")
+    assert r.status_code == 200
+    assert "adapter_model.safetensors" in r.headers["content-disposition"]
+
+    from daemon.models.adapter import read
+    tensors, _ = read(r.content)
+    assert {t.layer for t in tensors} == set(range(30))
+
+
+async def test_a_partial_adapter_is_refused_rather_than_served(client, tmp_path):
+    """The dangerous case. A gap loads as the untouched base for those layers,
+    so the file works, produces different output, and says nothing."""
+    job_id, spans = await planned_with_store(client, tmp_path)
+    node, layers = next(iter(spans.items()))
+    await client.post(
+        f"/api/v1/jobs/{job_id}/adapter", params={"node_id": node},
+        content=lora_shard(layers),
+    )
+    r = await client.get(f"/api/v1/jobs/{job_id}/adapter")
+    assert r.status_code == 409
+    assert "waiting on" in r.json()["detail"]
+
+
+async def test_the_job_says_whether_there_is_anything_to_download(client, tmp_path):
+    job_id, spans = await planned_with_store(client, tmp_path)
+    body = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+    assert body["adapter"]["complete"] is False
+    assert sorted(body["adapter"]["missing"]) == sorted(spans)
+
+    for node, layers in spans.items():
+        await client.post(
+            f"/api/v1/jobs/{job_id}/adapter", params={"node_id": node},
+            content=lora_shard(layers),
+        )
+    body = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+    assert body["adapter"]["complete"] is True
+    assert body["adapter"]["missing"] == []
+
+
+async def test_the_config_is_peft_s_so_the_pair_loads_anywhere(client, tmp_path):
+    job_id, spans = await planned_with_store(client, tmp_path)
+    node, layers = next(iter(spans.items()))
+    await client.post(
+        f"/api/v1/jobs/{job_id}/adapter",
+        params={"node_id": node, "rank": 16, "alpha": 32, "targets": "q_proj,v_proj"},
+        content=lora_shard(layers),
+    )
+    cfg = (await client.get(f"/api/v1/jobs/{job_id}/adapter/config")).json()
+    assert cfg["peft_type"] == "LORA"
+    assert (cfg["r"], cfg["lora_alpha"]) == (16, 32)
+    assert cfg["base_model_name_or_path"] == "SmolLM2-135M"
+
+
+async def test_a_node_that_holds_no_stage_cannot_upload(client, tmp_path):
+    job_id, _ = await planned_with_store(client, tmp_path)
+    r = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter", params={"node_id": "stranger"},
+        content=lora_shard(range(0, 2)),
+    )
+    assert r.status_code == 409
+
+
+async def test_an_oversized_upload_is_refused(client, tmp_path):
+    """These arrive over HTTP from machines the orchestrator does not control."""
+    from daemon.models.adapter import MAX_ADAPTER_BYTES
+
+    job_id, spans = await planned_with_store(client, tmp_path)
+    node = next(iter(spans))
+    r = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter", params={"node_id": node},
+        content=b"\x00" * (MAX_ADAPTER_BYTES + 1),
+    )
+    assert r.status_code == 413
+
+
+async def test_an_orchestrator_with_no_store_refuses_the_upload(client):
+    """Better than accepting bytes that vanish and leaving someone waiting for a
+    download that will never work."""
+    await lab_pool(client)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+    })).json()
+    node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+    r = await client.post(
+        f"/api/v1/jobs/{job['job_id']}/adapter", params={"node_id": node},
+        content=lora_shard(range(0, 2)),
+    )
+    assert r.status_code == 503

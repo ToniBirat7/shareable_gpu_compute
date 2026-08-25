@@ -116,6 +116,12 @@ class StageProgress:
     # not the plan's.
     microbatches: int = 1
     tokens_per_step: int = 0
+    # The artefact. A stage that trained perfectly and failed to save is a
+    # different outcome from one that failed to train, and the two must not
+    # look alike: the loss curve from the first one is real.
+    adapter_tensors: int = 0
+    adapter_bytes: int = 0
+    adapter_error: str = ""
 
     @property
     def finished(self) -> bool:
@@ -138,6 +144,9 @@ class StageProgress:
             "error": self.error,
             "microbatches": self.microbatches,
             "tokens_per_step": self.tokens_per_step,
+            "adapter_tensors": self.adapter_tensors,
+            "adapter_bytes": self.adapter_bytes,
+            "adapter_error": self.adapter_error,
         }
 
 
@@ -163,6 +172,9 @@ class JobProgress:
                 bytes_sent=row["bytes_sent"], bytes_received=row["bytes_received"],
                 error=row["error"], microbatches=row["microbatches"],
                 tokens_per_step=row["tokens_per_step"],
+                adapter_tensors=row["adapter_tensors"],
+                adapter_bytes=row["adapter_bytes"],
+                adapter_error=row["adapter_error"],
             )
         p.losses = {g: LossSeries.from_points(pts) for g, pts in losses.items()}
         return p
@@ -226,6 +238,15 @@ class JobProgress:
             # a supervisor that started late still gets a complete curve.
             for i, v in enumerate(event.get("losses") or []):
                 self.losses.setdefault(sp.group_id, LossSeries()).add(i, float(v))
+            return True
+        if kind == "adapter":
+            sp.adapter_tensors = int(event.get("tensors", 0))
+            sp.adapter_bytes = int(event.get("bytes", 0))
+            sp.adapter_error = ""
+            return True
+        if kind == "adapter_failed":
+            # Not a run failure. The training happened; only the write did not.
+            sp.adapter_error = str(event.get("error", "unspecified"))
             return True
         if kind == "error":
             sp.state = "error"

@@ -10,6 +10,22 @@ import {
 
 const DTYPES = ["nf4", "int8", "bfloat16", "float16", "float32"];
 
+/** Models worth offering a student, smallest first.
+ *
+ *  Hub ids rather than bundled config files. A copy of someone else's
+ *  `config.json` in this repo is a copy that goes stale the day they change it,
+ *  and the form can already fetch the real one. `dtype` is the precision that
+ *  actually fits the department's 6 GB cards, which is the number a student has
+ *  no way to guess. */
+const PRESETS = [
+  { id: "HuggingFaceTB/SmolLM2-135M", label: "SmolLM2 135M", dtype: "bfloat16", note: "smoke test" },
+  { id: "HuggingFaceTB/SmolLM2-1.7B", label: "SmolLM2 1.7B", dtype: "bfloat16", note: "2 machines" },
+  { id: "meta-llama/Llama-3.2-3B", label: "Llama 3.2 3B", dtype: "nf4", note: "gated on the Hub" },
+  { id: "google/gemma-3-4b-pt", label: "Gemma 3 4B", dtype: "nf4", note: "gated on the Hub" },
+  { id: "Qwen/Qwen2.5-7B", label: "Qwen2.5 7B", dtype: "nf4", note: "4 machines" },
+  { id: "Qwen/Qwen3-8B", label: "Qwen3 8B", dtype: "nf4", note: "4 machines" },
+];
+
 /** The plan, drawn: the model's layers cut into the pieces each machine holds.
  *
  *  This is the one picture worth having. A table of layer ranges tells you the
@@ -60,8 +76,8 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
   // Hugging Face serves config.json over plain HTTPS, so the browser can fetch
   // it directly. Pasting still works when it cannot: a private repo, no network,
   // or a config that was never on the Hub.
-  async function load() {
-    const repo = model.trim();
+  async function load(override?: string) {
+    const repo = (override ?? model).trim();
     if (!repo.includes("/")) {
       setMsg({ bad: true, text: "Enter a Hub id, like HuggingFaceTB/SmolLM2-1.7B" });
       return;
@@ -70,6 +86,11 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
     setMsg(null);
     try {
       const r = await fetch(`https://huggingface.co/${repo}/resolve/main/config.json`);
+      // 401 on a gated repo is not a broken link. Saying which it is saves
+      // someone assuming the model is unavailable when it needs an access grant.
+      if (r.status === 401 || r.status === 403) {
+        throw new Error(`${repo} is gated; accept its licence on Hugging Face first`);
+      }
       if (!r.ok) throw new Error(`Hugging Face returned ${r.status}`);
       setCfg(JSON.stringify(await r.json(), null, 2));
       setMsg({ bad: false, text: "Loaded. Paste over it for a different config." });
@@ -117,6 +138,31 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
       note="Planned from config.json alone. No weights are fetched to decide whether it can run."
     >
       <form onSubmit={submit} className="space-y-3">
+        <div className="space-y-1.5">
+          <label className="overline text-[9px]">Start from</label>
+          <div className="flex flex-wrap gap-1.5">
+            {PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                title={`${preset.id} · ${preset.note}`}
+                onClick={() => {
+                  setModel(preset.id);
+                  setDtype(preset.dtype);
+                  void load(preset.id);
+                }}
+                className={`focusable rounded-[3px] border px-2 py-1 text-[11px] transition-colors ${
+                  model === preset.id
+                    ? "border-[var(--signal)] text-[var(--signal)]"
+                    : "border-[var(--line)] text-[var(--ink-3)] hover:border-[var(--line-strong)] hover:text-[var(--ink-2)]"
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="space-y-1">
           <label className="overline text-[9px]">Model</label>
           <div className="flex gap-2">
@@ -124,7 +170,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
               className="field" value={model} onChange={(e) => setModel(e.target.value)}
               placeholder="HuggingFaceTB/SmolLM2-1.7B"
             />
-            <button type="button" onClick={load} disabled={busy} className="btn btn-ghost shrink-0">
+            <button type="button" onClick={() => void load()} disabled={busy} className="btn btn-ghost shrink-0">
               Load config
             </button>
           </div>
@@ -278,6 +324,77 @@ export function StageTable({ job }: { job: Job }) {
   );
 }
 
+/** The artefact. Everything else on this page is telemetry about producing it.
+ *
+ *  Two files, because that is the pair PEFT loads: the weights and the config
+ *  that says what they are. A partial set is not offered at all rather than
+ *  offered with a caveat, because an adapter with a hole in it loads perfectly
+ *  and behaves as the untouched base for the missing layers. */
+function AdapterCard({ job }: { job: Job }) {
+  const a = job.adapter;
+  if (!a || a.expected.length === 0) return null;
+
+  return (
+    <Card
+      title="Adapter"
+      note={`${job.model_name} · LoRA weights`}
+      right={
+        a.complete ? (
+          <Chip tone="good">ready</Chip>
+        ) : a.uploaded.length > 0 ? (
+          <Chip tone="warn">
+            {a.uploaded.length} of {a.expected.length} stages
+          </Chip>
+        ) : (
+          <Chip>not saved yet</Chip>
+        )
+      }
+      footer={
+        a.complete
+          ? "Load with PEFT: PeftModel.from_pretrained(base, \"./adapter\"). Put both files in one directory."
+          : undefined
+      }
+    >
+      {a.complete ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <a
+              className="btn btn-primary focusable no-underline"
+              href={`${V1}/jobs/${job.job_id}/adapter`}
+              download="adapter_model.safetensors"
+            >
+              adapter_model.safetensors
+            </a>
+            <a
+              className="btn btn-ghost focusable no-underline"
+              href={`${V1}/jobs/${job.job_id}/adapter/config`}
+              download="adapter_config.json"
+            >
+              adapter_config.json
+            </a>
+          </div>
+          <Row label="Uploaded" value={`${compact(a.bytes)}B from ${a.uploaded.length} stages`} />
+        </div>
+      ) : (
+        <>
+          <Span
+            parts={a.expected.map((n) => ({
+              key: n,
+              size: 1,
+              color: a.uploaded.includes(n) ? nodeColor(n) : "var(--surface-3)",
+            }))}
+          />
+          <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+            {a.uploaded.length === 0
+              ? "Each stage writes the weights for the layers it held when its run ends."
+              : `Waiting on ${a.missing.join(", ")}. A partial adapter is not offered: it loads as the untouched base for the missing layers, which is a different model.`}
+          </p>
+        </>
+      )}
+    </Card>
+  );
+}
+
 export function JobDetail({ job }: { job: Job | undefined }) {
   const { data: credits } = useSWR<{ settled: boolean; entries: { node_id: string; credits: number; verified: boolean; kind: string }[] }>(
     job ? `${V1}/jobs/${job.job_id}/credits` : null,
@@ -347,6 +464,8 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           />
         )}
       </Card>
+
+      <AdapterCard job={job} />
 
       {job.progress.stages.length > 0 && (
         <Card title="Stages" bodyClass="px-4 pb-3 pt-1">

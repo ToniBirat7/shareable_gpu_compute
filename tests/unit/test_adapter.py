@@ -1,0 +1,161 @@
+"""Tests for collecting the artefact a fine-tuning job exists to produce.
+
+Every check here is about the same failure: a merged adapter that loads
+perfectly and is not the model that was trained. A missing layer is not a
+partial result, it is a wrong one, and nothing downstream would ever notice.
+
+No torch. That is the point of parsing the format directly, and it is why these
+run in an image that has never installed it.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from daemon.models.adapter import (
+    AdapterError,
+    Tensor,
+    _summarise,
+    merge,
+    peft_config,
+    read,
+    write,
+)
+
+TARGETS = ("q_proj", "v_proj")
+
+
+def key(layer: int, target: str, ab: str) -> str:
+    return f"base_model.model.model.layers.{layer}.self_attn.{target}.lora_{ab}.weight"
+
+
+def shard(layers: range, fill: bytes = b"\x01") -> bytes:
+    """One stage's worth of adapter weights, in PEFT's key convention."""
+    tensors = [
+        Tensor(name=key(i, t, ab), dtype="F32", shape=(2, 4), data=fill * 32)
+        for i in layers
+        for t in TARGETS
+        for ab in ("A", "B")
+    ]
+    return write(tensors)
+
+
+# ───────────────────────── the format ─────────────────────────
+
+
+def test_a_file_survives_a_round_trip():
+    t = [
+        Tensor(name="a", dtype="F32", shape=(2, 2), data=b"\x00" * 16),
+        Tensor(name="b", dtype="BF16", shape=(4,), data=b"\x01" * 8),
+    ]
+    back, meta = read(write(t, {"format": "pt"}))
+    assert [(x.name, x.dtype, x.shape, x.data) for x in back] == [
+        (x.name, x.dtype, x.shape, x.data) for x in t
+    ]
+    assert meta == {"format": "pt"}
+
+
+def test_the_data_section_is_eight_byte_aligned():
+    """Nothing here reads tensors in place, but a consumer memory-mapping them
+    will, and the specification asks for it."""
+    blob = write([Tensor(name="x", dtype="F32", shape=(1,), data=b"\x00" * 4)])
+    n = int.from_bytes(blob[:8], "little")
+    assert (8 + n) % 8 == 0
+
+
+def test_a_truncated_file_is_refused_not_read_as_empty():
+    with pytest.raises(AdapterError):
+        read(b"\x00" * 4)
+
+
+def test_a_header_longer_than_the_file_is_refused():
+    """Checked before slicing. Otherwise a corrupt length reads as an empty
+    header and the file looks like a valid adapter with no weights in it."""
+    with pytest.raises(AdapterError, match="does not fit"):
+        read((9999).to_bytes(8, "little") + b"{}")
+
+
+def test_offsets_outside_the_data_are_refused():
+    header = json.dumps({"a": {"dtype": "F32", "shape": [4], "data_offsets": [0, 999]}})
+    raw = header.encode()
+    with pytest.raises(AdapterError, match="outside the data"):
+        read(len(raw).to_bytes(8, "little") + raw + b"\x00" * 8)
+
+
+def test_a_header_that_is_not_json_is_refused():
+    with pytest.raises(AdapterError, match="not JSON"):
+        read((4).to_bytes(8, "little") + b"nope")
+
+
+# ───────────────────────── the merge ─────────────────────────
+
+
+def test_disjoint_shards_become_one_adapter():
+    merged, warnings = merge({"lab0": shard(range(0, 4)), "lab1": shard(range(4, 8))}, 8)
+    tensors, _ = read(merged)
+    assert warnings == []
+    assert {t.layer for t in tensors} == set(range(8))
+    assert len(tensors) == 8 * len(TARGETS) * 2
+
+
+def test_the_merge_is_ordered_by_layer_whatever_order_the_shards_arrived():
+    """A reproducible artefact is worth a sort: the same run must not produce
+    two different files depending on which laptop uploaded first."""
+    a, b = shard(range(0, 4)), shard(range(4, 8))
+    first, _ = merge({"lab0": a, "lab1": b}, 8)
+    second, _ = merge({"lab1": b, "lab0": a}, 8)
+    assert first == second
+    layers = [t.layer for t in read(first)[0]]
+    assert layers == sorted(layers)
+
+
+def test_a_missing_layer_is_refused():
+    """The dangerous case. A gap loads as the untouched base for those layers,
+    so the file works, produces different output, and says nothing."""
+    with pytest.raises(AdapterError, match="layer"):
+        merge({"lab0": shard(range(0, 4))}, 8)
+
+
+def test_a_layer_claimed_by_two_stages_is_refused():
+    """The plan overlapped. One set of weights would silently win."""
+    with pytest.raises(AdapterError, match="both"):
+        merge({"lab0": shard(range(0, 5)), "lab1": shard(range(4, 8))}, 8)
+
+
+def test_the_gap_is_reported_as_ranges_not_as_a_list_of_numbers():
+    with pytest.raises(AdapterError) as e:
+        merge({"lab0": shard(range(0, 2))}, 36)
+    assert "2-35" in str(e.value)
+
+
+def test_a_tensor_with_no_layer_index_is_kept_and_mentioned():
+    """An embedding or head adapter has no layer number. Dropping it silently
+    would lose real weights; keeping it quietly would hide a key this does not
+    understand."""
+    extra = write([Tensor(name="base_model.model.lm_head.lora_A.weight",
+                          dtype="F32", shape=(2, 2), data=b"\x02" * 16)])
+    merged, warnings = merge({"lab0": shard(range(0, 2)), "lab1": extra}, 2)
+    assert any("lm_head" in w for w in warnings)
+    assert any(t.name.endswith("lm_head.lora_A.weight") for t in read(merged)[0])
+
+
+def test_summarise_collapses_runs():
+    assert _summarise([0, 1, 2, 7]) == "0-2, 7"
+    assert _summarise([5]) == "5"
+    assert _summarise([]) == ""
+
+
+# ───────────────────────── the config ─────────────────────────
+
+
+def test_the_config_is_peft_s_schema():
+    """An adapter only this project can load is not something a student can take
+    anywhere, which is the entire reason for handing it back."""
+    c = peft_config("HuggingFaceTB/SmolLM2-1.7B", 8, 16, TARGETS)
+    assert c["peft_type"] == "LORA"
+    assert c["task_type"] == "CAUSAL_LM"
+    assert c["r"] == 8 and c["lora_alpha"] == 16
+    assert c["target_modules"] == ["q_proj", "v_proj"]
+    assert c["base_model_name_or_path"] == "HuggingFaceTB/SmolLM2-1.7B"

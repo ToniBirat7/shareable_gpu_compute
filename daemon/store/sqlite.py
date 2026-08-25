@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS stages (
     error           TEXT NOT NULL DEFAULT '',
     microbatches    INTEGER NOT NULL DEFAULT 1,
     tokens_per_step INTEGER NOT NULL DEFAULT 0,
+    adapter_tensors INTEGER NOT NULL DEFAULT 0,
+    adapter_bytes   INTEGER NOT NULL DEFAULT 0,
+    adapter_error   TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (job_id, node_id)
 );
 
@@ -90,6 +93,22 @@ CREATE TABLE IF NOT EXISTS credits (
     credits     REAL NOT NULL,
     verified    INTEGER NOT NULL DEFAULT 0,
     at          REAL NOT NULL
+);
+
+-- One stage's LoRA weights, as uploaded. Kept whole rather than unpacked: the
+-- merge is byte-slicing and re-deriving it on every download is cheaper than
+-- keeping a second, parsed copy that can disagree with this one.
+CREATE TABLE IF NOT EXISTS adapters (
+    job_id    TEXT NOT NULL,
+    node_id   TEXT NOT NULL,
+    blob      BLOB NOT NULL,
+    tensors   INTEGER NOT NULL DEFAULT 0,
+    bytes     INTEGER NOT NULL DEFAULT 0,
+    rank      INTEGER NOT NULL DEFAULT 0,
+    alpha     INTEGER NOT NULL DEFAULT 0,
+    targets   TEXT NOT NULL DEFAULT '',
+    at        REAL NOT NULL,
+    PRIMARY KEY (job_id, node_id)
 );
 
 CREATE INDEX IF NOT EXISTS credits_by_node ON credits (node_id);
@@ -240,8 +259,9 @@ class Store:
                     INSERT INTO stages (job_id, node_id, group_id, stage_index, state,
                                         step, steps, ms, vram_mb, peak_vram_mb, wall_s,
                                         bytes_sent, bytes_received, error,
-                                        microbatches, tokens_per_step)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                        microbatches, tokens_per_step,
+                                        adapter_tensors, adapter_bytes, adapter_error)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(job_id, node_id) DO UPDATE SET
                         state=excluded.state, step=excluded.step, steps=excluded.steps,
                         ms=excluded.ms, vram_mb=excluded.vram_mb,
@@ -249,13 +269,17 @@ class Store:
                         bytes_sent=excluded.bytes_sent,
                         bytes_received=excluded.bytes_received, error=excluded.error,
                         microbatches=excluded.microbatches,
-                        tokens_per_step=excluded.tokens_per_step
+                        tokens_per_step=excluded.tokens_per_step,
+                        adapter_tensors=excluded.adapter_tensors,
+                        adapter_bytes=excluded.adapter_bytes,
+                        adapter_error=excluded.adapter_error
                     """,
                     (
                         job.job_id, s.node_id, s.group_id, s.stage_index, s.state,
                         s.step, s.steps, s.ms, s.vram_mb, s.peak_vram_mb, s.wall_s,
                         s.bytes_sent, s.bytes_received, s.error,
                         s.microbatches, s.tokens_per_step,
+                        s.adapter_tensors, s.adapter_bytes, s.adapter_error,
                     ),
                 )
             for gid, series in job.progress.losses.items():
@@ -344,5 +368,36 @@ class Store:
                        COUNT(*)                                    AS entries
                 FROM credits GROUP BY node_id ORDER BY balance DESC
                 """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ───────────────────────── adapters ─────────────────────────
+
+    def put_adapter(
+        self, job_id: str, node_id: str, blob: bytes, *,
+        tensors: int, rank: int, alpha: int, targets: str, at: float,
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO adapters (job_id, node_id, blob, tensors, "
+                "bytes, rank, alpha, targets, at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (job_id, node_id, blob, tensors, len(blob), rank, alpha, targets, at),
+            )
+            self._db.commit()
+
+    def adapter_shards(self, job_id: str) -> dict[str, bytes]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT node_id, blob FROM adapters WHERE job_id = ?", (job_id,)
+            ).fetchall()
+        return {r["node_id"]: bytes(r["blob"]) for r in rows}
+
+    def adapter_meta(self, job_id: str) -> list[dict[str, Any]]:
+        """Everything about the shards except the bytes, which are large."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT node_id, tensors, bytes, rank, alpha, targets, at "
+                "FROM adapters WHERE job_id = ? ORDER BY node_id",
+                (job_id,),
             ).fetchall()
         return [dict(r) for r in rows]

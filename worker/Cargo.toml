@@ -10,7 +10,22 @@ serde_json = "1"
 # blocking, not async: the supervisor is otherwise entirely blocking std::net,
 # and one heartbeat every 30 s does not justify a second concurrency model.
 # rustls rather than native-tls so provisioning never needs system OpenSSL.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# hickory-dns resolves names in Rust instead of through glibc's getaddrinfo.
+# Not a preference: the release binary is statically linked so it runs on a
+# student's laptop whatever glibc it has, and static glibc dlopens its NSS
+# modules at runtime. They are not in the binary, so resolving any hostname
+# core-dumps. Verified: a static build without this segfaults on the first
+# lookup and works fine on a bare IP, which is the worst way to find out.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "hickory-dns"] }
+# The same resolver, used directly for the one lookup reqwest does not make:
+# working out which local address a peer would have to dial. That goes through
+# std, which goes through getaddrinfo, which is the half of the problem the
+# reqwest feature above does not cover. Already in the tree via reqwest, so
+# naming it here costs nothing.
+hickory-resolver = "0.25"
+# Only to drive that one lookup. hickory is async and this supervisor is not, so
+# a single-threaded runtime is spun up for the resolve and dropped again.
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 
 [profile.release]
 opt-level = "z"

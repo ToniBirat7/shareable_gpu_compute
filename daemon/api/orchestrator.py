@@ -22,11 +22,13 @@ machine is present when nothing has heard from it since before the restart.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.profiler import ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
@@ -278,6 +280,11 @@ def _job_json(job: Job) -> dict[str, Any]:
         "warnings": list(job.warnings),
         "layers": job.profile.num_layers,
         "progress": job.progress.as_json(),
+        # Cheap, and it saves the dashboard a second request to find out whether
+        # there is anything to download.
+        "adapter": {
+            k: v for k, v in _jobs.adapter_status(job).items() if k != "shards"
+        },
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
@@ -458,3 +465,99 @@ def dispatcher_tick() -> dict[str, Any]:
         "replanned": r.replanned,
         "failed": [{"job_id": j, "reason": why} for j, why in r.failed],
     }
+
+
+# ───────────────────────── the artefact ─────────────────────────
+#
+# What a fine-tuning job exists to produce. Per D2's Petals split, workers hold
+# frozen base layers and never update them; the submitter owns these weights.
+# Each stage trains adapters only for its own layers and uploads that shard, and
+# the finished file is the shards put back in layer order.
+
+
+@router.post("/jobs/{job_id}/adapter")
+async def upload_adapter(
+    job_id: str,
+    request: Request,
+    node_id: str,
+    rank: int = 8,
+    alpha: int = 16,
+    targets: str = "q_proj,v_proj",
+) -> dict[str, Any]:
+    """One stage's LoRA weights, as raw safetensors bytes.
+
+    Raw rather than multipart because the client is a small Rust supervisor and
+    a file upload here is one file with no fields around it.
+    """
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    blob = await request.body()
+    if not blob:
+        raise HTTPException(status_code=422, detail="empty body")
+    if len(blob) > MAX_ADAPTER_BYTES:
+        # Checked here rather than trusted: these arrive over HTTP from machines
+        # the orchestrator does not control.
+        raise HTTPException(
+            status_code=413,
+            detail=f"{len(blob)} bytes exceeds the {MAX_ADAPTER_BYTES} byte limit",
+        )
+    try:
+        _jobs.record_adapter(
+            job, node_id, blob, rank=rank, alpha=alpha, targets=targets
+        )
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=409, detail=f"{node_id} holds no stage of job {job_id}"
+        ) from exc
+    except RuntimeError as exc:
+        # No store. Refusing beats accepting an upload that vanishes and leaving
+        # someone waiting for a download that will never work.
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    status = _jobs.adapter_status(job)
+    return {
+        "job_id": job_id, "node_id": node_id, "bytes": len(blob),
+        "complete": status["complete"], "missing": status["missing"],
+    }
+
+
+@router.get("/jobs/{job_id}/adapter")
+def download_adapter(job_id: str) -> Response:
+    """The finished adapter, or a refusal that says what is missing.
+
+    409 rather than a partial file. A merged adapter with a hole in it loads
+    perfectly and behaves as the untouched base for the missing layers, so
+    handing one over would be handing over a different model without saying so.
+    """
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    try:
+        blob, warnings = _jobs.merged_adapter(job)
+    except AdapterError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    headers = {
+        "content-disposition": 'attachment; filename="adapter_model.safetensors"',
+        "x-dscp-job": job_id,
+    }
+    if warnings:
+        headers["x-dscp-warnings"] = "; ".join(warnings)
+    return Response(content=blob, media_type="application/octet-stream", headers=headers)
+
+
+@router.get("/jobs/{job_id}/adapter/config")
+def adapter_config(job_id: str) -> Response:
+    """`adapter_config.json`, in PEFT's schema, so the pair loads anywhere."""
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    try:
+        cfg = _jobs.adapter_config(job)
+    except AdapterError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(
+        content=json.dumps(cfg, indent=2),
+        media_type="application/json",
+        headers={"content-disposition": 'attachment; filename="adapter_config.json"'},
+    )

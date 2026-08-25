@@ -69,6 +69,14 @@ export interface PlanStage {
   bytes_required: number;
 }
 
+export interface AdapterStatus {
+  expected: string[];
+  uploaded: string[];
+  missing: string[];
+  bytes: number;
+  complete: boolean;
+}
+
 export interface Job {
   job_id: string;
   model_name: string;
@@ -77,6 +85,7 @@ export interface Job {
   warnings: string[];
   layers: number;
   progress: { stages: StageProgress[]; losses: Record<string, LossCurve> };
+  adapter: AdapterStatus;
   plan?: {
     groups: number;
     stages_per_group: number;

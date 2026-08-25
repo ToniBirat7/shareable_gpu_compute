@@ -16,7 +16,8 @@ what it rejected and why.
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
 | Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md) |
 | Work on training internals | [`design/PIPELINE.md`](design/PIPELINE.md), [`spikes/SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md), [`spikes/SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) |
-| Ship it to a machine | [`design/DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md), [`spikes/SPIKE3_RESULTS.md`](spikes/SPIKE3_RESULTS.md) |
+| Ship it to a machine | [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md), [`design/DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md), [`spikes/SPIKE3_RESULTS.md`](spikes/SPIKE3_RESULTS.md) |
+| Actually run it, or install a worker | [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md) |
 
 ## How the documents relate
 

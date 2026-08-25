@@ -18,6 +18,10 @@ Progress goes to stdout as one JSON object per line, so the supervisor can
 follow it without parsing prose and report status onward. Human-readable notes
 go to stderr, so the two never interleave.
 
+With `--adapter-out` the stage writes its trained LoRA weights when the run
+ends, in PEFT's key convention. That file is the point of the job; the loss
+curve is telemetry about producing it.
+
 Usage, as the supervisor invokes it:
 
     trainer.py --job-id J --stage-idx 0 --total-stages 2 \
@@ -125,6 +129,37 @@ def apply_lora(
             setattr(attn, name, wrapped)
             trainable.extend([wrapped.lora_a, wrapped.lora_b])
     return trainable
+
+
+def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
+    """Write this stage's adapter weights, in the convention PEFT reads.
+
+    The keys are derived from each module's real path rather than assembled from
+    a layer number and a guess at the architecture, so a model that nests its
+    decoder somewhere unexpected still produces correct names. PEFT prefixes
+    everything with `base_model.model.`, and matching that exactly is what makes
+    the finished file loadable by anyone who was not us. An adapter only this
+    project can load is not something a student can take anywhere, which is the
+    whole reason for handing it back (D2: the submitter owns these weights).
+
+    Only this stage's layers appear here. The orchestrator puts the shards back
+    together, and refuses to hand over a set with a hole in it.
+    """
+    from safetensors.torch import save_file
+
+    tensors: dict[str, torch.Tensor] = {}
+    for path, mod in model.named_modules():
+        if not isinstance(mod, LoRALinear):
+            continue
+        tensors[f"base_model.model.{path}.lora_A.weight"] = (
+            mod.lora_a.detach().cpu().contiguous()
+        )
+        tensors[f"base_model.model.{path}.lora_B.weight"] = (
+            mod.lora_b.detach().cpu().contiguous()
+        )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save_file(tensors, str(out), metadata={"format": "pt", "base_model": base_name})
+    return len(tensors), out.stat().st_size
 
 
 # ─────────────────────── model, partially resident ───────────────────────
@@ -427,6 +462,21 @@ def train(args, device: torch.device) -> int:
             with contextlib.suppress(Exception):
                 ch.drain()
 
+    # Saved before the done event, so a supervisor that acts on `done` finds the
+    # file already there rather than racing the write.
+    if args.adapter_out:
+        try:
+            count, size = save_adapter(model, Path(args.adapter_out), args.model_dir)
+            emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
+                 path=str(args.adapter_out), tensors=count, bytes=size,
+                 rank=args.lora_rank, alpha=args.lora_alpha, targets=list(LORA_TARGETS),
+                 layers=[args.layer_start, args.layer_end])
+        except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
+            # A failed save must not look like a failed run. The training really
+            # happened, and the loss curve below it is real.
+            emit(event="adapter_failed", job_id=args.job_id, stage=args.stage_idx,
+                 error=f"{type(exc).__name__}: {exc}")
+
     emit(
         event="done", job_id=args.job_id, stage=args.stage_idx, steps=args.steps,
         wall_s=round(wall, 2), peak_vram_mb=round(vram_mb(device), 1),
@@ -469,6 +519,8 @@ def main() -> int:
                     help="the precision the job was planned at. A plan is only "
                          "valid for its own dtype.")
     ap.add_argument("--device", default=None, choices=("cuda", "cpu"))
+    ap.add_argument("--adapter-out", default=None, metavar="PATH",
+                    help="where to write this stage's LoRA weights when training ends")
     args = ap.parse_args()
 
     if args.upstream_listen and args.upstream_dial:

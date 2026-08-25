@@ -22,7 +22,7 @@
 //!   lines are forwarded verbatim rather than reshaped: reshaping them would
 //!   mean understanding them, and the supervisor does not need to.
 
-use std::net::UdpSocket;
+use std::net::{IpAddr, UdpSocket};
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
@@ -146,6 +146,28 @@ pub fn probe_host() -> HostFacts {
     facts
 }
 
+/// Resolve a host to one address, in Rust, never through glibc.
+///
+/// `std`'s resolver calls `getaddrinfo`, which loads its NSS modules with
+/// `dlopen` at runtime. The release binary is statically linked so it runs on
+/// whatever glibc a student's laptop has, and those modules are not inside it:
+/// a static build **segfaults** on the first hostname lookup and works
+/// perfectly against a bare IP, which is the worst possible way to find out.
+/// Verified by doing exactly that.
+fn resolve(host: &str) -> Option<IpAddr> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    // hickory is async and this supervisor is not, so the runtime exists for
+    // the length of one lookup. Built inside it, because the resolver registers
+    // with the reactor it is created under.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    rt.block_on(async {
+        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+        resolver.lookup_ip(host).await.ok()?.iter().next()
+    })
+}
+
 /// The address a peer on the same network would have to dial to reach us.
 ///
 /// A UDP connect sends nothing; it only makes the kernel pick a route, which is
@@ -161,8 +183,9 @@ pub fn local_address_towards(orchestrator: &str) -> String {
         .split(':')
         .next()
         .unwrap_or("");
+    let Some(ip) = resolve(target) else { return String::new() };
     if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect((target, 9)).is_ok() {
+        if sock.connect((ip, 9)).is_ok() {
             if let Ok(addr) = sock.local_addr() {
                 return addr.ip().to_string();
             }
@@ -304,6 +327,52 @@ impl Client {
             ));
         }
         Ok(())
+    }
+
+    /// Hand this stage's trained LoRA weights to the orchestrator.
+    ///
+    /// Raw bytes, not multipart: it is one file with no fields around it. The
+    /// orchestrator checks the sender against the plan and puts the shards back
+    /// together in layer order once every stage has sent one.
+    ///
+    /// This is the artefact the job exists to produce (D2: the submitter owns
+    /// these weights, not the machines that computed them), so a failure here
+    /// is reported loudly even though the training itself succeeded.
+    pub fn upload_adapter(
+        &self,
+        job_id: &str,
+        path: &std::path::Path,
+        rank: u32,
+        alpha: u32,
+        targets: &str,
+    ) -> Result<String, String> {
+        let blob = std::fs::read(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let bytes = blob.len();
+        let resp = self
+            .http
+            .post(self.url(&format!("/jobs/{job_id}/adapter")))
+            .query(&[
+                ("node_id", self.node_id.as_str()),
+                ("rank", &rank.to_string()),
+                ("alpha", &alpha.to_string()),
+                ("targets", targets),
+            ])
+            .header("content-type", "application/octet-stream")
+            // The default 10 s covers a request, not a 20 MB upload over
+            // campus Wi-Fi. Spike 1 measured 9.8 MB/s in its slow direction.
+            .timeout(Duration::from_secs(180))
+            .body(blob)
+            .send()
+            .map_err(|e| format!("adapter upload failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "adapter upload rejected with {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            ));
+        }
+        Ok(format!("{bytes} bytes"))
     }
 
     /// Heartbeat forever on a background thread.

@@ -29,6 +29,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from daemon.accounting.credits import CreditEntry, meter
+from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
@@ -386,6 +387,72 @@ class JobQueue:
             for e in entries:
                 self.store.add_credit_entry(e)
         return entries
+
+    # ───────────────────────── the artefact ─────────────────────────
+
+    def record_adapter(
+        self, job: Job, node_id: str, blob: bytes, *,
+        rank: int, alpha: int, targets: str, at: float | None = None,
+    ) -> None:
+        """Take one stage's LoRA weights.
+
+        Checked against the plan, like a progress report: a node that holds no
+        stage of this job has no adapter for it to have trained.
+        """
+        if node_id not in job.progress.stages:
+            raise KeyError(f"{node_id} holds no stage of this job")
+        if self.store is None:
+            # Nowhere durable to put it. Better to refuse than to accept an
+            # upload that vanishes and leave a student waiting for a download.
+            raise RuntimeError("this orchestrator has no store; adapters cannot be kept")
+        self.store.put_adapter(
+            job.job_id, node_id, blob,
+            tensors=0, rank=rank, alpha=alpha, targets=targets,
+            at=at if at is not None else time.time(),
+        )
+
+    def adapter_status(self, job: Job) -> dict[str, Any]:
+        """Whether the artefact can be handed over, and what is missing if not."""
+        shards = self.store.adapter_meta(job.job_id) if self.store else []
+        expected = sorted(job.progress.stages)
+        have = sorted(r["node_id"] for r in shards)
+        missing = [n for n in expected if n not in have]
+        return {
+            "expected": expected,
+            "uploaded": have,
+            "missing": missing,
+            "bytes": sum(int(r["bytes"]) for r in shards),
+            "complete": bool(expected) and not missing,
+            "shards": shards,
+        }
+
+    def merged_adapter(self, job: Job) -> tuple[bytes, list[str]]:
+        """The finished adapter, or a refusal that says exactly what is wrong.
+
+        Merged on demand rather than at upload. The shards are the durable
+        thing; a second stored copy could disagree with them after a re-upload,
+        and re-deriving twenty megabytes is cheaper than that class of bug.
+        """
+        if self.store is None:
+            raise AdapterError("this orchestrator has no store; nothing was kept")
+        shards = self.store.adapter_shards(job.job_id)
+        if not shards:
+            raise AdapterError("no stage has uploaded its adapter yet")
+        missing = [n for n in job.progress.stages if n not in shards]
+        if missing:
+            raise AdapterError(
+                f"still waiting on {', '.join(sorted(missing))}; a partial adapter "
+                "loads as the untouched base for the missing layers"
+            )
+        return merge(shards, job.profile.num_layers)
+
+    def adapter_config(self, job: Job) -> dict[str, Any]:
+        rows = self.store.adapter_meta(job.job_id) if self.store else []
+        if not rows:
+            raise AdapterError("no stage has uploaded its adapter yet")
+        first = rows[0]
+        targets = tuple(t for t in str(first["targets"]).split(",") if t)
+        return peft_config(job.model_name, int(first["rank"]), int(first["alpha"]), targets)
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
