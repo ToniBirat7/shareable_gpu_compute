@@ -307,3 +307,42 @@ def test_too_few_peers_for_required_stages_is_refused():
     peers = pool(2, vram=1.0)
     with pytest.raises(TopologyError):
         solve(peers, fast_links(peers), uniform_model(24, 1.0))
+
+
+def test_the_anchor_takes_the_interior_so_two_volunteers_never_face_each_other():
+    """D16 from the transport side, applied to ordering rather than per link.
+
+    `_link_owners` gives a boundary to a Tier 1 machine only when one is
+    adjacent, so an anchor parked at an end of the pipeline answers one boundary
+    instead of two and leaves the other joining two volunteer laptops. That is
+    the case the real pool hit: node A was asked to answer on a port its own
+    firewall dropped, while the anchor everyone could dial sat at stage 0 with
+    nothing to do.
+    """
+    peers = [Peer("anchor", 1, 12.0, 30.0), Peer("lap_a", 2, 6.0, 12.7),
+             Peer("lap_b", 2, 6.0, 12.7)]
+    model = uniform_model(9, 2.0)
+
+    plan = solve(peers, {}, model)
+
+    stages = plan.groups[0].stages
+    assert len(stages) == 3
+    assert stages[1].node_id == "anchor", [s.node_id for s in stages]
+    tiers = {p.node_id: p.tier for p in peers}
+    assert not [
+        (a.node_id, b.node_id)
+        for a, b in zip(stages, stages[1:], strict=False)
+        if tiers[a.node_id] != 1 and tiers[b.node_id] != 1
+    ]
+
+
+def test_an_unavoidable_volunteer_boundary_is_still_allowed():
+    """A preference, not a precondition: one anchor cannot cover four stages."""
+    peers = [Peer("anchor", 1, 6.0, 30.0)] + pool(3, vram=6.0, tier=2, prefix="lap")
+    model = uniform_model(8, 2.0)
+
+    plan = solve(peers, {}, model)
+
+    stages = plan.groups[0].stages
+    assert len(stages) == 4
+    assert stages[0].node_id != "anchor"  # still pulled off the end

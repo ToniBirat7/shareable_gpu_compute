@@ -289,11 +289,26 @@ def _order_by_link(
     members: list[Peer],
     links: dict[tuple[str, str], float],
 ) -> list[Peer]:
-    """Order stages so the slowest links sit at the fewest boundaries.
+    """Order stages so anchors carry the boundaries and slow links cross fewest.
 
     A pipeline of P stages has P-1 boundaries, and every micro-batch crosses all
     of them. Greedy nearest-neighbour on measured directional throughput: start
     from the best-connected peer and repeatedly take the fastest onward hop.
+
+    Anchor placement outranks throughput, because a fast link nobody can open is
+    worth nothing. `_link_owners` hands each boundary to the Tier 1 machine when
+    one is adjacent, but only adjacency decides that, and a lab machine parked at
+    an end of the pipeline touches one boundary instead of two. The leftover
+    boundary then joins two volunteer laptops, each behind a host firewall no
+    administrator controls, which is the single case D16 exists to avoid. It is
+    not hypothetical: on the three-machine pool the anchor sorted to stage 0, and
+    the remaining boundary asked a laptop to answer on a port its own firewall
+    dropped. Preferring interior anchors puts both boundaries on the one machine
+    every peer can dial.
+
+    A preference, not a guarantee: with more volunteers than interior positions
+    some boundary must still join two of them, and nothing here measures whether
+    a pair can actually connect.
     """
     if len(members) <= 2:
         return members
@@ -301,8 +316,14 @@ def _order_by_link(
     def bw(a: Peer, b: Peer) -> float:
         return links.get((a.node_id, b.node_id), 0.0)
 
+    def volunteer_boundaries(order: list[Peer]) -> int:
+        return sum(
+            1 for a, b in zip(order, order[1:], strict=False)
+            if a.tier != TIER_LAB and b.tier != TIER_LAB
+        )
+
     best_order: list[Peer] = []
-    best_min = -1.0
+    best_key: tuple[int, float] | None = None
     for start in members:
         remaining = [p for p in members if p is not start]
         order = [start]
@@ -312,8 +333,9 @@ def _order_by_link(
             min_hop = min(min_hop, bw(order[-1], nxt))
             order.append(nxt)
             remaining.remove(nxt)
-        if min_hop > best_min:
-            best_min, best_order = min_hop, order
+        key = (-volunteer_boundaries(order), min_hop)
+        if best_key is None or key > best_key:
+            best_key, best_order = key, order
     return best_order
 
 

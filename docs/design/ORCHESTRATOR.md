@@ -646,3 +646,35 @@ cleared behind it.
 Found live: a replacement fetched its checkpoint, got a 409, logged
 `starting fresh`, and quietly retrained a job the orchestrator had already
 resumed at step 59.
+
+## Anchor placement, and the schedule joining the plan (2026-08-25)
+
+Two changes the Golden Run forced. Both are written up with their evidence in
+[`../spikes/GOLDEN_RUN.md`](../spikes/GOLDEN_RUN.md).
+
+### `_order_by_link` now ranks anchor placement above throughput
+
+`_link_owners` hands a boundary to a Tier 1 machine when one is adjacent. Correct, but adjacency
+was the only thing deciding it, and nothing put the anchor where it *is* adjacent to the most
+boundaries. An anchor at stage 0 of a three-stage pipeline answers one boundary and leaves the
+other joining two volunteer laptops - the exact case D16 exists to prevent.
+
+The score is now `(-volunteer_boundaries, min_hop)`: fewest volunteer-to-volunteer boundaries
+first, maximin measured throughput to break ties. A fast link nobody can open is worth nothing.
+
+Deliberately a preference and not a precondition. With more volunteers than interior positions
+some boundary must still join two of them, and `test_an_unavoidable_volunteer_boundary_is_still_allowed`
+pins that it is allowed rather than refused.
+
+### `steps` and `microbatches` belong to the job
+
+They used to be trainer defaults the supervisor never overrode, so every job ran 24 steps at one
+micro-batch no matter what was planned. With one micro-batch a P-stage pipeline is P GPUs doing
+the work of one: `stage_schedule` degenerates and each stage waits for the one before it.
+
+They could not be per-machine environment variables. `stage_schedule` is built from
+`microbatches`, so two stages that disagree deadlock, each waiting for a send the other will
+never make. They are now submitted once, stored, planned, carried in the `Assignment`, and passed
+to every stage from that single source. The worker defaults them on deserialisation, so an
+orchestrator too old to send them still produces the runnable single-micro-batch job it did
+before.

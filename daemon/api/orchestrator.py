@@ -144,6 +144,12 @@ class SubmitBody(BaseModel):
     seq_len: int = 2048
     submitter_id: str | None = None
     pinned_first_k: int = 0
+    steps: int = 24
+    # More than one micro-batch is what makes a pipeline a pipeline: with one,
+    # every stage waits for the one before it and P GPUs do the work of one.
+    # It belongs to the job because `stage_schedule` is built from it, and two
+    # stages that disagree deadlock.
+    microbatches: int = 1
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -259,6 +265,8 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         "upstream": link(a.upstream),
         "downstream": link(a.downstream),
         "bytes_required": a.bytes_required,
+        "steps": a.steps,
+        "microbatches": a.microbatches,
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,
@@ -337,6 +345,8 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         seq_len=body.seq_len,
         submitter_id=body.submitter_id,
         pinned_first_k=body.pinned_first_k,
+        steps=body.steps,
+        microbatches=body.microbatches,
     )
     try:
         _jobs.plan(job)

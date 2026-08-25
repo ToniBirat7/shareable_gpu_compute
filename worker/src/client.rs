@@ -106,6 +106,14 @@ pub struct Assignment {
     pub upstream: Option<Link>,
     #[serde(default)]
     pub downstream: Option<Link>,
+    /// How the job runs. Both come from the plan rather than from this
+    /// machine's environment: every stage builds its 1F1B schedule from
+    /// `microbatches`, and two stages that disagree wait forever for sends the
+    /// other will never make.
+    #[serde(default = "default_steps")]
+    pub steps: u32,
+    #[serde(default = "default_microbatches")]
+    pub microbatches: u32,
     /// Where to pick up, when this job is recovering from a machine that went
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]
@@ -114,6 +122,16 @@ pub struct Assignment {
 
 fn no_resume() -> i64 {
     -1
+}
+
+// An orchestrator too old to send these still produces a runnable job: the same
+// single-micro-batch run the worker did before it could be asked for anything else.
+fn default_steps() -> u32 {
+    24
+}
+
+fn default_microbatches() -> u32 {
+    1
 }
 
 /// What this machine has, as measured rather than assumed.

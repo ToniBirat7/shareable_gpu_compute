@@ -206,6 +206,152 @@ TORCH_DTYPES = {
 QUANTISED = {"nf4", "4bit", "int8", "8bit"}
 
 
+def _set_tensor(model: Any, key: str, value: torch.Tensor) -> None:
+    """Attach one loaded tensor at its dotted path, replacing the meta placeholder."""
+    parent, _, leaf = key.rpartition(".")
+    mod = model.get_submodule(parent) if parent else model
+    if leaf in mod._parameters:
+        mod._parameters[leaf] = nn.Parameter(value, requires_grad=False)
+    else:
+        mod._buffers[leaf] = value
+
+
+def _unused_embedding_keys(model: Any, *, need_embed: bool, need_head: bool) -> set[str]:
+    """Tensors the input embedding and LM head own that this stage never touches.
+
+    A middle stage embeds nothing and decodes nothing: `embed_tokens` is called
+    only when `first` and `run_epilogue` only when `last`. The planner already
+    charges those bytes to the end stages alone, but the old loader kept them
+    everywhere, so a middle stage silently carried a whole vocabulary the plan
+    had not budgeted for. On Qwen3-4B at float32 that is 1.56 GB per stage.
+    """
+    if need_embed and need_head:
+        return set()
+    names = {id(m): n for n, m in model.named_modules()}
+    drop: set[str] = set()
+    for wanted_here, getter in ((need_embed, "get_input_embeddings"),
+                                (need_head, "get_output_embeddings")):
+        if wanted_here:
+            continue
+        mod = getattr(model, getter, lambda: None)()
+        prefix = names.get(id(mod)) if mod is not None else None
+        if prefix:
+            drop |= {k for k, _ in model.state_dict().items()
+                     if k == prefix or k.startswith(prefix + ".")}
+    return drop
+
+
+def _stream_weights(
+    model: Any, model_dir: Path, device: torch.device, dtype: torch.dtype,
+    skip: set[str],
+) -> set[str]:
+    """Read only the tensors this stage still owns, one at a time, from mmap to device.
+
+    Returns the keys that were wanted but absent from the checkpoint. Peak host
+    memory is one tensor, not one model: the reason a 12 GB card behind 7 GB of
+    system RAM can hold a stage at all.
+    """
+    from safetensors import safe_open
+
+    index = model_dir / "model.safetensors.index.json"
+    if index.exists():
+        weight_map = json.loads(index.read_text())["weight_map"]
+        shards: dict[str, list[str]] = {}
+        for key, shard in weight_map.items():
+            shards.setdefault(shard, []).append(key)
+    else:
+        shards = {"model.safetensors": []}
+
+    wanted = set(model.state_dict()) - skip
+    seen: set[str] = set()
+    for shard, keys in sorted(shards.items()):
+        path = model_dir / shard
+        # A shard holding nothing this stage owns is never opened, and so is
+        # never required to be here. A stage can run against the share of a
+        # checkpoint its own layers live in, which is what makes it possible to
+        # put a model on a machine that could not store the whole thing.
+        if keys and not (set(keys) & wanted):
+            continue
+        if not path.exists():
+            raise SystemExit(f"checkpoint shard missing: {path}")
+        with safe_open(str(path), framework="pt", device="cpu") as f:
+            for key in keys or list(f.keys()):
+                if key not in wanted:
+                    # A layer this stage does not own. Never read, so a stage
+                    # pays for its own share of the checkpoint and no more.
+                    continue
+                _set_tensor(model, key, f.get_tensor(key).to(device=device, dtype=dtype))
+                seen.add(key)
+    return wanted - seen
+
+
+def _load_stage_streaming(
+    model_dir: Path, device: torch.device, start: int, end: int, dtype: str
+) -> tuple[Any, Any, int] | None:
+    """Build on meta, drop unowned layers there, then materialise what is left.
+
+    `from_pretrained` builds the whole model in host memory and only then can it
+    be sliced, so host RAM, not VRAM, sets the ceiling. Node C is the proof: a
+    12 GB card behind 7 GB of RAM could not take any job needing three stages,
+    despite having the most VRAM in the pool. Returns None when the pieces this
+    needs are unavailable, so the caller falls back rather than failing.
+    """
+    try:
+        from accelerate import init_empty_weights
+        from transformers import AutoConfig, AutoModelForCausalLM
+    except ImportError:
+        return None
+    if not (model_dir / "model.safetensors.index.json").exists() and not (
+        model_dir / "model.safetensors"
+    ).exists():
+        return None  # a .bin checkpoint; let from_pretrained deal with it
+
+    torch_dtype = TORCH_DTYPES[dtype]
+    cfg = AutoConfig.from_pretrained(model_dir)
+    with init_empty_weights():
+        model = AutoModelForCausalLM.from_config(cfg)
+
+    _, layers = find_decoder_layers(model)
+    total = len(layers)
+    if not 0 <= start < end <= total:
+        raise SystemExit(f"layers [{start}:{end}] outside a {total}-layer model")
+    for i in range(total):
+        if not start <= i < end:
+            layers[i] = nn.Identity()
+
+    tied = bool(getattr(cfg, "tie_word_embeddings", False))
+    # A tied head is the embedding, so the last stage needs the embedding loaded
+    # even though it never embeds a token: that is what it decodes through.
+    need_head = end == total
+    need_embed = start == 0 or (tied and need_head)
+    skip = _unused_embedding_keys(model, need_embed=need_embed, need_head=need_head)
+    missing = _stream_weights(model, model_dir, device, torch_dtype, skip)
+    if missing:
+        # A tied head is absent from the checkpoint by design, not by damage.
+        untied = {k for k in missing if not (tied and k.endswith("lm_head.weight"))}
+        if untied:
+            raise SystemExit(
+                f"checkpoint is missing {len(untied)} tensor(s) this stage needs, "
+                f"first: {sorted(untied)[0]}"
+            )
+        if need_head:
+            model.tie_weights()
+
+    # Buffers built in __init__ (rotary inv_freq and friends) were never on meta
+    # and so were never streamed. from_pretrained would have moved and cast them.
+    for name, buf in list(model.named_buffers()):
+        if buf.device != device or (buf.is_floating_point() and buf.dtype != torch_dtype):
+            _set_tensor(
+                model, name,
+                buf.to(device=device, dtype=torch_dtype if buf.is_floating_point() else buf.dtype),
+            )
+
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model, layers, total
+
+
 def load_stage(
     model_dir: Path, device: torch.device, start: int, end: int, dtype: str
 ) -> tuple[Any, Any, int]:
@@ -216,6 +362,11 @@ def load_stage(
     stage at 19% of the full model this way.
     """
     from transformers import AutoModelForCausalLM
+
+    if dtype in TORCH_DTYPES:
+        streamed = _load_stage_streaming(model_dir, device, start, end, dtype)
+        if streamed is not None:
+            return streamed
 
     kwargs: dict[str, Any] = {}
     if dtype in QUANTISED:

@@ -77,6 +77,12 @@ class Job:
     seq_len: int = 2048
     submitter_id: str | None = None
     pinned_first_k: int = 0
+    # How the job is run, decided once here rather than per machine. Every stage
+    # builds its 1F1B schedule from `microbatches`, and two stages that disagree
+    # about it deadlock waiting for sends the other will never make, so this
+    # cannot be a per-worker environment variable.
+    steps: int = 24
+    microbatches: int = 1
     state: JobState = JobState.QUEUED
     reason: str = ""
     plan: Plan | None = None
@@ -146,6 +152,7 @@ class JobQueue:
                 job_id=row["job_id"], model_name=row["model_name"],
                 profile=rec["profile"], dtype=row["dtype"], seq_len=row["seq_len"],
                 submitter_id=row["submitter_id"], pinned_first_k=row["pinned_first_k"],
+                steps=row["steps"], microbatches=row["microbatches"],
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(rec["stages"], rec["losses"]),
@@ -185,6 +192,8 @@ class JobQueue:
         seq_len: int = 2048,
         submitter_id: str | None = None,
         pinned_first_k: int = 0,
+        steps: int = 24,
+        microbatches: int = 1,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -195,6 +204,8 @@ class JobQueue:
             seq_len=seq_len,
             submitter_id=submitter_id,
             pinned_first_k=pinned_first_k,
+            steps=steps,
+            microbatches=microbatches,
         )
         self._jobs[job.job_id] = job
         self._persist(job)
@@ -618,6 +629,8 @@ class Assignment:
     upstream: Link | None        # toward stage_index - 1
     downstream: Link | None      # toward stage_index + 1
     bytes_required: int
+    steps: int = 24
+    microbatches: int = 1
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -695,6 +708,8 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
                     upstream=_end_of_link(i - 1, i, owners, reports),
                     downstream=_end_of_link(i, i, owners, reports),
                     bytes_required=stage.bytes_required,
+                    steps=job.steps,
+                    microbatches=job.microbatches,
                     resume_step=job.resume_step,
                 )
             )

@@ -323,3 +323,52 @@ stage read it. The peer that finished first hung up, the other saw EOF, and the
 drain turned an ordinary shutdown into a failure. The link carries tensors;
 each stage reports its own outcome on stdout, which is what the supervisor
 reads.
+
+## How far this pool actually goes, measured 2026-08-25
+
+Three machines: RTX 5070 (12.8 GB), two RTX 3060 Laptops (6.4 and 6.1 GB). Usable after D18's
+reserve: 12.32 + 5.94 + 5.64 = **23.9 GB**. Every row below is `solve()` against exactly that
+pool, not an estimate. "disk" is the HuggingFace checkpoint, which is bfloat16 in every case.
+
+| model | nf4 | bfloat16 | float32 | checkpoint |
+|---|---|---|---|---|
+| SmolLM2-135M | 1P | 1P | 1P | 0.3 GB |
+| SmolLM2-1.7B | 1P | 1P | 1P | 3.4 GB |
+| Qwen3-4B | 1P | 1P | **3P** (9/19/8) | 8.1 GB |
+| Qwen3-8B | 1P | **3P** (9/19/8) | refused (30.6 GB) | 16.4 GB |
+| Qwen3-14B | 1P (7.33 GB) | refused (28.3 GB) | refused | 29.5 GB |
+| **Qwen3-32B** | **2P** (43+21 layers, 15.2 GB) | refused (59.8 GB) | refused | 65.5 GB |
+| Mixtral-8x7B | refused (23.55 GB) | refused | refused | 93 GB |
+
+Two things worth reading off it.
+
+**A 32-billion-parameter model fits on two of these machines.** Qwen3-32B at nf4 is 15.20 GB and
+tiles as 43 layers on the 5070 and 21 on a 3060 Laptop. That is the ceiling of what this pool can
+train, and it is four times the largest model anyone has actually run on it.
+
+**Mixtral-8x7B at nf4 is refused at 23.55 GB against a 23.9 GB pool.** Not an arithmetic error:
+the total fits but the *tiling* does not. An MoE layer carries eight experts, so the per-layer
+grain is coarse enough that no assignment of whole layers lands inside every peer's budget.
+Capacity is necessary and not sufficient, which is why `solve()` refuses rather than rounds.
+
+### The ceiling moved from VRAM to disk
+
+Quantisation buys VRAM and costs nothing on disk, because nf4 quantises *at load* from the
+bfloat16 checkpoint. So the pool that can train Qwen3-32B in 15.2 GB of VRAM must first put
+**65.5 GB of checkpoint** on every participating machine. VRAM stopped being the binding
+constraint two rows before disk did.
+
+This is what the shard-skipping in `_stream_weights` attacks. A stage opens only the checkpoint
+shards holding tensors it owns, so the node holding 21 of Qwen3-32B's 64 layers reads roughly a
+third of the checkpoint rather than all of it. The same lever also explains the float32 trick used
+for the Golden Run: upcasting a bfloat16 checkpoint doubles VRAM without touching the download,
+so Qwen3-4B at float32 needs three machines' worth of VRAM (14.86 GB) against 8.1 GB on disk.
+
+### What the planner still does not model
+
+- **Host RAM.** It sizes against VRAM alone. node-c has 12.8 GB of VRAM behind 7 GB of RAM, and
+  before the streaming loader that made it unusable for any multi-stage job. The loader no longer
+  needs the whole model in host memory, but the planner still cannot express the constraint.
+- **Disk.** Nothing checks that a peer can store the checkpoint it is about to be sent.
+- **Reachability.** See `reference/GOTCHAS.md`. An unreachable pair reads as unmeasured, and
+  unmeasured is treated as free.

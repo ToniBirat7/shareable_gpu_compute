@@ -10,6 +10,7 @@ what it rejected and why.
 
 | If you want to | Read, in order |
 |---|---|
+| Pick up where the last session stopped | [`RESUME.md`](RESUME.md) |
 | Understand the project at all | [`../README.md`](../README.md), then [`DECISIONS.md`](DECISIONS.md) |
 | Change anything | [`DECISIONS.md`](DECISIONS.md), then the design doc for the area |
 | Know if this is even possible | [`research/FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) |
@@ -115,6 +116,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | [`SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) | two machines, two GPUs, `max diff 0.000e+00` | the first real distributed training run |
 | [`SPIKE7_RESULTS.md`](spikes/SPIKE7_RESULTS.md) | Mixtral-8x7B plans onto six 6 GB laptops | whether MoE needs expert parallelism, and why it does not |
 | [`SPIKE8_RESULTS.md`](spikes/SPIKE8_RESULTS.md) | CPU vs CUDA diverges 144x more than CPU vs CPU | what D14's verification tolerance actually has to be |
+| [`GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) | the real trainer against the real orchestrator, on GPUs | anchors belong interior; host RAM was the true ceiling |
 
 ### `reference/` - operating the existing Python daemon
 

@@ -96,3 +96,55 @@ The highest-impact entries stay inline in CLAUDE.md.
 - `caller_count/model_count` on by-hour endpoints (Sprints 417-418): `len(callers_dict)` / `len(models_dict)` per bucket - distinct unique counts, not sum of raw entries.
 - `caller_count/model_count` on by-status endpoints (Sprint 419): `/inference/stats/by-status` uses per-row fields (row-based format); `/inference/history/by-status` uses flat `caller_count_passed/failed/unchecked` keys (flat-key format matching existing by-status pattern).
 
+
+## The three-machine pool is not fully connected, and the planner does not know it
+
+Measured 2026-08-25 by running a listener on each side, not by reading firewall rules. Neither
+laptop has passwordless sudo, so the rules cannot be read non-interactively anyway.
+
+| dial from -> to | node-a (.123) | node-b (.22) | node-c (.233) |
+|---|---|---|---|
+| **node-a** | - | refused | **open, any port** |
+| **node-b** | **open, 47600 only** | - | **open, any port** |
+| **node-c** | blocked | blocked | - |
+
+Three consequences:
+
+- **node-c is the only machine every peer can dial.** The orchestrator runs there, and so do both
+  pipeline boundaries. It is the Tier 1 anchor in the administrative sense and in the transport
+  sense at once, which is what D16 says it should be.
+- **node-a's ufw opens 47600 and nothing else.** `_link_owners` puts link `j` on `base + j`, so a
+  plan that asks node-a to answer two links asks it to bind 47601, which its own firewall drops.
+  Ping answers while the port times out: conclusively a host firewall, never AP isolation,
+  because client isolation drops layer 2.
+- **The orchestrator cannot live on node-a.** Its HTTP port is unreachable from both other
+  machines. This is why the runbook puts it on the anchor.
+
+`solve()` orders stages by measured throughput and now prefers anchors interior, but **nothing
+models reachability**. An unreachable pair is not slow, it is impossible, and the planner cannot
+tell the difference: an absent link is read as unmeasured, and unmeasured is treated as free by
+the ordering. A plan built across an unreachable pair fails as a stage hanging on connect.
+
+## A 12 GB card behind 7 GB of host RAM
+
+node-c has the most VRAM in the pool and, until the streaming loader, could not take any job
+needing more than one stage. `from_pretrained` materialises the whole model in host memory and
+only then can it be sliced, so host RAM set the ceiling and the planner - which sizes against
+VRAM alone - had no idea.
+
+Fixed in `_load_stage_streaming`: build on meta, prune there, stream the survivors. But **the
+planner still does not model host RAM**, so the same class of mismatch can return through any
+other path that materialises a whole model.
+
+## huggingface_hub has no download timeout by default
+
+Two stalls on node-b on the office uplink, each dead for over five minutes with the process alive
+and the connection open. `du` on the target directory does not show it: with `local_dir=`, bytes
+land in `.cache/huggingface/download/*.incomplete` and are renamed at the end. Count those to see
+real progress. Downloads resume, so a stall costs time and not bytes.
+
+## The first assignment poll after registering fails
+
+Consistently, on every worker, once. It self-heals on the next poll five seconds later and the
+orchestrator logs a 200 for the same request. Cosmetic, but it looks like a fault in the log at
+exactly the moment someone is watching a demo start.

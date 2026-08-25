@@ -695,7 +695,9 @@ fn launch_trainer(
         .arg("--total-stages").arg(a.total_stages.to_string())
         .arg("--model-dir").arg(&model_dir)
         .arg("--layer-start").arg(a.layer_start.to_string())
-        .arg("--layer-end").arg(a.layer_end.to_string());
+        .arg("--layer-end").arg(a.layer_end.to_string())
+        .arg("--steps").arg(a.steps.to_string())
+        .arg("--microbatches").arg(a.microbatches.to_string());
     if !a.dtype.is_empty() {
         cmd.arg("--dtype").arg(&a.dtype);
     }

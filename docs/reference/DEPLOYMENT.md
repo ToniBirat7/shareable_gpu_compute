@@ -209,3 +209,54 @@ Builds static, refuses to continue if the result is dynamic, writes
 binary with `doctor` before anyone downloads it. It prints the `gh release
 create` line rather than running it: publishing is the one step here that other
 people can see, and it should be a decision someone makes.
+
+## Runbook: the three-node run
+
+Verified 2026-08-25 up to the point of node-b's weights. The reachability matrix in
+[`GOTCHAS.md`](GOTCHAS.md) is what decides the layout: **node-c is the only machine every peer
+can dial**, so it hosts the orchestrator and both pipeline boundaries.
+
+    node-a  Tier 2  volunteer   DSCP_HOME=/run/media/tonibirat/TOSHIBA_EXT/dscp
+    node-b  Tier 2  volunteer   DSCP_HOME=~/dscp
+    node-c  Tier 1  anchor      DSCP_HOME=~/.dscp
+
+Each home holds `bin/ models/ adapters/ runtime/ logs/ tmp/ hf-cache/ repo/`, and nothing of ours
+lives outside it, so `scripts/ops/teardown.sh` removes every trace.
+
+**1. Orchestrator, on the anchor only.** It must bind `0.0.0.0`; the default loopback is
+unreachable from the other two. It cannot live on node-a, whose HTTP port no peer can reach.
+
+    ssh nworks-second
+    cd ~/.dscp/repo && ~/.dscp/runtime/py312/bin/python3 scripts/ops/orchestrator.py \
+        --host 0.0.0.0 --port 8000 --db ~/.dscp/data/orchestrator.db
+
+**2. Dashboard, on node-a**, pointed at the anchor. node-c has no node/npm and 7 GB of RAM it
+needs for training.
+
+    cd dashboard && NEXT_PUBLIC_DAEMON_URL=http://192.168.10.233:8000 \
+        DAEMON_URL=http://192.168.10.233:8000 npm run dev
+
+**3. One agent per machine.** Always give `DSCP_ORCHESTRATOR` the anchor's LAN address, never
+`127.0.0.1`, even on the anchor itself: the worker reports the interface it reaches that address
+on, and a peer told to dial `127.0.0.1` dials itself.
+
+    DSCP_HOME=<home> DSCP_ORCHESTRATOR=http://192.168.10.233:8000 \
+    DSCP_NODE_ID=<node-a|node-b|node-c> DSCP_TIER=<2|2|1> \
+    DSCP_TRAINER=<home>/repo/worker/trainer.py \
+    <home>/bin/dscp-worker agent
+
+`repo/worker/trainer.py`, not `repo/trainer.py`: the trainer finds `daemon/` at its own
+grandparent, so the `worker/` level has to be there.
+
+**4. Submit.** The model directory name must equal `model_name`, because the worker resolves
+weights as `<home>/models/<model_name>` unless `DSCP_MODEL_DIR` overrides it.
+
+    POST /api/v1/jobs
+    {"model_name": "Qwen3-4B", "config": <config.json verbatim>,
+     "dtype": "float32", "seq_len": 2048, "steps": 24, "microbatches": 4}
+
+float32 on purpose: it is the only precision at which this model needs all three machines, it
+doubles VRAM without touching the 8.1 GB download, and Spike 8 found bfloat16 verification too
+weak to check numerics with.
+
+An agent exits after one job. Restart it for the next.
