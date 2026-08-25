@@ -36,11 +36,30 @@ if [ "$DRIVER_MAJOR" -lt 525 ]; then
   echo "  driver $DRIVER is older than 525; CUDA 12.x wheels will not load. Update it."
   exit 1
 fi
+# Which wheel, decided by the **card** rather than by the driver.
+#
 # CUDA 12.x has minor-version compatibility, so one cu126 build covers every
-# driver from 525 up. Keeping the whole pool on one build is worth more than
-# matching each machine's exact CUDA version.
-INDEX="https://download.pytorch.org/whl/cu126"
-echo "  driver $DRIVER -> $INDEX"
+# driver from 525 up, and keeping the pool on one build is worth more than
+# matching each machine's exact CUDA version. That holds right up until a card
+# appears whose kernels are not in that build at all.
+#
+# cu126 has no sm_120, so on Blackwell it installs cleanly, reports CUDA
+# available, and dies at the first matmul with "no kernel image is available
+# for execution on the device" - minutes into a job and a long way from here.
+#
+# cu129 rather than cu128, which is the first build with sm_120: cu128 stops at
+# torch 2.11.0 while cu126 and cu129 both reach 2.13.0. The version pin above is
+# the thing that makes D14's tolerance question answerable, so the CUDA build
+# follows the hardware and the torch version does not.
+CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1)
+CC_MAJOR=${CC%%.*}
+if [ "$CC_MAJOR" -ge 10 ]; then
+  INDEX="https://download.pytorch.org/whl/cu129"
+  echo "  driver $DRIVER, sm_${CC/./} -> $INDEX (Blackwell or newer)"
+else
+  INDEX="https://download.pytorch.org/whl/cu126"
+  echo "  driver $DRIVER, sm_${CC/./} -> $INDEX"
+fi
 
 # ── 2. an interpreter we own ─────────────────────────────────────────────
 say "Runtime at $VENV"

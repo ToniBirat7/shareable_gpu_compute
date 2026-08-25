@@ -82,6 +82,57 @@ first and connects to the address rather than the name.
 Verified by watching a static build core-dump on `http://hostname:8123` before
 the change and print its address after it.
 
+## The layout on a machine, and getting rid of it
+
+Everything this project writes lives under one root, and that is the point: a
+machine lent to the pool should be returnable to exactly the state it was in.
+
+```
+$DSCP_HOME/            default ~/.dscp
+  runtime/             the embedded interpreter and PyTorch, several GB
+  models/              base weights
+  adapters/            what jobs on this machine produced
+  hf-cache/            Hugging Face downloads
+  pip-cache/           wheels, so a reinstall is not a re-download
+  tmp/                 pip staging, kept off tmpfs on purpose
+```
+
+The only thing outside it is the binary, in `~/.local/bin`.
+
+```
+./scripts/ops/teardown.sh          # what would go, and how big it is
+./scripts/ops/teardown.sh --yes    # remove it
+```
+
+Dry run by default, because what it deletes is usually several gigabytes of
+weights that took an hour to fetch. It names a running worker rather than
+killing one: stopping somebody's job is their decision, not a script's.
+
+## Which PyTorch wheel a machine needs
+
+**Decided by the card, not by the driver.** A recent driver says nothing about
+which kernels a wheel was built for, and getting it wrong fails in the worst
+available way: cu126 has no `sm_120`, so on a Blackwell card it installs
+cleanly, reports `cuda.is_available()` as true, and dies at the first matmul
+with *no kernel image is available for execution on the device* - minutes into a
+job and a long way from the cause.
+
+| card | compute capability | wheel |
+|---|---|---|
+| RTX 3060 (Ampere) | sm_86 | cu126 |
+| RTX 5070 (Blackwell) | sm_120 | cu129 |
+
+cu129 rather than cu128, which is the first build to carry `sm_120` at all.
+**cu128 stops at torch 2.11.0** while cu126 and cu129 both reach 2.13.0, and
+choosing it would put one machine on a different torch from every other one.
+
+**The torch version is pinned across the pool and the CUDA build is not.** D14
+asks whether two machines agree to a tolerance, and that question needs the same
+operator implementations on both sides, which is what the torch version fixes.
+The CUDA build has to follow the hardware. Whether two builds of one torch
+version agree closely enough is exactly what
+`scripts/ops/calibrate_tolerance.py` measures.
+
 ## Running the orchestrator
 
 ```

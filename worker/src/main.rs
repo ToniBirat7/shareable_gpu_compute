@@ -116,20 +116,63 @@ fn driver_version() -> Option<f64> {
 /// peers on the same torch build, which matters more than matching each
 /// machine's exact CUDA version: peers exchange raw tensors, and identical
 /// kernels keep the numerical tolerance in D14 tight.
+/// The card's compute capability as a number: 8.6 for Ampere, 12.0 for Blackwell.
+fn compute_capability() -> Option<f64> {
+    let out = Command::new("nvidia-smi")
+        .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()
+}
+
+/// Which PyTorch wheel this machine needs.
+///
+/// **Chosen by compute capability, not by driver version.** A recent driver says
+/// nothing about which kernels a wheel was built for, and getting this wrong
+/// fails in the worst possible way: cu126 has no sm_120 kernels, so on a
+/// Blackwell card it imports cleanly, reports `cuda.is_available()` as true,
+/// and dies at the first matmul with "no kernel image is available for
+/// execution on the device", minutes into a job and a long way from the cause.
+///
+/// This picked cu126 for any driver at or above 525.60, which was right for
+/// every card in the pool until an RTX 5070 joined it.
 fn torch_index() -> (String, String) {
     if let Ok(custom) = std::env::var("DSCP_TORCH_INDEX") {
         return (custom, "DSCP_TORCH_INDEX override".into());
     }
-    match driver_version() {
-        Some(v) if v >= 525.60 => (
-            "https://download.pytorch.org/whl/cu126".into(),
-            format!("driver {v} supports CUDA 12.x"),
+    let driver = driver_version();
+    match (compute_capability(), driver) {
+        // Blackwell and anything newer. cu128 is the first build carrying
+        // sm_120, but cu129 is the first that also has the torch version this
+        // pool is pinned to: cu128 stops at 2.11.0 while cu126 and cu129 both
+        // reach 2.13.0. Picking cu128 would mean this machine ran a different
+        // torch from every other one, and D14's question is only meaningful
+        // when the operator implementations match.
+        (Some(cc), Some(v)) if cc >= 10.0 => (
+            "https://download.pytorch.org/whl/cu129".into(),
+            format!("sm_{} needs cu129 for this torch version (driver {v})",
+                    (cc * 10.0).round() as u32),
         ),
-        Some(v) => (
+        // Everything from Turing through Hopper.
+        (Some(cc), Some(v)) if v >= 525.60 => (
+            "https://download.pytorch.org/whl/cu126".into(),
+            format!("sm_{} on driver {v} supports CUDA 12.x", (cc * 10.0).round() as u32),
+        ),
+        (Some(_), Some(v)) => (
             "https://download.pytorch.org/whl/cpu".into(),
             format!("driver {v} is older than 525.60; update it to contribute GPU"),
         ),
-        None => (
+        // A driver but no readable capability. Refusing to guess would strand a
+        // machine that is probably fine, so take the conservative build and say
+        // the reasoning was incomplete.
+        (None, Some(v)) if v >= 525.60 => (
+            "https://download.pytorch.org/whl/cu126".into(),
+            format!("driver {v} supports CUDA 12.x; compute capability unreadable"),
+        ),
+        _ => (
             "https://download.pytorch.org/whl/cpu".into(),
             "no NVIDIA driver detected".into(),
         ),
