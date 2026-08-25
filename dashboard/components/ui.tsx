@@ -1,0 +1,175 @@
+import type { ReactNode } from "react";
+
+/** A page. One eyebrow, one large title, one line of lede, and the work. */
+export function Page({
+  eyebrow, title, lede, actions, children,
+}: {
+  eyebrow: string; title: ReactNode; lede?: ReactNode;
+  actions?: ReactNode; children: ReactNode;
+}) {
+  return (
+    <div className="mx-auto max-w-[1460px] px-6 py-8 lg:px-9">
+      <header className="rise mb-7 flex flex-wrap items-end justify-between gap-5">
+        <div className="min-w-0 max-w-3xl">
+          <div className="overline">{eyebrow}</div>
+          <h1 className="display mt-2.5 text-[38px] text-[var(--ink)] lg:text-[46px]">{title}</h1>
+          {lede && (
+            <p className="mt-3 max-w-2xl text-[13px] leading-relaxed text-[var(--ink-2)]">{lede}</p>
+          )}
+        </div>
+        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      </header>
+      {children}
+    </div>
+  );
+}
+
+export function Card({
+  title, note, right, className = "", bodyClass = "p-4", rack = false, delay = 0,
+  footer, children,
+}: {
+  title?: ReactNode; note?: ReactNode; right?: ReactNode; className?: string;
+  bodyClass?: string; rack?: boolean; delay?: number; footer?: ReactNode; children: ReactNode;
+}) {
+  return (
+    <section
+      className={`card rise ${rack ? "rack" : ""} ${className}`}
+      style={{ animationDelay: `${delay}ms` }}
+    >
+      {(title || right) && (
+        <div className="flex items-center justify-between gap-4 border-b border-[var(--line)] px-4 py-2.5">
+          <div className="min-w-0">
+            {title && <h2 className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{title}</h2>}
+            {note && <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ink-muted)]">{note}</p>}
+          </div>
+          {right && <div className="shrink-0">{right}</div>}
+        </div>
+      )}
+      <div className={bodyClass}>{children}</div>
+      {footer && (
+        <div className="border-t border-[var(--line)] bg-[var(--surface-2)] px-4 py-2 text-[11px] leading-relaxed text-[var(--ink-3)]">
+          {footer}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const TONE = {
+  ink: "text-[var(--ink)]",
+  signal: "text-[var(--signal)]",
+  hot: "text-[var(--hot)]",
+  good: "text-[var(--good)]",
+  warn: "text-[var(--warn)]",
+  crit: "text-[var(--crit)]",
+  muted: "text-[var(--ink-muted)]",
+} as const;
+
+/** When the answer is one number, it is a number set large with its unit
+ *  beside it, not a chart of one bar. */
+export function Stat({
+  label, value, unit, sub, tone = "ink", delay = 0,
+}: {
+  label: string; value: ReactNode; unit?: string; sub?: ReactNode;
+  tone?: keyof typeof TONE; delay?: number;
+}) {
+  return (
+    <div className="card rack rise p-3.5" style={{ animationDelay: `${delay}ms` }}>
+      <div className="overline">{label}</div>
+      <div className="mt-2 flex items-baseline gap-1.5">
+        <span className={`num text-[27px] font-semibold leading-none ${TONE[tone]}`}>{value}</span>
+        {unit && <span className="text-[11.5px] font-medium text-[var(--ink-muted)]">{unit}</span>}
+      </div>
+      {sub && <div className="mt-1.5 text-[11.5px] leading-snug text-[var(--ink-3)]">{sub}</div>}
+    </div>
+  );
+}
+
+const CHIP = {
+  good: "bg-[var(--good-soft)] text-[var(--good)]",
+  warn: "bg-[var(--warn-soft)] text-[var(--warn)]",
+  crit: "bg-[var(--crit-soft)] text-[var(--crit)]",
+  signal: "bg-[var(--signal-soft)] text-[var(--signal-ink)]",
+  hot: "bg-[var(--hot-soft)] text-[var(--hot)]",
+  neutral: "bg-[var(--surface-3)] text-[var(--ink-3)]",
+} as const;
+
+export function Chip({
+  tone = "neutral", children,
+}: { tone?: keyof typeof CHIP; children: ReactNode }) {
+  return <span className={`chip ${CHIP[tone]}`}>{children}</span>;
+}
+
+/** The span bar: a range cut into pieces, each piece coloured by who holds it.
+ *
+ *  This is the plan, drawn. A model is a range of layers and the whole system
+ *  is about handing pieces of it out, so the same picture serves the job plan,
+ *  a single worker's share, and anything else that divides a whole. */
+export function Span({
+  parts, total, tall = false,
+}: {
+  parts: { key: string; size: number; color: string; title?: string }[];
+  total?: number; tall?: boolean;
+}) {
+  const sum = total ?? parts.reduce((a, p) => a + p.size, 0);
+  return (
+    <div className={`span ${tall ? "span-tall" : ""}`}>
+      {parts.map((p) => (
+        <div
+          key={p.key}
+          className="span-seg"
+          title={p.title}
+          style={{ flexGrow: p.size, flexBasis: 0, ["--seg-color" as string]: p.color }}
+        />
+      ))}
+      {/* The remainder, if the parts do not fill the whole. An unassigned tail
+          is a real state and drawing nothing there would hide it. */}
+      {sum > 0 && parts.reduce((a, p) => a + p.size, 0) < sum && (
+        <div style={{ flexGrow: sum - parts.reduce((a, p) => a + p.size, 0), flexBasis: 0 }} />
+      )}
+    </div>
+  );
+}
+
+/** Free against held. Free is drawn first and cold, held second and warm, so
+ *  "how much is left" reads before "how much is gone". */
+export function Gauge({ free, total }: { free: number; total: number }) {
+  const held = Math.max(0, total - free);
+  return (
+    <div className="gauge">
+      <div className="gauge-free" style={{ flexGrow: Math.max(0, free), flexBasis: 0 }} />
+      <div className="gauge-held" style={{ flexGrow: held, flexBasis: 0 }} />
+    </div>
+  );
+}
+
+/** Honest empty state. Much of this system describes work that has not happened
+ *  yet, and saying so beats drawing a chart of zeroes. */
+export function Empty({
+  title, body, hint,
+}: { title: string; body: string; hint?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+      <h3 className="text-[14px] font-semibold text-[var(--ink-2)]">{title}</h3>
+      <p className="mt-1.5 max-w-md text-[12.5px] leading-relaxed text-[var(--ink-muted)]">{body}</p>
+      {hint && (
+        <div className="num mt-3.5 rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] px-3 py-1.5 text-[11.5px] text-[var(--ink-3)]">
+          {hint}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A label and a figure on one ruled line. The table for things that are not
+ *  a table. */
+export function Row({
+  label, value, tone = "ink",
+}: { label: ReactNode; value: ReactNode; tone?: keyof typeof TONE }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 border-b border-[var(--line)] py-1.5 last:border-0">
+      <span className="min-w-0 truncate text-[12px] text-[var(--ink-2)]">{label}</span>
+      <span className={`num shrink-0 text-[12px] ${TONE[tone]}`}>{value}</span>
+    </div>
+  );
+}

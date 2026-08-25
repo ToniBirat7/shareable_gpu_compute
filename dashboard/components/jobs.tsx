@@ -1,0 +1,420 @@
+"use client";
+
+import { useState } from "react";
+import useSWR from "swr";
+import { Card, Chip, Empty, Row, Span } from "@/components/ui";
+import { LossChart } from "@/components/charts";
+import {
+  V1, compact, fetcher, jobTone, nodeColor, type Job, type PlanStage,
+} from "@/lib/orchestrator";
+
+const DTYPES = ["nf4", "int8", "bfloat16", "float16", "float32"];
+
+/** The plan, drawn: the model's layers cut into the pieces each machine holds.
+ *
+ *  This is the one picture worth having. A table of layer ranges tells you the
+ *  same numbers and none of the shape, and the shape is what shows an uneven
+ *  split at a glance. */
+export function PlanBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
+  return (
+    <div className="space-y-1.5">
+      <Span
+        tall
+        total={layers}
+        parts={stages.map((s) => ({
+          key: s.node_id,
+          size: s.layers[1] - s.layers[0],
+          color: nodeColor(s.node_id),
+          title: `${s.node_id}: layers ${s.layers[0]} to ${s.layers[1]}`,
+        }))}
+      />
+      <div className="flex flex-wrap gap-x-3.5 gap-y-1">
+        {stages.map((s) => (
+          <span key={s.node_id} className="inline-flex items-center gap-1.5 text-[11px]">
+            <span className="h-2 w-2 rounded-[2px]" style={{ background: nodeColor(s.node_id) }} />
+            <span className="text-[var(--ink-2)]">{s.node_id}</span>
+            <span className="num text-[var(--ink-muted)]">
+              {s.layers[0]}-{s.layers[1]}
+            </span>
+            {/* The ends of a pipeline are not interchangeable: one embeds the
+                tokens and the other scores them, and both carry a big tied
+                matrix the middle stages do not. */}
+            {s.holds_embedding && <span className="overline text-[8.5px]">embed</span>}
+            {s.holds_head && <span className="overline text-[8.5px]">head</span>}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void }) {
+  const [model, setModel] = useState("");
+  const [cfg, setCfg] = useState("");
+  const [dtype, setDtype] = useState("nf4");
+  const [pinK, setPinK] = useState(0);
+  const [submitter, setSubmitter] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
+
+  // Hugging Face serves config.json over plain HTTPS, so the browser can fetch
+  // it directly. Pasting still works when it cannot: a private repo, no network,
+  // or a config that was never on the Hub.
+  async function load() {
+    const repo = model.trim();
+    if (!repo.includes("/")) {
+      setMsg({ bad: true, text: "Enter a Hub id, like HuggingFaceTB/SmolLM2-1.7B" });
+      return;
+    }
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await fetch(`https://huggingface.co/${repo}/resolve/main/config.json`);
+      if (!r.ok) throw new Error(`Hugging Face returned ${r.status}`);
+      setCfg(JSON.stringify(await r.json(), null, 2));
+      setMsg({ bad: false, text: "Loaded. Paste over it for a different config." });
+    } catch (e) {
+      setMsg({ bad: true, text: `${e instanceof Error ? e.message : e}. Paste the config instead.` });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await fetch(`${V1}/jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model_name: model.trim() || "unnamed",
+          config: JSON.parse(cfg),
+          dtype,
+          pinned_first_k: pinK,
+          submitter_id: submitter.trim() || null,
+        }),
+      });
+      const body = await r.json();
+      if (!r.ok) {
+        // 409 is not a malformed request. The pool cannot honour it right now,
+        // and the solver's own reason is the useful part of the answer.
+        throw new Error(body?.detail?.job?.reason ?? body?.detail ?? `rejected with ${r.status}`);
+      }
+      onSubmitted?.(body.job_id);
+      setMsg({ bad: false, text: `Planned as ${body.job_id}` });
+    } catch (e) {
+      setMsg({ bad: true, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card
+      title="Submit a job"
+      note="Planned from config.json alone. No weights are fetched to decide whether it can run."
+    >
+      <form onSubmit={submit} className="space-y-3">
+        <div className="space-y-1">
+          <label className="overline text-[9px]">Model</label>
+          <div className="flex gap-2">
+            <input
+              className="field" value={model} onChange={(e) => setModel(e.target.value)}
+              placeholder="HuggingFaceTB/SmolLM2-1.7B"
+            />
+            <button type="button" onClick={load} disabled={busy} className="btn btn-ghost shrink-0">
+              Load config
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="overline text-[9px]">config.json</label>
+          <textarea
+            className="field num h-24 text-[11px]" value={cfg} required
+            onChange={(e) => setCfg(e.target.value)}
+            placeholder='{"model_type": "llama", "num_hidden_layers": 30, ...}'
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-2.5">
+          <div className="space-y-1">
+            <label className="overline text-[9px]">Precision</label>
+            <select className="field" value={dtype} onChange={(e) => setDtype(e.target.value)}>
+              {DTYPES.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            {/* D12: the submitter's own node holds layers 0..k, so activations
+                close to the raw data never leave the machine that owns it. */}
+            <label className="overline text-[9px]" title="D12: layers kept on the submitter">
+              Keep local
+            </label>
+            <input
+              className="field num" type="number" min={0} value={pinK}
+              onChange={(e) => setPinK(Number(e.target.value))}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="overline text-[9px]">Submitter</label>
+            <input
+              className="field" value={submitter} onChange={(e) => setSubmitter(e.target.value)}
+              placeholder="node id"
+            />
+          </div>
+        </div>
+
+        <button type="submit" disabled={busy} className="btn btn-primary w-full">
+          {busy ? "Working" : "Plan this job"}
+        </button>
+
+        {msg && (
+          <p className={`text-[11.5px] ${msg.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
+            {msg.text}
+          </p>
+        )}
+      </form>
+    </Card>
+  );
+}
+
+export function JobRow({
+  job, selected, onSelect,
+}: { job: Job; selected: boolean; onSelect: () => void }) {
+  const stages = job.plan?.assignments.flatMap((g) => g.stages) ?? [];
+  return (
+    <button
+      onClick={onSelect}
+      className={`focusable w-full rounded-[5px] border p-2.5 text-left transition-colors ${
+        selected
+          ? "border-[var(--signal)] bg-[var(--surface-2)]"
+          : "border-[var(--line)] hover:bg-[var(--surface-2)]"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-[12.5px] text-[var(--ink)]">{job.model_name}</span>
+        <Chip tone={jobTone(job.state)}>{job.state}</Chip>
+      </div>
+      <div className="num mt-0.5 text-[10.5px] text-[var(--ink-muted)]">{job.job_id}</div>
+      {stages.length > 0 && (
+        <div className="mt-2">
+          <Span
+            total={job.layers}
+            parts={stages.map((s) => ({
+              key: s.node_id,
+              size: s.layers[1] - s.layers[0],
+              color: nodeColor(s.node_id),
+            }))}
+          />
+        </div>
+      )}
+    </button>
+  );
+}
+
+export function StageTable({ job }: { job: Job }) {
+  const planned = new Map(
+    (job.plan?.assignments ?? []).flatMap((g) => g.stages).map((s) => [s.node_id, s]),
+  );
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-[11.5px]">
+        <thead>
+          <tr className="border-b border-[var(--line)] text-left">
+            {["Node", "Layers", "State", "Step", "ms", "Peak VRAM", "Moved"].map((h, i) => (
+              <th
+                key={h}
+                className={`overline pb-1.5 text-[9px] font-medium ${i > 2 ? "text-right" : ""}`}
+              >
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {job.progress.stages.map((s) => {
+            const p = planned.get(s.node_id);
+            const moved = s.bytes_sent + s.bytes_received;
+            return (
+              <tr key={`${s.group}-${s.node_id}`} className="border-b border-[var(--line)] last:border-0">
+                <td className="py-1.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-[2px]" style={{ background: nodeColor(s.node_id) }} />
+                    <span className="num text-[var(--ink-2)]">{s.node_id}</span>
+                  </span>
+                </td>
+                <td className="num py-1.5 text-[var(--ink-3)]">
+                  {p ? `${p.layers[0]}-${p.layers[1]}` : "-"}
+                </td>
+                <td className="py-1.5">
+                  <span className={s.state === "error" ? "text-[var(--crit)]" : "text-[var(--ink-2)]"}>
+                    {s.state === "error" ? s.error : s.state}
+                  </span>
+                </td>
+                <td className="num py-1.5 text-right text-[var(--ink-2)]">
+                  {s.step < 0 ? "-" : s.steps ? `${s.step + 1}/${s.steps}` : s.step + 1}
+                </td>
+                <td className="num py-1.5 text-right text-[var(--ink-3)]">
+                  {s.ms ? s.ms.toFixed(0) : "-"}
+                </td>
+                <td className="num py-1.5 text-right text-[var(--ink-3)]">
+                  {/* Peak once it exists. The per-machine peak is the number
+                      that says whether splitting the model bought anything. */}
+                  {s.peak_vram_mb || s.vram_mb ? `${(s.peak_vram_mb || s.vram_mb).toFixed(0)} MB` : "-"}
+                </td>
+                <td className="num py-1.5 text-right text-[var(--ink-3)]">
+                  {moved ? `${compact(moved)}B` : "-"}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function JobDetail({ job }: { job: Job | undefined }) {
+  const { data: credits } = useSWR<{ settled: boolean; entries: { node_id: string; credits: number; verified: boolean; kind: string }[] }>(
+    job ? `${V1}/jobs/${job.job_id}/credits` : null,
+    fetcher,
+    { refreshInterval: 5000 },
+  );
+
+  if (!job) {
+    return (
+      <Card title="Job">
+        <Empty title="Nothing selected" body="Submit a job, or pick one from the queue." />
+      </Card>
+    );
+  }
+
+  const stages = job.plan?.assignments.flatMap((g) => g.stages) ?? [];
+  const hasCurve = Object.keys(job.progress.losses).length > 0;
+
+  return (
+    <div className="space-y-4">
+      <Card
+        title={job.model_name}
+        note={job.job_id}
+        right={
+          <div className="flex items-center gap-1.5">
+            <Chip>{job.layers} layers</Chip>
+            {job.plan && <Chip>{job.plan.groups}G x {job.plan.stages_per_group}P</Chip>}
+            <Chip tone={jobTone(job.state)}>{job.state}</Chip>
+          </div>
+        }
+      >
+        {job.reason && <p className="mb-3 text-[12px] text-[var(--ink-2)]">{job.reason}</p>}
+        {job.warnings.map((w) => (
+          <p
+            key={w}
+            className="mb-2 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]"
+          >
+            {w}
+          </p>
+        ))}
+        {stages.length > 0 && <PlanBar stages={stages} layers={job.layers} />}
+        {job.plan && (
+          <div className="mt-3 grid gap-x-6 sm:grid-cols-2">
+            <Row label="Activation per boundary" value={`${compact(job.plan.activation_bytes)}B`} />
+            <Row
+              label="Slowest boundary"
+              // Null rather than a number when links are unmeasured. Printing a
+              // figure would imply the communication cost is known.
+              value={
+                job.plan.slowest_boundary_seconds === null
+                  ? "unmeasured"
+                  : `${job.plan.slowest_boundary_seconds.toFixed(3)} s`
+              }
+              tone={job.plan.slowest_boundary_seconds === null ? "warn" : "ink"}
+            />
+          </div>
+        )}
+      </Card>
+
+      <Card title="Loss" note={hasCurve ? undefined : "only the stage holding the head computes one"}>
+        {hasCurve ? (
+          <LossChart losses={job.progress.losses} />
+        ) : (
+          <Empty
+            title="No loss reported yet"
+            body="Losses reach here the long way round: the trainer prints them, the supervisor forwards the lines it was already reading, and the orchestrator folds them into the job. Nothing polls a GPU."
+          />
+        )}
+      </Card>
+
+      {job.progress.stages.length > 0 && (
+        <Card title="Stages" bodyClass="px-4 pb-3 pt-1">
+          <StageTable job={job} />
+        </Card>
+      )}
+
+      {credits?.entries?.length ? (
+        <Card
+          title="Settlement"
+          note="D14: credit meters finished work, never time attached"
+          right={
+            credits.entries.every((e) => e.verified) ? (
+              <Chip tone="good">corroborated</Chip>
+            ) : (
+              <Chip tone="warn">partly uncorroborated</Chip>
+            )
+          }
+          footer="Verified here means the stage's step count matched the group that ran beside it in lockstep. It is not a check of the arithmetic, which needs the same microbatch computed twice, and nothing recomputes anything yet."
+        >
+          {credits.entries.map((e) => (
+            <Row
+              key={`${e.node_id}-${e.kind}`}
+              label={
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-[2px]" style={{ background: nodeColor(e.node_id) }} />
+                  {e.node_id}
+                  <span className="overline text-[8.5px]">{e.kind}</span>
+                  {!e.verified && <span className="overline text-[8.5px] text-[var(--warn)]">unverified</span>}
+                </span>
+              }
+              value={e.credits.toFixed(6)}
+              tone={e.credits < 0 ? "hot" : "good"}
+            />
+          ))}
+        </Card>
+      ) : null}
+    </div>
+  );
+}
+
+export function JobQueue({
+  selected, onSelect, max,
+}: { selected: string | null; onSelect: (id: string) => void; max?: number }) {
+  const { data, error } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
+    refreshInterval: 2000,
+  });
+  const jobs = [...(data?.jobs ?? [])].reverse().slice(0, max);
+
+  return (
+    <Card title="Queue" right={data ? <Chip>{data.count}</Chip> : null} bodyClass="space-y-2 p-3">
+      {error && <p className="text-[12px] text-[var(--ink-muted)]">Cannot reach the orchestrator</p>}
+      {data?.jobs.length === 0 && (
+        <Empty title="Nothing submitted" body="A job is planned from a few kilobytes of config.json." />
+      )}
+      {jobs.map((j) => (
+        <JobRow key={j.job_id} job={j} selected={selected === j.job_id} onSelect={() => onSelect(j.job_id)} />
+      ))}
+    </Card>
+  );
+}
+
+/** Shared selection: the queue picks, the detail shows. Defaults to the newest
+ *  job so the page is never empty when there is something to look at. */
+export function useSelectedJob(): [Job | undefined, string | null, (id: string) => void] {
+  const [picked, setPicked] = useState<string | null>(null);
+  const { data } = useSWR<{ jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: 2000 });
+  const jobs = [...(data?.jobs ?? [])].reverse();
+  const job = jobs.find((j) => j.job_id === picked) ?? jobs[0];
+  return [job, job?.job_id ?? null, setPicked];
+}

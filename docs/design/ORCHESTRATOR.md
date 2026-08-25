@@ -371,26 +371,59 @@ than being enforced.
 ## The dashboard
 
 `dashboard/` is a Next.js app pointed at `NEXT_PUBLIC_DAEMON_URL` and reading
-`/api/v1`. Three things on one page: the worker fleet, a submission form, and the
-loss curve of the selected job.
+`/api/v1`. Four pages: the desk, the fleet, jobs, and the ledger.
 
 ```
 uv run scripts/ops/orchestrator.py &
 cd dashboard && npm install && npm run dev
 ```
 
-The inference-era components are still in `dashboard/components/` and are no
-longer mounted. They read a different set of endpoints on the same daemon, none
-of them under `/api/v1`, so a page carrying both would always have half of itself
-unreachable depending on which surface is running.
+The inference-era components are gone. They read a different set of endpoints on
+the same daemon, none of them under `/api/v1`, so a page carrying both would
+always have half of itself unreachable depending on which surface is running.
 
-Two details worth keeping. The VRAM bar fills with what is **free**, matching the
-number beside it, because free is the only figure the planner sizes against and a
-used-fill makes a busy machine look like a full one. And a job with several
+### The design system
+
+Named **THE ARRAY**, and written down in `app/globals.css` rather than spread
+through components. The idea it is built on is the project's own thesis: no
+single card in the department can hold a model worth fine-tuning, and the pool
+can. Everything on the surface serves making that arrangement visible.
+
+**Dark is the default**, which is the opposite of a document. This is a machine
+room readout watched on a lab monitor beside a terminal, and every figure on it
+is live. Light is **authored separately**, not flipped: the signal has to darken
+to stay readable on a pale ground and the sodium has to deepen or it turns into
+highlighter.
+
+**One motif, three places.** A model is a range of layers, cut into pieces and
+handed out. That picture is the `.span` bar, and it draws the job plan, the pool
+by machine, and the share of credit each node earned. A VRAM gauge is the same
+picture applied to a card's memory. Free is drawn cold and held is drawn warm, so
+a machine's state is legible before any number is read.
+
+**Every number is monospaced and tabular.** Node ids, layer ranges, ports and
+balances all line up in columns that update twice a second, and a proportional
+face makes a table of them jitter.
+
+An earlier version punched hairline cells across each bar, like a rack of
+populated slots. It was removed: at 8px it read as the segment boundaries
+themselves, which is the one thing the bar exists to show. Decoration that
+competes with the content it decorates is not a style, it is a bug.
+
+Two more details worth keeping. The VRAM bar fills with what is **free**,
+matching the number beside it, because free is what the planner sizes against
+and a used-fill makes a busy machine look like a full one. And a job with several
 data-parallel groups draws one line per group: they train on different data and
-each computes its own loss, so a single merged series would be a zigzag between
-two curves that are both fine.
+each computes its own loss, so a merged series would zigzag between two curves
+that are both fine.
 
+### One thing the pages must not do
+
+**Headline capacity counts dispatchable machines only.** The fleet page briefly
+totalled every card that had ever registered and called it "what a job may be
+planned onto". Four of those machines were at phi 16.7 and draining, so the
+number promised hardware the planner would refuse to use. A dashboard that
+overstates capacity is worse than one that shows nothing.
 
 ## What survives a restart, and what must not
 

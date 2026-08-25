@@ -1,25 +1,19 @@
-// The `/api/v1` surface: workers, jobs, and what a running job reports.
+// The `/api/v1` surface: workers, jobs, credits, and the loop that watches them.
 //
-// Separate from the inference-era endpoints the other components use. Those are
-// a different surface on the same daemon, and the two do not overlap at all.
+// Separate from the inference-era endpoints the daemon also serves. They are a
+// different surface on the same process and the two do not overlap at all.
 
 export const BASE = process.env.NEXT_PUBLIC_DAEMON_URL ?? "http://localhost:8000";
 export const V1 = `${BASE}/api/v1`;
 
 export const fetcher = (url: string) =>
   fetch(url).then((r) => {
-    if (!r.ok) throw new Error(`${r.status}`);
+    if (!r.ok) throw new Error(String(r.status));
     return r.json();
   });
 
 /** D13's continuous suspicion, not a boolean. Only `healthy` is dispatchable. */
-export type Health =
-  | "healthy"
-  | "suspect"
-  | "draining"
-  | "yielded"
-  | "migrating"
-  | "unknown";
+export type Health = "healthy" | "suspect" | "draining" | "yielded" | "migrating" | "unknown";
 
 export interface Worker {
   node_id: string;
@@ -57,12 +51,22 @@ export interface StageProgress {
   bytes_sent: number;
   bytes_received: number;
   error: string;
+  microbatches: number;
+  tokens_per_step: number;
 }
 
 export interface LossCurve {
   stride: number;
   last_step: number;
   points: { step: number; loss: number }[];
+}
+
+export interface PlanStage {
+  node_id: string;
+  layers: [number, number];
+  holds_embedding: boolean;
+  holds_head: boolean;
+  bytes_required: number;
 }
 
 export interface Job {
@@ -78,37 +82,105 @@ export interface Job {
     stages_per_group: number;
     activation_bytes: number;
     slowest_boundary_seconds: number | null;
-    assignments: {
-      group: number;
-      stages: {
-        node_id: string;
-        layers: [number, number];
-        holds_embedding: boolean;
-        holds_head: boolean;
-        bytes_required: number;
-      }[];
-    }[];
+    assignments: { group: number; stages: PlanStage[] }[];
   };
 }
 
-/** Colour by what the state means for the job, not by whether it sounds bad. */
-export function stateVariant(
-  state: Job["state"]
-): "default" | "secondary" | "destructive" | "outline" {
-  if (state === "failed" || state === "rejected") return "destructive";
-  if (state === "running") return "default";
-  if (state === "done") return "outline";
-  return "secondary";
+export interface Balance {
+  node_id: string;
+  balance: number;
+  verified_credits: number;
+  flops: number;
+  microbatches: number;
+  entries: number;
 }
 
-export function healthVariant(h: Health): "default" | "secondary" | "destructive" | "outline" {
-  if (h === "healthy") return "default";
+export interface CreditEntry {
+  entry_id: string;
+  job_id: string;
+  node_id: string;
+  kind: "earned" | "spent";
+  flops: number;
+  microbatches: number;
+  credits: number;
+  verified: boolean;
+  at: number;
+}
+
+export interface DispatcherStatus {
+  running: boolean;
+  interval_s: number;
+  stall_after_s: number;
+  start_within_s: number;
+  ticks: number;
+  last: { planned: string[]; replanned: string[]; failed: { job_id: string; reason: string }[] };
+}
+
+// ───────────────────────── presentation ─────────────────────────
+
+export const CAT = [
+  "var(--cat-1)", "var(--cat-2)", "var(--cat-3)", "var(--cat-4)",
+  "var(--cat-5)", "var(--cat-6)", "var(--cat-7)", "var(--cat-8)",
+];
+
+/** One colour per node, stable across every view.
+ *
+ *  Stable because the same machine appears on the fleet page, in a plan bar and
+ *  in the ledger, and a colour that means `lab-b` in one place and `lab-d` in
+ *  another is worse than no colour at all. Derived from the id rather than from
+ *  position for the same reason: position changes when someone joins. */
+export function nodeColor(nodeId: string): string {
+  let h = 0;
+  for (let i = 0; i < nodeId.length; i++) h = (h * 31 + nodeId.charCodeAt(i)) >>> 0;
+  return CAT[h % CAT.length];
+}
+
+type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
+
+/** Colour by what a state means for the work, never by whether it sounds bad. */
+export function jobTone(state: Job["state"]): Tone {
+  if (state === "failed" || state === "rejected") return "crit";
+  if (state === "running") return "signal";
+  if (state === "done") return "good";
+  return "neutral";
+}
+
+export function healthTone(h: Health): Tone {
+  if (h === "healthy") return "good";
   // Yielding and roaming are not failures (D13), so they must not look like one.
-  if (h === "yielded" || h === "migrating") return "secondary";
-  if (h === "draining" || h === "unknown") return "destructive";
-  return "outline";
+  if (h === "yielded" || h === "migrating") return "warn";
+  if (h === "draining" || h === "unknown") return "crit";
+  return "hot";
 }
 
-export function gb(n: number, decimals = 1) {
-  return `${n.toFixed(decimals)} GB`;
+export const gb = (n: number, d = 1) => `${n.toFixed(d)} GB`;
+
+/** What a job may actually be planned onto.
+ *
+ *  Only dispatchable machines. Summing every card that ever registered reads as
+ *  capacity and is not: a node the detector has moved to draining is not going
+ *  to be given a stage, and a headline number that counts it promises hardware
+ *  the planner will refuse to use. */
+export const poolable = (workers: Worker[]) =>
+  workers.reduce((a, w) => a + (w.dispatchable ? w.vram_free_gb : 0), 0);
+
+/** "NVIDIA GeForce RTX 3060 Laptop GPU" is mostly vendor. The model is the
+ *  identifying part, and the prefix costs the compute capability its space. */
+export const shortGpu = (name: string) =>
+  name.replace(/^NVIDIA\s+/i, "").replace(/\s*GeForce\s*/i, "").trim();
+
+export function compact(n: number): string {
+  const a = Math.abs(n);
+  if (a >= 1e15) return `${(n / 1e15).toFixed(2)}P`;
+  if (a >= 1e12) return `${(n / 1e12).toFixed(2)}T`;
+  if (a >= 1e9) return `${(n / 1e9).toFixed(2)}G`;
+  if (a >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (a >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  return String(Math.round(n * 100) / 100);
+}
+
+export function ago(seconds: number): string {
+  if (seconds < 90) return `${Math.round(seconds)}s ago`;
+  if (seconds < 5400) return `${Math.round(seconds / 60)}m ago`;
+  return `${Math.round(seconds / 3600)}h ago`;
 }

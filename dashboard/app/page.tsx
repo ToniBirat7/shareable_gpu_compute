@@ -1,29 +1,186 @@
-// The orchestrator surface: who is online, and what the pool is training.
-//
-// The inference-era components (NodeCard, PeerList, InferenceStats,
-// InferenceHistory, TrackerPanel, DiagnosticsPanel, GpuSparkline) are still in
-// components/ but are not mounted here. They read a different set of endpoints
-// on the same daemon, none of them under /api/v1, and none of them served by
-// `scripts/ops/orchestrator.py`. Mounting both would mean half the page is
-// permanently unreachable depending on which one is running.
+"use client";
 
-import { WorkerFleet } from "@/components/WorkerFleet";
-import { JobBoard } from "@/components/JobBoard";
+import useSWR from "swr";
+import { Card, Chip, Empty, Page, Row, Span, Stat } from "@/components/ui";
+import { LossChart } from "@/components/charts";
+import { FleetGrid } from "@/components/fleet";
+import { JobQueue, PlanBar, useSelectedJob } from "@/components/jobs";
+import {
+  V1, compact, fetcher, jobTone, nodeColor, poolable,
+  type DispatcherStatus, type Fleet, type Job,
+} from "@/lib/orchestrator";
 
-export default function Dashboard() {
+export default function Desk() {
+  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 3000 });
+  const { data: jobs } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
+    refreshInterval: 2000,
+  });
+  const { data: credits } = useSWR<{ nodes: number; net: number }>(`${V1}/credits`, fetcher, {
+    refreshInterval: 6000,
+  });
+  const { data: disp } = useSWR<DispatcherStatus>(`${V1}/dispatcher`, fetcher, {
+    refreshInterval: 6000,
+  });
+  const [job, selected, select] = useSelectedJob();
+
+  const workers = fleet?.workers ?? [];
+  // Dispatchable only. A total that counts draining machines promises
+  // hardware the planner will refuse to use.
+  const pooled = poolable(workers);
+  const biggest = workers.reduce(
+    (a, w) => (w.dispatchable ? Math.max(a, w.vram_free_gb) : a), 0);
+  const running = (jobs?.jobs ?? []).filter((j) => j.state === "running").length;
+  const stages = job?.plan?.assignments.flatMap((g) => g.stages) ?? [];
+
   return (
-    <main className="min-h-screen p-6 space-y-6">
-      <header>
-        <h1 className="text-2xl font-bold tracking-tight">DSCP</h1>
-        <p className="text-sm text-muted-foreground">
-          Decentralized Shareable Compute Protocol
-        </p>
-      </header>
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        <WorkerFleet />
-        <JobBoard />
+    <Page
+      eyebrow="the array"
+      title="One instrument, assembled from parts nobody owns alone"
+      lede={
+        <>
+          No single card in this department can hold a model worth fine-tuning. The pool can. This
+          is what it currently has, what it is training, and who is owed for it.
+        </>
+      }
+    >
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat
+          label="Pooled free VRAM"
+          value={pooled.toFixed(1)}
+          unit="GB"
+          tone="signal"
+          sub={
+            biggest > 0
+              ? `largest single card, ${biggest.toFixed(1)} GB`
+              : "no cards reporting"
+          }
+          delay={0}
+        />
+        <Stat
+          label="Dispatchable"
+          value={fleet ? fleet.dispatchable : "-"}
+          unit={fleet ? `of ${fleet.count}` : undefined}
+          tone={fleet && fleet.dispatchable === 0 ? "crit" : "ink"}
+          sub="only healthy nodes may be given work"
+          delay={60}
+        />
+        <Stat
+          label="Jobs running"
+          value={running}
+          unit={jobs ? `of ${jobs.count}` : undefined}
+          tone={running > 0 ? "signal" : "muted"}
+          sub={disp?.running ? `watched every ${disp.interval_s}s` : "nothing is watching"}
+          delay={120}
+        />
+        <Stat
+          label="Ledger"
+          value={credits ? credits.nodes : "-"}
+          unit="nodes"
+          tone={credits && credits.net !== 0 ? "crit" : "ink"}
+          // Every job debits its submitter exactly what it credited the pool, so
+          // a non-zero net means an entry lost its counterpart.
+          sub={credits ? (credits.net === 0 ? "balanced" : `net ${credits.net}, not balanced`) : ""}
+          delay={180}
+        />
       </div>
-    </main>
+
+      <div className="grid items-start gap-4 lg:grid-cols-3">
+        <div className="space-y-4 lg:col-span-2">
+          <Card
+            title={job ? `${job.model_name} loss` : "Loss"}
+            note={job?.job_id}
+            right={job ? <Chip tone={jobTone(job.state)}>{job.state}</Chip> : null}
+          >
+            {job && Object.keys(job.progress.losses).length > 0 ? (
+              <>
+                <LossChart losses={job.progress.losses} height={200} />
+                {stages.length > 0 && (
+                  <div className="mt-4 border-t border-[var(--line)] pt-3.5">
+                    <div className="overline mb-2 text-[9px]">How the model is cut</div>
+                    <PlanBar stages={stages} layers={job.layers} />
+                  </div>
+                )}
+              </>
+            ) : (
+              <Empty
+                title="Nothing training right now"
+                body="Losses reach here the long way round: the trainer prints them, the supervisor forwards the lines it was already reading, and the orchestrator folds them into the job."
+              />
+            )}
+          </Card>
+
+          <FleetGrid compactView />
+        </div>
+
+        <div className="space-y-4">
+          <JobQueue selected={selected} onSelect={select} max={6} />
+
+          <Card title="The pool, by machine" note="free VRAM, cold; held, warm">
+            {workers.length === 0 ? (
+              <p className="text-[12px] text-[var(--ink-muted)]">No workers.</p>
+            ) : (
+              <>
+                <Span
+                  tall
+                  parts={workers.map((w) => ({
+                    key: w.node_id,
+                    size: Math.max(w.vram_free_gb, 0.05),
+                    color: nodeColor(w.node_id),
+                    title: `${w.node_id}: ${w.vram_free_gb.toFixed(1)} GB free`,
+                  }))}
+                />
+                <div className="mt-3">
+                  {workers.map((w) => (
+                    <Row
+                      key={w.node_id}
+                      label={
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="h-2 w-2 rounded-[2px]"
+                            style={{ background: nodeColor(w.node_id) }}
+                          />
+                          {w.node_id}
+                        </span>
+                      }
+                      value={`${w.vram_free_gb.toFixed(1)} / ${w.vram_total_gb.toFixed(1)} GB`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+          </Card>
+
+          {disp && (
+            <Card title="Dispatcher" note="plans what can be planned, fails what has gone quiet">
+              <Row label="Ticks" value={disp.ticks} />
+              <Row label="Stall threshold" value={`${disp.stall_after_s}s`} />
+              <Row label="Must start within" value={`${disp.start_within_s}s`} />
+              {disp.last.failed.length > 0 && (
+                <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--crit)]">
+                  {disp.last.failed[0].reason}
+                </p>
+              )}
+            </Card>
+          )}
+
+          {fleet && (
+            <Card title="Links">
+              <Row
+                label="Measured"
+                value={
+                  fleet.unmeasured_links === 0
+                    ? "all"
+                    : `${fleet.unmeasured_links} unmeasured`
+                }
+                tone={fleet.unmeasured_links === 0 ? "good" : "warn"}
+              />
+              <Row label="Activation per boundary" value={
+                job?.plan ? `${compact(job.plan.activation_bytes)}B` : "-"
+              } />
+            </Card>
+          )}
+        </div>
+      </div>
+    </Page>
   );
 }

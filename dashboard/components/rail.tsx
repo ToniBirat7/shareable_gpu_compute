@@ -1,0 +1,113 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import useSWR from "swr";
+import { Coins, Cpu, LayoutGrid, Layers } from "lucide-react";
+import { V1, fetcher, poolable, type DispatcherStatus, type Fleet } from "@/lib/orchestrator";
+
+const NAV = [
+  { href: "/", label: "Desk", icon: LayoutGrid, hint: "the whole array" },
+  { href: "/fleet", label: "Fleet", icon: Cpu, hint: "who is online" },
+  { href: "/jobs", label: "Jobs", icon: Layers, hint: "submit, plan, watch" },
+  { href: "/ledger", label: "Ledger", icon: Coins, hint: "who is owed what" },
+];
+
+export function Rail() {
+  const path = usePathname();
+  const { data: fleet, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 4000 });
+  const { data: disp } = useSWR<DispatcherStatus>(`${V1}/dispatcher`, fetcher, {
+    refreshInterval: 8000,
+  });
+
+  const pooled = poolable(fleet?.workers ?? []);
+  const online = !error && !!fleet;
+
+  return (
+    <nav className="sticky top-0 z-40 flex h-screen w-[186px] shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)]">
+      <Link href="/" className="focusable flex items-center gap-2.5 border-b border-[var(--line)] px-3.5 py-3">
+        {/* The mark is the motif: a whole cut into pieces held by different
+            machines, which is the one idea the entire system is about. */}
+        <span className="flex h-7 w-7 flex-col justify-center gap-[2px] rounded-[4px] bg-[var(--bg-2)] p-[5px]">
+          <span className="h-[3px] w-full rounded-[1px] bg-[var(--cat-1)]" />
+          <span className="h-[3px] w-2/3 rounded-[1px] bg-[var(--cat-2)]" />
+          <span className="h-[3px] w-5/6 rounded-[1px] bg-[var(--cat-4)]" />
+        </span>
+        <span className="leading-none">
+          <span className="display block text-[17px] text-[var(--ink)]">DSCP</span>
+          <span className="overline mt-1 block text-[8.5px]">SHARED COMPUTE</span>
+        </span>
+      </Link>
+
+      <div className="flex flex-1 flex-col gap-0.5 overflow-y-auto p-2">
+        {NAV.map(({ href, label, icon: Icon, hint }) => {
+          const active = href === "/" ? path === "/" : path.startsWith(href);
+          return (
+            <Link
+              key={href}
+              href={href}
+              className={`focusable relative flex items-center gap-2.5 rounded-[4px] px-2.5 py-2 transition-colors ${
+                active
+                  ? "bg-[var(--surface-3)] text-[var(--ink)]"
+                  : "text-[var(--ink-3)] hover:bg-[var(--surface-2)] hover:text-[var(--ink-2)]"
+              }`}
+            >
+              {active && (
+                <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-r bg-[var(--signal)]" />
+              )}
+              <Icon size={15} strokeWidth={active ? 2.2 : 1.8} className={active ? "text-[var(--signal)]" : ""} />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-medium leading-tight">{label}</span>
+                <span className="block truncate text-[10.5px] leading-tight text-[var(--ink-muted)]">
+                  {hint}
+                </span>
+              </span>
+            </Link>
+          );
+        })}
+      </div>
+
+      <div className="space-y-2.5 border-t border-[var(--line)] p-3">
+        <div>
+          <div className="mb-1.5 flex items-baseline justify-between">
+            <span className="overline text-[8.5px]">Pooled VRAM</span>
+            <span className="num text-[11px] text-[var(--ink-2)]">{pooled.toFixed(1)} GB</span>
+          </div>
+          {/* The argument for the whole project, in one line: no single card
+              here can hold the model, and the sum of them can. */}
+          <div className="span">
+            {(fleet?.workers ?? []).map((w) => (
+              <div
+                key={w.node_id}
+                className="span-seg"
+                style={{
+                  flexGrow: Math.max(w.vram_free_gb, 0.01),
+                  flexBasis: 0,
+                  ["--seg-color" as string]: w.dispatchable ? "var(--signal)" : "var(--line-strong)",
+                }}
+              />
+            ))}
+          </div>
+          <div className="num mt-1.5 text-[10.5px] text-[var(--ink-muted)]">
+            {fleet ? `${fleet.dispatchable} of ${fleet.count} dispatchable` : "-"}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span
+            className={`h-1 w-1 rounded-full ${
+              online ? "live bg-[var(--good)]" : "bg-[var(--ink-muted)]"
+            }`}
+          />
+          <span className="overline text-[8.5px]">
+            {!online
+              ? "orchestrator offline"
+              : disp?.running
+                ? `watching · ${disp.ticks} ticks`
+                : "not watching"}
+          </span>
+        </div>
+      </div>
+    </nav>
+  );
+}
