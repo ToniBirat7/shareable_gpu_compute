@@ -259,6 +259,37 @@ fn doctor() -> Diagnosis {
                     .filter(|o| o.status.success())
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                     .unwrap_or_else(|| "False".into());
+                // Triton JIT-compiles a small C file the first time a CUDA
+                // kernel path needs it, and that needs Python.h. A runtime
+                // built on the *system* interpreter does not have those headers
+                // unless somebody installed python3-dev, which on a student's
+                // laptop nobody has. The whole point of shipping our own
+                // interpreter is not needing system packages, so a runtime that
+                // cannot find its own headers is misbuilt rather than unlucky.
+                //
+                // Caught on the third machine to join the pool, where every
+                // CUDA backend failed with "compilation terminated" pointing at
+                // a missing Python.h.
+                let headers = Command::new(&py)
+                    .args([
+                        "-c",
+                        "import sysconfig,os;p=sysconfig.get_paths()['include'];\
+                         print(os.path.exists(os.path.join(p,'Python.h')))",
+                    ])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
+                if headers != "True" {
+                    println!(
+                        "  python headers   : MISSING -> triton cannot build its CUDA helper.\n\
+                         \x20                     -> the runtime was built on a system interpreter;\n\
+                         \x20                        re-run `provision`, or install python3-dev."
+                    );
+                    ok = false;
+                }
+
                 // Reported explicitly because `nf4` is the precision a job is
                 // submitted with unless someone changes it. Without this the
                 // first sign is a run that plans, gets assigned, loads a model

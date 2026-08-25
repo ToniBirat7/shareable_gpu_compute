@@ -29,15 +29,31 @@ a result.
 
 ## Measured
 
-RTX 3060 Laptop (sm_86) against the same machine's x86_64 CPU, torch 2.13.0+cu126,
-four decoder layers, 16384 gradient elements:
+Two architectures, four decoder layers, 16384 gradient elements, torch 2.13.0 on
+both. **Each GPU is compared against its own machine's CPU**, which is the point
+of the design: the CPU is the control, so the two rows can be compared to each
+other even though the GPUs are never in the same box.
 
-| dtype | pairing | max abs | max rel | elements outside the old tolerance |
+| GPU | CUDA build | dtype | max abs | max rel |
 |---|---|---|---|---|
-| float32 | cpu vs cuda | 2.146e-06 | 4.081e-04 | 55 / 16384 |
-| bfloat16 | cpu vs cuda | 3.125e-02 | 1.000e+00 | 2 / 16384 |
+| RTX 3060 Laptop, sm_86 (Ampere) | cu126 | float32 | 2.146e-06 | 4.081e-04 |
+| RTX 5070, sm_120 (Blackwell) | cu129 | float32 | **1.669e-06** | 2.838e-04 |
+| RTX 3060 Laptop, sm_86 | cu126 | bfloat16 | 3.125e-02 | 1.000e+00 |
+| RTX 5070, sm_120 | cu129 | bfloat16 | **2.344e-02** | 2.000e+00 |
 
 For comparison, Spike 2b, two consumer x86 CPUs at float32: **1.49e-08**.
+
+### The cross-architecture result
+
+**The tolerance is architecture-stable at this magnitude.** Ampere and Blackwell
+land within 30% of each other against their own CPUs, 1.67e-06 against 2.15e-06,
+and Blackwell is the *closer* of the two. A tolerance calibrated on one
+architecture therefore admits the other, which is the property D14 needs and had
+no evidence for.
+
+That is the useful finding, and it is narrow on purpose: two architectures, one
+vendor, one torch version, gradients from four decoder layers. It says nothing
+about Apple Metal, about AMD, or about what happens at 36 layers instead of 4.
 
 ## What changed as a result
 
@@ -70,10 +86,16 @@ it should be a decision rather than a surprise.
 
 ## What this does not show
 
-**No two GPUs have been compared**, which is the pairing production actually
-cares about. Both machines in this test bed are RTX 3060s, so cross-architecture
-CUDA divergence is still unmeasured. The harness exists so that anyone with an
-Ada or Hopper card can take the measurement and merge it in.
+**The two GPUs were never compared directly**, only each against its own CPU.
+That is a deliberate design and also a limit: it establishes that both sit the
+same distance from a common reference, not that they agree with each other. A
+direct comparison needs the same microbatch computed on both machines and its
+gradients shipped, which is the redundancy path below.
+
+**The CUDA builds differ**, cu126 on Ampere and cu129 on Blackwell, because
+cu126 has no `sm_120` kernels at all. So the two rows differ in two variables
+rather than one. Using each machine's own CPU as the control is what keeps that
+from ruining the comparison, but it does not eliminate it.
 
 **MPS is untested.** D3 puts Apple Silicon in v2, and the harness detects and
 runs it, but no Apple machine has been available.
