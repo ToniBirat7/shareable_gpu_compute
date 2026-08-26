@@ -256,3 +256,23 @@ def test_a_quantised_base_still_computes_in_bfloat16():
     assert nf4.per_layer_bytes[0] < bf16.per_layer_bytes[0]          # weights shrink
     assert nf4.activation_bytes_per_token == bf16.activation_bytes_per_token
     assert nf4.logit_bytes_per_token == bf16.logit_bytes_per_token
+
+
+def test_a_config_with_no_model_type_is_refused_rather_than_guessed():
+    """`if mtype and ...` waved these straight through the gate.
+
+    D19 is most emphatic about exactly this input: fail loudly on anything
+    unprofiled, reject at submission rather than splitting on a guess, because a
+    silent mis-split produces wrong gradients and that is worse than a refusal.
+    The dashboard's job form takes pasted JSON, so it was reachable by an
+    ordinary user.
+    """
+    from daemon.models.profiler import ProfileError, profile_config
+
+    cfg = {
+        "hidden_size": 2048, "num_hidden_layers": 4, "num_attention_heads": 16,
+        "num_key_value_heads": 4, "intermediate_size": 8192, "vocab_size": 32000,
+    }
+
+    with pytest.raises(ProfileError, match="no model_type"):
+        profile_config(cfg, name="mystery", dtype="bfloat16", seq_len=256)

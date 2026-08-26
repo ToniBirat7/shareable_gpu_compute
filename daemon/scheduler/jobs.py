@@ -272,6 +272,12 @@ class JobQueue:
                     seq_len=job.seq_len,
                     submitter_id=job.submitter_id,
                     pinned_first_k=job.pinned_first_k,
+                    # Missed when the shape joined the job, so this path alone
+                    # kept sizing against weights and calling it memory - the
+                    # 42% undercount, on the one branch taken when the pool has
+                    # just shrunk and is least able to absorb being wrong.
+                    batch=job.batch,
+                    microbatches=job.microbatches,
                 )
             except TopologyError as anchor_exc:
                 return self._reject(job, f"nothing left that can hold this job: {anchor_exc}")

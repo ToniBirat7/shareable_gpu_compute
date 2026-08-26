@@ -11,6 +11,7 @@ what it rejected and why.
 | If you want to | Read, in order |
 |---|---|
 | Pick up where the last session stopped | [`RESUME.md`](RESUME.md) |
+| Know what is missing before relying on it | [`AUDIT.md`](AUDIT.md) |
 | Understand the project at all | [`../README.md`](../README.md), then [`DECISIONS.md`](DECISIONS.md) |
 | Change anything | [`DECISIONS.md`](DECISIONS.md), then the design doc for the area |
 | Know if this is even possible | [`research/FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) |

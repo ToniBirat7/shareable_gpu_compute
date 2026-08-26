@@ -492,3 +492,22 @@ def test_the_machine_others_can_reach_answers_even_when_tier_says_otherwise():
     # Evidence for the tier's choice keeps it, even with evidence both ways.
     both = {("up", "down"): 20.0, ("down", "up"): 20.0}
     assert _link_owners(stages, reports, both)[0][0] == 0
+
+
+def test_the_tier1_fallback_sizes_a_job_the_same_way_the_main_path_does():
+    """Both paths must agree, or the fallback quietly reverts a fixed bug.
+
+    `plan()` falls back to Tier 1 alone when the full pool cannot hold a job.
+    That branch was left behind when `batch` and `microbatches` joined the job,
+    so it went on sizing against weights and calling it memory - a 42%
+    undercount, on the one branch taken when the pool has just shrunk.
+    """
+    import inspect
+
+    from daemon.scheduler import jobs as jobs_mod
+
+    src = inspect.getsource(jobs_mod.JobQueue.plan)
+    calls = src.count("solve(")
+    assert calls == 2, f"expected the main call and the fallback, found {calls}"
+    assert src.count("batch=job.batch") == calls
+    assert src.count("microbatches=job.microbatches") == calls

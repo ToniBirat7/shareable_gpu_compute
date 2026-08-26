@@ -150,7 +150,18 @@ def profile_config(
     cfg = _text_config(cfg)
 
     mtype = cfg.get("model_type", "")
-    if mtype and mtype not in SUPPORTED_MODEL_TYPES:
+    if not mtype:
+        # `if mtype and ...` let a config with no model_type through the gate
+        # entirely, which is the one input D19 is most emphatic about: "fail
+        # loudly on anything unprofiled, reject at submission rather than
+        # splitting on a guess". The dashboard's job form takes pasted JSON, so
+        # this was reachable by an ordinary user and not only by an attacker.
+        raise ProfileError(
+            "config has no model_type, so there is nothing to check it against. "
+            "Splitting on a guess risks a wrong split and therefore wrong "
+            "gradients, which is worse than a refusal."
+        )
+    if mtype not in SUPPORTED_MODEL_TYPES:
         raise ProfileError(
             f"model_type {mtype!r} is not a known uniform-block architecture. "
             f"Profile it explicitly before splitting; guessing would risk a "
