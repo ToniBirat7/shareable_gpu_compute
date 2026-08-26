@@ -1,97 +1,73 @@
-# Where we stopped: 2026-08-25 night
+# Where we stopped: 2026-08-26
 
-Everything is stopped and every machine is idle. Nothing of ours is running anywhere. Read
-[`spikes/GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) first - it is the evidence behind all of this.
+Read [`spikes/GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) first - it is the evidence behind all of this.
 
 ## One sentence
 
-The full stack ran end to end on real hardware for the first time; the three-node pipeline is
-wired, verified and blocked on **1.8 GB of remaining download on node-b**, and nothing else.
+A real two-stage pipeline ran across two machines with four micro-batches and produced a merged
+adapter; the third machine was deliberately left out because its GPU is in use, and the planner
+now sizes jobs by what training actually costs rather than by what the weights weigh.
 
-## Resume in four steps
+## What ran
 
-**1. Finish node-b's weights.** It has 6.3 GB of Qwen3-4B's 8.06 GB. `huggingface_hub` resumes,
-so this picks up where it stopped. It stalled twice on the office uplink with no timeout and the
-process alive, so watch the `.incomplete` files rather than `du` on the directory.
+Job `c3f99879c762`, Qwen3-4B bfloat16, 1 group x 2 stages, batch 2 x seq 320, 4 micro-batches.
 
-    ssh biraj-vm-main
-    HF_HOME=~/dscp/hf-cache ~/dscp/runtime/py312/bin/python3 -c "
-    from huggingface_hub import snapshot_download
-    snapshot_download('Qwen/Qwen3-4B', local_dir='$HOME/dscp/models/Qwen3-4B',
-                      allow_patterns=['*.json','*.txt','*.safetensors'], max_workers=4)"
+    node-c  layers [0:26]  planned 11.62 GB  peak 10483 MB  5355 ms/step
+    node-b  layers [26:36] planned  4.27 GB  peak  4841 MB  5320 ms/step
+    314.6 MB across the wire each way per stage
+    loss 0.799459 -> 0.025360, merged adapter 144 tensors over layers 0..35
+    credits node-c 0.96738 / node-b 0.37207, both verified
 
-    # progress, from node-a:
-    ssh biraj-vm-main 'find ~/dscp/models/Qwen3-4B \( -name "*.incomplete" -o -name "*.safetensors" \) \
-        -printf "%s\n" | awk "{s+=\$1} END {printf \"%.2f GB / 8.06\n\", s/1e9}"'
+## To resume
 
-node-b was at 8.6 GB free with our footprint down to 13 GB. The remaining download fits.
+**1. Bring the stack up.** Full runbook in [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md).
+Orchestrator on node-c bound to `0.0.0.0`, dashboard on node-a pointed at
+`http://192.168.10.233:8000`, one agent per machine. Kill the old orchestrator **by pid** first:
+`nohup` on a bound port fails silently and leaves the old process serving, which looks like a
+change that will not take effect.
 
-**2. Redeploy the worker binary.** The one on the machines predates today's `--steps` and
-`--microbatches` change, so it will not pass them.
+**2. The three-stage run needs node-a's GPU.** Qwen3-4B at float32 is 16.13 GB and needs all
+three. Under honest accounting the pool cannot hold it at batch 2 x 256; it plans only at
+batch 1 x 128 with two micro-batches, and even then node-c sits at 10.77 GB of 11.27. Ask before
+running it - node-a's GPU is shared with a Speech-to-Text service holding about 2.4 GB.
 
-    cd worker && CARGO_TARGET_DIR=/run/media/tonibirat/TOSHIBA_EXT/dscp/target \
-      CARGO_HOME=/run/media/tonibirat/TOSHIBA_EXT/dscp/cargo-home \
-      RUSTFLAGS="-C target-feature=+crt-static" \
-      cargo build --release --target x86_64-unknown-linux-gnu
-    BIN=/run/media/tonibirat/TOSHIBA_EXT/dscp/target/x86_64-unknown-linux-gnu/release/dscp-worker
-    cp $BIN /run/media/tonibirat/TOSHIBA_EXT/dscp/bin/dscp-worker
-    scp $BIN nworks-second:~/.dscp/bin/dscp-worker
-    scp $BIN biraj-vm-main:~/dscp/bin/dscp-worker
+**3. Tier is a deliberate choice here.** node-b runs as `DSCP_TIER=1` in the test bed, standing
+in for a second lab machine. A pool with one anchor can never run a pipeline (see below), and a
+real department has several. Do not read it as a claim that a volunteer laptop is infrastructure.
 
-`worker/trainer.py` also changed today. Re-sync it to all three at `<home>/repo/worker/trainer.py`.
-The `worker/` level matters: the trainer finds `daemon/` at its own grandparent.
+## The two findings worth carrying forward
 
-**3. Bring the stack up.** Full runbook in [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md).
-Short version: orchestrator on node-c bound to `0.0.0.0`, dashboard on node-a pointed at
-`http://192.168.10.233:8000`, one agent per machine with node-c as `DSCP_TIER=1`.
+**The planner was 42% under on memory.** It counted weights and a KV proxy and no training memory
+at all. Now calibrated to three measurements, reproducing them to 0.4%. Activations live at the
+*compute* precision, so a QLoRA job's are bfloat16 even though its weights are half a byte; and
+1F1B keeps `P - i` micro-batches alive at stage `i`, so the first stage is the expensive one.
 
-**4. Submit the job it was all built for.**
-
-    {"model_name": "Qwen3-4B", "config": <config.json>, "dtype": "float32",
-     "seq_len": 2048, "steps": 24, "microbatches": 4}
-
-Expect `1G x 3P`, `node-a[0:9] + node-c[9:28] + node-b[28:36]`, node-c answering both boundaries
-on 47600 and 47601. **`microbatches: 4` has never been run.** Today's rehearsal was a single
-stage, where the 1F1B schedule is trivial. The first three-stage run is also the first real test
-of the schedule, of the boundary protocol under overlap, and of the new streaming loader on a
-middle stage on a GPU.
-
-## What changed today
-
-- **Streaming stage loader** (`worker/trainer.py`). Builds on meta, prunes unowned layers and the
-  unused embedding/head there, streams only the survivors from mmap to device, and skips whole
-  checkpoint shards it has no business reading. Verified bit-identical to the old loader:
-  93 tensors, 2 buffers, worst |diff| 0.000e+00, and an identical middle-stage forward.
-- **Anchors go interior** (`daemon/scheduler/topology.py`). Was placing the Tier 1 machine at an
-  end, leaving a boundary between two firewalled laptops.
-- **`steps` and `microbatches` belong to the job**, not to trainer defaults the supervisor never
-  overrode. Every job before today ran at one micro-batch, so no pipeline ever overlapped.
-- Docs: this file, `spikes/GOLDEN_RUN.md`, the reachability matrix and host-RAM ceiling in
-  `reference/GOTCHAS.md`, the measured model table in `design/MODEL_SUPPORT.md`, the runbook in
-  `reference/DEPLOYMENT.md`.
+**One Tier 1 machine can never run a pipeline.** `admit()` sizes against the anchors alone (D16)
+and `solve()` splits only when a model does not fit (D6). If it fits the anchor it gets one stage;
+if it does not, admission refuses it. Neither decision says this alone. It means the binding
+constraint on a deployment is the number of anchors, not the total VRAM.
 
 ## Open, in the order they matter
 
-1. **The three-node run.** Everything else is in place.
-2. **The planner does not model reachability.** An unreachable pair reads as unmeasured, and
-   unmeasured is treated as free by the ordering. A plan across an unreachable pair fails as a
-   stage hanging on connect, which is the worst place to find out. Anchor-interior ordering
-   avoids it on *this* pool by construction, not in general.
-3. **The planner does not model host RAM or disk.** node-c is 12.8 GB of VRAM behind 7 GB of RAM.
-   The loader no longer needs the whole model in host memory, but the constraint is still
-   inexpressible, and nothing checks a peer can store the checkpoint it is about to be sent.
-4. **Nothing verifies arithmetic.** D14 settles on group corroboration, which is agreement, not
+1. **Three stages**, which needs node-a's GPU free.
+2. **Gradient checkpointing.** There is none. It is why a 2 x 2048 micro-batch costs 0.9 GB per
+   layer on Qwen3-8B and is now correctly refused on 8 GB cards. The largest remaining lever on
+   model size by a wide margin.
+3. **The activation coefficients are fitted to one architecture.** A differently shaped block
+   will be mis-sized, and the failure is an OOM the planner did not predict.
+4. **The planner does not model reachability, host RAM, or disk.** An unreachable pair reads as
+   unmeasured and unmeasured is treated as free.
+5. **Nothing verifies arithmetic.** D14 settles on group corroboration, which is agreement, not
    correctness. Real verification needs the same micro-batch computed twice.
-5. `POST /shard` still has no callers.
-6. D8's relay (headscale + DERP) is specified and unbuilt. Ops, not code.
-7. The repo is private, so the one-line installer 404s. `DSCP_DIST=<dir>` is the working route.
+6. `POST /shard` still has no callers. D8's relay is specified and unbuilt. The repo is private,
+   so the one-line installer 404s; `DSCP_DIST=<dir>` is the working route.
 
-## Housekeeping
+## Machine state
 
-- **node-a's ufw opens 47600 and nothing else.** If you ever want node-a to answer two boundaries
-  it needs 47601 open too, which needs a sudo password nobody has scripted.
-- The Speech-to-Text process that was holding 2.4 GB on node-a's GPU exited during shutdown. It
-  was not targeted - only three explicit pids were killed and none was it - but check it.
-- Machine footprints after cleanup: node-a 509 GB free on the external drive, node-b 8.6 GB free
-  with 13 GB of ours, node-c 69 GB free with 15 GB of ours. Every trace lives under one
-  `DSCP_HOME` per machine, so `scripts/ops/teardown.sh` removes all of it.
+Everything lives under one `DSCP_HOME` per machine, so `scripts/ops/teardown.sh` removes it all.
+
+    node-a  /run/media/tonibirat/TOSHIBA_EXT/dscp   Tier 2, GPU shared - leave alone
+    node-b  ~/dscp                                  Tier 1 in the test bed, disk tight
+    node-c  ~/.dscp                                 Tier 1 anchor, orchestrator lives here
+
+All three hold Qwen3-4B (8.05 GB, 3 shards) and today's binary and trainer.
