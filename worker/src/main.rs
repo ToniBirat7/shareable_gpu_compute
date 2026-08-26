@@ -863,6 +863,10 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
 /// on the same machine finds the card free.
 const TRAINER_GRACE: Duration = Duration::from_secs(30);
 
+/// How long SIGTERM gets before SIGKILL. Long enough for PyTorch to unwind and
+/// release the CUDA context, which is the whole reason for asking first.
+const TRAINER_TERM_GRACE: Duration = Duration::from_secs(15);
+
 const PROGRESS_BATCH: usize = 64;
 const PROGRESS_FLUSH: Duration = Duration::from_secs(2);
 /// What a failed POST may hold on to for the next attempt. Bounded, because a
@@ -942,10 +946,30 @@ fn arm_watchdog(pid: u32, job_id: String, gone: Arc<AtomicBool>) {
         if gone.load(Ordering::Relaxed) {
             return;
         }
+        // TERM first, and only then KILL. SIGKILL on a process holding a CUDA
+        // context can leave the card needing a reset - `nvidia-smi -q` then
+        // reports "GPU requires reset", `torch.cuda.is_available()` goes false
+        // while the device is still listed, and nothing short of root fixes it.
+        // That happened on node-c, to this very pool, from killing a hung
+        // trainer by hand. TERM lets Python unwind and tear the context down.
         eprintln!(
-            "  {job_id}: trainer reported an error {}s ago and has not exited; killing {pid}",
+            "  {job_id}: trainer reported an error {}s ago and has not exited; \
+             asking {pid} to stop",
             TRAINER_GRACE.as_secs()
         );
+        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+
+        let hard = Instant::now() + TRAINER_TERM_GRACE;
+        while Instant::now() < hard {
+            if gone.load(Ordering::Relaxed) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        if gone.load(Ordering::Relaxed) {
+            return;
+        }
+        eprintln!("  {job_id}: {pid} ignored SIGTERM; killing it, the card may need a reset");
         let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
     });
 }

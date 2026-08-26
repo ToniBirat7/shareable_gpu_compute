@@ -213,3 +213,34 @@ exist yet and this is the gap it would close.
 
 Record links with `POST /api/v1/workers/link` - `{"src", "dst", "mb_s"}`, directional, and it
 refuses a non-positive throughput because absence is not zero.
+
+## SIGKILL on a CUDA process can leave the card needing a reset
+
+Done to a hung trainer on node-c, by hand, while testing recovery. Afterwards:
+
+    nvidia-smi                      the card looks fine, memory free
+    nvidia-smi -q                   Pending : GPU requires reset
+    torch.cuda.device_count()       1
+    torch.cuda.is_available()       False
+    torch.zeros(4, device="cuda")   RuntimeError: No CUDA GPUs are available
+
+Nothing short of `nvidia-smi --gpu-reset` or a reboot clears it, and neither is
+available without root. **Ask a trainer to stop before killing it** - the supervisor's
+watchdog sends SIGTERM, waits 15 s, and only then SIGKILLs, because PyTorch needs
+to unwind to release the context.
+
+Note the shape of it: the *device count* stays right while *availability* goes false. Code that
+checks only `is_available()` reads this as "no GPU on this machine" rather than "the GPU on this
+machine is broken", which is a much more actionable thing to say.
+
+## The trainer used to fall back to CPU without saying so
+
+`torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))`.
+
+When node-c's card needed a reset, the stage reported `"device": "cpu"` and kept going. bfloat16
+on a CPU is about 67 s a step against 1 s, so no step landed inside the orchestrator's 120 s stall
+window, and the job was failed with *"every machine is answering but no stage has reported"* -
+which sounds like a network fault and was a wedged GPU.
+
+It now refuses, and says to check `nvidia-smi -q` when the device count is non-zero.
+`--device cpu` still works when someone asks for it deliberately.

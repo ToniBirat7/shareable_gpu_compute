@@ -745,7 +745,25 @@ def main() -> int:
     if args.downstream_listen and args.downstream_dial:
         raise SystemExit("a downstream link is either answered or dialled, not both")
 
-    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    if args.device:
+        device = torch.device(args.device)
+    elif torch.cuda.is_available():
+        device = torch.device("cuda")
+    else:
+        # Never fall back silently. The plan sized this stage against a GPU, and
+        # bfloat16 on a CPU is about 67 s a step against 1 s - so the job does
+        # not fail, it crawls, and the orchestrator eventually kills it on the
+        # stall clock with a reason about machines that stopped reporting. That
+        # is exactly what happened once a card needed a reset: `nvidia-smi`
+        # showed it fine, `torch.cuda.is_available()` was False, and the run
+        # reported `"device": "cpu"` and looked like a network fault.
+        raise SystemExit(
+            "no usable CUDA device: torch.cuda.is_available() is False. "
+            f"torch reports {torch.cuda.device_count()} device(s), so if that is "
+            "not zero the card is present but unusable - check `nvidia-smi -q` "
+            "for 'GPU requires reset'. Pass --device cpu to run anyway, which "
+            "is far slower than the plan assumed."
+        )
     torch.manual_seed(SEED)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
