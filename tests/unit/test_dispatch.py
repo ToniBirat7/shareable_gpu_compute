@@ -465,3 +465,33 @@ def test_an_error_with_nothing_to_resume_from_still_fails_at_once():
 
     assert job.state is JobState.FAILED
     assert "boom" in job.reason
+
+
+def test_a_stage_still_loading_its_model_is_not_a_stalled_job():
+    """Loading is silent, and it is the longest silence in a normal run.
+
+    One stage reports `ready` and then blocks in accept or dial while its peer
+    loads the same model - minutes for 8 GB off a slow disk, well past the 120 s
+    stall clock. Measured against that clock the job is failed for starting up.
+    It happened twice on the real pool, to runs whose stages both went on to
+    train correctly to the last step, and it read as "every machine is answering
+    but no stage has reported".
+    """
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=None)
+    d.tick(now=300.0)
+    beat(reg, ids, upto=700.0, start=300.0)
+    # One stage up and waiting, the other still loading and silent.
+    for n in nodes:
+        job.progress.stages[n].state = "ready"
+        job.progress.stages[n].step = -1
+    job.last_report_at = 300.0
+
+    report = d.tick(now=400.0)      # 100s of silence, well past stall_after_s
+
+    assert job.state is JobState.RUNNING, job.reason
+    assert not report.failed
+
+    # Once every stage has connected, the ordinary stall clock applies again.
+    for n in nodes:
+        job.progress.stages[n].state = "running"
+    assert d.tick(now=600.0).failed, "a genuinely quiet run must still be caught"

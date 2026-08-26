@@ -244,3 +244,25 @@ which sounds like a network fault and was a wedged GPU.
 
 It now refuses, and says to check `nvidia-smi -q` when the device count is non-zero.
 `--device cpu` still works when someone asks for it deliberately.
+
+## A job was failed for loading its model
+
+The stall clock is 120 s from the last *report*, and a stage loading an 8 GB model reports
+nothing. On a two-stage run the first stage says `ready` and then blocks in `accept()` while the
+second loads the same model - off an NTFS external drive that measured 53.7 s just to
+`import torch`. That silence is longer than the stall window, so the job was failed while it was
+starting up perfectly normally.
+
+It happened twice, to runs whose stages both went on to train **to the last step**: the loss
+series reached step 44 of 45 on a job the orchestrator had already marked `failed` and settled.
+The symptom is confusing in two directions at once - the reason says *"every machine is answering
+but no stage has reported"*, which is true and sounds like a hang, and the stage rows read
+`ready, step=-1` because a later re-plan reset them while the losses, which are keyed by group
+rather than by stage, kept accumulating.
+
+A stage in `ready` that has not yet reached `connected` is *starting*, not stalled, so it is now
+measured against `start_within_s` (600 s) rather than `stall_after_s` (120 s). The ordinary stall
+clock resumes once every stage has connected.
+
+**Reading the difference matters**: `losses` surviving a stage-row reset is what tells you a job
+that looks like it never started actually ran to completion.

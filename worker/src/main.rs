@@ -376,13 +376,19 @@ fn provision() -> Result<(), String> {
     // without it a run gets all the way through planning, assignment and a cold
     // model load before failing. A runtime that cannot execute the default
     // precision is not provisioned.
+    // The version is part of "provisioned". Importing successfully only says a
+    // torch is here, not that it is the one the pool agreed on.
+    let want_torch = format!(
+        "import torch;assert torch.__version__.split('+')[0]=='{TORCH_VERSION}',torch.__version__"
+    );
     let probe = if want_gpu {
-        "import torch,transformers,bitsandbytes;assert torch.cuda.is_available()"
+        format!("{want_torch};import transformers,bitsandbytes;assert torch.cuda.is_available()")
     } else {
         // bitsandbytes has no CPU path worth having, and a CPU-only machine is
         // not going to be asked for a quantised stage.
-        "import torch,transformers"
+        format!("{want_torch};import transformers")
     };
+    let probe = probe.as_str();
     let ready = Command::new(&py)
         .args(["-c", probe])
         .status()
@@ -404,7 +410,7 @@ fn provision() -> Result<(), String> {
     let status = Command::new(&py)
         .args([
             "-m", "pip", "install", "--no-warn-script-location", "--no-input",
-            "torch", "--index-url", &index,
+            &format!("torch=={TORCH_VERSION}"), "--index-url", &index,
         ])
         .env("PIP_CACHE_DIR", home().join("pip-cache"))
         .env("TMPDIR", &tmp)
@@ -419,9 +425,13 @@ fn provision() -> Result<(), String> {
     // whole reason an 8B model fits on a laptop, and `nf4` is what a job is
     // submitted with unless someone changes it.
     println!("  installing transformers, bitsandbytes, accelerate...");
-    let mut pkgs = vec!["transformers", "safetensors"];
+    let tf = format!("transformers=={TRANSFORMERS_VERSION}");
+    let st = format!("safetensors=={SAFETENSORS_VERSION}");
+    let bnb = format!("bitsandbytes=={BITSANDBYTES_VERSION}");
+    let acc = format!("accelerate=={ACCELERATE_VERSION}");
+    let mut pkgs = vec![tf.as_str(), st.as_str()];
     if want_gpu {
-        pkgs.extend(["bitsandbytes", "accelerate"]);
+        pkgs.extend([bnb.as_str(), acc.as_str()]);
     }
     let status = Command::new(&py)
         .args(
@@ -861,6 +871,22 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
 ///
 /// Long enough for a clean CUDA teardown, short enough that a recovery arriving
 /// on the same machine finds the card free.
+/// What the pool runs, pinned.
+///
+/// D14 asks whether two peers computing the same thing agree to within a
+/// measured tolerance, and Spike 8 calibrated that tolerance against one pair
+/// of builds. The answer is only meaningful if both sides run the same
+/// operators, which is what a version fixes. `provision` used to `pip install
+/// torch` with no version at all, and to early-return "runtime already
+/// provisioned" whenever any torch imported, so two machines set up a month
+/// apart silently ran different builds and both reported themselves ready.
+/// DEPLOYMENT.md asserted the opposite.
+const TORCH_VERSION: &str = "2.13.0";
+const TRANSFORMERS_VERSION: &str = "5.8.1";
+const SAFETENSORS_VERSION: &str = "0.8.0";
+const BITSANDBYTES_VERSION: &str = "0.49.0";
+const ACCELERATE_VERSION: &str = "1.14.0";
+
 const TRAINER_GRACE: Duration = Duration::from_secs(30);
 
 /// How long SIGTERM gets before SIGKILL. Long enough for PyTorch to unwind and

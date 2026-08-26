@@ -242,7 +242,20 @@ class Dispatcher:
             # first report landed. Start the clock rather than judge it.
             job.last_report_at = t
             return
-        if t - last <= self.stall_after_s:
+        # A stage that has said `ready` and not yet `connected` is still
+        # starting: it is blocked in accept or dial waiting for a peer that is
+        # loading. Loading is silent, and it is the longest silence in a normal
+        # run - an 8 GB model off a slow disk takes minutes, well past 120 s -
+        # so measuring it against the stall clock fails jobs for starting up.
+        # Twice, on this pool, while both stages went on to train correctly to
+        # the last step.
+        #
+        # `start_within_s` is the budget for a job that has been handed out and
+        # not begun, which is exactly what this is, so use that until every
+        # stage has connected.
+        starting = any(sp.state == "ready" for sp in job.progress.stages.values())
+        budget = self.start_within_s if starting else self.stall_after_s
+        if t - last <= budget:
             return
 
         # Every machine is still answering, so this is a trainer that died
@@ -254,7 +267,7 @@ class Dispatcher:
         )
         why = (
             f"every machine is answering but no stage has reported for "
-            f"{self.stall_after_s:.0f}s; stage(s) {', '.join(quiet) or 'unknown'} "
+            f"{budget:.0f}s; stage(s) {', '.join(quiet) or 'unknown'} "
             "stopped reporting"
         )
         if not self._recover(job, t, report, why):
