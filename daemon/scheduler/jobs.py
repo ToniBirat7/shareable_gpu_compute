@@ -84,6 +84,10 @@ class Job:
     steps: int = 24
     microbatches: int = 1
     batch: int = 2
+    # Trade about 50% more compute for roughly a thirtieth of the activation
+    # memory. Off by default because it changes what a plan costs, and the
+    # fitted memory model is calibrated against runs that did not use it.
+    gradient_checkpointing: bool = False
     state: JobState = JobState.QUEUED
     reason: str = ""
     plan: Plan | None = None
@@ -155,6 +159,7 @@ class JobQueue:
                 submitter_id=row["submitter_id"], pinned_first_k=row["pinned_first_k"],
                 steps=row["steps"], microbatches=row["microbatches"],
                 batch=row["batch"],
+                gradient_checkpointing=bool(row["gradient_checkpointing"]),
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(rec["stages"], rec["losses"]),
@@ -197,6 +202,7 @@ class JobQueue:
         steps: int = 24,
         microbatches: int = 1,
         batch: int = 2,
+        gradient_checkpointing: bool = False,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -210,6 +216,7 @@ class JobQueue:
             steps=steps,
             microbatches=microbatches,
             batch=batch,
+            gradient_checkpointing=gradient_checkpointing,
         )
         self._jobs[job.job_id] = job
         self._persist(job)
@@ -230,6 +237,7 @@ class JobQueue:
                 pinned_first_k=job.pinned_first_k,
                 batch=job.batch,
                 microbatches=job.microbatches,
+                recompute=job.gradient_checkpointing,
             )
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}")
@@ -256,6 +264,7 @@ class JobQueue:
                 pinned_first_k=job.pinned_first_k,
                 batch=job.batch,
                 microbatches=job.microbatches,
+                recompute=job.gradient_checkpointing,
             )
         except TopologyError as exc:
             # Admission proved Tier 1 alone worked *when it ran*, so a failure
@@ -278,6 +287,7 @@ class JobQueue:
                     # just shrunk and is least able to absorb being wrong.
                     batch=job.batch,
                     microbatches=job.microbatches,
+                recompute=job.gradient_checkpointing,
                 )
             except TopologyError as anchor_exc:
                 return self._reject(job, f"nothing left that can hold this job: {anchor_exc}")
@@ -647,6 +657,7 @@ class Assignment:
     microbatches: int = 1
     batch: int = 2
     seq_len: int = 2048
+    gradient_checkpointing: bool = False
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -741,6 +752,7 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
                     microbatches=job.microbatches,
                     batch=job.batch,
                     seq_len=job.seq_len,
+                    gradient_checkpointing=job.gradient_checkpointing,
                     resume_step=job.resume_step,
                 )
             )

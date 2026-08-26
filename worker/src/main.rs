@@ -700,6 +700,9 @@ fn launch_trainer(
         .arg("--microbatches").arg(a.microbatches.to_string())
         .arg("--batch").arg(a.batch.to_string())
         .arg("--seq").arg(a.seq_len.to_string());
+    if a.gradient_checkpointing {
+        cmd.arg("--gradient-checkpointing");
+    }
     if !a.dtype.is_empty() {
         cmd.arg("--dtype").arg(&a.dtype);
     }

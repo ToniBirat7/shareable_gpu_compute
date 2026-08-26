@@ -171,10 +171,45 @@ def call_layer(layer: Any, hidden: Any, kwargs: dict[str, Any]) -> Any:
     return out[0] if isinstance(out, tuple) else out
 
 
-def run_layers(layers: Any, hidden: Any, kwargs: dict[str, Any], start: int, end: int) -> Any:
-    """Run the half-open layer range `[start, end)` this stage owns."""
+def run_layers(
+    layers: Any,
+    hidden: Any,
+    kwargs: dict[str, Any],
+    start: int,
+    end: int,
+    *,
+    recompute: bool = False,
+) -> Any:
+    """Run the half-open layer range `[start, end)` this stage owns.
+
+    With `recompute`, each block keeps only its input and runs forward a second
+    time during backward. The stored activation per token per layer drops from
+    the `6*hidden + 7*intermediate` elements the planner charges to `hidden`
+    alone, which is a 32x cut on Qwen3-4B and the difference between a long
+    sequence fitting a 6 GB card and not.
+
+    It costs about 50% here rather than the 33% usually quoted. A frozen base
+    means autograd computes grad-input and not grad-weight, so backward is
+    roughly one forward rather than two; a step is ~2 forwards, and the extra
+    one is half again rather than a third.
+
+    `use_reentrant=False` is not a preference. Stage 0 builds its input from a
+    frozen embedding, so `hidden.requires_grad` is False while the LoRA
+    parameters inside the block do require grad, and the reentrant
+    implementation silently returns outputs with `requires_grad=False` in
+    exactly that case. Stages after the first call `requires_grad_(True)` on
+    what they receive, so the reentrant version would break the first stage
+    only, and produce an adapter of untouched zeros rather than an error.
+    """
+    if not recompute:
+        for i in range(start, end):
+            hidden = call_layer(layers[i], hidden, kwargs)
+        return hidden
+
+    from torch.utils.checkpoint import checkpoint
+
     for i in range(start, end):
-        hidden = call_layer(layers[i], hidden, kwargs)
+        hidden = checkpoint(call_layer, layers[i], hidden, kwargs, use_reentrant=False)
     return hidden
 
 

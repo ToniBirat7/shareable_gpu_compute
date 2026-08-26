@@ -225,3 +225,192 @@ The `gpu` extra is never installed, so the whole ML path is uncovered.
 
 Meanwhile `tests/integration/test_api.py` holds 444 tests - 45% of the suite - for the superseded
 inference surface.
+
+---
+
+# Part 2: what the prior art says, judged against our own numbers
+
+Every verdict below is against the three-GPU run, not against generic advice.
+
+**The load-bearing derivation.** A middle stage moves 20.97 MB each way per step.
+At the measured 55 MB/s that is 0.76 s against a 5.36 s step - 14% serialized, ~7% with the
+duplex `Channel` overlapping.
+At Spike 1's *worst* Wi-Fi link (9.8 MB/s) the same traffic is 4.3 s - **80%**.
+
+**DSCP is compute-bound on a good LAN and communication-bound on a bad Wi-Fi link, and the gap
+between those regimes is 5.5x.** Almost every verdict follows from that.
+
+## 13. Gradient checkpointing, with two corrections to the obvious version
+
+Checkpointing stores each block's input (`hidden x compute_bytes` = 5,120 B/token) instead of the
+166,912 B/token the planner charges - a **32.6x cut**.
+node-c's middle stage goes from 3.08 GB of activations to about 180 MB, and `batch 2 x seq 2048`
+goes from an impossible 12.3 GB to ~1.06 GB.
+
+Two things the literature will mislead you about:
+
+- **It costs ~50% here, not the usual ~33%.** With a frozen base, autograd computes grad-input
+  and not grad-weight, so backward is ~1x forward rather than 2x. A step is ~2x forward, so
+  adding a recompute forward is half again, not a third.
+- **`use_reentrant=False` is mandatory.** Stage 0 builds its input from a frozen embedding, so
+  `x.requires_grad` is False while the LoRA params inside the block do require grad. The reentrant
+  checkpoint silently returns `requires_grad=False` outputs in exactly that configuration - the
+  most-reported PEFT-plus-checkpointing bug there is. Stages 1+ already call `requires_grad_(True)`
+  on the received activation, so a reentrant implementation would fail **on stage 0 only**, which
+  is the worst way to find out.
+
+**Better still, checkpoint only the MLP.** Of the fitted `6*hidden + 7*inter` elements per token
+per layer, `7*inter` is **82%** and lives in the MLP. Recomputing only that recovers most of the
+memory for a fraction of the FLOPs. That is Megatron's selective recomputation, derived from our
+own coefficients.
+
+**And a consequence for D6.** Checkpointing attacks exactly the `in_flight = P - i` multiplier.
+Once the per-microbatch cost drops 30x, the *memory* argument for shallow pipelines largely
+dissolves. The *bandwidth* argument from Spike 1 does not. D6 should be restated on bandwidth
+grounds alone.
+
+## 14. What is not worth doing, and why
+
+- **Paged optimizers, 8-bit optimizers, optimizer CPU offload: no.** All three exist to shrink
+  optimizer state. Ours is **23.6 MB** - LoRA rank 8 on q/v is 2.95M params. ZeRO-Offload's own
+  numbers show a measured 14x step-time cost. Set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`
+  instead: it attacks allocator fragmentation, which is the real OOM mechanism on cards we share
+  with other people's work.
+- **Installing FlashAttention: actively harmful.** We already get FA-class kernels through SDPA,
+  which is why the fitted coefficients show no attention-score term. `flash-attn` 2.x **does not
+  build for sm_120**, and node-c is a 5070. The free win is to pass `attn_implementation="sdpa"`
+  explicitly and fail loudly if it is unavailable - the entire memory model is fitted to a default
+  that `transformers>=4.40.0` does not pin.
+- **Sequence / context parallelism: no.** Ring attention moves K/V per layer per step: ~400-600 MB
+  per microbatch against pipeline parallelism's ~21 MB per boundary, 20-30x more traffic. It
+  solves the long-context problem that gradient checkpointing solves, at 20-30x the network cost.
+- **Zero-bubble pipeline schedules: no.** ZB-H1/H2 work by deferring the weight-gradient pass into
+  idle time. A frozen base has almost no weight-gradient work to defer.
+- **Compression: build the hook, leave it off.** 7-14% of step time on the LAN. But 80% on the
+  worst measured Wi-Fi link, so it is insurance against the 5.5x spread rather than an
+  optimization. Use TAH-Quant's shape, not AQ-SGD's - AQ-SGD needs a full-precision activation
+  buffer per training example, which is infeasible single-epoch.
+
+## 15. Restart-with-replacement is the industry baseline, not a deficit
+
+TorchElastic, DeepSpeed, Ray Train and Determined all restart the whole job.
+TorchElastic's own docs: *"On failures or membership changes ALL surviving workers are killed
+immediately."* DeepSpeed's elasticity is a batch-size calculator and refuses model parallelism
+outright.
+
+Only four systems are genuinely elastic mid-run, and two of them point straight at us:
+
+- **TorchFT** shipped our exact G x P topology and deliberately did **not** make the pipeline
+  fault-tolerant. PP lives *inside* a replica group; a stage death restarts that group while the
+  other G-1 keep training. Measured on 300 L40S: **82.3% step efficiency at a failure every
+  60 seconds**, over 1100 failures, with no checkpoints - a recovering group pulls weights
+  peer-to-peer in 0.56 s.
+- **Petals** beats restart *using our exact ownership model*. On a backward failure the client
+  re-runs the forward for **just that span** against a replacement. Measured at 1% request
+  failure: **3.38 steps/s with replay against 0.18 with restart - 19x.** Our Petals-style split
+  already provides the hard part, because nothing trained lives on the worker. This is the highest
+  value-per-line item in the whole report.
+
+**Nobody has demonstrated live pipeline re-stitching at our bandwidth.** ReCycle, Oobleck and
+Gemini were all measured on interconnects 450-1400x faster. SWARM trains at ~500 Mb/s by making
+membership redundant, not by repairing pipelines.
+
+## 16. Churn is the design driver, not hardware failure
+
+At 20 nodes over 6 hours, hardware failure is a **1-10%** event.
+Enterprise desktop-grid availability intervals are under 3 hours on weekdays, which at 20 nodes is
+**a departure roughly every 9 minutes**.
+And BOINC's 330k-host study puts mean host on-fraction at 0.81, so requiring 20 simultaneously is
+`0.81^20` = **1.5%** - which is D16's gang-scheduling argument in one number.
+
+**This also gives D13 a better justification than the one written down.** Only **21%** of
+volunteer hosts have memoryless availability; the rest are strongly hour-of-day dependent. A fixed
+threshold tuned to a mean is wrong at 9am and wrong at 2am in opposite directions. That is why
+phi-accrual, not "it detects faster".
+
+## 17. Things not in the repo at all
+
+- **LoRA on q/v at rank 8 will produce weak adapters.** QLoRA's own conclusion is that LoRA on
+  *all* linear layers is required to match full fine-tuning, and that adapter count matters more
+  than rank. The machinery is correct and the result will underperform - which, once a real
+  dataset lands, becomes the reason students say it does not work.
+- **No LR schedule, no warmup, no gradient clipping, no LoRA dropout.** Invisible against a
+  hardcoded corpus, not invisible at `lr=1e-3` on real data.
+- **Nothing evaluates the adapter.** No held-out split, no metric, no eval endpoint. A pool that
+  cannot tell a user whether their fine-tune worked will not get a second job.
+- **mLoRA is the strongest unexploited structural fit.** Running several students' adapters
+  through one pipeline over one shared frozen base means microbatches from *different jobs* fill
+  the bubble, because different adapters never synchronise gradients. Measured: **zero pipeline
+  bubble, 75% higher throughput.** Our ownership split is exactly its precondition, and a
+  department is exactly its workload.
+- **TOPLOC makes D14 buildable.** Instead of computing every microbatch twice, commit to the top-k
+  of a hidden-state tensor and spot-check sampled batches: **~1% throughput cost**, and because
+  the worker cannot know which batches get checked, honesty is incentivised on all of them. Our
+  boundary tensors are already the right object, and Spike 8 already calibrated the tolerance.
+- **cu130 is 275 MiB smaller than cu128** for the same torch. `torch_index()` should prefer it.
+
+## 18. Packaging, from systems that ship to non-experts
+
+- **The Windows Service plan is probably wrong.** `DISTRIBUTION_STRATEGY.md` says the Windows
+  worker registers a Service. CUDA cannot run in Session 0 under WDDM, and TCC mode is unavailable
+  on GeForce - which is the entire Tier 2 pool. Ollama and Syncthing independently chose a
+  per-user logon task instead.
+- **The runtime fetch must be atomic and resumable.** LTX-Desktop's release counts show roughly
+  **a quarter of users who start the runtime download never fetch its second part**, and
+  llama.cpp loses about a third at its separate `cudart` zip. Our own node-b download stalled
+  twice and stopped at 6.3 GB of 8.06. Never a link in a README.
+- **A release signature costs nothing.** Syncthing compiles its signing public key into the
+  binary and verifies any upgrade against it before applying. That closes the "no signature" gap
+  with no CA and no money. Paying for an EV certificate to dodge SmartScreen has not worked since
+  2024, by Microsoft's own statement.
+- **Petals is unmaintained** - last commit August 2024 - and `PRIOR_ART.md` treats it as live.
+
+---
+
+# Part 3: gradient checkpointing, built and measured
+
+Both research passes put this first. It is built, off by default, and measured.
+
+`run_layers(..., recompute=True)` wraps each block in `torch.utils.checkpoint.checkpoint`.
+`gradient_checkpointing` is a job field, planned against, persisted, and carried in the
+assignment - the same route `batch` and `microbatches` take, and for the same reason: a stage that
+disagrees with the plan about its own memory is a stage the plan cannot size.
+
+Qwen3-4B bf16, 36 layers, one stage, batch 2 x seq 256, m=4, on the RTX 5070:
+
+| | without | with |
+|---|---|---|
+| planner | 11.47 GB | 8.49 GB |
+| **measured peak** | **11509 MB** | **9228 MB** |
+| per step | 754 ms | 1001 ms |
+| first loss | 1.000875 | 1.000875 |
+
+**2281 MB saved, 19.8%, for 32.8% more time.**
+
+Both predicted figures were wrong, in opposite directions, and the measurement is what the
+planner now uses.
+
+- **Memory.** Theory says a recomputing block keeps its input alone - `hidden * compute_bytes`, a
+  32x cut, 2981 MB saved. It saved 2281. About **a quarter of the stored activation survives**,
+  in the transient recompute of the block being backpropagated, in what the non-reentrant
+  checkpoint saves anyway, and in fragmentation. `RECOMPUTE_KEPT = 0.26` is fitted to that one
+  point, and the planner now predicts 9236 MB against 9228 measured - 0.09%.
+- **Time.** The frozen-base argument says backward is one forward, so a step is two and adding a
+  recompute forward costs 50%. It cost 33%, which says backward here is nearer two forwards than
+  one: grad-input still flows through every frozen matmul, and every layer carries LoRA
+  parameters whose weight gradients are real work.
+
+The first loss is identical to the digit, which is the evidence that recomputation changed the
+schedule and not the arithmetic.
+
+`use_reentrant=False` is load-bearing rather than stylistic, and the failure it avoids is silent.
+Stage 0 builds its input from a frozen embedding, so `hidden.requires_grad` is False while the
+LoRA parameters inside the block do require grad, and the reentrant implementation returns
+`requires_grad=False` outputs in exactly that case.
+Stages after the first call `requires_grad_(True)` on what they receive, so the reentrant version
+would break **the first stage only** - and produce an adapter of untouched zeros rather than an
+error.
+
+**Still on the table, and cheaper:** of the fitted `6*hidden + 7*intermediate` elements, the
+`7*intermediate` term is 82% and lives entirely in the MLP.
+Recomputing only the MLP should recover most of this memory for a fraction of the 33%.

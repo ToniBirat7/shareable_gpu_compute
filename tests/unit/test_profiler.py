@@ -276,3 +276,32 @@ def test_a_config_with_no_model_type_is_refused_rather_than_guessed():
 
     with pytest.raises(ProfileError, match="no model_type"):
         profile_config(cfg, name="mystery", dtype="bfloat16", seq_len=256)
+
+
+def test_recomputation_is_sized_from_what_the_gpu_did_not_from_theory():
+    """Theory says a recomputing block keeps its input alone, a 32x cut.
+
+    The GPU says otherwise. Qwen3-4B bf16 on an RTX 5070, 36 layers, 512 tokens
+    per micro-batch: peak went 11509.3 MB to 9228 MB. That is 2281 MB saved
+    against a stored activation term of 3075 MB, so about a quarter survives.
+    Theory would have promised 2981 MB, and a planner that optimistic admits
+    jobs that then OOM.
+    """
+    from daemon.models.profiler import profile_config
+
+    cfg = {
+        "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 36,
+        "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128,
+        "intermediate_size": 9728, "vocab_size": 151936, "tie_word_embeddings": True,
+    }
+    p = profile_config(cfg, name="Qwen3-4B", dtype="bfloat16", seq_len=256)
+    tokens = 2 * 256
+
+    weights = sum(p.per_layer_bytes) + p.embedding_bytes + p.lm_head_bytes
+    activations = p.num_layers * p.recompute_bytes_per_token * tokens
+    logits = p.logit_bytes_per_token * tokens
+    predicted_mb = (weights + activations + logits) / 1e6 + 80      # 80 MB CUDA context
+
+    assert abs(predicted_mb - 9228) / 9228 < 0.01, f"{predicted_mb:.0f} MB against 9228 measured"
+    # And it must be a real saving, not a rounding of the full term.
+    assert p.recompute_bytes_per_token < p.activation_bytes_per_token / 3

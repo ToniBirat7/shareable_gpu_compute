@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     steps           INTEGER NOT NULL DEFAULT 24,
     microbatches    INTEGER NOT NULL DEFAULT 1,
     batch           INTEGER NOT NULL DEFAULT 2,
+    gradient_checkpointing INTEGER NOT NULL DEFAULT 0,
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -248,6 +249,7 @@ class Store:
         ("jobs", "steps", "INTEGER NOT NULL DEFAULT 24"),
         ("jobs", "microbatches", "INTEGER NOT NULL DEFAULT 1"),
         ("jobs", "batch", "INTEGER NOT NULL DEFAULT 2"),
+        ("jobs", "gradient_checkpointing", "INTEGER NOT NULL DEFAULT 0"),
     )
 
     def _migrate(self) -> None:
@@ -277,9 +279,10 @@ class Store:
             self._db.execute(
                 """
                 INSERT INTO jobs (job_id, model_name, dtype, seq_len, submitter_id,
-                                  pinned_first_k, steps, microbatches, batch, state,
+                                  pinned_first_k, steps, microbatches, batch,
+                                  gradient_checkpointing, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -288,7 +291,7 @@ class Store:
                 (
                     job.job_id, job.model_name, job.dtype, job.seq_len,
                     job.submitter_id, job.pinned_first_k, job.steps, job.microbatches,
-                    job.batch, str(job.state),
+                    job.batch, int(job.gradient_checkpointing), str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),

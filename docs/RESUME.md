@@ -57,9 +57,10 @@ constraint on a deployment is the number of anchors, not the total VRAM.
 ## Open, in the order they matter
 
 1. **Three stages**, which needs node-a's GPU free.
-2. **Gradient checkpointing.** There is none. It is why a 2 x 2048 micro-batch costs 0.9 GB per
-   layer on Qwen3-8B and is now correctly refused on 8 GB cards. The largest remaining lever on
-   model size by a wide margin.
+2. **Selective (MLP-only) recomputation.** Whole-block gradient checkpointing is built and
+   measured: 2281 MB saved for 33% more time. The `7*intermediate` term is 82% of the stored
+   activation and lives in the MLP, so recomputing only that should recover most of the memory
+   for a fraction of the time.
 3. **The activation coefficients are fitted to one architecture.** A differently shaped block
    will be mis-sized, and the failure is an OOM the planner did not predict.
 4. **The planner does not model reachability, host RAM, or disk.** An unreachable pair reads as

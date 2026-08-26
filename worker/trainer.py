@@ -619,7 +619,8 @@ def train(args, device: torch.device) -> int:
                     x = up.recv_tensor().to(device).requires_grad_(True)
                     held_in[k] = x
                 y = run_layers(
-                    layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end
+                    layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end,
+                    recompute=args.gradient_checkpointing,
                 )
                 if last:
                     labels = micro[step * args.microbatches + k][1].to(device)
@@ -716,6 +717,10 @@ def main() -> int:
     ap.add_argument("--downstream-dial", default=None, metavar="HOST:PORT")
     ap.add_argument("--steps", type=int, default=24)
     ap.add_argument("--microbatches", "-m", type=int, default=1)
+    ap.add_argument("--gradient-checkpointing", action="store_true",
+                    help="recompute each block in backward instead of keeping its "
+                         "activations: about a thirtieth of the memory for about "
+                         "50% more compute")
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--seq", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)

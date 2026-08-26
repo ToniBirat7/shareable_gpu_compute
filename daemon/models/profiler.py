@@ -56,6 +56,20 @@ COMPUTE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 2, "nf4": 2,
 ACT_HIDDEN_TERMS = 6
 ACT_INTERMEDIATE_TERMS = 7
 
+# What a recomputing stage still keeps, as a fraction of what it would have.
+#
+# In theory this is a block's input alone - `hidden * compute_bytes`, a 32x cut.
+# Measured, it is 8.4x that. Qwen3-4B bf16 on an RTX 5070, 36 layers, 512 tokens
+# per micro-batch: peak went 11509.3 MB to 9228 MB, a saving of 2281 MB against
+# a stored activation term of 3075 MB. So a quarter of it survives, in the
+# transient recompute of the block being backpropagated, in what the
+# non-reentrant checkpoint saves anyway, and in fragmentation.
+#
+# The theoretical figure would have promised 2981 MB and delivered 2281, and a
+# planner that optimistic is one that admits jobs which then OOM. One data
+# point, on one architecture, in the conservative direction.
+RECOMPUTE_KEPT = 0.26
+
 
 class ProfileError(ValueError):
     """Raised when a config cannot be profiled. Never guess a profile."""
@@ -218,6 +232,7 @@ def profile_config(
     # for a whole layer: the largest single tensor in the run, and the reason the
     # last stage is not interchangeable with the first.
     logit_per_token = int(vocab * cb * 2)
+    recompute_per_token = int(act_per_token * RECOMPUTE_KEPT)
 
     return ModelProfile(
         name=name or cfg.get("_name_or_path", "") or mtype or "unknown",
@@ -230,6 +245,7 @@ def profile_config(
         moe_layer_indices=frozenset(range(layers)) if n_experts else frozenset(),
         activation_bytes_per_token=act_per_token,
         logit_bytes_per_token=logit_per_token,
+        recompute_bytes_per_token=recompute_per_token,
     )
 
 

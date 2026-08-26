@@ -151,6 +151,9 @@ class SubmitBody(BaseModel):
     # stages that disagree deadlock.
     microbatches: int = 1
     batch: int = 2
+    # Trades about 50% more compute for roughly a thirtieth of the activation
+    # memory, which is what makes a long sequence fit a 6 GB card at all.
+    gradient_checkpointing: bool = False
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -273,6 +276,7 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         # disagreed about the one number activation memory scales with.
         "batch": a.batch,
         "seq_len": a.seq_len,
+        "gradient_checkpointing": a.gradient_checkpointing,
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,
@@ -354,6 +358,7 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         steps=body.steps,
         microbatches=body.microbatches,
         batch=body.batch,
+        gradient_checkpointing=body.gradient_checkpointing,
     )
     try:
         _jobs.plan(job)

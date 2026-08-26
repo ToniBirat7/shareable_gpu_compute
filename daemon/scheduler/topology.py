@@ -86,6 +86,9 @@ class ModelProfile:
     # `docs/spikes/GOLDEN_RUN.md`.
     activation_bytes_per_token: int = 0     # per layer
     logit_bytes_per_token: int = 0          # last stage only
+    # What a layer keeps instead when the stage recomputes: its input, and
+    # nothing else. About a thirtieth of the above.
+    recompute_bytes_per_token: int = 0
 
     @property
     def num_layers(self) -> int:
@@ -209,6 +212,7 @@ def _assign_layers(
     pinned_first_k: int,
     tokens: int = 0,
     microbatches: int = 1,
+    recompute: bool = False,
 ) -> tuple[Stage, ...]:
     """Memory-weighted layer assignment across one group's stages.
 
@@ -225,6 +229,9 @@ def _assign_layers(
     """
     n = model.num_layers
     last = len(members) - 1
+    per_token = (
+        model.recompute_bytes_per_token if recompute else model.activation_bytes_per_token
+    )
     capacity = [
         max(p.usable_gb - _fixed_bytes(model, i, last, tokens) / 1e9, 0.0)
         for i, p in enumerate(members)
@@ -315,7 +322,7 @@ def _assign_layers(
         # it runs. Charging one micro-batch here understated a first stage by a
         # factor of P.
         in_flight = min(microbatches, last - idx + 1)
-        need += count * model.activation_bytes_per_token * tokens * in_flight
+        need += count * per_token * tokens * in_flight
         if need / 1e9 > peer.usable_gb:
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
@@ -414,6 +421,7 @@ def _build_groups(
     pinned_first_k: int,
     tokens: int,
     microbatches: int,
+    recompute: bool,
 ) -> tuple[list[Group], int, list[str]]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
@@ -466,7 +474,8 @@ def _build_groups(
                 ordered.remove(sub)
                 ordered.insert(0, sub)
         stages = _assign_layers(
-            model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches
+            model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches,
+            recompute,
         )
         hops = [
             links.get((a.node_id, b.node_id), 0.0)
@@ -487,6 +496,7 @@ def solve(
     max_groups: int | None = None,
     batch: int = 0,
     microbatches: int = 1,
+    recompute: bool = False,
 ) -> Plan:
     """Produce a G x P assignment, or raise. Never returns a guessed plan.
 
@@ -529,6 +539,7 @@ def solve(
                 max_groups=max_groups,
                 tokens=batch * seq_len,
                 microbatches=microbatches,
+                recompute=recompute,
                 submitter_id=submitter_id,
                 pinned_first_k=pinned_first_k,
             )

@@ -121,6 +121,9 @@ pub struct Assignment {
     pub batch: u32,
     #[serde(default = "default_seq_len")]
     pub seq_len: u32,
+    /// Recompute each block in backward rather than keeping its activations.
+    #[serde(default)]
+    pub gradient_checkpointing: bool,
     /// Where to pick up, when this job is recovering from a machine that went
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]
