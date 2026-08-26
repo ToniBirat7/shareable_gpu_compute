@@ -124,6 +124,10 @@ class Dispatcher:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
+    def is_running(self) -> bool:
+        """Whether the background loop is up. Not the same as having work."""
+        return self._thread is not None
+
     # ───────────────────────── one pass ─────────────────────────
 
     def tick(self, now: float | None = None) -> DispatchReport:

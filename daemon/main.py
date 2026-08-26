@@ -58,15 +58,28 @@ def main() -> None:
     logger.info("  bootstrap   : %s", cfg.bootstrap_peers or "none (I am bootstrap)")
     logger.info("=" * 60)
 
+    from daemon.api import orchestrator as orch
     from daemon.api.server import create_app
 
     app = create_app()
+
+    # `create_app` mounts the training router and deliberately does not start
+    # the orchestrator behind it: the suite builds an app per test, and a
+    # background thread per test is a way to make a suite flaky. That left this
+    # process - the one `docker compose up daemon-bootstrap` actually runs -
+    # serving 22 endpoints with `_store = None` and no dispatcher, so every
+    # adapter upload answered 503 and nothing was ever re-planned or recovered.
+    # The artefact a job exists to produce could not be stored.
+    orch.start(str(cfg.orchestrator_db))
+    logger.info("  orchestrator: %s", cfg.orchestrator_db)
 
     try:
         uvicorn.run(app, host="0.0.0.0", port=cfg.api_port, log_level=cfg.log_level.lower())
     except KeyboardInterrupt:
         logger.info("Daemon stopped by user")
         sys.exit(0)
+    finally:
+        orch.stop()
 
 
 if __name__ == "__main__":

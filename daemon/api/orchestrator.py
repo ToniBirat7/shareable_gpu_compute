@@ -470,7 +470,7 @@ def dispatcher_status() -> dict[str, Any]:
     """What the watching loop is doing, so a stuck one is visible."""
     r = _dispatcher.last_report
     return {
-        "running": _dispatcher._thread is not None,  # noqa: SLF001 - its own module
+        "running": _dispatcher.is_running(),
         "interval_s": _dispatcher.interval_s,
         "stall_after_s": _dispatcher.stall_after_s,
         "start_within_s": _dispatcher.start_within_s,

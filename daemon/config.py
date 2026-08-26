@@ -43,6 +43,10 @@ class Settings(BaseSettings):
 
     # Storage
     db_path: Path = Path("./dscp_ledger.db")
+    # Where the *training* surface keeps jobs, curves, credits and adapters.
+    # Separate from `db_path`, which is the inference-era ledger and meters
+    # GPU-seconds - precisely what D14 rejects for training.
+    orchestrator_db: Path = Path("./data/orchestrator.db")
 
     # Incentives
     price_per_gpu_second: float = 0.001  # DSCP credits earned per GPU-second served
@@ -82,6 +86,7 @@ class Settings(BaseSettings):
         self.model_cache_dir.mkdir(parents=True, exist_ok=True)
         (self.model_cache_dir / "checkpoints").mkdir(exist_ok=True)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.orchestrator_db.parent.mkdir(parents=True, exist_ok=True)
 
 
 @lru_cache
