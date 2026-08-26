@@ -638,7 +638,22 @@ fn agent() -> Result<(), String> {
                     a.job_id, a.layer_start, a.layer_end, a.model_name, a.dtype,
                     a.stage_index, a.total_stages
                 );
-                return launch_trainer(&a, &base, &node_id, tier);
+                let job = a.job_id.clone();
+                // Stay in the loop. Returning here meant a machine served one
+                // job and exited, so a department pool went idle after one job
+                // per machine and somebody had to walk round restarting them.
+                // A failed job is this job's problem, not the agent's: the
+                // orchestrator has already been told by the forwarded error,
+                // and the next job is a different question.
+                match launch_trainer(&a, &base, &node_id, tier) {
+                    Ok(()) => println!("\n  {job} finished; waiting for the next"),
+                    Err(e) => eprintln!("\n  {job} failed: {e}\n  waiting for the next"),
+                }
+                // A job can outlast the orchestrator's memory of us, and the
+                // heartbeat thread only reports - it does not re-register.
+                if let Err(e) = poller.register() {
+                    eprintln!("  could not re-register after {job}: {e}");
+                }
             }
             Ok(None) => {}
             Err(e) if e == "unregistered" => {

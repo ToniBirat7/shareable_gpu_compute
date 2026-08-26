@@ -1,0 +1,38 @@
+# Tier 1, a departmental machine. A *system* unit, templated on the account it
+# runs as, so it is up whether or not anyone is logged in - which is the whole
+# reason Tier 1 exists (D16: a job is sized against Tier 1 alone).
+#
+#   sudo cp packaging/systemd/dscp-worker@.service /etc/systemd/system/
+#   sudo systemctl edit dscp-worker@dscp.service   # set DSCP_ORCHESTRATOR
+#   sudo systemctl enable --now dscp-worker@dscp
+#
+# The instance name is the user. Give it its own account with a home, rather
+# than running as root: nothing here needs privilege, and a job runs arbitrary
+# PyTorch.
+
+[Unit]
+Description=DSCP worker (Tier 1, anchor) for %i
+Documentation=https://github.com/ToniBirat7/shareable_gpu_compute
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+Environment=DSCP_TIER=1
+Environment=DSCP_HOME=/home/%i/.dscp
+ExecStart=/home/%i/.local/bin/dscp-worker agent
+Restart=always
+RestartSec=30
+# An anchor that cannot start is worth knowing about, but a boot loop is not.
+StartLimitIntervalSec=600
+StartLimitBurst=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/%i/.dscp
+
+[Install]
+WantedBy=multi-user.target

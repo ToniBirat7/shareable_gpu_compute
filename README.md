@@ -73,7 +73,7 @@ export and merge, a Next.js dashboard, and 1084 tests.
 - **Recovery restarts a job with a replacement** rather than re-stitching the pipeline live.
 - **Llama-family architectures only.** Anything with a non-uniform block list needs work.
 - **Data loading is a placeholder.** `fixed_batches` synthesises tokens; there is no dataset
-  pipeline.
+  pipeline, so a loss curve today is a correctness signal and not a learning one.
 - **DiLoCo between data-parallel groups is specified and not built.** Nothing all-reduces, so
   today G is effectively 1.
 

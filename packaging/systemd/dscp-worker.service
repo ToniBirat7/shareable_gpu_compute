@@ -1,0 +1,41 @@
+# Tier 2, a student's laptop. A *user* unit: it starts when they log in, stops
+# when they log out, and needs no administrator.
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp packaging/systemd/dscp-worker.service ~/.config/systemd/user/
+#   systemctl --user edit dscp-worker.service     # set DSCP_ORCHESTRATOR
+#   systemctl --user enable --now dscp-worker
+#
+# Without lingering, this stops at logout, which is correct for a laptop: the
+# pool should not be promised a machine that went home. A lab machine wants
+# dscp-worker@.service instead.
+
+[Unit]
+Description=DSCP worker (Tier 2, volunteer)
+Documentation=https://github.com/ToniBirat7/shareable_gpu_compute
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=DSCP_TIER=2
+# Set DSCP_ORCHESTRATOR with `systemctl --user edit`, so an upgrade that
+# replaces this file does not take the address with it.
+ExecStart=%h/.local/bin/dscp-worker agent
+# The agent already loops over jobs, so a restart here means it died, and the
+# usual reason is a machine coming back from suspend before the network does.
+Restart=always
+RestartSec=30
+# A volunteer's machine is theirs first. This is what makes yielding real
+# whatever the guards do.
+Nice=10
+IOSchedulingClass=idle
+CPUWeight=20
+# Nothing here needs to write outside DSCP_HOME.
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.dscp
+
+[Install]
+WantedBy=default.target

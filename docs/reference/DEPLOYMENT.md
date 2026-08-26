@@ -259,4 +259,13 @@ float32 on purpose: it is the only precision at which this model needs all three
 doubles VRAM without touching the 8.1 GB download, and Spike 8 found bfloat16 verification too
 weak to check numerics with.
 
-An agent exits after one job. Restart it for the next.
+An agent stays up across jobs: it runs one, re-registers, and goes back to polling.
+Verified with two jobs served by one process.
+
+To keep it up across reboots, use the units in [`packaging/systemd/`](../../packaging/systemd/):
+`dscp-worker.service` is a **user** unit for a Tier 2 laptop, so it stops at logout, which is
+correct - the pool should not be promised a machine that went home.
+`dscp-worker@.service` is a **system** unit for a Tier 1 machine, which has to be up whether or
+not anyone is logged in, because a job is sized against Tier 1 alone (D16).
+Both set `DSCP_ORCHESTRATOR` through `systemctl edit`, so an upgrade that replaces the unit does
+not take the address with it.
