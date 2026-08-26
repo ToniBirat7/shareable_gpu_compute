@@ -221,6 +221,12 @@ def test_a_machine_that_stops_answering_is_noticed_without_waiting_for_silence()
     never coming ignores an answer sitting right there, and it is the only
     signal that works while the rest of the pipeline is still reporting."""
     d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    # One pass while everyone is answering, which is what a dispatcher that has
+    # been up as long as the job has would have done. Absence only means death
+    # for a machine this dispatcher has watched answer: after a restart the
+    # registry is empty for a whole heartbeat interval, and a restored job would
+    # otherwise be failed inside it.
+    d.tick(now=300.0)
     silence(reg, ids, gone=nodes[0], upto=900.0)
     # Everyone else is still reporting, so the stall clock never fires.
     for n in nodes[1:]:
@@ -383,3 +389,32 @@ def test_a_replan_that_changes_nothing_leaves_the_job_recoverable():
     assert q.checkpoint_step(job) == 40
     q.freeze_checkpoint(job, at=300.0)
     assert q.checkpoint_step(job) == 40, "freezing must not consume the shards"
+
+
+def test_a_restored_job_is_not_failed_before_its_machines_can_re_register():
+    """Workers are never told the orchestrator restarted.
+
+    They heartbeat on their own clock and learn only from the 409 that follows,
+    so for a whole heartbeat interval after a restart the registry is empty and
+    every restored job names stages that look abandoned. `_tend_running` checks
+    liveness before anything else, so the job was failed and settled about ten
+    seconds after boot - and `JobQueue._restore` claims in as many words that a
+    run continues across a restart.
+    """
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    # What `_restore` actually hands back: the stage set, and no timestamps.
+    # Both are on the monotonic clock and are deliberately not persisted,
+    # because a reading from before a restart means nothing after it.
+    job.handed_out_at = None
+    job.last_report_at = None
+    for n in ids:
+        reg.drop(n)
+    # A fresh dispatcher, as after a restart: it has watched nobody answer.
+    fresh = Dispatcher(reg, q)
+
+    report = fresh.tick(now=900.0)
+
+    assert job.state is JobState.RUNNING, job.reason
+    assert not report.failed
+    # And the stall clock starts now rather than being judged retroactively.
+    assert job.last_report_at == 900.0

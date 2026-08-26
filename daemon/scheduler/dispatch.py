@@ -115,6 +115,10 @@ class Dispatcher:
         self.stall_after_s = stall_after_s
         self.start_within_s = start_within_s
         self.max_restarts = max_restarts
+        # Machines this dispatcher has actually watched answer. A restored job
+        # names stages that were alive under the previous process, and absence
+        # from a registry that has never seen anyone is not evidence they died.
+        self._seen_live: set[str] = set()
         self.ticks = 0
         self.last_report = DispatchReport()
         self._stop = threading.Event()
@@ -126,6 +130,7 @@ class Dispatcher:
         t = time.monotonic() if now is None else now
         report = DispatchReport()
         live = {p.node_id for p in self.registry.dispatchable_peers(t)}
+        self._seen_live |= live
 
         for job in self.queue.all():
             if job.state in (JobState.REJECTED, JobState.DONE, JobState.FAILED):
@@ -184,7 +189,19 @@ class Dispatcher:
         # It is also the only signal that works when the rest of the pipeline
         # keeps reporting: a stage that dies stalls its peers eventually, but
         # "eventually" is not a detector.
-        gone = sorted(set(job.progress.stages) - live)
+        # Only a machine this dispatcher has watched answer can be said to have
+        # stopped answering. Workers are never told the orchestrator restarted:
+        # they heartbeat on their own clock and learn from the 409 that follows,
+        # so for a whole heartbeat interval after a restart the registry is
+        # empty and every restored job looks abandoned. This check runs before
+        # any grace period, so the job was failed and settled about ten seconds
+        # after boot, and `JobQueue._restore`'s claim that runs continue across a
+        # restart was false.
+        #
+        # A job whose machines never come back is not left hanging: the stall
+        # path below is the backstop, and its reason - nothing has reported - is
+        # the more accurate one anyway.
+        gone = sorted(set(job.progress.stages) & self._seen_live - live)
         if gone:
             why = f"{', '.join(gone)} stopped answering"
             if not self._recover(job, t, report, why):
