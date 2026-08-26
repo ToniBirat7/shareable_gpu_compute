@@ -82,6 +82,21 @@ Honest timeline to the full goal (~100 devices, one-click install), solo and par
 
 ---
 
+## Licence
+
+Apache 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+Chosen because it is what the surrounding ecosystem uses - PyTorch, vLLM, HuggingFace, Petals,
+Ollama - and because its explicit patent grant is what lets a university department adopt
+something without asking its legal office first.
+
+**The repository is private today**, so the one-line installer and the release assets it fetches
+are unreachable to anyone without access. The offline route works and is the supported one:
+
+    DSCP_DIST=/path/to/dist sh scripts/install.sh
+
+See [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
+
 ## Design decisions
 
 Nineteen decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
