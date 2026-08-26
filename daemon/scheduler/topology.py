@@ -178,6 +178,21 @@ def _min_stages(model: ModelProfile, peers: list[Peer]) -> int:
     )
 
 
+def _fixed_bytes(model: ModelProfile, idx: int, last: int) -> int:
+    """What a stage owes to its *position*, before it holds a single layer.
+
+    The first stage carries the input embedding and the last the LM head, and a
+    tied head is the embedding again, needed at both ends because the two stages
+    are different machines. None of it scales with the layer count.
+    """
+    need = model.embedding_bytes if idx == 0 else 0
+    if idx == last:
+        need += model.lm_head_bytes
+        if model.tie_word_embeddings and idx != 0:
+            need += model.embedding_bytes
+    return need
+
+
 def _assign_layers(
     model: ModelProfile,
     members: list[Peer],
@@ -185,15 +200,29 @@ def _assign_layers(
 ) -> tuple[Stage, ...]:
     """Memory-weighted layer assignment across one group's stages.
 
-    Weighted by each peer's usable VRAM, then corrected so no stage exceeds its
-    capacity. `pinned_first_k` forces layers [0, k) onto the first stage, which
-    is how D12 keeps raw-adjacent activations on the submitter's machine.
+    Weighted by the VRAM each peer has left *for layers*, then checked so no
+    stage exceeds its capacity. `pinned_first_k` forces layers [0, k) onto the
+    first stage, which is how D12 keeps raw-adjacent activations on the
+    submitter's machine.
+
+    Position costs come off the top. Distributing by raw `usable_gb` and only
+    then adding the embedding and the head charges the ends for a vocabulary the
+    weighting never saw, so the two stages that can least afford it are handed
+    the most. On the real pool that put a 4 GB laptop 0.35 GB over its own
+    budget and had the whole plan refused, on a model the pool could hold.
     """
     n = model.num_layers
-    capacity = [p.usable_gb for p in members]
+    last = len(members) - 1
+    capacity = [
+        max(p.usable_gb - _fixed_bytes(model, i, last) / 1e9, 0.0)
+        for i, p in enumerate(members)
+    ]
     total_cap = sum(capacity)
     if total_cap <= 0:
-        raise TopologyError("no usable VRAM across the group's members")
+        raise TopologyError(
+            "no usable VRAM across the group's members once the embedding and "
+            "head are accounted for"
+        )
 
     # proportional share, at least one layer each
     shares = [max(int(round(n * c / total_cap)), 1) for c in capacity]
@@ -264,15 +293,10 @@ def _assign_layers(
         need = sum(model.per_layer_bytes[lo:hi]) + sum(model.per_layer_kv_bytes[lo:hi])
         holds_embed = idx == 0
         holds_head = idx == last
-        if holds_embed:
-            need += model.embedding_bytes
-        if holds_head:
-            need += model.lm_head_bytes
         # A tied embedding is one tensor needed at both ends. Under D2 the base
         # is frozen, so replicating it is safe and costs only memory: frozen
         # weights cannot diverge, so there is nothing to keep in sync.
-        if model.tie_word_embeddings and holds_head and not holds_embed:
-            need += model.embedding_bytes
+        need += _fixed_bytes(model, idx, last)
         if need / 1e9 > peer.usable_gb:
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "

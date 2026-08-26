@@ -346,3 +346,30 @@ def test_an_unavoidable_volunteer_boundary_is_still_allowed():
     stages = plan.groups[0].stages
     assert len(stages) == 4
     assert stages[0].node_id != "anchor"  # still pulled off the end
+
+
+def test_the_vocabulary_comes_off_a_stage_budget_before_layers_are_dealt():
+    """The ends pay for the embedding and the head, so weight them accordingly.
+
+    Dealing layers by raw `usable_gb` and only then adding the vocabulary charges
+    the two end stages for something the weighting never saw, and hands the most
+    layers to the stages that can least afford them. This pool holds the model
+    comfortably in total; before the fix the last stage came out over its own
+    budget and the whole plan was refused.
+    """
+    big, small = Peer("big", 1, 12.0, 30.0), Peer("small", 2, 6.0, 12.7)
+    vocab = 2 * GB
+    model = uniform_model(24, 0.45, embedding_bytes=vocab, lm_head_bytes=0,
+                          tie_word_embeddings=True)
+
+    plan = solve([big, small], {}, model)
+
+    stages = plan.groups[0].stages
+    assert len(stages) == 2
+    for s, p in zip(stages, [big, small], strict=True):
+        assert s.bytes_required / GB <= p.usable_gb, (
+            f"{s.node_id} over budget: {s.bytes_required/GB:.2f} > {p.usable_gb:.2f}"
+        )
+    # The end carrying the tied vocabulary gets fewer layers than raw capacity
+    # alone would give it: 6.0/18.0 of 24 is 8, and it must come out under that.
+    assert stages[1].num_layers < 8, stages[1].num_layers
