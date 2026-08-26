@@ -63,3 +63,38 @@ Moved out of CLAUDE.md on 2026-08-20.
 - Row 2: InferenceHistory (SWR 5s → /inference/history?limit=10, spot-check badges) | TrackerPanel (SWR 10s → /tracker/scores, reliability progress bars) | DiagnosticsPanel (SWR 30s → /diagnostics, uptime/role/tasks/peers/latency avgs/min_peers)
 - Row 3: InferenceStats (SWR 10s → /inference/stats; avg/p50/p95 bars; spot-check pass rate bar; by-model breakdown)
 
+
+## Cancelling a job
+
+    DELETE /api/v1/jobs/{job_id}?reason=...
+
+    {"job_id": "...", "state": "cancelled", "cancelled": true, "was": "running"}
+
+Idempotent. `cancelled` is false when the job had already finished, which is not an error - a
+dashboard cannot know whether an earlier press landed. Terminal states are left alone.
+
+A cancelled job **settles**. D14 meters completed micro-batches, and twenty of twenty-four steps
+is twenty steps of real work however the run ended. What separates it from a failure is that
+nothing went wrong, so it is never recovered: the dispatcher skips terminal jobs, and
+`resume_step` is deliberately left at -1 so a re-submit starts clean rather than inheriting a
+half-finished run's checkpoint.
+
+### How the stop reaches a stage that is training
+
+Not by pushing anything at it. A supervisor running a trainer is blocked reading its stdout and
+is polling for nothing, so there is nowhere to push to - and on this pool half the machines
+cannot be dialled at all.
+
+What it *is* doing is posting progress every couple of seconds, and that response already carries
+the job state. The reporter thread watches for `cancelled`, sends the trainer SIGTERM, and gives
+it 15 seconds before SIGKILL. Nothing new has to be reachable.
+
+The trainer installs a SIGTERM handler that raises `SystemExit`. Python's default disposition
+ends the process where it stands - no unwinding, no `finally`, and no chance for torch to release
+the CUDA context, which is the one failure on this pool that needs root to clear. `SystemExit`
+and not an `Exception`, so a cancel is not reported as an error: being asked to stop is not a
+fault.
+
+Measured end to end: a two-stage Qwen3-4B run cancelled at step 8 released 4454 MiB on one node
+and 6971 MiB on the other within 25 seconds, both agents returned to polling, and credits settled
+at 0.29952 and 0.16929.

@@ -90,7 +90,9 @@ export interface AdapterStatus {
 export interface Job {
   job_id: string;
   model_name: string;
-  state: "queued" | "admitted" | "planned" | "rejected" | "running" | "done" | "failed";
+  state:
+    | "queued" | "admitted" | "planned" | "rejected"
+    | "running" | "done" | "failed" | "cancelled";
   reason: string;
   warnings: string[];
   layers: number;
@@ -167,6 +169,8 @@ type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
 /** Colour by what a state means for the work, never by whether it sounds bad. */
 export function jobTone(state: Job["state"]): Tone {
   if (state === "failed" || state === "rejected") return "crit";
+  // Warn, not crit: nothing went wrong, somebody asked it to stop.
+  if (state === "cancelled") return "warn";
   if (state === "running") return "signal";
   if (state === "done") return "good";
   return "neutral";

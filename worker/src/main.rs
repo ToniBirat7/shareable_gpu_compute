@@ -776,14 +776,16 @@ fn launch_trainer(
     let stdout = child.stdout.take().ok_or("the trainer has no stdout")?;
 
     let (tx, rx) = mpsc::channel::<serde_json::Value>();
-    let reporter = spawn_reporter(rx, base, node_id, tier, &a.job_id);
+    let gone = Arc::new(AtomicBool::new(false));
+    let reporter = spawn_reporter(
+        rx, base, node_id, tier, &a.job_id, child.id(), Arc::clone(&gone),
+    );
     // Captured while reading, uploaded after the child exits. Sending 20 MB
     // from inside the read loop would stop draining the pipe, and a pipe that
     // is not drained blocks the trainer inside `print`.
     let mut saved: Option<serde_json::Value> = None;
-    // Set once the trainer's stdout closes, which is the first moment we know
-    // it is really going.
-    let gone = Arc::new(AtomicBool::new(false));
+    // `gone` is set once the trainer's stdout closes, which is the first moment
+    // we know it is really going.
     let mut watchdog_armed = false;
 
     // Read on this thread, and do nothing slow here. A pipe that is not drained
@@ -911,6 +913,8 @@ fn spawn_reporter(
     node_id: &str,
     tier: u8,
     job_id: &str,
+    pid: u32,
+    gone: Arc<AtomicBool>,
 ) -> Option<thread::JoinHandle<()>> {
     let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
         Ok(c) => c,
@@ -923,18 +927,26 @@ fn spawn_reporter(
     Some(thread::spawn(move || {
         let mut batch: Vec<serde_json::Value> = Vec::new();
         let mut sent_at = Instant::now();
+        let mut stopping = false;
         loop {
             match rx.recv_timeout(PROGRESS_FLUSH) {
                 Ok(v) => batch.push(v),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // The trainer's stdout closed. Send what is left and stop.
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    flush(&c, &job_id, &mut batch);
+                    let _ = flush(&c, &job_id, &mut batch);
                     return;
                 }
             }
             if should_flush(batch.len(), sent_at.elapsed()) {
-                flush(&c, &job_id, &mut batch);
+                let state = flush(&c, &job_id, &mut batch);
+                // The reply is where a cancel arrives: nothing is pushed to a
+                // stage that is training, because its supervisor is blocked
+                // reading stdout and polls for nothing.
+                if state == "cancelled" && !stopping {
+                    stopping = true;
+                    stop_trainer(pid, &job_id, &gone, "cancelled by the orchestrator");
+                }
                 sent_at = Instant::now();
             }
         }
@@ -972,50 +984,61 @@ fn arm_watchdog(pid: u32, job_id: String, gone: Arc<AtomicBool>) {
         if gone.load(Ordering::Relaxed) {
             return;
         }
-        // TERM first, and only then KILL. SIGKILL on a process holding a CUDA
-        // context can leave the card needing a reset - `nvidia-smi -q` then
-        // reports "GPU requires reset", `torch.cuda.is_available()` goes false
-        // while the device is still listed, and nothing short of root fixes it.
-        // That happened on node-c, to this very pool, from killing a hung
-        // trainer by hand. TERM lets Python unwind and tear the context down.
-        eprintln!(
-            "  {job_id}: trainer reported an error {}s ago and has not exited; \
-             asking {pid} to stop",
-            TRAINER_GRACE.as_secs()
+        stop_trainer(
+            pid,
+            &job_id,
+            &gone,
+            &format!(
+                "trainer reported an error {}s ago and has not exited",
+                TRAINER_GRACE.as_secs()
+            ),
         );
-        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-
-        let hard = Instant::now() + TRAINER_TERM_GRACE;
-        while Instant::now() < hard {
-            if gone.load(Ordering::Relaxed) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(500));
-        }
-        if gone.load(Ordering::Relaxed) {
-            return;
-        }
-        eprintln!("  {job_id}: {pid} ignored SIGTERM; killing it, the card may need a reset");
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
     });
 }
 
 /// Send a batch, or keep it for the next attempt if the orchestrator is not
 /// answering. Dropping the oldest costs resolution on a chart: the `done` event
 /// carries the whole curve, so the end result is complete either way.
-fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) {
+fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -> String {
     if batch.is_empty() {
-        return;
+        return String::new();
     }
     match c.report_progress(job_id, batch) {
-        Ok(()) => batch.clear(),
+        Ok(state) => {
+            batch.clear();
+            state
+        }
         Err(e) => {
             eprintln!("  progress: {e}");
             if batch.len() > PROGRESS_CARRY {
                 batch.drain(..batch.len() - PROGRESS_CARRY);
             }
+            String::new()
         }
     }
+}
+
+/// Ask the trainer to stop, and insist if it will not.
+///
+/// TERM first, always. SIGKILL on a process holding a CUDA context can leave
+/// the card needing a reset - `nvidia-smi -q` then says "GPU requires reset",
+/// `torch.cuda.is_available()` goes false while the device is still listed, and
+/// nothing short of root fixes it. That happened to this pool.
+fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
+    eprintln!("  {job_id}: {why}; asking {pid} to stop");
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let hard = Instant::now() + TRAINER_TERM_GRACE;
+    while Instant::now() < hard {
+        if gone.load(Ordering::Relaxed) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    if gone.load(Ordering::Relaxed) {
+        return;
+    }
+    eprintln!("  {job_id}: {pid} ignored SIGTERM; killing it, the card may need a reset");
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
 }
 
 /// Translate one link into the trainer's flags. A link that is neither answered

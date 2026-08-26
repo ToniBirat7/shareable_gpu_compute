@@ -371,6 +371,33 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
     return _job_json(job)
 
 
+@router.delete("/jobs/{job_id}")
+def cancel_job(job_id: str, reason: str = "") -> dict[str, Any]:
+    """Stop a job. Idempotent, and it settles what was already earned.
+
+    The workers are not told directly. A stage that is training is not polling
+    for assignments - its supervisor is blocked reading the trainer's stdout -
+    so there is nowhere to push a cancel to. What it *is* doing is posting
+    progress every couple of seconds, and that response carries the job state,
+    so the stop travels back along the channel the work is already reporting on.
+    Nothing new has to be reachable, which matters on a pool where half the
+    machines cannot be dialled at all.
+    """
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    was = job.state
+    _jobs.cancel(job, why=reason or "cancelled by request")
+    return {
+        "job_id": job_id,
+        "state": str(job.state),
+        # False when it had already finished, which is not an error: the
+        # dashboard cannot know whether an earlier press landed.
+        "cancelled": was is not job.state,
+        "was": str(was),
+    }
+
+
 @router.post("/jobs/{job_id}/progress")
 def report_progress(job_id: str, body: ProgressBody) -> dict[str, Any]:
     """A worker forwards what its trainer said.

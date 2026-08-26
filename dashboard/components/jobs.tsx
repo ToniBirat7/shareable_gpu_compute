@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import useSWR from "swr";
+import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import {
@@ -395,6 +395,44 @@ function AdapterCard({ job }: { job: Job }) {
   );
 }
 
+/** Stop a job that is still going. Everything terminal is left alone. */
+function CancelJob({ job }: { job: Job }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const stoppable = ["queued", "admitted", "planned", "running"].includes(job.state);
+  if (!stoppable) return null;
+
+  async function cancel() {
+    // A running job holds several GB of VRAM on somebody else's machine, and
+    // before this existed the only way to stop one was killing processes by
+    // hand on each node - which is how a card ended up needing a reset.
+    if (!window.confirm(`Stop ${job.model_name}? Credits already earned are kept.`)) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await fetch(`${V1}/jobs/${job.job_id}?reason=cancelled+from+the+dashboard`, {
+        method: "DELETE",
+      });
+      if (!r.ok) throw new Error(String(r.status));
+      await mutate(`${V1}/jobs`);
+      await mutate(`${V1}/jobs/${job.job_id}`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {err && <span className="text-[10.5px] text-[var(--crit)]">cancel failed: {err}</span>}
+      <button type="button" onClick={() => void cancel()} disabled={busy} className="btn btn-ghost">
+        {busy ? "stopping..." : "Cancel job"}
+      </button>
+    </div>
+  );
+}
+
 export function JobDetail({ job }: { job: Job | undefined }) {
   const { data: credits } = useSWR<{ settled: boolean; entries: { node_id: string; credits: number; verified: boolean; kind: string }[] }>(
     job ? `${V1}/jobs/${job.job_id}/credits` : null,
@@ -420,6 +458,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         note={job.job_id}
         right={
           <div className="flex items-center gap-1.5">
+            <CancelJob job={job} />
             <Chip>{job.layers} layers</Chip>
             {job.plan && <Chip>{job.plan.groups}G x {job.plan.stages_per_group}P</Chip>}
             {/* A recovered job is not a fresh one, and the curve above it spans

@@ -511,3 +511,59 @@ def test_the_tier1_fallback_sizes_a_job_the_same_way_the_main_path_does():
     assert calls == 2, f"expected the main call and the fallback, found {calls}"
     assert src.count("batch=job.batch") == calls
     assert src.count("microbatches=job.microbatches") == calls
+
+
+def test_cancelling_a_running_job_stops_it_and_pays_for_what_it_did():
+    """A cancel is terminal and settles, like a failure, because the work is real.
+
+    What separates it from a failure is that nothing went wrong, so it must not
+    be recovered: `Dispatcher.tick` skips terminal jobs, and `resume_step` is
+    left alone so a re-submit starts clean rather than inheriting a half
+    finished run's checkpoint.
+    """
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(i) for i in range(4)])
+    all_links(reg)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model()), now=t)
+    node = next(iter(job.progress.stages))
+    q.record_progress(job, node, [{"event": "ready", "tokens_per_step": 512},
+                                  {"event": "step", "step": 5, "loss": 1.0}])
+    assert job.state is JobState.RUNNING
+
+    q.cancel(job, why="asked to stop")
+
+    assert job.state is JobState.CANCELLED
+    assert job.reason == "asked to stop"
+    assert job.settled, "work already done is still work"
+    assert job.resume_step == -1, "a cancel must not leave a resume point behind"
+
+
+def test_cancelling_twice_is_not_an_error():
+    """The dashboard cannot know whether the first press landed."""
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(i) for i in range(4)])
+    all_links(reg)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model()), now=t)
+
+    q.cancel(job)
+    first = job.reason
+    q.cancel(job, why="again")
+
+    assert job.state is JobState.CANCELLED
+    assert job.reason == first, "the second cancel must not rewrite the first"
+
+
+def test_a_cancelled_job_is_never_handed_to_a_worker_again():
+    """Terminal states are what stop a finished job being relaunched on a poll."""
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(i) for i in range(4)])
+    all_links(reg)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model()), now=t)
+    node = next(iter(job.progress.stages))
+
+    q.cancel(job)
+
+    assert q.assignment_for(node, reg) is None

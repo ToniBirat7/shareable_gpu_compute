@@ -35,6 +35,7 @@ import argparse
 import contextlib
 import json
 import math
+import signal
 import socket
 import sys
 import time
@@ -744,6 +745,18 @@ def main() -> int:
         raise SystemExit("an upstream link is either answered or dialled, not both")
     if args.downstream_listen and args.downstream_dial:
         raise SystemExit("a downstream link is either answered or dialled, not both")
+
+    # Python's default disposition for SIGTERM ends the process where it
+    # stands: no unwinding, no `finally`, and no chance for torch to tear down
+    # the CUDA context. A context left that way can leave the card needing a
+    # reset, which is the one failure on this pool that needs root to clear.
+    # Raising instead means a cancel walks out through the same path an ordinary
+    # exit does. SystemExit and not Exception, so `main`'s handler does not
+    # report a cancel as an error - being asked to stop is not a fault.
+    def _asked_to_stop(signum: int, _frame: object) -> None:
+        raise SystemExit(f"stopped by signal {signum}")
+
+    signal.signal(signal.SIGTERM, _asked_to_stop)
 
     if args.device:
         device = torch.device(args.device)

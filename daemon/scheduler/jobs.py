@@ -56,12 +56,16 @@ class JobState(StrEnum):
     RUNNING = "running"
     DONE = "done"
     FAILED = "failed"
+    # Asked to stop, rather than having stopped on its own. Terminal, and it
+    # still settles: D14 meters completed micro-batches, and twenty of
+    # twenty-four steps is twenty steps of real work however the run ended.
+    CANCELLED = "cancelled"
 
 
 # A job in one of these has finished, one way or the other, and must not be
 # handed out again. Without this a worker that polls after its trainer exits is
 # told to run the same stage forever.
-TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED)
+TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED, JobState.CANCELLED)
 
 
 @dataclass
@@ -454,6 +458,26 @@ class JobQueue:
             return job.progress.accept(node_id, event)
         except (TypeError, ValueError):
             return False
+
+    def cancel(self, job: Job, why: str = "", at: float | None = None) -> Job:
+        """Stop a job on request. Returns it whatever state it was in.
+
+        Terminal and settled, like a failure, because the work already done is
+        real work. What makes it different from a failure is that nothing went
+        wrong, so it must not be recovered: `Dispatcher.tick` skips terminal
+        jobs, and `resume_step` is deliberately left alone so a later re-submit
+        starts clean rather than inheriting a half-finished run's checkpoint.
+
+        Idempotent. A second cancel is a no-op rather than an error, because the
+        dashboard cannot know whether the first one landed.
+        """
+        if job.state in TERMINAL:
+            return job
+        job.state = JobState.CANCELLED
+        job.reason = why or "cancelled"
+        self.settle(job, at=at)
+        self._persist(job, progress=True)
+        return job
 
     def settle(self, job: Job, at: float | None = None) -> list[CreditEntry]:
         """Pay out D14 credits for a finished job. Once.

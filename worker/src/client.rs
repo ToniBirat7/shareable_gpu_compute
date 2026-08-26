@@ -348,13 +348,21 @@ impl Client {
     /// precision, so a run that dropped batches still ends with a complete one.
     /// That is why the caller logs a failure and carries on rather than
     /// stopping a training run over a reporting hop.
+    /// Forward a batch and return the job state the orchestrator answered with.
+    ///
+    /// That state is how a cancel reaches a running stage. Its supervisor is
+    /// blocked reading the trainer's stdout and is not polling for anything, so
+    /// there is nowhere to push an instruction to - but it posts progress every
+    /// couple of seconds, and the reply comes back down the channel the work is
+    /// already reporting on. Nothing new has to be reachable, which matters on
+    /// a pool where half the machines cannot be dialled at all.
     pub fn report_progress(
         &self,
         job_id: &str,
         events: &[serde_json::Value],
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         if events.is_empty() {
-            return Ok(());
+            return Ok(String::new());
         }
         let body = ProgressBody { node_id: &self.node_id, events };
         let resp = self
@@ -370,7 +378,15 @@ impl Client {
                 resp.text().unwrap_or_default()
             ));
         }
-        Ok(())
+        // A reply we cannot parse is not a failed report - the events landed,
+        // which is what this call is for. An unknown state just means no cancel
+        // was seen this round.
+        let state = resp
+            .json::<serde_json::Value>()
+            .ok()
+            .and_then(|v| v["state"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        Ok(state)
     }
 
     /// Hand this stage's trained LoRA weights to the orchestrator.

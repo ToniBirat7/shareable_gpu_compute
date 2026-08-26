@@ -721,3 +721,57 @@ async def test_an_orchestrator_with_no_store_refuses_the_upload(client):
         content=lora_shard(range(0, 2)),
     )
     assert r.status_code == 503
+
+
+@pytest.mark.anyio
+async def test_a_job_can_be_cancelled_over_the_api(client):
+    """DELETE is idempotent, reports what it changed, and settles."""
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+    assert r.status_code == 200, r.text
+    job_id = r.json()["job_id"]
+
+    r = await client.delete(f"/api/v1/jobs/{job_id}", params={"reason": "wrong dataset"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["cancelled"] is True
+    assert body["state"] == "cancelled"
+
+    # The state is what a worker sees, and it is how the stop reaches a stage
+    # that is training: nothing is pushed to it.
+    r = await client.get(f"/api/v1/jobs/{job_id}")
+    assert r.json()["state"] == "cancelled"
+    assert "wrong dataset" in r.json()["reason"]
+
+    # Again, because a dashboard cannot know whether the first press landed.
+    r = await client.delete(f"/api/v1/jobs/{job_id}")
+    assert r.status_code == 200
+    assert r.json()["cancelled"] is False
+
+
+@pytest.mark.anyio
+async def test_cancelling_a_job_that_does_not_exist_is_a_404(client):
+    r = await client.delete("/api/v1/jobs/nosuchjob")
+    assert r.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_job_is_not_offered_to_a_worker(client):
+    """Terminal states are what stop a job being relaunched on the next poll."""
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+    job_id = r.json()["job_id"]
+    assigned = [s["node_id"] for s in r.json()["progress"]["stages"]]
+
+    await client.delete(f"/api/v1/jobs/{job_id}")
+
+    r = await client.get(f"/api/v1/workers/{assigned[0]}/assignment")
+    assert r.json()["assigned"] is False
