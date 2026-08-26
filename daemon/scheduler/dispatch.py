@@ -205,6 +205,30 @@ class Dispatcher:
         # A job whose machines never come back is not left hanging: the stall
         # path below is the backstop, and its reason - nothing has reported - is
         # the more accurate one anyway.
+        # A stage that said it failed is the fastest signal there is, and it
+        # arrives with a reason attached. Waiting for the stall clock would
+        # spend two minutes rediscovering something already reported, and
+        # waiting for the detector would never work at all: the machine is fine,
+        # it is the trainer on it that died.
+        broken = sorted(
+            s.node_id for s in job.progress.stages.values() if s.state == "error"
+        )
+        if broken:
+            first = next(
+                (s.error for s in job.progress.stages.values() if s.state == "error"), ""
+            )
+            why = f"{', '.join(broken)} reported an error: {first}" if first else (
+                f"{', '.join(broken)} reported an error"
+            )
+            # Without excluding it the solver hands the job straight back to
+            # the machine it just died on, `after == before`, and `_recover`
+            # refuses on the grounds that nothing changed - which is true, and
+            # is why an errored stage has to take its machine out of the running
+            # rather than merely announce itself.
+            if not self._recover(job, t, report, why, avoid=set(broken)):
+                self._fail(job, report, why)
+            return
+
         gone = sorted(set(job.progress.stages) & self._seen_live - live)
         if gone:
             why = f"{', '.join(gone)} stopped answering"
@@ -236,7 +260,10 @@ class Dispatcher:
         if not self._recover(job, t, report, why):
             self._fail(job, report, why)
 
-    def _recover(self, job: Job, t: float, report: DispatchReport, why: str) -> bool:
+    def _recover(
+        self, job: Job, t: float, report: DispatchReport, why: str,
+        avoid: set[str] | None = None,
+    ) -> bool:
         """Re-plan onto whoever is left and resume. Returns whether it could.
 
         Refuses without a checkpoint every stage reached. Re-planning without one
@@ -268,7 +295,7 @@ class Dispatcher:
         job.state = JobState.ADMITTED     # eligible to be planned again
         job.handed_out_at = None
         job.last_report_at = None
-        replanned = self.queue.plan(job, now=t)
+        replanned = self.queue.plan(job, now=t, avoid=avoid)
         if replanned.state is not JobState.PLANNED:
             # Rejected: there is nothing left that can hold the job. It has
             # already recorded why, and that reason is more useful than the

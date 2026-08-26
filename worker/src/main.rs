@@ -24,7 +24,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -769,6 +771,10 @@ fn launch_trainer(
     // from inside the read loop would stop draining the pipe, and a pipe that
     // is not drained blocks the trainer inside `print`.
     let mut saved: Option<serde_json::Value> = None;
+    // Set once the trainer's stdout closes, which is the first moment we know
+    // it is really going.
+    let gone = Arc::new(AtomicBool::new(false));
+    let mut watchdog_armed = false;
 
     // Read on this thread, and do nothing slow here. A pipe that is not drained
     // fills, and a full pipe blocks the trainer inside `print`, which would turn
@@ -786,12 +792,17 @@ fn launch_trainer(
                     upload(base, node_id, tier, &a.job_id, &v);
                     saved = Some(v.clone());
                 }
+                if v["event"] == "error" && !watchdog_armed {
+                    watchdog_armed = true;
+                    arm_watchdog(child.id(), a.job_id.clone(), Arc::clone(&gone));
+                }
                 if tx.send(v).is_err() {
                     break;
                 }
             }
         }
     }
+    gone.store(true, Ordering::Relaxed);
     drop(tx);
     if let Some(r) = reporter {
         let _ = r.join();
@@ -839,6 +850,19 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
 ///
 /// A step is tens to hundreds of milliseconds, so two seconds is a handful of
 /// events and a dashboard that is never more than that far behind.
+/// How long a trainer that has reported an error gets to leave on its own.
+///
+/// It reports the error and re-raises, so it should exit; one did not. It sat
+/// holding 7 GB of VRAM with its peer already dead, and because the supervisor
+/// reads the trainer's stdout to EOF before it ever calls `wait`, a trainer
+/// that does not exit means a supervisor that never notices. The orchestrator
+/// meanwhile re-planned the job onto that same machine, whose card was still
+/// full, and the replacement got as far as `ready` and no further.
+///
+/// Long enough for a clean CUDA teardown, short enough that a recovery arriving
+/// on the same machine finds the card free.
+const TRAINER_GRACE: Duration = Duration::from_secs(30);
+
 const PROGRESS_BATCH: usize = 64;
 const PROGRESS_FLUSH: Duration = Duration::from_secs(2);
 /// What a failed POST may hold on to for the next attempt. Bounded, because a
@@ -896,6 +920,34 @@ fn spawn_reporter(
 /// that had been training the whole time.
 fn should_flush(pending: usize, since_sent: Duration) -> bool {
     pending > 0 && (pending >= PROGRESS_BATCH || since_sent >= PROGRESS_FLUSH)
+}
+
+/// Kill a trainer that reported an error and then would not leave.
+///
+/// A dead peer is the ordinary way a stage fails, and the stage that notices
+/// re-raises after reporting it. When that does not actually end the process,
+/// nothing else will: the supervisor is blocked reading a pipe that stays open
+/// because the process is still there, so it never reaches `wait`, and the card
+/// stays occupied by a run the orchestrator has already given up on and
+/// re-planned - possibly onto this very machine.
+fn arm_watchdog(pid: u32, job_id: String, gone: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        let deadline = Instant::now() + TRAINER_GRACE;
+        while Instant::now() < deadline {
+            if gone.load(Ordering::Relaxed) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        if gone.load(Ordering::Relaxed) {
+            return;
+        }
+        eprintln!(
+            "  {job_id}: trainer reported an error {}s ago and has not exited; killing {pid}",
+            TRAINER_GRACE.as_secs()
+        );
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    });
 }
 
 /// Send a batch, or keep it for the next attempt if the orchestrator is not

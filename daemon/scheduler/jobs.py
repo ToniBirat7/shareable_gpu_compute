@@ -246,14 +246,24 @@ class JobQueue:
         self._persist(job)
         return job
 
-    def plan(self, job: Job, now: float | None = None) -> Job:
-        """Plan against everyone dispatchable, which is where Tier 2 helps."""
+    def plan(
+        self, job: Job, now: float | None = None, avoid: set[str] | None = None
+    ) -> Job:
+        """Plan against everyone dispatchable, which is where Tier 2 helps.
+
+        `avoid` leaves out machines that are answering but should not be given
+        this job again - a stage whose trainer just died on them. The machine is
+        healthy, which is exactly why the registry still offers it and why a
+        re-plan would otherwise put the job straight back where it broke.
+        """
         if job.state is JobState.QUEUED:
             self.admit(job, now)
         if job.state is JobState.REJECTED:
             return job
 
         peers = self.registry.dispatchable_peers(now)
+        if avoid:
+            peers = [p for p in peers if p.node_id not in avoid]
         try:
             plan = solve(
                 peers,
@@ -337,16 +347,37 @@ class JobQueue:
         """Fold a worker's forwarded trainer output into the job. Returns applied count.
 
         The job state follows the reports rather than leading them. An error from
-        any stage fails the job, because a pipeline missing a stage computes
-        nothing, and it is terminal: a later `done` from a stage that had already
-        flushed must not walk a failed job back to complete.
+        any stage stops the job, because a pipeline missing a stage computes
+        nothing, and once failed it is terminal: a later `done` from a stage that
+        had already flushed must not walk a failed job back to complete.
+
+        An error does **not** go terminal while there is a checkpoint to resume
+        from. It used to, and that made every recovery in D13 unreachable for
+        every failure that actually happens. `worker/trainer.py` catches each
+        exception and forwards `event: error` before re-raising, so CUDA OOM, a
+        peer socket closing, a bad tensor and a disk error all arrived here and
+        were failed and settled before `Dispatcher.tick` - which skips terminal
+        jobs - ever looked. What was left firing was a machine that goes silent
+        without its supervisor forwarding anything, which is a closed laptop lid.
+        Reproduced with a spare machine idle and a complete step-40 checkpoint:
+        `restarts` stayed at 0 and three ticks recovered nothing.
+
+        The restart cap is not consulted here. `_recover` owns it, and refuses,
+        and the dispatcher fails the job then - with a reason that has been
+        through a recovery attempt rather than one that assumed it was pointless.
         """
         applied = sum(1 for e in events if self._apply(job, node_id, e))
         if applied:
             job.last_report_at = time.monotonic() if at is None else at
         if job.state in TERMINAL:
             return applied
-        if job.progress.failed:
+        if job.progress.failed and self.checkpoint_step(job) >= 0:
+            # Leave it RUNNING. The dispatcher sees the errored stage on its
+            # next pass, re-plans onto whoever is left, and resumes. With no
+            # checkpoint there is nothing to resume from and failing now is the
+            # honest answer, which is the branch below.
+            pass
+        elif job.progress.failed:
             job.state = JobState.FAILED
             job.reason = next(
                 (s.error for s in job.progress.stages.values() if s.state == "error"), ""

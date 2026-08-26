@@ -344,11 +344,11 @@ def test_the_resume_point_is_set_before_the_job_becomes_assignable():
     seen: list[int] = []
     real = q.plan
 
-    def watched(j, now=None):
+    def watched(j, now=None, avoid=None):
         # Whatever a poll would have seen at the moment the job became
         # assignable again.
         seen.append(j.resume_step)
-        return real(j, now=now)
+        return real(j, now=now, avoid=avoid)
 
     q.plan = watched  # type: ignore[method-assign]
     d.tick(now=900.0)
@@ -418,3 +418,50 @@ def test_a_restored_job_is_not_failed_before_its_machines_can_re_register():
     assert not report.failed
     # And the stall clock starts now rather than being judged retroactively.
     assert job.last_report_at == 900.0
+
+
+def test_a_stage_that_reports_an_error_is_recovered_not_buried():
+    """The failure every real failure arrives as, and it reached nothing.
+
+    `worker/trainer.py` catches each exception and forwards `event: error`
+    before re-raising, so CUDA OOM, a peer socket closing, a bad tensor and a
+    disk error all arrive here. `record_progress` failed the job on the spot and
+    `tick` skips terminal jobs, so `freeze_checkpoint`, the re-plan and
+    `resume_step` were unreachable for all of them. What was left firing is a
+    machine going silent without its supervisor forwarding anything, which is a
+    closed laptop lid.
+
+    Reproduced before the fix with exactly this setup: `restarts` stayed at 0
+    and three ticks recovered nothing, while a spare machine sat idle.
+    """
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    d.tick(now=300.0)
+    beat(reg, ids, upto=400.0, start=300.0)
+
+    q.record_progress(job, nodes[0],
+                      [{"event": "error", "error": "CUDA out of memory"}], at=400.0)
+
+    assert job.state is JobState.RUNNING, "an error with a checkpoint is not terminal"
+    report = d.tick(now=400.0)
+
+    assert report.recovered, job.reason
+    assert job.state is JobState.PLANNED
+    assert job.restarts == 1
+    assert job.resume_step == 40
+    assert "CUDA out of memory" in report.recovered[0][1]
+
+
+def test_an_error_with_nothing_to_resume_from_still_fails_at_once():
+    """Deferring is only honest while there is a checkpoint.
+
+    Without one, re-planning would restart from zero under a job that says it
+    has been training for an hour, and `_recover` refuses for that reason. There
+    is nothing to wait for, so the job fails on the report rather than two
+    minutes later on the stall clock.
+    """
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None)
+
+    q.record_progress(job, nodes[0], [{"event": "error", "error": "boom"}], at=400.0)
+
+    assert job.state is JobState.FAILED
+    assert "boom" in job.reason
