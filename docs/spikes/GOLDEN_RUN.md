@@ -101,3 +101,108 @@ node-b's download stalled twice on the office uplink and stopped at 6.3 GB of 8.
 
 Everything else is in place and verified: the plan, the port arithmetic, the reachability, the
 binary, the runtimes, the orchestrator, the dashboard.
+
+---
+
+# Day two: a real pipeline, and what the planner was not counting
+
+2026-08-26. The multi-stage run happened. It is two machines rather than three, because
+the user's own GPU was in use by another service and was deliberately left alone.
+
+## The run
+
+Job `c3f99879c762`, Qwen3-4B at bfloat16, 36 layers, **1 group x 2 pipeline stages**,
+batch 2 x sequence 320, **4 micro-batches**, 24 steps.
+
+| | node-c (RTX 5070, sm_120) | node-b (RTX 3060 Laptop, sm_86) |
+|---|---|---|
+| layers | [0:26], holds embedding | [26:36], holds head |
+| planned | 11.62 GB | 4.27 GB |
+| peak VRAM | 10483 MB | 4841 MB |
+| per step | 5355 ms | 5320 ms |
+| across the wire | 314.6 MB sent, 314.6 MB received | 314.6 MB sent, 314.6 MB received |
+| adapter | 104 tensors | 40 tensors |
+
+    loss 0.799459 -> 0.025360 over 24 steps
+    merged adapter 144 tensors, layers 0..35 contiguous, PEFT convention
+    credits node-c 0.96738, node-b 0.37207, both verified
+
+The credit split is 72/28 against a 26/10 layer split, which is the same number twice.
+Both stages ran within 35 ms of each other per step, which is what a pipeline in lockstep
+looks like when neither end is starved.
+
+## The planner was 42% under, and now it is not
+
+The single-stage run of the same model measured **11509.3 MB** against a plan of **8.08 GB**.
+The profiler counted weights and a KV-cache proxy, and modelled no training memory at all: no
+activations kept for the backward pass, no logits, nothing. Every tight plan before this was
+tight against the wrong number.
+
+Three measurements on node-c, one stage, isolating the terms:
+
+| batch x seq | micro-batches | tokens per micro-batch | peak |
+|---|---|---|---|
+| 2 x 256 | 4 | 512 | 11509.3 MB |
+| 2 x 256 | 1 | 512 | 11503.4 MB |
+| 1 x 128 | 4 | 128 | 9009.3 MB |
+
+Two things fall straight out. **Micro-batches cost nothing on a single stage** - 5.9 MB between
+m=1 and m=4 - because 1F1B on one stage is F, B, F, B and only one is ever alive. And memory is
+**linear in tokens per micro-batch**: 6.51 MB per token, of which 0.6077 is exactly
+`vocab x 2 bytes x 2`, the logits and the copy cross-entropy holds while it computes log-softmax.
+Attention scores never appear, which is what an SDPA kernel that does not materialise them looks
+like.
+
+That gives the model now in `profile_config`:
+
+    activation_bytes_per_token = (6 * hidden + 7 * intermediate) * compute_bytes   # per layer
+    logit_bytes_per_token      = vocab * compute_bytes * 2                         # last stage
+
+`compute_bytes`, not storage bytes: a quantised base still computes in bfloat16, so sizing a
+QLoRA job's activations at nf4's half byte would understate them fourfold on the part of the job
+quantisation does not shrink. It reproduces all three measurements to within 0.4%.
+
+Against the two-stage run it came out **11% over on node-c and 13% under on node-b** - the last
+stage holds more than one micro-batch's logits, because the trainer accumulates `held_loss`
+across the schedule. Still worth having: 13% is a margin, 42% is an OOM.
+
+## What a stage is charged now
+
+- weights and the KV proxy, as before
+- `layers x activation_bytes_per_token x tokens x in_flight`, where `in_flight = P - i`, because
+  1F1B keeps that many micro-batches alive at stage `i` and the backward pass has to read all of
+  them. Charging one understated a first stage by a factor of P.
+- `logit_bytes_per_token x tokens`, last stage only
+
+The last two come off each peer's capacity *before* layers are dealt, for the same reason the
+vocabulary does: a fixed cost added after a proportional split is a cost the split never saw.
+
+## One anchor can never run a pipeline
+
+The job was rejected before it ever planned:
+
+    Tier 1 alone cannot hold this job: stage 0 on node-c needs 12.33 GB but only 11.85 is usable
+
+That is D16 working. `admit()` sizes against the Tier 1 machines alone, so a job must be
+completable by the anchors without any volunteer. Put that beside D6, which splits only when a
+model does not fit, and the two compose into something neither says on its own:
+
+**A pool with one Tier 1 machine can never run a multi-stage job.** If the model fits the anchor,
+D6 gives it one stage. If it does not, D16 refuses it. There is no model in between.
+
+Not a bug in either decision - it is what they mean together, and it says the binding constraint
+on a deployment is the number of anchors, not the total VRAM. The run above needed node-b
+declared Tier 1, which is a **test-bed stand-in for a second lab machine**, not a claim that a
+volunteer laptop is departmental infrastructure. A real department has several lab machines and
+would not notice this; a three-machine test bed with one office VM notices immediately.
+
+## Still open
+
+- **Three stages.** Qwen3-4B at float32 is 16.13 GB and needs all three machines. Under honest
+  accounting the pool cannot hold it at batch 2 x 256; it plans only at batch 1 x 128 with two
+  micro-batches, and then node-c sits at 10.77 GB of 11.27. It needs the third GPU free.
+- **Gradient checkpointing.** There is none, which is why a 2 x 2048 micro-batch costs 0.9 GB per
+  layer on Qwen3-8B and the planner now correctly refuses it on 8 GB cards. This is the single
+  largest lever left on model size.
+- The activation coefficients are fitted to **one architecture**. A block shaped differently will
+  be mis-sized, and the failure mode is an OOM the planner did not predict.

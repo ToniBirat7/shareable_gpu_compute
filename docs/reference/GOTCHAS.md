@@ -148,3 +148,49 @@ real progress. Downloads resume, so a stall costs time and not bytes.
 Consistently, on every worker, once. It self-heals on the next poll five seconds later and the
 orchestrator logs a 200 for the same request. Cosmetic, but it looks like a fault in the log at
 exactly the moment someone is watching a demo start.
+
+## A pool with one Tier 1 machine can never run a pipeline
+
+`admit()` sizes a job against the Tier 1 machines alone (D16), and `solve()` splits only when a
+model does not fit (D6). Together: if the model fits the anchor, it gets one stage; if it does
+not, admission refuses it. There is no model in between, so multi-stage always needs at least two
+anchors. Neither decision says this on its own, and the rejection reads as a capacity problem
+when it is really a pool-composition problem:
+
+    Tier 1 alone cannot hold this job: stage 0 on node-c needs 12.33 GB but only 11.85 is usable
+
+The test bed works around it by declaring node-b Tier 1 as a stand-in for a second lab machine.
+That is a test-bed choice, not a claim about a volunteer laptop.
+
+## The planner counted weights and called it memory
+
+Until 2026-08-26 `bytes_required` was weights plus a KV-cache proxy. Training memory - the
+activations autograd keeps for the backward pass, and the logits - was not modelled at all. On
+Qwen3-4B at bfloat16 that was **8.08 GB planned against 11509.3 MB measured, 42% under**.
+
+Now modelled, and calibrated against three measurements rather than derived. Two things that are
+easy to get wrong:
+
+- **Activations live at the compute precision, not the storage precision.** A quantised base
+  still computes in bfloat16, so sizing a QLoRA job's activations at nf4's half byte understates
+  them fourfold, on exactly the part of the job quantisation does not shrink.
+- **1F1B keeps `P - i` micro-batches alive at stage `i`,** and the backward pass reads all of
+  them. Charging one micro-batch understates a first stage by a factor of P.
+
+It is fitted to one architecture. A block shaped differently will be mis-sized, and the failure
+is an OOM the planner did not predict.
+
+## `CREATE TABLE IF NOT EXISTS` does nothing to a table that exists
+
+So a column added to `SCHEMA` reaches new databases and never old ones, and the next startup dies
+in `_restore` on a `KeyError` for a column the schema plainly declares. Adding `steps` and
+`microbatches` did this to a one-day-old orchestrator database. `Store._migrate` now adds missing
+columns on open; add to `ADDED_COLUMNS` whenever `SCHEMA` gains one.
+
+## Restarting a service without stopping the old one looks like it worked
+
+`nohup ... &` on a port already bound fails in the background and leaves the *old* process
+serving. The health check passes, and the symptom is code that will not take effect: a plan that
+still reports the pre-change number. Kill by pid from `ss -ltnp` first. `pkill -f orchestrator.py`
+is worse than useless over ssh - the remote command string contains the pattern, so it matches
+its own shell and kills the restart it was about to run.

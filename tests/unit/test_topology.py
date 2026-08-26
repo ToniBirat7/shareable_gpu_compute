@@ -373,3 +373,38 @@ def test_the_vocabulary_comes_off_a_stage_budget_before_layers_are_dealt():
     # The end carrying the tied vocabulary gets fewer layers than raw capacity
     # alone would give it: 6.0/18.0 of 24 is 8, and it must come out under that.
     assert stages[1].num_layers < 8, stages[1].num_layers
+
+
+def test_a_first_stage_is_charged_for_every_microbatch_1f1b_keeps_alive():
+    """Stage i of P holds P-i micro-batches at the deepest point of the schedule.
+
+    Their activations are what the backward pass reads, so none of them can be
+    freed until it runs. Charging one micro-batch understated a first stage by a
+    factor of P, and it is the first stage that holds the most.
+    """
+    model = uniform_model(12, 0.8, activation_bytes_per_token=1_000_000)
+    peers = [Peer("a", 1, 8.0, 20.0), Peer("b", 1, 8.0, 20.0)]
+
+    one = solve(peers, {}, model, batch=1, seq_len=100, microbatches=1)
+    four = solve(peers, {}, model, batch=1, seq_len=100, microbatches=4)
+
+    first_one = one.groups[0].stages[0]
+    first_four = four.groups[0].stages[0]
+    assert first_four.bytes_required > first_one.bytes_required
+    # Two stages, so the first holds two micro-batches however many there are.
+    extra = first_four.bytes_required - first_one.bytes_required
+    assert extra == first_one.num_layers * 1_000_000 * 100
+
+
+def test_only_the_last_stage_pays_for_the_logits():
+    """`tokens x vocab` is the largest single tensor in the run, and it is
+    materialised exactly once, by whoever runs the epilogue."""
+    model = uniform_model(12, 0.8, logit_bytes_per_token=2_000_000)
+    peers = [Peer("a", 1, 8.0, 20.0), Peer("b", 1, 8.0, 20.0)]
+
+    plan = solve(peers, {}, model, batch=1, seq_len=100, microbatches=1)
+    first, last = plan.groups[0].stages[0], plan.groups[0].stages[-1]
+
+    bare = solve(peers, {}, uniform_model(12, 0.8), batch=1, seq_len=100)
+    assert first.bytes_required == bare.groups[0].stages[0].bytes_required
+    assert last.bytes_required - bare.groups[0].stages[-1].bytes_required == 2_000_000 * 100

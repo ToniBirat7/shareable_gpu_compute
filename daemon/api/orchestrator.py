@@ -150,6 +150,7 @@ class SubmitBody(BaseModel):
     # It belongs to the job because `stage_schedule` is built from it, and two
     # stages that disagree deadlock.
     microbatches: int = 1
+    batch: int = 2
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -267,6 +268,11 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         "bytes_required": a.bytes_required,
         "steps": a.steps,
         "microbatches": a.microbatches,
+        # The planner sized the job at this sequence length; the trainer used to
+        # run at its own default of 256 regardless, so the plan and the run
+        # disagreed about the one number activation memory scales with.
+        "batch": a.batch,
+        "seq_len": a.seq_len,
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,
@@ -347,6 +353,7 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         pinned_first_k=body.pinned_first_k,
         steps=body.steps,
         microbatches=body.microbatches,
+        batch=body.batch,
     )
     try:
         _jobs.plan(job)

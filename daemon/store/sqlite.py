@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     pinned_first_k  INTEGER NOT NULL DEFAULT 0,
     steps           INTEGER NOT NULL DEFAULT 24,
     microbatches    INTEGER NOT NULL DEFAULT 1,
+    batch           INTEGER NOT NULL DEFAULT 2,
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -234,7 +235,29 @@ class Store:
         with self._lock:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.executescript(SCHEMA)
+            self._migrate()
             self._db.commit()
+
+    # Columns added after a database may already exist in the wild. `CREATE
+    # TABLE IF NOT EXISTS` does nothing to a table that is already there, so a
+    # new column in SCHEMA reaches a fresh database and never an existing one,
+    # and the restore then fails on a KeyError for a column that is right there
+    # in the schema text. Adding `steps` and `microbatches` did exactly that to
+    # a database one day old.
+    ADDED_COLUMNS = (
+        ("jobs", "steps", "INTEGER NOT NULL DEFAULT 24"),
+        ("jobs", "microbatches", "INTEGER NOT NULL DEFAULT 1"),
+        ("jobs", "batch", "INTEGER NOT NULL DEFAULT 2"),
+    )
+
+    def _migrate(self) -> None:
+        """Add columns an older database predates. Idempotent, and never drops."""
+        for table, column, decl in self.ADDED_COLUMNS:
+            have = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
+            if not have:
+                continue    # the table itself is new, so SCHEMA already built it
+            if column not in have:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
     def close(self) -> None:
         with self._lock:
@@ -254,9 +277,9 @@ class Store:
             self._db.execute(
                 """
                 INSERT INTO jobs (job_id, model_name, dtype, seq_len, submitter_id,
-                                  pinned_first_k, steps, microbatches, state, reason,
-                                  warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                  pinned_first_k, steps, microbatches, batch, state,
+                                  reason, warnings, profile, plan, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -265,7 +288,7 @@ class Store:
                 (
                     job.job_id, job.model_name, job.dtype, job.seq_len,
                     job.submitter_id, job.pinned_first_k, job.steps, job.microbatches,
-                    str(job.state),
+                    job.batch, str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),

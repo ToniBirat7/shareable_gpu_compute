@@ -116,7 +116,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | [`SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) | two machines, two GPUs, `max diff 0.000e+00` | the first real distributed training run |
 | [`SPIKE7_RESULTS.md`](spikes/SPIKE7_RESULTS.md) | Mixtral-8x7B plans onto six 6 GB laptops | whether MoE needs expert parallelism, and why it does not |
 | [`SPIKE8_RESULTS.md`](spikes/SPIKE8_RESULTS.md) | CPU vs CUDA diverges 144x more than CPU vs CPU | what D14's verification tolerance actually has to be |
-| [`GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) | the real trainer against the real orchestrator, on GPUs | anchors belong interior; host RAM was the true ceiling |
+| [`GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) | the real trainer, then a real 2-stage pipeline, on GPUs | anchors belong interior; host RAM was the true ceiling; the planner was 42% under on memory |
 
 ### `reference/` - operating the existing Python daemon
 

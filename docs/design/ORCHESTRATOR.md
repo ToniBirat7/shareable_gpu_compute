@@ -678,3 +678,33 @@ never make. They are now submitted once, stored, planned, carried in the `Assign
 to every stage from that single source. The worker defaults them on deserialisation, so an
 orchestrator too old to send them still produces the runnable single-micro-batch job it did
 before.
+
+## Sizing a job by what training costs, not by what the weights weigh (2026-08-26)
+
+`bytes_required` was weights plus a KV-cache proxy, and modelled no training memory at all. It
+came out 42% under on a measured run. `ModelProfile` now carries two more terms, both filled in
+by `profile_config` and both left at zero for a profile built by hand in a test:
+
+    activation_bytes_per_token   per layer, per token of one micro-batch
+    logit_bytes_per_token        last stage only
+
+and `_assign_layers` charges
+
+    layers x activation_bytes_per_token x tokens x in_flight     in_flight = P - i
+    logit_bytes_per_token x tokens                               last stage only
+
+`tokens` is `batch x seq_len`, which is why `batch` joined the job: `seq_len` was already there
+and the planner already sized against it, but the trainer ran at its own default of 256 and the
+two never agreed about the one number activation memory scales with. Both now come from the plan.
+
+`in_flight = P - i` is 1F1B's memory bound, and it is the reason the first stage is the expensive
+one: it holds a micro-batch for every stage downstream of it until the backward pass comes back.
+
+The logit term comes off capacity before layers are dealt, like the vocabulary, because it is
+fixed for a stage's position rather than proportional to its layers. It is also large enough to
+matter on its own - `tokens x vocab x compute_bytes x 2` is 0.61 MB per token on Qwen3-4B against
+0.16 for an entire layer - and it is what makes the last stage the expensive end rather than an
+interchangeable one.
+
+Coefficients are measured, not derived, on one architecture. See
+[`../spikes/GOLDEN_RUN.md`](../spikes/GOLDEN_RUN.md).

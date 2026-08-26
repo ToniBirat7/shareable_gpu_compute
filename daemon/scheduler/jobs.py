@@ -83,6 +83,7 @@ class Job:
     # cannot be a per-worker environment variable.
     steps: int = 24
     microbatches: int = 1
+    batch: int = 2
     state: JobState = JobState.QUEUED
     reason: str = ""
     plan: Plan | None = None
@@ -153,6 +154,7 @@ class JobQueue:
                 profile=rec["profile"], dtype=row["dtype"], seq_len=row["seq_len"],
                 submitter_id=row["submitter_id"], pinned_first_k=row["pinned_first_k"],
                 steps=row["steps"], microbatches=row["microbatches"],
+                batch=row["batch"],
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(rec["stages"], rec["losses"]),
@@ -194,6 +196,7 @@ class JobQueue:
         pinned_first_k: int = 0,
         steps: int = 24,
         microbatches: int = 1,
+        batch: int = 2,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -206,6 +209,7 @@ class JobQueue:
             pinned_first_k=pinned_first_k,
             steps=steps,
             microbatches=microbatches,
+            batch=batch,
         )
         self._jobs[job.job_id] = job
         self._persist(job)
@@ -224,6 +228,8 @@ class JobQueue:
                 seq_len=job.seq_len,
                 submitter_id=job.submitter_id,
                 pinned_first_k=job.pinned_first_k,
+                batch=job.batch,
+                microbatches=job.microbatches,
             )
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}")
@@ -248,6 +254,8 @@ class JobQueue:
                 seq_len=job.seq_len,
                 submitter_id=job.submitter_id,
                 pinned_first_k=job.pinned_first_k,
+                batch=job.batch,
+                microbatches=job.microbatches,
             )
         except TopologyError as exc:
             # Admission proved Tier 1 alone worked *when it ran*, so a failure
@@ -631,6 +639,8 @@ class Assignment:
     bytes_required: int
     steps: int = 24
     microbatches: int = 1
+    batch: int = 2
+    seq_len: int = 2048
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -710,6 +720,8 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
                     bytes_required=stage.bytes_required,
                     steps=job.steps,
                     microbatches=job.microbatches,
+                    batch=job.batch,
+                    seq_len=job.seq_len,
                     resume_step=job.resume_step,
                 )
             )

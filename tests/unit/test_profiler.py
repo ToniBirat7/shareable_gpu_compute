@@ -202,3 +202,57 @@ def test_a_model_too_large_for_the_pool_is_refused_not_guessed():
     links = {(a.node_id, b.node_id): 25.0 for a in peers for b in peers if a is not b}
     with pytest.raises(TopologyError):
         solve(peers, links, profile)
+
+
+def test_the_sizing_model_reproduces_what_the_gpu_actually_did():
+    """Three measured peaks on an RTX 5070, Qwen3-4B at bfloat16, one stage.
+
+    The planner used to count weights and a KV-cache proxy and nothing else, and
+    came out 42% under: 8.08 GB predicted against 11.51 GB measured. These are
+    the numbers that calibrated the fix, so a change to the coefficients that
+    breaks them is a regression, not a refinement.
+    """
+    from daemon.models.profiler import profile_config
+
+    cfg = {
+        "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 36,
+        "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128,
+        "intermediate_size": 9728, "vocab_size": 151936, "tie_word_embeddings": True,
+    }
+    context_gb = 0.08          # the residual, and it is the same in all three
+
+    for batch, seq, measured_mb in ((2, 256, 11509.3), (2, 256, 11503.4), (1, 128, 9009.3)):
+        p = profile_config(cfg, name="Qwen3-4B", dtype="bfloat16", seq_len=seq)
+        tokens = batch * seq
+        weights = sum(p.per_layer_bytes) + p.embedding_bytes + p.lm_head_bytes
+        # One stage is both first and last, so exactly one micro-batch is ever
+        # alive: 1F1B on a single stage is F, B, F, B.
+        activations = p.num_layers * p.activation_bytes_per_token * tokens
+        logits = p.logit_bytes_per_token * tokens
+        predicted_mb = (weights + activations + logits) / 1e6 + context_gb * 1000
+
+        assert abs(predicted_mb - measured_mb) / measured_mb < 0.01, (
+            f"batch={batch} seq={seq}: predicted {predicted_mb:.0f} MB "
+            f"against {measured_mb} measured"
+        )
+
+
+def test_a_quantised_base_still_computes_in_bfloat16():
+    """Activations are held at the compute precision, not the storage precision.
+
+    Sizing a QLoRA job's activations at nf4's half byte would understate them
+    fourfold, on the part of the job that quantisation does not shrink at all.
+    """
+    from daemon.models.profiler import profile_config
+
+    cfg = {
+        "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 4,
+        "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128,
+        "intermediate_size": 9728, "vocab_size": 151936,
+    }
+    nf4 = profile_config(cfg, name="m", dtype="nf4", seq_len=256)
+    bf16 = profile_config(cfg, name="m", dtype="bfloat16", seq_len=256)
+
+    assert nf4.per_layer_bytes[0] < bf16.per_layer_bytes[0]          # weights shrink
+    assert nf4.activation_bytes_per_token == bf16.activation_bytes_per_token
+    assert nf4.logit_bytes_per_token == bf16.logit_bytes_per_token

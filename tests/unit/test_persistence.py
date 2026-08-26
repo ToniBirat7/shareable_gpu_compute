@@ -158,3 +158,43 @@ def test_the_curve_is_stored_as_it_is_drawn_not_step_by_step(db):
     stored = store.load_jobs()[0]["losses"][0]
     assert len(stored) == len(job.progress.losses[0].points)
     store.close()
+
+
+def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):
+    """`CREATE TABLE IF NOT EXISTS` does nothing to a table that already exists.
+
+    So a column added to SCHEMA reaches new databases and never old ones, and
+    the next restore dies on a KeyError for a column the schema plainly
+    declares. Adding `steps` and `microbatches` did this to a one-day-old
+    orchestrator database, on startup, with no way back but deleting it.
+    """
+    import sqlite3
+
+    from daemon.store.sqlite import Store
+
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """
+        CREATE TABLE jobs (
+            job_id TEXT PRIMARY KEY, model_name TEXT NOT NULL, dtype TEXT NOT NULL,
+            seq_len INTEGER NOT NULL, submitter_id TEXT,
+            pinned_first_k INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '', warnings TEXT NOT NULL DEFAULT '[]',
+            profile TEXT NOT NULL, plan TEXT,
+            created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        """
+    )
+    old.execute(
+        "INSERT INTO jobs VALUES ('j1','m','nf4',2048,NULL,0,'queued','','[]','{}',NULL,1.0,1.0)"
+    )
+    old.commit()
+    old.close()
+
+    store = Store(path)
+    row = next(iter(store._db.execute("SELECT * FROM jobs")))
+
+    assert row["steps"] == 24
+    assert row["microbatches"] == 1
+    assert row["job_id"] == "j1"      # the existing row survived
+    store.close()

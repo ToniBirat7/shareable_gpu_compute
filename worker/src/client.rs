@@ -114,6 +114,13 @@ pub struct Assignment {
     pub steps: u32,
     #[serde(default = "default_microbatches")]
     pub microbatches: u32,
+    /// The shape the planner sized this job against. The trainer used to run at
+    /// its own defaults regardless, so the plan and the run disagreed about the
+    /// two numbers activation memory scales with.
+    #[serde(default = "default_batch")]
+    pub batch: u32,
+    #[serde(default = "default_seq_len")]
+    pub seq_len: u32,
     /// Where to pick up, when this job is recovering from a machine that went
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]
@@ -132,6 +139,14 @@ fn default_steps() -> u32 {
 
 fn default_microbatches() -> u32 {
     1
+}
+
+fn default_batch() -> u32 {
+    2
+}
+
+fn default_seq_len() -> u32 {
+    256
 }
 
 /// What this machine has, as measured rather than assumed.

@@ -37,6 +37,25 @@ SUPPORTED_MODEL_TYPES = frozenset(
 
 DTYPE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 1, "nf4": 0.5, "4bit": 0.5}
 
+# Activations are held at the *compute* precision, which is not the storage
+# precision: a quantised base still computes in bfloat16 (D2, and the trainer's
+# `bnb_4bit_compute_dtype`). Sizing a QLoRA job's activations at half a byte
+# would understate them fourfold.
+COMPUTE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 2, "nf4": 2, "4bit": 2}
+
+# What one token of one micro-batch costs a single decoder layer, in elements
+# that autograd keeps for the backward pass. Fitted to measurement, not derived
+# from counting tensors: Qwen3-4B at bfloat16 on an RTX 5070 peaked at 11509.3
+# MB at 512 tokens per micro-batch and 9009.3 MB at 128, and the difference is
+# linear in tokens to within half a percent. Attention scores do not appear,
+# which is what a flash/SDPA kernel that never materialises them looks like.
+#
+# Measured on one architecture. A model whose block is shaped very differently
+# will be mis-sized, and the honest failure is an OOM the planner did not
+# predict, so this is a floor to improve on rather than a constant to trust.
+ACT_HIDDEN_TERMS = 6
+ACT_INTERMEDIATE_TERMS = 7
+
 
 class ProfileError(ValueError):
     """Raised when a config cannot be profiled. Never guess a profile."""
@@ -181,6 +200,14 @@ def profile_config(
     embedding_bytes = int(vocab * hidden * wb)
     lm_head_bytes = 0 if tied else int(vocab * hidden * wb)
 
+    cb = COMPUTE_BYTES[dtype]
+    act_per_token = int((ACT_HIDDEN_TERMS * hidden + ACT_INTERMEDIATE_TERMS * inter) * cb)
+    # Logits are `tokens x vocab`, and cross-entropy holds a second copy while it
+    # computes log-softmax. On Qwen3-4B that is 0.61 MB per token against 0.16
+    # for a whole layer: the largest single tensor in the run, and the reason the
+    # last stage is not interchangeable with the first.
+    logit_per_token = int(vocab * cb * 2)
+
     return ModelProfile(
         name=name or cfg.get("_name_or_path", "") or mtype or "unknown",
         hidden_size=hidden,
@@ -190,6 +217,8 @@ def profile_config(
         lm_head_bytes=lm_head_bytes,
         tie_word_embeddings=tied,
         moe_layer_indices=frozenset(range(layers)) if n_experts else frozenset(),
+        activation_bytes_per_token=act_per_token,
+        logit_bytes_per_token=logit_per_token,
     )
 
 

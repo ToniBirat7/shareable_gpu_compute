@@ -80,6 +80,12 @@ class ModelProfile:
     lm_head_bytes: int
     tie_word_embeddings: bool = False
     moe_layer_indices: frozenset[int] = field(default_factory=frozenset)
+    # What training costs on top of the weights, per token of one micro-batch.
+    # Zero means "not modelled", which is what a profile built by hand in a test
+    # gets; `profile_config` fills both in. Measured, not derived: see
+    # `docs/spikes/GOLDEN_RUN.md`.
+    activation_bytes_per_token: int = 0     # per layer
+    logit_bytes_per_token: int = 0          # last stage only
 
     @property
     def num_layers(self) -> int:
@@ -178,18 +184,22 @@ def _min_stages(model: ModelProfile, peers: list[Peer]) -> int:
     )
 
 
-def _fixed_bytes(model: ModelProfile, idx: int, last: int) -> int:
+def _fixed_bytes(model: ModelProfile, idx: int, last: int, tokens: int = 0) -> int:
     """What a stage owes to its *position*, before it holds a single layer.
 
     The first stage carries the input embedding and the last the LM head, and a
     tied head is the embedding again, needed at both ends because the two stages
-    are different machines. None of it scales with the layer count.
+    are different machines. The last stage also materialises the logits, which
+    are `tokens x vocab` and so are the largest single tensor in the whole run:
+    on Qwen3-4B they are 0.61 MB per token, against 0.16 MB per token per layer
+    for everything else. None of it scales with the layer count.
     """
     need = model.embedding_bytes if idx == 0 else 0
     if idx == last:
         need += model.lm_head_bytes
         if model.tie_word_embeddings and idx != 0:
             need += model.embedding_bytes
+        need += model.logit_bytes_per_token * tokens
     return need
 
 
@@ -197,6 +207,8 @@ def _assign_layers(
     model: ModelProfile,
     members: list[Peer],
     pinned_first_k: int,
+    tokens: int = 0,
+    microbatches: int = 1,
 ) -> tuple[Stage, ...]:
     """Memory-weighted layer assignment across one group's stages.
 
@@ -214,7 +226,7 @@ def _assign_layers(
     n = model.num_layers
     last = len(members) - 1
     capacity = [
-        max(p.usable_gb - _fixed_bytes(model, i, last) / 1e9, 0.0)
+        max(p.usable_gb - _fixed_bytes(model, i, last, tokens) / 1e9, 0.0)
         for i, p in enumerate(members)
     ]
     total_cap = sum(capacity)
@@ -296,7 +308,14 @@ def _assign_layers(
         # A tied embedding is one tensor needed at both ends. Under D2 the base
         # is frozen, so replicating it is safe and costs only memory: frozen
         # weights cannot diverge, so there is nothing to keep in sync.
-        need += _fixed_bytes(model, idx, last)
+        need += _fixed_bytes(model, idx, last, tokens)
+        # 1F1B keeps several micro-batches alive at once, and stage i holds the
+        # most it will ever hold at the start: P - i of them. The activations of
+        # each are what the backward pass reads, so they cannot be freed until
+        # it runs. Charging one micro-batch here understated a first stage by a
+        # factor of P.
+        in_flight = min(microbatches, last - idx + 1)
+        need += count * model.activation_bytes_per_token * tokens * in_flight
         if need / 1e9 > peer.usable_gb:
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
@@ -373,6 +392,8 @@ def _build_groups(
     max_groups: int | None,
     submitter_id: str | None,
     pinned_first_k: int,
+    tokens: int,
+    microbatches: int,
 ) -> tuple[list[Group], int, list[str]]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
@@ -424,7 +445,9 @@ def _build_groups(
             if sub is not None:
                 ordered.remove(sub)
                 ordered.insert(0, sub)
-        stages = _assign_layers(model, ordered, pinned_first_k if g == 0 else 0)
+        stages = _assign_layers(
+            model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches
+        )
         hops = [
             links.get((a.node_id, b.node_id), 0.0)
             for a, b in zip(ordered, ordered[1:], strict=False)
@@ -442,6 +465,8 @@ def solve(
     submitter_id: str | None = None,
     pinned_first_k: int = 0,
     max_groups: int | None = None,
+    batch: int = 0,
+    microbatches: int = 1,
 ) -> Plan:
     """Produce a G x P assignment, or raise. Never returns a guessed plan.
 
@@ -482,6 +507,8 @@ def solve(
                 peers, links, model, lab,
                 stages_per_group=stages_per_group,
                 max_groups=max_groups,
+                tokens=batch * seq_len,
+                microbatches=microbatches,
                 submitter_id=submitter_id,
                 pinned_first_k=pinned_first_k,
             )

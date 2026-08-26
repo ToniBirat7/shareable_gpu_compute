@@ -29,6 +29,12 @@ CONFIGS = Path(__file__).resolve().parents[1] / "fixtures" / "configs"
 SPLIT_SLUG = "qwen3-8b"
 SPLIT_NAME = "Qwen3-8B"
 SPLIT_LAYERS = 36
+# Stated rather than defaulted, now that the planner charges for the activations
+# a micro-batch of this shape actually holds. The default is 2 x 2048 tokens,
+# which on this model is 0.9 GB per layer per stage and correctly does not fit
+# on an 8 GB card; these tests are about links and assignment, not about proving
+# that. 256 is what the trainer runs.
+SPLIT_SEQ = 256
 
 
 @pytest.fixture(autouse=True)
@@ -159,7 +165,7 @@ async def test_a_job_is_planned_across_the_lab_machines(client):
     await mesh(client, ids)
 
     r = await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })
     assert r.status_code == 200, r.text
     body = r.json()
@@ -180,7 +186,7 @@ async def test_a_job_with_no_lab_machine_online_is_refused(client):
     await mesh(client, [f"lap{i}" for i in range(4)])
 
     r = await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
     })
     assert r.status_code == 409
     assert "Tier 1" in r.json()["detail"]["job"]["reason"]
@@ -215,7 +221,7 @@ async def test_a_plan_over_unmeasured_links_reports_no_boundary_time(client):
     for i in range(4):
         await enrol(client, f"lab{i}", 1, vram=8.0)
     r = await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })
     body = r.json()
     assert body["plan"]["slowest_boundary_seconds"] is None
@@ -228,7 +234,7 @@ async def test_a_submitted_job_can_be_fetched_and_listed(client):
         await enrol(client, n, 1)
     await mesh(client, ids)
     job_id = (await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })).json()["job_id"]
 
     assert (await client.get(f"/api/v1/jobs/{job_id}")).json()["job_id"] == job_id
@@ -243,7 +249,7 @@ async def test_the_submitter_keeps_the_first_layers_when_asked(client):
         await enrol(client, n, 1)
     await mesh(client, ids)
     body = (await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
         "dtype": "bfloat16", "submitter_id": "lab2", "pinned_first_k": 4,
     })).json()
     first = body["plan"]["assignments"][0]["stages"][0]
@@ -284,7 +290,7 @@ async def test_a_registered_worker_with_no_job_is_simply_unassigned(client):
 async def test_after_planning_each_worker_can_fetch_its_own_stage(client):
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })
     stages = await assigned_stages(client, ids)
     covered: list[int] = []
@@ -302,7 +308,7 @@ async def test_each_link_has_one_listener_and_one_dialler(client):
     """Two listeners and nobody connects; none and both block on a read."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })
     stages = await assigned_stages(client, ids)
     assert stages[0]["upstream"] is None
@@ -322,7 +328,7 @@ async def test_a_dialler_is_given_the_registered_address(client):
     those differ and the wrong one is unreachable."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })
     stages = await assigned_stages(client, ids)
     dials = [
@@ -337,7 +343,7 @@ async def test_a_node_with_two_links_is_given_two_distinct_ports(client):
     """Otherwise its second bind fails with the port already in use."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })
     for a in await assigned_stages(client, ids):
         ports = [
@@ -351,7 +357,7 @@ async def test_the_dtype_a_job_was_planned_at_is_handed_to_the_worker(client):
     """Otherwise a stage loads a precision the planner never sized for."""
     ids = await lab_pool(client)
     await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })
     for a in await assigned_stages(client, ids):
         assert a["dtype"] == "bfloat16"
@@ -364,7 +370,7 @@ async def planned(client, dtype: str = "bfloat16"):
     """A job planned across four lab machines, and the nodes holding its stages."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": dtype,
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": dtype,
     })).json()
     nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
     return job["job_id"], nodes
@@ -493,7 +499,7 @@ async def finished(client, submitter: str = "lab0", steps: int = 24):
     """A job every stage has reported done, so it has settled."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
         "dtype": "bfloat16", "submitter_id": submitter,
     })).json()
     nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
@@ -560,7 +566,7 @@ async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
     the same batch and tells the worker to retry a batch that will fail again."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
     })).json()
     node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
     r = await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
@@ -608,7 +614,7 @@ async def planned_with_store(client, tmp_path):
     reset_state(str(tmp_path / "orch.db"))
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "dtype": "bfloat16",
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })).json()
     spans = {
         s["node_id"]: range(s["layers"][0], s["layers"][1])
@@ -707,7 +713,7 @@ async def test_an_orchestrator_with_no_store_refuses_the_upload(client):
     download that will never work."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
     })).json()
     node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
     r = await client.post(
