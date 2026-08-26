@@ -18,6 +18,9 @@
 //! Paths default to the external HDD so the system disk stays free; override
 //! with DSCP_HOME.
 
+#[macro_use]
+mod log;
+
 mod client;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -659,20 +662,20 @@ fn agent() -> Result<(), String> {
                 // and the next job is a different question.
                 match launch_trainer(&a, &base, &node_id, tier) {
                     Ok(()) => println!("\n  {job} finished; waiting for the next"),
-                    Err(e) => eprintln!("\n  {job} failed: {e}\n  waiting for the next"),
+                    Err(e) => error!("\n  {job} failed: {e}\n  waiting for the next"),
                 }
                 // A job can outlast the orchestrator's memory of us, and the
                 // heartbeat thread only reports - it does not re-register.
                 if let Err(e) = poller.register() {
-                    eprintln!("  could not re-register after {job}: {e}");
+                    error!("  could not re-register after {job}: {e}");
                 }
             }
             Ok(None) => {}
             Err(e) if e == "unregistered" => {
-                eprintln!("  orchestrator forgot us; registering again");
+                warn!("  orchestrator forgot us; registering again");
                 poller.register()?;
             }
-            Err(e) => eprintln!("  {e}"),
+            Err(e) => warn!("  {e}"),
         }
         std::thread::sleep(Duration::from_secs(5));
     }
@@ -763,7 +766,7 @@ fn launch_trainer(
             }
             // Starting from scratch is a worse outcome than resuming and a much
             // better one than not running, so this is a warning, not a failure.
-            Err(e) => eprintln!("  could not fetch the checkpoint, starting fresh: {e}"),
+            Err(e) => warn!("  could not fetch the checkpoint, starting fresh: {e}"),
         }
     }
 
@@ -826,7 +829,7 @@ fn launch_trainer(
     }
 
     if saved.is_none() {
-        eprintln!("  the trainer saved no adapter; this job produced no weights");
+        error!("  the trainer saved no adapter; this job produced no weights");
     }
     Ok(())
 }
@@ -854,7 +857,7 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
         )
     }) {
         Ok(what) => println!("  adapter uploaded at step {step} ({what})"),
-        Err(e) => eprintln!("  ADAPTER NOT UPLOADED: {e}"),
+        Err(e) => error!("  ADAPTER NOT UPLOADED: {e}"),
     }
 }
 
@@ -919,7 +922,7 @@ fn spawn_reporter(
     let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("  not reporting progress: {e}");
+            warn!("  not reporting progress: {e}");
             return None;
         }
     };
@@ -1009,7 +1012,7 @@ fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -
             state
         }
         Err(e) => {
-            eprintln!("  progress: {e}");
+            warn!("  progress: {e}");
             if batch.len() > PROGRESS_CARRY {
                 batch.drain(..batch.len() - PROGRESS_CARRY);
             }
@@ -1025,7 +1028,7 @@ fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -
 /// `torch.cuda.is_available()` goes false while the device is still listed, and
 /// nothing short of root fixes it. That happened to this pool.
 fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
-    eprintln!("  {job_id}: {why}; asking {pid} to stop");
+    warn!("  {job_id}: {why}; asking {pid} to stop");
     let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
     let hard = Instant::now() + TRAINER_TERM_GRACE;
     while Instant::now() < hard {
@@ -1037,7 +1040,7 @@ fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
     if gone.load(Ordering::Relaxed) {
         return;
     }
-    eprintln!("  {job_id}: {pid} ignored SIGTERM; killing it, the card may need a reset");
+    error!("  {job_id}: {pid} ignored SIGTERM; killing it, the card may need a reset");
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
 }
 
@@ -1084,7 +1087,7 @@ fn main() {
             println!("\nPASS");
         }
         Err(e) => {
-            eprintln!("\nFAIL: {e}");
+            error!("\nFAIL: {e}");
             std::process::exit(1);
         }
     }

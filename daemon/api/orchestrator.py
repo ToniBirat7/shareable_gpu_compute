@@ -23,6 +23,7 @@ machine is present when nothing has heard from it since before the restart.
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -32,9 +33,13 @@ from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.profiler import ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
+from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import Job, JobQueue, JobState, Link
 from daemon.scheduler.topology import TopologyError
 from daemon.store.sqlite import Store
+from daemon.utils.logging import get_logger
+
+log = get_logger(__name__)
 
 router = APIRouter()
 
@@ -85,6 +90,7 @@ def start(db_path: str | None = None) -> Dispatcher:
     """
     reset_state(db_path)
     _dispatcher.start()
+    log.info("orchestrator started", db=db_path or ":memory:")
     return _dispatcher
 
 
@@ -92,6 +98,7 @@ def stop() -> None:
     _dispatcher.stop()
     if _store is not None:
         _store.close()
+    log.info("orchestrator stopped")
 
 
 # ───────────────────────── request bodies ─────────────────────────
@@ -246,7 +253,15 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         )
     a = _jobs.assignment_for(node_id, _registry)
     if a is None:
+        log.debug("no assignment", node_id=node_id)
         return {"assigned": False, "node_id": node_id}
+    log.info(
+        "assignment handed out",
+        node_id=node_id, job_id=a.job_id, model=a.model_name,
+        group_id=a.group_id, stage_index=a.stage_index, total_stages=a.total_stages,
+        layers=f"{a.layer_start}-{a.layer_end}", bytes_required=a.bytes_required,
+        resume_step=a.resume_step,
+    )
 
     def link(x: Link | None) -> dict[str, Any] | None:
         if x is None:
@@ -413,9 +428,24 @@ def report_progress(job_id: str, body: ProgressBody) -> dict[str, Any]:
     try:
         applied = _jobs.record_progress(job, body.node_id, body.events)
     except KeyError as exc:
+        log.warning(
+            "progress from a node that holds no stage",
+            job_id=job_id, node_id=body.node_id, stages=sorted(job.progress.stages),
+        )
         raise HTTPException(
             status_code=409, detail=f"{body.node_id} holds no stage of job {job_id}"
         ) from exc
+    if applied != len(body.events):
+        log.warning(
+            "progress events were not all applied",
+            job_id=job_id, node_id=body.node_id,
+            received=len(body.events), applied=applied,
+        )
+    else:
+        log.debug(
+            "progress", job_id=job_id, node_id=body.node_id,
+            applied=applied, state=job.state.value,
+        )
     return {
         "job_id": job_id,
         "node_id": body.node_id,
@@ -645,3 +675,182 @@ def adapter_config(job_id: str) -> Response:
         media_type="application/json",
         headers={"content-disposition": 'attachment; filename="adapter_config.json"'},
     )
+
+
+# ───────────────────────── health and metrics ─────────────────────────
+#
+# The inference-era `/health` on `daemon/api/server.py` answers 200 whatever is
+# happening: it reports a GPU and a peer count and never checks that the thing
+# behind this router works at all. Under `scripts/ops/orchestrator.py` - the
+# process the pool actually runs - it was one hardcoded dict. Either way a
+# wedged dispatcher and a healthy one were indistinguishable, and the wedged one
+# is precisely the failure worth alerting on: nothing gets planned, nothing gets
+# recovered, and every job sits at `planned` looking like it is about to start.
+#
+# So these check the two things that can be broken while the process still
+# answers: the store's file, and whether the loop is getting round.
+
+
+def health_snapshot() -> dict[str, Any]:
+    """What `/health` reports. A function so other surfaces can mount it too."""
+    checks: dict[str, Any] = {}
+
+    since = _dispatcher.seconds_since_tick()
+    wedged = _dispatcher.is_wedged()
+    checks["dispatcher"] = {
+        # A dispatcher that was never started is not a fault. Tests drive
+        # `tick()` by hand and so does `POST /dispatcher/tick`, and calling that
+        # unhealthy would make every test run red for a design decision.
+        "ok": not wedged,
+        "running": _dispatcher.is_running(),
+        "ticks": _dispatcher.ticks,
+        "interval_s": _dispatcher.interval_s,
+        "seconds_since_tick": round(since, 1) if since is not None else None,
+        "detail": (
+            f"no pass completed in {since:.0f}s, over three intervals"
+            if wedged and since is not None else ""
+        ),
+    }
+
+    if _store is None:
+        # Legitimate: the router works entirely in memory without one, which is
+        # what the suite and a deliberately ephemeral run use.
+        checks["store"] = {"ok": True, "path": None, "detail": "no store; nothing persists"}
+    else:
+        try:
+            _store.ping()
+        except sqlite3.Error as exc:
+            checks["store"] = {"ok": False, "path": _store.path, "detail": str(exc)}
+        else:
+            checks["store"] = {"ok": True, "path": _store.path, "detail": ""}
+
+    ok = all(c["ok"] for c in checks.values())
+    return {
+        "status": "ok" if ok else "degraded",
+        "surface": "orchestrator",
+        "checks": checks,
+        "jobs": _job_counts(),
+        "workers": {
+            "registered": len(_registry.snapshot()),
+            "dispatchable": len(_registry.dispatchable_peers()),
+        },
+    }
+
+
+def _job_counts() -> dict[str, int]:
+    counts = {state.value: 0 for state in JobState}
+    for job in _jobs.all():
+        counts[job.state.value] += 1
+    return counts
+
+
+@router.get("/health")
+def health(response: Response) -> dict[str, Any]:
+    """200 when the orchestrator can do its job, 503 when it cannot.
+
+    503 rather than a 200 carrying `status: degraded`, so that `curl -f`, a
+    systemd `ExecStartPost`, a compose healthcheck and a load balancer all agree
+    with the body without any of them having to parse it.
+    """
+    snap = health_snapshot()
+    if snap["status"] != "ok":
+        response.status_code = 503
+        log.warning("health degraded", checks=snap["checks"])
+    return snap
+
+
+@router.get("/metrics")
+def metrics() -> dict[str, Any]:
+    """Training-side counters. The 28 gauges on `/metrics` cover inference only.
+
+    Everything here is derived on read from state the orchestrator already
+    holds, so there is no counter to keep in step with reality and nothing to
+    reset. The cost is that counts are current rather than cumulative: `done` is
+    how many finished jobs this orchestrator remembers, which after a restart is
+    how many are in the store.
+    """
+    counts = _job_counts()
+    views = _registry.snapshot()
+    entries = _jobs.credit_entries()
+    since = _dispatcher.seconds_since_tick()
+    return {
+        "jobs": counts,
+        # What is waiting on the pool rather than running on it. The number to
+        # watch: it growing while `running` stays flat is a pool too small for
+        # what is being asked of it.
+        "queue_depth": counts[JobState.QUEUED] + counts[JobState.ADMITTED]
+        + counts[JobState.PLANNED],
+        "restarts": sum(j.restarts for j in _jobs.all()),
+        "workers": {
+            "registered": len(views),
+            "dispatchable": sum(1 for v in views if v.dispatchable),
+            "tier1": sum(1 for v in views if v.report.tier == 1),
+            "tier2": sum(1 for v in views if v.report.tier == 2),
+            "by_health": {
+                h.value: sum(1 for v in views if v.health is h) for h in NodeHealth
+            },
+        },
+        "dispatcher": {
+            "running": _dispatcher.is_running(),
+            "wedged": _dispatcher.is_wedged(),
+            "ticks": _dispatcher.ticks,
+            "seconds_since_tick": round(since, 1) if since is not None else None,
+        },
+        "credits": {
+            "entries": len(entries),
+            "total": round(sum(e.credits for e in entries), 9),
+            "verified": round(sum(e.credits for e in entries if e.verified), 9),
+            "by_node": _jobs.balances(),
+        },
+    }
+
+
+@router.get("/metrics/prometheus")
+def metrics_prometheus() -> Response:
+    """The same numbers in the text exposition format, for a scrape."""
+    m = metrics()
+    lines: list[str] = []
+
+    def gauge(name: str, help_text: str, value: float, **labels: str) -> None:
+        if not any(line.startswith(f"# HELP {name} ") for line in lines):
+            lines.append(f"# HELP {name} {help_text}")
+            lines.append(f"# TYPE {name} gauge")
+        tags = "".join(f'{k}="{v}",' for k, v in labels.items()).rstrip(",")
+        lines.append(f"{name}{{{tags}}} {value}" if tags else f"{name} {value}")
+
+    for state, count in m["jobs"].items():
+        gauge("dscp_jobs", "Jobs the orchestrator remembers, by state", count, state=state)
+    gauge("dscp_queue_depth", "Jobs waiting on the pool rather than running", m["queue_depth"])
+    gauge("dscp_job_restarts", "D13 recoveries across every job", m["restarts"])
+    gauge("dscp_workers_registered", "Workers that have registered", m["workers"]["registered"])
+    gauge(
+        "dscp_workers_dispatchable", "Workers the solver may place work on",
+        m["workers"]["dispatchable"],
+    )
+    for health_name, count in m["workers"]["by_health"].items():
+        gauge("dscp_workers_health", "Workers by D13 health", count, health=health_name)
+    gauge(
+        "dscp_dispatcher_running", "1 when the watching loop is up",
+        int(m["dispatcher"]["running"]),
+    )
+    gauge(
+        "dscp_dispatcher_wedged", "1 when the loop is up but not completing passes",
+        int(m["dispatcher"]["wedged"]),
+    )
+    gauge("dscp_dispatcher_ticks", "Passes the loop has completed", m["dispatcher"]["ticks"])
+    if m["dispatcher"]["seconds_since_tick"] is not None:
+        gauge(
+            "dscp_dispatcher_seconds_since_tick", "Seconds since a pass finished",
+            m["dispatcher"]["seconds_since_tick"],
+        )
+    gauge("dscp_credits_total", "D14 credits settled, all nodes", m["credits"]["total"])
+    gauge(
+        "dscp_credits_verified", "Settled credit another stage corroborated",
+        m["credits"]["verified"],
+    )
+    for row in m["credits"]["by_node"]:
+        gauge(
+            "dscp_credits_node", "Net settled credit per node",
+            row["balance"], node_id=str(row["node_id"]),
+        )
+    return Response(content="\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")

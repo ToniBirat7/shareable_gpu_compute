@@ -31,6 +31,9 @@ from pathlib import Path
 from typing import Any
 
 from daemon.scheduler.topology import Group, ModelProfile, Plan, Stage
+from daemon.utils.logging import get_logger
+
+log = get_logger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -236,8 +239,9 @@ class Store:
         with self._lock:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.executescript(SCHEMA)
-            self._migrate()
+            added = self._migrate()
             self._db.commit()
+        log.info("store opened", path=self.path, columns_added=added)
 
     # Columns added after a database may already exist in the wild. `CREATE
     # TABLE IF NOT EXISTS` does nothing to a table that is already there, so a
@@ -252,14 +256,32 @@ class Store:
         ("jobs", "gradient_checkpointing", "INTEGER NOT NULL DEFAULT 0"),
     )
 
-    def _migrate(self) -> None:
-        """Add columns an older database predates. Idempotent, and never drops."""
+    def _migrate(self) -> list[str]:
+        """Add columns an older database predates. Idempotent, and never drops.
+
+        Returns what it added, which is the only evidence a migration ran: the
+        result is a table that looks exactly like a fresh one.
+        """
+        added: list[str] = []
         for table, column, decl in self.ADDED_COLUMNS:
             have = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
             if not have:
                 continue    # the table itself is new, so SCHEMA already built it
             if column not in have:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                added.append(f"{table}.{column}")
+        return added
+
+    def ping(self) -> None:
+        """Prove the file is still readable. Raises `sqlite3.Error` if it is not.
+
+        `/health` needs to tell a working orchestrator from one whose database
+        has gone away underneath it - an unmounted volume, a deleted file, a
+        disk that filled. Holding the handle open is not evidence of any of
+        those, so this actually asks.
+        """
+        with self._lock:
+            self._db.execute("SELECT 1 FROM jobs LIMIT 1").fetchone()
 
     def close(self) -> None:
         with self._lock:
@@ -425,6 +447,10 @@ class Store:
         self, job_id: str, node_id: str, blob: bytes, *,
         tensors: int, rank: int, alpha: int, targets: str, at: float, step: int = -1,
     ) -> None:
+        log.info(
+            "adapter shard stored", job_id=job_id, node_id=node_id,
+            bytes=len(blob), tensors=tensors, rank=rank, step=step,
+        )
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO adapters (job_id, node_id, blob, tensors, "
@@ -451,6 +477,7 @@ class Store:
         return [dict(r) for r in rows]
 
     def put_resume(self, job_id: str, blob: bytes, step: int, at: float) -> None:
+        log.info("resume point frozen", job_id=job_id, step=step, bytes=len(blob))
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO resume (job_id, blob, step, at) VALUES (?,?,?,?)",

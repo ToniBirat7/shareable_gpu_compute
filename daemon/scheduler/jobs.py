@@ -40,9 +40,26 @@ from daemon.scheduler.topology import (
     TopologyError,
     solve,
 )
+from daemon.utils.logging import audit, get_logger
 
 if TYPE_CHECKING:  # a store is optional, and importing it here would not be
     from daemon.store.sqlite import Store
+
+log = get_logger(__name__)
+
+
+def _plan_nodes(plan: Plan) -> list[str]:
+    return [st.node_id for g in plan.groups for st in g.stages]
+
+
+def _plan_layers(plan: Plan) -> list[str]:
+    return [f"{st.layer_start}-{st.layer_end}" for g in plan.groups for st in g.stages]
+
+
+def _steps_done(job: Job) -> int:
+    """The furthest any stage got. Stages of one group run in lockstep, so this
+    is the job's progress rather than one machine's."""
+    return max(0, max((sp.step for sp in job.progress.stages.values()), default=0))
 
 
 class JobState(StrEnum):
@@ -142,6 +159,11 @@ class JobQueue:
         # identically with and without persistence. The store is for surviving a
         # restart, not for being the only copy.
         self._credits: list[CreditEntry] = []
+        # The state each job was last audited at. A job's row is overwritten on
+        # every transition, so without this the store remembers only where a job
+        # ended up and never how it got there - which is the question asked
+        # after a run goes wrong, and the one nothing could answer.
+        self._audited: dict[str, JobState] = {}
         if store is not None:
             self._restore(store)
 
@@ -174,6 +196,9 @@ class JobQueue:
                 # the monotonic clock that would have told us has been reset.
                 job.last_report_at = time.monotonic()
             self._jobs[job.job_id] = job
+            # Seeded, not audited: coming back at `running` is not a transition
+            # to `running`, and the line below records the restore itself.
+            self._audited[job.job_id] = job.state
 
         for row in store.credit_entries():
             self._credits.append(CreditEntry(
@@ -186,13 +211,37 @@ class JobQueue:
         settled = {e.job_id for e in self._credits}
         for job in self._jobs.values():
             job.settled = job.job_id in settled
+        log.info(
+            "restored from store",
+            jobs=len(self._jobs),
+            running=sum(1 for j in self._jobs.values() if j.state is JobState.RUNNING),
+            credit_entries=len(self._credits),
+        )
 
     def _persist(self, job: Job, progress: bool = False) -> None:
+        # Before the early return: a run with no store still has a history, and
+        # the audit channel is where it lives. Every state change in this module
+        # ends here, and so does the dispatcher's own - `_recover` sets the state
+        # by hand and then persists - so one hook catches all of them.
+        self._audit_transition(job)
         if self.store is None:
             return
         self.store.save_job(job)
         if progress:
             self.store.save_progress(job)
+
+    def _audit_transition(self, job: Job) -> None:
+        was = self._audited.get(job.job_id)
+        if was is job.state:
+            return
+        self._audited[job.job_id] = job.state
+        audit().info(
+            "job state changed",
+            job_id=job.job_id, was=was.value if was else "new", now=job.state.value,
+            reason=job.reason, model=job.model_name,
+            steps_done=_steps_done(job), restarts=job.restarts,
+            nodes=sorted(job.progress.stages),
+        )
 
     def submit(
         self,
@@ -224,6 +273,13 @@ class JobQueue:
         )
         self._jobs[job.job_id] = job
         self._persist(job)
+        log.info(
+            "job submitted",
+            job_id=job.job_id, model=model_name, dtype=dtype, seq_len=seq_len,
+            steps=steps, batch=batch, microbatches=microbatches,
+            recompute=gradient_checkpointing, submitter=submitter_id,
+            pinned_first_k=pinned_first_k,
+        )
         return job
 
     def admit(self, job: Job, now: float | None = None) -> Job:
@@ -248,6 +304,7 @@ class JobQueue:
         job.state = JobState.ADMITTED
         job.reason = f"anchored on {len(anchors)} Tier 1 machine(s)"
         self._persist(job)
+        log.info("job admitted", job_id=job.job_id, anchors=len(anchors))
         return job
 
     def plan(
@@ -309,6 +366,12 @@ class JobQueue:
             job.plan = fallback
             job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
             self._register_stages(job)
+            log.warning(
+                "job planned on Tier 1 alone",
+                job_id=job.job_id, why=str(exc),
+                groups=fallback.num_groups, stages_per_group=fallback.stages_per_group,
+                nodes=_plan_nodes(fallback),
+            )
             return job
 
         job.plan = plan
@@ -324,6 +387,14 @@ class JobQueue:
             )
         job.warnings = tuple(warnings)
         self._register_stages(job)
+        log.info(
+            "job planned",
+            job_id=job.job_id, groups=plan.num_groups,
+            stages_per_group=plan.stages_per_group, nodes=_plan_nodes(plan),
+            layers=_plan_layers(plan),
+            unmeasured_links=plan.has_unmeasured_links,
+            warnings=len(warnings),
+        )
         return job
 
     def _register_stages(self, job: Job) -> None:
@@ -375,23 +446,42 @@ class JobQueue:
             job.last_report_at = time.monotonic() if at is None else at
         if job.state in TERMINAL:
             return applied
+        was = job.state
         if job.progress.failed and self.checkpoint_step(job) >= 0:
             # Leave it RUNNING. The dispatcher sees the errored stage on its
             # next pass, re-plans onto whoever is left, and resumes. With no
             # checkpoint there is nothing to resume from and failing now is the
             # honest answer, which is the branch below.
-            pass
+            log.warning(
+                "stage reported an error; leaving it to the dispatcher to recover",
+                job_id=job.job_id, node_id=node_id,
+                checkpoint_step=self.checkpoint_step(job),
+                error=next(
+                    (s.error for s in job.progress.stages.values() if s.state == "error"), ""
+                ),
+            )
         elif job.progress.failed:
             job.state = JobState.FAILED
             job.reason = next(
                 (s.error for s in job.progress.stages.values() if s.state == "error"), ""
             )
+            log.error(
+                "job failed", job_id=job.job_id, node_id=node_id, reason=job.reason,
+                restarts=job.restarts, checkpoint_step=self.checkpoint_step(job),
+            )
         elif job.progress.complete:
             job.state = JobState.DONE
             job.reason = "every stage reported done"
+            log.info(
+                "job done", job_id=job.job_id,
+                steps=_steps_done(job), restarts=job.restarts,
+            )
         elif job.progress.started:
             job.state = JobState.RUNNING
+            if was is not JobState.RUNNING:
+                log.info("job running", job_id=job.job_id, first_report_from=node_id)
         if job.state in TERMINAL:
+            self._audit_transition(job)
             self.settle(job)
         self._persist(job, progress=True)
         return applied
@@ -401,6 +491,7 @@ class JobQueue:
         job.reason = reason
         job.plan = None
         self._persist(job)
+        log.warning("job rejected", job_id=job.job_id, reason=reason)
         return job
 
     # ───────────────────────── lookup ─────────────────────────
@@ -436,6 +527,11 @@ class JobQueue:
         """Terminal, and recorded. The dispatcher's only write path."""
         job.state = JobState.FAILED
         job.reason = reason
+        log.error(
+            "job failed", job_id=job.job_id, reason=reason, restarts=job.restarts,
+            by="dispatcher",
+        )
+        self._audit_transition(job)
         self.settle(job)
         self._persist(job, progress=True)
         return job
@@ -473,8 +569,14 @@ class JobQueue:
         """
         if job.state in TERMINAL:
             return job
+        previous = job.state
         job.state = JobState.CANCELLED
         job.reason = why or "cancelled"
+        log.info(
+            "job cancelled", job_id=job.job_id, was=previous.value,
+            reason=job.reason, steps=_steps_done(job),
+        )
+        self._audit_transition(job)
         self.settle(job, at=at)
         self._persist(job, progress=True)
         return job
@@ -495,6 +597,24 @@ class JobQueue:
         if self.store is not None:
             for e in entries:
                 self.store.add_credit_entry(e)
+        # The audit channel, one line per entry. This is the only durable record
+        # of *why* a node was paid what it was: the store keeps the entry, but
+        # not the job state it was settled out of or the shape of the run.
+        book = audit()
+        for e in entries:
+            book.info(
+                "credit settled",
+                entry_id=e.entry_id, job_id=e.job_id, node_id=e.node_id,
+                kind=e.kind, credits=e.credits, flops=e.flops,
+                microbatches=e.microbatches, verified=e.verified,
+                final_state=job.state.value, model=job.model_name,
+            )
+        book.info(
+            "job settled",
+            job_id=job.job_id, final_state=job.state.value, reason=job.reason,
+            entries=len(entries), credits=round(sum(e.credits for e in entries), 9),
+            restarts=job.restarts, model=job.model_name,
+        )
         return entries
 
     # ───────────────────────── the artefact ─────────────────────────

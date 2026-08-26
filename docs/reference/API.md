@@ -98,3 +98,82 @@ fault.
 Measured end to end: a two-stage Qwen3-4B run cancelled at step 8 released 4454 MiB on one node
 and 6971 MiB on the other within 25 seconds, both agents returned to polling, and credits settled
 at 0.29952 and 0.16929.
+
+
+## Health, metrics and the audit trail
+
+The inference-era `/health` above answers 200 whatever is happening behind it.
+For the training deployment there are two endpoints on the router itself, plus a log channel.
+
+### `GET /api/v1/health`
+
+    {"status": "ok", "surface": "orchestrator",
+     "checks": {"dispatcher": {"ok": true, "running": true, "ticks": 42,
+                               "seconds_since_tick": 3.1, "interval_s": 10.0, "detail": ""},
+                "store": {"ok": true, "path": "data/orchestrator.db", "detail": ""}},
+     "jobs": {"queued": 0, "running": 1, ...},
+     "workers": {"registered": 3, "dispatchable": 3}}
+
+**503 when `status` is not `ok`**, rather than a 200 carrying `degraded`, so that `curl -f`, a
+systemd `ExecStartPost`, a compose healthcheck and a load balancer all agree with the body
+without any of them having to parse it.
+
+Two things can be broken while the process still answers, and these are them.
+
+The **store** is pinged rather than assumed: holding a handle open is not evidence the file is
+still there, and an unmounted volume, a deleted database and a full disk all leave the handle
+looking fine.
+No store at all is reported healthy, because working entirely in memory is a legitimate way to
+run this and the suite does it.
+
+The **dispatcher** is wedged when it is running but has not completed a pass in three intervals.
+One missed pass is a slow store or a long solve; three is a thread that is not coming back, and
+that is the failure worth alerting on: nothing gets planned, nothing gets recovered, and every
+job sits at `planned` looking like it is about to start.
+A dispatcher that was never started is **not** a fault - the suite and `POST /dispatcher/tick`
+both drive the loop by hand.
+
+`scripts/ops/orchestrator.py` serves the same check at plain `/health`, which is the path
+`scripts/ops/pool.sh` already curls.
+It used to be a hardcoded dict, so the pool script reported an orchestrator up when its loop had
+stopped.
+
+### `GET /api/v1/metrics` and `/api/v1/metrics/prometheus`
+
+Jobs by state, `queue_depth` (queued + admitted + planned - what is waiting on the pool rather
+than running on it), total D13 restarts, workers by tier and by health, dispatcher ticks and
+`wedged`, and settled credit per node with the verified share separate.
+
+Everything is derived on read from state the orchestrator already holds, so there is no counter
+to keep in step with reality and nothing to reset.
+The cost is that counts are current rather than cumulative: `done` is how many finished jobs this
+orchestrator remembers, which after a restart is how many are in the store.
+
+### The `dscp.audit` channel
+
+A job's row in the store is overwritten on every transition, so the store remembers only where a
+job ended up.
+`dscp.audit` is the record of how it got there:
+
+    {"ts": "...", "level": "INFO", "logger": "dscp.audit", "event": "job state changed",
+     "job_id": "6620596bc76a", "was": "running", "now": "failed",
+     "reason": "CUDA out of memory: tried to allocate 1.2 GiB", "steps_done": 6, ...}
+    {"event": "credit settled", "entry_id": "07ff85406f744556", "node_id": "lab0",
+     "credits": 0.045640260255744, "flops": 4.5640260255744e13, "microbatches": 7,
+     "verified": true, "final_state": "failed", ...}
+
+Every state change funnels through `JobQueue._persist`, including the ones the dispatcher makes
+by hand during recovery, so one hook catches all of them.
+
+Configure with `--log-level`, `--log-format text|json` and `--log-file` on
+`scripts/ops/orchestrator.py`, or `DSCP_LOG_LEVEL` / `DSCP_LOG_FORMAT` / `DSCP_LOG_FILE` for
+`daemon/main.py`.
+The file is **always JSON lines** whatever the console format is: a human reads the console, and
+an audit trail that has to be parsed back out of aligned columns is not one.
+It rotates at 16 MB, five backups.
+
+On the worker, levels are syslog priority prefixes that journald reads natively, emitted only
+when systemd is listening (`JOURNAL_STREAM` is set), so `dscp-worker doctor` in a terminal prints
+what it always printed.
+`journalctl -p err -u dscp-worker` now returns the failed job and the trainer that ignored
+SIGTERM, which it previously did not because every line arrived at the same priority.

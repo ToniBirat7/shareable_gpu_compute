@@ -172,13 +172,19 @@ open-weights model a student can LoRA on the same pool in an hour.
 
 ## 10. Operational gaps
 
-- **No logging on the training path at all.** Zero `logger.` calls across the orchestrator,
-  scheduler, store, accounting and adapter modules, and one swallowed `print`. A job being
-  rejected, failed, recovered or settled leaves no trace. There is no audit trail for credit
-  settlement, which is the one thing a shared department resource is eventually asked for.
-- **`/health` is a hardcoded 200.** It checks neither the store nor the dispatcher thread, so a
-  wedged dispatcher and a healthy process are indistinguishable.
-- **No metrics on `/api/v1`.** The 28 Prometheus gauges cover inference only.
+- ~~**No logging on the training path at all.**~~ Fixed (#15). `daemon/utils/logging.py` gives
+  every module a logger whose events carry fields rather than sentences, and `dscp.audit` carries
+  the lifecycle and settlement trail: every job state change, every credit entry with its node,
+  FLOPs and verification status. A job's row in the store is overwritten on each transition, so
+  the audit channel is the only record of *how* a job reached the state it is in. Point
+  `--log-file` at a path and it is JSON lines on disk whatever the console format is.
+- ~~**`/health` is a hardcoded 200.**~~ Fixed (#15). `GET /api/v1/health` pings the store's file
+  and asks whether the dispatcher is completing passes, and answers **503** when either is
+  broken. `scripts/ops/orchestrator.py` serves the same check at `/health`, which is the path
+  `pool.sh` and every other `curl -f` already use.
+- ~~**No metrics on `/api/v1`.**~~ Fixed (#15). `GET /api/v1/metrics` and
+  `/api/v1/metrics/prometheus`: jobs by state, queue depth, restarts, workers by tier and by D13
+  health, dispatcher ticks and wedged-ness, and settled credit per node.
 - **Torch is not pinned**, contradicting D14's premise. `provision` runs `pip install torch` with
   no version and early-returns if any torch imports, so two machines provisioned a month apart
   silently run different builds. DEPLOYMENT.md asserts the opposite and explains why it matters.

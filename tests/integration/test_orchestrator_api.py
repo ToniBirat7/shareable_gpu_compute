@@ -775,3 +775,130 @@ async def test_a_cancelled_job_is_not_offered_to_a_worker(client):
 
     r = await client.get(f"/api/v1/workers/{assigned[0]}/assignment")
     assert r.json()["assigned"] is False
+
+
+# ───────────────────────── health and metrics ─────────────────────────
+
+
+@pytest.mark.anyio
+async def test_health_is_ok_with_nothing_wrong(client):
+    r = await client.get("/api/v1/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    # Not started is not a fault: the suite and `POST /dispatcher/tick` both
+    # drive the loop by hand, and calling that unhealthy would be a design
+    # decision reported as an outage.
+    assert body["checks"]["dispatcher"]["running"] is False
+    assert body["checks"]["dispatcher"]["ok"] is True
+    assert body["checks"]["store"]["ok"] is True
+
+
+@pytest.mark.anyio
+async def test_health_reports_503_when_the_dispatcher_is_wedged(client):
+    """The failure worth alerting on, and the one that used to answer 200.
+
+    Nothing gets planned, nothing gets recovered, and every job sits at
+    `planned` looking like it is about to start.
+    """
+    import time
+
+    from daemon.api.orchestrator import get_dispatcher
+
+    d = get_dispatcher()
+    d.interval_s = 3600.0     # so the thread parks instead of ticking
+    d.start()
+    try:
+        assert (await client.get("/api/v1/health")).status_code == 200
+        # Three intervals with no pass completed. Set rather than waited for:
+        # the point is the verdict, not the clock.
+        d.started_at = time.monotonic() - 4 * d.interval_s
+
+        r = await client.get("/api/v1/health")
+        assert r.status_code == 503
+        body = r.json()
+        assert body["status"] == "degraded"
+        assert body["checks"]["dispatcher"]["ok"] is False
+        assert "over three intervals" in body["checks"]["dispatcher"]["detail"]
+    finally:
+        d.stop()
+
+
+@pytest.mark.anyio
+async def test_health_reports_503_when_the_store_has_gone_away(tmp_path):
+    """Holding a handle open is not evidence the file is still there."""
+    from daemon.api.orchestrator import reset_state
+    from daemon.api.server import create_app
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as c:
+        assert (await c.get("/api/v1/health")).json()["status"] == "ok"
+
+        from daemon.api.orchestrator import _store
+
+        assert _store is not None
+        _store.close()
+
+        r = await c.get("/api/v1/health")
+        assert r.status_code == 503
+        assert r.json()["checks"]["store"]["ok"] is False
+
+
+@pytest.mark.anyio
+async def test_metrics_counts_jobs_workers_and_credits(client):
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    await enrol(client, "laptop0", tier=2, vram=6.0)
+
+    r = await client.get("/api/v1/metrics")
+    m = r.json()
+    assert m["workers"] == {
+        "registered": 5, "dispatchable": 5, "tier1": 4, "tier2": 1,
+        "by_health": {
+            "healthy": 5, "suspect": 0, "draining": 0,
+            "yielded": 0, "migrating": 0, "unknown": 0,
+        },
+    }
+    assert m["queue_depth"] == 0
+    assert m["credits"]["entries"] == 0
+
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+    job_id = r.json()["job_id"]
+
+    m = (await client.get("/api/v1/metrics")).json()
+    assert m["jobs"]["planned"] == 1
+    # A planned job is still waiting on the pool, not running on it.
+    assert m["queue_depth"] == 1
+    assert m["dispatcher"]["wedged"] is False
+
+    await client.delete(f"/api/v1/jobs/{job_id}")
+    m = (await client.get("/api/v1/metrics")).json()
+    assert m["jobs"]["cancelled"] == 1 and m["queue_depth"] == 0
+
+
+@pytest.mark.anyio
+async def test_metrics_prometheus_exposes_the_same_numbers(client):
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+
+    r = await client.get("/api/v1/metrics/prometheus")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    text = r.text
+    assert 'dscp_jobs{state="planned"} 1' in text
+    assert "dscp_queue_depth 1" in text
+    assert "dscp_workers_dispatchable 4" in text
+    assert 'dscp_workers_health{health="healthy"} 4' in text
+    assert "dscp_dispatcher_wedged 0" in text
+    # One HELP per metric name however many label sets it has, or a scrape
+    # rejects the whole payload.
+    assert text.count("# HELP dscp_jobs ") == 1

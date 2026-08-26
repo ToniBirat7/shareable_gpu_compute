@@ -10,6 +10,7 @@ import sys
 import uvicorn
 
 from daemon.config import get_settings
+from daemon.utils.logging import configure
 
 
 def parse_args() -> argparse.Namespace:
@@ -43,10 +44,7 @@ def main() -> None:
 
     cfg = get_settings()
 
-    logging.basicConfig(
-        level=cfg.log_level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    configure(level=cfg.log_level, fmt=cfg.log_format, file=cfg.log_file)
 
     logger = logging.getLogger("dscp")
     logger.info("=" * 60)

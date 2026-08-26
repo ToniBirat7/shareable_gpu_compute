@@ -481,12 +481,12 @@ impl Client {
             match self.heartbeat(None) {
                 Ok(()) => {}
                 Err(e) if e == "unregistered" => {
-                    eprintln!("  orchestrator forgot us; registering again");
+                    warn!("  orchestrator forgot us; registering again");
                     if let Err(e) = self.register() {
-                        eprintln!("  re-register failed: {e}");
+                        error!("  re-register failed: {e}");
                     }
                 }
-                Err(e) => eprintln!("  heartbeat: {e}"),
+                Err(e) => warn!("  heartbeat: {e}"),
             }
         })
     }

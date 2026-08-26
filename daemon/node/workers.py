@@ -29,6 +29,9 @@ from dataclasses import dataclass, replace
 
 from daemon.scheduler.failure import NodeHealth, PhiDetector
 from daemon.scheduler.topology import TIER_LAB, Peer
+from daemon.utils.logging import get_logger
+
+log = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -89,8 +92,15 @@ class WorkerRegistry:
 
     def register(self, report: WorkerReport, at: float | None = None) -> None:
         """Add or replace a worker. Registration counts as a heartbeat."""
+        again = report.node_id in self._workers
         self._workers[report.node_id] = report
         self.detector.heartbeat(report.node_id, at=at)
+        log.info(
+            "worker re-registered" if again else "worker registered",
+            node_id=report.node_id, tier=report.tier,
+            vram_free_gb=report.vram_free_gb, tflops=report.tflops,
+            gpu=report.gpu_name, pool=len(self._workers),
+        )
 
     def heartbeat(
         self,
@@ -110,16 +120,20 @@ class WorkerRegistry:
             old = self._workers[node_id]
             self._workers[node_id] = replace(old, vram_free_gb=vram_free_gb)
         self.detector.heartbeat(node_id, at=at)
+        log.debug("worker heartbeat", node_id=node_id, vram_free_gb=vram_free_gb)
 
     def set_yielded(self, node_id: str, yielded: bool = True) -> None:
         """D18's gaming guard fired, or released. Not a failure."""
         if node_id not in self._workers:
             raise KeyError(f"{node_id} has not registered")
         self.detector.set_yielded(node_id, yielded)
+        log.info("worker yielded" if yielded else "worker released", node_id=node_id)
 
     def drop(self, node_id: str) -> None:
-        self._workers.pop(node_id, None)
+        gone = self._workers.pop(node_id, None)
         self.detector.forget(node_id)
+        if gone is not None:
+            log.info("worker dropped", node_id=node_id, pool=len(self._workers))
 
     # ───────────────────────── observation ─────────────────────────
 
@@ -163,6 +177,7 @@ class WorkerRegistry:
         if mb_s <= 0:
             raise ValueError("throughput must be positive; absence is not zero")
         self._links[(src, dst)] = mb_s
+        log.info("link measured", src=src, dst=dst, mb_s=round(mb_s, 2))
 
     def links(self) -> dict[tuple[str, str], float]:
         return dict(self._links)

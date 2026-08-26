@@ -24,15 +24,17 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import daemon.api.orchestrator as orch  # noqa: E402
 from daemon.api.orchestrator import router  # noqa: E402
+from daemon.utils.logging import configure  # noqa: E402
 
 # Beside the ledger the inference daemon already keeps, and separate from it:
 # that one meters GPU-seconds for inference, which is precisely what D14 rejects
@@ -52,9 +54,13 @@ def create_app(db_path: str | None = DEFAULT_DB) -> FastAPI:
         allow_headers=["*"],
     )
 
+    # The same check the router serves at /api/v1/health, mounted at the path
+    # `scripts/ops/pool.sh` and every other `curl -f` already uses. It used to
+    # be a hardcoded dict, so a wedged dispatcher answered exactly like a
+    # working one and the pool script reported the orchestrator up.
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "surface": "orchestrator"}
+    def health(response: Response) -> dict[str, Any]:
+        return orch.health(response)
 
     @app.on_event("startup")
     def _up() -> None:
@@ -73,7 +79,13 @@ def main() -> int:
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--db", default=DEFAULT_DB,
                    help="SQLite file for jobs and credits; ':memory:' to keep nothing")
+    p.add_argument("--log-level", default="INFO",
+                   choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    p.add_argument("--log-format", default="text", choices=["text", "json"])
+    p.add_argument("--log-file", default=None,
+                   help="also write JSON lines here; the audit trail survives a restart")
     args = p.parse_args()
+    configure(level=args.log_level, fmt=args.log_format, file=args.log_file)
     print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
     print(f"  jobs and credits: {args.db}", flush=True)
     uvicorn.run(create_app(args.db), host=args.host, port=args.port, log_level="info")

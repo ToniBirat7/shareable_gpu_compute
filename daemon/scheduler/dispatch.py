@@ -56,7 +56,11 @@ import time
 from dataclasses import dataclass, field
 
 from daemon.node.workers import WorkerRegistry
+from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import Job, JobQueue, JobState, assignments_for_plan
+from daemon.utils.logging import get_logger
+
+log = get_logger(__name__)
 
 # A running job silent for this long has lost a stage. Steps are tens to hundreds
 # of milliseconds and the supervisor flushes every two seconds, so two minutes is
@@ -119,7 +123,17 @@ class Dispatcher:
         # names stages that were alive under the previous process, and absence
         # from a registry that has never seen anyone is not evidence they died.
         self._seen_live: set[str] = set()
+        # What the detector last said about each machine, so a change of opinion
+        # is logged once instead of on every pass. D13's middle state exists to
+        # be acted on, and until now nothing recorded that it had ever fired.
+        self._health: dict[str, NodeHealth] = {}
         self.ticks = 0
+        # Both on the monotonic clock. `/health` needs to distinguish a loop
+        # that is running from one that is running and stuck, and a thread being
+        # alive says only the first. `started_at` stands in before the first
+        # tick so a freshly booted orchestrator is not called wedged.
+        self.started_at: float | None = None
+        self.last_tick_at: float | None = None
         self.last_report = DispatchReport()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -128,11 +142,35 @@ class Dispatcher:
         """Whether the background loop is up. Not the same as having work."""
         return self._thread is not None
 
+    def seconds_since_tick(self, now: float | None = None) -> float | None:
+        """How long since a pass finished, counting from start-up before the first.
+
+        None when the loop was never started, which is the ordinary state under
+        test and in any process that drives `tick()` by hand.
+        """
+        mark = self.last_tick_at if self.last_tick_at is not None else self.started_at
+        if mark is None:
+            return None
+        return (time.monotonic() if now is None else now) - mark
+
+    def is_wedged(self, now: float | None = None) -> bool:
+        """Running, but not getting round the loop.
+
+        Three intervals: one missed pass is a slow store or a long solve, three
+        in a row is a thread that is not coming back. A loop that was never
+        started is not wedged - it is not claiming to run.
+        """
+        if not self.is_running():
+            return False
+        since = self.seconds_since_tick(now)
+        return since is not None and since > 3 * self.interval_s
+
     # ───────────────────────── one pass ─────────────────────────
 
     def tick(self, now: float | None = None) -> DispatchReport:
         t = time.monotonic() if now is None else now
         report = DispatchReport()
+        self._note_health(t)
         live = {p.node_id for p in self.registry.dispatchable_peers(t)}
         self._seen_live |= live
 
@@ -155,8 +193,40 @@ class Dispatcher:
                 self._tend_running(job, live, t, report)
 
         self.ticks += 1
+        self.last_tick_at = time.monotonic()
         self.last_report = report
+        if report.acted:
+            log.info(
+                "dispatcher acted",
+                tick=self.ticks,
+                planned=report.planned, replanned=report.replanned,
+                recovered=[j for j, _ in report.recovered],
+                failed=[j for j, _ in report.failed],
+                live=len(live),
+            )
         return report
+
+    def _note_health(self, t: float) -> None:
+        """Log D13's opinion of a machine when, and only when, it changes."""
+        seen: set[str] = set()
+        for view in self.registry.snapshot(t):
+            node_id = view.report.node_id
+            seen.add(node_id)
+            if self._health.get(node_id) is view.health:
+                continue
+            was = self._health.get(node_id)
+            self._health[node_id] = view.health
+            if was is None and view.health is NodeHealth.HEALTHY:
+                continue    # joining is not a transition
+            log.info(
+                "node health changed",
+                node_id=node_id, was=was.value if was else "unknown",
+                now=view.health.value, phi=round(view.phi, 2),
+                quiet_for_s=round(view.seconds_since_heartbeat, 1),
+                tier=view.report.tier,
+            )
+        for node_id in self._health.keys() - seen:
+            del self._health[node_id]
 
     def _tend_planned(
         self, job: Job, live: set[str], t: float, report: DispatchReport
@@ -285,6 +355,11 @@ class Dispatcher:
         least visible.
         """
         if job.restarts >= self.max_restarts:
+            log.warning(
+                "recovery refused: restart cap reached",
+                job_id=job.job_id, restarts=job.restarts,
+                max_restarts=self.max_restarts, why=why,
+            )
             return False
         # Frozen before anything moves. Once the job is re-planned the shards
         # belong to a stage set that no longer exists, and the replacement has
@@ -293,6 +368,11 @@ class Dispatcher:
         # got a 409, and started the job again from zero.
         step = self.queue.freeze_checkpoint(job, at=t)
         if step < 0:
+            log.warning(
+                "recovery refused: no checkpoint every stage reached",
+                job_id=job.job_id, why=why,
+                stages=sorted(job.progress.stages),
+            )
             return False
 
         before = set(job.progress.stages)
@@ -313,6 +393,11 @@ class Dispatcher:
             # Rejected: there is nothing left that can hold the job. It has
             # already recorded why, and that reason is more useful than the
             # stall that led here.
+            log.error(
+                "recovery found nothing left that can hold the job",
+                job_id=job.job_id, state=replanned.state.value,
+                reason=replanned.reason, why=why,
+            )
             return True
         after = set(job.progress.stages)
         if after == before:
@@ -321,6 +406,10 @@ class Dispatcher:
             # since the checkpoint again, and again.
             job.resume_step = was
             job.state = JobState.RUNNING
+            log.warning(
+                "recovery refused: the solver returned the same machines",
+                job_id=job.job_id, nodes=sorted(after), why=why,
+            )
             return False
 
         # Only now, with a new stage set confirmed, are the old shards safe to
@@ -333,6 +422,12 @@ class Dispatcher:
             f"attempt {job.restarts} of {self.max_restarts}"
         )
         self.queue._persist(job, progress=True)  # noqa: SLF001 - same package
+        log.warning(
+            "job recovered",
+            job_id=job.job_id, resume_step=step, attempt=job.restarts,
+            max_restarts=self.max_restarts, why=why,
+            was=sorted(before), now=sorted(after),
+        )
         report.recovered.append((job.job_id, job.reason))
         return True
 
@@ -348,10 +443,16 @@ class Dispatcher:
         if self._thread is not None:
             return
         self._stop.clear()
+        self.started_at = time.monotonic()
         self._thread = threading.Thread(
             target=self._run, name="dscp-dispatcher", daemon=True
         )
         self._thread.start()
+        log.info(
+            "dispatcher started",
+            interval_s=self.interval_s, stall_after_s=self.stall_after_s,
+            start_within_s=self.start_within_s, max_restarts=self.max_restarts,
+        )
 
     def _run(self) -> None:
         while not self._stop.wait(self.interval_s):
@@ -359,11 +460,17 @@ class Dispatcher:
                 self.tick()
             except Exception as exc:  # noqa: BLE001 - a bad tick must not end the loop
                 # One malformed job must not stop the orchestrator noticing that
-                # every other job has died.
-                print(f"dispatcher tick failed: {type(exc).__name__}: {exc}", flush=True)
+                # every other job has died. It used to go to stdout with no
+                # level and no traceback, which under a systemd unit meant the
+                # one event worth paging on was indistinguishable from a banner.
+                log.error(
+                    "dispatcher tick failed",
+                    exc_info=True, tick=self.ticks, error=f"{type(exc).__name__}: {exc}",
+                )
 
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=self.interval_s + 1.0)
             self._thread = None
+            log.info("dispatcher stopped", ticks=self.ticks)

@@ -9,6 +9,8 @@ cold minute either way.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
@@ -495,3 +497,69 @@ def test_a_stage_still_loading_its_model_is_not_a_stalled_job():
     for n in nodes:
         job.progress.stages[n].state = "running"
     assert d.tick(now=600.0).failed, "a genuinely quiet run must still be caught"
+
+
+# ───────────────────────── what the loop leaves behind ─────────────────────
+
+
+def test_a_change_of_opinion_about_a_node_is_logged_once(caplog):
+    """D13's middle state exists to be acted on, and nothing recorded that it
+    had ever fired. Once, not once per pass: the loop runs every ten seconds."""
+    import logging
+
+    d, _, _, reg, ids = planned(now=300.0)
+    with caplog.at_level(logging.INFO, logger="daemon.scheduler.dispatch"):
+        d.tick(now=300.0)                     # everyone healthy, and joining is not a change
+        assert not [r for r in caplog.records if r.getMessage() == "node health changed"]
+
+        # Far enough past the last heartbeat that phi accuses them.
+        d.tick(now=900.0)
+        d.tick(now=901.0)
+
+    changed = [r for r in caplog.records if r.getMessage() == "node health changed"]
+    assert len(changed) == len(ids), [r.dscp_fields for r in changed]
+    assert {r.dscp_fields["node_id"] for r in changed} == set(ids)
+    assert all(r.dscp_fields["was"] == "healthy" for r in changed)
+    assert all(r.dscp_fields["now"] != "healthy" for r in changed)
+
+
+def test_a_failing_tick_is_logged_with_its_traceback(caplog):
+    """It used to go to stdout with no level and no traceback, so under a
+    systemd unit the one event worth paging on looked like a banner."""
+    import logging
+
+    d, q, _, _, _ = planned()
+
+    def boom(now=None):
+        raise RuntimeError("a malformed job")
+
+    d.tick = boom                             # type: ignore[method-assign]
+    d.interval_s = 0.01
+    with caplog.at_level(logging.ERROR, logger="daemon.scheduler.dispatch"):
+        d.start()
+        try:
+            deadline = time.monotonic() + 2.0
+            while not caplog.records and time.monotonic() < deadline:
+                time.sleep(0.01)
+        finally:
+            d.stop()
+
+    failed = [r for r in caplog.records if r.getMessage() == "dispatcher tick failed"]
+    assert failed, "the loop swallowed the exception without a trace"
+    assert "RuntimeError: a malformed job" in failed[0].dscp_fields["error"]
+    assert failed[0].exc_info is not None
+
+
+def test_a_loop_that_is_not_getting_round_is_wedged_and_a_stopped_one_is_not():
+    d, _, _, _, _ = planned()
+    assert d.is_wedged() is False              # never started: not claiming to run
+
+    d.interval_s = 3600.0
+    d.start()
+    try:
+        assert d.is_wedged() is False
+        d.started_at = time.monotonic() - 4 * d.interval_s
+        assert d.is_wedged() is True
+    finally:
+        d.stop()
+    assert d.is_wedged() is False

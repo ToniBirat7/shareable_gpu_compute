@@ -64,6 +64,11 @@ class Settings(BaseSettings):
 
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # "text" for a person watching a terminal, "json" for anything that ships
+    # logs. The file, when set, is always JSON lines whichever this is: it
+    # exists to be queried later, not read.
+    log_format: Literal["text", "json"] = "text"
+    log_file: Path | None = None
 
     @field_validator("node_id", mode="before")
     @classmethod

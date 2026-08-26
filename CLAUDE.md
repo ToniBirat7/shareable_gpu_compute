@@ -60,3 +60,7 @@ all of it from the activation's shape, so only the tensor crosses the wire.
 ## Conventions
 - `uv` for Python, never pip. No agent co-author in commits. No em dash. One sentence per line in
   long markdown. Don't hand-edit `.pulse/state.json` or `.wiki-*`.
+- Logging goes through `daemon/utils/logging.py`: `get_logger(__name__)`, then
+  `log.info("event name", field=value)`. Never `print()`. Lifecycle and money go to `dscp.audit`,
+  which `JobQueue._persist` writes every job state change to - so a new state change path needs
+  no new log line, but bypassing `_persist` loses the audit trail.
