@@ -4,19 +4,26 @@ Read [`spikes/GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) first - it is the evidence b
 
 ## One sentence
 
-A real two-stage pipeline ran across two machines with four micro-batches and produced a merged
-adapter; the third machine was deliberately left out because its GPU is in use, and the planner
-now sizes jobs by what training actually costs rather than by what the weights weigh.
+**The three-node pipeline ran.** Qwen3-4B across all three GPUs with four micro-batches, a merged
+adapter at the end, and it took three planner fixes to get there: training memory, position costs,
+and reachability.
 
 ## What ran
 
-Job `c3f99879c762`, Qwen3-4B bfloat16, 1 group x 2 stages, batch 2 x seq 320, 4 micro-batches.
+Job `691fcdd6f3c4`, Qwen3-4B bfloat16, 1 group x **3 stages**, batch 2 x seq 256, 4 micro-batches.
 
-    node-c  layers [0:26]  planned 11.62 GB  peak 10483 MB  5355 ms/step
-    node-b  layers [26:36] planned  4.27 GB  peak  4841 MB  5320 ms/step
-    314.6 MB across the wire each way per stage
-    loss 0.799459 -> 0.025360, merged adapter 144 tensors over layers 0..35
-    credits node-c 0.96738 / node-b 0.37207, both verified
+    node-a  [0:9]   embedding  planned 4.91 GB  peak 4441 MB  5390 ms/step  251.7 MB each way
+    node-c  [9:27]  middle     planned 6.73 GB  peak 6171 MB  5362 ms/step  503.3 MB each way
+    node-b  [27:36] head       planned 3.68 GB  peak 4175 MB  5315 ms/step  251.7 MB each way
+    loss 1.000471 -> 0.039341, merged adapter 144 tensors over layers 0..35
+    credits 0.26789 / 0.53578 / 0.26789 - 1:1:2 against a 9:9:18 split
+
+The middle stage moved exactly twice the bytes of either end, which is two boundaries against
+one, and the credits arrive at the same ratio by a different route. Both are the run checking
+itself.
+
+Earlier the same day, two stages on node-c and node-b: job `c3f99879c762`, 11.62/4.27 GB planned
+against 10483/4841 MB peak, loss 0.799459 -> 0.025360.
 
 ## To resume
 
