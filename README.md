@@ -10,7 +10,7 @@ you sleep, spend the credits on your own coursework.
 Open source. Built for a single institution, not the open internet, and most of the design
 follows from that choice.
 
-**Status:** design complete, implementation starting. See *Where this stands* below.
+**Status:** training runs, across real machines. See *Where this stands* below for what does not.
 
 ---
 
@@ -40,16 +40,42 @@ of ten, not the whole run.
 
 ## Where this stands
 
-Being direct, because an earlier version of this README oversold it.
+Being direct, because an earlier version of this README oversold it and a later one undersold it.
 
-**Done:** a working Python orchestrator - 672 passing tests, 57-endpoint API, live config,
-Prometheus metrics, Next.js dashboard, credit ledger. Plus a full design and research pass
-(`docs/`).
+**It trains, distributed, on real hardware.** Qwen3-4B split across three GPUs on an office
+network - an RTX 5070 and two RTX 3060 laptops - as one group of three pipeline stages with four
+micro-batches:
 
-**Not done:** the distributed training itself. Today the Python code runs a whole model locally or
-proxies a whole job to one peer. `POST /shard`, which would execute a layer range, has zero
-callers. **The Rust worker does not exist yet.** That is the next thing, and it is most of the
-project.
+| | node-a (3060) | node-c (5070) | node-b (3060) |
+|---|---|---|---|
+| layers | [0:9], embedding | [9:27], middle | [27:36], head |
+| peak VRAM | 4441 MB | 6171 MB | 4175 MB |
+| per step | 5390 ms | 5362 ms | 5315 ms |
+| across the wire | 251.7 MB each way | 503.3 MB each way | 251.7 MB each way |
+
+Loss 1.000471 to 0.039341 over 24 steps, and the stages then upload 36, 72 and 36 LoRA tensors
+which the orchestrator merges into one PEFT-loadable adapter covering all 36 layers. The middle
+stage moved exactly twice the bytes of either end, because it has two boundaries and they have
+one, and the credits settled 1:1:2 against a 9:9:18 layer split. Write-up in
+[`docs/spikes/GOLDEN_RUN.md`](docs/spikes/GOLDEN_RUN.md).
+
+**Done:** the Rust supervisor (a 4.4 MB static binary, with `provision`, `doctor` and `agent`),
+the embedded Python trainer, the orchestrator (admission, planning, dispatch, progress, credits,
+SQLite persistence, phi-accrual failure detection and checkpoint-and-replace recovery), adapter
+export and merge, a Next.js dashboard, and 1084 tests.
+
+**Not done, and worth knowing before you rely on it:**
+
+- **LoRA only.** The base is frozen by design (D2). No full fine-tuning, no pre-training.
+- **No gradient checkpointing**, so a large micro-batch costs a lot of activation memory and the
+  planner will correctly refuse it.
+- **No authentication anywhere.** Bind the orchestrator to loopback unless the network is trusted.
+- **Recovery restarts a job with a replacement** rather than re-stitching the pipeline live.
+- **Llama-family architectures only.** Anything with a non-uniform block list needs work.
+- **Data loading is a placeholder.** `fixed_batches` synthesises tokens; there is no dataset
+  pipeline.
+- **DiLoCo between data-parallel groups is specified and not built.** Nothing all-reduces, so
+  today G is effectively 1.
 
 Honest timeline to the full goal (~100 devices, one-click install), solo and part-time:
 **12-18+ months.**

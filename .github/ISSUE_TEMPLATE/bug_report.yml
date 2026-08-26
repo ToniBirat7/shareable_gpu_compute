@@ -1,0 +1,43 @@
+name: Bug report
+description: Something behaves differently from how it is documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing: `dscp-worker doctor` checks the runtime, the GPU, the
+        wheel index and bitsandbytes, and exits non-zero when something is
+        blocking. Its output answers most of this form.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected instead
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The exact command, and the job you submitted if there was one.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `dscp-worker doctor`
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: pool
+    attributes:
+      label: The pool
+      description: GPUs, VRAM, how many machines, and how they reach each other.
+      placeholder: "2x RTX 3060 6 GB on Wi-Fi, 1x RTX 5070 12 GB wired, same subnet"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Orchestrator and worker. The trainer writes JSON to stdout and prose to stderr.
+      render: shell
