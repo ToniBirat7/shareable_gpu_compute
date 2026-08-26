@@ -60,6 +60,6 @@ dashboard/tsconfig.tsbuildinfo
 # Playwright MCP screenshots and snapshots
 .playwright-mcp/
 
-# playwright scratch
+# playwright scratch. Not *.png: docs may want diagrams.
 .playwright-mcp/
-*.png
+/jobs.png
