@@ -648,7 +648,9 @@ class Assignment:
 
 
 def _link_owners(
-    stages: list[Stage], reports: list[WorkerReport | None]
+    stages: list[Stage],
+    reports: list[WorkerReport | None],
+    links: dict[tuple[str, str], float] | None = None,
 ) -> list[tuple[int, int]]:
     """For each adjacent pair, which stage answers and on which port.
 
@@ -663,6 +665,7 @@ def _link_owners(
     bind one port twice. A group of P stages needs P-1 consecutive ports
     reachable on whichever machines answer.
     """
+    reach = links or {}
     owners: list[tuple[int, int]] = []
     for j in range(len(stages) - 1):
         upper, lower = reports[j], reports[j + 1]
@@ -671,6 +674,16 @@ def _link_owners(
         # With two lab machines or none, the upper stage answers, so the result
         # is deterministic rather than dependent on iteration order.
         listener = j if upper_is_lab or not lower_is_lab else j + 1
+        # Tier is a proxy for "has an address the other end can open a socket
+        # to". A measurement is that fact itself, so it wins when the two
+        # disagree: if nobody has ever reached the machine the tiers chose and
+        # somebody has reached the other one, the other one answers. Only ever
+        # swaps on positive evidence for the alternative and none for the
+        # preference, so an unmeasured pool behaves exactly as it did.
+        other = j + 1 if listener == j else j
+        chosen_id, other_id = stages[listener].node_id, stages[other].node_id
+        if (other_id, chosen_id) not in reach and (chosen_id, other_id) in reach:
+            listener = other
         owner = reports[listener]
         base = owner.port if owner is not None else 47600
         owners.append((listener, base + j))
@@ -700,7 +713,7 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
     for group in job.plan.groups:
         stages = list(group.stages)
         reports = [registry.report(s.node_id) for s in stages]
-        owners = _link_owners(stages, reports)
+        owners = _link_owners(stages, reports, registry.links())
         for i, stage in enumerate(stages):
             out.append(
                 Assignment(

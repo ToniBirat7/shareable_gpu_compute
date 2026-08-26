@@ -194,3 +194,22 @@ serving. The health check passes, and the symptom is code that will not take eff
 still reports the pre-change number. Kill by pid from `ss -ltnp` first. `pkill -f orchestrator.py`
 is worse than useless over ssh - the remote command string contains the pattern, so it matches
 its own shell and kills the restart it was about to run.
+
+## node-a and node-b can never be adjacent in a pipeline
+
+A->B is blocked outright, and B->A works only on 47600 while boundary `j` binds `base + j`. So
+B->A is unusable at any boundary past the first, and the pair has no usable direction in the
+general case. **node-c must be the middle stage**: it is the only machine every peer can dial.
+
+The planner now works this out for itself from measured links - `_order_by_link` minimises
+boundaries with no measurement in either direction, ahead of anchor placement and bandwidth, and
+`_link_owners` overrides the tier heuristic when nobody has been measured reaching the machine
+tier chose. Both act only on positive evidence, so an unmeasured pool behaves exactly as before.
+
+**`node-b -> node-a` is deliberately not recorded** even though it works. It works on 47600 only,
+and reachability is modelled per pair rather than per port, so recording it would let the solver
+place the pair at a boundary whose port that link cannot carry. Per-port reachability does not
+exist yet and this is the gap it would close.
+
+Record links with `POST /api/v1/workers/link` - `{"src", "dst", "mb_s"}`, directional, and it
+refuses a non-positive throughput because absence is not zero.

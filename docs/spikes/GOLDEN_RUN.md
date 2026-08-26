@@ -206,3 +206,78 @@ would not notice this; a three-machine test bed with one office VM notices immed
   largest lever left on model size.
 - The activation coefficients are fitted to **one architecture**. A block shaped differently will
   be mis-sized, and the failure mode is an OOM the planner did not predict.
+
+---
+
+# Three nodes, three GPUs, one pipeline
+
+2026-08-26, later. Node A's GPU came free, and the run went across all three machines.
+
+Job `691fcdd6f3c4`, Qwen3-4B at bfloat16, **1 group x 3 pipeline stages**, batch 2 x sequence
+256, **4 micro-batches**, 24 steps.
+
+| | node-a (RTX 3060) | node-c (RTX 5070) | node-b (RTX 3060) |
+|---|---|---|---|
+| stage | 0, holds embedding | 1, middle | 2, holds head |
+| layers | [0:9] | [9:27] | [27:36] |
+| planned | 4.91 GB | 6.73 GB | 3.68 GB |
+| peak VRAM | 4441 MB (-9.6%) | 6171 MB (-8.3%) | 4175 MB (+13.5%) |
+| per step | 5390 ms | 5362 ms | 5315 ms |
+| across the wire | 251.7 MB each way | **503.3 MB each way** | 251.7 MB each way |
+| adapter tensors | 36 | 72 | 36 |
+
+    loss 1.000471 -> 0.039341 over 24 steps
+    merged adapter 144 tensors, layers 0..35 contiguous
+    credits node-a 0.26789, node-c 0.53578, node-b 0.26789 - all verified
+
+Two numbers check the whole thing against itself. **The middle stage moved exactly twice the
+bytes of either end** - 503.3 against 251.7 - because it has two boundaries and they have one.
+And the credits came out 1:1:2 against a 9:9:18 layer split, which is the same ratio arriving by
+a completely different route. All three stages stayed within 75 ms of each other per step.
+
+## Reachability had to be modelled first
+
+The obvious plan - node-c, then node-b, then node-a - cannot be wired at all. Measured:
+
+| dials -> | node-a | node-b | node-c |
+|---|---|---|---|
+| **node-a** | - | blocked, every port | open |
+| **node-b** | open, **47600 only** | - | open |
+| **node-c** | blocked | blocked | - |
+
+**node-a and node-b can never be adjacent.** A->B is blocked outright, and B->A works only on
+47600 while boundary `j` binds `base + j`, so B->A is unusable at any boundary past the first.
+Node-c is the only machine every peer can dial, so node-c must be the middle stage - and nothing
+in the planner could express that. `_order_by_link` ranked by anchor placement and throughput, and
+`_link_owners` chose a listener by tier, which is a *proxy* for having a reachable address rather
+than the fact itself.
+
+Both now consult measured links, and both only ever act on positive evidence:
+
+- **Ordering** counts boundaries where neither peer has been measured reaching the other, and
+  minimises them ahead of anchor placement and ahead of bandwidth. A boundary nobody can open is
+  not a slow boundary, it is a stage hanging on connect forever.
+- **Link ownership** keeps the tier's choice unless nobody has been measured reaching it *and*
+  somebody has been measured reaching the other end. Then the other end answers.
+
+With nothing measured, every order and every listener comes out exactly as before, so this
+changed no plan that was already being made. With the two real links recorded -
+`node-a -> node-c` at 59.97 MB/s and `node-b -> node-c` at 53.91 - the solver put node-c in the
+middle on its own and handed it both boundaries, on 47600 and 47601, which is what the firewalls
+allow.
+
+`node-b -> node-a` is deliberately **not** recorded. It works, but only on 47600, and the planner
+models reachability per pair rather than per port. Recording it would let the solver put node-a
+and node-b adjacent at a boundary whose port that link cannot carry. Per-port reachability is the
+honest version of this and does not exist yet.
+
+## What the pool looked like
+
+Both other GPUs in the building were busy and were left alone: a Speech-to-Text service on
+node-a earlier in the day, and `nepali-v5` holding 2456 MB on node-c throughout this run. The
+plan above is against 9.26 GB of usable VRAM on the 5070, not its 11.85. Qwen3-4B at **float32**
+is 16.13 GB and was refused for exactly that reason - it needs the third of node-c that
+`nepali-v5` was using.
+
+All three machines were declared Tier 1, which is a **test-bed stand-in for three lab machines**.
+Without it D16 refuses the job outright, per the one-anchor result above.

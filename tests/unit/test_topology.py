@@ -408,3 +408,37 @@ def test_only_the_last_stage_pays_for_the_logits():
     bare = solve(peers, {}, uniform_model(12, 0.8), batch=1, seq_len=100)
     assert first.bytes_required == bare.groups[0].stages[0].bytes_required
     assert last.bytes_required - bare.groups[0].stages[-1].bytes_required == 2_000_000 * 100
+
+
+def test_two_peers_that_cannot_reach_each_other_are_never_put_side_by_side():
+    """A boundary nobody can open is not a slow boundary, it is a hung stage.
+
+    On the real pool node-a cannot reach node-b in either usable direction, so
+    every arrangement with them adjacent is dead however the tiers are labelled.
+    Only the anchor sits between them, and only measurement can say so: tier is
+    a proxy for having a reachable address, not the fact itself.
+    """
+    peers = [Peer("anchor", 1, 12.0, 30.0), Peer("x", 1, 6.0, 12.7), Peer("y", 1, 6.0, 12.7)]
+    # x and y each reach the anchor; nothing reaches x or y, and they never
+    # reach each other.
+    links = {("x", "anchor"): 20.0, ("y", "anchor"): 20.0}
+    model = uniform_model(9, 2.0)
+
+    stages = solve(peers, links, model).groups[0].stages
+
+    assert len(stages) == 3
+    assert stages[1].node_id == "anchor", [s.node_id for s in stages]
+
+
+def test_an_unmeasured_pool_orders_exactly_as_it_did_before():
+    """Absence of a measurement is not evidence of unreachability.
+
+    With nothing measured every arrangement scores the same on reachability and
+    the anchor-placement rule decides, so adding reachability changed no plan
+    that was already being made.
+    """
+    peers = [Peer("anchor", 1, 12.0, 30.0), Peer("lap_a", 2, 6.0, 12.7),
+             Peer("lap_b", 2, 6.0, 12.7)]
+    model = uniform_model(9, 2.0)
+
+    assert solve(peers, {}, model).groups[0].stages[1].node_id == "anchor"

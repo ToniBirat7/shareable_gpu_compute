@@ -365,8 +365,22 @@ def _order_by_link(
             if a.tier != TIER_LAB and b.tier != TIER_LAB
         )
 
+    def unconnectable(order: list[Peer]) -> int:
+        """Boundaries where neither peer has ever been measured reaching the other.
+
+        A measurement is proof a connection can be opened; its absence is not
+        proof of the opposite, which is why this only ranks orders and never
+        refuses one. With nothing measured every order scores the same and the
+        tier heuristic below decides, exactly as before.
+        """
+        return sum(
+            1 for a, b in zip(order, order[1:], strict=False)
+            if (a.node_id, b.node_id) not in links
+            and (b.node_id, a.node_id) not in links
+        )
+
     best_order: list[Peer] = []
-    best_key: tuple[int, float] | None = None
+    best_key: tuple[int, int, float] | None = None
     for start in members:
         remaining = [p for p in members if p is not start]
         order = [start]
@@ -376,7 +390,13 @@ def _order_by_link(
             min_hop = min(min_hop, bw(order[-1], nxt))
             order.append(nxt)
             remaining.remove(nxt)
-        key = (-volunteer_boundaries(order), min_hop)
+        # Reachability outranks anchor placement, which outranks throughput. A
+        # boundary between two peers that cannot open a socket is not a slow
+        # boundary, it is a stage hanging on connect forever, and no amount of
+        # bandwidth elsewhere makes up for it. On the real pool node-a and
+        # node-b cannot reach each other at all, so every arrangement with them
+        # adjacent is dead, however the tiers are labelled.
+        key = (-unconnectable(order), -volunteer_boundaries(order), min_hop)
         if best_key is None or key > best_key:
             best_key, best_order = key, order
     return best_order

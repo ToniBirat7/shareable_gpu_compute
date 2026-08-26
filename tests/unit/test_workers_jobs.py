@@ -469,3 +469,26 @@ def test_a_job_is_not_admitted_against_anchors_that_have_gone_quiet():
     q = JobQueue(reg)
     assert q.plan(q.submit("m", model()), now=30.0).state is JobState.PLANNED
     assert q.plan(q.submit("m", model()), now=300.0).state is JobState.REJECTED
+
+
+def test_the_machine_others_can_reach_answers_even_when_tier_says_otherwise():
+    """`_link_owners` picks by tier, which is a proxy for having a reachable
+    address. When a measurement contradicts the proxy, the measurement wins."""
+    from daemon.scheduler.jobs import _link_owners
+    from daemon.scheduler.topology import Stage
+
+    stages = [Stage("up", 0, 4, True, False, 1), Stage("down", 4, 8, False, True, 1)]
+    reports = [
+        WorkerReport(node_id="up", tier=1, vram_free_gb=8.0, host="10.0.0.1", port=47600),
+        WorkerReport(node_id="down", tier=1, vram_free_gb=8.0, host="10.0.0.2", port=47600),
+    ]
+
+    # Both Tier 1, so the upper stage answers and the lower dials it.
+    assert _link_owners(stages, reports, {})[0][0] == 0
+
+    # But nobody has ever reached "up", and "down" has been reached. Swap.
+    assert _link_owners(stages, reports, {("up", "down"): 20.0})[0][0] == 1
+
+    # Evidence for the tier's choice keeps it, even with evidence both ways.
+    both = {("up", "down"): 20.0, ("down", "up"): 20.0}
+    assert _link_owners(stages, reports, both)[0][0] == 0
