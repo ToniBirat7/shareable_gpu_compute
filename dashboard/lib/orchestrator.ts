@@ -3,7 +3,17 @@
 // Separate from the inference-era endpoints the daemon also serves. They are a
 // different surface on the same process and the two do not overlap at all.
 
-export const BASE = process.env.NEXT_PUBLIC_DAEMON_URL ?? "http://localhost:8000";
+// Same origin by default, proxied on to the orchestrator by the rewrite in
+// `next.config.mjs`. That rewrite reads DAEMON_URL when the server starts;
+// anything reached through NEXT_PUBLIC_* is inlined into the bundle when it is
+// *built*, so an absolute default bakes one orchestrator's address into the
+// build and a dashboard someone downloads can never be pointed at their own.
+// It also meant every page called an origin the browser had to be given CORS
+// for, and would have broken outright on https.
+//
+// The override stays for anyone who would rather talk to the orchestrator
+// directly, and is the only case that needs CORS.
+export const BASE = process.env.NEXT_PUBLIC_DAEMON_URL ?? "/api/daemon";
 export const V1 = `${BASE}/api/v1`;
 
 export const fetcher = (url: string) =>
