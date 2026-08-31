@@ -352,8 +352,191 @@ fn doctor() -> Diagnosis {
         ),
     }
 
+    // 5. Disk and the model cache (D15, #30). A machine that passes every
+    //    check above and has no room for weights is not ready - it is a machine
+    //    that will download 6.3 GB of 8.06 and stop, which is what node-b did.
+    let models = models_dir();
+    match disk_free_gb(&h) {
+        Some((free, total)) => {
+            let pct = 100.0 * free / total;
+            println!("  disk free        : {free:.1} GB of {total:.1} ({pct:.0}%)");
+            if pct < 10.0 {
+                println!(
+                    "  disk free        : LOW -> under the 10% floor the cache keeps clear.\n\
+                     \x20                     -> a fetch will evict, or refuse rather than fill it."
+                );
+            }
+        }
+        None => println!("  disk free        : unknown"),
+    }
+    if let Some(cap) = std::env::var("DSCP_MAX_CACHE_GB").ok().filter(|v| !v.is_empty()) {
+        println!("  model cache cap  : {cap} GB (DSCP_MAX_CACHE_GB)");
+    } else {
+        println!("  model cache cap  : none set -> DSCP_MAX_CACHE_GB caps it (D15)");
+    }
+
+    // 6. The weights themselves, against the manifest written when they were
+    //    fetched. Declaring READY with a truncated shard means the failure
+    //    surfaces minutes into a run, after every peer has already loaded.
+    match verify_models(&models) {
+        Ok(report) if report.is_empty() => println!("  model weights    : none cached"),
+        Ok(report) => {
+            for (name, checked, problems) in &report {
+                if !checked {
+                    // Every model on this pool arrived by hand, before there
+                    // was a fetcher to write a manifest. Saying "verified"
+                    // about a check that did not run is the false confidence
+                    // this whole probe exists to replace.
+                    println!("  model {name:<11}: present, unverified (no manifest)");
+                } else if problems.is_empty() {
+                    println!("  model {name:<11}: verified");
+                } else {
+                    println!("  model {name:<11}: DAMAGED -> {}", problems.join("; "));
+                    println!(
+                        "\x20                     -> re-fetch it; a truncated shard loads as \n\
+                         \x20                        the wrong model rather than failing."
+                    );
+                    ok = false;
+                }
+            }
+        }
+        Err(e) => println!("  model weights    : could not be checked ({e})"),
+    }
+
     println!("  verdict          : {}", if ok { "READY" } else { "BLOCKED" });
     Diagnosis { ok }
+}
+
+/// Fetch a base model into the cache, resumably and under D15's cap.
+///
+/// Through the embedded runtime, which is where the manifest, the hashing and
+/// the eviction live. The supervisor owns the lifecycle and hands the heavy
+/// lifting to Python - the same split as the trainer, and for the same reason:
+/// a second implementation of a hash check is a second thing to be wrong.
+///
+/// The repository id is the model name unless `DSCP_MODEL_REPO` says otherwise.
+/// A job names `Qwen3-4B`; the Hub calls it `Qwen/Qwen3-4B`, and the mapping is
+/// a deployment's business rather than a job's.
+fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), String> {
+    let py = python_path();
+    if !py.exists() {
+        return Err(format!("no runtime at {}; run `provision` first", py.display()));
+    }
+    let repo = std::env::var("DSCP_MODEL_REPO").unwrap_or_else(|_| model_name.to_string());
+    if !repo.contains('/') {
+        return Err(format!(
+            "cannot fetch {model_name}: it is not a Hugging Face repo id. Set \
+             DSCP_MODEL_REPO to one (e.g. Qwen/Qwen3-4B), or place the weights \
+             at {} yourself.",
+            model_dir.display()
+        ));
+    }
+    let root = model_dir.parent().unwrap_or(&models_dir()).to_path_buf();
+    let name = model_dir.file_name().map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| model_name.to_string());
+
+    let mut cmd = Command::new(&py);
+    cmd.arg("-m").arg("daemon.models.fetch")
+        .arg(&repo).arg(&root)
+        .arg("--name").arg(&name)
+        .env("PYTHONPATH", repo_root())
+        .current_dir(repo_root());
+    if let Ok(cap) = std::env::var("DSCP_MAX_CACHE_GB") {
+        cmd.arg("--cap-gb").arg(cap);
+    }
+    // Inherited, not captured: an 8 GB download is minutes of silence
+    // otherwise, and the one thing an operator wants during it is progress.
+    let status = cmd.status().map_err(|e| format!("cannot run the fetcher: {e}"))?;
+    if !status.success() {
+        return Err(format!("fetching {repo} failed; see the output above"));
+    }
+    Ok(())
+}
+
+/// Where cached base models live. One directory, so D15's cap means something.
+fn models_dir() -> PathBuf {
+    std::env::var("DSCP_MODEL_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join("models"))
+}
+
+/// Free and total gigabytes on the filesystem holding `path`.
+///
+/// `df` rather than a crate: this is one number, on three platforms, and a
+/// dependency for it would be a dependency a student has to install.
+fn disk_free_gb(path: &std::path::Path) -> Option<(f64, f64)> {
+    let out = Command::new("df").args(["-kP"]).arg(path).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let row = text.lines().nth(1)?;
+    let cols: Vec<&str> = row.split_whitespace().collect();
+    let total: f64 = cols.get(1)?.parse().ok()?;
+    let free: f64 = cols.get(3)?.parse().ok()?;
+    Some((free * 1024.0 / 1e9, total * 1024.0 / 1e9))
+}
+
+/// Check every cached model against the manifest stored beside it.
+///
+/// Through the embedded runtime, which is where the hashing and the manifest
+/// format live: duplicating either here would be a second implementation to
+/// keep in step, and the first sign of drift would be a worker calling good
+/// weights damaged.
+fn verify_models(
+    models: &std::path::Path,
+) -> Result<Vec<(String, bool, Vec<String>)>, String> {
+    if !models.exists() {
+        return Ok(Vec::new());
+    }
+    let py = python_path();
+    if !py.exists() {
+        return Err("no runtime; run `provision` first".into());
+    }
+    let mut out = Vec::new();
+    let entries = std::fs::read_dir(models).map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        // `checked` is reported separately from `problems`, because "no
+        // manifest to check against" and "checked and fine" are different
+        // answers and only one of them is reassuring.
+        let script = format!(
+            "import json,sys; sys.path.insert(0,{repo:?}); \
+             from pathlib import Path; from daemon.models import fetch; \
+             d=Path({dir:?}); m=fetch.stored_manifest(d); \
+             print(json.dumps({{'checked': bool(m), \
+                                'problems': fetch.verify(d,m) if m else []}}))",
+            repo = repo_root().to_string_lossy(),
+            dir = entry.path().to_string_lossy(),
+        );
+        let got = Command::new(&py).args(["-c", &script]).output();
+        let (checked, problems) = match got {
+            Ok(o) if o.status.success() => {
+                let v: serde_json::Value =
+                    serde_json::from_slice(&o.stdout).unwrap_or_default();
+                (
+                    v.get("checked").and_then(|c| c.as_bool()).unwrap_or(false),
+                    v.get("problems")
+                        .and_then(|p| p.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default(),
+                )
+            }
+            // The check could not run at all - no runtime, or an import that
+            // failed. Not the same as a clean bill of health, and not reported
+            // as one.
+            _ => (false, Vec::new()),
+        };
+        out.push((name, checked, problems));
+    }
+    Ok(out)
+}
+
+/// Where `daemon/` lives, for the embedded runtime to import.
+fn repo_root() -> PathBuf {
+    std::env::var("DSCP_REPO")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join("dscp_run"))
 }
 
 // ─────────────────────── provisioning ───────────────────────
@@ -712,10 +895,12 @@ fn launch_trainer(
         home().join("models").join(&a.model_name)
     });
     if !model_dir.exists() {
-        return Err(format!(
-            "no weights at {}. Set DSCP_MODEL_DIR, or fetch the model first.",
-            model_dir.display()
-        ));
+        // Fetch rather than refuse. D17 admits a new group by transferring the
+        // whole model to each of its nodes, and until now that was a person
+        // doing it by hand on every machine - the reason a job could be planned
+        // onto a laptop that had no way to run it.
+        eprintln!("  no weights at {}; fetching", model_dir.display());
+        fetch_model(&a.model_name, &model_dir)?;
     }
 
     let mut cmd = Command::new(&py);

@@ -391,6 +391,38 @@ authenticated at connect and then in the clear. No quota or rate limit on
 the table left open. And enrolment is one shared secret, so a worker that leaves
 with it can rejoin until it is rotated.
 
+## 10f. A worker fetches its own weights (#30, D15)
+
+**Fixed 2026-08-31.** `launch_trainer` errored with *"no weights at {}"* and the
+fetch was entirely manual, so a job could be planned onto a machine with no way
+to run it. D15's capped, LRU-evicted, visible cache did not exist at all.
+
+Resumable now: partial files are `.part` and continued with a `Range` header,
+which is what the three-GPU run needed when node-b stopped at 6.3 GB of 8.06 on
+the office uplink. The digest is taken over the finished file rather than the
+new part, because a resume is only correct if what is already there came from
+the same revision - concatenating two produces a file of the right length that
+loads and is wrong.
+
+**The hashes are not where the obvious answer says.**
+`model.safetensors.index.json` has none; it is a tensor-to-shard map and a
+`total_size`. The digests come from the Hub API's `lfs.sha256` and are stored in
+a `manifest.json` beside the weights. The index is kept as an independent second
+opinion on which shards must exist.
+
+D15 has both limits it needs: a cap a person agrees to, and a 10% disk floor,
+because a 40 GB cap on a machine with 12 GB free would honour the cap and fill
+the disk. Eviction is by last **use**, and if an empty cache still would not fit,
+nothing is deleted at all.
+
+`dscp-worker doctor` reports disk, cap and per-model integrity - and a model
+with no manifest reads **"present, unverified"** rather than "verified", because
+every model on this pool arrived by hand and claiming a check that did not run is
+the failure the probe exists to replace.
+
+**Still open:** no relay (D8, #34), so thirty laptops still pull from the Hub
+independently unless `DSCP_MODEL_MIRROR` points them somewhere closer.
+
 ## 11. Dead weight
 
 **Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,

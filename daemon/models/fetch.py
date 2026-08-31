@@ -1,0 +1,338 @@
+"""Fetching base weights: resumable, verified, and under a cap.
+
+D17 admits a new data-parallel group by transferring the whole model to each of
+its nodes. Qwen3-4B at bfloat16 is 8.05 GB, which is 146 s per node at the 55
+MB/s the pool measured - and the three-GPU run recorded node-b's download
+**stalling twice and stopping at 6.3 GB of 8.06** on the office uplink. There
+was no resume, so that is 6.3 GB thrown away and started again.
+
+**Resume, and what it costs to get wrong.** A partial file is written as
+`<name>.part` and continued with a `Range` header. That is only safe if the
+bytes already on disk are the *same* bytes the server would have sent, which is
+why the hash is computed over the whole file at the end rather than only over
+the new part: a resumed download that silently concatenated two different
+revisions would produce a file of exactly the right length that loads and is
+wrong, which is the failure this project cares about most.
+
+**Where the hashes come from, since the obvious answer is wrong.**
+`model.safetensors.index.json` has no hashes. It is a map from tensor name to
+shard file plus a `total_size`, and nothing else. The real digests come from the
+Hugging Face API, which reports `lfs.sha256` per file - weights are LFS objects
+and small JSON files are not, so the weights are hashed and a tokenizer config
+is checked by size. Both are written to `manifest.json` beside the weights, so a
+machine that has already downloaded can verify itself offline afterwards.
+
+The index is still used, as an independent second opinion: it says which shards
+must exist and what they come to, so a download that satisfies the manifest but
+not the index is missing a shard.
+
+**Not peer to peer.** INTELLECT-2 hit this wall and deliberately rejected
+peer-to-peer weight transfer, on the grounds that it exposes worker IPs and
+invites denial of service, using trusted relays instead - which is D8, and is
+unbuilt. This fetches from the Hub, which requires no peer to expose an address.
+`DSCP_MODEL_MIRROR` points the same logic at an internal mirror for a department
+that would rather not have thirty laptops pull the same 8 GB over its uplink.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from daemon.models.cache import CacheError, index_shards, make_room, touch
+from daemon.utils.logging import get_logger
+
+log = get_logger(__name__)
+
+HUB = "https://huggingface.co"
+MANIFEST = "manifest.json"
+
+# What a worker actually needs to load a model: weights, the index that says how
+# they fit together, the config the planner reads, and the tokeniser. Not the
+# whole repository, which routinely carries a second copy in another format.
+WANTED_SUFFIXES = (".safetensors", ".json", ".txt", ".model")
+SKIP_PREFIXES = ("onnx/", "openvino/", "coreml/", ".git")
+
+CHUNK = 1 << 20
+TIMEOUT_S = 60
+
+
+class FetchError(RuntimeError):
+    """The weights could not be obtained, or could not be trusted."""
+
+
+@dataclass(frozen=True)
+class File:
+    name: str
+    size: int
+    sha256: str = ""
+
+    @property
+    def verifiable(self) -> bool:
+        return bool(self.sha256)
+
+
+def base_url() -> str:
+    """The Hub, or a department mirror that speaks the same paths."""
+    return os.environ.get("DSCP_MODEL_MIRROR", HUB).rstrip("/")
+
+
+def _get(url: str, timeout: int = TIMEOUT_S) -> bytes:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
+            body: bytes = resp.read()
+            return body
+    except (urllib.error.URLError, OSError) as exc:
+        raise FetchError(f"cannot reach {url}: {exc}") from exc
+
+
+def manifest(repo: str) -> list[File]:
+    """What this repository contains, with digests where the Hub has them.
+
+    `?blobs=true` is what makes the digests appear at all: without it the API
+    lists filenames and nothing to check them against.
+    """
+    raw = _get(f"{base_url()}/api/models/{repo}?blobs=true")
+    try:
+        got = json.loads(raw)
+        siblings = got["siblings"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise FetchError(f"{repo}: the Hub's answer is not a model listing: {exc}") from exc
+
+    out: list[File] = []
+    for sib in siblings:
+        name = str(sib.get("rfilename", ""))
+        if not name.endswith(WANTED_SUFFIXES) or name.startswith(SKIP_PREFIXES):
+            continue
+        lfs = sib.get("lfs") or {}
+        out.append(File(
+            name=name,
+            size=int(lfs.get("size") or sib.get("size") or 0),
+            sha256=str(lfs.get("sha256", "")),
+        ))
+    if not any(f.name.endswith(".safetensors") for f in out):
+        raise FetchError(
+            f"{repo} publishes no safetensors weights. D1 chose safetensors over "
+            f"pickle deliberately: peers are other people's laptops, and "
+            f"`torch.save` invites a repository to influence deserialisation."
+        )
+    return sorted(out, key=lambda f: f.name)
+
+
+def _digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(CHUNK), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def verify(model_dir: Path, files: list[File]) -> list[str]:
+    """Which files are missing, short, or the wrong bytes. Empty means good.
+
+    Size first and hash second, because a size mismatch is the common case - a
+    truncated download - and hashing 8 GB to discover it is slow enough that
+    nobody would run the check.
+    """
+    problems: list[str] = []
+    for f in files:
+        path = model_dir / f.name
+        if not path.exists():
+            problems.append(f"{f.name}: missing")
+            continue
+        actual = path.stat().st_size
+        if f.size and actual != f.size:
+            problems.append(f"{f.name}: {actual} bytes, expected {f.size}")
+            continue
+        if f.verifiable and _digest(path) != f.sha256:
+            problems.append(f"{f.name}: contents do not match the published sha256")
+
+    # The index's own opinion, which came from the repository rather than from
+    # the API listing. A download that satisfies one and not the other is
+    # missing a shard, and the two disagreeing is worth knowing about.
+    shards, total = index_shards(model_dir)
+    for shard in sorted(shards):
+        if not (model_dir / shard).exists():
+            problems.append(f"{shard}: named by the weight index and not present")
+    if total:
+        on_disk = sum(
+            (model_dir / s).stat().st_size for s in shards if (model_dir / s).exists()
+        )
+        if on_disk != total:
+            problems.append(
+                f"shards total {on_disk} bytes, index says {total}"
+            )
+    return problems
+
+
+def _download(url: str, target: Path, expect: int, sha256: str) -> int:
+    """One file, resuming a `.part` if there is one. Returns bytes transferred.
+
+    The digest is taken over the finished file rather than over what this call
+    downloaded, because a resume is only correct if the bytes already there came
+    from the same revision. Concatenating two revisions produces a file of
+    exactly the right length that loads and is wrong.
+    """
+    part = target.with_suffix(target.suffix + ".part")
+    have = part.stat().st_size if part.exists() else 0
+    if expect and have > expect:
+        # Longer than the file is supposed to be: not a resume point.
+        part.unlink()
+        have = 0
+
+    request = urllib.request.Request(url)  # noqa: S310
+    if have:
+        request.add_header("Range", f"bytes={have}-")
+        log.info("resuming a download", file=target.name, have_bytes=have, want=expect)
+
+    moved = 0
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:  # noqa: S310
+            # A server that ignores the Range gives 200 and the whole file;
+            # appending it to what is already there would corrupt silently.
+            mode = "ab" if (have and resp.status == 206) else "wb"
+            if have and resp.status != 206:
+                log.warning("server ignored the range request; starting again",
+                            file=target.name, status=resp.status)
+                have = 0
+            part.parent.mkdir(parents=True, exist_ok=True)
+            with part.open(mode) as out:
+                for block in iter(lambda: resp.read(CHUNK), b""):
+                    out.write(block)
+                    moved += len(block)
+    except (urllib.error.URLError, OSError) as exc:
+        raise FetchError(f"{target.name}: transfer failed after {moved} bytes: {exc}") from exc
+
+    size = part.stat().st_size
+    if expect and size != expect:
+        raise FetchError(f"{target.name}: got {size} bytes, expected {expect}")
+    if sha256 and _digest(part) != sha256:
+        # Deleted, because leaving it means the next resume continues from bytes
+        # already known to be wrong.
+        part.unlink(missing_ok=True)
+        raise FetchError(
+            f"{target.name}: contents do not match the published sha256. The "
+            f"partial file has been removed so a retry starts clean."
+        )
+    part.replace(target)
+    return moved
+
+
+def fetch(
+    repo: str, root: Path, *, cap_gb: float = 0.0, name: str = "",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Ensure `repo` is present and correct under `root`. Returns what it did.
+
+    Idempotent: a model already there and verifying is not downloaded again,
+    which is what makes this safe to call before every job rather than once by
+    hand.
+    """
+    name = name or repo.split("/")[-1]
+    model_dir = root / name
+    files = manifest(repo)
+    needed = sum(f.size for f in files)
+
+    if not force:
+        problems = verify(model_dir, files)
+        if not problems:
+            touch(model_dir)
+            log.info("model already present and verified", model=name, files=len(files))
+            return {"model": name, "path": str(model_dir), "downloaded": 0,
+                    "files": len(files), "verified": True, "evicted": []}
+        log.info("model needs fetching", model=name, reasons=problems[:4],
+                 total=len(problems))
+
+    # Room before bytes: discovering the disk is full at 6.3 GB of 8.06 is how
+    # this issue was found in the first place.
+    already = sum(
+        (model_dir / f.name).stat().st_size
+        for f in files if (model_dir / f.name).exists()
+    )
+    evicted = make_room(root, max(needed - already, 0), cap_gb, keep=name)
+
+    moved = 0
+    for f in files:
+        target = model_dir / f.name
+        # Already right: the right length, and the right bytes where the Hub
+        # published a digest to check them against.
+        right_size = target.exists() and (not f.size or target.stat().st_size == f.size)
+        if right_size and (not f.verifiable or _digest(target) == f.sha256):
+            continue
+        url = f"{base_url()}/{repo}/resolve/main/{f.name}"
+        moved += _download(url, target, f.size, f.sha256)
+
+    (model_dir / MANIFEST).write_text(
+        json.dumps({"repo": repo, "files": [f.__dict__ for f in files]}, indent=2),
+        encoding="utf-8",
+    )
+    remaining = verify(model_dir, files)
+    if remaining:
+        raise FetchError(
+            f"{name} is still not right after fetching: {'; '.join(remaining[:4])}"
+        )
+    touch(model_dir)
+    log.info("model fetched", model=name, downloaded_gb=round(moved / 1e9, 2),
+             files=len(files), evicted=evicted)
+    return {"model": name, "path": str(model_dir), "downloaded": moved,
+            "files": len(files), "verified": True, "evicted": evicted}
+
+
+def stored_manifest(model_dir: Path) -> list[File]:
+    """The manifest written at fetch time, for verifying offline afterwards."""
+    path = model_dir / MANIFEST
+    if not path.exists():
+        return []
+    try:
+        got = json.loads(path.read_text(encoding="utf-8"))
+        return [File(**f) for f in got["files"]]
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise FetchError(f"{path} is not a usable manifest: {exc}") from exc
+
+
+def main() -> int:
+    """`python -m daemon.models.fetch <repo> <root> [--cap-gb N]`.
+
+    A module entry point rather than a subcommand of the daemon, because the
+    caller is the Rust supervisor: it owns provisioning and the lifecycle, and
+    this is the heavy lifting it hands to the embedded runtime - the same split
+    as the trainer.
+    """
+    import argparse
+
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("repo", help="Hugging Face repo id, e.g. Qwen/Qwen3-4B")
+    ap.add_argument("root", help="the model cache directory")
+    ap.add_argument("--name", default="", help="directory name; defaults to the repo's")
+    ap.add_argument("--cap-gb", type=float,
+                    default=float(os.environ.get("DSCP_MAX_CACHE_GB", "0") or 0))
+    ap.add_argument("--force", action="store_true", help="fetch even if it verifies")
+    ap.add_argument("--verify-only", action="store_true",
+                    help="check what is on disk against its stored manifest and exit")
+    args = ap.parse_args()
+
+    root = Path(args.root).expanduser()
+    try:
+        if args.verify_only:
+            name = args.name or args.repo.split("/")[-1]
+            files = stored_manifest(root / name) or manifest(args.repo)
+            problems = verify(root / name, files)
+            print(json.dumps({"model": name, "ok": not problems, "problems": problems}))
+            return 0 if not problems else 1
+        print(json.dumps(fetch(
+            args.repo, root, cap_gb=args.cap_gb, name=args.name, force=args.force,
+        )))
+    except (FetchError, CacheError) as exc:
+        print(json.dumps({"error": str(exc)}))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

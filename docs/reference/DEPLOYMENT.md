@@ -269,3 +269,77 @@ correct - the pool should not be promised a machine that went home.
 not anyone is logged in, because a job is sized against Tier 1 alone (D16).
 Both set `DSCP_ORCHESTRATOR` through `systemctl edit`, so an upgrade that replaces the unit does
 not take the address with it.
+
+
+## Model distribution and the cache (#30, D15)
+
+A worker fetches the weights it needs by itself.
+Until 2026-08-31 `launch_trainer` simply errored with *"no weights at {}. Set DSCP_MODEL_DIR, or
+fetch the model first"*, so a job could be planned onto a machine that had no way to run it, and
+every download was a person doing it by hand on every node.
+
+    DSCP_MAX_CACHE_GB=40           the cap D15 asks for; unset means uncapped
+    DSCP_MODEL_DIR=~/.dscp/models  where the cache lives
+    DSCP_MODEL_REPO=Qwen/Qwen3-4B  the Hub id, when the job's model name is not one
+    DSCP_MODEL_MIRROR=https://...  an internal mirror that speaks the same paths
+
+    python -m daemon.models.fetch <repo> <root> [--cap-gb N] [--verify-only]
+
+### Resume
+
+The three-GPU run recorded node-b's download **stalling twice and stopping at 6.3 GB of 8.06** on
+the office uplink, with no way to continue - that is 6.3 GB thrown away and started again.
+Partial files are now `<name>.part` and continued with a `Range` header.
+
+The digest is taken over the **finished file**, not over the part just downloaded. A resume is
+only correct if the bytes already on disk came from the same revision, and concatenating two
+revisions produces a file of exactly the right length that loads and is wrong.
+A file that fails its digest has its `.part` deleted, so a retry starts clean rather than
+resuming from bytes already known to be bad.
+
+### Where the hashes come from
+
+**`model.safetensors.index.json` has no hashes.** It is a map from tensor name to shard file plus
+a `total_size`, and nothing else - worth stating because it is the obvious place to look.
+
+The digests come from the Hub's API, which reports `lfs.sha256` per file: weights are LFS objects
+and small JSON files are not, so weights are hashed and a tokenizer config is checked by size.
+Both are written to `manifest.json` beside the weights, so a machine can verify itself offline
+afterwards.
+
+The index is still used, as a second opinion from a different source: it says which shards must
+exist and what they come to, so a download that satisfies the manifest but not the index is
+missing a shard.
+
+### The cap, and the floor
+
+Two limits, because they fail differently. The **cap** is the promise a person agrees to when they
+install a worker. The **floor** - 10% of the disk - is the safety net: a 40 GB cap on a machine
+with 12 GB free would honour the cap and fill the disk, and a full disk is not a slow laptop, it
+is a broken one.
+
+Eviction is by last **use**, not last download: a model fetched in September and used weekly is
+what the pool needs resident, and one fetched yesterday for a job that failed is not. Use is
+recorded when a stage loads weights.
+
+Nothing is deleted on a timer. Eviction happens when a fetch needs room, and if even an empty
+cache would not fit, **nothing is deleted at all** - deleting every model a machine has and then
+failing is strictly worse than failing first.
+
+### `dscp-worker doctor`
+
+Now reports free disk against the 10% floor, the cache cap, and every cached model checked against
+its stored manifest. A model with no manifest reads **"present, unverified"** rather than
+"verified": every model on this pool arrived by hand before there was a fetcher, and saying
+"verified" about a check that did not run is the false confidence the probe exists to replace.
+
+A damaged model blocks READY, because the alternative is discovering it minutes into a run after
+every peer has already loaded.
+
+### Not peer to peer
+
+INTELLECT-2 hit this exact wall and **deliberately rejected** peer-to-peer weight transfer: it
+exposes worker IPs and invites denial of service. They used trusted relays, which is D8 and is
+unbuilt. This fetches from the Hub, which requires no peer to expose an address, and
+`DSCP_MODEL_MIRROR` points the same logic at a department mirror for anyone who would rather not
+have thirty laptops pull the same 8 GB over one uplink.

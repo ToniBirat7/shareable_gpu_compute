@@ -571,6 +571,13 @@ def load_stage(
     """
     from transformers import AutoModelForCausalLM
 
+    # D15 evicts by last *use*, and this is the moment a model is used. Recorded
+    # before the load rather than after, so a model that takes a cold minute and
+    # then OOMs still counts as wanted - it was, or nothing would have asked.
+    from daemon.models.cache import touch
+
+    touch(model_dir)
+
     if dtype in TORCH_DTYPES:
         streamed = _load_stage_streaming(model_dir, device, start, end, dtype)
         if streamed is not None:
