@@ -277,3 +277,46 @@ all-reduces yet (#12), so two groups on the same data is waste rather than data 
 Only the **first stage** reads any of this. Since D12's amendment the labels travel forward with
 the activation, so dataset delivery is one machine's problem - the one the submitter's own node
 holds.
+
+
+## Held-out evaluation (#24)
+
+    POST /api/v1/jobs  {"eval_every": 5, "eval_batches": 4, "dataset": {...}, ...}
+
+`eval_every` is 0 by default, which is off. With a dataset attached and a non-zero value, the
+pipeline runs a **forward-only pass over the held-out split** every N steps and at the last step,
+and the last stage reports it:
+
+    {"event": "eval", "step": 19, "loss": 0.974, "batches": 4, "windows": 120}
+
+`GET /api/v1/jobs/{id}` returns it as `progress.eval_losses`, a separate series from
+`progress.losses`, and the dashboard draws both against one x-axis - dashed, because held-out
+points are measured every N steps and a solid line between them would imply a resolution they do
+not have.
+
+Separate because the only reason to have both is to compare them:
+
+    step | train  | held-out
+       4 | 0.8200 | 1.0340
+      19 | 0.1450 | 0.9740
+
+Training fell 0.675 and held-out fell 0.060. That is memorisation, it is the difference between a
+fine-tune worth shipping and one that is not, and it is invisible in either curve alone.
+
+### Why the pass is a fixed size
+
+**Every stage runs exactly `eval_batches` forwards, whatever the held-out set contains.**
+The stages agree on the shape of this pass the way they agree on the 1F1B schedule - by both
+computing it from the same arguments - and there is no message that could tell them otherwise.
+A stage that sent fewer because it happened to hold fewer windows would leave the stage after it
+blocked in `recv` for a frame nobody will send, and the dispatcher would eventually fail a job
+that was working. So a short held-out set is cycled rather than truncating the pass.
+
+For the same reason `eval_every` is a property of the **job** and not of a machine's environment,
+the schedule keys off the **relative** step rather than the absolute one (a replacement machine
+starts its loop at 0 whatever `--start-step` says), and the "no dataset means no evaluation"
+decision is made from `dataset` alone - which every stage is given - rather than from whether a
+particular stage found any held-out windows.
+
+Evaluation runs under `no_grad` with the model in `eval()`, so LoRA dropout is off: dropout during
+evaluation makes the number noisy in a way that has nothing to do with the model.

@@ -46,10 +46,16 @@ function Legend({ items }: { items: { label: string; color: string }[] }) {
  *  computes its own loss, so a single merged series would draw a zigzag between
  *  two curves that are both perfectly fine. */
 export function LossChart({
-  losses, height = 216,
-}: { losses: Record<string, LossCurve>; height?: number }) {
+  losses, evalLosses, height = 216,
+}: {
+  losses: Record<string, LossCurve>;
+  evalLosses?: Record<string, LossCurve>;
+  height?: number;
+}) {
   const groups = Object.keys(losses).sort();
   if (groups.length === 0) return null;
+
+  const evals = Object.keys(evalLosses ?? {}).sort();
 
   const rows: Record<number, Record<string, number>> = {};
   for (const g of groups) {
@@ -57,13 +63,33 @@ export function LossChart({
       (rows[p.step] ??= { step: p.step } as Record<string, number>)[`g${g}`] = p.loss;
     }
   }
+  // Drawn against the same x-axis on purpose. The two curves are only useful
+  // next to each other: a training loss falling while the held-out one flattens
+  // is memorisation, which is the difference between a fine-tune that worked
+  // and one a student should not ship.
+  for (const g of evals) {
+    for (const p of evalLosses![g].points) {
+      (rows[p.step] ??= { step: p.step } as Record<string, number>)[`e${g}`] = p.loss;
+    }
+  }
   const data = Object.values(rows).sort((a, b) => a.step - b.step);
   const stride = losses[groups[0]].stride;
 
   return (
     <div>
-      {groups.length > 1 && (
-        <Legend items={groups.map((g, i) => ({ label: `group ${g}`, color: CAT[i % CAT.length] }))} />
+      {(groups.length > 1 || evals.length > 0) && (
+        <Legend
+          items={[
+            ...groups.map((g, i) => ({
+              label: groups.length > 1 ? `group ${g} train` : "train",
+              color: CAT[i % CAT.length],
+            })),
+            ...evals.map((g, i) => ({
+              label: evals.length > 1 ? `group ${g} held out` : "held out",
+              color: CAT[(groups.length + i) % CAT.length],
+            })),
+          ]}
+        />
       )}
       <ResponsiveContainer width="100%" height={height}>
         <LineChart data={data} margin={{ top: 8, right: 10, bottom: 0, left: -14 }}>
@@ -94,6 +120,17 @@ export function LossChart({
             <Line
               key={g} type="monotone" dataKey={`g${g}`}
               stroke={CAT[i % CAT.length]} strokeWidth={1.6} dot={false}
+              isAnimationActive={false} connectNulls
+            />
+          ))}
+          {evals.map((g, i) => (
+            // Dashed and dotted: held-out points are measured every N steps, so
+            // a solid line between them would suggest a resolution they do not
+            // have.
+            <Line
+              key={`e${g}`} type="monotone" dataKey={`e${g}`}
+              stroke={CAT[(groups.length + i) % CAT.length]} strokeWidth={1.6}
+              strokeDasharray="4 3" dot={{ r: 2 }}
               isAnimationActive={false} connectNulls
             />
           ))}

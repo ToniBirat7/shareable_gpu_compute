@@ -183,6 +183,11 @@ class SubmitBody(BaseModel):
     # unreadable dataset is refused at submission rather than discovered by
     # three machines that have already loaded a model.
     dataset: dict[str, Any] | None = None
+    # Score the held-out set every N steps, and at the end. On the job because
+    # every stage runs the pass in lockstep: one that disagreed about when would
+    # block the pipeline on a frame nobody sends.
+    eval_every: int = Field(0, ge=0)
+    eval_batches: int = Field(4, ge=1, le=64)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -311,6 +316,8 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         # the stage's: a stage cannot know how many other groups exist.
         "dataset": json.loads(a.dataset) if a.dataset else None,
         "groups": a.groups,
+        "eval_every": a.eval_every,
+        "eval_batches": a.eval_batches,
         "microbatches": a.microbatches,
         # The planner sized the job at this sequence length; the trainer used to
         # run at its own default of 256 regardless, so the plan and the run
@@ -360,6 +367,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "dataset_privacy": job.dataset_privacy,
         "tier1_only": job.tier1_only,
         "dataset": json.loads(job.dataset) if job.dataset else None,
+        "eval_every": job.eval_every,
         "progress": job.progress.as_json(),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.
@@ -427,6 +435,8 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         dataset_privacy=body.dataset_privacy,
         tier1_only=body.tier1_only,
         dataset=json.dumps(spec.as_json()) if spec else "",
+        eval_every=body.eval_every,
+        eval_batches=body.eval_batches,
     )
     try:
         _jobs.plan(job)

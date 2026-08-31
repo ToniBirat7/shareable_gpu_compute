@@ -98,7 +98,14 @@ export interface Job {
   layers: number;
   restarts: number;
   resume_step: number;
-  progress: { stages: StageProgress[]; losses: Record<string, LossCurve> };
+  progress: {
+    stages: StageProgress[];
+    losses: Record<string, LossCurve>;
+    // Held out, and kept separate from the training curve. They are measured on
+    // different data at different frequencies, and the only reason to have both
+    // is to compare them.
+    eval_losses?: Record<string, LossCurve>;
+  };
   adapter: AdapterStatus;
   plan?: {
     groups: number;

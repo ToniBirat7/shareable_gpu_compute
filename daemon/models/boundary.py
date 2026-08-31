@@ -144,13 +144,31 @@ def _rotary(inner: Any, hidden: Any, position_ids: Any) -> tuple[Any, str]:
     )
 
 
+def embed(model: Any, input_ids: Any) -> Any:
+    """The input embedding, asked for rather than reached into.
+
+    `model.model.embed_tokens` is the Llama-family spelling and not a rule -
+    transformers records the real answer, so ask it. The same reasoning as
+    `find_final_norm`, and the same failure avoided: an architecture that names
+    or nests it differently should fail here, loudly, rather than deeper.
+    """
+    getter = getattr(model, "get_input_embeddings", None)
+    table = getter() if callable(getter) else None
+    if table is None:
+        raise EpilogueError(
+            f"{type(model).__name__} does not report an input embedding, so the "
+            f"first stage has nothing to turn token ids into an activation with"
+        )
+    return table(input_ids)
+
+
 def build_prologue(model: Any, input_ids: Any) -> tuple[Any, dict[str, Any], dict[str, str]]:
     """Embed the tokens, then build the same kwargs every other stage rebuilds.
 
     Only the stage holding layer 0 can run this, because only it owns the
     embedding table.
     """
-    hidden = model.model.embed_tokens(input_ids)
+    hidden = embed(model, input_ids)
     kwargs, how = boundary_kwargs(model, hidden)
     return hidden, kwargs, how
 

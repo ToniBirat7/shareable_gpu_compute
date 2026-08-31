@@ -118,6 +118,11 @@ class Job:
     # unchanged - every field this parsed itself would be a second place to keep
     # in step with `daemon/data/source.py`.
     dataset: str = ""
+    # How often to score the held-out set, and how many forwards that takes.
+    # On the job rather than on a machine, because every stage runs the pass in
+    # lockstep and one that disagreed would block the pipeline.
+    eval_every: int = 0
+    eval_batches: int = 4
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -207,9 +212,13 @@ class JobQueue:
                 dataset_privacy=row["dataset_privacy"],
                 tier1_only=bool(row["tier1_only"]),
                 dataset=row["dataset"],
+                eval_every=row["eval_every"],
+                eval_batches=row["eval_batches"],
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
-                progress=JobProgress.restore(rec["stages"], rec["losses"]),
+                progress=JobProgress.restore(
+                    rec["stages"], rec["losses"], rec.get("eval_losses")
+                ),
             )
             if job.state is JobState.RUNNING:
                 # A fresh grace period rather than a judgement. After a restart
@@ -283,6 +292,8 @@ class JobQueue:
         dataset_privacy: str = "public",
         tier1_only: bool = False,
         dataset: str = "",
+        eval_every: int = 0,
+        eval_batches: int = 4,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -299,6 +310,8 @@ class JobQueue:
             gradient_checkpointing=gradient_checkpointing,
             dataset_privacy=dataset_privacy,
             dataset=dataset,
+            eval_every=eval_every,
+            eval_batches=eval_batches,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
@@ -448,9 +461,10 @@ class JobQueue:
         # holding it. A re-plan replaces the stages; wiping the loss history
         # with them would make a recovered job look like a new one and lose the
         # only record that the first attempt happened.
-        losses = job.progress.losses
+        losses, evals = job.progress.losses, job.progress.eval_losses
         job.progress = JobProgress()
         job.progress.losses = losses
+        job.progress.eval_losses = evals
         for a in assignments_for_plan(job, self.registry):
             job.progress.track(a.node_id, a.group_id, a.stage_index)
         self._persist(job, progress=True)
@@ -896,6 +910,8 @@ class Assignment:
     # there are, which only the plan knows.
     groups: int = 1
     dataset: str = ""
+    eval_every: int = 0
+    eval_batches: int = 4
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -999,6 +1015,8 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     steps=job.steps,
                     groups=job.plan.num_groups if job.plan else 1,
                     dataset=job.dataset,
+                    eval_every=job.eval_every,
+                    eval_batches=job.eval_batches,
                     microbatches=job.microbatches,
                     batch=job.batch,
                     seq_len=job.seq_len,

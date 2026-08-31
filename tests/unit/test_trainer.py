@@ -630,3 +630,134 @@ def test_each_group_gets_a_different_shard(tmp_path, monkeypatch):
         return {w.ids for b in packed for w in b}
 
     assert not (batches_for(0) & batches_for(1)), "both groups trained the same windows"
+
+
+# ───────────────── evaluation, and agreeing on when ─────────────────
+
+
+def evargs(**kw):
+    base = {"eval_every": 5, "eval_batches": 4, "steps": 20}
+    base.update(kw)
+    return type("Args", (), base)()
+
+
+def test_every_stage_decides_to_evaluate_from_the_same_arguments():
+    """There is no message here. A stage that evaluated on different steps from
+    its peers would leave them blocked on a frame nobody sends."""
+    args = evargs()
+    due = [s for s in range(20) if trainer._eval_due(args, s)]
+    assert due == [4, 9, 14, 19]
+
+
+def test_the_last_step_always_evaluates():
+    """A run that never reports a held-out number produced an adapter nobody can
+    judge."""
+    assert trainer._eval_due(evargs(eval_every=7, steps=10), 9) is True
+
+
+def test_evaluation_is_off_when_it_is_not_asked_for():
+    assert not any(trainer._eval_due(evargs(eval_every=0), s) for s in range(20))
+    assert not any(trainer._eval_due(evargs(eval_batches=0), s) for s in range(20))
+
+
+def test_the_schedule_uses_the_relative_step_not_the_absolute_one():
+    """A replacement machine starts its loop at 0 whatever --start-step says, so
+    a stage keying off the absolute step would disagree with its peers."""
+    args = evargs(eval_every=5, steps=20)
+    # `_eval_due` is given the loop index, and there is no `start_step` in sight.
+    assert trainer._eval_due(args, 4) is True
+    assert "start_step" not in trainer._eval_due.__code__.co_names
+
+
+def test_evaluation_runs_without_gradients_and_restores_training_mode(model):
+    """Dropout during evaluation makes the number noisy in a way that has
+    nothing to do with the model."""
+    from daemon.data.corpus import Window
+
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8, dropout=0.5)
+    model.train()
+
+    seen = {}
+
+    def fake_run_layers(layers, hidden, kwargs, start, end, **kw):
+        seen["training"] = model.training
+        seen["grad"] = torch.is_grad_enabled()
+        return hidden
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(trainer, "run_layers", fake_run_layers)
+    monkey.setattr(trainer, "run_epilogue", lambda m, h: torch.randn(h.shape[0], h.shape[1], 16))
+    monkey.setattr(trainer, "boundary_kwargs", lambda m, h: ({}, {}))
+    try:
+        windows = [Window(ids=tuple(range(9)), labels=tuple(range(9)))] * 4
+        args = evargs(batch=2, layer_start=0, layer_end=1)
+        loss = trainer.evaluate(
+            args, model, model.layers, torch.device("cpu"), (None, None), windows,
+            first=True, last=True,
+        )
+    finally:
+        monkey.undo()
+
+    assert loss is not None and loss > 0
+    assert seen["training"] is False, "dropout was live during evaluation"
+    assert seen["grad"] is False, "evaluation built a graph it will never use"
+    assert model.training is True, "training mode was not restored"
+
+
+def test_only_the_last_stage_reports_a_number(model):
+    """It is the only one that sees logits."""
+    from daemon.data.corpus import Window
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(trainer, "run_layers", lambda *a, **k: a[1])
+    monkey.setattr(trainer, "boundary_kwargs", lambda m, h: ({}, {}))
+
+    class Sink:
+        def __init__(self):
+            self.sent = 0
+
+        def send_tensors(self, tensors):
+            self.sent += 1
+
+    down = Sink()
+    try:
+        windows = [Window(ids=tuple(range(9)), labels=tuple(range(9)))] * 4
+        args = evargs(batch=2, layer_start=0, layer_end=1)
+        loss = trainer.evaluate(
+            args, model, model.layers, torch.device("cpu"), (None, down), windows,
+            first=True, last=False,
+        )
+    finally:
+        monkey.undo()
+
+    assert loss is None
+    assert down.sent == args.eval_batches, "a middle stage sent the wrong count"
+
+
+def test_a_short_held_out_set_is_cycled_rather_than_shortening_the_pass(model):
+    """Truncating would leave the next stage blocked on a frame nobody sends."""
+    from daemon.data.corpus import Window
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(trainer, "run_layers", lambda *a, **k: a[1])
+    monkey.setattr(trainer, "boundary_kwargs", lambda m, h: ({}, {}))
+
+    class Sink:
+        def __init__(self):
+            self.sent = 0
+
+        def send_tensors(self, tensors):
+            self.sent += 1
+
+    down = Sink()
+    try:
+        one = [Window(ids=tuple(range(9)), labels=tuple(range(9)))]
+        args = evargs(batch=2, layer_start=0, layer_end=1, eval_batches=6)
+        trainer.evaluate(
+            args, model, model.layers, torch.device("cpu"), (None, down), one,
+            first=True, last=False,
+        )
+    finally:
+        monkey.undo()
+
+    assert down.sent == 6, "one held-out window shortened the pass"

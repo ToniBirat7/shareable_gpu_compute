@@ -51,6 +51,7 @@ sys.path.insert(0, str(REPO))
 
 from daemon.models.boundary import (  # noqa: E402
     boundary_kwargs,
+    embed,
     find_decoder_layers,
     run_epilogue,
     run_layers,
@@ -745,6 +746,76 @@ def _write_adapter(model: Any, args: Any, *, step: int, checkpoint: bool) -> Non
              error=f"{type(exc).__name__}: {exc}")
 
 
+def _eval_due(args, step: int) -> bool:
+    """Whether this step ends with an evaluation pass.
+
+    Computed from the **relative** step, not the absolute one, so every stage of
+    a resumed run agrees: a replacement machine starts its loop at 0 whatever
+    `--start-step` says, and a stage keying off the absolute step would evaluate
+    on different iterations from its peers and deadlock the pipeline.
+
+    The last step always evaluates when evaluation is on at all, because a run
+    that never reports a held-out number produced an adapter nobody can judge.
+    """
+    if not args.eval_every or not args.eval_batches:
+        return False
+    return (step + 1) % args.eval_every == 0 or step == args.steps - 1
+
+
+def evaluate(
+    args, model, layers, device: torch.device, links, windows, *, first: bool, last: bool
+) -> float | None:
+    """One forward-only pass over held-out data. Returns the loss, or None.
+
+    None on every stage but the last, which is the only one that sees logits.
+
+    **Every stage runs exactly `--eval-batches` forwards, whatever the held-out
+    set contains.** That is not a detail: the stages agree on the shape of this
+    pass the way they agree on the 1F1B schedule, by both computing it from the
+    same arguments, and there is no message that could tell them otherwise. If
+    stage 0 decided to send fewer because it happened to hold fewer windows, the
+    stage after it would block in `recv` for a frame nobody will send, and the
+    dispatcher would eventually fail a job that was working. So a short held-out
+    set is cycled rather than truncating the pass.
+
+    No `backward`, no optimiser step, and `eval()` for the duration - LoRA
+    dropout during evaluation would make the number noisy in a way that has
+    nothing to do with the model.
+    """
+    up, down = links
+    was_training = model.training
+    model.eval()
+    total, counted = 0.0, 0
+    try:
+        with torch.no_grad():
+            for i in range(args.eval_batches):
+                if first:
+                    batch = windows[(i * args.batch) % len(windows):][: args.batch]
+                    if len(batch) < args.batch:      # wrapped short; take from the top
+                        batch = (batch + windows)[: args.batch]
+                    ids, labels = _to_tensors(batch)
+                    x = embed(model, ids.to(device))
+                    labels = labels.to(device)
+                else:
+                    assert up is not None
+                    got = up.recv_tensors("h", "labels")
+                    x, labels = got["h"].to(device), got["labels"].to(device)
+                y = run_layers(
+                    layers, x, boundary_kwargs(model, x)[0],
+                    args.layer_start, args.layer_end,
+                )
+                if last:
+                    total += loss_fn(run_epilogue(model, y), labels).item()
+                    counted += 1
+                else:
+                    assert down is not None
+                    down.send_tensors({"h": y, "labels": labels})
+    finally:
+        if was_training:
+            model.train()
+    return total / counted if counted else None
+
+
 def train(args, device: torch.device) -> int:
     model_dir = Path(args.model_dir)
     model, layers, total_layers = load_stage(
@@ -785,6 +856,16 @@ def train(args, device: torch.device) -> int:
     # have meant shipping the dataset to two machines the moment it was not.
     # Now the labels travel with the activation, so data delivery is one stage's
     # problem: the one the submitter's own machine holds under D12.
+    # The smoke corpus has no split to hold out of, so evaluation is off for it.
+    # Decided **before** the `first` branch and from `args.dataset` alone, which
+    # every stage is given: a stage that turned evaluation off because *it*
+    # found no held-out windows would skip a pass its peers were still running,
+    # and they would block on a frame nobody sends. Every decision about the
+    # shape of the run has to be one every stage reaches independently.
+    if not args.dataset and args.eval_every:
+        note("no dataset: evaluation is skipped on the smoke corpus")
+        args.eval_every = 0
+
     # A `Window` carries its own labels, so a batch is a pair of tensors built
     # here rather than a slice of one big tensor. `fixed_batches` already
     # returns that shape, which is why the smoke-test path needs no branch below.
@@ -797,6 +878,15 @@ def train(args, device: torch.device) -> int:
                 args, model_dir, need, args.batch, args.seq
             )
             micro = [_to_tensors(b) for b in packed]
+            if not holdout and args.eval_every:
+                # Every stage reads `--eval-every` and will run the pass whatever
+                # this stage found, so refusing here would block the pipeline
+                # rather than skip the evaluation. Say what the number means
+                # instead: scored against training data, it measures memorisation.
+                note("no held-out windows: evaluation will score training data, "
+                     "which cannot tell overfitting from convergence. Raise "
+                     "`holdout` on the dataset spec.")
+                holdout = [w for b in packed for w in b]
         else:
             micro = fixed_batches(model_dir, need, args.batch, args.seq)
 
@@ -821,7 +911,7 @@ def train(args, device: torch.device) -> int:
     # fault. It did, once.
     with torch.no_grad():
         h = (
-            model.model.embed_tokens(torch.zeros(1, 8, dtype=torch.long, device=device))
+            embed(model, torch.zeros(1, 8, dtype=torch.long, device=device))
             if first
             else torch.zeros(1, 8, model.config.hidden_size, device=device,
                              dtype=compute_dtype)
@@ -862,7 +952,7 @@ def train(args, device: torch.device) -> int:
                 if first:
                     ids, labels = micro[step * args.microbatches + k]
                     ids, labels = ids.to(device), labels.to(device)
-                    x = model.model.embed_tokens(ids)
+                    x = embed(model, ids)
                 else:
                     assert up is not None
                     got = up.recv_tensors("h", "labels")
@@ -919,6 +1009,21 @@ def train(args, device: torch.device) -> int:
             losses.append(total / args.microbatches)
             record["loss"] = round(losses[-1], 6)
         emit(**record)
+
+        # Held out, so a student can tell a fine-tune that worked from one that
+        # memorised - which is the only question they actually have, and which
+        # the training loss alone cannot answer. Every stage takes this branch on
+        # the same steps because every stage computes it from the same
+        # arguments; there is no message here to disagree about.
+        if _eval_due(args, step):
+            value = evaluate(
+                args, model, layers, device, (up, down), holdout,
+                first=first, last=last,
+            )
+            if value is not None:
+                emit(event="eval", job_id=args.job_id, stage=args.stage_idx,
+                     step=absolute, loss=round(value, 6),
+                     batches=args.eval_batches, windows=len(holdout))
 
         # What turns a machine going away from the end of a job into the loss of
         # at most this many steps. Written during the run rather than only at the
@@ -1017,6 +1122,14 @@ def main() -> int:
                     help="resume from a checkpoint; only this stage's layers are read")
     ap.add_argument("--checkpoint-every", type=int, default=0, metavar="N",
                     help="also save every N steps, so a lost node costs N steps not the run")
+    ap.add_argument("--eval-every", type=int, default=0, metavar="N",
+                    help="score the held-out set every N steps, and at the end. "
+                         "0 disables it. Every stage must agree, so this comes "
+                         "from the job rather than from a machine's environment.")
+    ap.add_argument("--eval-batches", type=int, default=4,
+                    help="forward passes per evaluation. Fixed rather than derived "
+                         "from the held-out size, because a stage that sent fewer "
+                         "would block the one after it forever.")
     ap.add_argument("--dataset", default="",
                     help="the job's DatasetSpec as JSON. Empty runs the three-sentence "
                          "smoke corpus, which proves the pipeline and teaches nothing.")

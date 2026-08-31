@@ -106,6 +106,14 @@ pub struct Assignment {
     /// field parsed here would be a second place to keep in step.
     #[serde(default)]
     pub dataset: Option<serde_json::Value>,
+    /// How often to score the held-out set, and how many forwards that takes.
+    /// From the job, never from this machine: every stage runs the pass in
+    /// lockstep, and one that disagreed about when would leave the stage after
+    /// it blocked on a frame nobody sends.
+    #[serde(default)]
+    pub eval_every: u32,
+    #[serde(default = "default_eval_batches")]
+    pub eval_batches: u32,
     #[serde(default)]
     pub stage_index: u32,
     #[serde(default)]
@@ -148,6 +156,10 @@ fn no_resume() -> i64 {
 
 fn one_group() -> u32 {
     1
+}
+
+fn default_eval_batches() -> u32 {
+    4
 }
 
 // An orchestrator too old to send these still produces a runnable job: the same

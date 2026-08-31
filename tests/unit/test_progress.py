@@ -278,3 +278,65 @@ def test_resent_events_are_counted_out_rather_than_applied_twice():
     assert q.record_progress(job, node, batch) == 2
     assert q.record_progress(job, node, batch) == 0
     assert job.progress.stages[node].step == 1
+
+
+# ───────────────── held-out loss, kept apart from training ─────────────────
+
+
+def test_the_held_out_curve_is_a_separate_series():
+    """A training curve falling while this one flattens is memorisation, and
+    that is the whole question. One merged series would hide it."""
+    p = JobProgress()
+    p.track("n0", group_id=0, stage_index=0)
+
+    p.accept("n0", {"event": "step", "step": 9, "loss": 0.8})
+    p.accept("n0", {"event": "eval", "step": 9, "loss": 1.4})
+    p.accept("n0", {"event": "step", "step": 19, "loss": 0.4})
+    p.accept("n0", {"event": "eval", "step": 19, "loss": 1.5})
+
+    assert [pt for pt in p.losses[0].points] == [(9, 0.8), (19, 0.4)]
+    assert [pt for pt in p.eval_losses[0].points] == [(9, 1.4), (19, 1.5)]
+
+
+def test_an_evaluation_at_a_step_already_trained_is_still_recorded():
+    """The eval for step N arrives after the step event for N, so gating it on
+    `step > last_step` the way training events are gated would reject every one."""
+    p = JobProgress()
+    p.track("n0", group_id=0, stage_index=0)
+
+    assert p.accept("n0", {"event": "step", "step": 5, "loss": 0.9}) is True
+    assert p.accept("n0", {"event": "eval", "step": 5, "loss": 1.2}) is True
+    assert p.eval_losses[0].points == [(5, 1.2)]
+
+
+def test_an_evaluation_without_a_loss_changes_nothing():
+    p = JobProgress()
+    p.track("n0", group_id=0, stage_index=0)
+    assert p.accept("n0", {"event": "eval", "step": 3}) is False
+    assert not p.eval_losses
+
+
+def test_both_curves_survive_a_replan():
+    """A recovered job must not look like a new one, and the held-out curve is
+    the only record that the first attempt was learning."""
+    p = JobProgress()
+    p.track("n0", group_id=0, stage_index=0)
+    p.accept("n0", {"event": "step", "step": 4, "loss": 0.7})
+    p.accept("n0", {"event": "eval", "step": 4, "loss": 1.1})
+
+    restored = JobProgress.restore(
+        [], {0: p.losses[0].points}, {0: p.eval_losses[0].points}
+    )
+    assert restored.losses[0].points == [(4, 0.7)]
+    assert restored.eval_losses[0].points == [(4, 1.1)]
+
+
+def test_both_curves_appear_in_the_json():
+    p = JobProgress()
+    p.track("n0", group_id=0, stage_index=0)
+    p.accept("n0", {"event": "step", "step": 1, "loss": 0.5})
+    p.accept("n0", {"event": "eval", "step": 1, "loss": 0.9})
+
+    out = p.as_json()
+    assert out["losses"]["0"]["points"][0]["loss"] == 0.5
+    assert out["eval_losses"]["0"]["points"][0]["loss"] == 0.9

@@ -156,10 +156,17 @@ class JobProgress:
 
     stages: dict[str, StageProgress] = field(default_factory=dict)
     losses: dict[int, LossSeries] = field(default_factory=dict)
+    # Held-out loss, kept apart from the training curve rather than merged into
+    # it. They are measured on different data at different frequencies, and the
+    # only reason to have both is to compare them: a training curve falling
+    # while this one flattens is memorisation, and that is exactly the question
+    # a student has. One series would hide it.
+    eval_losses: dict[int, LossSeries] = field(default_factory=dict)
 
     @classmethod
     def restore(
-        cls, stages: list[dict[str, Any]], losses: dict[int, list[tuple[int, float]]]
+        cls, stages: list[dict[str, Any]], losses: dict[int, list[tuple[int, float]]],
+        eval_losses: dict[int, list[tuple[int, float]]] | None = None,
     ) -> JobProgress:
         """Rebuild from storage, as it was."""
         p = cls()
@@ -177,6 +184,9 @@ class JobProgress:
                 adapter_error=row["adapter_error"],
             )
         p.losses = {g: LossSeries.from_points(pts) for g, pts in losses.items()}
+        p.eval_losses = {
+            g: LossSeries.from_points(pts) for g, pts in (eval_losses or {}).items()
+        }
         return p
 
     def track(self, node_id: str, group_id: int, stage_index: int) -> StageProgress:
@@ -226,6 +236,15 @@ class JobProgress:
                 series = self.losses.setdefault(sp.group_id, LossSeries())
                 series.add(step, float(event["loss"]))
             return True
+        if kind == "eval":
+            step = int(event.get("step", -1))
+            if "loss" not in event:
+                return False
+            series = self.eval_losses.setdefault(sp.group_id, LossSeries())
+            # Not gated on `step > sp.step`, unlike the training events: the
+            # evaluation for step N arrives after the step event for N, so that
+            # test would reject every one of them.
+            return series.add(step, float(event["loss"]))
         if kind == "done":
             sp.state = "done"
             sp.steps = int(event["steps"]) if "steps" in event else None
@@ -280,4 +299,7 @@ class JobProgress:
                 self.stages.values(), key=lambda s: (s.group_id, s.stage_index)
             )],
             "losses": {str(g): s.as_json() for g, s in sorted(self.losses.items())},
+            "eval_losses": {
+                str(g): s.as_json() for g, s in sorted(self.eval_losses.items())
+            },
         }

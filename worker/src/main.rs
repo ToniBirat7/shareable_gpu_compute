@@ -761,7 +761,9 @@ fn launch_trainer(
         cmd.arg("--dataset").arg(spec.to_string())
             .arg("--dataset-dir").arg(&datasets)
             .arg("--group-id").arg(a.group_id.to_string())
-            .arg("--groups").arg(a.groups.to_string());
+            .arg("--groups").arg(a.groups.to_string())
+            .arg("--eval-every").arg(a.eval_every.to_string())
+            .arg("--eval-batches").arg(a.eval_batches.to_string());
     }
     if !a.dtype.is_empty() {
         cmd.arg("--dtype").arg(&a.dtype);

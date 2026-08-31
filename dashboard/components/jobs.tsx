@@ -509,7 +509,10 @@ export function JobDetail({ job }: { job: Job | undefined }) {
 
       <Card title="Loss" note={hasCurve ? undefined : "only the stage holding the head computes one"}>
         {hasCurve ? (
-          <LossChart losses={job.progress.losses} />
+          <LossChart
+            losses={job.progress.losses}
+            evalLosses={job.progress.eval_losses}
+          />
         ) : (
           <Empty
             title="No loss reported yet"

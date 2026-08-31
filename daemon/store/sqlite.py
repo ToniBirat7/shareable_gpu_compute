@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     dataset_privacy TEXT NOT NULL DEFAULT 'public',
     tier1_only INTEGER NOT NULL DEFAULT 0,
     dataset TEXT NOT NULL DEFAULT '',
+    eval_every INTEGER NOT NULL DEFAULT 0,
+    eval_batches INTEGER NOT NULL DEFAULT 4,
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -90,7 +92,13 @@ CREATE TABLE IF NOT EXISTS losses (
     group_id  INTEGER NOT NULL,
     step      INTEGER NOT NULL,
     loss      REAL NOT NULL,
-    PRIMARY KEY (job_id, group_id, step)
+    -- Which curve. Held-out loss is a separate series from training loss: they
+    -- are measured on different data at different frequencies, and the only
+    -- reason to keep both is to compare them - a training curve falling while
+    -- the held-out one flattens is memorisation. One column rather than a second
+    -- table, because they are the same shape and every query wants both.
+    kind      TEXT NOT NULL DEFAULT 'train',
+    PRIMARY KEY (job_id, group_id, step, kind)
 );
 
 CREATE TABLE IF NOT EXISTS credits (
@@ -260,6 +268,9 @@ class Store:
         ("jobs", "dataset_privacy", "TEXT NOT NULL DEFAULT 'public'"),
         ("jobs", "tier1_only", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "dataset", "TEXT NOT NULL DEFAULT ''"),
+        ("jobs", "eval_every", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "eval_batches", "INTEGER NOT NULL DEFAULT 4"),
+        ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
     )
 
     def _migrate(self) -> list[str]:
@@ -309,9 +320,9 @@ class Store:
                 INSERT INTO jobs (job_id, model_name, dtype, seq_len, submitter_id,
                                   pinned_first_k, steps, microbatches, batch,
                                   gradient_checkpointing, dataset_privacy, tier1_only,
-                                  dataset, state,
+                                  dataset, eval_every, eval_batches, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -321,7 +332,8 @@ class Store:
                     job.job_id, job.model_name, job.dtype, job.seq_len,
                     job.submitter_id, job.pinned_first_k, job.steps, job.microbatches,
                     job.batch, int(job.gradient_checkpointing),
-                    job.dataset_privacy, int(job.tier1_only), job.dataset, str(job.state),
+                    job.dataset_privacy, int(job.tier1_only), job.dataset,
+                    job.eval_every, job.eval_batches, str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),
@@ -360,22 +372,25 @@ class Store:
                         s.adapter_tensors, s.adapter_bytes, s.adapter_error,
                     ),
                 )
-            for gid, series in job.progress.losses.items():
-                self._db.executemany(
-                    "INSERT OR REPLACE INTO losses (job_id, group_id, step, loss) "
-                    "VALUES (?,?,?,?)",
-                    [(job.job_id, gid, step, loss) for step, loss in series.points],
-                )
-                # Drop what the live series has since thinned away. Without this
-                # the table grows past the curve and becomes the one place that
-                # disagrees with the chart everyone is reading: a 4000-step run
-                # stored 1250 rows for a curve of 500.
-                if series.stride > 1:
-                    self._db.execute(
-                        "DELETE FROM losses WHERE job_id = ? AND group_id = ? "
-                        "AND step % ? != 0",
-                        (job.job_id, gid, series.stride),
+            curves = [("train", job.progress.losses), ("eval", job.progress.eval_losses)]
+            for kind, series_by_group in curves:
+                for gid, series in series_by_group.items():
+                    self._db.executemany(
+                        "INSERT OR REPLACE INTO losses "
+                        "(job_id, group_id, step, loss, kind) VALUES (?,?,?,?,?)",
+                        [(job.job_id, gid, step, loss, kind)
+                         for step, loss in series.points],
                     )
+                    # Drop what the live series has since thinned away. Without
+                    # this the table grows past the curve and becomes the one
+                    # place that disagrees with the chart everyone is reading: a
+                    # 4000-step run stored 1250 rows for a curve of 500.
+                    if series.stride > 1:
+                        self._db.execute(
+                            "DELETE FROM losses WHERE job_id = ? AND group_id = ? "
+                            "AND kind = ? AND step % ? != 0",
+                            (job.job_id, gid, kind, series.stride),
+                        )
             self._db.commit()
 
     def load_jobs(self) -> list[dict[str, Any]]:
@@ -391,8 +406,10 @@ class Store:
         for r in stages:
             by_job_stages.setdefault(r["job_id"], []).append(r)
         by_job_losses: dict[str, dict[int, list[tuple[int, float]]]] = {}
+        by_job_evals: dict[str, dict[int, list[tuple[int, float]]]] = {}
         for r in losses:
-            by_job_losses.setdefault(r["job_id"], {}).setdefault(
+            target = by_job_evals if r["kind"] == "eval" else by_job_losses
+            target.setdefault(r["job_id"], {}).setdefault(
                 r["group_id"], []
             ).append((r["step"], r["loss"]))
 
@@ -404,6 +421,7 @@ class Store:
                 "warnings": tuple(json.loads(j["warnings"])),
                 "stages": [dict(s) for s in by_job_stages.get(j["job_id"], [])],
                 "losses": by_job_losses.get(j["job_id"], {}),
+                "eval_losses": by_job_evals.get(j["job_id"], {}),
             }
             for j in jobs
         ]
