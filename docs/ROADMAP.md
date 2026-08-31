@@ -1,6 +1,7 @@
-# Roadmap: five milestones, and the four decisions blocking them
+# Roadmap: five milestones, and the four decisions that were blocking them
 
-Written 2026-08-30, after v0.2.0 closed.
+Written 2026-08-30, after v0.2.0 closed. **All four decisions were answered the same day**; each
+section below records what was chosen and what it costs.
 The issue tracker is the authority on individual work; this says **why the milestones are in this
 order** and **what cannot start until someone decides something.**
 
@@ -105,11 +106,24 @@ in the decision and nowhere else.
 So the dataset pipeline cannot be designed until it is settled how data reaches the loss.
 Building it first would mean building a privacy violation and calling it a feature.
 
-## The four decisions
+## The four decisions, and what was chosen
 
 ### Decision 1 - how does the loss see the labels? (#20, P0)
 
-Whichever is chosen, D12's text and the comment in `trainer.py` both have to change to say so.
+**Chosen: send labels forward with the activation, and build `--tier1-only`.**
+D12 is amended (see its *Revised 2026-08-30* section) and the comment in `trainer.py` has to
+change with it.
+
+The label tensor is `batch x seq` int64, about 5 KB against a 2.62 MB activation, so it costs
+nothing to move. What it buys is that the exposure is **explicit rather than accidental**: the code
+will say the last stage receives the submitter's text, instead of a comment claiming it does not.
+
+`--tier1-only` stops being an assumption and becomes load-bearing - it is now the *only* mechanism
+protecting a private dataset, so `--dataset-privacy` must refuse a non-public dataset on a pool
+containing Tier 2 unless it is set.
+
+Ringing the pipeline was rejected on cost: a boundary hop on every step forever, to defend a
+mechanism D12's own text calls defence in depth that must not be overstated.
 
 | | option | cost | keeps D12 as written |
 |---|---|---|---|
@@ -128,6 +142,14 @@ alone, and no single safe depth across architectures."*
 
 ### Decision 2 - where does the data come from? (#19, P0)
 
+**Chosen: both - a named Hugging Face dataset each worker streams, and a file the submitter
+uploads that the orchestrator stores and serves.**
+
+Both, because they fail in opposite directions. Streaming is the only thing that works for 40 GB
+of ids, and it needs every worker to reach the internet, which a lab machine behind a proxy may
+not. Upload is bounded and offline and puts student data on the orchestrator at rest, which
+Decision 1 now has an opinion about: an uploaded private dataset implies `--tier1-only`.
+
 Independent of Decision 1 and needed at the same time.
 A dataset has to be named, fetched, sharded per group, and shuffled.
 The question is whether a job names a Hugging Face dataset that each worker streams, or uploads
@@ -139,6 +161,15 @@ An upload path is bounded and offline but means the orchestrator holds student d
 Decision 1 has opinions about.
 
 ### Decision 3 - what does G>1 do until DiLoCo exists? (#12, P0, blocks v0.2.0)
+
+**Chosen: make `merge` group-aware.** Assemble the adapter from one group and record the others as
+redundant, rather than refusing the set.
+
+It wastes G-1 groups of compute, which is real, and it keeps D16's promise that volunteers get
+used once a job is anchored - the promise clamping to one group breaks. Every job produces an
+artefact and stays recoverable, and the waste disappears rather than the code when DiLoCo (#31)
+lands. The redundancy must be **reported**, not silent: a job burning four groups to produce one
+adapter should say so on the dashboard and in the audit channel.
 
 Reproduced: four Tier 1 machines and a model that fits one card gives four groups of one stage,
 with no warning. Nothing all-reduces - DiLoCo is specified in D6 and unbuilt - so the groups
@@ -155,8 +186,12 @@ Silently producing an unassemblable plan is worse than all three.
 
 ### Decision 4 - is all-linear LoRA the default? (#21, P0)
 
-Not a blocker, but it changes the planner's arithmetic, so it is better settled before the fitted
-memory model is trusted further.
+**Chosen: yes - all-linear by default, with targets discovered by module type rather than literal
+attribute name.**
+
+This changes the planner's arithmetic: more adapters means more retained activations, so the
+fitted memory model has to be re-checked against a real run before it is trusted again. That
+re-check is part of the work, not a follow-up.
 
 QLoRA's own conclusion is that *"LoRA on all linear transformer block layers is required to match
 full finetuning performance"*, and that adapter **count** matters more than rank.

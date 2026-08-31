@@ -198,6 +198,44 @@ layers with sharp transitions not predicted by depth alone, and there is no sing
 across architectures**. Treat first-*k* as defence in depth. Measure per base model before
 claiming any specific *k* is safe.
 
+### Revised 2026-08-30: first-*k* never covered the labels
+
+The mechanism above was written for the activation stream and is silent about the one thing that
+carries the data in plaintext.
+
+For a causal LM the labels are the input ids shifted by one, so **the labels are the raw text**.
+Only the last stage computes the loss, and first-*k* pins the submitter to the **first** layers.
+So the decision as originally written defends the submitter's data against reconstruction from
+activations while handing the same data to the last stage in the clear, and nothing in the
+three-layer mechanism covers it.
+
+This was invisible for as long as it was untestable: every job so far trained on a hardcoded
+public string, so no labels of consequence ever moved. It would have become true the first time a
+real dataset was attached.
+
+**Decided: labels travel forward with the activation, and `--tier1-only` is the answer for private
+data.** A `batch x seq` int64 label tensor is about 5 KB against a 2.62 MB activation, so this
+costs nothing in bandwidth. What it buys is that the exposure is **explicit rather than
+accidental**: the code says the last stage receives the submitter's text, instead of a comment
+claiming it does not.
+
+Rejected: **closing the pipeline into a ring**, putting the head and loss on stage 0 beside the
+embedding. It is the only option that preserves first-*k* as written, and tied embeddings already
+half-colocate the weights, so it is less exotic than it sounds. Rejected because it adds a boundary
+hop to every step for the life of the project in order to defend a mechanism this decision's own
+text calls defence in depth that must not be overstated - and which the literature says has no
+single safe depth anyway. Paying a permanent per-step cost for a defence we decline to make a
+claim about is the wrong trade.
+
+Rejected: **both ends reading the same shard**. Cheapest to build, identical exposure, and it
+leaves the leak undocumented. Being explicit is the entire value of the chosen option.
+
+**Consequences.** `--tier1-only` stops being a thing this decision assumes and becomes a thing
+that must exist: it is now the *only* mechanism that protects a private dataset, so it is
+load-bearing rather than an extra. The `--dataset-privacy` flag must refuse a non-public dataset
+on a pool that includes Tier 2 unless `--tier1-only` is set. And first-*k* must be described as
+what it is - a defence against activation reconstruction, and not a data-locality guarantee.
+
 ---
 
 ## D13. Phi-accrual failure detection, and optimise recovery over detection
