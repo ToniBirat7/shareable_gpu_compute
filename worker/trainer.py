@@ -53,6 +53,7 @@ from daemon.models.boundary import (  # noqa: E402
     boundary_kwargs,
     embed,
     find_decoder_layers,
+    recompute_mlp,
     run_epilogue,
     run_layers,
 )
@@ -787,6 +788,56 @@ def loss_fn(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
     )
 
 
+def chunked_loss(
+    model: Any, hidden: torch.Tensor, labels: torch.Tensor, chunk: int
+) -> torch.Tensor:
+    """Cross-entropy without ever holding the whole logits tensor.
+
+    Logits are `tokens x vocab` and they are the largest single tensor in the
+    run: Spike 9 measured 12 bytes per vocab entry per token, which on Qwen3-4B
+    is 1.8 MB per token against 0.15 for a whole decoder layer. At 4096 tokens
+    that is 7.5 GB on the last stage alone, and it is the fixed cost that makes
+    the last stage non-interchangeable with the first - which is what constrains
+    the solver's choice of ends.
+
+    So the head runs over slices of the sequence, and each slice is
+    `checkpoint`ed: its logits are freed as soon as its loss is a scalar and
+    recomputed in backward. Peak holds one chunk's worth instead of all of it.
+
+    Not Cut Cross-Entropy, which fuses the matmul and the log-sum-exp into one
+    kernel and reports far more. This is plain PyTorch, needs no new dependency
+    on a pool where a student's laptop has to install it, and attacks the same
+    term. The exact loss is unchanged: a mean over chunks weighted by how many
+    positions each actually scored, which is not the same as a mean of means
+    when the last chunk is short or a chunk is entirely `IGNORE_INDEX`.
+    """
+    from daemon.data.corpus import IGNORE_INDEX
+
+    if chunk <= 0 or hidden.shape[1] <= chunk:
+        return loss_fn(run_epilogue(model, hidden), labels)
+
+    def one(h: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        return nn.functional.cross_entropy(
+            run_epilogue(model, h).float().reshape(-1, model.config.vocab_size),
+            y.reshape(-1),
+            reduction="sum",
+        )
+
+    from torch.utils.checkpoint import checkpoint
+
+    total = hidden.new_zeros((), dtype=torch.float32)
+    scored = int((labels != IGNORE_INDEX).sum())
+    if scored == 0:
+        # Every position ignored. Summing to zero and dividing would be a silent
+        # zero loss for a batch that taught nothing; the unchunked path returns
+        # NaN here, and the two must agree.
+        return loss_fn(run_epilogue(model, hidden), labels)
+
+    for h, y in zip(hidden.split(chunk, dim=1), labels.split(chunk, dim=1), strict=True):
+        total = total + checkpoint(one, h, y, use_reentrant=False)
+    return total / scored
+
+
 def vram_mb(device: torch.device) -> float:
     return torch.cuda.max_memory_allocated() / 1e6 if device.type == "cuda" else 0.0
 
@@ -922,7 +973,7 @@ def evaluate(
                     args.layer_start, args.layer_end,
                 )
                 if last:
-                    total += loss_fn(run_epilogue(model, y), labels).item()
+                    total += chunked_loss(model, y, labels, args.loss_chunk).item()
                     counted += 1
                 else:
                     assert down is not None
@@ -946,6 +997,12 @@ def train(args, device: torch.device) -> int:
         layers, range(args.layer_start, args.layer_end), args.lora_rank,
         args.lora_alpha, compute_dtype, mode=args.lora_mode, dropout=args.lora_dropout,
     )
+    # After the adapters, so the recomputed region contains them: an MLP wrapped
+    # before `apply_lora` would recompute the base projections and store the
+    # adapter ones, which is the worst of both.
+    if args.recompute == "mlp":
+        n = recompute_mlp(layers, args.layer_start, args.layer_end)
+        note(f"recomputing the MLP of {n} block(s); attention stays resident")
     # Reported rather than assumed: which projections were adapted depends on
     # the architecture, so the only honest answer comes from asking a block
     # after the fact. This is what the adapter event carries.
@@ -1023,6 +1080,7 @@ def train(args, device: torch.device) -> int:
         trainable_params=sum(p.numel() for p in trainable), dtype=args.dtype,
         schedule=[str(o) for o in sched], device=str(device),
         attention=pin_attention(model), lora_mode=args.lora_mode,
+        recompute=args.recompute,
         dataset=args.dataset and json.loads(args.dataset).get("source") or "smoke-corpus",
         holdout_windows=len(holdout),
         # Said once here rather than repeated on every step. The orchestrator
@@ -1088,10 +1146,10 @@ def train(args, device: torch.device) -> int:
                     held_in[k] = x
                 y = run_layers(
                     layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end,
-                    recompute=args.gradient_checkpointing,
+                    recompute=args.recompute == "block",
                 )
                 if last:
-                    loss = loss_fn(run_epilogue(model, y), labels)
+                    loss = chunked_loss(model, y, labels, args.loss_chunk)
                     held_loss[k] = loss
                     total += loss.item()
                 else:
@@ -1213,10 +1271,21 @@ def main() -> int:
     ap.add_argument("--downstream-dial", default=None, metavar="HOST:PORT")
     ap.add_argument("--steps", type=int, default=24)
     ap.add_argument("--microbatches", "-m", type=int, default=1)
+    ap.add_argument("--loss-chunk", type=int, default=0, metavar="N",
+                    help="run the head over N positions at a time, freeing each "
+                         "chunk's logits before the next. 0 keeps the whole tensor, "
+                         "which on Qwen3-4B is 1.8 MB per token - the largest single "
+                         "tensor in the run and the reason the last stage is not "
+                         "interchangeable with the first.")
+    ap.add_argument("--recompute", default="none", choices=("none", "mlp", "block"),
+                    help="what to recompute in backward instead of storing. `block` is "
+                         "the whole decoder layer - about a thirtieth of the activation "
+                         "memory for about 50%% more compute. `mlp` recomputes only the "
+                         "feed-forward half, which is 63-74%% of the stored activation "
+                         "on the models measured, for the cheaper half of the compute.")
     ap.add_argument("--gradient-checkpointing", action="store_true",
-                    help="recompute each block in backward instead of keeping its "
-                         "activations: about a thirtieth of the memory for about "
-                         "50% more compute")
+                    help="deprecated spelling of `--recompute block`, kept because the "
+                         "orchestrator field is still called this")
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--seq", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -1274,6 +1343,11 @@ def main() -> int:
     ap.add_argument("--start-step", type=int, default=0,
                     help="the step this run resumes at, so the loss curve continues")
     args = ap.parse_args()
+
+    # One spelling from here on. The flag predates the mode and the orchestrator
+    # still sends the boolean, so it is folded in rather than removed.
+    if args.gradient_checkpointing and args.recompute == "none":
+        args.recompute = "block"
 
     if args.upstream_listen and args.upstream_dial:
         raise SystemExit("an upstream link is either answered or dialled, not both")

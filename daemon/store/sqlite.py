@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     dataset TEXT NOT NULL DEFAULT '',
     eval_every INTEGER NOT NULL DEFAULT 0,
     eval_batches INTEGER NOT NULL DEFAULT 4,
+    recompute TEXT NOT NULL DEFAULT 'none',
+    loss_chunk INTEGER NOT NULL DEFAULT 0,
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -279,6 +281,8 @@ class Store:
         ("jobs", "dataset", "TEXT NOT NULL DEFAULT ''"),
         ("jobs", "eval_every", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "eval_batches", "INTEGER NOT NULL DEFAULT 4"),
+        ("jobs", "recompute", "TEXT NOT NULL DEFAULT 'none'"),
+        ("jobs", "loss_chunk", "INTEGER NOT NULL DEFAULT 0"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
@@ -331,9 +335,10 @@ class Store:
                 INSERT INTO jobs (job_id, model_name, dtype, seq_len, submitter_id,
                                   pinned_first_k, steps, microbatches, batch,
                                   gradient_checkpointing, dataset_privacy, tier1_only,
-                                  dataset, eval_every, eval_batches, state,
+                                  dataset, eval_every, eval_batches,
+                                  recompute, loss_chunk, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -344,7 +349,8 @@ class Store:
                     job.submitter_id, job.pinned_first_k, job.steps, job.microbatches,
                     job.batch, int(job.gradient_checkpointing),
                     job.dataset_privacy, int(job.tier1_only), job.dataset,
-                    job.eval_every, job.eval_batches, str(job.state),
+                    job.eval_every, job.eval_batches,
+                    job.recompute, job.loss_chunk, str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),

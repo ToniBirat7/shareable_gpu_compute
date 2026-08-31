@@ -58,14 +58,34 @@ class Block(nn.Module):
         self.mlp = Mlp(dim)
 
 
+class Trunk(nn.Module):
+    """The decoder trunk `find_base_model` and `find_final_norm` look for.
+
+    Holds the *same* ModuleList object the model registers, so `named_modules`
+    still reports blocks as `layers.N...` - the adapter key assertions below are
+    about DSCP's convention, not about mirroring transformers' nesting.
+    """
+
+    def __init__(self, layers: nn.ModuleList, embed: nn.Embedding, dim: int):
+        super().__init__()
+        self.layers = layers
+        self.embed_tokens = embed
+        self.norm = nn.LayerNorm(dim)
+
+
 class Tiny(nn.Module):
     """Enough of a causal LM's shape for the adapter paths to be exercised."""
+
+    base_model_prefix = "model"
 
     def __init__(self, layers: int = 4, dim: int = 8, vocab: int = 16):
         super().__init__()
         self.embed_tokens = nn.Embedding(vocab, dim)
+        # Registered before `model`, so `named_modules` names these first.
         self.layers = nn.ModuleList(Block(dim) for _ in range(layers))
         self.lm_head = nn.Linear(dim, vocab, bias=False)
+        self.model = Trunk(self.layers, self.embed_tokens, dim)
+        self.config = type("Cfg", (), {"vocab_size": vocab, "hidden_size": dim})()
 
     def get_input_embeddings(self):
         return self.embed_tokens
@@ -638,7 +658,7 @@ def test_each_group_gets_a_different_shard(tmp_path, monkeypatch):
 
 
 def evargs(**kw):
-    base = {"eval_every": 5, "eval_batches": 4, "steps": 20}
+    base = {"eval_every": 5, "eval_batches": 4, "steps": 20, "loss_chunk": 0}
     base.update(kw)
     return type("Args", (), base)()
 
@@ -905,3 +925,100 @@ def test_a_resumed_run_continues_the_corpus_where_it_stopped(tmp_path, monkeypat
 
     assert resumed != whole[:6], "the resumed run replayed the corpus from zero"
     assert resumed == whole[6:], "the resumed run did not continue where it stopped"
+
+
+# ───────────────── selective recompute and chunked loss (#25) ─────────────────
+
+
+def test_the_chunked_loss_equals_the_whole_one(model):
+    """The claim that matters: cheaper memory, identical arithmetic.
+
+    A mean over chunks weighted by how many positions each actually scored,
+    which is not the same as a mean of means when the last chunk is short or a
+    chunk is entirely masked.
+    """
+    from daemon.data.corpus import IGNORE_INDEX
+
+    torch.manual_seed(0)
+    hidden = torch.randn(2, 30, 8, requires_grad=True)
+    labels = torch.randint(0, 16, (2, 30))
+    labels[0, :7] = IGNORE_INDEX            # a masked prompt, unevenly placed
+
+    whole = trainer.chunked_loss(model, hidden, labels, 0)
+    for chunk in (7, 8, 16, 64):
+        got = trainer.chunked_loss(model, hidden, labels, chunk)
+        torch.testing.assert_close(
+            got, whole, rtol=1e-5, atol=1e-6,
+            msg=lambda m, c=chunk: f"chunk={c} disagrees with the unchunked loss.\n{m}",
+        )
+
+
+def test_the_chunked_loss_produces_the_same_gradients(model):
+    """A loss that matches and gradients that do not is worse than neither."""
+    labels = torch.randint(0, 16, (2, 24))
+
+    grads = []
+    for chunk in (0, 8):
+        torch.manual_seed(1)
+        hidden = torch.randn(2, 24, 8, requires_grad=True)
+        trainer.chunked_loss(model, hidden, labels, chunk).backward()
+        grads.append(hidden.grad.clone())
+    torch.testing.assert_close(grads[0], grads[1], rtol=1e-4, atol=1e-6)
+
+
+def test_a_fully_masked_batch_is_nan_either_way(model):
+    """The unchunked path returns NaN for nothing-to-learn-from, and summing to
+    zero and dividing would make the chunked path silently report 0.0."""
+    from daemon.data.corpus import IGNORE_INDEX
+
+    hidden = torch.randn(1, 12, 8)
+    labels = torch.full((1, 12), IGNORE_INDEX)
+
+    assert torch.isnan(trainer.chunked_loss(model, hidden, labels, 0))
+    assert torch.isnan(trainer.chunked_loss(model, hidden, labels, 4))
+
+
+def test_recomputing_the_mlp_leaves_attention_alone(model):
+    """Selective recomputation: the feed-forward half only."""
+    from daemon.models.boundary import recompute_mlp
+
+    wrapped = recompute_mlp(model.layers, 0, 4)
+    assert wrapped == 4
+    for block in model.layers:
+        assert type(block.mlp).__name__ == "Recomputed"
+        assert type(block.self_attn).__name__ == "Attn", "attention was wrapped too"
+
+
+def test_wrapping_twice_does_not_nest(model):
+    """A re-plan onto the same process would otherwise recompute a recompute."""
+    from daemon.models.boundary import recompute_mlp
+
+    recompute_mlp(model.layers, 0, 4)
+    assert recompute_mlp(model.layers, 0, 4) == 0
+    assert type(model.layers[0].mlp.inner).__name__ == "Mlp"
+
+
+def test_a_block_with_no_separable_mlp_is_skipped_not_refused(model):
+    """Falling back to whole-block is a worse plan, not a broken one."""
+    from daemon.models.boundary import find_mlp, recompute_mlp
+
+    del model.layers[0].mlp
+    assert find_mlp(model.layers[0]) is None
+    assert recompute_mlp(model.layers, 0, 4) == 3
+
+
+def test_the_recomputed_mlp_still_produces_gradients(model):
+    """`use_reentrant=False`, for the reason `run_layers` gives: the reentrant
+    checkpoint returns requires_grad=False when no input requires grad, which is
+    every MLP fed by a frozen attention block."""
+    from daemon.models.boundary import recompute_mlp
+
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    recompute_mlp(model.layers, 0, 1)
+
+    x = torch.randn(2, 8)
+    out = model.layers[0].mlp.inner.down_proj(
+        model.layers[0].mlp.inner.up_proj(x)
+    )
+    out.sum().backward()
+    assert model.layers[0].mlp.inner.up_proj.lora_a.grad is not None

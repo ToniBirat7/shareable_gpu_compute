@@ -320,3 +320,55 @@ particular stage found any held-out windows.
 
 Evaluation runs under `no_grad` with the model in `eval()`, so LoRA dropout is off: dropout during
 evaluation makes the number noisy in a way that has nothing to do with the model.
+
+
+## Trading time for memory (#25)
+
+    POST /api/v1/jobs  {"recompute": "none" | "mlp" | "block", "loss_chunk": 128, ...}
+
+Measured on an RTX 3060, SmolLM2-1.7B at nf4, 16 layers, batch 2 x seq 512, all-linear LoRA:
+
+| | peak | step | memory | time |
+|---|---|---|---|---|
+| none | 3447 MB | 367 ms | - | - |
+| `loss_chunk: 128` | 2991 MB | 374 ms | **-13.2%** | **+1.9%** |
+| `recompute: mlp` | 2373 MB | 462 ms | -31.2% | +25.9% |
+| `recompute: block` | 1770 MB | 514 ms | -48.7% | +40.1% |
+| `block` + `chunk 128` | 1321 MB | 564 ms | **-61.7%** | +43.1% |
+
+Losses agree to within 0.005 across every row, which is the point: the arithmetic is unchanged.
+
+### `loss_chunk` is the one to reach for first
+
+The head runs over slices of the sequence and each slice is checkpointed, so its logits are freed
+as soon as its loss is a scalar and recomputed in backward.
+Peak holds one chunk instead of the whole tensor.
+
+Logits are the largest single tensor in a run - Spike 9 measured 12 bytes per vocab entry per
+token, which on Qwen3-4B is 1.8 MB per token against 0.15 for a whole decoder layer.
+This is the fixed cost that makes the last stage non-interchangeable with the first, so shrinking
+it widens the solver's choice of ends.
+
+Not Cut Cross-Entropy, which fuses the matmul and the log-sum-exp into one kernel and reports far
+more. This is plain PyTorch, needs no dependency a student's laptop has to install, and attacks
+the same term. The loss is a mean over chunks weighted by how many positions each actually scored,
+which is not the same as a mean of means when the last chunk is short or a chunk is entirely
+masked.
+
+### Selective recomputation is a middle option, not a cheaper one
+
+The issue that asked for this expected most of the memory for a fraction of the time, citing
+Megatron's 70% activation reduction for 2.7% FLOP overhead.
+**That does not reproduce here**, and the reason is specific: Megatron's selective recomputation
+targets attention's softmax and dropout tensors, which SDPA never materialises in the first place.
+That win is already taken (`ATTENTION_IMPL` is pinned for exactly this reason).
+What is left to recompute is the MLP, and it costs proportionally - `mlp` and `block` both land at
+**0.088 ms per MB saved**.
+
+So `mlp` is worth having for a stage that needs some of the memory back and cannot afford all of
+the time, and it is not free.
+The issue also said the MLP was 82% of the stored activation; that was computed from the
+coefficients before Spike 9 refitted them, and it is 63-74%.
+
+The planner models all of it: `ModelProfile.per_token(mode)` and the `loss_chunk` scaling in
+`_fixed_bytes`, so a job that asks for either is planned against what it will actually use.

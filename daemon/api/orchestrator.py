@@ -188,6 +188,12 @@ class SubmitBody(BaseModel):
     # block the pipeline on a frame nobody sends.
     eval_every: int = Field(0, ge=0)
     eval_batches: int = Field(4, ge=1, le=64)
+    # What to recompute in backward. Neither mode is free; the measured
+    # trade-offs are beside `profiler.RECOMPUTE_MLP_KEPT`.
+    recompute: Literal["none", "mlp", "block"] = "none"
+    # Run the head over this many positions at a time. The best trade in the
+    # run: 13.2% of a stage's peak for 1.9% more time.
+    loss_chunk: int = Field(0, ge=0)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -318,6 +324,8 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         "groups": a.groups,
         "eval_every": a.eval_every,
         "eval_batches": a.eval_batches,
+        "recompute": a.recompute,
+        "loss_chunk": a.loss_chunk,
         "microbatches": a.microbatches,
         # The planner sized the job at this sequence length; the trainer used to
         # run at its own default of 256 regardless, so the plan and the run
@@ -368,6 +376,8 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "tier1_only": job.tier1_only,
         "dataset": json.loads(job.dataset) if job.dataset else None,
         "eval_every": job.eval_every,
+        "recompute": job.recompute,
+        "loss_chunk": job.loss_chunk,
         "progress": job.progress.as_json(),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.
@@ -437,6 +447,8 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         dataset=json.dumps(spec.as_json()) if spec else "",
         eval_every=body.eval_every,
         eval_batches=body.eval_batches,
+        recompute=body.recompute,
+        loss_chunk=body.loss_chunk,
     )
     try:
         _jobs.plan(job)

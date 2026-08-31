@@ -144,7 +144,33 @@ ACT_INTERMEDIATE_TERMS = 5.0
 # the transient of the one block being recomputed does not scale with layer
 # count and so does not appear in a per-layer term at all; the margin is where
 # it is accounted for.
-RECOMPUTE_KEPT = 0.05
+RECOMPUTE_KEPT = 0.10
+
+# The same, for `--recompute mlp`: the feed-forward half is recomputed and
+# attention stays resident.
+#
+# Theory says a block would keep its attention term plus its input, which is
+# 0.296 on SmolLM2-1.7B. Measured on an RTX 3060 at 16 layers and 2x512 tokens,
+# peak went 3447.3 MB to 2372.8 MB against a stored activation term of 1812 MB,
+# so 0.407 survives - the transient of the MLP being recomputed, which does not
+# scale with layers and so has nowhere else to live. 0.50 with margin.
+#
+# **Selective recomputation is not the bargain the idea promises here, and the
+# measurement should be read before the plan is.** Megatron reports 70% of the
+# activation for 2.7% more compute, and the reason it does not reproduce is that
+# its selective recomputation targets attention's softmax and dropout tensors -
+# which SDPA never materialises in the first place, so that win is already
+# taken. What is left to recompute is the MLP, and it costs proportionally:
+#
+#     mode    peak      time     memory   time
+#     none    3447.3    367.1      -        -
+#     mlp     2372.8    462.3    -31.2%   +25.9%
+#     block   1769.8    514.3    -48.7%   +40.1%
+#
+# Both land at 0.088 ms per MB saved. MLP-only is a middle option, not a cheaper
+# one, and it is worth having for a stage that needs some of the memory back and
+# cannot afford all of the time.
+RECOMPUTE_MLP_KEPT = 0.50
 
 
 class ProfileError(ValueError):
@@ -382,6 +408,7 @@ def profile_config(
     LOGIT_FP32_WORKING = 8
     logit_per_token = int(vocab * (2 * cb + LOGIT_FP32_WORKING))
     recompute_per_token = int(act_per_token * RECOMPUTE_KEPT)
+    recompute_mlp_per_token = int(act_per_token * RECOMPUTE_MLP_KEPT)
 
     return ModelProfile(
         name=name or cfg.get("_name_or_path", "") or mtype or "unknown",
@@ -397,6 +424,7 @@ def profile_config(
         activation_bytes_per_token=act_per_token,
         logit_bytes_per_token=logit_per_token,
         recompute_bytes_per_token=recompute_per_token,
+        recompute_mlp_bytes_per_token=recompute_mlp_per_token,
     )
 
 

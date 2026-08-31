@@ -123,6 +123,15 @@ class Job:
     # lockstep and one that disagreed would block the pipeline.
     eval_every: int = 0
     eval_batches: int = 4
+    # What to recompute in backward rather than store: `none`, `mlp` or `block`.
+    # Measured on an RTX 3060 at 16 layers and 2x512 tokens: mlp is -31.2%
+    # memory for +25.9% time, block -48.7% for +40.1%. Both cost 0.088 ms per MB
+    # saved, so mlp is a middle option rather than a cheaper one.
+    recompute: str = "none"
+    # Run the head over this many positions at a time. 0 keeps the whole logits
+    # tensor, which is the largest in the run. 128 measured -13.2% peak for
+    # +1.9% time, the best trade available.
+    loss_chunk: int = 0
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -214,6 +223,8 @@ class JobQueue:
                 dataset=row["dataset"],
                 eval_every=row["eval_every"],
                 eval_batches=row["eval_batches"],
+                recompute=row["recompute"],
+                loss_chunk=row["loss_chunk"],
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -294,6 +305,8 @@ class JobQueue:
         dataset: str = "",
         eval_every: int = 0,
         eval_batches: int = 4,
+        recompute: str = "none",
+        loss_chunk: int = 0,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -312,6 +325,8 @@ class JobQueue:
             dataset=dataset,
             eval_every=eval_every,
             eval_batches=eval_batches,
+            recompute=recompute or ("block" if gradient_checkpointing else "none"),
+            loss_chunk=loss_chunk,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
@@ -345,7 +360,8 @@ class JobQueue:
                 pinned_first_k=job.pinned_first_k,
                 batch=job.batch,
                 microbatches=job.microbatches,
-                recompute=job.gradient_checkpointing,
+                recompute=job.recompute,
+                loss_chunk=job.loss_chunk,
                 tier1_only=job.tier1_only,
             )
         except TopologyError as exc:
@@ -385,7 +401,8 @@ class JobQueue:
                 pinned_first_k=job.pinned_first_k,
                 batch=job.batch,
                 microbatches=job.microbatches,
-                recompute=job.gradient_checkpointing,
+                recompute=job.recompute,
+                loss_chunk=job.loss_chunk,
                 tier1_only=job.tier1_only,
             )
         except TopologyError as exc:
@@ -409,7 +426,8 @@ class JobQueue:
                     # just shrunk and is least able to absorb being wrong.
                     batch=job.batch,
                     microbatches=job.microbatches,
-                recompute=job.gradient_checkpointing,
+                recompute=job.recompute,
+                loss_chunk=job.loss_chunk,
                 tier1_only=job.tier1_only,
                 )
             except TopologyError as anchor_exc:
@@ -942,6 +960,8 @@ class Assignment:
     dataset: str = ""
     eval_every: int = 0
     eval_batches: int = 4
+    recompute: str = "none"
+    loss_chunk: int = 0
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -1047,6 +1067,8 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     dataset=job.dataset,
                     eval_every=job.eval_every,
                     eval_batches=job.eval_batches,
+                    recompute=job.recompute,
+                    loss_chunk=job.loss_chunk,
                     microbatches=job.microbatches,
                     batch=job.batch,
                     seq_len=job.seq_len,

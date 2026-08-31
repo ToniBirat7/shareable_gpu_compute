@@ -743,6 +743,10 @@ fn launch_trainer(
     if a.gradient_checkpointing {
         cmd.arg("--gradient-checkpointing");
     }
+    cmd.arg("--recompute").arg(&a.recompute);
+    if a.loss_chunk > 0 {
+        cmd.arg("--loss-chunk").arg(a.loss_chunk.to_string());
+    }
     if let Some(spec) = &a.dataset {
         // Only the first stage reads data - since D12's amendment the labels
         // travel forward with the activation - so only it fetches a corpus. The

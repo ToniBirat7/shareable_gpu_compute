@@ -63,6 +63,13 @@ TIER_LAPTOP = 2
 RESERVED_VRAM_GB = 0.7
 
 
+def _mode(recompute: bool | str) -> str:
+    """`recompute=True` predates the modes and still means the whole block."""
+    if isinstance(recompute, bool):
+        return "block" if recompute else "none"
+    return recompute
+
+
 @dataclass(frozen=True)
 class Peer:
     node_id: str
@@ -98,9 +105,21 @@ class ModelProfile:
     # `docs/spikes/GOLDEN_RUN.md`.
     activation_bytes_per_token: int = 0     # per layer
     logit_bytes_per_token: int = 0          # last stage only
-    # What a layer keeps instead when the stage recomputes: its input, and
-    # nothing else. About a thirtieth of the above.
+    # What a layer keeps instead when the stage recomputes. `block` recomputes
+    # the whole decoder layer; `mlp` only its feed-forward half, which is 63-74%
+    # of the stored activation on the models measured and costs proportionally
+    # that much of the time. Neither is free - see `profiler.RECOMPUTE_MLP_KEPT`.
     recompute_bytes_per_token: int = 0
+    recompute_mlp_bytes_per_token: int = 0
+
+    def per_token(self, recompute: bool | str) -> int:
+        """Stored activation per token per layer, under a recompute mode."""
+        mode = _mode(recompute)
+        if mode == "block":
+            return self.recompute_bytes_per_token
+        if mode == "mlp":
+            return self.recompute_mlp_bytes_per_token
+        return self.activation_bytes_per_token
 
     @property
     def num_layers(self) -> int:
@@ -199,7 +218,9 @@ def _min_stages(model: ModelProfile, peers: list[Peer]) -> int:
     )
 
 
-def _fixed_bytes(model: ModelProfile, idx: int, last: int, tokens: int = 0) -> int:
+def _fixed_bytes(
+    model: ModelProfile, idx: int, last: int, tokens: int = 0, loss_chunk: int = 0
+) -> int:
     """What a stage owes to its *position*, before it holds a single layer.
 
     The first stage carries the input embedding and the last the LM head, and a
@@ -214,7 +235,14 @@ def _fixed_bytes(model: ModelProfile, idx: int, last: int, tokens: int = 0) -> i
         need += model.lm_head_bytes
         if model.tie_word_embeddings and idx != 0:
             need += model.embedding_bytes
-        need += model.logit_bytes_per_token * tokens
+        # With a loss chunk the head runs over slices and only one slice's
+        # logits are alive at a time, so the largest tensor in the run shrinks by
+        # the ratio. Measured at 13.2% of a whole stage's peak for 1.9% more
+        # time - the best trade in the run, and what brings the last stage
+        # closer to interchangeable with the others.
+        need += model.logit_bytes_per_token * (
+            min(loss_chunk, tokens) if loss_chunk > 0 else tokens
+        )
     return need
 
 
@@ -224,7 +252,8 @@ def _assign_layers(
     pinned_first_k: int,
     tokens: int = 0,
     microbatches: int = 1,
-    recompute: bool = False,
+    recompute: bool | str = False,
+    loss_chunk: int = 0,
 ) -> tuple[Stage, ...]:
     """Memory-weighted layer assignment across one group's stages.
 
@@ -241,11 +270,9 @@ def _assign_layers(
     """
     n = model.num_layers
     last = len(members) - 1
-    per_token = (
-        model.recompute_bytes_per_token if recompute else model.activation_bytes_per_token
-    )
+    per_token = model.per_token(recompute)
     capacity = [
-        max(p.usable_gb - _fixed_bytes(model, i, last, tokens) / 1e9, 0.0)
+        max(p.usable_gb - _fixed_bytes(model, i, last, tokens, loss_chunk) / 1e9, 0.0)
         for i, p in enumerate(members)
     ]
     total_cap = sum(capacity)
@@ -433,7 +460,8 @@ def _build_groups(
     pinned_first_k: int,
     tokens: int,
     microbatches: int,
-    recompute: bool,
+    recompute: bool | str,
+    loss_chunk: int = 0,
 ) -> tuple[list[Group], int, list[str]]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
@@ -487,7 +515,7 @@ def _build_groups(
                 ordered.insert(0, sub)
         stages = _assign_layers(
             model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches,
-            recompute,
+            recompute, loss_chunk,
         )
         hops = [
             links.get((a.node_id, b.node_id), 0.0)
@@ -508,7 +536,8 @@ def solve(
     max_groups: int | None = None,
     batch: int = 0,
     microbatches: int = 1,
-    recompute: bool = False,
+    recompute: bool | str = False,
+    loss_chunk: int = 0,
     tier1_only: bool = False,
 ) -> Plan:
     """Produce a G x P assignment, or raise. Never returns a guessed plan.
@@ -574,6 +603,7 @@ def solve(
                 tokens=batch * seq_len,
                 microbatches=microbatches,
                 recompute=recompute,
+                loss_chunk=loss_chunk,
                 submitter_id=submitter_id,
                 pinned_first_k=pinned_first_k,
             )

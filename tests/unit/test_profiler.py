@@ -349,8 +349,39 @@ def test_recomputation_keeps_what_theory_says_it_keeps():
     # A block keeps its input alone, which is `hidden` of the `7*attn + 5*inter`
     # it would otherwise store.
     theory = 2560 / (7 * 4096 + 5 * 9728)
-    assert theory < kept < 2 * theory, (
-        f"recompute keeps {kept:.3f} against a theoretical {theory:.3f}; over is "
-        f"the margin for the one block being recomputed, far over is the old "
-        f"measurement error, under is a planner that admits jobs which OOM"
+    # Above theory, because the transient of the one block being recomputed does
+    # not scale with layer count and so cannot live in a per-layer term: a whole
+    # stage measured 0.074 where the per-token-per-layer scaling is 0.034. Well
+    # under the 0.26 the old measurement error produced.
+    assert theory < kept < 0.15, (
+        f"recompute keeps {kept:.3f} against a theoretical {theory:.3f}. Under "
+        f"is a planner that admits jobs which OOM; far over is the old "
+        f"measurement error, which divided a total-peak saving by an activation "
+        f"term and called theory wrong by 8.4x."
     )
+
+
+def test_recomputing_the_mlp_alone_sits_between_none_and_the_whole_block():
+    """Measured, not assumed: mlp -31.2% memory for +25.9% time, block -48.7%
+    for +40.1%, both at 0.088 ms per MB saved. A middle option, not a cheaper
+    one - Megatron's 70%-for-2.7% does not reproduce here because its selective
+    recomputation targets attention tensors SDPA never materialises."""
+    from daemon.models.profiler import profile_config
+
+    p = profile_config(QWEN3_4B, name="Qwen3-4B", dtype="nf4", seq_len=256)
+    assert (
+        p.recompute_bytes_per_token
+        < p.recompute_mlp_bytes_per_token
+        < p.activation_bytes_per_token
+    )
+    # The solver must reach all three through one accessor, or a mode added
+    # later gets modelled in one place and forgotten in the other.
+    from daemon.scheduler.topology import ModelProfile
+
+    assert isinstance(p, ModelProfile)
+    assert p.per_token("none") == p.activation_bytes_per_token
+    assert p.per_token("mlp") == p.recompute_mlp_bytes_per_token
+    assert p.per_token("block") == p.recompute_bytes_per_token
+    # The boolean predates the modes and still means the whole block.
+    assert p.per_token(True) == p.recompute_bytes_per_token
+    assert p.per_token(False) == p.activation_bytes_per_token

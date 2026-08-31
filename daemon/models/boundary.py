@@ -421,6 +421,85 @@ def scale_logits(model: Any, logits: Any) -> Any:
     return logits
 
 
+MLP_NAMES = ("mlp", "feed_forward", "block_sparse_moe", "feedforward")
+
+# Built once and cached. Defining it inside `recompute_mlp` made every call
+# produce a *different* class, so the `isinstance` guard below never matched and
+# a second call wrapped the wrapper - which a re-plan onto the same process does.
+_RECOMPUTED: Any = None
+
+
+def _recomputed_class() -> Any:
+    """A module that runs its inner one without storing its internals."""
+    global _RECOMPUTED
+    if _RECOMPUTED is not None:
+        return _RECOMPUTED
+
+    import torch
+    from torch.utils.checkpoint import checkpoint
+
+    class Recomputed(torch.nn.Module):  # type: ignore[misc]  # torch is untyped here
+        def __init__(self, inner: Any) -> None:
+            super().__init__()
+            self.inner = inner
+
+        def forward(self, *args: Any, **kwargs: Any) -> Any:
+            # `use_reentrant=False` for the reason `run_layers` gives: the
+            # reentrant implementation returns `requires_grad=False` when no
+            # input requires grad, which for a frozen base plus adapters is
+            # every MLP fed by a frozen attention block. It would produce an
+            # adapter of untouched zeros rather than an error.
+            return checkpoint(self.inner, *args, use_reentrant=False, **kwargs)
+
+    _RECOMPUTED = Recomputed
+    return Recomputed
+
+
+def find_mlp(block: Any) -> tuple[str, Any] | None:
+    """The block's feed-forward half, by the names transformers actually uses.
+
+    Returns `(name, module)` or None. None rather than raising: a block with no
+    separable MLP simply cannot use selective recomputation, and falling back to
+    whole-block is a worse plan, not a broken one.
+    """
+    for name in MLP_NAMES:
+        mod = getattr(block, name, None)
+        if mod is not None:
+            return name, mod
+    return None
+
+
+def recompute_mlp(layers: Any, start: int, end: int) -> int:
+    """Recompute each block's MLP in backward, keeping attention as it is.
+
+    Megatron's selective recomputation, and the split is worth deriving rather
+    than borrowing. Of the `7*attn_width + 5*intermediate` elements the planner
+    charges per token per layer, the MLP term is **63% on Qwen3-4B and 74% on
+    SmolLM2-1.7B** - so recomputing it alone recovers most of the memory for the
+    MLP's share of the compute, which is the cheaper half of a block.
+
+    (The issue that asked for this said 82%, from the coefficients before Spike 9
+    refitted them. The idea survives the correction; the number did not.)
+
+    Wrapped once here rather than per forward call, so the cost is a module
+    swap at setup instead of a branch on the hot path. Returns how many blocks
+    were wrapped.
+    """
+    Recomputed = _recomputed_class()
+
+    wrapped = 0
+    for i in range(start, end):
+        found = find_mlp(layers[i])
+        if found is None:
+            continue
+        name, mod = found
+        if isinstance(mod, Recomputed):
+            continue
+        setattr(layers[i], name, Recomputed(mod))
+        wrapped += 1
+    return wrapped
+
+
 def run_epilogue(model: Any, hidden: Any) -> Any:
     """Final norm, language-model head, and whatever `forward` does after it.
 
