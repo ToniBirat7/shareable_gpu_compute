@@ -1,0 +1,432 @@
+"""Tests for `worker/trainer.py` - the one file in the project that computes gradients.
+
+981 test functions and this had none, because `worker/` was neither copied into
+the test image nor mounted by `test.sh`, so a test could not have run if one
+existed. Both are fixed; run them with `./scripts/ops/test.sh --torch`.
+
+What is covered here is the composition rather than the pieces. The five daemon
+modules the trainer builds on are tested already; what was not tested is the
+adapter key convention that decides whether the artefact loads anywhere else,
+the seeding that decides whether a distributed run matches a single-process one,
+and the argument handling that decides whether the process starts at all.
+
+`load_stage` and `fixed_batches` are not here: they need transformers and a real
+checkpoint, which is an integration concern and a several-gigabyte image.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch", reason="run with ./scripts/ops/test.sh --torch")
+nn = pytest.importorskip("torch.nn")
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "worker"))
+
+import trainer  # noqa: E402
+
+# ───────────────────────── fakes, shaped like a decoder ─────────────────────
+
+
+class Attn(nn.Module):
+    def __init__(self, dim: int = 8):
+        super().__init__()
+        self.q_proj = nn.Linear(dim, dim, bias=False)
+        self.k_proj = nn.Linear(dim, dim, bias=False)
+        self.v_proj = nn.Linear(dim, dim, bias=False)
+
+
+class Block(nn.Module):
+    def __init__(self, dim: int = 8):
+        super().__init__()
+        self.self_attn = Attn(dim)
+
+
+class Tiny(nn.Module):
+    """Enough of a causal LM's shape for the adapter paths to be exercised."""
+
+    def __init__(self, layers: int = 4, dim: int = 8, vocab: int = 16):
+        super().__init__()
+        self.embed_tokens = nn.Embedding(vocab, dim)
+        self.layers = nn.ModuleList(Block(dim) for _ in range(layers))
+        self.lm_head = nn.Linear(dim, vocab, bias=False)
+
+    def get_input_embeddings(self):
+        return self.embed_tokens
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+
+@pytest.fixture
+def model():
+    return Tiny()
+
+
+# ───────────────────────── LoRA ─────────────────────────
+
+
+def test_the_adapted_model_starts_identical_to_the_base(model):
+    """B is initialised to zero, so step 0 of a fine-tune is the base model."""
+    x = torch.randn(2, 8)
+    base = model.layers[0].self_attn.q_proj
+    before = base(x).clone()
+
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    after = model.layers[0].self_attn.q_proj(x)
+
+    assert torch.equal(before, after)
+
+
+def test_the_seed_comes_from_the_layer_index_not_the_stream(model):
+    """The property that lets a stage holding layers 20-30 build exactly the
+    adapters it would have built inside a single process. A global RNG stream
+    cannot: its state depends on how many layers came before, which a stage
+    holding the tail never saw."""
+    whole = Tiny()
+    trainer.apply_lora(whole.layers, range(0, 4), rank=4, alpha=8)
+
+    tail = Tiny()
+    trainer.apply_lora(tail.layers, range(2, 4), rank=4, alpha=8)
+
+    for idx in (2, 3):
+        for name in trainer.LORA_TARGETS:
+            a = getattr(whole.layers[idx].self_attn, name).lora_a
+            b = getattr(tail.layers[idx].self_attn, name).lora_a
+            assert torch.equal(a, b), f"layer {idx} {name} differs between stages"
+
+
+def test_the_two_targets_of_one_layer_are_seeded_differently(model):
+    """`slot` distinguishes them. Without it q_proj and v_proj would be the same
+    matrix, and the adapter would have half the rank it claims."""
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    attn = model.layers[0].self_attn
+    assert not torch.equal(attn.q_proj.lora_a, attn.v_proj.lora_a)
+
+
+def test_only_the_named_targets_are_wrapped(model):
+    trainer.apply_lora(model.layers, range(0, 4), rank=4, alpha=8)
+    for block in model.layers:
+        assert isinstance(block.self_attn.q_proj, trainer.LoRALinear)
+        assert isinstance(block.self_attn.v_proj, trainer.LoRALinear)
+        assert isinstance(block.self_attn.k_proj, nn.Linear)
+
+
+def test_only_the_stages_own_layers_are_wrapped(model):
+    trainer.apply_lora(model.layers, range(1, 3), rank=4, alpha=8)
+    wrapped = [
+        i for i, b in enumerate(model.layers)
+        if isinstance(b.self_attn.q_proj, trainer.LoRALinear)
+    ]
+    assert wrapped == [1, 2]
+
+
+def test_the_base_is_frozen_and_the_adapter_is_not(model):
+    trainable = trainer.apply_lora(model.layers, range(0, 2), rank=4, alpha=8)
+    # Two layers x two targets x (A, B). This is what goes to the optimiser and
+    # what D14 counts as this stage's trainable parameters.
+    assert len(trainable) == 8
+    assert all(p.requires_grad for p in trainable)
+    for block in model.layers[:2]:
+        assert not block.self_attn.q_proj.base.weight.requires_grad
+
+
+def test_a_trained_adapter_actually_changes_the_output(model):
+    """D2: the frozen base plus a trainable update. If the update never reached
+    the forward pass every one of these tests would still pass."""
+    trainable = trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    x = torch.randn(2, 8)
+    before = model.layers[0].self_attn.q_proj(x).clone()
+
+    with torch.no_grad():
+        trainable[1] += 0.5                             # lora_b, out of its zero
+    after = model.layers[0].self_attn.q_proj(x)
+
+    assert not torch.equal(before, after)
+
+
+def test_the_update_is_scaled_by_alpha_over_rank(model):
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    assert model.layers[0].self_attn.q_proj.scale == pytest.approx(2.0)
+
+
+def test_a_gradient_reaches_the_adapter_and_not_the_base(model):
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    attn = model.layers[0].self_attn
+    x = torch.randn(2, 8)
+    (attn.q_proj(x).sum() + attn.v_proj(x).sum()).backward()
+
+    for name in trainer.LORA_TARGETS:
+        mod = getattr(attn, name)
+        assert mod.lora_a.grad is not None and mod.lora_b.grad is not None
+        # D2's split: a worker holds frozen base layers and never updates them.
+        assert mod.base.weight.grad is None
+
+
+# ───────────────────────── the artefact ─────────────────────────
+
+
+def test_saved_keys_follow_pefts_convention(model, tmp_path):
+    """The whole reason for the naming. An adapter only this project can load is
+    not something a student can take anywhere, which is the point of handing it
+    back at all."""
+    trainer.apply_lora(model.layers, range(0, 2), rank=4, alpha=8)
+    out = tmp_path / "adapter.safetensors"
+    count, size = trainer.save_adapter(model, out, "some/base-model")
+
+    from safetensors.torch import load_file
+
+    assert count == 8 and size > 0
+    layer0 = [
+        "base_model.model.layers.0.self_attn.q_proj.lora_A.weight",
+        "base_model.model.layers.0.self_attn.q_proj.lora_B.weight",
+        "base_model.model.layers.0.self_attn.v_proj.lora_A.weight",
+        "base_model.model.layers.0.self_attn.v_proj.lora_B.weight",
+    ]
+    assert sorted(load_file(str(out))) == layer0 + [
+        k.replace("layers.0", "layers.1") for k in layer0
+    ]
+
+
+def test_the_daemons_own_parser_reads_what_the_trainer_writes(model, tmp_path):
+    """The two halves of the artefact, checked against each other rather than
+    against a copy of the same convention written twice."""
+    from daemon.models.adapter import peft_config, read
+
+    trainer.apply_lora(model.layers, range(1, 3), rank=4, alpha=8)
+    out = tmp_path / "adapter.safetensors"
+    trainer.save_adapter(model, out, "some/base-model")
+
+    tensors, metadata = read(out.read_bytes())
+    # `Tensor.layer` is the daemon's own regex over PEFT's key convention. If
+    # the trainer named anything differently this returns None and the merge
+    # that assembles the finished adapter silently drops the shard.
+    assert {t.layer for t in tensors} == {1, 2}
+    assert metadata["base_model"] == "some/base-model"
+
+    cfg = peft_config("some/base-model", rank=4, alpha=8, targets=trainer.LORA_TARGETS)
+    assert cfg["r"] == 4 and cfg["target_modules"] == ["q_proj", "v_proj"]
+
+
+def test_only_this_stages_layers_are_written(model, tmp_path):
+    """The orchestrator assembles the shards and refuses a set with a hole in
+    it, so a stage writing somebody else's layers is a collision, not a bonus."""
+    trainer.apply_lora(model.layers, range(2, 4), rank=4, alpha=8)
+    out = tmp_path / "adapter.safetensors"
+    trainer.save_adapter(model, out, "base")
+
+    from daemon.models.adapter import read
+
+    assert {t.layer for t in read(out.read_bytes())[0]} == {2, 3}
+
+
+def test_a_checkpoint_round_trips_through_save_and_load(model, tmp_path):
+    trainer.apply_lora(model.layers, range(0, 2), rank=4, alpha=8)
+    with torch.no_grad():
+        model.layers[0].self_attn.q_proj.lora_b += 0.25
+    out = tmp_path / "adapter.safetensors"
+    trainer.save_adapter(model, out, "base")
+
+    fresh = Tiny()
+    trainer.apply_lora(fresh.layers, range(0, 2), rank=4, alpha=8)
+    loaded = trainer.load_adapter(fresh, out)
+
+    assert loaded == 8                                  # 2 layers x 2 targets x (A, B)
+    assert torch.equal(
+        fresh.layers[0].self_attn.q_proj.lora_b,
+        model.layers[0].self_attn.q_proj.lora_b,
+    )
+
+
+def test_a_stage_resumes_from_the_whole_models_checkpoint(model, tmp_path):
+    """The file is the whole model's adapter, because that is what the
+    orchestrator can hand back. A stage takes its own keys and ignores the rest,
+    which is what lets a replacement machine resume layers it never trained."""
+    trainer.apply_lora(model.layers, range(0, 4), rank=4, alpha=8)
+    with torch.no_grad():
+        model.layers[3].self_attn.v_proj.lora_b += 0.5
+    whole = tmp_path / "adapter.safetensors"
+    trainer.save_adapter(model, whole, "base")
+
+    replacement = Tiny()
+    trainer.apply_lora(replacement.layers, range(2, 4), rank=4, alpha=8)
+    loaded = trainer.load_adapter(replacement, whole)
+
+    # Two tensors per adapted projection, for its two layers - not all four.
+    assert loaded == 8
+    assert torch.equal(
+        replacement.layers[3].self_attn.v_proj.lora_b,
+        model.layers[3].self_attn.v_proj.lora_b,
+    )
+
+
+def test_a_layer_absent_from_the_checkpoint_starts_fresh_rather_than_failing(tmp_path):
+    """A stage may legitimately hold layers that were never adapted."""
+    partial = Tiny()
+    trainer.apply_lora(partial.layers, range(0, 1), rank=4, alpha=8)
+    out = tmp_path / "adapter.safetensors"
+    trainer.save_adapter(partial, out, "base")
+
+    wider = Tiny()
+    trainer.apply_lora(wider.layers, range(0, 3), rank=4, alpha=8)
+    # Layer 0's two projections, and no error for the two layers it holds that
+    # the checkpoint has never heard of.
+    assert trainer.load_adapter(wider, out) == 4
+
+
+# ───────────────── what a middle stage does not have to carry ─────────────────
+
+
+def test_a_middle_stage_drops_the_vocabulary_it_never_touches(model):
+    """It embeds nothing and decodes nothing. The planner already charges those
+    bytes to the end stages; the loader used to keep them everywhere, which on
+    Qwen3-4B at float32 is 1.56 GB per stage of budget nobody accounted for."""
+    drop = trainer._unused_embedding_keys(model, need_embed=False, need_head=False)
+    assert "embed_tokens.weight" in drop
+    assert "lm_head.weight" in drop
+    assert not any(k.startswith("layers.") for k in drop)
+
+
+def test_the_first_stage_keeps_its_embedding_and_the_last_its_head(model):
+    assert "embed_tokens.weight" not in trainer._unused_embedding_keys(
+        model, need_embed=True, need_head=False
+    )
+    assert "lm_head.weight" not in trainer._unused_embedding_keys(
+        model, need_embed=False, need_head=True
+    )
+    assert trainer._unused_embedding_keys(model, need_embed=True, need_head=True) == set()
+
+
+def test_a_streamed_tensor_replaces_the_meta_placeholder(model):
+    value = torch.ones(16, 8)
+    trainer._set_tensor(model, "embed_tokens.weight", value)
+    assert torch.equal(model.embed_tokens.weight, value)
+    # Loaded weights are frozen: D2's split says a worker never updates the base.
+    assert not model.embed_tokens.weight.requires_grad
+
+
+# ───────────────────────── starting up ─────────────────────────
+
+
+def parse(*extra: str):
+    argv = [
+        "trainer.py", "--stage-idx", "0", "--total-stages", "2",
+        "--model-dir", "/tmp/model", "--layer-start", "0", "--layer-end", "4",
+        *extra,
+    ]
+    return argv
+
+
+def test_a_link_is_either_answered_or_dialled_not_both(monkeypatch):
+    """Conflating the two is how a stage ends up waiting for a peer that is
+    waiting for it."""
+    monkeypatch.setattr(sys, "argv", parse(
+        "--upstream-listen", "47600", "--upstream-dial", "10.0.0.1:47600"
+    ))
+    with pytest.raises(SystemExit, match="either answered or dialled"):
+        trainer.main()
+
+    monkeypatch.setattr(sys, "argv", parse(
+        "--downstream-listen", "47600", "--downstream-dial", "10.0.0.1:47600"
+    ))
+    with pytest.raises(SystemExit, match="either answered or dialled"):
+        trainer.main()
+
+
+def test_a_missing_gpu_refuses_rather_than_crawling_on_the_cpu(monkeypatch):
+    """bfloat16 on a CPU is about 67 s a step against 1 s, so the job does not
+    fail, it crawls, and the orchestrator kills it on the stall clock with a
+    reason about machines that stopped reporting. That happened, once a card
+    needed a reset: nvidia-smi showed it fine and is_available() was False."""
+    monkeypatch.setattr(sys, "argv", parse())
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+
+    with pytest.raises(SystemExit) as exc:
+        trainer.main()
+    assert "no usable CUDA device" in str(exc.value)
+    assert "GPU requires reset" in str(exc.value)      # where to look next
+    assert "--device cpu" in str(exc.value)            # and how to override
+
+
+def test_being_asked_to_stop_unwinds_instead_of_ending_where_it_stands(monkeypatch):
+    """Python's default disposition for SIGTERM gives no unwinding and no chance
+    for torch to tear down the CUDA context, and a context left that way can
+    leave the card needing a reset - the one failure here that needs root."""
+    import signal
+
+    installed: dict[int, object] = {}
+    monkeypatch.setattr(signal, "signal", lambda sig, fn: installed.setdefault(sig, fn))
+    monkeypatch.setattr(sys, "argv", parse("--device", "cpu"))
+    monkeypatch.setattr(trainer, "train", lambda *a, **k: 0)
+
+    assert trainer.main() == 0
+    handler = installed[signal.SIGTERM]
+    with pytest.raises(SystemExit, match="stopped by signal 15"):
+        handler(signal.SIGTERM, None)
+
+
+def test_a_failure_is_emitted_as_data_before_it_is_raised(monkeypatch, capsys):
+    """The supervisor parses stdout; a traceback on stderr tells it nothing.
+    This is the event `Dispatcher._tend_running` recovers a job from."""
+    monkeypatch.setattr(sys, "argv", parse("--device", "cpu", "--job-id", "J"))
+
+    def boom(*_a, **_k):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(trainer, "train", boom)
+    with pytest.raises(RuntimeError):
+        trainer.main()
+
+    import json
+
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
+    assert events[-1]["event"] == "error"
+    assert events[-1]["job_id"] == "J"
+    assert "CUDA out of memory" in events[-1]["error"]
+
+
+def test_a_cancel_is_not_reported_as_an_error(monkeypatch, capsys):
+    """`SystemExit` and not `Exception`, so being asked to stop is not a fault."""
+    monkeypatch.setattr(sys, "argv", parse("--device", "cpu"))
+
+    def stopped(*_a, **_k):
+        raise SystemExit("stopped by signal 15")
+
+    monkeypatch.setattr(trainer, "train", stopped)
+    with pytest.raises(SystemExit):
+        trainer.main()
+    assert "error" not in capsys.readouterr().out
+
+
+def test_the_defaults_match_what_the_orchestrator_assigns(monkeypatch):
+    """Two stages that disagree about `microbatches` deadlock waiting for sends
+    the other will never make, so the default is not a free choice."""
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(sys, "argv", parse("--device", "cpu"))
+    monkeypatch.setattr(trainer, "train", lambda args, _dev: seen.update(vars(args)) or 0)
+
+    assert trainer.main() == 0
+    assert seen["microbatches"] == 1
+    assert seen["batch"] == 2
+    assert seen["steps"] == 24
+    assert seen["lora_rank"] == 8 and seen["lora_alpha"] == 16
+    assert seen["gradient_checkpointing"] is False
+    assert seen["start_step"] == 0 and seen["checkpoint_every"] == 0
+
+
+# ───────────────────────── the loss ─────────────────────────
+
+
+def test_loss_is_computed_in_float32_whatever_the_logits_are():
+    """bfloat16 cross-entropy loses enough precision to make two runs
+    incomparable, and comparing runs is what the loss curve is for."""
+    logits = torch.randn(2, 4, 16, dtype=torch.bfloat16)
+    labels = torch.randint(0, 16, (2, 4))
+    loss = trainer.loss_fn(logits, labels)
+    assert loss.dtype is torch.float32
+    assert loss.item() > 0

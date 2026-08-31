@@ -13,12 +13,34 @@ claimed. That is the bug this module exists to stop having.
 
 The format is deliberately dull:
 
-    [8 bytes: payload length, big-endian][1 byte: kind][payload]
+    [8 bytes: payload length, big-endian][1 byte: kind][4 bytes: CRC-32][payload]
 
 `kind` lets one connection carry tensors and small control messages without a
 second socket. Payloads are safetensors rather than `torch.save`, because
 `torch.save` is pickle: `weights_only=True` narrows it but the format still
 invites a peer to influence deserialisation. Peers are other people's laptops.
+
+The CRC is there because truncation was caught and corruption was not. A
+payload with intact safetensors framing and a few flipped bytes deserialises
+perfectly cleanly and produces silently wrong gradients, and nothing downstream
+would notice: D14 corroborates **step counts** across a group, not arithmetic,
+and `accounting/tolerance.py` has no production caller. A checksum closes the
+accidental case - a bad cable, a flaky NIC, a switch dropping bits - which is
+the case that actually happens on a departmental LAN. It closes nothing at all
+against a peer that means it, because a peer that means it recomputes the CRC.
+That needs authentication and is a separate problem.
+
+It is close to free, which matters because it is on the hot path of every
+micro-batch. Measured on this machine: 0.86 ms to checksum a real 4.19 MB
+activation (batch 2 x seq 256 x hidden 4096, bf16) against 158 ms to put the
+same bytes on a 26.6 MB/s link, the fastest Spike 1 measured. Half a percent.
+
+Checking for NaN or Inf after decoding is **not** this check and does not
+replace it. A flipped mantissa bit yields a perfectly finite wrong number, so
+the overwhelming majority of corruption passes a NaN test untouched; and a real
+run can legitimately produce an Inf while diverging, so refusing one would kill
+jobs for training badly. The CRC answers "are these the bytes that were sent",
+which is the actual question.
 
 Torch is imported inside the tensor functions on purpose. The framing half has
 to stay importable, and testable, on a machine with no torch, which is what the
@@ -30,10 +52,11 @@ from __future__ import annotations
 import json
 import socket
 import struct
+import zlib
 from typing import Any
 
-# 8-byte length plus a 1-byte kind.
-_HEADER = struct.Struct("!QB")
+# 8-byte length, 1-byte kind, 4-byte CRC-32 over the kind and the payload.
+_HEADER = struct.Struct("!QBI")
 HEADER_BYTES = _HEADER.size
 
 KIND_TENSORS = 1
@@ -50,6 +73,23 @@ MAX_FRAME = 256 * 1024 * 1024
 _CHUNK = 1 << 20
 
 
+def _checksum(kind: int, payload: bytes) -> int:
+    """Over the kind byte as well as the payload, deliberately.
+
+    A flipped kind byte is not a harmless corruption: it decides which decoder
+    the payload is handed to, so it turns an activation into "malformed JSON" -
+    or, worse, would let a JSON frame be read as tensors. Covering only the
+    payload leaves the one header field whose meaning is interpretive
+    unprotected, for no saving at all.
+
+    The length cannot be covered the same way: it has to be trusted to know how
+    much to read in the first place. A corrupt length desynchronises the stream,
+    which the *next* frame's checksum catches - or `MAX_FRAME` does, immediately,
+    if the corruption made it large.
+    """
+    return zlib.crc32(payload, zlib.crc32(bytes([kind])))
+
+
 class WireError(Exception):
     """Any framing failure. Never let a peer's bytes raise something vaguer."""
 
@@ -59,6 +99,21 @@ class FrameTooLarge(WireError):
         super().__init__(f"peer announced a {size} byte frame, over the {limit} byte limit")
         self.size = size
         self.limit = limit
+
+
+class FrameCorrupt(WireError):
+    """The bytes that arrived are not the bytes that were sent."""
+
+    def __init__(self, expected: int, got: int, size: int):
+        super().__init__(
+            f"checksum mismatch on a {size} byte frame: header says {expected:#010x}, "
+            f"payload is {got:#010x}. The frame was corrupted in transit; it is not "
+            "being decoded, because a corrupt activation trains as silently wrong "
+            "gradients rather than as an error."
+        )
+        self.expected = expected
+        self.got = got
+        self.size = size
 
 
 def recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -90,7 +145,7 @@ def send_frame(sock: socket.socket, kind: int, payload: bytes) -> int:
     """
     if len(payload) > MAX_FRAME:
         raise FrameTooLarge(len(payload), MAX_FRAME)
-    sock.sendall(_HEADER.pack(len(payload), kind) + payload)
+    sock.sendall(_HEADER.pack(len(payload), kind, _checksum(kind, payload)) + payload)
     return HEADER_BYTES + len(payload)
 
 
@@ -98,12 +153,17 @@ def recv_frame(sock: socket.socket, max_frame: int = MAX_FRAME) -> tuple[int, by
     """Receive one framed message as `(kind, payload)`.
 
     The length is checked before anything is allocated, which is the whole point
-    of the header being fixed width.
+    of the header being fixed width. The checksum is verified before the payload
+    is returned, so nothing that failed it reaches a decoder.
     """
-    size, kind = _HEADER.unpack(recv_exact(sock, HEADER_BYTES))
+    size, kind, crc = _HEADER.unpack(recv_exact(sock, HEADER_BYTES))
     if size > max_frame:
         raise FrameTooLarge(size, max_frame)
-    return kind, recv_exact(sock, size)
+    payload = recv_exact(sock, size)
+    got = _checksum(kind, payload)
+    if got != crc:
+        raise FrameCorrupt(crc, got, size)
+    return kind, payload
 
 
 # ─────────────────────────── payload codecs ───────────────────────────
@@ -159,3 +219,57 @@ def recv_tensor(sock: socket.socket, name: str = "t",
     if name not in value:
         raise WireError(f"frame has {sorted(value)}, not {name!r}")
     return value[name], nbytes
+
+
+# ─────────────────────────── keeping a link honest ───────────────────────────
+
+# How long a link may be silent before the kernel starts probing it, then how
+# often, and how many unanswered probes end it. Roughly a minute to notice a
+# peer that has gone, which is far inside the two-minute stall clock the
+# dispatcher uses and far outside any Wi-Fi hiccup.
+KEEPALIVE_IDLE_S = 30
+KEEPALIVE_INTERVAL_S = 10
+KEEPALIVE_PROBES = 3
+
+# How long data may stay unacknowledged before the connection is failed. This is
+# the one that matters for a partition: without it Linux retries on `tcp_retries2`,
+# about fifteen minutes, and a route that stays up while the host does not gives
+# no error at all. Milliseconds, because that is the option's unit.
+USER_TIMEOUT_MS = 60_000
+
+
+def harden(sock: socket.socket) -> socket.socket:
+    """Make a blackholed peer fail in about a minute instead of never.
+
+    A socket timeout is the wrong tool here and was tried: the first step on a
+    cold machine can outlast any sane data deadline, so a timeout that is short
+    enough to catch a partition is short enough to kill a working run, and did.
+    The distinction the application cannot make - silent because busy, versus
+    silent because gone - is one the kernel can, because a peer's TCP stack
+    answers keepalive probes while its Python is still importing torch.
+
+    So liveness is TCP's problem and correctness is ours. Every option is set
+    individually and every failure is ignored: these are Linux names, this runs
+    on whatever a student has, and a missing `TCP_KEEPIDLE` must not take the
+    link down with it. Returns the same socket, for chaining.
+    """
+    opts: list[tuple[int, str, int]] = [
+        (socket.SOL_SOCKET, "SO_KEEPALIVE", 1),
+        (socket.IPPROTO_TCP, "TCP_KEEPIDLE", KEEPALIVE_IDLE_S),
+        (socket.IPPROTO_TCP, "TCP_KEEPINTVL", KEEPALIVE_INTERVAL_S),
+        (socket.IPPROTO_TCP, "TCP_KEEPCNT", KEEPALIVE_PROBES),
+        (socket.IPPROTO_TCP, "TCP_USER_TIMEOUT", USER_TIMEOUT_MS),
+        # Latency, not liveness, but this is where every socket in the data
+        # plane passes and the pipeline sends small control frames between
+        # large ones. Nagle would sit on them for 40 ms apiece.
+        (socket.IPPROTO_TCP, "TCP_NODELAY", 1),
+    ]
+    for level, name, value in opts:
+        opt = getattr(socket, name, None)
+        if opt is None:
+            continue
+        try:
+            sock.setsockopt(level, opt, value)
+        except OSError:
+            continue
+    return sock

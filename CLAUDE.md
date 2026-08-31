@@ -20,7 +20,10 @@ and says which to read for which question. Not duplicated here so the two cannot
 `docs/DECISIONS.md` is the authority. If anything contradicts it, the other thing is stale.
 
 ## Commands (Python orchestrator)
-- Tests: `./scripts/ops/test.sh` (wraps the compose run with every mount the suite needs)
+- **Everything: `./scripts/ops/verify.sh`** (ruff, mypy, both test images, cargo, tsc; `--fast` skips
+  the torch image and the dashboard). CI was removed, so this is the only thing that runs cargo.
+- Tests: `./scripts/ops/test.sh` (wraps the compose run with every mount the suite needs).
+  `--torch` swaps in an image with a CPU torch - without it the 25 trainer tests all skip.
 - Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
 - Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py --db data/orchestrator.db`
@@ -28,6 +31,14 @@ and says which to read for which question. Not duplicated here so the two cannot
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
 
 ## Gotchas
+- **The frame header is `!QBI`** (length, kind, CRC-32 over kind+payload). Changing it breaks the
+  wire, and an old stage talking to a new one fails as `FrameTooLarge`, not as a mismatch - so
+  `deploy.sh` moving the binary, trainer and daemon together is load-bearing, not tidiness.
+- **`@guarded` is not optional on a new `JobQueue`/`WorkerRegistry` method.** One shared RLock
+  (`daemon/utils/locking.py`); forgetting it is the only way to reintroduce the races, and
+  `test_every_public_method_of_the_shared_state_takes_the_lock` is what catches that.
+- A changed Dockerfile does not rebuild on `docker compose run`. `docker compose build test-torch`
+  first, or you test the last image - the same false green the mounts exist to prevent.
 - **Always mount `daemon/` and `tests/` when testing.** The Dockerfile bakes source at build time,
   so an unmounted run silently tests the last-built image and reports a false green.
 - CI was removed Aug 2026. Verification is local only.

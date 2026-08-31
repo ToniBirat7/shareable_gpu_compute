@@ -196,14 +196,33 @@ open-weights model a student can LoRA on the same pool in an hour.
 - **No release signature.** D4 says the binary is signed. It ships `SHA256SUMS` and no signature.
 - **No protocol version anywhere**, and the failure mode is named in the code: if `microbatches`
   ever fails to deserialise it defaults to 1, and two stages that disagree wait forever.
-- **No locking.** `JobQueue`, `WorkerRegistry` and `JobProgress` are plain mutable objects
-  mutated from both the request threadpool and the dispatcher thread.
-- **A data-plane partition hangs indefinitely.** `dial()` clears the socket timeout after
-  connect, so a blackhole gives `tcp_retries2` or forever, while the heartbeat keeps the node
-  reading healthy.
-- **No frame checksum.** A corrupt-but-well-formed tensor deserialises cleanly into wrong
-  gradients, and D14's tolerance module - built and calibrated in Spike 8 - has no production
-  caller.
+- ~~**No locking.**~~ Fixed (#18). One reentrant lock, created by `WorkerRegistry` and taken
+  from it by the `JobQueue` and the `Dispatcher` built on it, applied through the `@guarded`
+  decorator in `daemon/utils/locking.py` to every public method of both classes plus
+  `Dispatcher.tick`, `assignments_for_plan` and the API's `_job_json`. One lock rather than one
+  per class because the interesting operations span objects: a dispatcher pass reads liveness,
+  decides, and mutates a job, and per-object locks would make that three individually-consistent
+  steps adding up to nothing. The race is reproduced by a test that fails without it, with the
+  symptom it has in production: `KeyError: lab0 holds no stage of this job`, which the endpoint
+  answers as a 409 to a worker that legitimately holds that stage.
+  `POST /jobs/{id}/adapter` now caps the body **while reading** rather than after buffering it.
+- ~~**A data-plane partition hangs indefinitely.**~~ Fixed (#17). `wire.harden()` sets
+  `SO_KEEPALIVE` (30 s idle, 10 s interval, 3 probes) and `TCP_USER_TIMEOUT` at 60 s, applied in
+  both `listen_once` and `dial`. Deliberately **not** a socket timeout: a data deadline short
+  enough to catch a partition is short enough to kill a cold start, and did once. The
+  distinction the application cannot make - silent because busy versus silent because gone - is
+  one the kernel can, because a peer's TCP stack answers probes while its Python is still
+  importing torch. Every option is set individually and every failure ignored: these are Linux
+  names and this runs on whatever a student has.
+- ~~**No frame checksum.**~~ Fixed (#17). The header is `!QBI` - length, kind, and a CRC-32
+  over **the kind byte and the payload**. The kind is covered because it decides which decoder
+  the payload reaches, so a flipped bit there is not a harmless corruption. The length cannot
+  be: it has to be trusted to know how much to read, and a corrupt one desynchronises the stream,
+  which the next frame's checksum catches. Measured at 0.86 ms on a real 4.19 MB activation
+  against 158 ms to put the same bytes on the fastest link Spike 1 found - half a percent.
+  A NaN/Inf check after decoding is not this check and does not replace it: a flipped mantissa
+  bit yields a finite wrong number, and a diverging run legitimately produces an Inf.
+  D14's tolerance module still has no production caller, which is #33.
 
 ## 11. Dead weight
 
@@ -222,14 +241,39 @@ dashboard actually use.
 
 ## 12. Test coverage is lopsided
 
-981 test functions, and the one file that computes gradients has none.
-`worker/trainer.py` is 756 lines with zero tests, and `worker/` is neither copied into the test
-image nor mounted by `test.sh`, so a test could not run there if one existed.
-`worker/src/` is 1446 lines of Rust with three tests covering one boolean.
-The `gpu` extra is never installed, so the whole ML path is uncovered.
-`dashboard/` has no test runner at all.
+**Partly fixed (#40).** The headline finding was that 981 test functions covered everything
+except the one file that computes gradients. `worker/trainer.py` now has 25, and `worker/` is
+both copied into the test image and mounted by `test.sh`, so they can run at all - which they
+could not before, whatever anyone wrote.
 
-Meanwhile `tests/integration/test_api.py` holds 444 tests - 45% of the suite - for the superseded
+Testing it needs torch, because it imports torch at module scope. Rather than put a 175 MB wheel
+in a 300 MB image everyone runs all day, there is a second target: `test-torch` adds a CPU-only
+torch, and `./scripts/ops/test.sh --torch` uses it. That image runs **1166 tests against the
+fast image's 1137**, the difference being the trainer plus the five torch-gated tests that had
+always skipped.
+
+What those 25 cover is the composition rather than the pieces - the five daemon modules the
+trainer builds on were already tested. Specifically: the PEFT key convention that decides whether
+the artefact loads anywhere else, checked against the daemon's own parser rather than a second
+copy of the same convention; the layer-index seeding that decides whether a stage holding layers
+20-30 builds the adapters it would have built in a single process; and the argument handling that
+decides whether the process starts at all. `load_stage` and `fixed_batches` are still uncovered:
+they need transformers and a real checkpoint, which is an integration concern.
+
+`create_app`'s lifespan and `scripts/ops/orchestrator.py`'s are both exercised now. Neither ever
+had been, which is exactly how the Docker deployment shipped with no store behind 22 endpoints
+(#11): `httpx.ASGITransport` does not run the lifespan, so the integration suite could not see
+it. `TestClient` used as a context manager does.
+
+`scripts/ops/verify.sh` is the answer to "runs somewhere automatic". CI was removed in August
+2026, which is defensible for a project with three machines and no runners, but it only works if
+there is one command: before this, `cargo test` ran in no automation at all. It runs ruff, mypy,
+both pytest images, `cargo build`/`test`/`clippy` and `tsc`, continues past a failure, and prints
+which stages failed at the end.
+
+Still open: `worker/src/` is 1669 lines of Rust with three tests covering one boolean, and
+`client.rs` has none. `dashboard/` has no test runner. And
+`tests/integration/test_api.py` still holds 444 tests - 42% of the suite - for the superseded
 inference surface.
 
 ---

@@ -21,6 +21,17 @@ services:
     environment:
       DSCP_LOAD_MODEL: "0"
 
+  # The same suite with a CPU torch, so the trainer and the tensor half of the
+  # wire actually run. `./scripts/ops/test.sh --torch`.
+  test-torch:
+    build:
+      context: .
+      target: test-torch
+    image: dscp-test-torch
+    environment:
+      DSCP_LOAD_MODEL: "0"
+      DSCP_TORCH_TESTS: "1"
+
   # ── Bootstrap node — DHT coordinator + first pipeline stage ─────────────────
   daemon-bootstrap:
     build:

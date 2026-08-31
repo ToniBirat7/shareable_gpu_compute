@@ -29,6 +29,7 @@ from dataclasses import dataclass, replace
 
 from daemon.scheduler.failure import NodeHealth, PhiDetector
 from daemon.scheduler.topology import TIER_LAB, Peer
+from daemon.utils.locking import guarded, new_lock
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -87,9 +88,14 @@ class WorkerRegistry:
         self.detector = detector or PhiDetector()
         self._workers: dict[str, WorkerReport] = {}
         self._links: dict[tuple[str, str], float] = {}
+        # The one lock for this orchestrator's mutable state. `JobQueue` and
+        # `Dispatcher` take it from here rather than making their own, so a
+        # decision that spans all three is atomic. See `daemon/utils/locking.py`.
+        self.lock = new_lock()
 
     # ───────────────────────── membership ─────────────────────────
 
+    @guarded
     def register(self, report: WorkerReport, at: float | None = None) -> None:
         """Add or replace a worker. Registration counts as a heartbeat."""
         again = report.node_id in self._workers
@@ -102,6 +108,7 @@ class WorkerRegistry:
             gpu=report.gpu_name, pool=len(self._workers),
         )
 
+    @guarded
     def heartbeat(
         self,
         node_id: str,
@@ -122,6 +129,7 @@ class WorkerRegistry:
         self.detector.heartbeat(node_id, at=at)
         log.debug("worker heartbeat", node_id=node_id, vram_free_gb=vram_free_gb)
 
+    @guarded
     def set_yielded(self, node_id: str, yielded: bool = True) -> None:
         """D18's gaming guard fired, or released. Not a failure."""
         if node_id not in self._workers:
@@ -129,6 +137,7 @@ class WorkerRegistry:
         self.detector.set_yielded(node_id, yielded)
         log.info("worker yielded" if yielded else "worker released", node_id=node_id)
 
+    @guarded
     def drop(self, node_id: str) -> None:
         gone = self._workers.pop(node_id, None)
         self.detector.forget(node_id)
@@ -137,6 +146,7 @@ class WorkerRegistry:
 
     # ───────────────────────── observation ─────────────────────────
 
+    @guarded
     def snapshot(self, now: float | None = None) -> list[WorkerView]:
         t = time.monotonic() if now is None else now
         views = [
@@ -150,6 +160,7 @@ class WorkerRegistry:
         ]
         return sorted(views, key=lambda v: (v.report.tier, v.report.node_id))
 
+    @guarded
     def dispatchable_peers(self, now: float | None = None) -> list[Peer]:
         """Exactly the peers the solver may place work on."""
         return [
@@ -163,15 +174,18 @@ class WorkerRegistry:
             if v.dispatchable
         ]
 
+    @guarded
     def report(self, node_id: str) -> WorkerReport | None:
         return self._workers.get(node_id)
 
+    @guarded
     def tier1_peers(self, now: float | None = None) -> list[Peer]:
         """The anchor set a job is admitted against (D16)."""
         return [p for p in self.dispatchable_peers(now) if p.tier == TIER_LAB]
 
     # ───────────────────────── links ─────────────────────────
 
+    @guarded
     def record_link(self, src: str, dst: str, mb_s: float) -> None:
         """Measured, directional throughput. Spike 1: the directions differ."""
         if mb_s <= 0:
@@ -179,9 +193,11 @@ class WorkerRegistry:
         self._links[(src, dst)] = mb_s
         log.info("link measured", src=src, dst=dst, mb_s=round(mb_s, 2))
 
+    @guarded
     def links(self) -> dict[tuple[str, str], float]:
         return dict(self._links)
 
+    @guarded
     def unmeasured_pairs(self, now: float | None = None) -> list[tuple[str, str]]:
         """Ordered pairs of dispatchable peers with no measurement either way.
 

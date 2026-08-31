@@ -32,6 +32,7 @@ import threading
 from typing import Any
 
 from daemon.net.wire import (
+    HEADER_BYTES,
     KIND_JSON,
     KIND_TENSORS,
     MAX_FRAME,
@@ -108,7 +109,7 @@ class Channel:
         try:
             while not self._closed.is_set():
                 kind, payload = recv_frame(self._sock, self._max_frame)
-                self.bytes_received += len(payload) + 9
+                self.bytes_received += len(payload) + HEADER_BYTES
                 self._inbox.put((kind, payload))
         except BaseException as exc:  # noqa: BLE001 - surfaced on the next call
             self._fail(exc)

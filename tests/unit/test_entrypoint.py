@@ -63,3 +63,122 @@ def test_create_app_still_starts_nothing_by_itself():
     create_app()
 
     assert not orch.get_dispatcher().is_running()
+
+
+def test_the_orchestrator_script_starts_and_stops_what_it_serves(tmp_path):
+    """`scripts/ops/orchestrator.py` is what `pool.sh` runs, and its startup
+    handlers had never been executed by a test.
+
+    The integration suite cannot reach them: `httpx.ASGITransport` does not run
+    the lifespan at all, which is exactly how the Docker deployment shipped
+    serving 22 endpoints with no store behind them (#11). `TestClient` used as a
+    context manager does run it, which is the whole reason for using it here.
+    """
+    import importlib.util
+
+    from starlette.testclient import TestClient
+
+    from daemon.api import orchestrator as orch
+
+    root = __import__("pathlib").Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "ops_orchestrator", root / "scripts" / "ops" / "orchestrator.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    db = tmp_path / "orchestrator.db"
+    app = module.create_app(str(db))
+
+    with TestClient(app) as client:
+        # Everything the router needs, brought up by the lifespan and not by
+        # importing the module.
+        assert orch.get_queue().store is not None
+        assert orch.get_dispatcher().is_running()
+        assert db.exists()
+
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+        assert health.json()["checks"]["store"]["path"] == str(db)
+        assert client.get("/api/v1/workers").status_code == 200
+
+    # And taken down again on the way out, rather than left as a thread.
+    assert not orch.get_dispatcher().is_running()
+
+
+def test_health_answers_503_from_the_path_pool_sh_curls(tmp_path, monkeypatch):
+    """`scripts/ops/pool.sh` curls plain `/health`, which was a hardcoded dict.
+    A wedged dispatcher answered exactly like a working one, so the pool script
+    reported an orchestrator up when its loop had stopped."""
+    import importlib.util
+    import time
+
+    from starlette.testclient import TestClient
+
+    from daemon.api import orchestrator as orch
+
+    root = __import__("pathlib").Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "ops_orchestrator", root / "scripts" / "ops" / "orchestrator.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    with TestClient(module.create_app(str(tmp_path / "o.db"))) as client:
+        assert client.get("/health").status_code == 200
+
+        d = orch.get_dispatcher()
+        d.interval_s = 3600.0
+        d.started_at = time.monotonic() - 4 * d.interval_s
+
+        r = client.get("/health")
+        assert r.status_code == 503
+        assert r.json()["checks"]["dispatcher"]["ok"] is False
+
+
+def test_the_daemon_lifespan_runs_end_to_end(tmp_path, monkeypatch):
+    """`create_app`'s own lifespan, which no test had ever executed.
+
+    The DHT is faked because hivemind is not in the test image and never will
+    be: what is being checked is that the startup sequence completes and leaves
+    the daemon serving, not that hivemind works.
+    """
+    from starlette.testclient import TestClient
+
+    from daemon.config import get_settings
+
+    monkeypatch.setenv("DSCP_LOAD_MODEL", "0")
+    monkeypatch.setenv("DSCP_DB_PATH", str(tmp_path / "ledger.db"))
+    monkeypatch.setenv("DSCP_ORCHESTRATOR_DB", str(tmp_path / "orchestrator.db"))
+    get_settings.cache_clear()
+
+    class FakeDHT:
+        def __init__(self) -> None:
+            self.shut = False
+
+        def get_visible_maddrs(self) -> list[str]:
+            return []
+
+        def shutdown(self) -> None:
+            self.shut = True
+
+    dht = FakeDHT()
+
+    async def fake_dht(*_a, **_k):
+        return dht
+
+    monkeypatch.setattr("daemon.api.server.create_dht_node", fake_dht)
+    monkeypatch.setattr("daemon.api.server.start_heartbeat", lambda *a, **k: None)
+
+    from daemon.api.server import create_app
+
+    try:
+        with TestClient(create_app()) as client:
+            assert client.get("/health").json()["readiness"] == "ready"
+            assert client.get("/live").status_code == 200
+        assert dht.shut, "the DHT was never shut down"
+    finally:
+        get_settings.cache_clear()

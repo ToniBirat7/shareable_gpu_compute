@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Everything that can say this repo is broken, in one command.
+#
+#   ./scripts/ops/verify.sh            # all of it
+#   ./scripts/ops/verify.sh --fast     # skip the torch image and the dashboard
+#
+# CI was removed in August 2026, so verification is local only. That is a
+# defensible choice for a project with three machines and no runners, but it
+# only works if there is one thing to run: before this, `cargo test` ran in no
+# automation at all and the trainer ran in none either, so "the tests pass"
+# meant the Python suite and nothing else.
+#
+# Every stage runs even if an earlier one fails, and the summary at the end says
+# which. Stopping at the first failure hides the other three, and a person who
+# has to run this four times to find four problems stops running it.
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+FAST=0
+[ "${1:-}" = "--fast" ] && FAST=1
+
+declare -a NAMES=() RESULTS=()
+
+stage() {
+  local name="$1"; shift
+  printf '\n\033[1m── %s ──\033[0m\n' "$name"
+  if "$@"; then
+    NAMES+=("$name"); RESULTS+=(ok)
+  else
+    NAMES+=("$name"); RESULTS+=("FAILED")
+  fi
+}
+
+stage "ruff"            ./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/
+stage "mypy"            ./scripts/ops/test.sh uv run mypy daemon/
+stage "pytest"          ./scripts/ops/test.sh uv run pytest tests/ -q
+
+if [ "$FAST" -eq 0 ]; then
+  # The same suite against a CPU torch, which is the only way the trainer and
+  # the tensor half of the wire run at all.
+  stage "pytest (torch)" ./scripts/ops/test.sh --torch uv run pytest tests/ -q
+fi
+
+if command -v cargo >/dev/null 2>&1; then
+  stage "cargo build"   cargo build --manifest-path worker/Cargo.toml
+  stage "cargo test"    cargo test --manifest-path worker/Cargo.toml
+  stage "cargo clippy"  cargo clippy --manifest-path worker/Cargo.toml -- -D warnings
+else
+  NAMES+=("cargo"); RESULTS+=("skipped: no cargo on this machine")
+fi
+
+if [ "$FAST" -eq 0 ] && [ -d dashboard/node_modules ]; then
+  stage "tsc"           npx --prefix dashboard tsc --noEmit --project dashboard
+elif [ "$FAST" -eq 0 ]; then
+  NAMES+=("tsc"); RESULTS+=("skipped: dashboard/node_modules absent, run npm install")
+fi
+
+printf '\n\033[1m── summary ──\033[0m\n'
+failed=0
+for i in "${!NAMES[@]}"; do
+  case "${RESULTS[$i]}" in
+    ok)       printf '  \033[32mok\033[0m       %s\n' "${NAMES[$i]}" ;;
+    FAILED)   printf '  \033[31mFAILED\033[0m   %s\n' "${NAMES[$i]}"; failed=1 ;;
+    *)        printf '  \033[33m-\033[0m        %s (%s)\n' "${NAMES[$i]}" "${RESULTS[$i]}" ;;
+  esac
+done
+exit "$failed"

@@ -3,7 +3,14 @@
 # Two build targets:
 #
 #   test    — python:3.11-slim, core + dev deps only (no torch/hivemind/transformers).
-#             No ML packages; no GPU required. Used by CI and `docker compose run --rm test`.
+#             No ML packages; no GPU required. `docker compose run --rm test`.
+#
+#   test-torch — the same, plus a CPU-only torch. The trainer is the one file
+#             that computes gradients and it imports torch at module scope, so
+#             without this it could not be tested at all: `worker/` was neither
+#             copied into the image nor mounted. A separate target rather than
+#             adding torch to `test` because the wheel is 175 MB against a 300 MB
+#             image, and the fast loop is worth keeping fast.
 #
 #   runtime — python:3.11-slim, CUDA torch (pytorch-cu124 via uv.lock).
 #             Requires NVIDIA Container Toolkit + `--gpus all` at runtime.
@@ -26,9 +33,27 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --no-install-project --extra dev
 COPY daemon/ daemon/
 COPY tests/ tests/
+# The trainer lives here, and it is the one file in the project that computes
+# gradients. It ran in no image and was mounted by no test script.
+COPY worker/ worker/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --extra dev
 ENV DSCP_LOAD_MODEL=0
+CMD ["uv", "run", "pytest", "tests/", "-v", "--tb=short"]
+
+# ── test-torch ────────────────────────────────────────────────────────────────
+# CPU torch, from the CPU index rather than the cu124 one `tool.uv.sources`
+# pins: this image has no GPU and never will, and the CUDA wheel is several
+# gigabytes of driver libraries it would never load. Installed into the venv uv
+# already built, outside the project's own resolution, so the lockfile and the
+# runtime image are untouched by it.
+FROM test AS test-torch
+# numpy alongside it: `safetensors.torch.save_file` reaches for it to get at a
+# tensor's bytes, and recent torch wheels no longer pull it in, so without this
+# every adapter test fails on an import three frames down inside safetensors.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --index-url https://download.pytorch.org/whl/cpu torch numpy
+ENV DSCP_TORCH_TESTS=1
 CMD ["uv", "run", "pytest", "tests/", "-v", "--tb=short"]
 
 # ── runtime ───────────────────────────────────────────────────────────────────

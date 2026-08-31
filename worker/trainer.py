@@ -55,6 +55,7 @@ from daemon.models.boundary import (  # noqa: E402
     run_layers,
 )
 from daemon.net.channel import Channel  # noqa: E402
+from daemon.net.wire import harden  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 
 SEED = 1234
@@ -429,7 +430,7 @@ def listen_once(port: int) -> socket.socket:
     note(f"  listening on :{port}")
     conn, addr = srv.accept()
     srv.close()
-    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    harden(conn)
     note(f"  peer connected from {addr[0]}")
     return conn
 
@@ -450,9 +451,12 @@ def dial(spec: str) -> socket.socket:
             s = socket.create_connection((host, port), timeout=10)
             # A connect deadline is not a data deadline: the first step on a
             # cold machine can outlast any sane connect timeout, and inheriting
-            # it here killed a working run once already.
+            # it here killed a working run once already. `harden` is what makes
+            # a blackholed link fail anyway - keepalive and TCP_USER_TIMEOUT
+            # let the kernel tell "silent because busy" from "silent because
+            # gone", which is the distinction this code cannot make itself.
             s.settimeout(None)
-            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            harden(s)
             note(f"  connected to {host}:{port}")
             return s
         except OSError as exc:

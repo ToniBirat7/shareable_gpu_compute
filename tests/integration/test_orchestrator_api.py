@@ -9,6 +9,7 @@ whether a job can run at all, which is the point of the profiler.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import httpx
@@ -902,3 +903,171 @@ async def test_metrics_prometheus_exposes_the_same_numbers(client):
     # One HELP per metric name however many label sets it has, or a scrape
     # rejects the whole payload.
     assert text.count("# HELP dscp_jobs ") == 1
+
+
+# ───────────────────── concurrency, and what it costs ─────────────────────
+
+
+async def test_an_oversized_upload_is_refused_without_being_buffered(client, tmp_path):
+    """`await request.body()` read the whole thing and *then* measured it, and
+    uvicorn caps nothing, so a 4 GB POST was 4 GB of memory before the 413."""
+    from daemon.models.adapter import MAX_ADAPTER_BYTES
+
+    job_id, spans = await planned_with_store(client, tmp_path)
+    node = next(iter(spans))
+    sent = 0
+
+    async def body():
+        """Far more than the limit, counted as it goes."""
+        nonlocal sent
+        chunk = b"\x00" * (1 << 20)
+        for _ in range(MAX_ADAPTER_BYTES // len(chunk) * 4):
+            sent += len(chunk)
+            yield chunk
+
+    r = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter", params={"node_id": node},
+        content=body(), headers={"transfer-encoding": "chunked"},
+    )
+    assert r.status_code == 413
+    # The point: it stopped reading rather than accepting all of it first.
+    assert sent <= MAX_ADAPTER_BYTES + (1 << 20), f"buffered {sent} bytes before refusing"
+
+
+async def test_a_lying_content_length_does_not_get_past_the_cap(client, tmp_path):
+    """The header is the client's claim about the client's own body."""
+    from daemon.models.adapter import MAX_ADAPTER_BYTES
+
+    job_id, spans = await planned_with_store(client, tmp_path)
+    node = next(iter(spans))
+
+    async def body():
+        chunk = b"\x00" * (1 << 20)
+        for _ in range(MAX_ADAPTER_BYTES // len(chunk) + 2):
+            yield chunk
+
+    r = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter", params={"node_id": node},
+        content=body(), headers={"transfer-encoding": "chunked", "content-length": "10"},
+    )
+    assert r.status_code == 413
+
+
+@pytest.mark.anyio
+async def test_the_dispatcher_and_the_api_do_not_race_on_the_same_job(client):
+    """FastAPI runs every `def` route in a threadpool and the dispatcher has a
+    thread of its own. Both mutate the same `JobProgress`.
+
+    Before the lock, `_register_stages` replaced `job.progress` wholesale while
+    a concurrent `record_progress` folded events into the object it had just
+    replaced - and `_job_json` iterated the dict while it was being replaced,
+    which raises inside a request handler, on a read.
+    """
+    import threading
+
+    from daemon.api.orchestrator import get_dispatcher, get_queue
+
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+    job_id = r.json()["job_id"]
+    node = r.json()["progress"]["stages"][0]["node_id"]
+
+    queue, dispatcher = get_queue(), get_dispatcher()
+    job = queue.get(job_id)
+    failures: list[BaseException] = []
+    stop = threading.Event()
+
+    def replan():
+        while not stop.is_set():
+            try:
+                queue._register_stages(job)     # noqa: SLF001 - the racing writer
+                dispatcher.tick()
+            except BaseException as exc:        # noqa: BLE001
+                failures.append(exc)
+                return
+
+    def report_and_render():
+        while not stop.is_set():
+            try:
+                queue.record_progress(job, node, [{"event": "step", "step": 1, "loss": 1.9}])
+                queue.all()
+                json.dumps([s.as_json() for s in job.progress.stages.values()])
+            except BaseException as exc:        # noqa: BLE001
+                failures.append(exc)
+                return
+
+    threads = [threading.Thread(target=replan), threading.Thread(target=report_and_render)]
+    for t in threads:
+        t.start()
+    time.sleep(1.5)
+    stop.set()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert not failures, f"{type(failures[0]).__name__}: {failures[0]}"
+
+
+def test_every_public_method_of_the_shared_state_takes_the_lock():
+    """The failure mode of the decorator is forgetting it on a new method, and
+    nothing else would notice until a hundred devices did."""
+    import inspect
+
+    from daemon.node.workers import WorkerRegistry
+    from daemon.scheduler.jobs import JobQueue
+
+    unguarded: list[str] = []
+    for cls in (WorkerRegistry, JobQueue):
+        for name, fn in inspect.getmembers(cls, inspect.isfunction):
+            if name.startswith("__") or isinstance(
+                inspect.getattr_static(cls, name), staticmethod
+            ):
+                continue
+            # `guarded` uses functools.wraps, so the wrapper carries the
+            # original as `__wrapped__` and an unguarded method does not.
+            if not hasattr(fn, "__wrapped__"):
+                unguarded.append(f"{cls.__name__}.{name}")
+    assert not unguarded, f"not holding the orchestrator lock: {unguarded}"
+
+
+@pytest.mark.anyio
+async def test_a_job_reaching_a_terminal_state_twice_is_paid_once(client):
+    """`job.settled` was checked and set without atomicity, and a restart plus a
+    late report is exactly how a job reaches a terminal state twice."""
+    import threading
+
+    from daemon.api.orchestrator import get_queue
+
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+    job_id = r.json()["job_id"]
+    queue = get_queue()
+    job = queue.get(job_id)
+    for stage in r.json()["progress"]["stages"]:
+        queue.record_progress(job, stage["node_id"], [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 12, "loss": 1.9},
+        ])
+
+    start = threading.Barrier(8)
+
+    def settle():
+        start.wait()
+        queue.settle(job)
+
+    threads = [threading.Thread(target=settle) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    entries = queue.credit_entries(job_id)
+    assert len(entries) == len(job.progress.stages), [e.as_json() for e in entries]
+    assert len({e.entry_id for e in entries}) == len(entries)

@@ -40,6 +40,7 @@ from daemon.scheduler.topology import (
     TopologyError,
     solve,
 )
+from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
 
 if TYPE_CHECKING:  # a store is optional, and importing it here would not be
@@ -154,6 +155,10 @@ class JobQueue:
     def __init__(self, registry: WorkerRegistry, store: Store | None = None):
         self.registry = registry
         self.store = store
+        # The registry's, not a second one. A dispatcher pass reads liveness and
+        # writes a plan, and two locks would make that two atomic halves adding
+        # up to nothing. See `daemon/utils/locking.py`.
+        self.lock = registry.lock
         self._jobs: dict[str, Job] = {}
         # Held in memory as well as in the store, so the credit surface works
         # identically with and without persistence. The store is for surviving a
@@ -167,6 +172,7 @@ class JobQueue:
         if store is not None:
             self._restore(store)
 
+    @guarded
     def _restore(self, store: Store) -> None:
         """Bring back what was running when the process stopped.
 
@@ -218,6 +224,7 @@ class JobQueue:
             credit_entries=len(self._credits),
         )
 
+    @guarded
     def _persist(self, job: Job, progress: bool = False) -> None:
         # Before the early return: a run with no store still has a history, and
         # the audit channel is where it lives. Every state change in this module
@@ -230,6 +237,7 @@ class JobQueue:
         if progress:
             self.store.save_progress(job)
 
+    @guarded
     def _audit_transition(self, job: Job) -> None:
         was = self._audited.get(job.job_id)
         if was is job.state:
@@ -243,6 +251,7 @@ class JobQueue:
             nodes=sorted(job.progress.stages),
         )
 
+    @guarded
     def submit(
         self,
         model_name: str,
@@ -282,6 +291,7 @@ class JobQueue:
         )
         return job
 
+    @guarded
     def admit(self, job: Job, now: float | None = None) -> Job:
         """D16: size against Tier 1 alone, ignoring whoever happens to be online."""
         anchors = self.registry.tier1_peers(now)
@@ -307,6 +317,7 @@ class JobQueue:
         log.info("job admitted", job_id=job.job_id, anchors=len(anchors))
         return job
 
+    @guarded
     def plan(
         self, job: Job, now: float | None = None, avoid: set[str] | None = None
     ) -> Job:
@@ -397,6 +408,7 @@ class JobQueue:
         )
         return job
 
+    @guarded
     def _register_stages(self, job: Job) -> None:
         """Name the stages a plan created, before any of them has spoken.
 
@@ -415,6 +427,7 @@ class JobQueue:
             job.progress.track(a.node_id, a.group_id, a.stage_index)
         self._persist(job, progress=True)
 
+    @guarded
     def record_progress(
         self, job: Job, node_id: str, events: list[dict[str, object]],
         at: float | None = None,
@@ -486,6 +499,7 @@ class JobQueue:
         self._persist(job, progress=True)
         return applied
 
+    @guarded
     def _reject(self, job: Job, reason: str) -> Job:
         job.state = JobState.REJECTED
         job.reason = reason
@@ -496,6 +510,7 @@ class JobQueue:
 
     # ───────────────────────── lookup ─────────────────────────
 
+    @guarded
     def assignment_for(
         self, node_id: str, registry: WorkerRegistry, at: float | None = None
     ) -> Assignment | None:
@@ -523,6 +538,7 @@ class JobQueue:
                     return a
         return None
 
+    @guarded
     def mark_failed(self, job: Job, reason: str) -> Job:
         """Terminal, and recorded. The dispatcher's only write path."""
         job.state = JobState.FAILED
@@ -555,6 +571,7 @@ class JobQueue:
         except (TypeError, ValueError):
             return False
 
+    @guarded
     def cancel(self, job: Job, why: str = "", at: float | None = None) -> Job:
         """Stop a job on request. Returns it whatever state it was in.
 
@@ -581,6 +598,7 @@ class JobQueue:
         self._persist(job, progress=True)
         return job
 
+    @guarded
     def settle(self, job: Job, at: float | None = None) -> list[CreditEntry]:
         """Pay out D14 credits for a finished job. Once.
 
@@ -619,6 +637,7 @@ class JobQueue:
 
     # ───────────────────────── the artefact ─────────────────────────
 
+    @guarded
     def record_adapter(
         self, job: Job, node_id: str, blob: bytes, *,
         rank: int, alpha: int, targets: str, step: int = -1,
@@ -641,6 +660,7 @@ class JobQueue:
             at=at if at is not None else time.time(),
         )
 
+    @guarded
     def adapter_status(self, job: Job) -> dict[str, Any]:
         """Whether the artefact can be handed over, and what is missing if not."""
         shards = self.store.adapter_meta(job.job_id) if self.store else []
@@ -656,6 +676,7 @@ class JobQueue:
             "shards": shards,
         }
 
+    @guarded
     def checkpoint_step(self, job: Job) -> int:
         """The last step every stage of this job has a shard for, or -1.
 
@@ -673,6 +694,7 @@ class JobQueue:
             return -1
         return min(have[n] for n in job.progress.stages)
 
+    @guarded
     def freeze_checkpoint(self, job: Job, at: float | None = None) -> int:
         """Turn the current shards into one resume file. Does not drop them.
 
@@ -701,6 +723,7 @@ class JobQueue:
         self.store.put_resume(job.job_id, blob, step, at if at is not None else time.time())
         return step
 
+    @guarded
     def clear_shards(self, job: Job) -> None:
         """Drop the shards, once their contents are safely frozen.
 
@@ -711,6 +734,7 @@ class JobQueue:
         if self.store is not None:
             self.store.clear_adapters(job.job_id)
 
+    @guarded
     def resume_checkpoint(self, job: Job) -> tuple[bytes, int]:
         """The frozen checkpoint this job resumes from."""
         got = self.store.get_resume(job.job_id) if self.store else None
@@ -718,6 +742,7 @@ class JobQueue:
             raise AdapterError(f"job {job.job_id} has no checkpoint to resume from")
         return got
 
+    @guarded
     def merged_adapter(self, job: Job) -> tuple[bytes, list[str]]:
         """The finished adapter, or a refusal that says exactly what is wrong.
 
@@ -738,6 +763,7 @@ class JobQueue:
             )
         return merge(shards, job.profile.num_layers)
 
+    @guarded
     def adapter_config(self, job: Job) -> dict[str, Any]:
         rows = self.store.adapter_meta(job.job_id) if self.store else []
         if not rows:
@@ -746,17 +772,21 @@ class JobQueue:
         targets = tuple(t for t in str(first["targets"]).split(",") if t)
         return peft_config(job.model_name, int(first["rank"]), int(first["alpha"]), targets)
 
+    @guarded
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
 
+    @guarded
     def all(self) -> list[Job]:
         return list(self._jobs.values())
 
+    @guarded
     def credit_entries(self, job_id: str | None = None) -> list[CreditEntry]:
         if job_id is None:
             return list(self._credits)
         return [e for e in self._credits if e.job_id == job_id]
 
+    @guarded
     def balances(self) -> list[dict[str, Any]]:
         """Net credit per node, with verified work reported separately.
 
@@ -897,7 +927,17 @@ def _end_of_link(
 
 
 def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]:
-    """Turn a planned job into one launch spec per participating worker."""
+    """Turn a planned job into one launch spec per participating worker.
+
+    Takes the orchestrator lock explicitly: this is a module function, so the
+    decorator the classes use does not reach it, and it reads `job.plan` across
+    several registry calls while the dispatcher may be replacing that plan.
+    """
+    with registry.lock:
+        return _assignments_for_plan(job, registry)
+
+
+def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]:
     if job.plan is None:
         return []
 

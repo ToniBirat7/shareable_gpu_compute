@@ -58,6 +58,7 @@ from dataclasses import dataclass, field
 from daemon.node.workers import WorkerRegistry
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import Job, JobQueue, JobState, assignments_for_plan
+from daemon.utils.locking import guarded
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -115,6 +116,11 @@ class Dispatcher:
     ):
         self.registry = registry
         self.queue = queue
+        # The registry's lock, shared with the queue. One pass reads liveness,
+        # decides, and mutates jobs; holding it for the whole pass is what makes
+        # that a decision rather than three separate ones. The critical section
+        # is the solver at worst, which is milliseconds.
+        self.lock = registry.lock
         self.interval_s = interval_s
         self.stall_after_s = stall_after_s
         self.start_within_s = start_within_s
@@ -167,6 +173,7 @@ class Dispatcher:
 
     # ───────────────────────── one pass ─────────────────────────
 
+    @guarded
     def tick(self, now: float | None = None) -> DispatchReport:
         t = time.monotonic() if now is None else now
         report = DispatchReport()

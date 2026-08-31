@@ -8,9 +8,11 @@ bug corrupts silently, and only once TCP actually splits a segment under load.
 
 from __future__ import annotations
 
+import json
 import socket
 import struct
 import threading
+import zlib
 
 import pytest
 
@@ -19,8 +21,10 @@ from daemon.net.wire import (
     KIND_JSON,
     KIND_TENSORS,
     MAX_FRAME,
+    FrameCorrupt,
     FrameTooLarge,
     WireError,
+    harden,
     recv_exact,
     recv_frame,
     recv_message,
@@ -153,7 +157,7 @@ def test_an_oversized_announced_length_is_refused_before_any_allocation(pair):
     proves the ordering.
     """
     a, b = pair
-    a.sendall(struct.pack("!QB", MAX_FRAME + 1, KIND_TENSORS))
+    a.sendall(struct.pack("!QBI", MAX_FRAME + 1, KIND_TENSORS, 0))
     with pytest.raises(FrameTooLarge) as exc:
         recv_frame(b)
     assert exc.value.size == MAX_FRAME + 1
@@ -193,7 +197,7 @@ def test_truncated_header_is_an_error_not_a_hang(pair):
     a, b = pair
     a.sendall(b"\x00\x00")  # 2 of the 9 header bytes
     a.close()
-    with pytest.raises(WireError, match="closed after 2 of 9"):
+    with pytest.raises(WireError, match=f"closed after 2 of {HEADER_BYTES}"):
         recv_frame(b)
 
 
@@ -232,3 +236,127 @@ def test_a_tensor_needing_grad_is_detached_before_it_is_sent(pair):
     got, _ = recv_tensor(b)
     assert not got.requires_grad
     assert torch.equal(got, t.detach())
+
+
+# ───────────────── corruption, which is the point the bounds miss ─────────────
+
+
+def framed(kind: int, payload: bytes, crc: int | None = None) -> bytes:
+    """A frame built by hand, so a test can lie about the checksum."""
+    real = zlib.crc32(payload, zlib.crc32(bytes([kind])))
+    return struct.pack("!QBI", len(payload), kind, real if crc is None else crc) + payload
+
+
+def test_a_flipped_payload_byte_is_refused_rather_than_decoded(pair):
+    """The failure this whole checksum exists for.
+
+    The frame is intact: the length is right, the kind is right, nothing is
+    truncated and the JSON still parses. Only the bytes are wrong. Before the
+    CRC this arrived as a perfectly ordinary message.
+    """
+    a, b = pair
+    payload = json.dumps({"step": 12, "loss": 1.91}).encode()
+    good = framed(KIND_JSON, payload)
+    bad = bytearray(good)
+    bad[-3] ^= 0x01                          # one bit, inside the payload
+    a.sendall(bytes(bad))
+
+    with pytest.raises(FrameCorrupt) as exc:
+        recv_frame(b)
+    assert exc.value.size == len(payload)
+    assert exc.value.expected != exc.value.got
+
+
+def test_a_corrupt_frame_never_reaches_a_decoder(pair):
+    """`recv_message` must not try to parse what failed the checksum: a corrupt
+    activation trains as silently wrong gradients rather than as an error."""
+    a, b = pair
+    a.sendall(framed(KIND_JSON, b'{"loss": 1.9}', crc=0xDEADBEEF))
+    with pytest.raises(FrameCorrupt):
+        recv_message(b)
+
+
+def test_a_zero_length_frame_still_carries_a_valid_checksum(pair):
+    """crc32(b"") is 0, so an empty frame must not look like an unset field."""
+    a, b = pair
+    send_frame(a, KIND_JSON, b"")
+    assert recv_frame(b) == (KIND_JSON, b"")
+
+    a.sendall(framed(KIND_JSON, b"", crc=1))
+    with pytest.raises(FrameCorrupt):
+        recv_frame(b)
+
+
+def test_a_flipped_kind_byte_is_caught(pair):
+    """Not a harmless corruption: the kind decides which decoder gets the
+    payload. Covering only the payload would leave it unprotected, which is why
+    the checksum is over the kind byte as well."""
+    a, b = pair
+    frame = bytearray(framed(KIND_TENSORS, b"activation bytes"))
+    frame[8] = KIND_JSON                     # the kind byte, payload untouched
+    a.sendall(bytes(frame))
+    with pytest.raises(FrameCorrupt):
+        recv_frame(b)
+
+
+def test_a_corrupt_length_desynchronises_and_the_next_frame_catches_it(pair):
+    """The length is the one field a checksum cannot protect - it has to be
+    trusted to know how much to read. It is still not silent."""
+    a, b = pair
+    frame = bytearray(framed(KIND_JSON, b'{"loss": 1.9}'))
+    frame[7] -= 4                            # claim four fewer payload bytes
+    a.sendall(bytes(frame))
+    send_frame(a, KIND_JSON, b'{"loss": 1.8}')
+
+    with pytest.raises(FrameCorrupt):
+        recv_frame(b)                        # short read: the checksum fails
+    with pytest.raises(WireError):
+        recv_frame(b)                        # and the stream never recovers
+
+
+def test_every_frame_this_module_sends_verifies(pair):
+    a, b = pair
+    for payload in (b"", b"x", b"x" * 4096, json.dumps({"a": [1, 2, 3]}).encode()):
+        send_frame(a, KIND_JSON, payload)
+        assert recv_frame(b) == (KIND_JSON, payload)
+
+
+# ───────────────────── noticing a peer that has gone ─────────────────────
+
+
+def test_harden_sets_keepalive_and_leaves_the_socket_blocking(pair):
+    """A data deadline is the wrong tool: a cold first step outlasts any sane
+    one, and setting it killed a working run. Liveness is the kernel's job."""
+    a, _ = pair
+    assert harden(a) is a
+    assert a.gettimeout() is None            # still blocking, deliberately
+    assert a.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) == 1
+
+
+@pytest.mark.skipif(
+    not hasattr(socket, "TCP_USER_TIMEOUT"), reason="Linux-only socket option"
+)
+def test_harden_caps_how_long_data_may_stay_unacknowledged():
+    """Without this a blackholed link gives `tcp_retries2` - about fifteen
+    minutes - or nothing at all if the route stays up."""
+    from daemon.net.wire import USER_TIMEOUT_MS
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        harden(s)
+        assert s.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT) == USER_TIMEOUT_MS
+    finally:
+        s.close()
+
+
+def test_harden_survives_a_platform_that_refuses_every_option(monkeypatch):
+    """These are Linux names and this runs on whatever a student has. A missing
+    TCP_KEEPIDLE must not take the link down with it."""
+    monkeypatch.delattr(socket, "TCP_KEEPIDLE", raising=False)
+
+    class Refuses:
+        def setsockopt(self, *_args: object) -> None:
+            raise OSError("unsupported")
+
+    sock = Refuses()
+    assert harden(sock) is sock              # no exception; the link still works

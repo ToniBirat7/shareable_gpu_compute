@@ -308,6 +308,18 @@ def drop_worker(node_id: str) -> dict[str, Any]:
 
 
 def _job_json(job: Job) -> dict[str, Any]:
+    """Render a job for the wire, holding the orchestrator lock.
+
+    Rendering reaches past the guarded methods into the `Job` itself and
+    iterates `job.progress.stages`, which the dispatcher thread replaces
+    wholesale when it re-plans. A dict that changes size mid-iteration raises,
+    and it would raise inside a request handler, on a read.
+    """
+    with _registry.lock:
+        return _job_json_locked(job)
+
+
+def _job_json_locked(job: Job) -> dict[str, Any]:
     out: dict[str, Any] = {
         "job_id": job.job_id,
         "model_name": job.model_name,
@@ -562,6 +574,41 @@ def dispatcher_tick() -> dict[str, Any]:
 # the finished file is the shards put back in layer order.
 
 
+class _TooLarge(Exception):
+    def __init__(self, read: int):
+        super().__init__(f"body exceeded the limit after {read} bytes")
+        self.read = read
+
+
+async def _read_capped(request: Request, limit: int) -> bytes:
+    """Read a request body, refusing as soon as it passes `limit`.
+
+    `await request.body()` buffers the whole thing and only then hands it over
+    to be measured, and uvicorn imposes no default body cap - so a 4 GB POST to
+    this endpoint was 4 GB of orchestrator memory before the 413 that rejected
+    it. The check has to happen while reading, not after.
+
+    The `content-length` header is not trusted to do this. It is the client's
+    claim about the client's own body, so believing it would let a machine send
+    a small number and a large body, which is exactly the shape of request this
+    is meant to stop. It is used only to refuse early, before a byte is read,
+    when the claim is *already* over the limit and honest.
+    """
+    claimed = request.headers.get("content-length")
+    if claimed is not None and claimed.isdigit() and int(claimed) > limit:
+        raise _TooLarge(int(claimed))
+    chunks: list[bytes] = []
+    read = 0
+    async for chunk in request.stream():
+        read += len(chunk)
+        if read > limit:
+            # Stop reading. Whatever the peer still has queued is discarded when
+            # the connection closes under the 413.
+            raise _TooLarge(read)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/jobs/{job_id}/adapter")
 async def upload_adapter(
     job_id: str,
@@ -580,16 +627,15 @@ async def upload_adapter(
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
-    blob = await request.body()
-    if not blob:
-        raise HTTPException(status_code=422, detail="empty body")
-    if len(blob) > MAX_ADAPTER_BYTES:
-        # Checked here rather than trusted: these arrive over HTTP from machines
-        # the orchestrator does not control.
+    try:
+        blob = await _read_capped(request, MAX_ADAPTER_BYTES)
+    except _TooLarge as exc:
         raise HTTPException(
             status_code=413,
-            detail=f"{len(blob)} bytes exceeds the {MAX_ADAPTER_BYTES} byte limit",
-        )
+            detail=f"over the {MAX_ADAPTER_BYTES} byte limit; stopped reading at {exc.read}",
+        ) from exc
+    if not blob:
+        raise HTTPException(status_code=422, detail="empty body")
     try:
         _jobs.record_adapter(
             job, node_id, blob, rank=rank, alpha=alpha, targets=targets, step=step

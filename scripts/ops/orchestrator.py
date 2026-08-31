@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +45,15 @@ DEFAULT_DB = "data/orchestrator.db"
 
 
 def create_app(db_path: str | None = DEFAULT_DB) -> FastAPI:
-    app = FastAPI(title="DSCP Orchestrator", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        orch.start(db_path)
+        try:
+            yield
+        finally:
+            orch.stop()
+
+    app = FastAPI(title="DSCP Orchestrator", version="0.1.0", lifespan=lifespan)
     app.include_router(router, prefix="/api/v1", tags=["orchestrator"])
     # The dashboard is a separate origin in development, so without this every
     # fetch from it fails in the browser and nowhere else.
@@ -61,14 +71,6 @@ def create_app(db_path: str | None = DEFAULT_DB) -> FastAPI:
     @app.get("/health")
     def health(response: Response) -> dict[str, Any]:
         return orch.health(response)
-
-    @app.on_event("startup")
-    def _up() -> None:
-        orch.start(db_path)
-
-    @app.on_event("shutdown")
-    def _down() -> None:
-        orch.stop()
 
     return app
 
