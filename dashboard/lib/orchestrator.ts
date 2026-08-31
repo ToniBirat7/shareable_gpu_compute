@@ -85,6 +85,13 @@ export interface AdapterStatus {
   missing: string[];
   bytes: number;
   complete: boolean;
+  // Which data-parallel group became the artefact, and which ones did the same
+  // work for nothing. Nothing all-reduces yet, so a second group trains the
+  // same data and its adapter diverges - only one can be the artefact, and the
+  // waste should be visible rather than inferred from a stage count.
+  groups?: Record<string, string[]>;
+  assembled_from?: number | null;
+  redundant_groups?: number[];
 }
 
 export interface Job {

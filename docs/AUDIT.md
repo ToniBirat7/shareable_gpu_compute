@@ -340,6 +340,25 @@ thing. `hf:` streaming needs the `datasets` package from the `gpu` extra; the
 `file:` path needs nothing beyond the stdlib, deliberately, because a lab machine
 behind a proxy has to be able to train.
 
+## 10d. G>1 produces an artefact now (#12)
+
+**Fixed 2026-08-31, and v0.2.0 closes with it.** A job split into more than one
+data-parallel group could not produce an adapter *or* be recovered: `merge()`
+saw every group's shards for the same layers and refused, so
+`GET /jobs/{id}/adapter` answered 409 forever and `freeze_checkpoint` returned
+-1, which is what `_recover` requires.
+
+The artefact is now assembled from one group, group 0 by preference so the bytes
+are reproducible, and the others are **reported** - on the job, on the dashboard,
+and in `dscp.audit` with the redundant machines named. Silently wasting half a
+pool is a different bug from silently producing an unassemblable plan, but it is
+still a silent one.
+
+The waste is real and is the accepted cost: clamping to one group would have
+avoided it and broken D16's promise that volunteers get used once a job is
+anchored, leaving lab machines idle instead. It disappears when DiLoCo (#31)
+gives the second group something to do.
+
 ## 11. Dead weight
 
 **Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,

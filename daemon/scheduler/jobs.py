@@ -726,13 +726,26 @@ class JobQueue:
         shards = self.store.adapter_meta(job.job_id) if self.store else []
         expected = sorted(job.progress.stages)
         have = sorted(r["node_id"] for r in shards)
-        missing = [n for n in expected if n not in have]
+        by_group = self.groups(job)
+
+        # With more than one group the artefact comes from one of them, so
+        # "complete" is about that group and not about every stage in the job.
+        # Reporting otherwise would say a downloadable adapter is not ready.
+        ready = [g for g, nodes in by_group.items() if nodes and all(n in have for n in nodes)]
+        chosen = (0 if 0 in ready else ready[0]) if ready else None
+        needed = by_group.get(chosen, expected) if chosen is not None else expected
+        missing = [n for n in (needed if len(by_group) > 1 else expected) if n not in have]
+
         return {
             "expected": expected,
             "uploaded": have,
             "missing": missing,
             "bytes": sum(int(r["bytes"]) for r in shards),
             "complete": bool(expected) and not missing,
+            # What the dashboard draws the redundancy banner from.
+            "groups": by_group,
+            "assembled_from": chosen,
+            "redundant_groups": [g for g in by_group if g != chosen] if chosen is not None else [],
             "shards": shards,
         }
 
@@ -750,9 +763,18 @@ class JobQueue:
             return -1
         rows = self.store.adapter_meta(job.job_id)
         have = {r["node_id"]: int(r["step"]) for r in rows}
-        if not job.progress.stages or any(n not in have for n in job.progress.stages):
+        if not job.progress.stages:
             return -1
-        return min(have[n] for n in job.progress.stages)
+        # Per group, and the best any *complete* group reached. Requiring every
+        # stage of every group is why a G>1 job could never be recovered: one
+        # group still uploading held the whole job at -1, and `_recover` refuses
+        # without a checkpoint. A group that has all its layers is a resumable
+        # point whatever the others are doing.
+        best = -1
+        for nodes in self.groups(job).values():
+            if nodes and all(n in have for n in nodes):
+                best = max(best, min(have[n] for n in nodes))
+        return best
 
     @guarded
     def freeze_checkpoint(self, job: Job, at: float | None = None) -> int:
@@ -775,6 +797,12 @@ class JobQueue:
             return -1
         shards = self.store.adapter_shards(job.job_id)
         try:
+            # One group's, for the same reason the artefact is: the groups
+            # diverge, and a resume file merged from all of them is refused.
+            by_group = self.groups(job)
+            if len(by_group) > 1:
+                chosen, _ = self.assemble_from(job, shards)
+                shards = {n: b for n, b in shards.items() if n in set(by_group[chosen])}
             blob, _ = merge(shards, job.profile.num_layers)
         except AdapterError:
             # Incomplete or overlapping. Not a checkpoint, and pretending it is
@@ -833,25 +861,105 @@ class JobQueue:
         return got
 
     @guarded
+    def groups(self, job: Job) -> dict[int, list[str]]:
+        """Which stages belong to which data-parallel group, by node."""
+        out: dict[int, list[str]] = {}
+        for node_id, sp in job.progress.stages.items():
+            out.setdefault(sp.group_id, []).append(node_id)
+        return {g: sorted(nodes) for g, nodes in sorted(out.items())}
+
+    @guarded
+    def assemble_from(self, job: Job, shards: dict[str, bytes]) -> tuple[int, list[int]]:
+        """Pick the group to build the artefact from. Returns `(chosen, redundant)`.
+
+        **This is the whole of #12.** `n_groups = len(peers) // stages_per_group`
+        happily produced four groups of one stage from four lab machines and a
+        model that fits on one card, and nothing all-reduces - DiLoCo is
+        specified in D6 and unbuilt - so the groups train the same data and
+        diverge into four different adapters. Merging all of them raised
+        `layer 0 is in shards from both lab0 and lab1`, so `GET /jobs/{id}/adapter`
+        answered 409 forever and `freeze_checkpoint` returned -1, meaning the job
+        could never be recovered either. Reproduced.
+
+        Group 0 by preference, because with nothing to distinguish the groups the
+        arbitrary choice should at least be stable - a job assembled twice must
+        produce the same bytes. But preference, not a rule: a group that did not
+        finish uploading has no artefact in it, and refusing on that basis while
+        a complete group sits beside it would be throwing away the run to honour
+        a tie-break.
+
+        Clamping to one group was the other option and was rejected: it breaks
+        D16's promise that volunteers are used once a job is anchored, leaving
+        three of four lab machines idle. This wastes their compute instead, which
+        is the same waste made visible rather than prevented - and it disappears
+        when DiLoCo (#31) gives the second group something to do.
+        """
+        by_group = self.groups(job)
+        complete = [
+            g for g, nodes in by_group.items() if nodes and all(n in shards for n in nodes)
+        ]
+        if not complete:
+            raise AdapterError(
+                "no data-parallel group has uploaded all of its stages; a partial "
+                "adapter loads as the untouched base for the missing layers"
+            )
+        chosen = 0 if 0 in complete else complete[0]
+        return chosen, [g for g in by_group if g != chosen]
+
+    @guarded
     def merged_adapter(self, job: Job) -> tuple[bytes, list[str]]:
         """The finished adapter, or a refusal that says exactly what is wrong.
 
         Merged on demand rather than at upload. The shards are the durable
         thing; a second stored copy could disagree with them after a re-upload,
         and re-deriving twenty megabytes is cheaper than that class of bug.
+
+        Assembled from **one** data-parallel group. See `assemble_from`.
         """
         if self.store is None:
             raise AdapterError("this orchestrator has no store; nothing was kept")
         shards = self.store.adapter_shards(job.job_id)
         if not shards:
             raise AdapterError("no stage has uploaded its adapter yet")
-        missing = [n for n in job.progress.stages if n not in shards]
-        if missing:
-            raise AdapterError(
-                f"still waiting on {', '.join(sorted(missing))}; a partial adapter "
-                "loads as the untouched base for the missing layers"
-            )
-        return merge(shards, job.profile.num_layers)
+
+        by_group = self.groups(job)
+        if len(by_group) <= 1:
+            missing = [n for n in job.progress.stages if n not in shards]
+            if missing:
+                raise AdapterError(
+                    f"still waiting on {', '.join(sorted(missing))}; a partial adapter "
+                    "loads as the untouched base for the missing layers"
+                )
+            return merge(shards, job.profile.num_layers)
+
+        chosen, redundant = self.assemble_from(job, shards)
+        mine = {n: b for n, b in shards.items() if n in set(by_group[chosen])}
+        blob, warnings = merge(mine, job.profile.num_layers)
+        warnings.append(self.redundancy_note(job, chosen, redundant))
+        # The audit channel, because this is compute the pool spent and cannot
+        # show anything for. Silently wasting three quarters of a pool is a
+        # different bug from silently producing an unassemblable plan, but it is
+        # still a silent one.
+        audit().info(
+            "adapter assembled from one group",
+            job_id=job.job_id, group=chosen, redundant_groups=redundant,
+            stages_used=by_group[chosen],
+            stages_redundant=[n for g in redundant for n in by_group[g]],
+        )
+        return blob, warnings
+
+    @staticmethod
+    def redundancy_note(job: Job, chosen: int, redundant: list[int]) -> str:
+        """What to tell a person about the groups whose work was not used."""
+        if not redundant:
+            return ""
+        return (
+            f"ran across {len(redundant) + 1} data-parallel groups; group {chosen} "
+            f"was assembled into the adapter and group(s) "
+            f"{', '.join(str(g) for g in redundant)} were redundant. Nothing "
+            f"all-reduces yet (#31), so the groups trained the same data and "
+            f"their adapters diverged - only one can be the artefact."
+        )
 
     @guarded
     def adapter_config(self, job: Job) -> dict[str, Any]:

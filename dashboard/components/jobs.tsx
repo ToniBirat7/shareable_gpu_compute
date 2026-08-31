@@ -334,6 +334,12 @@ function AdapterCard({ job }: { job: Job }) {
   const a = job.adapter;
   if (!a || a.expected.length === 0) return null;
 
+  const redundant = a.redundant_groups ?? [];
+  const groups = a.groups ?? {};
+  // Named rather than counted: an operator wants to know which machines spent
+  // their evening on work nothing kept.
+  const wasted = redundant.flatMap((g) => groups[String(g)] ?? []);
+
   return (
     <Card
       title="Adapter"
@@ -355,6 +361,24 @@ function AdapterCard({ job }: { job: Job }) {
           : undefined
       }
     >
+      {redundant.length > 0 && (
+        // Stated on the job, not only in the audit log. A pool that burned two
+        // groups to produce one adapter should say so where the adapter is.
+        <div className="mb-3 rounded-[3px] border border-[var(--warn)] bg-[var(--warn-soft)] px-3 py-2">
+          <p className="text-[11.5px] text-[var(--ink)]">
+            Ran across {redundant.length + 1} data-parallel groups. Group{" "}
+            <span className="num">{a.assembled_from}</span> was assembled into the
+            adapter; group{redundant.length > 1 ? "s" : ""}{" "}
+            <span className="num">{redundant.join(", ")}</span> ran the same data
+            redundantly.
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+            Nothing all-reduces between groups yet, so their adapters diverge and only
+            one can be the artefact.
+            {wasted.length > 0 && <> Redundant: <span className="num">{wasted.join(", ")}</span>.</>}
+          </p>
+        </div>
+      )}
       {a.complete ? (
         <div className="space-y-3">
           <div className="flex flex-wrap gap-2">

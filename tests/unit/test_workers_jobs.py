@@ -567,3 +567,137 @@ def test_a_cancelled_job_is_never_handed_to_a_worker_again():
     q.cancel(job)
 
     assert q.assignment_for(node, reg) is None
+
+
+# ───────────── G>1: one group is the artefact, the rest are waste (#12) ─────
+
+
+def two_group_job(tmp_path):
+    """A job the solver split into two data-parallel groups.
+
+    Built by hand rather than solved, because reproducing a G>1 plan needs a
+    pool shape the solver only reaches sometimes, and what is under test is what
+    happens *after* it does.
+    """
+    from daemon.models.adapter import Tensor, write
+    from daemon.store.sqlite import Store
+
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(i) for i in range(1, 5)])
+    queue = JobQueue(reg, Store(str(tmp_path / "o.db")))
+    job = queue.submit("m", model(layers=4, layer_gb=0.1))
+    queue.plan(job, now=t)
+
+    # Two groups of two stages, holding layers 0-1 and 2-3 each.
+    job.progress.stages.clear()
+    for g in (0, 1):
+        for i in (0, 1):
+            job.progress.track(f"g{g}s{i}", group_id=g, stage_index=i)
+
+    def shard(layers):
+        return write([
+            Tensor(name=f"base_model.model.layers.{n}.self_attn.q_proj.lora_{ab}.weight",
+                   dtype="F32", shape=(2, 2), data=b"\x01" * 16)
+            for n in layers for ab in ("A", "B")
+        ])
+
+    return queue, job, shard
+
+
+def test_a_two_group_job_assembles_from_one_group(tmp_path):
+    """Before this, `merge` raised `layer 0 is in shards from both ...` and
+    `GET /jobs/{id}/adapter` answered 409 forever."""
+    queue, job, shard = two_group_job(tmp_path)
+    for g in (0, 1):
+        queue.record_adapter(job, f"g{g}s0", shard([0, 1]), rank=8, alpha=16, targets="q")
+        queue.record_adapter(job, f"g{g}s1", shard([2, 3]), rank=8, alpha=16, targets="q")
+
+    blob, warnings = queue.merged_adapter(job)
+    assert blob
+    assert any("2 data-parallel groups" in w for w in warnings)
+    assert any("group 0 was assembled" in w for w in warnings)
+
+
+def test_the_redundancy_is_reported_rather_than_silent(tmp_path):
+    """Silently wasting half a pool is a different bug from silently producing
+    an unassemblable plan, but it is still a silent one."""
+    queue, job, shard = two_group_job(tmp_path)
+    for g in (0, 1):
+        queue.record_adapter(job, f"g{g}s0", shard([0, 1]), rank=8, alpha=16, targets="q")
+        queue.record_adapter(job, f"g{g}s1", shard([2, 3]), rank=8, alpha=16, targets="q")
+
+    status = queue.adapter_status(job)
+    assert status["assembled_from"] == 0
+    assert status["redundant_groups"] == [1]
+    assert status["groups"] == {0: ["g0s0", "g0s1"], 1: ["g1s0", "g1s1"]}
+    assert status["complete"] is True
+
+
+def test_group_zero_is_preferred_so_the_bytes_are_stable(tmp_path):
+    """With nothing to distinguish the groups the arbitrary choice should at
+    least be the same one twice: a job assembled twice must produce the same
+    adapter."""
+    queue, job, shard = two_group_job(tmp_path)
+    for g in (0, 1):
+        queue.record_adapter(job, f"g{g}s0", shard([0, 1]), rank=8, alpha=16, targets="q")
+        queue.record_adapter(job, f"g{g}s1", shard([2, 3]), rank=8, alpha=16, targets="q")
+
+    assert queue.merged_adapter(job)[0] == queue.merged_adapter(job)[0]
+    assert queue.assemble_from(job, queue.store.adapter_shards(job.job_id))[0] == 0
+
+
+def test_an_incomplete_group_zero_does_not_block_a_complete_one(tmp_path):
+    """Preference, not a rule. Refusing because the preferred group is short
+    while a complete one sits beside it throws away the run to honour a
+    tie-break."""
+    queue, job, shard = two_group_job(tmp_path)
+    queue.record_adapter(job, "g0s0", shard([0, 1]), rank=8, alpha=16, targets="q")
+    for i in (0, 1):
+        queue.record_adapter(job, f"g1s{i}", shard([0, 1] if i == 0 else [2, 3]),
+                             rank=8, alpha=16, targets="q")
+
+    chosen, redundant = queue.assemble_from(job, queue.store.adapter_shards(job.job_id))
+    assert chosen == 1 and redundant == [0]
+    assert queue.merged_adapter(job)[0]
+
+
+def test_no_complete_group_is_still_a_refusal(tmp_path):
+    """A partial adapter loads as the untouched base for the missing layers,
+    which is a different model rather than a partial result."""
+    from daemon.models.adapter import AdapterError
+
+    queue, job, shard = two_group_job(tmp_path)
+    queue.record_adapter(job, "g0s0", shard([0, 1]), rank=8, alpha=16, targets="q")
+    queue.record_adapter(job, "g1s0", shard([0, 1]), rank=8, alpha=16, targets="q")
+
+    with pytest.raises(AdapterError, match="no data-parallel group"):
+        queue.merged_adapter(job)
+
+
+def test_a_two_group_job_can_be_recovered(tmp_path):
+    """`freeze_checkpoint` returned -1 for every G>1 job, so `_recover` refused
+    and the job could never be restarted either."""
+    queue, job, shard = two_group_job(tmp_path)
+    for g in (0, 1):
+        for i, layers in ((0, [0, 1]), (1, [2, 3])):
+            queue.record_adapter(job, f"g{g}s{i}", shard(layers),
+                                 rank=8, alpha=16, targets="q", step=7)
+
+    assert queue.checkpoint_step(job) == 7
+    assert queue.freeze_checkpoint(job) == 7
+    blob, step = queue.resume_checkpoint(job)
+    assert blob and step == 7
+
+
+def test_one_group_still_needs_every_stage(tmp_path):
+    """The G=1 path is unchanged: there is no other group to fall back to."""
+    from daemon.models.adapter import AdapterError
+
+    queue, job, shard = two_group_job(tmp_path)
+    job.progress.stages.clear()
+    for i in (0, 1):
+        job.progress.track(f"s{i}", group_id=0, stage_index=i)
+    queue.record_adapter(job, "s0", shard([0, 1]), rank=8, alpha=16, targets="q")
+
+    with pytest.raises(AdapterError, match="still waiting on s1"):
+        queue.merged_adapter(job)

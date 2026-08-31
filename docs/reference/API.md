@@ -293,6 +293,39 @@ Evaluation runs under `no_grad` with the model in `eval()`, so LoRA dropout is o
 evaluation makes the number noisy in a way that has nothing to do with the model.
 
 
+## More than one data-parallel group (#12)
+
+`GET /jobs/{id}` reports which group became the artefact:
+
+    "adapter": {"complete": true, "assembled_from": 0, "redundant_groups": [1],
+                "groups": {"0": ["lab0", "lab1"], "1": ["lab2", "lab3"]}}
+
+and the warning on the job says it in prose, as does the dashboard, as does
+`dscp.audit`:
+
+    {"event": "adapter assembled from one group", "group": 0,
+     "redundant_groups": [1], "stages_redundant": ["lab2", "lab3"]}
+
+### Why one group and not all of them
+
+`n_groups = len(peers) // stages_per_group` will happily produce four groups of one stage from
+four lab machines and a model that fits on one card.
+**Nothing all-reduces between groups** - DiLoCo is specified in D6 and unbuilt (#31) - so the
+groups train the same data and their adapters diverge.
+Merging all four raised `layer 0 is in shards from both lab0 and lab1`, so
+`GET /jobs/{id}/adapter` answered 409 forever and `freeze_checkpoint` returned -1, which meant the
+job could never be **recovered** either. Both are fixed.
+
+Group 0 by preference, so a job assembled twice produces the same bytes.
+Preference and not a rule: a group that has not finished uploading has no artefact in it, and
+refusing on that basis while a complete group sits beside it would throw away the run to honour a
+tie-break.
+
+Clamping to a single group was the alternative and was rejected: it breaks D16's promise that
+volunteers get used once a job is anchored, leaving three of four lab machines idle.
+This wastes their compute instead - **the same waste, made visible rather than prevented** - and
+it disappears when DiLoCo gives the second group something to do.
+
 ## Trading time for memory (#25)
 
     POST /api/v1/jobs  {"recompute": "none" | "mlp" | "block", "loss_chunk": 128, ...}
