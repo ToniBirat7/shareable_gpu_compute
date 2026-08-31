@@ -1,0 +1,148 @@
+"""Tests for dataset specs, record parsing, and which half gets scored.
+
+No tokeniser here on purpose: the parsing is pure functions over dicts, so the
+format handling is tested where the suite runs and the tokeniser-facing code has
+nothing left in it but I/O.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from daemon.data.source import DatasetError, DatasetSpec, parts, read_lines, records
+
+
+def spec(**kw) -> DatasetSpec:
+    return DatasetSpec(**{"source": "file:corpus.jsonl", **kw})
+
+
+# ───────────────────────── the spec ─────────────────────────
+
+
+def test_a_bare_path_is_refused():
+    """It would name a file on the worker's disk, which is a different machine
+    from the one that submitted the job and not the submitter's to read."""
+    with pytest.raises(DatasetError, match="hf:<name>` or `file:<id>"):
+        DatasetSpec(source="/etc/passwd")
+
+
+def test_an_unknown_format_is_refused_rather_than_defaulted():
+    with pytest.raises(DatasetError, match="format must be one of"):
+        spec(fmt="chat")
+
+
+def test_a_holdout_of_everything_is_refused():
+    with pytest.raises(DatasetError, match=r"\[0, 1\)"):
+        spec(holdout=1.0)
+
+
+def test_a_spec_round_trips_through_json():
+    original = spec(fmt="instruction", split="validation", holdout=0.1, seed=7)
+    assert DatasetSpec.from_json(original.as_json()) == original
+
+
+def test_kind_and_name_split_the_source():
+    assert spec(source="hf:tatsu-lab/alpaca").kind == "hf"
+    assert spec(source="hf:tatsu-lab/alpaca").name == "tatsu-lab/alpaca"
+
+
+# ───────────────────────── records ─────────────────────────
+
+
+def test_jsonl_and_plain_lines_both_read():
+    """Both, because both are what people actually have."""
+    got = list(records([
+        '{"text": "a record"}',
+        "a bare line",
+        "",
+        '{"prompt": "q", "completion": "a"}',
+    ]))
+    assert got == [
+        {"text": "a record"},
+        {"text": "a bare line"},
+        {"prompt": "q", "completion": "a"},
+    ]
+
+
+def test_one_unparseable_line_does_not_fail_the_corpus():
+    """Refusing the whole file would make a 40 GB corpus unusable for a typo in
+    the middle of it."""
+    got = list(records(['{"text": "good"}', '{"text": broken', '{"text": "also good"}']))
+    assert [r["text"] for r in got] == ["good", "also good"]
+
+
+def test_a_line_that_is_not_a_json_object_is_read_as_a_document():
+    """A JSON array has no field names, so nothing downstream could read one -
+    and in a plain-text corpus it is just a line."""
+    assert list(records(['{"text": "kept"}', "[1, 2, 3]"])) == [
+        {"text": "kept"}, {"text": "[1, 2, 3]"}
+    ]
+
+
+# ───────────────────── which half gets scored ─────────────────────
+
+
+def test_text_format_scores_everything():
+    got = parts({"text": "a document"}, spec())
+    assert got == ("", "a document")
+
+
+def test_instruction_format_separates_prompt_from_completion():
+    """The whole difference between an adapter that answers questions and one
+    that writes them."""
+    got = parts({"prompt": "What is 2+2?", "completion": "4"}, spec(fmt="instruction"))
+    assert got == ("What is 2+2?", "4")
+
+
+def test_the_conventional_field_names_are_found_without_being_told():
+    for prompt_key, completion_key in (
+        ("prompt", "completion"), ("instruction", "output"),
+        ("question", "answer"), ("input", "response"),
+    ):
+        got = parts({prompt_key: "p", completion_key: "c"}, spec(fmt="instruction"))
+        assert got == ("p", "c"), (prompt_key, completion_key)
+
+
+def test_an_explicit_field_name_wins_over_the_conventions():
+    record = {"text": "the wrong one", "body": "the right one"}
+    assert parts(record, spec(text_field="body")) == ("", "the right one")
+
+
+def test_a_record_that_does_not_fit_is_skipped_rather_than_fatal():
+    """A hundred thousand documents will have some, and failing the job over one
+    is worse than dropping it."""
+    assert parts({"nothing": "useful"}, spec()) is None
+    assert parts({"prompt": "q"}, spec(fmt="instruction")) is None
+
+
+def test_an_empty_completion_is_nothing_to_learn_from():
+    assert parts({"prompt": "q", "completion": ""}, spec(fmt="instruction")) is None
+
+
+def test_an_empty_prompt_is_an_ordinary_unconditional_example():
+    assert parts({"prompt": "", "completion": "c"}, spec(fmt="instruction")) == ("", "c")
+
+
+# ───────────────────────── reading a file ─────────────────────────
+
+
+def test_an_uploaded_file_is_read_a_line_at_a_time(tmp_path):
+    (tmp_path / "corpus.jsonl").write_text(
+        "\n".join(json.dumps({"text": f"doc {i}"}) for i in range(3)), encoding="utf-8"
+    )
+    got = list(records(read_lines(spec(), tmp_path)))
+    assert [r["text"] for r in got] == ["doc 0", "doc 1", "doc 2"]
+
+
+def test_a_dataset_id_cannot_escape_the_upload_directory(tmp_path):
+    """The id comes from a job, and a job comes from the network."""
+    (tmp_path.parent / "secret.jsonl").write_text("{}", encoding="utf-8")
+    with pytest.raises(DatasetError, match="escapes the upload directory"):
+        list(read_lines(spec(source="file:../secret.jsonl"), tmp_path))
+
+
+def test_a_missing_upload_says_so(tmp_path):
+    with pytest.raises(DatasetError, match="no uploaded dataset"):
+        list(read_lines(spec(source="file:absent.jsonl"), tmp_path))

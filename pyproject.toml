@@ -32,6 +32,9 @@ gpu = [
     "transformers>=4.40.0",
     "bitsandbytes>=0.43.0",
     "accelerate>=0.30.0",
+    # Only for `hf:` datasets. The `file:` path needs nothing beyond the stdlib,
+    # which is deliberate: a lab machine behind a proxy has to be able to train.
+    "datasets>=2.19.0",
 ]
 dev = [
     "ruff>=0.4.4",

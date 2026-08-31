@@ -1,0 +1,217 @@
+"""Turning documents into the fixed-shape windows a pipeline step consumes.
+
+Every job so far trained on three hardcoded sentences. The loss curve that
+produced was a **correctness** signal - real proof that three machines compute
+what one process would - and never a learning signal, because the only thing
+being learned was a repeated string.
+
+This is the half of that gap that needs no tokeniser and no network: packing,
+shuffling, sharding, splitting and loss masking are arithmetic over lists of
+integers. Keeping them here means they are tested in the fast image, where the
+suite actually runs, and it means the tokeniser-facing code in
+`daemon/data/source.py` has nothing in it worth testing except I/O.
+
+Four things shape the design.
+
+**Packing, with a separator.** Concatenating documents and chopping the result
+into windows is standard and wastes nothing, but a model trained on a stream
+with no boundaries learns that documents run into each other. So every document
+ends with the tokeniser's EOS, which is one token per document against a
+sequence of hundreds.
+
+**Sharding is by position, not by assignment.** Group `g` of `G` takes every
+`G`-th window. No coordination, no message, and no way for two groups to be
+handed the same data by a scheduler that thought it had already sent it -
+which matters because nothing all-reduces yet (#12), so two groups training the
+same windows is pure waste rather than data parallelism.
+
+**Shuffling is a seeded permutation, not `random.shuffle`.** A resumed run has
+to produce the same order as the run it replaces, and a run on a machine that
+took over from a dead one has to as well. Anything reading global RNG state
+cannot promise that.
+
+**Loss masking is what makes instruction tuning work at all.** Training a model
+to predict its own prompt teaches it to write prompts. The prompt's positions
+carry `IGNORE_INDEX`, which is torch's `cross_entropy` default for "skip this",
+so nothing downstream has to know.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+
+# torch's `cross_entropy(ignore_index=...)` default. Named rather than repeated,
+# because a label tensor built with the wrong sentinel trains on the prompt and
+# nothing anywhere fails.
+IGNORE_INDEX = -100
+
+
+@dataclass(frozen=True)
+class Window:
+    """One packed training example: `seq + 1` ids, and the labels to score.
+
+    Both are the full length. The trainer slices `ids[:-1]` and `labels[1:]`,
+    which is the shift that makes this causal - done there rather than here so
+    a window can be inspected and tested as the thing it is.
+    """
+
+    ids: tuple[int, ...]
+    labels: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.ids) != len(self.labels):
+            raise ValueError(
+                f"a window has {len(self.ids)} ids and {len(self.labels)} labels; "
+                f"they are the same positions and must be the same length"
+            )
+
+    @property
+    def scored(self) -> int:
+        """How many positions contribute to the loss. Zero is a wasted window."""
+        return sum(1 for x in self.labels if x != IGNORE_INDEX)
+
+
+def pack(
+    documents: Iterable[Sequence[int]],
+    width: int,
+    eos: int,
+    *,
+    masks: Iterable[Sequence[bool]] | None = None,
+) -> Iterator[Window]:
+    """Concatenate documents into `width`-long windows, EOS between each.
+
+    `masks`, when given, is one bool per token saying whether it is scored. That
+    is how a prompt is excluded: the prompt's positions arrive False and leave
+    as `IGNORE_INDEX`. Without it every token is scored, which is what plain
+    language-model training wants.
+
+    A trailing partial window is dropped rather than padded. Padding would need
+    an attention mask through every stage boundary to stop the model attending
+    to it, and dropping at most `width - 1` tokens from a corpus is cheaper than
+    carrying that everywhere for the last window of a run. `boundary_kwargs`
+    accepts an `attention_mask` for the day that changes.
+    """
+    if width < 2:
+        raise ValueError(f"width must be at least 2, got {width}")
+
+    ids: list[int] = []
+    scored: list[bool] = []
+    mask_iter = iter(masks) if masks is not None else None
+
+    for doc in documents:
+        doc_mask = next(mask_iter, None) if mask_iter is not None else None
+        if doc_mask is None:
+            doc_mask = [True] * len(doc)
+        elif len(doc_mask) != len(doc):
+            raise ValueError(
+                f"a document has {len(doc)} tokens and {len(doc_mask)} mask "
+                f"entries; the mask is per token"
+            )
+        ids.extend(doc)
+        scored.extend(doc_mask)
+        # The separator is scored: predicting where a document ends is part of
+        # what the model is being taught.
+        ids.append(eos)
+        scored.append(True)
+
+        while len(ids) >= width:
+            head, ids = ids[:width], ids[width:]
+            head_mask, scored = scored[:width], scored[width:]
+            yield Window(
+                ids=tuple(head),
+                labels=tuple(
+                    t if m else IGNORE_INDEX for t, m in zip(head, head_mask, strict=True)
+                ),
+            )
+
+
+def order(count: int, seed: int, epoch: int = 0) -> list[int]:
+    """A deterministic permutation of `range(count)`.
+
+    Seeded from `(seed, epoch)` and nothing else, so a run that is resumed, or
+    taken over by a replacement machine, reproduces the order the original had.
+    `random.shuffle` reads global state and cannot promise that.
+    """
+    import random
+
+    out = list(range(count))
+    # A string rather than a tuple: `Random` accepts one but mypy's stub does
+    # not, and the seeding is identical either way.
+    random.Random(f"{seed}:{epoch}").shuffle(out)
+    return out
+
+
+def split_holdout(windows: Sequence[Window], fraction: float, seed: int) -> tuple[
+    list[Window], list[Window]
+]:
+    """Divide into (train, held-out), by hash rather than by position.
+
+    By hash so the same window lands on the same side whatever else is in the
+    corpus. Taking the last N% instead would move every example's assignment
+    when a document is added, and a held-out set that changes between runs
+    cannot say whether the second run was better.
+
+    Without a held-out set there is no way to tell overfitting from convergence,
+    which is the difference between a fine-tune that worked and one that
+    memorised - and it is the thing a student actually wants to know.
+    """
+    if not 0.0 <= fraction < 1.0:
+        raise ValueError(f"fraction must be in [0, 1), got {fraction}")
+    if fraction == 0.0:
+        return list(windows), []
+
+    train: list[Window] = []
+    held: list[Window] = []
+    cut = int(fraction * (1 << 32))
+    for w in windows:
+        digest = hashlib.blake2b(
+            repr((seed, w.ids)).encode(), digest_size=4
+        ).digest()
+        (held if int.from_bytes(digest, "big") < cut else train).append(w)
+    return train, held
+
+
+def shard(windows: Sequence[Window], group_id: int, groups: int) -> list[Window]:
+    """The slice of the corpus that data-parallel group `group_id` trains on.
+
+    Every `groups`-th window, offset by the group. By position rather than by
+    assignment, so no message has to say which group got what and no two groups
+    can be handed the same window by a scheduler that thought it had already
+    sent it.
+
+    With one group this is the whole corpus, which is the common case today:
+    nothing all-reduces yet, so a second group is redundant work (#12) rather
+    than data parallelism.
+    """
+    if groups < 1:
+        raise ValueError(f"groups must be at least 1, got {groups}")
+    if not 0 <= group_id < groups:
+        raise ValueError(f"group_id {group_id} is not in range({groups})")
+    return list(windows[group_id::groups])
+
+
+def batches(
+    windows: Sequence[Window], batch: int, count: int, *, repeat: bool = True
+) -> list[list[Window]]:
+    """`count` batches of `batch` windows each, in the order given.
+
+    Repeats the corpus when it is shorter than the run asks for, which is the
+    ordinary case for a small dataset and a long run: that is an epoch boundary,
+    not an error. Refuses when there is nothing at all, because a run over an
+    empty corpus computes gradients from nothing and reports a loss curve for it.
+    """
+    if not windows:
+        raise ValueError("no windows to train on: the corpus is empty after packing")
+    if batch < 1 or count < 1:
+        raise ValueError(f"batch and count must be positive, got {batch} and {count}")
+
+    need = batch * count
+    if not repeat and need > len(windows):
+        raise ValueError(
+            f"{need} windows needed for {count} steps of {batch}, corpus has "
+            f"{len(windows)}"
+        )
+    picked = [windows[i % len(windows)] for i in range(need)]
+    return [picked[i * batch : (i + 1) * batch] for i in range(count)]

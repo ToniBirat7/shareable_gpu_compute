@@ -1190,3 +1190,117 @@ async def test_privacy_survives_a_restart(client, tmp_path):
     restored = get_queue().get(job_id)
     assert restored is not None
     assert restored.dataset_privacy == "private" and restored.tier1_only is True
+
+
+# ───────────────────────── datasets (#19) ─────────────────────────
+
+
+@pytest.mark.anyio
+async def test_a_corpus_is_uploaded_and_named_by_its_content(client, tmp_path):
+    """The id is the content hash, so the same corpus twice is stored once and a
+    job's `file:<id>` cannot come to mean different bytes."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    body = b'{"text": "one"}\n{"text": "two"}\n'
+
+    r = await client.post("/api/v1/datasets", content=body)
+    assert r.status_code == 200, r.text
+    first = r.json()
+    assert first["bytes"] == len(body)
+    assert first["source"] == f"file:{first['dataset_id']}"
+
+    again = (await client.post("/api/v1/datasets", content=body)).json()
+    assert again["dataset_id"] == first["dataset_id"]
+
+    listed = (await client.get("/api/v1/datasets")).json()
+    assert listed["count"] == 1
+
+    got = await client.get(f"/api/v1/datasets/{first['dataset_id']}")
+    assert got.content == body
+
+
+@pytest.mark.anyio
+async def test_an_oversized_corpus_stops_being_read_rather_than_filling_a_disk(
+    client, tmp_path
+):
+    from daemon.api.orchestrator import MAX_DATASET_BYTES, reset_state
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        chunk = b"x" * (4 << 20)
+        for _ in range(MAX_DATASET_BYTES // len(chunk) + 4):
+            sent += len(chunk)
+            yield chunk
+
+    r = await client.post(
+        "/api/v1/datasets", content=body(), headers={"transfer-encoding": "chunked"}
+    )
+    assert r.status_code == 413
+    assert sent <= MAX_DATASET_BYTES + (4 << 20), f"buffered {sent} before refusing"
+
+
+@pytest.mark.anyio
+async def test_a_dataset_id_cannot_walk_out_of_the_directory(client):
+    r = await client.get("/api/v1/datasets/..%2F..%2Fetc%2Fpasswd")
+    assert r.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_a_job_carries_its_dataset_to_the_worker(client):
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+        "dataset": {"source": "hf:tatsu-lab/alpaca", "format": "instruction",
+                    "holdout": 0.1},
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["dataset"]["source"] == "hf:tatsu-lab/alpaca"
+    assert body["dataset"]["format"] == "instruction"
+
+    node = body["progress"]["stages"][0]["node_id"]
+    a = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
+    assert a["dataset"]["source"] == "hf:tatsu-lab/alpaca"
+    # The stage shards by group, so it has to know how many there are.
+    assert a["groups"] >= 1
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_dataset_spec_is_refused_at_submission(client):
+    """Rather than discovered by three machines that have already loaded a
+    model. A bare path would also name a file on the worker's own disk."""
+    await lab_pool(client)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
+        "dataset": {"source": "/etc/passwd"},
+    })
+    assert r.status_code == 422
+    assert "hf:" in json.dumps(r.json())
+
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
+        "dataset": {"source": "file:x.jsonl", "format": "chat"},
+    })
+    assert r.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_a_job_with_no_dataset_still_runs_the_smoke_corpus(client):
+    """Which is what proves the pipeline before anything is uploaded."""
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+    assert r.json()["dataset"] is None
+    node = r.json()["progress"]["stages"][0]["node_id"]
+    a = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
+    assert a["dataset"] is None

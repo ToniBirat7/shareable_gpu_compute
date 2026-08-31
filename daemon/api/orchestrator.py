@@ -22,13 +22,19 @@ machine is present when nothing has heard from it since before the restart.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import os
 import sqlite3
+import tempfile
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.profiler import ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
@@ -172,6 +178,11 @@ class SubmitBody(BaseModel):
     # Available to a public job too: an operator may want a run kept on the lab
     # machines for reasons that have nothing to do with the data.
     tier1_only: bool = False
+    # A `daemon.data.source.DatasetSpec` as JSON, or absent for the
+    # three-sentence smoke corpus. Validated here so a job that names an
+    # unreadable dataset is refused at submission rather than discovered by
+    # three machines that have already loaded a model.
+    dataset: dict[str, Any] | None = None
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -296,6 +307,10 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         "downstream": link(a.downstream),
         "bytes_required": a.bytes_required,
         "steps": a.steps,
+        # The corpus and this stage's share of it. `groups` is the plan's, not
+        # the stage's: a stage cannot know how many other groups exist.
+        "dataset": json.loads(a.dataset) if a.dataset else None,
+        "groups": a.groups,
         "microbatches": a.microbatches,
         # The planner sized the job at this sequence length; the trainer used to
         # run at its own default of 256 regardless, so the plan and the run
@@ -344,6 +359,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # for private data and sees `tier1_only: false` is looking at a bug.
         "dataset_privacy": job.dataset_privacy,
         "tier1_only": job.tier1_only,
+        "dataset": json.loads(job.dataset) if job.dataset else None,
         "progress": job.progress.as_json(),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.
@@ -391,6 +407,13 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         # produces a wrong split, which produces wrong gradients.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    spec = None
+    if body.dataset:
+        try:
+            spec = DatasetSpec.from_json(body.dataset)
+        except (DatasetError, KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"dataset: {exc}") from exc
+
     job = _jobs.submit(
         body.model_name, profile,
         dtype=body.dtype,
@@ -403,6 +426,7 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         gradient_checkpointing=body.gradient_checkpointing,
         dataset_privacy=body.dataset_privacy,
         tier1_only=body.tier1_only,
+        dataset=json.dumps(spec.as_json()) if spec else "",
     )
     try:
         _jobs.plan(job)
@@ -738,6 +762,101 @@ def adapter_config(job_id: str) -> Response:
         media_type="application/json",
         headers={"content-disposition": 'attachment; filename="adapter_config.json"'},
     )
+
+
+# ───────────────────────── datasets ─────────────────────────
+#
+# The upload half of #19's decision. The other half - a streamed Hugging Face
+# dataset - needs nothing here: the worker fetches it, and the orchestrator only
+# ever carries the name.
+#
+# Files land on disk beside the store rather than in it. A corpus is bytes
+# nothing here parses, it can be far larger than a row should be, and SQLite
+# would hold the whole thing in memory to hand it back. The id is derived from
+# the content, so the same corpus uploaded twice is stored once and a job that
+# names one gets exactly the bytes that were uploaded under that name.
+
+# Large enough for a real fine-tuning corpus, small enough that a mistake is not
+# a disk. Anything bigger belongs on the Hub, which is what the streaming path
+# is for.
+MAX_DATASET_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def _dataset_dir() -> Path:
+    """Beside the store, so one path configures both. `:memory:` gets a temp
+    directory, which is right for a run that is deliberately keeping nothing."""
+    if _store is None or _store.path == ":memory:":
+        return Path(tempfile.gettempdir()) / "dscp-datasets"
+    return Path(_store.path).resolve().parent / "datasets"
+
+
+@router.post("/datasets")
+async def upload_dataset(request: Request) -> dict[str, Any]:
+    """Store a corpus and return the id a job names it by.
+
+    Streamed to disk with a running hash, so the cap applies while reading and a
+    corpus larger than memory is fine. The id is the content hash: uploading the
+    same corpus twice is idempotent, and a job's `file:<id>` cannot silently
+    come to mean different bytes.
+    """
+    directory = _dataset_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.blake2b(digest_size=16)
+    size = 0
+    fd, temp = tempfile.mkstemp(dir=directory, suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_DATASET_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"over the {MAX_DATASET_BYTES} byte limit; stopped "
+                               f"reading at {size}. A corpus this large belongs on "
+                               f"the Hub - name it with `hf:` instead.",
+                    )
+                digest.update(chunk)
+                handle.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=422, detail="empty body")
+        dataset_id = f"{digest.hexdigest()}.jsonl"
+        # Renamed into place only once it is complete, so a job can never read a
+        # half-uploaded corpus - the failure would be a truncated last document
+        # and a loss curve that looks fine.
+        os.replace(temp, directory / dataset_id)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+
+    log.info("dataset uploaded", dataset_id=dataset_id, bytes=size)
+    return {"dataset_id": dataset_id, "bytes": size, "source": f"file:{dataset_id}"}
+
+
+@router.get("/datasets/{dataset_id}")
+def download_dataset(dataset_id: str) -> Response:
+    """The corpus itself, for a worker that was assigned a job naming it."""
+    directory = _dataset_dir()
+    path = (directory / dataset_id).resolve()
+    if not path.is_relative_to(directory.resolve()) or not path.exists():
+        raise HTTPException(status_code=404, detail=f"no dataset {dataset_id}")
+    return Response(
+        content=path.read_bytes(),
+        media_type="application/x-ndjson",
+        headers={"content-disposition": f'attachment; filename="{dataset_id}"'},
+    )
+
+
+@router.get("/datasets")
+def list_datasets() -> dict[str, Any]:
+    directory = _dataset_dir()
+    if not directory.exists():
+        return {"count": 0, "datasets": []}
+    rows = [
+        {"dataset_id": f.name, "bytes": f.stat().st_size}
+        for f in sorted(directory.iterdir())
+        if f.is_file() and not f.name.endswith(".part")
+    ]
+    return {"count": len(rows), "datasets": rows}
 
 
 # ───────────────────────── health and metrics ─────────────────────────

@@ -95,6 +95,18 @@ pub struct Assignment {
     #[serde(default)]
     pub dtype: String,
     #[serde(default)]
+    pub group_id: u32,
+    /// How many data-parallel groups the plan has. The trainer shards the corpus
+    /// by position - group `g` of `G` takes every `G`-th window - so a stage has
+    /// to know both, and only the plan knows `G`.
+    #[serde(default = "one_group")]
+    pub groups: u32,
+    /// What this job trains on, as the orchestrator's `DatasetSpec` JSON. Passed
+    /// through verbatim rather than parsed: the trainer interprets it, and every
+    /// field parsed here would be a second place to keep in step.
+    #[serde(default)]
+    pub dataset: Option<serde_json::Value>,
+    #[serde(default)]
     pub stage_index: u32,
     #[serde(default)]
     pub total_stages: u32,
@@ -132,6 +144,10 @@ pub struct Assignment {
 
 fn no_resume() -> i64 {
     -1
+}
+
+fn one_group() -> u32 {
+    1
 }
 
 // An orchestrator too old to send these still produces a runnable job: the same
@@ -462,6 +478,38 @@ impl Client {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
         }
         std::fs::write(into, &blob).map_err(|e| format!("cannot write {into:?}: {e}"))?;
+        Ok(blob.len() as u64)
+    }
+
+    /// Fetch an uploaded corpus, unless it is already here.
+    ///
+    /// Skipped when the file exists, because the orchestrator names a dataset
+    /// by its content hash: the same id is always the same bytes, so a second
+    /// download can only produce what is already on disk. That is what makes a
+    /// re-plan onto the same machine cheap, and a recovery not re-download a
+    /// corpus mid-run.
+    pub fn fetch_dataset(&self, dataset_id: &str, into: &std::path::Path) -> Result<u64, String> {
+        if let Ok(meta) = std::fs::metadata(into) {
+            return Ok(meta.len());
+        }
+        let resp = self
+            .http
+            .get(self.url(&format!("/datasets/{dataset_id}")))
+            .timeout(Duration::from_secs(600))
+            .send()
+            .map_err(|e| format!("dataset fetch failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("dataset fetch rejected with {}", resp.status()));
+        }
+        let blob = resp.bytes().map_err(|e| format!("dataset body failed: {e}"))?;
+        if let Some(dir) = into.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
+        }
+        // Written beside and renamed, so a download killed half way leaves no
+        // file rather than a truncated corpus that reads as a short one.
+        let temp = into.with_extension("part");
+        std::fs::write(&temp, &blob).map_err(|e| format!("cannot write {temp:?}: {e}"))?;
+        std::fs::rename(&temp, into).map_err(|e| format!("cannot place {into:?}: {e}"))?;
         Ok(blob.len() as u64)
     }
 

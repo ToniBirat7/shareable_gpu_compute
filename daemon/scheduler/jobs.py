@@ -112,6 +112,12 @@ class Job:
     # sees the submitter's text. Pinning the first k layers does not cover that.
     dataset_privacy: str = "public"
     tier1_only: bool = False
+    # What this job trains on, as a `DatasetSpec` JSON blob, or empty for the
+    # three-sentence smoke corpus. A blob rather than fields because the spec is
+    # the trainer's to interpret and the orchestrator's only job is to carry it
+    # unchanged - every field this parsed itself would be a second place to keep
+    # in step with `daemon/data/source.py`.
+    dataset: str = ""
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -200,6 +206,7 @@ class JobQueue:
                 gradient_checkpointing=bool(row["gradient_checkpointing"]),
                 dataset_privacy=row["dataset_privacy"],
                 tier1_only=bool(row["tier1_only"]),
+                dataset=row["dataset"],
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(rec["stages"], rec["losses"]),
@@ -275,6 +282,7 @@ class JobQueue:
         gradient_checkpointing: bool = False,
         dataset_privacy: str = "public",
         tier1_only: bool = False,
+        dataset: str = "",
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -290,6 +298,7 @@ class JobQueue:
             batch=batch,
             gradient_checkpointing=gradient_checkpointing,
             dataset_privacy=dataset_privacy,
+            dataset=dataset,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
@@ -303,7 +312,7 @@ class JobQueue:
             steps=steps, batch=batch, microbatches=microbatches,
             recompute=gradient_checkpointing, submitter=submitter_id,
             pinned_first_k=pinned_first_k, dataset_privacy=job.dataset_privacy,
-            tier1_only=job.tier1_only,
+            tier1_only=job.tier1_only, dataset=job.dataset or "smoke-corpus",
         )
         return job
 
@@ -882,6 +891,11 @@ class Assignment:
     batch: int = 2
     seq_len: int = 2048
     gradient_checkpointing: bool = False
+    # The trainer shards by group, so a stage has to know which one it is in.
+    # Its own `group_id` is already on the assignment; `groups` is how many
+    # there are, which only the plan knows.
+    groups: int = 1
+    dataset: str = ""
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -983,6 +997,8 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     downstream=_end_of_link(i, i, owners, reports),
                     bytes_required=stage.bytes_required,
                     steps=job.steps,
+                    groups=job.plan.num_groups if job.plan else 1,
+                    dataset=job.dataset,
                     microbatches=job.microbatches,
                     batch=job.batch,
                     seq_len=job.seq_len,

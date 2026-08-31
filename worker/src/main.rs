@@ -743,6 +743,26 @@ fn launch_trainer(
     if a.gradient_checkpointing {
         cmd.arg("--gradient-checkpointing");
     }
+    if let Some(spec) = &a.dataset {
+        // Only the first stage reads data - since D12's amendment the labels
+        // travel forward with the activation - so only it fetches a corpus. The
+        // others are handed the spec anyway, because a re-plan can make any
+        // stage the first one and re-fetching then would stall a running job.
+        let datasets = home().join("datasets");
+        if let Some(id) = spec.get("source").and_then(|v| v.as_str())
+            .and_then(|s| s.strip_prefix("file:"))
+        {
+            let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
+            match c.fetch_dataset(id, &datasets.join(id)) {
+                Ok(n) => eprintln!("  corpus {id}: {n} bytes"),
+                Err(e) => return Err(format!("could not fetch the corpus: {e}")),
+            }
+        }
+        cmd.arg("--dataset").arg(spec.to_string())
+            .arg("--dataset-dir").arg(&datasets)
+            .arg("--group-id").arg(a.group_id.to_string())
+            .arg("--groups").arg(a.groups.to_string());
+    }
     if !a.dtype.is_empty() {
         cmd.arg("--dtype").arg(&a.dtype);
     }

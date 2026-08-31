@@ -529,3 +529,104 @@ def test_dropout_applies_to_the_update_and_never_to_the_frozen_base(model):
     q.train()
     torch.manual_seed(0)
     assert torch.equal(q(x), q.base(x))
+
+
+# ───────────────────── the corpus reaching the model ─────────────────────
+
+
+class FakeTokenizer:
+    """Character codes as token ids. Deterministic, and no download."""
+
+    eos_token_id = 255
+
+    def __call__(self, text: str, add_special_tokens: bool = True):
+        return type("Out", (), {"input_ids": [ord(c) % 200 for c in text]})()
+
+
+def test_a_batch_is_ids_and_labels_shifted_by_one(model):
+    """The shift that makes this causal. Off by one here is a model trained to
+    predict the token it was just given, and the loss curve looks fine."""
+    from daemon.data.corpus import Window
+
+    windows = [Window(ids=(1, 2, 3, 4), labels=(1, 2, 3, 4))]
+    ids, labels = trainer._to_tensors(windows)
+
+    assert ids.tolist() == [[1, 2, 3]]
+    assert labels.tolist() == [[2, 3, 4]]
+    assert ids.dtype is torch.long and labels.dtype is torch.long
+
+
+def test_masked_positions_survive_into_the_label_tensor():
+    """`IGNORE_INDEX` is what `cross_entropy` skips. A label tensor built with
+    the wrong sentinel trains on the prompt and nothing anywhere fails."""
+    from daemon.data.corpus import IGNORE_INDEX, Window
+
+    w = Window(ids=(10, 11, 12, 13), labels=(IGNORE_INDEX, IGNORE_INDEX, 12, 13))
+    _, labels = trainer._to_tensors([w])
+    assert labels.tolist() == [[IGNORE_INDEX, 12, 13]]
+
+    logits = torch.randn(1, 3, 32)
+    loss = trainer.loss_fn(logits, labels)
+    assert torch.isfinite(loss), "ignored positions produced a non-finite loss"
+
+
+def test_a_fully_masked_batch_is_not_silently_a_zero_loss():
+    """Every position ignored means nothing to learn from, and torch answers
+    that with NaN rather than 0. Worth knowing it is loud."""
+    from daemon.data.corpus import IGNORE_INDEX
+
+    labels = torch.full((1, 3), IGNORE_INDEX, dtype=torch.long)
+    loss = trainer.loss_fn(torch.randn(1, 3, 32), labels)
+    assert torch.isnan(loss)
+
+
+def test_the_corpus_reaches_batches_of_the_planned_shape(tmp_path, monkeypatch):
+    """End to end over the pure path: a JSONL file becomes tensors of the shape
+    the planner sized the job against."""
+    import json as _json
+
+    corpus = tmp_path / "c.jsonl"
+    corpus.write_text(
+        "\n".join(_json.dumps({"text": "a sentence about GPUs " * 20}) for _ in range(40)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+    args = type("Args", (), {
+        "dataset": _json.dumps({"source": "file:c.jsonl", "holdout": 0.2}),
+        "dataset_dir": str(tmp_path), "group_id": 0, "groups": 1,
+        "job_id": "J", "stage_idx": 0,
+    })()
+
+    packed, held = trainer.training_batches(args, tmp_path, count=4, batch=2, seq=16)
+
+    assert len(packed) == 4 and all(len(b) == 2 for b in packed)
+    ids, labels = trainer._to_tensors(packed[0])
+    assert ids.shape == (2, 16) and labels.shape == (2, 16)
+    assert held, "nothing was held out at holdout=0.2"
+
+
+def test_each_group_gets_a_different_shard(tmp_path, monkeypatch):
+    """Nothing all-reduces yet, so two groups on the same windows is waste."""
+    import json as _json
+
+    corpus = tmp_path / "c.jsonl"
+    corpus.write_text(
+        "\n".join(_json.dumps({"text": f"document number {i} " * 30}) for i in range(60)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+
+    def batches_for(group_id: int):
+        args = type("Args", (), {
+            "dataset": _json.dumps({"source": "file:c.jsonl", "holdout": 0.0}),
+            "dataset_dir": str(tmp_path), "group_id": group_id, "groups": 2,
+            "job_id": "J", "stage_idx": 0,
+        })()
+        packed, _ = trainer.training_batches(args, tmp_path, count=3, batch=2, seq=16)
+        return {w.ids for b in packed for w in b}
+
+    assert not (batches_for(0) & batches_for(1)), "both groups trained the same windows"

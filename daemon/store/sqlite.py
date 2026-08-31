@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     gradient_checkpointing INTEGER NOT NULL DEFAULT 0,
     dataset_privacy TEXT NOT NULL DEFAULT 'public',
     tier1_only INTEGER NOT NULL DEFAULT 0,
+    dataset TEXT NOT NULL DEFAULT '',
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -258,6 +259,7 @@ class Store:
         ("jobs", "gradient_checkpointing", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "dataset_privacy", "TEXT NOT NULL DEFAULT 'public'"),
         ("jobs", "tier1_only", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "dataset", "TEXT NOT NULL DEFAULT ''"),
     )
 
     def _migrate(self) -> list[str]:
@@ -307,9 +309,9 @@ class Store:
                 INSERT INTO jobs (job_id, model_name, dtype, seq_len, submitter_id,
                                   pinned_first_k, steps, microbatches, batch,
                                   gradient_checkpointing, dataset_privacy, tier1_only,
-                                  state,
+                                  dataset, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -319,7 +321,7 @@ class Store:
                     job.job_id, job.model_name, job.dtype, job.seq_len,
                     job.submitter_id, job.pinned_first_k, job.steps, job.microbatches,
                     job.batch, int(job.gradient_checkpointing),
-                    job.dataset_privacy, int(job.tier1_only), str(job.state),
+                    job.dataset_privacy, int(job.tier1_only), job.dataset, str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),

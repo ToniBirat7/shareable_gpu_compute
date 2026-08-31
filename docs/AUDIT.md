@@ -283,6 +283,42 @@ adapters on q/v alone and all-linear is now the default. The error direction is
 understating a stage, which is the direction that OOMs. Re-fit against a real
 run before trusting a plan that sits close to a card's limit.
 
+## 10c. There is a dataset now (#19, #20)
+
+**Fixed.** `grep -rn "dataset" daemon/` used to return zero hits, and every job
+ever run trained on three hardcoded sentences. The loss curve that produced was a
+correctness signal - real proof three machines compute what one process would -
+and never a learning signal.
+
+`daemon/data/corpus.py` is packing, shuffling, sharding, splitting and loss
+masking, all arithmetic over lists of integers and all tested in the fast image.
+`daemon/data/source.py` is the two sources and the record formats.
+The tokeniser-facing code between them has nothing in it but I/O.
+
+What each piece is for, since none of it is decorative:
+
+| | why |
+|---|---|
+| EOS between documents | a stream with no boundaries teaches the model that documents run into each other |
+| drop the trailing window | padding would need an attention mask through every stage boundary |
+| `IGNORE_INDEX` on the prompt | training a model to predict its own prompt teaches it to write prompts |
+| tokenise prompt and completion separately | a tokeniser merges the characters at the seam, so an offset-computed boundary lands inside a token |
+| hold out by hash | by position, every example changes sides when a document is added, and the number stops being comparable |
+| shard by position | no message says which group got what, so two groups cannot be handed the same window |
+| seeded permutation | a resumed run, or one taken over by a replacement, must reproduce the original order |
+| content-hash ids | `file:<id>` cannot come to mean different bytes later |
+
+**Only the first stage reads data.** That fell out of #20: the labels now travel
+with the activation, so the last stage no longer recomputes the same batches. It
+is the reason dataset delivery is one machine's problem rather than two, and the
+machine is the one the submitter's own node holds.
+
+**Still open here:** nothing evaluates the held-out set yet (#24). The split is
+produced and reported and then not scored, which is half of a thing rather than a
+thing. `hf:` streaming needs the `datasets` package from the `gpu` extra; the
+`file:` path needs nothing beyond the stdlib, deliberately, because a lab machine
+behind a proxy has to be able to train.
+
 ## 11. Dead weight
 
 Zero production callers: `daemon/execution/checkpoint.py`, `execution/sandbox.py`,

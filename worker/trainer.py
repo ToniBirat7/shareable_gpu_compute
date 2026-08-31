@@ -597,8 +597,65 @@ CORPUS = (
 )
 
 
+def _to_tensors(windows: list[Any]) -> tuple[torch.Tensor, torch.Tensor]:
+    """One batch of `Window`s as `(ids, labels)`, already shifted for causal LM.
+
+    The shift lives here rather than in `corpus.py` so a window stays the thing
+    it is - `seq + 1` aligned positions - and can be read and tested as one.
+    """
+    ids = torch.tensor([w.ids for w in windows], dtype=torch.long)
+    labels = torch.tensor([w.labels for w in windows], dtype=torch.long)
+    return ids[:, :-1].contiguous(), labels[:, 1:].contiguous()
+
+
+def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: int):
+    """The batches this job trains on, from its dataset. First stage only.
+
+    Returns `(train_batches, holdout_windows)`. The held-out set is produced here
+    rather than by whatever eventually scores it, because the split has to be a
+    property of the corpus and not of the run: two runs that disagree about which
+    examples were held out cannot be compared, which is the only thing a held-out
+    number is for.
+    """
+    from transformers import AutoTokenizer
+
+    from daemon.data.corpus import batches, order, pack, shard, split_holdout
+    from daemon.data.source import DatasetSpec, tokenise
+
+    spec = DatasetSpec.from_json(json.loads(args.dataset))
+    tok = AutoTokenizer.from_pretrained(model_dir)
+    documents, masks, counts = tokenise(spec, tok, Path(args.dataset_dir))
+
+    eos = tok.eos_token_id
+    if eos is None:
+        raise SystemExit(
+            f"{model_dir} has no eos_token_id, so documents cannot be separated. "
+            f"Packing without a separator teaches the model that documents run "
+            f"into each other."
+        )
+    windows = list(pack(documents, width=seq + 1, eos=eos, masks=masks))
+    train, held = split_holdout(windows, spec.holdout, spec.seed)
+    # This group's share. With one group that is everything, which is the case
+    # today: nothing all-reduces yet, so a second group is redundant work (#12).
+    train = shard(train, args.group_id, args.groups)
+    train = [train[i] for i in order(len(train), spec.seed)]
+
+    note(f"corpus: {counts['used']} documents -> {len(windows)} windows "
+         f"({len(train)} train for group {args.group_id}/{args.groups}, {len(held)} held out)")
+    emit(event="corpus", job_id=args.job_id, stage=args.stage_idx,
+         source=spec.source, format=spec.fmt, documents=counts["used"],
+         skipped=counts["skipped"], windows=len(windows),
+         train_windows=len(train), holdout_windows=len(held))
+    return batches(train, batch, count), held
+
+
 def fixed_batches(model_dir: Path, count: int, batch: int, seq: int):
-    """The batches this job trains on. Read by the **first stage only**.
+    """The smoke-test corpus: three sentences, used when no dataset is named.
+
+    Kept because it is what proves the pipeline computes what one process would
+    without needing anything to be uploaded first, which is the check worth
+    having before a real run. It is not training data, and a loss curve from it
+    is a correctness signal rather than a learning signal.
 
     It used to be read by both ends, and the docstring here used to claim that
     was a privacy property: *"labels never cross the wire; the last stage scores
@@ -728,11 +785,20 @@ def train(args, device: torch.device) -> int:
     # have meant shipping the dataset to two machines the moment it was not.
     # Now the labels travel with the activation, so data delivery is one stage's
     # problem: the one the submitter's own machine holds under D12.
-    micro = (
-        fixed_batches(model_dir, args.steps * args.microbatches, args.batch, args.seq)
-        if first
-        else []
-    )
+    # A `Window` carries its own labels, so a batch is a pair of tensors built
+    # here rather than a slice of one big tensor. `fixed_batches` already
+    # returns that shape, which is why the smoke-test path needs no branch below.
+    micro: list[tuple[torch.Tensor, torch.Tensor]] = []
+    holdout: list[Any] = []
+    if first:
+        need = args.steps * args.microbatches
+        if args.dataset:
+            packed, holdout = training_batches(
+                args, model_dir, need, args.batch, args.seq
+            )
+            micro = [_to_tensors(b) for b in packed]
+        else:
+            micro = fixed_batches(model_dir, need, args.batch, args.seq)
 
     emit(
         event="ready", job_id=args.job_id, stage=args.stage_idx,
@@ -740,6 +806,8 @@ def train(args, device: torch.device) -> int:
         trainable_params=sum(p.numel() for p in trainable), dtype=args.dtype,
         schedule=[str(o) for o in sched], device=str(device),
         attention=pin_attention(model), lora_mode=args.lora_mode,
+        dataset=args.dataset and json.loads(args.dataset).get("source") or "smoke-corpus",
+        holdout_windows=len(holdout),
         # Said once here rather than repeated on every step. The orchestrator
         # meters credit in FLOPs (D14) and cannot work these out for itself:
         # batch and microbatch count are the trainer's own arguments.
@@ -949,6 +1017,14 @@ def main() -> int:
                     help="resume from a checkpoint; only this stage's layers are read")
     ap.add_argument("--checkpoint-every", type=int, default=0, metavar="N",
                     help="also save every N steps, so a lost node costs N steps not the run")
+    ap.add_argument("--dataset", default="",
+                    help="the job's DatasetSpec as JSON. Empty runs the three-sentence "
+                         "smoke corpus, which proves the pipeline and teaches nothing.")
+    ap.add_argument("--dataset-dir", default=".",
+                    help="where uploaded corpora were fetched to")
+    ap.add_argument("--group-id", type=int, default=0,
+                    help="this stage's data-parallel group, which decides its shard")
+    ap.add_argument("--groups", type=int, default=1)
     ap.add_argument("--start-step", type=int, default=0,
                     help="the step this run resumes at, so the loss curve continues")
     args = ap.parse_args()

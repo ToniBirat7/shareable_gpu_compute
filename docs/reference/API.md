@@ -218,3 +218,62 @@ dataset delivery is one machine's problem rather than two.
 Ringing the pipeline - head and loss on stage 0 - was the only option that preserved first-*k* as
 written, and was rejected on cost: a boundary hop on every step for the life of the project, to
 defend a mechanism D12's own text calls defence in depth that must not be overstated.
+
+
+## Datasets (#19)
+
+Two sources, because they fail in opposite directions.
+
+    POST /api/v1/datasets          <the corpus as the raw body>
+      -> {"dataset_id": "<blake2b>.jsonl", "bytes": N, "source": "file:<id>"}
+    GET  /api/v1/datasets          list what is stored
+    GET  /api/v1/datasets/{id}     the corpus, for a worker holding a job that names it
+
+Then on submission:
+
+    POST /api/v1/jobs  {"dataset": {"source": "file:<id>" | "hf:<name>",
+                                    "format": "text" | "instruction",
+                                    "holdout": 0.05, "seed": 1234, ...}, ...}
+
+Omit `dataset` and the job runs the **three-sentence smoke corpus**, which proves the pipeline
+computes what one process would and teaches the model nothing.
+That distinction matters: a loss curve from the smoke corpus is a correctness signal, not a
+learning signal, and every run before 2026-08-31 was one.
+
+**The id is the content hash.** The same corpus uploaded twice is stored once, and a job's
+`file:<id>` cannot come to mean different bytes later.
+Uploads stream to disk with a running hash and a 2 GB cap applied *while reading*, and land under
+their final name only once complete - so a job can never read a half-uploaded corpus, whose
+failure would be a truncated last document and a loss curve that looks fine.
+
+A worker skips the download when the file is already there, which is what makes a re-plan onto the
+same machine cheap.
+
+### What happens to a document
+
+Packing concatenates documents into `seq + 1`-wide windows with the tokeniser's **EOS between
+each**, because a model trained on a stream with no boundaries learns that documents run into each
+other. A trailing partial window is dropped rather than padded: padding would need an attention
+mask carried through every stage boundary, and dropping at most `seq` tokens from a corpus is
+cheaper than that.
+
+**`instruction` format scores only the completion.** The prompt's positions carry `IGNORE_INDEX`,
+which is what `cross_entropy` skips. Training a model to predict its own prompt teaches it to
+write prompts, and that is the failure that makes an instruction adapter useless while its loss
+curve looks fine. Prompt and completion are tokenised **separately and concatenated** rather than
+tokenised together and split by character offset - a tokeniser can merge the last character of a
+prompt with the first of a completion into one token, and a boundary computed from offsets then
+lands inside it.
+
+**The held-out split is by hash, not by position.** Taking the last N% would move every example's
+assignment when a document is added, and a held-out set that changes between runs cannot say
+whether the second run was better. All groups hold out the same windows; only the training half is
+sharded.
+
+**Sharding is by position.** Group `g` of `G` takes every `G`-th window - no coordination, no
+message, and no way for two groups to be handed the same window. Which matters because nothing
+all-reduces yet (#12), so two groups on the same data is waste rather than data parallelism.
+
+Only the **first stage** reads any of this. Since D12's amendment the labels travel forward with
+the activation, so dataset delivery is one machine's problem - the one the submitter's own node
+holds.
