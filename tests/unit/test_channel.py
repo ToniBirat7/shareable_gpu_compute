@@ -16,7 +16,7 @@ import threading
 import pytest
 
 from daemon.net.channel import Channel, ChannelClosed
-from daemon.net.wire import KIND_JSON, send_frame
+from daemon.net.wire import KIND_JSON, WireError, send_frame
 
 BIG = "x" * (4 << 20)  # bigger than any socket buffer
 
@@ -262,3 +262,60 @@ def test_a_tensor_is_copied_at_send_time_not_at_write_time(pair):
     finally:
         ca.close()
         cb.close()
+
+
+@needs_torch
+def test_several_named_tensors_ride_in_one_frame(pair):
+    """What carries the labels alongside the activation. One frame rather than
+    two: two sends are two messages a peer must read in the right order, and a
+    frame carrying both cannot be split by a partial read."""
+    a, b = pair
+    with Channel(a) as tx, Channel(b) as rx:
+        tx.send_tensors({
+            "h": torch.randn(2, 8, 16),
+            "labels": torch.randint(0, 100, (2, 8), dtype=torch.long),
+        })
+        got = rx.recv_tensors("h", "labels")
+
+    assert got["h"].shape == (2, 8, 16)
+    assert got["labels"].shape == (2, 8) and got["labels"].dtype is torch.long
+
+
+@needs_torch
+def test_a_frame_missing_a_required_tensor_is_an_error_not_a_key_error(pair):
+    """A stage that receives an activation with no labels cannot compute a loss,
+    and finding that out as a KeyError three frames deeper helps nobody."""
+    a, b = pair
+    with Channel(a) as tx, Channel(b) as rx, pytest.raises(WireError, match="missing"):
+        tx.send_tensors({"h": torch.randn(2, 4)})
+        rx.recv_tensors("h", "labels")
+
+
+@needs_torch
+def test_the_labels_cost_almost_nothing_beside_the_activation(pair):
+    """The whole basis for choosing this over ringing the pipeline: about 5 KB
+    against a megabyte, so the honest option is also the cheap one."""
+    a, b = pair
+    activation = torch.randn(2, 256, 2048)          # 4 MB at float32
+    labels = torch.randint(0, 100, (2, 256), dtype=torch.long)
+    with Channel(a) as tx, Channel(b) as rx:
+        tx.send_tensors({"h": activation, "labels": labels})
+        rx.recv_tensors("h", "labels")
+        tx.drain()
+        with_labels = tx.bytes_sent
+
+    a2, b2 = socket.socketpair()
+    try:
+        with Channel(a2) as tx2, Channel(b2) as rx2:
+            tx2.send_tensors({"h": activation})
+            rx2.recv_tensors("h")
+            tx2.drain()
+            without = tx2.bytes_sent
+    finally:
+        a2.close()
+        b2.close()
+
+    overhead = with_labels - without
+    assert overhead < without * 0.01, (
+        f"labels added {overhead} bytes to {without}, over 1%"
+    )

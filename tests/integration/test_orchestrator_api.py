@@ -1071,3 +1071,122 @@ async def test_a_job_reaching_a_terminal_state_twice_is_paid_once(client):
     entries = queue.credit_entries(job_id)
     assert len(entries) == len(job.progress.stages), [e.as_json() for e in entries]
     assert len({e.entry_id for e in entries}) == len(entries)
+
+
+# ───────────────────── D12: who may hold a private job ─────────────────────
+
+
+@pytest.mark.anyio
+async def test_a_private_dataset_is_never_planned_onto_a_volunteer(client):
+    """D12 as amended 2026-08-30. Labels travel forward with the activation, so
+    every stage after the first sees the submitter's text - pinning the first k
+    layers does not cover that, and `tier1_only` is what does."""
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    for i in range(4):
+        await enrol(client, f"laptop{i}", tier=2, vram=8.0)
+
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "dataset_privacy": "private",
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["dataset_privacy"] == "private"
+    # Implied, not requested separately: a private dataset cannot be public-pool.
+    assert body["tier1_only"] is True
+
+    holders = [s["node_id"] for s in body["progress"]["stages"]]
+    assert holders, "no stage was assigned"
+    assert all(h.startswith("lab") for h in holders), holders
+
+
+@pytest.mark.anyio
+async def test_a_public_job_keeps_the_whole_pool(client):
+    """The other half of D16's promise: excluding Tier 2 is the exception, so a
+    public job must not quietly inherit the restriction."""
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    for i in range(4):
+        await enrol(client, f"laptop{i}", tier=2, vram=8.0)
+
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+    body = r.json()
+    assert body["dataset_privacy"] == "public" and body["tier1_only"] is False
+    # No volunteer was excluded, which is the observable difference. Which
+    # machines the solver then picks is D6's business and tested there.
+    assert not [w for w in body["warnings"] if "volunteer" in w], body["warnings"]
+
+
+@pytest.mark.anyio
+async def test_a_private_job_is_refused_rather_than_downgraded(client):
+    """The failure this exists to prevent is a job that asked for privacy and
+    got planned onto student laptops anyway. Refusing is the correct answer."""
+    for i in range(6):
+        await enrol(client, f"laptop{i}", tier=2, vram=8.0)
+    await enrol(client, "lab0", tier=1, vram=8.0)
+
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "dataset_privacy": "private",
+    })
+    assert r.status_code == 409, r.text
+    assert "Tier 1" in json.dumps(r.json())
+
+
+@pytest.mark.anyio
+async def test_an_operator_can_keep_a_public_job_on_the_lab_machines(client):
+    """Available to a public job too: a reason to stay on the lab machines need
+    not be about the data."""
+    for i in range(4):
+        await enrol(client, f"lab{i}", tier=1)
+    for i in range(4):
+        await enrol(client, f"laptop{i}", tier=2, vram=8.0)
+
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "tier1_only": True,
+    })
+    body = r.json()
+    assert body["dataset_privacy"] == "public" and body["tier1_only"] is True
+    assert all(s["node_id"].startswith("lab") for s in body["progress"]["stages"])
+    assert any("volunteer" in w for w in body["warnings"]), body["warnings"]
+
+
+@pytest.mark.anyio
+async def test_an_unknown_privacy_level_is_refused_not_guessed(client):
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG),
+        "dataset_privacy": "sort-of-private",
+    })
+    assert r.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_privacy_survives_a_restart(client, tmp_path):
+    """The store has to remember it: a job re-planned after a restart onto a
+    pool that now has volunteers would otherwise quietly become public."""
+    from daemon.api.orchestrator import get_queue, reset_state
+
+    db = str(tmp_path / "orchestrator.db")
+    reset_state(db)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=__import__(
+            "daemon.api.server", fromlist=["create_app"]).create_app()),
+        base_url="http://test",
+    ) as c:
+        for i in range(4):
+            await enrol(c, f"lab{i}", tier=1)
+        r = await c.post("/api/v1/jobs", json={
+            "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+            "dtype": "bfloat16", "dataset_privacy": "private",
+        })
+        job_id = r.json()["job_id"]
+
+    reset_state(db)
+    restored = get_queue().get(job_id)
+    assert restored is not None
+    assert restored.dataset_privacy == "private" and restored.tier1_only is True

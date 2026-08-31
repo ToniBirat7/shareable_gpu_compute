@@ -106,6 +106,12 @@ class Job:
     steps: int = 24
     microbatches: int = 1
     batch: int = 2
+    # D12, revised 2026-08-30. `public` is the default and the only thing the
+    # pool is declared for; anything else must be planned Tier 1 only, because
+    # labels travel forward with the activation and every stage after the first
+    # sees the submitter's text. Pinning the first k layers does not cover that.
+    dataset_privacy: str = "public"
+    tier1_only: bool = False
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -192,6 +198,8 @@ class JobQueue:
                 steps=row["steps"], microbatches=row["microbatches"],
                 batch=row["batch"],
                 gradient_checkpointing=bool(row["gradient_checkpointing"]),
+                dataset_privacy=row["dataset_privacy"],
+                tier1_only=bool(row["tier1_only"]),
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(rec["stages"], rec["losses"]),
@@ -265,6 +273,8 @@ class JobQueue:
         microbatches: int = 1,
         batch: int = 2,
         gradient_checkpointing: bool = False,
+        dataset_privacy: str = "public",
+        tier1_only: bool = False,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -279,6 +289,11 @@ class JobQueue:
             microbatches=microbatches,
             batch=batch,
             gradient_checkpointing=gradient_checkpointing,
+            dataset_privacy=dataset_privacy,
+            # A non-public dataset implies it. Stored rather than derived on
+            # read, so the record says what was decided - and so an operator can
+            # force lab-only for a public job too.
+            tier1_only=tier1_only or dataset_privacy != "public",
         )
         self._jobs[job.job_id] = job
         self._persist(job)
@@ -287,7 +302,8 @@ class JobQueue:
             job_id=job.job_id, model=model_name, dtype=dtype, seq_len=seq_len,
             steps=steps, batch=batch, microbatches=microbatches,
             recompute=gradient_checkpointing, submitter=submitter_id,
-            pinned_first_k=pinned_first_k,
+            pinned_first_k=pinned_first_k, dataset_privacy=job.dataset_privacy,
+            tier1_only=job.tier1_only,
         )
         return job
 
@@ -308,6 +324,7 @@ class JobQueue:
                 batch=job.batch,
                 microbatches=job.microbatches,
                 recompute=job.gradient_checkpointing,
+                tier1_only=job.tier1_only,
             )
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}")
@@ -347,6 +364,7 @@ class JobQueue:
                 batch=job.batch,
                 microbatches=job.microbatches,
                 recompute=job.gradient_checkpointing,
+                tier1_only=job.tier1_only,
             )
         except TopologyError as exc:
             # Admission proved Tier 1 alone worked *when it ran*, so a failure
@@ -370,6 +388,7 @@ class JobQueue:
                     batch=job.batch,
                     microbatches=job.microbatches,
                 recompute=job.gradient_checkpointing,
+                tier1_only=job.tier1_only,
                 )
             except TopologyError as anchor_exc:
                 return self._reject(job, f"nothing left that can hold this job: {anchor_exc}")

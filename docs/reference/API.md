@@ -177,3 +177,44 @@ when systemd is listening (`JOURNAL_STREAM` is set), so `dscp-worker doctor` in 
 what it always printed.
 `journalctl -p err -u dscp-worker` now returns the failed job and the trainer that ignored
 SIGTERM, which it previously did not because every line arrived at the same priority.
+
+
+## Dataset privacy (D12, revised 2026-08-30)
+
+    POST /api/v1/jobs  {"dataset_privacy": "public" | "private", "tier1_only": bool, ...}
+
+`dataset_privacy` defaults to `public`, which is what the pool is declared for.
+`private` **implies `tier1_only`** and the job is planned on lab machines alone; if there are none
+that can hold it, the submission is refused with 409 rather than downgraded.
+A job that asked for privacy and got planned onto student laptops is the failure this exists to
+prevent, so it is an error and not a warning.
+
+`tier1_only` is separately settable on a public job: a reason to keep a run on the lab machines
+need not be about the data. Both fields come back on `GET /api/v1/jobs/{id}`, because a submitter
+who asked for private data and sees `tier1_only: false` is looking at a bug.
+
+### Why first-*k* was not enough
+
+For a causal LM the labels are the input ids shifted by one, so **the labels are the raw text**.
+Only the last stage computes the loss, and D12 pins the submitter to the **first** *k* layers.
+The mechanism defended the activation stream and said nothing about the thing that carries the
+data in plaintext.
+
+The trainer used to read the corpus at **both ends** - the first stage embedded it, the last
+recomputed the same batches to score them - and a comment called that a privacy property:
+*"labels never cross the wire."*
+True, and not the protection it sounded like: the last stage was not being kept from the data, it
+was being handed a second copy. Nothing leaked only because the corpus was a public hardcoded
+string.
+
+Labels now travel forward **with the activation**, in the same frame:
+`batch x seq` int64 is about 5 KB against a megabyte, so it is free.
+Two things follow.
+The exposure is explicit - the code states that the last stage receives the submitter's text,
+instead of a comment denying it.
+And **only the first stage reads data**, which is the stage the submitter's own machine holds, so
+dataset delivery is one machine's problem rather than two.
+
+Ringing the pipeline - head and loss on stage 0 - was the only option that preserved first-*k* as
+written, and was rejected on cost: a boundary hop on every step for the life of the project, to
+defend a mechanism D12's own text calls defence in depth that must not be overstated.

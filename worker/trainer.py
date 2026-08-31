@@ -598,10 +598,20 @@ CORPUS = (
 
 
 def fixed_batches(model_dir: Path, count: int, batch: int, seq: int):
-    """Identical microbatches on every node, from the same corpus and slicing.
+    """The batches this job trains on. Read by the **first stage only**.
 
-    This is why labels never cross the wire: the last stage scores a batch the
-    first stage never sent it. Under D12 the submitter's raw data stays put.
+    It used to be read by both ends, and the docstring here used to claim that
+    was a privacy property: *"labels never cross the wire; the last stage scores
+    a batch the first stage never sent it."* That was true, and it was not the
+    protection it sounded like. For a causal LM the labels are the input ids
+    shifted by one, so the labels **are** the raw text - the last stage was not
+    being kept from the data, it was being handed a second copy of it, and the
+    only reason nothing leaked is that `CORPUS` is a public hardcoded string.
+
+    D12 was amended on 2026-08-30 to say so. Labels now travel forward with the
+    activation, which costs about 5 KB against a megabyte and makes the exposure
+    a thing the code states rather than a thing a comment denies. What actually
+    protects a private dataset is `--tier1-only`.
     """
     from transformers import AutoTokenizer
 
@@ -712,10 +722,15 @@ def train(args, device: torch.device) -> int:
     last = args.stage_idx == args.total_stages - 1
     sched = stage_schedule(args.stage_idx, args.total_stages, args.microbatches)
 
-    # Only the ends need data: the first embeds it, the last scores it.
+    # **Only the first stage reads data.** It used to be both ends, with the
+    # last stage recomputing the same batches from the same corpus - which
+    # worked only because the corpus was a hardcoded public string, and would
+    # have meant shipping the dataset to two machines the moment it was not.
+    # Now the labels travel with the activation, so data delivery is one stage's
+    # problem: the one the submitter's own machine holds under D12.
     micro = (
         fixed_batches(model_dir, args.steps * args.microbatches, args.batch, args.seq)
-        if first or last
+        if first
         else []
     )
 
@@ -777,25 +792,32 @@ def train(args, device: torch.device) -> int:
             k = op.microbatch
             if op.kind is OpKind.FORWARD:
                 if first:
-                    ids = micro[step * args.microbatches + k][0].to(device)
+                    ids, labels = micro[step * args.microbatches + k]
+                    ids, labels = ids.to(device), labels.to(device)
                     x = model.model.embed_tokens(ids)
                 else:
                     assert up is not None
-                    x = up.recv_tensor().to(device).requires_grad_(True)
+                    got = up.recv_tensors("h", "labels")
+                    x = got["h"].to(device).requires_grad_(True)
+                    labels = got["labels"].to(device)
                     held_in[k] = x
                 y = run_layers(
                     layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end,
                     recompute=args.gradient_checkpointing,
                 )
                 if last:
-                    labels = micro[step * args.microbatches + k][1].to(device)
                     loss = loss_fn(run_epilogue(model, y), labels)
                     held_loss[k] = loss
                     total += loss.item()
                 else:
                     assert down is not None
                     held_out[k] = y
-                    down.send_tensor(y)
+                    # The labels go with the activation, and a middle stage
+                    # forwards the ones it was given. `batch x seq` int64 is
+                    # about 5 KB against a megabyte of activation, so this is
+                    # free - and it is what makes the exposure explicit rather
+                    # than accidental. See D12, revised 2026-08-30.
+                    down.send_tensors({"h": y, "labels": labels})
             else:
                 if last:
                     # 1/m so the accumulated gradient is the mean over the whole

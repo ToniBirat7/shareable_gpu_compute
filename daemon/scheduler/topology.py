@@ -497,17 +497,39 @@ def solve(
     batch: int = 0,
     microbatches: int = 1,
     recompute: bool = False,
+    tier1_only: bool = False,
 ) -> Plan:
     """Produce a G x P assignment, or raise. Never returns a guessed plan.
 
     `links` maps (src, dst) to measured throughput in MB/s and is directional:
     Spike 1 showed the two directions differ by 2.7x between identical-looking
     laptops.
+
+    `tier1_only` is D12's answer for a private dataset, and since the 2026-08-30
+    amendment it is the **only** one: labels travel forward with the activation,
+    so every stage after the first sees the submitter's text. Pinning the first
+    k layers does not cover that. This drops Tier 2 before anything is placed,
+    rather than filtering afterwards, so a job that cannot be held by the lab
+    machines alone is refused with a reason instead of quietly planned onto
+    student laptops.
     """
     if not peers:
         raise TopologyError("no peers offered")
 
     warnings: list[str] = []
+    if tier1_only:
+        volunteers = [p for p in peers if p.tier != TIER_LAB]
+        peers = [p for p in peers if p.tier == TIER_LAB]
+        if not peers:
+            raise TopologyError(
+                "tier1_only was requested and no Tier 1 machine is available; "
+                "a private dataset must not be planned onto volunteer laptops"
+            )
+        if volunteers:
+            warnings.append(
+                f"tier1_only: {len(volunteers)} volunteer machine(s) excluded, "
+                f"planned on {len(peers)} lab machine(s) alone"
+            )
     lab = [p for p in peers if p.tier == TIER_LAB]
     if not lab:
         warnings.append(

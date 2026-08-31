@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -161,6 +161,17 @@ class SubmitBody(BaseModel):
     # Trades about 50% more compute for roughly a thirtieth of the activation
     # memory, which is what makes a long sequence fit a 6 GB card at all.
     gradient_checkpointing: bool = False
+    # D12, revised 2026-08-30. The pool is declared public-data-only, so this
+    # defaults to `public` and anything else is planned on lab machines alone -
+    # labels travel forward with the activation, so every stage after the first
+    # sees the submitter's text, and pinning the first k layers does not cover
+    # that. Rejected here rather than silently downgraded: a job that says its
+    # data is private and gets planned onto volunteer laptops is the failure
+    # this exists to prevent.
+    dataset_privacy: Literal["public", "private"] = "public"
+    # Available to a public job too: an operator may want a run kept on the lab
+    # machines for reasons that have nothing to do with the data.
+    tier1_only: bool = False
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -329,6 +340,10 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "layers": job.profile.num_layers,
         "restarts": job.restarts,
         "resume_step": job.resume_step,
+        # Visible because it changes who can hold the job. A submitter who asked
+        # for private data and sees `tier1_only: false` is looking at a bug.
+        "dataset_privacy": job.dataset_privacy,
+        "tier1_only": job.tier1_only,
         "progress": job.progress.as_json(),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.
@@ -386,6 +401,8 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
         microbatches=body.microbatches,
         batch=body.batch,
         gradient_checkpointing=body.gradient_checkpointing,
+        dataset_privacy=body.dataset_privacy,
+        tier1_only=body.tier1_only,
     )
     try:
         _jobs.plan(job)

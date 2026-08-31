@@ -127,8 +127,19 @@ class Channel:
         tensor is copied out of GPU memory before it can be freed or mutated by
         the next step.
         """
+        self.send_tensors({name: tensor})
+
+    def send_tensors(self, tensors: dict[str, Any]) -> None:
+        """Several named tensors in one frame.
+
+        One frame rather than several because the pipeline's ordering is the
+        queue's: two sends are two messages a peer must read in the right order,
+        and a frame that carries both cannot be split by a partial read or
+        reassembled wrongly. It is also what makes the labels free - `batch x
+        seq` int64 rides in the same header as a megabyte of activation.
+        """
         self._check()
-        self._put((KIND_TENSORS, encode_tensors({name: tensor})))
+        self._put((KIND_TENSORS, encode_tensors(tensors)))
 
     def send_json(self, obj: Any) -> None:
         self._check()
@@ -172,12 +183,18 @@ class Channel:
             raise WireError(f"unknown frame kind {kind}")
 
     def recv_tensor(self, name: str = "t") -> Any:
+        return self.recv_tensors(name)[name]
+
+    def recv_tensors(self, *require: str) -> dict[str, Any]:
+        """Every tensor in the next frame, checked for the names asked for."""
         kind, value = self.recv()
         if kind != KIND_TENSORS:
             raise WireError(f"expected a tensor frame, got kind {kind}")
-        if name not in value:
-            raise WireError(f"frame has {sorted(value)}, not {name!r}")
-        return value[name]
+        missing = [n for n in require if n not in value]
+        if missing:
+            raise WireError(f"frame has {sorted(value)}, missing {missing}")
+        out: dict[str, Any] = value
+        return out
 
     # ───────────────────────── lifecycle ─────────────────────────
 
