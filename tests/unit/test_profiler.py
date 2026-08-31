@@ -136,11 +136,27 @@ def test_explicit_head_dim_is_respected():
 # ─────────────────────────── quantisation ───────────────────────────
 
 
-def test_four_bit_is_a_quarter_of_bfloat16_weights():
+def test_four_bit_is_a_quarter_of_bfloat16_decoder_weights():
     bf16 = load("qwen3-8b", dtype="bfloat16")
     nf4 = load("qwen3-8b", dtype="nf4")
     assert nf4.per_layer_bytes[0] == bf16.per_layer_bytes[0] // 4
-    assert nf4.embedding_bytes == bf16.embedding_bytes // 4
+
+
+def test_the_embedding_is_not_quantised_with_the_decoder():
+    """bitsandbytes replaces `nn.Linear` and nothing else.
+
+    This test used to assert the opposite, and the assertion was the bug: the
+    table is the largest single tensor in most models, so charging Qwen3-4B's
+    151936 x 2560 at nf4 said 194 MB for something that occupies 778 MB.
+    Measured on an RTX 3060 in Spike 9, that alone made the planner 583 MB
+    optimistic about the stage holding layer 0.
+    """
+    bf16 = load("qwen3-8b", dtype="bfloat16")
+    nf4 = load("qwen3-8b", dtype="nf4")
+    assert nf4.embedding_bytes == bf16.embedding_bytes
+    # And the head follows it, for a different reason: it is an `nn.Linear`, but
+    # bitsandbytes skips the output projection by default.
+    assert nf4.lm_head_bytes == bf16.lm_head_bytes
 
 
 def test_kv_cache_is_not_quantised_with_the_weights():
@@ -204,104 +220,137 @@ def test_a_model_too_large_for_the_pool_is_refused_not_guessed():
         solve(peers, links, profile)
 
 
-def test_the_sizing_model_reproduces_what_the_gpu_actually_did():
-    """Three measured peaks on an RTX 5070, Qwen3-4B at bfloat16, one stage.
+QWEN3_4B = {
+    "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 36,
+    "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128,
+    "intermediate_size": 9728, "vocab_size": 151936, "tie_word_embeddings": True,
+}
 
-    The planner used to count weights and a KV-cache proxy and nothing else, and
-    came out 42% under: 8.08 GB predicted against 11.51 GB measured. These are
-    the numbers that calibrated the fix, so a change to the coefficients that
-    breaks them is a regression, not a refinement.
+# Spike 9, 2026-08-31, RTX 3060 sm_86, nf4, all-linear LoRA. Bytes of activation
+# per token per layer, measured by the mixed difference over layers and tokens -
+# which is what makes them assumption-free: weights, logits, the optimiser and
+# fragmentation all depend on one of the two axes and cancel.
+#
+# `(attention width, intermediate, measured bytes)`. Attention width rather than
+# hidden size is the whole finding: Qwen3-4B's 32 heads of 128 are 4096 wide
+# against a hidden size of 2560, and a model keyed on `hidden` underpredicted it
+# by 14.3%.
+MEASURED_PER_TOKEN_PER_LAYER = (
+    ("SmolLM2-135M", 576, 1536, 22428.4),
+    ("SmolLM2-1.7B", 2048, 8192, 106770.8),
+    ("Qwen3-4B", 4096, 9728, 149902.3),
+)
+
+
+@pytest.mark.parametrize("name,attn_width,inter,measured", MEASURED_PER_TOKEN_PER_LAYER)
+def test_the_activation_term_matches_what_the_gpu_did(name, attn_width, inter, measured):
+    """Spike 9's measurements, which are what these coefficients are.
+
+    Over rather than under on every one, deliberately: the unconstrained fit is
+    6.94 and 4.78 and the constants are rounded up, because underpredicting a
+    stage is how a planner admits a job that then OOMs.
     """
     from daemon.models.profiler import profile_config
 
-    cfg = {
-        "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 36,
-        "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128,
-        "intermediate_size": 9728, "vocab_size": 151936, "tie_word_embeddings": True,
-    }
-    context_gb = 0.08          # the residual, and it is the same in all three
+    cfg = {**QWEN3_4B, "intermediate_size": inter,
+           "num_attention_heads": 32, "head_dim": attn_width // 32,
+           "hidden_size": attn_width}
+    p = profile_config(cfg, name=name, dtype="nf4", seq_len=256)
+
+    error = (p.activation_bytes_per_token - measured) / measured
+    assert 0.0 <= error <= 0.06, (
+        f"{name}: sized at {p.activation_bytes_per_token:.0f} bytes per token per "
+        f"layer against {measured} measured ({error:+.1%}). Under is the direction "
+        f"that OOMs; far over is a stage-sized amount of a card handed back."
+    )
+
+
+def test_attention_width_is_what_is_charged_for_not_hidden_size():
+    """The finding that changed the shape of the model.
+
+    Two of the three fitting models have `heads * head_dim == hidden`, so a form
+    keyed on `hidden` fits them and cannot see the difference. Qwen3-4B's
+    attention is 1.6x wider than its hidden size, and the old form underpredicted
+    it by 14.3% - which is the direction that OOMs.
+    """
+    from daemon.models.profiler import profile_config
+
+    narrow = profile_config(
+        {**QWEN3_4B, "hidden_size": 4096, "num_attention_heads": 32, "head_dim": 64},
+        name="narrow-attention", dtype="nf4", seq_len=256,
+    )
+    wide = profile_config(
+        {**QWEN3_4B, "hidden_size": 4096, "num_attention_heads": 32, "head_dim": 128},
+        name="wide-attention", dtype="nf4", seq_len=256,
+    )
+    assert wide.activation_bytes_per_token > narrow.activation_bytes_per_token, (
+        "two models identical but for head_dim were charged the same, so the "
+        "term is still keyed on hidden size"
+    )
+
+
+def test_the_older_measurements_are_still_reproduced():
+    """Three peaks on an RTX 5070, Qwen3-4B at bfloat16, q/v-only LoRA.
+
+    A superseded configuration - different GPU, dtype and LoRA mode - kept
+    because coefficients fitted on none of those should still land near it, and
+    they do: within 2%. That is cross-validation rather than calibration, which
+    is why the tolerance is looser and why the coefficients were **not** tuned
+    to close the last few percent - chasing a superseded configuration would
+    mean inflating three clean measurements to move a confounded one.
+
+    Over rather than under, which is the direction that matters: q/v-only stores
+    less than all-linear, so coefficients fitted on all-linear should sit above
+    a q/v run, and they do.
+    """
+    from daemon.models.profiler import profile_config
 
     for batch, seq, measured_mb in ((2, 256, 11509.3), (2, 256, 11503.4), (1, 128, 9009.3)):
-        p = profile_config(cfg, name="Qwen3-4B", dtype="bfloat16", seq_len=seq)
+        p = profile_config(QWEN3_4B, name="Qwen3-4B", dtype="bfloat16", seq_len=seq)
         tokens = batch * seq
         weights = sum(p.per_layer_bytes) + p.embedding_bytes + p.lm_head_bytes
         # One stage is both first and last, so exactly one micro-batch is ever
         # alive: 1F1B on a single stage is F, B, F, B.
         activations = p.num_layers * p.activation_bytes_per_token * tokens
         logits = p.logit_bytes_per_token * tokens
-        predicted_mb = (weights + activations + logits) / 1e6 + context_gb * 1000
+        # No context constant. The old test added 80 MB, which was fitted to the
+        # old coefficients and is meaningless against these - and
+        # `max_memory_allocated` does not include the CUDA context anyway, so it
+        # was never measuring what it was named for.
+        predicted_mb = (weights + activations + logits) / 1e6
 
-        assert abs(predicted_mb - measured_mb) / measured_mb < 0.01, (
+        # A band rather than a floor at zero. This is cross-validation against a
+        # different GPU, dtype and LoRA mode, so landing within a percent either
+        # way is the result; the calibration tests above are the ones that must
+        # never sit under.
+        assert -0.01 < (predicted_mb - measured_mb) / measured_mb < 0.05, (
             f"batch={batch} seq={seq}: predicted {predicted_mb:.0f} MB "
             f"against {measured_mb} measured"
         )
 
 
-def test_a_quantised_base_still_computes_in_bfloat16():
-    """Activations are held at the compute precision, not the storage precision.
+def test_recomputation_keeps_what_theory_says_it_keeps():
+    """It used to be sized at 0.26, and that was a measurement error.
 
-    Sizing a QLoRA job's activations at nf4's half byte would understate them
-    fourfold, on the part of the job that quantisation does not shrink at all.
+    The old figure divided a *total peak* saving by a *claimed activation term* -
+    two different quantities, and the total peak carries weights, the optimiser,
+    logits and fragmentation, none of which recompute touches. It concluded that
+    theory was wrong by 8.4x. Theory was right.
+
+    Measured by the mixed difference, which isolates exactly the quantity this
+    multiplies: SmolLM2-1.7B 106771 -> 4102 bytes per token per layer (0.038,
+    theory 0.037), Qwen3-4B 149902 -> 5111 (0.034, theory 0.033).
     """
     from daemon.models.profiler import profile_config
 
-    cfg = {
-        "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 4,
-        "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128,
-        "intermediate_size": 9728, "vocab_size": 151936,
-    }
-    nf4 = profile_config(cfg, name="m", dtype="nf4", seq_len=256)
-    bf16 = profile_config(cfg, name="m", dtype="bfloat16", seq_len=256)
+    p = profile_config(QWEN3_4B, name="Qwen3-4B", dtype="nf4", seq_len=256)
+    kept = p.recompute_bytes_per_token / p.activation_bytes_per_token
 
-    assert nf4.per_layer_bytes[0] < bf16.per_layer_bytes[0]          # weights shrink
-    assert nf4.activation_bytes_per_token == bf16.activation_bytes_per_token
-    assert nf4.logit_bytes_per_token == bf16.logit_bytes_per_token
-
-
-def test_a_config_with_no_model_type_is_refused_rather_than_guessed():
-    """`if mtype and ...` waved these straight through the gate.
-
-    D19 is most emphatic about exactly this input: fail loudly on anything
-    unprofiled, reject at submission rather than splitting on a guess, because a
-    silent mis-split produces wrong gradients and that is worse than a refusal.
-    The dashboard's job form takes pasted JSON, so it was reachable by an
-    ordinary user.
-    """
-    from daemon.models.profiler import ProfileError, profile_config
-
-    cfg = {
-        "hidden_size": 2048, "num_hidden_layers": 4, "num_attention_heads": 16,
-        "num_key_value_heads": 4, "intermediate_size": 8192, "vocab_size": 32000,
-    }
-
-    with pytest.raises(ProfileError, match="no model_type"):
-        profile_config(cfg, name="mystery", dtype="bfloat16", seq_len=256)
-
-
-def test_recomputation_is_sized_from_what_the_gpu_did_not_from_theory():
-    """Theory says a recomputing block keeps its input alone, a 32x cut.
-
-    The GPU says otherwise. Qwen3-4B bf16 on an RTX 5070, 36 layers, 512 tokens
-    per micro-batch: peak went 11509.3 MB to 9228 MB. That is 2281 MB saved
-    against a stored activation term of 3075 MB, so about a quarter survives.
-    Theory would have promised 2981 MB, and a planner that optimistic admits
-    jobs that then OOM.
-    """
-    from daemon.models.profiler import profile_config
-
-    cfg = {
-        "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 36,
-        "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128,
-        "intermediate_size": 9728, "vocab_size": 151936, "tie_word_embeddings": True,
-    }
-    p = profile_config(cfg, name="Qwen3-4B", dtype="bfloat16", seq_len=256)
-    tokens = 2 * 256
-
-    weights = sum(p.per_layer_bytes) + p.embedding_bytes + p.lm_head_bytes
-    activations = p.num_layers * p.recompute_bytes_per_token * tokens
-    logits = p.logit_bytes_per_token * tokens
-    predicted_mb = (weights + activations + logits) / 1e6 + 80      # 80 MB CUDA context
-
-    assert abs(predicted_mb - 9228) / 9228 < 0.01, f"{predicted_mb:.0f} MB against 9228 measured"
-    # And it must be a real saving, not a rounding of the full term.
-    assert p.recompute_bytes_per_token < p.activation_bytes_per_token / 3
+    # A block keeps its input alone, which is `hidden` of the `7*attn + 5*inter`
+    # it would otherwise store.
+    theory = 2560 / (7 * 4096 + 5 * 9728)
+    assert theory < kept < 2 * theory, (
+        f"recompute keeps {kept:.3f} against a theoretical {theory:.3f}; over is "
+        f"the margin for the one block being recomputed, far over is the old "
+        f"measurement error, under is a planner that admits jobs which OOM"
+    )

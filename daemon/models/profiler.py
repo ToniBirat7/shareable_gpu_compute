@@ -77,50 +77,74 @@ DTYPE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 1, "nf4": 0.5,
 COMPUTE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 2, "nf4": 2, "4bit": 2}
 
 # What one token of one micro-batch costs a single decoder layer, in elements
-# that autograd keeps for the backward pass. Fitted to measurement, not derived
-# from counting tensors: Qwen3-4B at bfloat16 on an RTX 5070 peaked at 11509.3
-# MB at 512 tokens per micro-batch and 9009.3 MB at 128, and the difference is
-# linear in tokens to within half a percent. Attention scores do not appear,
-# which is what a flash/SDPA kernel that never materialises them looks like.
+# that autograd keeps for the backward pass.
 #
-# That is now enforced rather than assumed. `worker/trainer.py` pins
-# `attn_implementation="sdpa"` on both load paths and refuses to run if the model
-# reports anything else - eager attention materialises the `seq x seq` matrix,
-# nothing below charges for it, and the extra memory is quadratic in sequence
-# length. Before the pin, a transformers release changing its default was enough
-# to invalidate every coefficient here, and the symptom would have been an OOM
-# the planner did not predict.
+# **Refitted 2026-08-31 on a live GPU** (Spike 9), for all-linear LoRA at nf4,
+# which became the trainer's default the day before. The method matters as much
+# as the numbers: sweeping tokens alone gives `L * act_per_token +
+# logit_per_token`, so recovering one term needs the other to be already right -
+# fitting a claim against a claim. Sweeping **layers and tokens together** and
+# taking the mixed difference removes everything that depends on only one of
+# them:
 #
-# Measured on one architecture. A model whose block is shaped very differently
-# will be mis-sized, and the honest failure is an OOM the planner did not
-# predict, so this is a floor to improve on rather than a constant to trust.
-# NOT re-fitted for all-linear LoRA, which became the trainer's default on
-# 2026-08-30. The three measurements below were taken with adapters on q_proj and
-# v_proj alone; all-linear adapts about seven projections per block instead of
-# two, and each keeps its own input for the backward pass. Most of those inputs
-# are tensors the base modules already store - q, k and v share one, gate and up
-# share another - so the increase is far less than 3.5x, but it is not zero, and
-# `down_proj`'s input is `intermediate`-sized rather than `hidden`-sized.
+#     peak(L, T) = weights(L) + logits(T) + L * a * T + constant
+#     d/dL/dT    = a
 #
-# Direction of the error is the part that matters: the planner now **understates**
-# a stage, and understating is the direction that OOMs. Re-fit against a real
-# all-linear run before trusting a plan that sits close to a card's limit.
-ACT_HIDDEN_TERMS = 6
-ACT_INTERMEDIATE_TERMS = 7
+# Weights, logits, the optimiser and fragmentation cannot survive that, because
+# none of them depends on both. What is left is exactly what these coefficients
+# claim to be.
+#
+# **The shape changed, not just the constants.** The old form was
+# `6*hidden + 7*inter`, fitted on two models that both happen to have
+# `heads * head_dim == hidden`. Qwen3-4B does not: 32 heads of 128 is 4096
+# against a hidden size of 2560, so its attention is 1.6x wider than `hidden`
+# suggests. Fitting on the two degenerate models and predicting the third
+# underpredicted it by 14.3%, which is the direction that OOMs. The stored
+# tensors are projection outputs and MLP intermediates, not the residual stream,
+# so the term is attention **width**:
+#
+#     model          measured   7*q_w + 5*inter   old 6*hidden + 7*inter
+#     SmolLM2-135M     11214       +4.4%              +26.7%
+#     SmolLM2-1.7B     53385       +3.6%              +30.4%
+#     Qwen3-4B         74951       +3.1%              +11.3%
+#
+# Overpredicting on all three by 3-4%, deliberately: the unconstrained fit is
+# 6.94 and 4.78, and these are rounded up so the margin is on the safe side.
+# The old numbers were safe too, by 11-30%, which is a stage-sized amount of a
+# card handed back for nothing.
+#
+# Attention scores do not appear, which is what a flash/SDPA kernel that never
+# materialises them looks like. That is now enforced rather than assumed:
+# `worker/trainer.py` pins `attn_implementation="sdpa"` on both load paths and
+# refuses to run if the model reports anything else, because eager attention
+# costs memory quadratic in sequence length that nothing here charges for.
+#
+# Three architectures, one GPU (RTX 3060, sm_86), one dtype. A block shaped very
+# differently may still be mis-sized; `scripts/spikes/spike9_activation_refit.py`
+# re-runs the whole fit.
+ACT_ATTENTION_TERMS = 7.0
+ACT_INTERMEDIATE_TERMS = 5.0
 
 # What a recomputing stage still keeps, as a fraction of what it would have.
 #
-# In theory this is a block's input alone - `hidden * compute_bytes`, a 32x cut.
-# Measured, it is 8.4x that. Qwen3-4B bf16 on an RTX 5070, 36 layers, 512 tokens
-# per micro-batch: peak went 11509.3 MB to 9228 MB, a saving of 2281 MB against
-# a stored activation term of 3075 MB. So a quarter of it survives, in the
-# transient recompute of the block being backpropagated, in what the
-# non-reentrant checkpoint saves anyway, and in fragmentation.
+# **Was 0.26, and that was a measurement error rather than a finding.** The old
+# comment said the theoretical figure - a block keeps its input alone - was
+# wrong by 8.4x. It was not. The 0.26 came from dividing a *total peak* saving
+# (11509.3 MB to 9228 MB) by a *claimed activation term* (3075 MB): two
+# different quantities, and the total peak includes weights, the optimiser,
+# logits and fragmentation, none of which recompute touches.
 #
-# The theoretical figure would have promised 2981 MB and delivered 2281, and a
-# planner that optimistic is one that admits jobs which then OOM. One data
-# point, on one architecture, in the conservative direction.
-RECOMPUTE_KEPT = 0.26
+# Measured by the same mixed difference as the terms above, which isolates
+# exactly the quantity this multiplies:
+#
+#     SmolLM2-1.7B   106771 -> 4102 bytes/token/layer = 0.038   (theory 0.037)
+#     Qwen3-4B       149902 -> 5111 bytes/token/layer = 0.034   (theory 0.033)
+#
+# Theory and measurement agree to within 0.003. 0.05 rather than 0.038, because
+# the transient of the one block being recomputed does not scale with layer
+# count and so does not appear in a per-layer term at all; the margin is where
+# it is accounted for.
+RECOMPUTE_KEPT = 0.05
 
 
 class ProfileError(ValueError):
@@ -284,6 +308,7 @@ def profile_config(
         raise ProfileError("config is missing intermediate_size")
 
     hd = _head_dim(cfg, hidden, heads)
+    cb = COMPUTE_BYTES[dtype]
     n_experts, expert_inter, shared_inter = _moe_fields(cfg)
     dense_layers = _dense_layers(cfg, layers)
     sliding = _sliding_layers(cfg, layers)
@@ -317,16 +342,45 @@ def profile_config(
     # False here silently added a whole duplicate embedding table - 671M params
     # for Gemma-3-4B, a 15% overcount that would mis-size the tail stage.
     tied = bool(cfg.get("tie_word_embeddings", True))
-    embedding_bytes = int(vocab * hidden * wb)
-    lm_head_bytes = 0 if tied else int(vocab * hidden * wb)
+    # At the **compute** precision, never the storage one, even under nf4.
+    # bitsandbytes replaces `nn.Linear` and nothing else, so the embedding table
+    # is left exactly as it was loaded - and it is the largest single tensor in
+    # most models. Qwen3-4B is 151936 x 2560: charged at nf4 that is 194 MB,
+    # and it actually occupies 778 MB. Measured on an RTX 3060, that alone made
+    # the planner 583 MB optimistic about the stage holding layer 0, which is
+    # the direction that admits a job and then OOMs.
+    #
+    # The head follows the same rule for a different reason: it is an
+    # `nn.Linear`, but bitsandbytes skips it by default, because quantising the
+    # output projection costs accuracy where it is least affordable.
+    embedding_bytes = int(vocab * hidden * cb)
+    lm_head_bytes = 0 if tied else int(vocab * hidden * cb)
 
-    cb = COMPUTE_BYTES[dtype]
-    act_per_token = int((ACT_HIDDEN_TERMS * hidden + ACT_INTERMEDIATE_TERMS * inter) * cb)
-    # Logits are `tokens x vocab`, and cross-entropy holds a second copy while it
-    # computes log-softmax. On Qwen3-4B that is 0.61 MB per token against 0.16
-    # for a whole layer: the largest single tensor in the run, and the reason the
-    # last stage is not interchangeable with the first.
-    logit_per_token = int(vocab * cb * 2)
+    # Attention **width**, not hidden size. They are equal on most models and
+    # differ by 1.6x on Qwen3-4B, which is what made the old form underpredict
+    # it: the stored tensors are projection outputs, and a projection is
+    # `heads * head_dim` wide however wide the residual stream is.
+    attn_width = heads * hd
+    act_per_token = int(
+        (ACT_ATTENTION_TERMS * attn_width + ACT_INTERMEDIATE_TERMS * inter) * cb
+    )
+    # Logits are `tokens x vocab`, and they are the largest single tensor in the
+    # run - the reason the last stage is not interchangeable with the first.
+    #
+    # This used to charge `vocab * cb * 2`, one copy plus one. Spike 9 measured
+    # **three times** that, consistently: 11.9, 11.5 and 11.8 bytes per vocab
+    # entry per token across SmolLM2-135M, SmolLM2-1.7B and Qwen3-4B, against
+    # the 4 it charged. Under-modelling the biggest tensor in the run, on the
+    # stage that already holds the most.
+    #
+    # The composition explains it. `loss_fn` casts to float32 before
+    # cross-entropy - deliberately, because bfloat16 cross-entropy loses enough
+    # precision to make two runs incomparable - so the logits exist at compute
+    # precision *and* as an fp32 copy, log-softmax holds another, and the
+    # backward keeps a gradient. Two bytes of compute-precision logits plus
+    # eight of fp32 working copies is 12 at bfloat16, which is what was measured.
+    LOGIT_FP32_WORKING = 8
+    logit_per_token = int(vocab * (2 * cb + LOGIT_FP32_WORKING))
     recompute_per_token = int(act_per_token * RECOMPUTE_KEPT)
 
     return ModelProfile(

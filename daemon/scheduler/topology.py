@@ -47,8 +47,20 @@ PREFERRED_STAGES_MAX = 6
 TIER_LAB = 1
 TIER_LAPTOP = 2
 
-# Per-process CUDA context plus allocator slack, measured in Spike 3.
-RESERVED_VRAM_GB = 0.5
+# Per-process CUDA context, cuBLAS and cuDNN workspaces, and allocator slack:
+# everything a real run holds that no term in `profiler.py` describes.
+#
+# Was 0.5, from Spike 3. Spike 9 checked the whole model against 13 measured
+# peaks across three architectures on an RTX 3060, and **595 MB** is the least
+# that leaves nothing underpredicted - so 0.5 was admitting jobs it should not
+# have. 0.7 for margin, because this is also the headroom that lets a card
+# shared with somebody else's work stay shared: node-a runs a Speech-to-Text
+# service beside the pool.
+#
+# Underpredicting here is the failure that matters. Over-reserving costs a
+# fraction of a card; under-reserving admits a job that OOMs at step 0, after
+# every stage has spent a cold minute loading weights.
+RESERVED_VRAM_GB = 0.7
 
 
 @dataclass(frozen=True)

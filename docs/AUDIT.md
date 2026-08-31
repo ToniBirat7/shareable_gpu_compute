@@ -278,10 +278,31 @@ and the trainer. Fragmentation rather than exhaustion is what OOMs a card shared
 with somebody else's work - the failure is no free *contiguous* block - and both
 node-a and node-c were shared during the three-GPU run.
 
-**Still open here:** the fitted activation coefficients were measured with
-adapters on q/v alone and all-linear is now the default. The error direction is
-understating a stage, which is the direction that OOMs. Re-fit against a real
-run before trusting a plan that sits close to a card's limit.
+**The memory model was refitted on a live GPU (Spike 9, 2026-08-31)**, and the
+prediction I wrote here was wrong in both magnitude and sign. It said the
+planner would understate a stage; it overstated the per-layer term by 22% and
+understated the *whole stage* by 24%, for reasons that had nothing to do with
+all-linear LoRA.
+
+Three errors, found by sweeping layers and tokens together and taking the mixed
+difference - which removes weights, logits, the optimiser and fragmentation,
+because none of them depends on both axes:
+
+| | was | is | why |
+|---|---|---|---|
+| activation term | `6*hidden + 7*inter` | `7*attn_width + 5*inter` | fitted on two models that both have `heads*head_dim == hidden`; Qwen3-4B's attention is 1.6x wider and was underpredicted by 14.3% |
+| embedding | charged at nf4 | charged at compute precision | bitsandbytes replaces `nn.Linear` only, so a 194 MB charge was 778 MB of card |
+| logits | `vocab * cb * 2` | `vocab * (2*cb + 8)` | measured 11.9, 11.5 and 11.8 bytes per vocab entry against the 4 charged - the biggest tensor in the run, under-modelled 3x |
+| `RECOMPUTE_KEPT` | 0.26 | 0.05 | the 0.26 divided a *total peak* saving by a *claimed activation term*; theory said 0.037 and measurement says 0.038 |
+| `RESERVED_VRAM_GB` | 0.5 | 0.7 | 595 MB is the least that leaves none of 13 measured peaks underpredicted |
+
+Validated against 13 peaks across three architectures, and then against a real
+two-stage pipeline: **+12.0% and +1.5%**, both over. Cross-validated against the
+older RTX 5070 bfloat16 q/v measurements, which it reproduces within 1%.
+
+The `RECOMPUTE_KEPT` correction is the one worth reading twice. The old comment
+concluded that theory was wrong by 8.4x and set a conservative constant on that
+basis. Theory was right; the measurement had divided two different quantities.
 
 ## 10c. There is a dataset now (#19, #20)
 
