@@ -40,10 +40,22 @@ class Attn(nn.Module):
         self.v_proj = nn.Linear(dim, dim, bias=False)
 
 
+class Mlp(nn.Module):
+    def __init__(self, dim: int = 8):
+        super().__init__()
+        self.gate_proj = nn.Linear(dim, dim, bias=False)
+        self.up_proj = nn.Linear(dim, dim, bias=False)
+        self.down_proj = nn.Linear(dim, dim, bias=False)
+
+
 class Block(nn.Module):
+    """Attention plus a gated MLP, so all-linear has somewhere to land that
+    attention-only does not."""
+
     def __init__(self, dim: int = 8):
         super().__init__()
         self.self_attn = Attn(dim)
+        self.mlp = Mlp(dim)
 
 
 class Tiny(nn.Module):
@@ -70,6 +82,10 @@ def model():
 # ───────────────────────── LoRA ─────────────────────────
 
 
+LINEARS_PER_BLOCK = 6        # q, k, v, gate, up, down
+ATTENTION_PER_BLOCK = 2      # q, v
+
+
 def test_the_adapted_model_starts_identical_to_the_base(model):
     """B is initialised to zero, so step 0 of a fine-tune is the base model."""
     x = torch.randn(2, 8)
@@ -87,6 +103,10 @@ def test_the_seed_comes_from_the_layer_index_not_the_stream(model):
     adapters it would have built inside a single process. A global RNG stream
     cannot: its state depends on how many layers came before, which a stage
     holding the tail never saw."""
+    # Discovered before anything is wrapped: `LoRALinear` holds the original as
+    # `.base`, so asking an adapted block would return `...q_proj.base`.
+    targets = trainer.find_lora_targets(Tiny().layers[0])
+
     whole = Tiny()
     trainer.apply_lora(whole.layers, range(0, 4), rank=4, alpha=8)
 
@@ -94,10 +114,10 @@ def test_the_seed_comes_from_the_layer_index_not_the_stream(model):
     trainer.apply_lora(tail.layers, range(2, 4), rank=4, alpha=8)
 
     for idx in (2, 3):
-        for name in trainer.LORA_TARGETS:
-            a = getattr(whole.layers[idx].self_attn, name).lora_a
-            b = getattr(tail.layers[idx].self_attn, name).lora_a
-            assert torch.equal(a, b), f"layer {idx} {name} differs between stages"
+        for path in targets:
+            a = whole.layers[idx].get_submodule(path).lora_a
+            b = tail.layers[idx].get_submodule(path).lora_a
+            assert torch.equal(a, b), f"layer {idx} {path} differs between stages"
 
 
 def test_the_two_targets_of_one_layer_are_seeded_differently(model):
@@ -108,12 +128,38 @@ def test_the_two_targets_of_one_layer_are_seeded_differently(model):
     assert not torch.equal(attn.q_proj.lora_a, attn.v_proj.lora_a)
 
 
-def test_only_the_named_targets_are_wrapped(model):
+def test_all_linear_adapts_the_mlp_as_well_as_attention(model):
+    """QLoRA's conclusion, and the default since 2026-08-30: adapter count
+    matters more than rank, and matching full finetuning needs all of them."""
     trainer.apply_lora(model.layers, range(0, 4), rank=4, alpha=8)
-    for block in model.layers:
-        assert isinstance(block.self_attn.q_proj, trainer.LoRALinear)
-        assert isinstance(block.self_attn.v_proj, trainer.LoRALinear)
-        assert isinstance(block.self_attn.k_proj, nn.Linear)
+    block = model.layers[0]
+    for mod in (block.self_attn.q_proj, block.self_attn.k_proj, block.self_attn.v_proj,
+                block.mlp.gate_proj, block.mlp.up_proj, block.mlp.down_proj):
+        assert isinstance(mod, trainer.LoRALinear)
+
+
+def test_attention_mode_still_adapts_q_and_v_only(model):
+    """The cheap option, kept as a mode: a job that only has memory for
+    attention should be able to say so."""
+    trainer.apply_lora(model.layers, range(0, 4), rank=4, alpha=8, mode="attention")
+    block = model.layers[0]
+    assert isinstance(block.self_attn.q_proj, trainer.LoRALinear)
+    assert isinstance(block.self_attn.v_proj, trainer.LoRALinear)
+    assert isinstance(block.self_attn.k_proj, nn.Linear)
+    assert isinstance(block.mlp.gate_proj, nn.Linear)
+
+
+def test_targets_are_discovered_by_type_not_by_name(model):
+    """Reaching them by literal attribute name is what broke Phi-3 (fused
+    `qkv_proj`) and DeepSeek (MLA has no `v_proj`)."""
+    found = trainer.find_lora_targets(model.layers[0])
+    assert found == sorted([
+        "mlp.down_proj", "mlp.gate_proj", "mlp.up_proj",
+        "self_attn.k_proj", "self_attn.q_proj", "self_attn.v_proj",
+    ])
+    assert trainer.find_lora_targets(model.layers[0], mode="attention") == [
+        "self_attn.q_proj", "self_attn.v_proj"
+    ]
 
 
 def test_only_the_stages_own_layers_are_wrapped(model):
@@ -127,9 +173,9 @@ def test_only_the_stages_own_layers_are_wrapped(model):
 
 def test_the_base_is_frozen_and_the_adapter_is_not(model):
     trainable = trainer.apply_lora(model.layers, range(0, 2), rank=4, alpha=8)
-    # Two layers x two targets x (A, B). This is what goes to the optimiser and
-    # what D14 counts as this stage's trainable parameters.
-    assert len(trainable) == 8
+    # Two layers x six projections x (A, B). This is what goes to the optimiser
+    # and what D14 counts as this stage's trainable parameters.
+    assert len(trainable) == 2 * LINEARS_PER_BLOCK * 2
     assert all(p.requires_grad for p in trainable)
     for block in model.layers[:2]:
         assert not block.self_attn.q_proj.base.weight.requires_grad
@@ -138,13 +184,14 @@ def test_the_base_is_frozen_and_the_adapter_is_not(model):
 def test_a_trained_adapter_actually_changes_the_output(model):
     """D2: the frozen base plus a trainable update. If the update never reached
     the forward pass every one of these tests would still pass."""
-    trainable = trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
     x = torch.randn(2, 8)
-    before = model.layers[0].self_attn.q_proj(x).clone()
+    q = model.layers[0].self_attn.q_proj
+    before = q(x).clone()
 
     with torch.no_grad():
-        trainable[1] += 0.5                             # lora_b, out of its zero
-    after = model.layers[0].self_attn.q_proj(x)
+        q.lora_b += 0.5                                 # out of its zero
+    after = q(x)
 
     assert not torch.equal(before, after)
 
@@ -156,12 +203,13 @@ def test_the_update_is_scaled_by_alpha_over_rank(model):
 
 def test_a_gradient_reaches_the_adapter_and_not_the_base(model):
     trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
-    attn = model.layers[0].self_attn
+    block = model.layers[0]
     x = torch.randn(2, 8)
-    (attn.q_proj(x).sum() + attn.v_proj(x).sum()).backward()
+    wrapped = [m for m in block.modules() if isinstance(m, trainer.LoRALinear)]
+    assert len(wrapped) == LINEARS_PER_BLOCK
+    sum(m(x).sum() for m in wrapped).backward()
 
-    for name in trainer.LORA_TARGETS:
-        mod = getattr(attn, name)
+    for mod in wrapped:
         assert mod.lora_a.grad is not None and mod.lora_b.grad is not None
         # D2's split: a worker holds frozen base layers and never updates them.
         assert mod.base.weight.grad is None
@@ -180,16 +228,13 @@ def test_saved_keys_follow_pefts_convention(model, tmp_path):
 
     from safetensors.torch import load_file
 
-    assert count == 8 and size > 0
-    layer0 = [
-        "base_model.model.layers.0.self_attn.q_proj.lora_A.weight",
-        "base_model.model.layers.0.self_attn.q_proj.lora_B.weight",
-        "base_model.model.layers.0.self_attn.v_proj.lora_A.weight",
-        "base_model.model.layers.0.self_attn.v_proj.lora_B.weight",
-    ]
-    assert sorted(load_file(str(out))) == layer0 + [
-        k.replace("layers.0", "layers.1") for k in layer0
-    ]
+    assert count == 2 * LINEARS_PER_BLOCK * 2 and size > 0
+    keys = sorted(load_file(str(out)))
+    assert all(k.startswith("base_model.model.layers.") for k in keys)
+    assert all(k.endswith((".lora_A.weight", ".lora_B.weight")) for k in keys)
+    # The MLP is in there now, which attention-only naming would never produce.
+    assert "base_model.model.layers.0.mlp.down_proj.lora_A.weight" in keys
+    assert "base_model.model.layers.1.self_attn.q_proj.lora_B.weight" in keys
 
 
 def test_the_daemons_own_parser_reads_what_the_trainer_writes(model, tmp_path):
@@ -208,7 +253,9 @@ def test_the_daemons_own_parser_reads_what_the_trainer_writes(model, tmp_path):
     assert {t.layer for t in tensors} == {1, 2}
     assert metadata["base_model"] == "some/base-model"
 
-    cfg = peft_config("some/base-model", rank=4, alpha=8, targets=trainer.LORA_TARGETS)
+    cfg = peft_config(
+        "some/base-model", rank=4, alpha=8, targets=trainer.ATTENTION_TARGETS
+    )
     assert cfg["r"] == 4 and cfg["target_modules"] == ["q_proj", "v_proj"]
 
 
@@ -235,7 +282,7 @@ def test_a_checkpoint_round_trips_through_save_and_load(model, tmp_path):
     trainer.apply_lora(fresh.layers, range(0, 2), rank=4, alpha=8)
     loaded = trainer.load_adapter(fresh, out)
 
-    assert loaded == 8                                  # 2 layers x 2 targets x (A, B)
+    assert loaded == 2 * LINEARS_PER_BLOCK * 2
     assert torch.equal(
         fresh.layers[0].self_attn.q_proj.lora_b,
         model.layers[0].self_attn.q_proj.lora_b,
@@ -257,7 +304,7 @@ def test_a_stage_resumes_from_the_whole_models_checkpoint(model, tmp_path):
     loaded = trainer.load_adapter(replacement, whole)
 
     # Two tensors per adapted projection, for its two layers - not all four.
-    assert loaded == 8
+    assert loaded == 2 * LINEARS_PER_BLOCK * 2
     assert torch.equal(
         replacement.layers[3].self_attn.v_proj.lora_b,
         model.layers[3].self_attn.v_proj.lora_b,
@@ -273,9 +320,9 @@ def test_a_layer_absent_from_the_checkpoint_starts_fresh_rather_than_failing(tmp
 
     wider = Tiny()
     trainer.apply_lora(wider.layers, range(0, 3), rank=4, alpha=8)
-    # Layer 0's two projections, and no error for the two layers it holds that
-    # the checkpoint has never heard of.
-    assert trainer.load_adapter(wider, out) == 4
+    # Layer 0's projections, and no error for the two layers it holds that the
+    # checkpoint has never heard of.
+    assert trainer.load_adapter(wider, out) == LINEARS_PER_BLOCK * 2
 
 
 # ───────────────── what a middle stage does not have to carry ─────────────────
@@ -430,3 +477,55 @@ def test_loss_is_computed_in_float32_whatever_the_logits_are():
     loss = trainer.loss_fn(logits, labels)
     assert loss.dtype is torch.float32
     assert loss.item() > 0
+
+
+# ───────────────────────── the schedule ─────────────────────────
+
+
+def test_warmup_rises_then_cosine_decays_to_the_floor():
+    """There was no schedule at all: `AdamW(trainable, lr=args.lr)` and nothing
+    else. Against three hardcoded sentences that is invisible; at lr=1e-3 on
+    real data it is not."""
+    at = trainer.lr_schedule(peak=1e-3, steps=100, warmup=10, min_ratio=0.1)
+
+    assert at(0) == pytest.approx(1e-4)          # a first step at exactly 0 does nothing
+    assert at(9) == pytest.approx(1e-3)          # warmup ends at the peak
+    assert at(10) == pytest.approx(1e-3)
+    assert at(55) < at(10)                       # decaying
+    assert at(99) == pytest.approx(1e-4, rel=1e-2)
+    rising = [at(i) for i in range(10)]
+    assert rising == sorted(rising)
+    falling = [at(i) for i in range(10, 100)]
+    assert falling == sorted(falling, reverse=True)
+
+
+def test_no_warmup_starts_at_the_peak():
+    at = trainer.lr_schedule(peak=1e-3, steps=100, warmup=0, min_ratio=0.1)
+    assert at(0) == pytest.approx(1e-3)
+
+
+def test_a_warmup_longer_than_the_run_does_not_divide_by_zero():
+    at = trainer.lr_schedule(peak=1e-3, steps=4, warmup=99, min_ratio=0.1)
+    assert all(0 < at(i) <= 1e-3 for i in range(4))
+
+
+def test_the_schedule_is_a_function_of_the_absolute_step():
+    """A resumed run starts at --start-step on a fresh optimiser. A stateful
+    scheduler would have to be wound forward by hand, and forgetting to is a
+    silent wrong learning rate rather than an error."""
+    at = trainer.lr_schedule(peak=1e-3, steps=100, warmup=10, min_ratio=0.1)
+    assert at(60) == at(60)                      # no hidden state to advance
+    assert at(60) != at(20)
+
+
+def test_dropout_applies_to_the_update_and_never_to_the_frozen_base(model):
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8, dropout=0.5)
+    q = model.layers[0].self_attn.q_proj
+    assert isinstance(q.dropout, nn.Dropout)
+
+    # B is still zero, so the outputs match whatever dropout does; what must
+    # hold is that the base path is untouched by it.
+    x = torch.randn(8, 8)
+    q.train()
+    torch.manual_seed(0)
+    assert torch.equal(q(x), q.base(x))

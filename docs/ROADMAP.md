@@ -201,9 +201,20 @@ The convergence worth noticing: **discovering targets by module type instead of 
 the quality problem and two architectures at once** - Phi-3, whose attention is a fused `qkv_proj`,
 and DeepSeek, whose MLA has no `v_proj` at all.
 
+## Done since this was written
+
+**#22 and #21 landed together on 2026-08-30**, because discovering LoRA targets by module type
+was the same change that fixed Phi-3 and DeepSeek's `apply_lora` crash. See `AUDIT.md` §10b for
+what the harness found. Two silently-wrong architectures are now correct, two crashing ones run,
+two mis-sized ones size to within 2%, and two unverifiable ones were removed rather than claimed.
+
+Still open from that pair: the planner's fitted activation coefficients were measured with
+adapters on q/v alone, and all-linear is now the default. The error direction is understating a
+stage, which is the direction that OOMs.
+
 ## What can start today, in order
 
-**1. #22 - the architecture harness.** The highest-value work in the tracker that needs no
+**1. #22 - the architecture harness.** *(done)* The highest-value work in the tracker that needs no
 decision. Of 15 entries in `SUPPORTED_MODEL_TYPES`, **four have ever been run.** Two are
 *silently wrong* rather than crashing:
 
@@ -225,7 +236,7 @@ final norm"* - the one place where a wrong architecture does not fail loudly, wh
 profile, `find_decoder_layers`, `apply_lora`, boundary, epilogue, backward, no downloads. Run it
 once per entry and the claim becomes a fact.
 
-**2. #21 - target discovery and a training schedule.** There is no LR schedule, no warmup, no
+**2. #21 - target discovery and a training schedule.** *(done)* There is no LR schedule, no warmup, no
 gradient clipping and no LoRA dropout: `opt = torch.optim.AdamW(trainable, lr=args.lr)` and nothing
 else. At `lr=1e-3` on real data that is not invisible.
 

@@ -224,6 +224,50 @@ open-weights model a student can LoRA on the same pool in an hour.
   bit yields a finite wrong number, and a diverging run legitimately produces an Inf.
   D14's tolerance module still has no production caller, which is #33.
 
+## 10b. Architecture support, as of 2026-08-30
+
+**Fixed (#22, #21).** `SUPPORTED_MODEL_TYPES` was 15 entries of which four had
+ever been run. `tests/unit/test_architectures.py` now builds every entry tiny from
+`AutoConfig.for_model` - no downloads - and requires the split path to reproduce
+the model's **own forward**. That check is differential rather than a checklist,
+so it catches tail transforms nobody wrote down, including the next one a
+transformers release adds.
+
+What it found and what changed:
+
+| | was | now |
+|---|---|---|
+| gemma2 | `final_logit_softcapping` skipped, silently | applied; the harness fails without it |
+| cohere | `logit_scale` skipped - Command-R's is 0.0625, so the loss ran at 16x temperature | applied |
+| gemma3_text | crashed: rotary is per attention type | per-layer rotary **and** per-layer masks; it interleaves sliding and full attention and needs both |
+| phi3 | `apply_lora` raised on the fused `qkv_proj` | targets discovered by module type |
+| starcoder2 | non-gated MLP charged as gated: 26% over on the whole layer | `NON_GATED_MLP` table, verified against the real module |
+| qwen2_moe, qwen3_moe | shared experts and `decoder_sparse_step` uncounted: 29% under | both counted |
+| smollm | dead - no model emits this `model_type` | removed |
+| deepseek_v2, deepseek_v3 | accepted, mis-sized, wrong split | **removed** - see below |
+
+Every remaining entry sizes to within **2%** of the real module, and the harness
+holds it there.
+
+**DeepSeek was removed rather than fixed.** Multi-head Latent Attention is a
+different mechanism, not a variation: q and k split into `qk_nope_head_dim` plus
+`qk_rope_head_dim`, v has its own `v_head_dim`, and the KV path compresses
+through `kv_lora_rank`. The profiler models none of it, and the harness cannot
+build one at toy scale to measure how wrong. Per D19, refusing an architecture we
+cannot size beats a plausible loss curve on a bad split. Restoring it is real
+work on the profiler, not a config entry.
+
+**The one place a wrong architecture stayed quiet is gone.**
+`getattr(model.model, "norm", None)` turned *"this architecture nests its norm
+elsewhere"* into *"train without the final norm"*. `find_final_norm` now
+discovers it and raises `EpilogueError` when it cannot, which is what D19 asks
+for.
+
+**Still open here:** the fitted activation coefficients were measured with
+adapters on q/v alone and all-linear is now the default. The error direction is
+understating a stage, which is the direction that OOMs. Re-fit against a real
+run before trusting a plan that sits close to a card's limit.
+
 ## 11. Dead weight
 
 Zero production callers: `daemon/execution/checkpoint.py`, `execution/sandbox.py`,

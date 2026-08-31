@@ -59,7 +59,15 @@ from daemon.net.wire import harden  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 
 SEED = 1234
-LORA_TARGETS = ("q_proj", "v_proj")
+# Attention-only, which is what this trained until 2026-08-30 and what most
+# tutorials still show. Kept as a mode rather than deleted: it is the cheap
+# option, and a job that only has memory for it should be able to say so.
+ATTENTION_TARGETS = ("q_proj", "v_proj")
+# QLoRA's own conclusion is that adapter *count* matters more than rank, and
+# that "LoRA on all linear transformer block layers is required to match full
+# finetuning performance". Doubling rank on attention alone is worth less than
+# keeping r=16 and adding the MLP projections, so this is the default.
+DEFAULT_LORA_MODE = "all-linear"
 # How long to keep trying to reach a peer that has not finished loading. A cold
 # start pages cuBLAS and cuDNN in from disk, which Spike 6 measured at ~55 s.
 DIAL_TIMEOUT_S = 180.0
@@ -89,17 +97,21 @@ class LoRALinear(nn.Module):
 
     def __init__(
         self, base: nn.Linear, layer_idx: int, name: str, rank: int, alpha: int,
-        compute_dtype: torch.dtype = torch.float32,
+        compute_dtype: torch.dtype = torch.float32, slot: int = 0,
+        dropout: float = 0.0,
     ):
         super().__init__()
         self.base = base
         for p in self.base.parameters():
             p.requires_grad_(False)
         self.scale = alpha / rank
-        # Not hash(name): PYTHONHASHSEED is randomised per process, so two nodes
-        # would seed the same adapter differently and no distributed run could
-        # ever reproduce a single-process baseline.
-        slot = LORA_TARGETS.index(name)
+        # Regularises the update without touching the frozen base. Applied to
+        # the input of the low-rank path only, which is where peft puts it.
+        self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+        # `slot` is the target's index in the block's own sorted target list,
+        # computed by the caller. Not hash(name): PYTHONHASHSEED is randomised
+        # per process, so two nodes would seed the same adapter differently and
+        # no distributed run could ever reproduce a single-process baseline.
         g = torch.Generator(device="cpu").manual_seed(SEED + 1000 * layer_idx + slot)
         a = torch.empty(rank, base.in_features, dtype=compute_dtype)
         nn.init.kaiming_uniform_(a, a=math.sqrt(5), generator=g)
@@ -112,23 +124,76 @@ class LoRALinear(nn.Module):
         # computed in the adapter's dtype and cast back to whatever the base
         # returned rather than assuming they agree.
         base = self.base(x)
-        delta = (x.to(self.lora_a.dtype) @ self.lora_a.T @ self.lora_b.T) * self.scale
+        dropped = self.dropout(x.to(self.lora_a.dtype))
+        delta = (dropped @ self.lora_a.T @ self.lora_b.T) * self.scale
         return base + delta.to(base.dtype)
+
+
+def find_lora_targets(block: Any, mode: str = DEFAULT_LORA_MODE) -> list[str]:
+    """The projections in one decoder block to adapt, discovered by type.
+
+    Reaching them by literal attribute name off `self_attn` is what limited this
+    to `q_proj, v_proj`, and it is also what breaks two architectures outright:
+    **Phi-3** fuses attention into a single `qkv_proj`, so the names are not
+    there, and **DeepSeek**'s MLA has no `v_proj` at all. Discovering `nn.Linear`
+    children by type finds the right modules in all three cases and needs to know
+    nothing about any of them.
+
+    Returns dotted paths relative to the block, sorted, so two stages holding the
+    same block class agree on the order without exchanging anything. That
+    ordering is what seeds each adapter: it replaces `LORA_TARGETS.index(name)`,
+    which could only ever index a fixed pair.
+
+    The head is excluded even under `all-linear`. It is not in a block, and
+    `find_decoder_layers` never returns it - but saying so is cheaper than
+    discovering it in a loss curve.
+    """
+    import torch
+
+    out: list[str] = []
+    for path, mod in block.named_modules():
+        if not isinstance(mod, torch.nn.Linear):
+            continue
+        leaf = path.rsplit(".", 1)[-1]
+        if mode == "attention" and leaf not in ATTENTION_TARGETS:
+            continue
+        # A router picks which experts run. Adapting it changes routing rather
+        # than representation, and D2 freezes the experts it would be routing
+        # to, so the gradient has nowhere useful to go. `gate_proj` is a Llama
+        # MLP projection and not a router, which is why this matches the whole
+        # leaf name rather than a prefix.
+        if leaf in ("gate", "router"):
+            continue
+        out.append(path)
+    return sorted(out)
+
+
+def _get_module(root: Any, path: str) -> Any:
+    return root.get_submodule(path) if path else root
 
 
 def apply_lora(
     layers: Any, indices: range, rank: int, alpha: int,
     compute_dtype: torch.dtype = torch.float32,
+    mode: str = DEFAULT_LORA_MODE, dropout: float = 0.0,
 ) -> list[nn.Parameter]:
     trainable: list[nn.Parameter] = []
     for idx in indices:
-        attn = layers[idx].self_attn
-        for name in LORA_TARGETS:
-            base = getattr(attn, name)
+        block = layers[idx]
+        targets = find_lora_targets(block, mode)
+        if not targets:
+            raise SystemExit(
+                f"layer {idx} ({type(block).__name__}) has no linear projection to "
+                f"adapt in mode {mode!r}. Training it would update nothing."
+            )
+        for slot, path in enumerate(targets):
+            parent_path, _, leaf = path.rpartition(".")
+            parent = _get_module(block, parent_path)
+            base = getattr(parent, leaf)
             wrapped = LoRALinear(
-                base, idx, name, rank, alpha, compute_dtype
+                base, idx, leaf, rank, alpha, compute_dtype, slot=slot, dropout=dropout
             ).to(base.weight.device)
-            setattr(attn, name, wrapped)
+            setattr(parent, leaf, wrapped)
             trainable.extend([wrapped.lora_a, wrapped.lora_b])
     return trainable
 
@@ -514,6 +579,36 @@ def vram_mb(device: torch.device) -> float:
 # ─────────────────────────── the loop ───────────────────────────
 
 
+def lr_schedule(
+    peak: float, steps: int, warmup: int, min_ratio: float
+) -> Any:
+    """Linear warmup then cosine decay, as a plain function of the step.
+
+    A function rather than a `torch.optim.lr_scheduler` because a resumed run
+    starts at `--start-step` on a fresh optimiser: a stateful scheduler would
+    have to be wound forward by hand to the same place, and forgetting to is a
+    silent wrong learning rate rather than an error.
+
+    There was no schedule at all before this - `AdamW(trainable, lr=args.lr)`
+    and nothing else. Against three hardcoded sentences that is invisible;
+    at `lr=1e-3` on real data it is not.
+    """
+    warmup = max(0, min(warmup, steps))
+    floor = peak * min_ratio
+
+    def at(step: int) -> float:
+        if warmup and step < warmup:
+            # From one step's worth rather than from zero: a first step at
+            # exactly 0 is a step that did nothing.
+            return peak * (step + 1) / warmup
+        if steps <= warmup:
+            return peak
+        progress = (step - warmup) / max(1, steps - warmup)
+        return floor + (peak - floor) * 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
+
+    return at
+
+
 def _write_adapter(model: Any, args: Any, *, step: int, checkpoint: bool) -> None:
     """Save and announce, or announce that saving failed.
 
@@ -527,7 +622,7 @@ def _write_adapter(model: Any, args: Any, *, step: int, checkpoint: bool) -> Non
         count, size = save_adapter(model, Path(args.adapter_out), args.model_dir)
         emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
              path=str(args.adapter_out), tensors=count, bytes=size,
-             rank=args.lora_rank, alpha=args.lora_alpha, targets=list(LORA_TARGETS),
+             rank=args.lora_rank, alpha=args.lora_alpha, targets=args.lora_target_names,
              layers=[args.layer_start, args.layer_end],
              step=step, checkpoint=checkpoint)
     except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
@@ -546,14 +641,24 @@ def train(args, device: torch.device) -> int:
     compute_dtype = torch.float32 if args.dtype == "float32" else torch.bfloat16
     trainable = apply_lora(
         layers, range(args.layer_start, args.layer_end), args.lora_rank,
-        args.lora_alpha, compute_dtype
+        args.lora_alpha, compute_dtype, mode=args.lora_mode, dropout=args.lora_dropout,
     )
+    # Reported rather than assumed: which projections were adapted depends on
+    # the architecture, so the only honest answer comes from asking a block
+    # after the fact. This is what the adapter event carries.
+    args.lora_target_names = sorted({
+        p.rsplit(".", 1)[-1]
+        for p, m in model.named_modules() if isinstance(m, LoRALinear)
+    })
+    note(f"adapting {len(trainable) // 2} projections per stage: "
+         f"{', '.join(args.lora_target_names)}")
     # Resume, if this run is picking up after a machine went away. Before the
     # optimiser exists, so it never sees the pre-resume parameters.
     if args.adapter_in:
         n = load_adapter(model, Path(args.adapter_in))
         note(f"resumed {n} adapter tensors from {args.adapter_in}")
-    opt = torch.optim.AdamW(trainable, lr=args.lr)
+    opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=args.weight_decay)
+    lr_at = lr_schedule(args.lr, args.steps, args.warmup_steps, args.min_lr_ratio)
 
     first = args.stage_idx == 0
     last = args.stage_idx == args.total_stages - 1
@@ -606,6 +711,12 @@ def train(args, device: torch.device) -> int:
     losses: list[float] = []
     t0 = time.perf_counter()
     for step in range(args.steps):
+        # The absolute step, so a resumed run continues the schedule rather than
+        # warming up a second time over the top of the first.
+        absolute = args.start_step + step
+        lr = lr_at(absolute)
+        for group in opt.param_groups:
+            group["lr"] = lr
         opt.zero_grad(set_to_none=True)
         held_in: dict[int, torch.Tensor] = {}    # detached leaf we must return a grad for
         held_out: dict[int, torch.Tensor] = {}   # our output, still attached
@@ -648,15 +759,22 @@ def train(args, device: torch.device) -> int:
                     assert up is not None
                     up.send_tensor(held_in.pop(k).grad)
 
+        # Clipped before the step, per stage, over that stage's own adapters.
+        # Not a global norm: the stages never see each other's gradients and an
+        # all-reduce to compute one would be a boundary exchange per step for a
+        # scalar. Per-stage clipping is what a pipeline can actually do, and it
+        # is what stops one bad batch from moving the adapter a long way.
+        grad_norm = float(
+            torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
+        ) if args.max_grad_norm > 0 else 0.0
         opt.step()
         elapsed_ms = (time.perf_counter() - t_step) * 1000
-        # The absolute step, so a resumed run continues its curve rather than
-        # drawing a second one from zero over the top of the first.
-        absolute = args.start_step + step
         record: dict[str, Any] = {
             "event": "step", "job_id": args.job_id, "stage": args.stage_idx,
             "step": absolute, "ms": round(elapsed_ms, 1),
             "vram_mb": round(vram_mb(device), 1),
+            "lr": round(lr, 8),
+            "grad_norm": round(grad_norm, 4),
         }
         if last:
             losses.append(total / args.microbatches)
@@ -729,8 +847,27 @@ def main() -> int:
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--seq", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--warmup-steps", type=int, default=0,
+                    help="linear warmup before the cosine decay begins. Off by "
+                         "default: LoRA initialises B to zero, so step 0 is the base "
+                         "model and the early updates are small already - the "
+                         "instability warmup exists to damp is a full fine-tuning "
+                         "problem more than an adapter one")
+    ap.add_argument("--min-lr-ratio", type=float, default=0.1,
+                    help="the cosine floor, as a fraction of --lr")
+    ap.add_argument("--weight-decay", type=float, default=0.0,
+                    help="AdamW decay on the adapters; the base is frozen either way")
+    ap.add_argument("--max-grad-norm", type=float, default=1.0,
+                    help="per-stage gradient clipping; 0 disables it")
     ap.add_argument("--lora-rank", type=int, default=8)
     ap.add_argument("--lora-alpha", type=int, default=16)
+    ap.add_argument("--lora-dropout", type=float, default=0.0,
+                    help="dropout on the low-rank path only, never on the frozen base")
+    ap.add_argument("--lora-mode", default=DEFAULT_LORA_MODE,
+                    choices=("all-linear", "attention"),
+                    help="which projections to adapt. all-linear is the default because "
+                         "QLoRA finds adapter count matters more than rank; attention is "
+                         "q_proj and v_proj only, which is cheaper and weaker")
     ap.add_argument("--dtype", default="float32",
                     help="the precision the job was planned at. A plan is only "
                          "valid for its own dtype.")

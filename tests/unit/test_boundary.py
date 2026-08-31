@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from daemon.models.boundary import call_layer, run_epilogue, run_layers
 
 FULL_KWARGS: dict[str, Any] = {
@@ -97,17 +99,44 @@ def test_run_layers_on_an_empty_range_is_a_pass_through():
     assert run_layers(layers, "h", FULL_KWARGS, 0, 0) == "h"
 
 
+class RMSNorm:
+    """Matched by class name, which is how `find_final_norm` discovers it."""
+
+    def __call__(self, h: str) -> str:
+        return h + "|norm"
+
+
+class Inner:
+    def __init__(self, with_norm: bool):
+        self.norm = RMSNorm() if with_norm else None
+
+    def named_children(self):
+        if self.norm is not None:
+            yield "norm", self.norm
+
+
 class FakeModel:
+    base_model_prefix = "model"
+
     def __init__(self, with_norm: bool = True):
-        self.model = type("Inner", (), {})()
-        if with_norm:
-            self.model.norm = lambda h: h + "|norm"
+        self.model = Inner(with_norm)
         self.lm_head = lambda h: h + "|head"
+        self.config = None
 
 
 def test_epilogue_applies_the_final_norm_before_the_head():
     assert run_epilogue(FakeModel(), "h") == "h|norm|head"
 
 
-def test_epilogue_tolerates_an_architecture_without_a_final_norm():
-    assert run_epilogue(FakeModel(with_norm=False), "h") == "h|head"
+def test_epilogue_refuses_an_architecture_whose_final_norm_it_cannot_find():
+    """It used to tolerate this, and the toleration was the bug.
+
+    `getattr(model.model, "norm", None)` turned "nests its norm elsewhere" into
+    "train without one". A model missing only its final norm still produces a
+    plausible loss curve, so nothing downstream would ever have noticed - which
+    is exactly what D19 forbids.
+    """
+    from daemon.models.boundary import EpilogueError
+
+    with pytest.raises(EpilogueError, match="exactly one final norm"):
+        run_epilogue(FakeModel(with_norm=False), "h")

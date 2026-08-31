@@ -31,6 +31,10 @@ and says which to read for which question. Not duplicated here so the two cannot
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
 
 ## Gotchas
+- **Adding a `SUPPORTED_MODEL_TYPES` entry means adding it to
+  `tests/unit/test_architectures.py`**, which builds it tiny and requires the split path to
+  reproduce the model's own forward. An entry the harness does not cover is a claim nothing
+  checks. DeepSeek is out because MLA cannot be sized, not because it was forgotten.
 - **The frame header is `!QBI`** (length, kind, CRC-32 over kind+payload). Changing it breaks the
   wire, and an old stage talking to a new one fails as `FrameTooLarge`, not as a mismatch - so
   `deploy.sh` moving the binary, trainer and daemon together is load-bearing, not tidiness.

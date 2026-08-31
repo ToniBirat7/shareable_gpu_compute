@@ -79,21 +79,20 @@ def boundary_kwargs(
     """
     import torch
 
-    inner = model.model
+    inner = find_base_model(model)
     seq = hidden.shape[1]
     how: dict[str, str] = {}
 
     cache_position = torch.arange(seq, device=hidden.device)
     position_ids = cache_position.unsqueeze(0)
 
-    pos_emb = None
+    pos_emb: Any = None
     if hasattr(inner, "rotary_emb"):
-        pos_emb = inner.rotary_emb(hidden, position_ids)
-        how["rotary"] = "model.rotary_emb(hidden, position_ids)"
+        pos_emb, how["rotary"] = _rotary(inner, hidden, position_ids)
     else:
         how["rotary"] = "absent (block computes its own)"
 
-    mask, how["mask"] = _causal_mask(inner, hidden, cache_position, position_ids, attention_mask)
+    mask, how["mask"] = _masks(inner, hidden, cache_position, position_ids, attention_mask)
 
     kwargs: dict[str, Any] = {
         "attention_mask": mask,
@@ -109,6 +108,42 @@ def boundary_kwargs(
     return kwargs, how
 
 
+def _rotary(inner: Any, hidden: Any, position_ids: Any) -> tuple[Any, str]:
+    """Rotary embeddings, which are not always one tensor pair for the whole stack.
+
+    Gemma 3 interleaves sliding-window and full-attention blocks and gives each
+    kind its own rotary base, so its `rotary_emb.forward` takes a `layer_type`
+    and its trunk builds a dict keyed by that. Calling it the ordinary way is a
+    `TypeError`, which is at least loud - but the shape of the answer is what
+    matters here: **position embeddings can be per layer**, and a stage that
+    applies one block's to another's is computing different positions from the
+    model it claims to be.
+
+    So this returns either a tensor pair, or a **list indexed by absolute layer
+    index** that `run_layers` unpacks per block. A list rather than a dict keyed
+    by type, because the caller knows its layer index and should not have to
+    know the architecture's naming for its own attention variants.
+    """
+    rotary = inner.rotary_emb
+    takes_type = "layer_type" in inspect.signature(rotary.forward).parameters
+    if not takes_type:
+        return rotary(hidden, position_ids), "model.rotary_emb(hidden, position_ids)"
+
+    types = list(getattr(inner.config, "layer_types", []) or [])
+    if not types:
+        raise ValueError(
+            f"{type(inner).__name__}'s rotary embedding is per layer type, but its "
+            f"config lists no `layer_types`, so there is no way to know which "
+            f"block gets which. Splitting it would apply the wrong positions."
+        )
+    per_type = {t: rotary(hidden, position_ids, t) for t in dict.fromkeys(types)}
+    return (
+        [per_type[t] for t in types],
+        f"model.rotary_emb(hidden, position_ids, layer_type) per layer, "
+        f"{len(per_type)} distinct type(s)",
+    )
+
+
 def build_prologue(model: Any, input_ids: Any) -> tuple[Any, dict[str, Any], dict[str, str]]:
     """Embed the tokens, then build the same kwargs every other stage rebuilds.
 
@@ -120,8 +155,51 @@ def build_prologue(model: Any, input_ids: Any) -> tuple[Any, dict[str, Any], dic
     return hidden, kwargs, how
 
 
-def _causal_mask(
+# Which transformers mask builder each attention variant wants. Gemma 3
+# interleaves two of these and hands each block the matching mask, so a stage
+# that builds one mask for the whole range attends over the wrong window in half
+# its layers - a real numerical difference that no shape check would catch.
+_MASK_BUILDERS = {
+    "full_attention": "create_causal_mask",
+    "sliding_attention": "create_sliding_window_causal_mask",
+    "chunked_attention": "create_chunked_causal_mask",
+}
+
+
+def _masks(
     inner: Any, hidden: Any, cache_position: Any, position_ids: Any, attention_mask: Any = None
+) -> tuple[Any, str]:
+    """One mask, or one per layer when the architecture mixes attention types.
+
+    Returns the same shape of answer as `_rotary`: a single mask, or a list
+    indexed by absolute layer index that `run_layers` unpacks per block.
+    """
+    types = list(getattr(inner.config, "layer_types", []) or [])
+    if len(set(types)) < 2:
+        return _causal_mask(inner, hidden, cache_position, position_ids, attention_mask)
+
+    unknown = sorted(set(types) - set(_MASK_BUILDERS))
+    if unknown:
+        raise ValueError(
+            f"{type(inner).__name__} mixes attention types and {unknown} is not one "
+            f"this code can build a mask for. Splitting it would attend over the "
+            f"wrong window in those layers, which trains quietly wrong."
+        )
+    per_type = {
+        t: _causal_mask(
+            inner, hidden, cache_position, position_ids, attention_mask,
+            builder=_MASK_BUILDERS[t],
+        )[0]
+        for t in dict.fromkeys(types)
+    }
+    return [per_type[t] for t in types], (
+        f"per layer, {'/'.join(sorted(per_type))}"
+    )
+
+
+def _causal_mask(
+    inner: Any, hidden: Any, cache_position: Any, position_ids: Any, attention_mask: Any = None,
+    builder: str = "create_causal_mask",
 ) -> tuple[Any, str]:
     """Build the causal mask however this transformers version wants it built.
 
@@ -129,8 +207,10 @@ def _causal_mask(
     causality themselves.
     """
     try:
-        from transformers.masking_utils import create_causal_mask
-    except ImportError:
+        import transformers.masking_utils as masking
+
+        create_causal_mask = getattr(masking, builder)
+    except (ImportError, AttributeError):
         pass
     else:
         available = {
@@ -146,10 +226,10 @@ def _causal_mask(
         try:
             return (
                 create_causal_mask(**{k: v for k, v in available.items() if k in accepted}),
-                "transformers.masking_utils.create_causal_mask",
+                f"transformers.masking_utils.{builder}",
             )
         except Exception as exc:
-            return None, f"None (create_causal_mask raised {type(exc).__name__})"
+            return None, f"None ({builder} raised {type(exc).__name__})"
 
     update = getattr(inner, "_update_causal_mask", None)
     if callable(update):
@@ -201,21 +281,133 @@ def run_layers(
     what they receive, so the reentrant version would break the first stage
     only, and produce an adapter of untouched zeros rather than an error.
     """
+    # Gemma 3 gives sliding-window and full-attention blocks different rotary
+    # bases, so `boundary_kwargs` hands back a list indexed by absolute layer
+    # index rather than one pair. Every other architecture in D19 gets the same
+    # object for every block, and pays nothing for this branch.
+    per_layer = {
+        key: value for key, value in kwargs.items()
+        if key in ("position_embeddings", "attention_mask") and isinstance(value, list)
+    }
+
+    def kw(i: int) -> dict[str, Any]:
+        if not per_layer:
+            return kwargs
+        return {**kwargs, **{key: value[i] for key, value in per_layer.items()}}
+
     if not recompute:
         for i in range(start, end):
-            hidden = call_layer(layers[i], hidden, kwargs)
+            hidden = call_layer(layers[i], hidden, kw(i))
         return hidden
 
     from torch.utils.checkpoint import checkpoint
 
     for i in range(start, end):
-        hidden = checkpoint(call_layer, layers[i], hidden, kwargs, use_reentrant=False)
+        hidden = checkpoint(call_layer, layers[i], hidden, kw(i), use_reentrant=False)
     return hidden
 
 
+class EpilogueError(ValueError):
+    """The tail of this architecture is not one we can reproduce."""
+
+
+def find_base_model(model: Any) -> Any:
+    """The decoder trunk under a `...ForCausalLM` wrapper.
+
+    `model.model` is the Llama-family convention and not a rule. transformers
+    records the real answer on the class as `base_model_prefix`, so ask.
+    """
+    prefix = getattr(model, "base_model_prefix", "model")
+    base = getattr(model, prefix, None)
+    if base is None:
+        raise EpilogueError(
+            f"{type(model).__name__} has no `{prefix}` attribute, so its decoder "
+            f"trunk cannot be found"
+        )
+    return base
+
+
+def find_final_norm(model: Any) -> Any:
+    """The trunk's final normalisation, discovered rather than named.
+
+    This used to be `getattr(model.model, "norm", None)`, and the `None` was the
+    bug: an architecture that calls it something else, or nests it, took the
+    "there is no final norm" branch and trained without one. That is the one
+    place in this codebase where a wrong architecture did not fail loudly, which
+    is what D19 forbids - and it is silent, because a model missing only its
+    final norm still produces a plausible loss curve.
+
+    Discovery, and then a refusal. A norm is a direct child of the trunk whose
+    class name ends in `Norm`; the per-layer ones are inside the blocks, which
+    are a `ModuleList` and do not match. Exactly one is expected; anything else
+    is refused.
+
+    Matched by class name rather than `isinstance`, so this module keeps the
+    property its docstring claims: importable, and testable, on a machine with
+    no torch. That is what the fast test image is.
+    """
+    base = find_base_model(model)
+    found = [
+        (name, child)
+        for name, child in base.named_children()
+        if type(child).__name__.endswith("Norm")
+    ]
+    if len(found) == 1:
+        return found[0][1]
+    raise EpilogueError(
+        f"{type(model).__name__}: expected exactly one final norm on its trunk, "
+        f"found {[n for n, _ in found]}. Splitting it would run the last stage "
+        f"without the normalisation the model was trained with, which trains "
+        f"quietly wrong rather than failing."
+    )
+
+
+def find_lm_head(model: Any) -> Any:
+    head = getattr(model, "lm_head", None)
+    if head is None:
+        raise EpilogueError(
+            f"{type(model).__name__} has no `lm_head`; its output projection is "
+            f"somewhere this code does not know about"
+        )
+    return head
+
+
+def scale_logits(model: Any, logits: Any) -> Any:
+    """The config-driven transforms that live in `forward` after `lm_head`.
+
+    Two architectures apply one and neither is visible from the module tree, so
+    both were silently skipped:
+
+    - **gemma2** caps logits with `tanh(x / c) * c` under `final_logit_softcapping`.
+    - **cohere** multiplies by `logit_scale`, and Command-R's is 0.0625 - so
+      omitting it ran the loss at 16x the intended temperature.
+
+    Neither crashes. Both produce a plausible curve while training something
+    other than the model that was asked for, which is why the harness in
+    `tests/unit/test_architectures.py` compares against the model's own forward
+    rather than against a list of transforms anybody remembered to write down.
+    """
+    cfg = getattr(model, "config", None)
+    if cfg is None:
+        return logits
+    scale = getattr(cfg, "logit_scale", None)
+    if scale is not None:
+        logits = logits * scale
+    cap = getattr(cfg, "final_logit_softcapping", None)
+    if cap:
+        # Imported here rather than at the top so this module keeps working on a
+        # machine with no torch, which most of the suite runs on.
+        import torch
+
+        logits = torch.tanh(logits / cap) * cap
+    return logits
+
+
 def run_epilogue(model: Any, hidden: Any) -> Any:
-    """Final norm and language-model head, owned by the last stage."""
-    norm = getattr(model.model, "norm", None)
-    if norm is not None:
-        hidden = norm(hidden)
-    return model.lm_head(hidden)
+    """Final norm, language-model head, and whatever `forward` does after it.
+
+    Owned by the last stage. Every piece is discovered or refused rather than
+    defaulted, because the failure of a wrong tail is a plausible loss curve.
+    """
+    hidden = find_final_norm(model)(hidden)
+    return scale_logits(model, find_lm_head(model)(hidden))

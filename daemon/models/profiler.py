@@ -27,13 +27,46 @@ from typing import Any
 from daemon.scheduler.topology import ModelProfile
 
 # Architectures whose blocks form a uniform ModuleList we can slice (D19 Tier A/B).
+# Every entry here is exercised by `tests/unit/test_architectures.py`, which
+# builds it tiny from config and requires the split path to reproduce the
+# model's own forward. Before that harness existed, four of these had ever been
+# run and the rest was an assertion - and two of them were silently wrong.
+#
+# **Adding one means adding it to the harness, not to this set.** An entry the
+# harness does not cover is a claim nothing checks, which is what D19 exists to
+# prevent.
+#
+# Removed 2026-08-30, with reasons:
+#
+# - `smollm` - dead. No model emits this `model_type`; transformers does not
+#   recognise it, so the entry could never have matched anything.
+# - `deepseek_v2`, `deepseek_v3` - **unverifiable, therefore not claimed.**
+#   Multi-head Latent Attention is a different mechanism, not a variation on
+#   this one: q and k are split into `qk_nope_head_dim` plus `qk_rope_head_dim`,
+#   v has its own `v_head_dim`, and the KV path is compressed through
+#   `kv_lora_rank`. The attention arithmetic below models none of that, so the
+#   per-layer size it produces is wrong and the split that follows is wrong with
+#   it. The harness cannot even build one at toy scale to measure how wrong.
+#   Refusing an architecture we cannot size is exactly what D19 asks for; the
+#   alternative is a plausible loss curve on a bad split.
 SUPPORTED_MODEL_TYPES = frozenset(
     {
         "llama", "qwen2", "qwen3", "mistral", "gemma", "gemma2", "gemma3_text",
-        "phi3", "smollm", "starcoder2", "cohere", "olmo", "olmo2",
-        "mixtral", "qwen2_moe", "qwen3_moe", "deepseek_v2", "deepseek_v3",
+        "phi3", "starcoder2", "cohere", "olmo", "olmo2",
+        "mixtral", "qwen2_moe", "qwen3_moe",
     }
 )
+
+# Architectures whose MLP is two matrices rather than the SwiGLU three. Charging
+# a plain `c_fc -> c_proj` block as `gate, up, down` overstates the layer by half
+# its MLP, which for starcoder2 measured as a 26% overcount of the whole layer -
+# enough to refuse a card that could hold the stage.
+#
+# A table because there is no config field that says so: `hidden_act` does not
+# imply it and neither does anything else. The table is the claim;
+# `tests/unit/test_architectures.py` measuring predicted against a real module is
+# what makes it a fact, and what catches the next architecture that needs adding.
+NON_GATED_MLP = frozenset({"starcoder2"})
 
 DTYPE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 1, "nf4": 0.5, "4bit": 0.5}
 
@@ -53,6 +86,17 @@ COMPUTE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 2, "nf4": 2,
 # Measured on one architecture. A model whose block is shaped very differently
 # will be mis-sized, and the honest failure is an OOM the planner did not
 # predict, so this is a floor to improve on rather than a constant to trust.
+# NOT re-fitted for all-linear LoRA, which became the trainer's default on
+# 2026-08-30. The three measurements below were taken with adapters on q_proj and
+# v_proj alone; all-linear adapts about seven projections per block instead of
+# two, and each keeps its own input for the backward pass. Most of those inputs
+# are tensors the base modules already store - q, k and v share one, gate and up
+# share another - so the increase is far less than 3.5x, but it is not zero, and
+# `down_proj`'s input is `intermediate`-sized rather than `hidden`-sized.
+#
+# Direction of the error is the part that matters: the planner now **understates**
+# a stage, and understating is the direction that OOMs. Re-fit against a real
+# all-linear run before trusting a plan that sits close to a card's limit.
 ACT_HIDDEN_TERMS = 6
 ACT_INTERMEDIATE_TERMS = 7
 
@@ -114,16 +158,50 @@ def _head_dim(cfg: dict[str, Any], hidden: int, heads: int) -> int:
     return hidden // heads
 
 
-def _moe_fields(cfg: dict[str, Any]) -> tuple[int, int]:
-    """Return (num_experts, expert_intermediate). (0, 0) for a dense model."""
+def _moe_fields(cfg: dict[str, Any]) -> tuple[int, int, int]:
+    """Return (num_experts, expert_intermediate, shared_intermediate).
+
+    `(0, 0, 0)` for a dense model. The third field is what was missing: Qwen2-MoE
+    and DeepSeek both put a **shared expert** beside the routed ones that every
+    token goes through, and it is ordinary weights that have to fit on the card
+    like any other. Charging only the routed experts undercounted a Qwen2-MoE
+    layer by 29% against the real module.
+    """
     for k in ("num_local_experts", "num_experts", "n_routed_experts"):
         n = cfg.get(k)
         if isinstance(n, int) and n > 1:
             inter = cfg.get("moe_intermediate_size") or cfg.get("intermediate_size")
             if not isinstance(inter, int):
                 raise ProfileError(f"MoE config has {k}={n} but no usable intermediate size")
-            return n, inter
-    return 0, 0
+            shared = cfg.get("shared_expert_intermediate_size")
+            if not isinstance(shared, int):
+                # DeepSeek counts shared experts rather than sizing them.
+                count = cfg.get("n_shared_experts")
+                shared = inter * count if isinstance(count, int) and count > 0 else 0
+            return n, inter, shared
+    return 0, 0, 0
+
+
+def _dense_layers(cfg: dict[str, Any], n_layers: int) -> frozenset[int]:
+    """Indices of layers that are dense MLP even though the model is MoE.
+
+    Three conventions, all of them real: DeepSeek makes the first
+    `first_k_dense_replace` layers dense, Qwen2-MoE places an expert block only
+    every `decoder_sparse_step` layers, and both allow an explicit
+    `mlp_only_layers` list. Charging every layer as MoE overstates a model by
+    the whole expert stack on each dense layer.
+    """
+    dense: set[int] = set()
+    first_k = cfg.get("first_k_dense_replace")
+    if isinstance(first_k, int) and first_k > 0:
+        dense |= set(range(min(first_k, n_layers)))
+    step = cfg.get("decoder_sparse_step")
+    if isinstance(step, int) and step > 1:
+        dense |= {i for i in range(n_layers) if (i + 1) % step != 0}
+    listed = cfg.get("mlp_only_layers")
+    if isinstance(listed, list):
+        dense |= {i for i in listed if isinstance(i, int) and 0 <= i < n_layers}
+    return frozenset(dense)
 
 
 def _sliding_layers(cfg: dict[str, Any], n_layers: int) -> frozenset[int]:
@@ -198,20 +276,29 @@ def profile_config(
         raise ProfileError("config is missing intermediate_size")
 
     hd = _head_dim(cfg, hidden, heads)
-    n_experts, expert_inter = _moe_fields(cfg)
+    n_experts, expert_inter, shared_inter = _moe_fields(cfg)
+    dense_layers = _dense_layers(cfg, layers)
     sliding = _sliding_layers(cfg, layers)
     window = cfg.get("sliding_window") if sliding else None
 
     # attention block: q, k, v, o. GQA shrinks k and v only.
     attn_params = hidden * (heads * hd) + 2 * hidden * (kv_heads * hd) + (heads * hd) * hidden
-    dense_mlp = 3 * hidden * inter          # gate, up, down
-    moe_mlp = n_experts * 3 * hidden * expert_inter + hidden * n_experts if n_experts else 0
+    # gate, up, down - or just up and down where the block is not gated.
+    mlp_matrices = 2 if mtype in NON_GATED_MLP else 3
+    dense_mlp = mlp_matrices * hidden * inter
+    moe_mlp = (
+        # routed experts, the router that picks between them, and the shared
+        # expert every token passes through in addition.
+        n_experts * mlp_matrices * hidden * expert_inter
+        + hidden * n_experts
+        + mlp_matrices * hidden * shared_inter
+    ) if n_experts else 0
     norms = 2 * hidden
 
     per_layer_bytes: list[int] = []
     per_layer_kv_bytes: list[int] = []
     for i in range(layers):
-        mlp = moe_mlp if n_experts else dense_mlp
+        mlp = moe_mlp if (n_experts and i not in dense_layers) else dense_mlp
         per_layer_bytes.append(int((attn_params + mlp + norms) * wb))
         # KV cache is always held at runtime precision, never quantised to nf4.
         eff_seq = min(seq_len, window) if (i in sliding and isinstance(window, int)) else seq_len
@@ -242,7 +329,9 @@ def profile_config(
         embedding_bytes=embedding_bytes,
         lm_head_bytes=lm_head_bytes,
         tie_word_embeddings=tied,
-        moe_layer_indices=frozenset(range(layers)) if n_experts else frozenset(),
+        moe_layer_indices=frozenset(
+            i for i in range(layers) if i not in dense_layers
+        ) if n_experts else frozenset(),
         activation_bytes_per_token=act_per_token,
         logit_bytes_per_token=logit_per_token,
         recompute_bytes_per_token=recompute_per_token,

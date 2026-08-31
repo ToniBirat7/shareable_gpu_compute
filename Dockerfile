@@ -51,8 +51,14 @@ FROM test AS test-torch
 # numpy alongside it: `safetensors.torch.save_file` reaches for it to get at a
 # tensor's bytes, and recent torch wheels no longer pull it in, so without this
 # every adapter test fails on an import three frames down inside safetensors.
+#
+# transformers too, for the architecture harness. It builds each model_type tiny
+# from `AutoConfig.for_model` and never downloads a checkpoint - the question is
+# about the architecture, not about any particular weights - so this costs the
+# library and nothing else.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --index-url https://download.pytorch.org/whl/cpu torch numpy
+    uv pip install --index-url https://download.pytorch.org/whl/cpu torch numpy && \
+    uv pip install transformers
 ENV DSCP_TORCH_TESTS=1
 CMD ["uv", "run", "pytest", "tests/", "-v", "--tb=short"]
 
