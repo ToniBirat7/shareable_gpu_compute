@@ -597,6 +597,7 @@ def test_the_corpus_reaches_batches_of_the_planned_shape(tmp_path, monkeypatch):
         "dataset": _json.dumps({"source": "file:c.jsonl", "holdout": 0.2}),
         "dataset_dir": str(tmp_path), "group_id": 0, "groups": 1,
         "job_id": "J", "stage_idx": 0,
+        "start_step": 0, "microbatches": 1,
     })()
 
     packed, held = trainer.training_batches(args, tmp_path, count=4, batch=2, seq=16)
@@ -625,6 +626,7 @@ def test_each_group_gets_a_different_shard(tmp_path, monkeypatch):
             "dataset": _json.dumps({"source": "file:c.jsonl", "holdout": 0.0}),
             "dataset_dir": str(tmp_path), "group_id": group_id, "groups": 2,
             "job_id": "J", "stage_idx": 0,
+            "start_step": 0, "microbatches": 1,
         })()
         packed, _ = trainer.training_batches(args, tmp_path, count=3, batch=2, seq=16)
         return {w.ids for b in packed for w in b}
@@ -761,3 +763,145 @@ def test_a_short_held_out_set_is_cycled_rather_than_shortening_the_pass(model):
         monkey.undo()
 
     assert down.sent == 6, "one held-out window shortened the pass"
+
+
+# ───────────────── resuming with the moments intact (#23) ─────────────────
+
+
+def test_adam_moments_round_trip_through_a_checkpoint(model, tmp_path):
+    """Every recovery restarted Adam at zero, which measured as loss 1.941
+    against 1.899 three steps after a resume. Over a real run that is a spike at
+    every restart, and recovery is meant to be routine."""
+    trainable = trainer.apply_lora(model.layers, range(0, 2), rank=4, alpha=8)
+    opt = torch.optim.AdamW(trainable, lr=1e-3)
+
+    # Two real steps, so the moments are not zero and the step counts are not 1.
+    for _ in range(2):
+        opt.zero_grad()
+        x = torch.randn(2, 8)
+        sum(m(x).sum() for m in model.modules() if isinstance(m, trainer.LoRALinear)).backward()
+        opt.step()
+
+    out = tmp_path / "adapter.optim.safetensors"
+    count, size = trainer.save_optimizer(model, opt, out)
+    assert count == 2 * len(trainable), "not every stepped parameter was saved"
+    assert size > 0
+
+    fresh = Tiny()
+    fresh_trainable = trainer.apply_lora(fresh.layers, range(0, 2), rank=4, alpha=8)
+    fresh_opt = torch.optim.AdamW(fresh_trainable, lr=1e-3)
+    loaded = trainer.load_optimizer(fresh, fresh_opt, out)
+
+    assert loaded == len(trainable)
+    q = fresh.layers[0].self_attn.q_proj
+    original = model.layers[0].self_attn.q_proj
+    assert torch.equal(
+        fresh_opt.state[q.lora_a]["exp_avg"], opt.state[original.lora_a]["exp_avg"]
+    )
+    # Adam's bias correction depends on the step count. Restoring the moments
+    # without it corrects by the wrong amount and undoes most of the point.
+    assert float(fresh_opt.state[q.lora_a]["step"]) == 2.0
+
+
+def test_moments_are_keyed_by_path_so_a_replacement_machine_can_read_them(
+    model, tmp_path
+):
+    """After a re-plan the machine holding layer 2 is a different one, and an
+    index into *this* run's parameter list means nothing to it."""
+    trainable = trainer.apply_lora(model.layers, range(0, 4), rank=4, alpha=8)
+    opt = torch.optim.AdamW(trainable, lr=1e-3)
+    opt.zero_grad()
+    x = torch.randn(2, 8)
+    sum(m(x).sum() for m in model.modules() if isinstance(m, trainer.LoRALinear)).backward()
+    opt.step()
+    out = tmp_path / "a.optim.safetensors"
+    trainer.save_optimizer(model, opt, out)
+
+    # A stage that now holds only layers 2-3, as a recovery would give it.
+    replacement = Tiny()
+    tail = trainer.apply_lora(replacement.layers, range(2, 4), rank=4, alpha=8)
+    tail_opt = torch.optim.AdamW(tail, lr=1e-3)
+
+    assert trainer.load_optimizer(replacement, tail_opt, out) == len(tail)
+    assert torch.equal(
+        tail_opt.state[replacement.layers[3].self_attn.v_proj.lora_a]["exp_avg"],
+        opt.state[model.layers[3].self_attn.v_proj.lora_a]["exp_avg"],
+    )
+
+
+def test_a_layer_the_checkpoint_never_trained_starts_at_zero_rather_than_failing(
+    model, tmp_path
+):
+    """A replacement may hold layers nothing has trained yet."""
+    trainable = trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    opt = torch.optim.AdamW(trainable, lr=1e-3)
+    opt.zero_grad()
+    x = torch.randn(2, 8)
+    model.layers[0].self_attn.q_proj(x).sum().backward()
+    opt.step()
+    out = tmp_path / "a.optim.safetensors"
+    trainer.save_optimizer(model, opt, out)
+
+    wider = Tiny()
+    wide_params = trainer.apply_lora(wider.layers, range(0, 3), rank=4, alpha=8)
+    wide_opt = torch.optim.AdamW(wide_params, lr=1e-3)
+    loaded = trainer.load_optimizer(wider, wide_opt, out)
+
+    assert 0 < loaded < len(wide_params)      # only what the file had, and no error
+
+
+def test_an_optimiser_that_has_never_stepped_writes_nothing():
+    """Not an error: there is simply no state yet, and a file of nothing would
+    make a resume think it had moments."""
+    model = Tiny()
+    trainable = trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    opt = torch.optim.AdamW(trainable, lr=1e-3)
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "a.optim.safetensors"
+        assert trainer.save_optimizer(model, opt, out) == (0, 0)
+        assert not out.exists()
+
+
+def test_the_optimiser_file_sits_beside_the_adapter_and_is_never_it():
+    """The adapter is the artefact and its keys are what make it loadable by
+    anyone else. Optimiser tensors in it would be carried into a download."""
+    args = type("Args", (), {"adapter_out": "/tmp/j-stage0.safetensors"})()
+    got = trainer._optimizer_path(args)
+    assert got.name == "j-stage0.optim.safetensors"
+    assert got.parent == Path("/tmp")
+
+
+def test_a_resumed_run_continues_the_corpus_where_it_stopped(tmp_path, monkeypatch):
+    """The loop indexes by its own step, which is 0 on a replacement machine
+    however far the job had got, so the position has to be baked into the
+    batches. Without this a job recovered at step 400 retrains the first 400
+    steps' data - not a resume, an epoch the run did not ask for."""
+    import json as _json
+
+    (tmp_path / "c.jsonl").write_text(
+        "\n".join(_json.dumps({"text": f"document {i} " * 40}) for i in range(80)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+
+    def run(start_step: int, count: int):
+        args = type("Args", (), {
+            "dataset": _json.dumps({"source": "file:c.jsonl", "holdout": 0.0}),
+            "dataset_dir": str(tmp_path), "group_id": 0, "groups": 1,
+            "job_id": "J", "stage_idx": 0,
+            "start_step": start_step, "microbatches": 1,
+        })()
+        packed, _ = trainer.training_batches(args, tmp_path, count=count, batch=2, seq=16)
+        return [w.ids for b in packed for w in b]
+
+    # What an uninterrupted six-step run would have seen.
+    whole = run(0, 6)
+    # And what a run resumed at step 3 sees: the second half, not the first again.
+    resumed = run(3, 3)
+
+    assert resumed != whole[:6], "the resumed run replayed the corpus from zero"
+    assert resumed == whole[6:], "the resumed run did not continue where it stopped"

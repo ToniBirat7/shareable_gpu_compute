@@ -669,6 +669,7 @@ async def upload_adapter(
     alpha: int = 16,
     targets: str = "q_proj,v_proj",
     step: int = -1,
+    kind: Literal["adapter", "optimizer"] = "adapter",
 ) -> dict[str, Any]:
     """One stage's LoRA weights, as raw safetensors bytes.
 
@@ -689,7 +690,8 @@ async def upload_adapter(
         raise HTTPException(status_code=422, detail="empty body")
     try:
         _jobs.record_adapter(
-            job, node_id, blob, rank=rank, alpha=alpha, targets=targets, step=step
+            job, node_id, blob, rank=rank, alpha=alpha, targets=targets, step=step,
+            kind=kind,
         )
     except KeyError as exc:
         raise HTTPException(
@@ -732,7 +734,9 @@ def download_adapter(job_id: str) -> Response:
 
 
 @router.get("/jobs/{job_id}/resume")
-def download_resume(job_id: str) -> Response:
+def download_resume(
+    job_id: str, kind: Literal["adapter", "optimizer"] = "adapter"
+) -> Response:
     """The checkpoint a recovering job continues from.
 
     Separate from `/adapter`, which is the finished artefact. They answer
@@ -744,14 +748,19 @@ def download_resume(job_id: str) -> Response:
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     try:
-        blob, step = _jobs.resume_checkpoint(job)
+        blob, step = _jobs.resume_checkpoint(job, kind)
     except AdapterError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        # 404 for the optimiser rather than 409: its absence is ordinary - a job
+        # checkpointed before moments were kept, or a stage that crashed between
+        # the two writes - and the worker treats it as "start Adam at zero",
+        # which is what every resume did until now.
+        code = 404 if kind == "optimizer" else 409
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     return Response(
         content=blob,
         media_type="application/octet-stream",
         headers={
-            "content-disposition": 'attachment; filename="resume.safetensors"',
+            "content-disposition": f'attachment; filename="resume.{kind}.safetensors"',
             "x-dscp-step": str(step),
         },
     )

@@ -40,7 +40,13 @@ MAX_ADAPTER_BYTES = 256 * 1024 * 1024
 # PEFT's key convention, which is what makes the output loadable by anyone else:
 #   base_model.model.model.layers.{i}.self_attn.{target}.lora_{A,B}.weight
 _KEY = re.compile(
-    r"(?:^|\.)layers\.(\d+)\..*\.lora_(A|B)\.weight$"
+    # The optional trailing part is Adam's moments, which are keyed off the same
+    # tensor: `...lora_A.weight.exp_avg`. Letting them carry a layer index means
+    # `merge()` assembles an optimiser checkpoint with exactly the overlap and
+    # completeness guarantees it gives an adapter, rather than needing a second
+    # implementation of both. An adapter file never has keys of this shape, so
+    # nothing else changes.
+    r"(?:^|\.)layers\.(\d+)\..*\.lora_(A|B)\.weight(?:\.\w+)?$"
 )
 
 

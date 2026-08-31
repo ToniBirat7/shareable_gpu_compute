@@ -82,6 +82,20 @@ pub struct Link {
     pub dial: Option<String>,
 }
 
+/// What an upload says about itself, apart from the bytes.
+///
+/// A struct rather than six arguments: the adapter and its optimiser state
+/// share every field but `kind`, so passing them separately meant two long call
+/// sites that had to be kept in step by hand.
+pub struct Shard {
+    pub rank: u32,
+    pub alpha: u32,
+    pub targets: String,
+    pub step: i64,
+    /// `adapter` or `optimizer`. Only the first is the artefact.
+    pub kind: &'static str,
+}
+
 /// What the orchestrator says this worker should run.
 #[derive(Deserialize, Debug, Clone)]
 pub struct Assignment {
@@ -430,10 +444,7 @@ impl Client {
         &self,
         job_id: &str,
         path: &std::path::Path,
-        rank: u32,
-        alpha: u32,
-        targets: &str,
-        step: i64,
+        shard: &Shard,
     ) -> Result<String, String> {
         let blob = std::fs::read(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -443,10 +454,11 @@ impl Client {
             .post(self.url(&format!("/jobs/{job_id}/adapter")))
             .query(&[
                 ("node_id", self.node_id.as_str()),
-                ("rank", &rank.to_string()),
-                ("alpha", &alpha.to_string()),
-                ("targets", targets),
-                ("step", &step.to_string()),
+                ("rank", &shard.rank.to_string()),
+                ("alpha", &shard.alpha.to_string()),
+                ("targets", shard.targets.as_str()),
+                ("step", &shard.step.to_string()),
+                ("kind", shard.kind),
             ])
             .header("content-type", "application/octet-stream")
             // The default 10 s covers a request, not a 20 MB upload over
@@ -471,7 +483,9 @@ impl Client {
     /// between machines, so the stage that takes over a dead node's range needs
     /// the same file the node itself would have read. The trainer picks out the
     /// keys for the layers it now holds.
-    pub fn fetch_adapter(&self, job_id: &str, into: &std::path::Path) -> Result<u64, String> {
+    pub fn fetch_adapter(
+        &self, job_id: &str, into: &std::path::Path, kind: &str
+    ) -> Result<u64, String> {
         let resp = self
             .http
             // The resume endpoint, not the artefact one. That one is
@@ -479,11 +493,12 @@ impl Client {
             // and the stage asking this question is one that has not uploaded
             // anything yet, so it would always be told the set is incomplete.
             .get(self.url(&format!("/jobs/{job_id}/resume")))
+            .query(&[("kind", kind)])
             .timeout(Duration::from_secs(180))
             .send()
             .map_err(|e| format!("adapter fetch failed: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!("adapter fetch rejected with {}", resp.status()));
+            return Err(format!("{kind} fetch rejected with {}", resp.status()));
         }
         let blob = resp.bytes().map_err(|e| format!("adapter body failed: {e}"))?;
         if let Some(dir) = into.parent() {

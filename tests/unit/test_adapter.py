@@ -159,3 +159,34 @@ def test_the_config_is_peft_s_schema():
     assert c["r"] == 8 and c["lora_alpha"] == 16
     assert c["target_modules"] == ["q_proj", "v_proj"]
     assert c["base_model_name_or_path"] == "HuggingFaceTB/SmolLM2-1.7B"
+
+
+def test_optimiser_moment_keys_carry_a_layer_index():
+    """Adam's moments are keyed off the same tensors as the adapter, so letting
+    them carry a layer index means `merge()` assembles an optimiser checkpoint
+    with the overlap and completeness guarantees it gives an adapter - rather
+    than needing a second implementation of both."""
+    from daemon.models.adapter import Tensor
+
+    weight = Tensor(
+        name="base_model.model.layers.7.self_attn.q_proj.lora_A.weight",
+        dtype="F32", shape=(4, 8), data=b"",
+    )
+    moment = Tensor(name=weight.name + ".exp_avg", dtype="F32", shape=(4, 8), data=b"")
+    sq = Tensor(name=weight.name + ".exp_avg_sq", dtype="F32", shape=(4, 8), data=b"")
+
+    assert weight.layer == 7
+    assert moment.layer == 7
+    assert sq.layer == 7
+
+
+def test_an_unrelated_key_still_has_no_layer():
+    """The loosened pattern must not start matching things it should not."""
+    from daemon.models.adapter import Tensor
+
+    for name in (
+        "base_model.model.layers.7.self_attn.q_proj.weight",   # not an adapter
+        "base_model.model.embed_tokens.weight",
+        "layers.7.self_attn.q_proj.lora_A.bias",
+    ):
+        assert Tensor(name=name, dtype="F32", shape=(1,), data=b"").layer is None, name

@@ -128,8 +128,13 @@ CREATE TABLE IF NOT EXISTS adapters (
     -- The step this shard was taken at. A job resumes from the lowest step any
     -- stage reached, because that is the last point every stage agrees on.
     step      INTEGER NOT NULL DEFAULT -1,
+    -- `adapter` or `optimizer`. Adam's moments are keyed off the same tensors
+    -- and assembled by the same `merge()`, so they are the same shape of row;
+    -- they are kept apart because only one of them is the artefact a student
+    -- downloads.
+    kind      TEXT NOT NULL DEFAULT 'adapter',
     at        REAL NOT NULL,
-    PRIMARY KEY (job_id, node_id)
+    PRIMARY KEY (job_id, node_id, kind)
 );
 
 -- The checkpoint a job resumes from, frozen at the moment it was recovered.
@@ -142,10 +147,14 @@ CREATE TABLE IF NOT EXISTS adapters (
 -- new split. Freeze one merged file at recovery time and the question does not
 -- arise.
 CREATE TABLE IF NOT EXISTS resume (
-    job_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
     blob   BLOB NOT NULL,
     step   INTEGER NOT NULL,
-    at     REAL NOT NULL
+    -- `adapter` or `optimizer`, as in `adapters`. A resume needs both: the
+    -- weights say where the run got to, the moments say how fast it was moving.
+    kind   TEXT NOT NULL DEFAULT 'adapter',
+    at     REAL NOT NULL,
+    PRIMARY KEY (job_id, kind)
 );
 
 CREATE INDEX IF NOT EXISTS credits_by_node ON credits (node_id);
@@ -271,6 +280,8 @@ class Store:
         ("jobs", "eval_every", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "eval_batches", "INTEGER NOT NULL DEFAULT 4"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
+        ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
+        ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
     )
 
     def _migrate(self) -> list[str]:
@@ -472,23 +483,27 @@ class Store:
     def put_adapter(
         self, job_id: str, node_id: str, blob: bytes, *,
         tensors: int, rank: int, alpha: int, targets: str, at: float, step: int = -1,
+        kind: str = "adapter",
     ) -> None:
         log.info(
-            "adapter shard stored", job_id=job_id, node_id=node_id,
+            "shard stored", job_id=job_id, node_id=node_id, kind=kind,
             bytes=len(blob), tensors=tensors, rank=rank, step=step,
         )
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO adapters (job_id, node_id, blob, tensors, "
-                "bytes, rank, alpha, targets, step, at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (job_id, node_id, blob, tensors, len(blob), rank, alpha, targets, step, at),
+                "bytes, rank, alpha, targets, step, kind, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (job_id, node_id, blob, tensors, len(blob), rank, alpha, targets,
+                 step, kind, at),
             )
             self._db.commit()
 
-    def adapter_shards(self, job_id: str) -> dict[str, bytes]:
+    def adapter_shards(self, job_id: str, kind: str = "adapter") -> dict[str, bytes]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT node_id, blob FROM adapters WHERE job_id = ?", (job_id,)
+                "SELECT node_id, blob FROM adapters WHERE job_id = ? AND kind = ?",
+                (job_id, kind),
             ).fetchall()
         return {r["node_id"]: bytes(r["blob"]) for r in rows}
 
@@ -497,24 +512,31 @@ class Store:
         with self._lock:
             rows = self._db.execute(
                 "SELECT node_id, tensors, bytes, rank, alpha, targets, step, at "
-                "FROM adapters WHERE job_id = ? ORDER BY node_id",
+                "FROM adapters WHERE job_id = ? AND kind = 'adapter' ORDER BY node_id",
                 (job_id,),
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def put_resume(self, job_id: str, blob: bytes, step: int, at: float) -> None:
-        log.info("resume point frozen", job_id=job_id, step=step, bytes=len(blob))
+    def put_resume(
+        self, job_id: str, blob: bytes, step: int, at: float, kind: str = "adapter"
+    ) -> None:
+        log.info("resume point frozen", job_id=job_id, step=step,
+                 bytes=len(blob), kind=kind)
         with self._lock:
             self._db.execute(
-                "INSERT OR REPLACE INTO resume (job_id, blob, step, at) VALUES (?,?,?,?)",
-                (job_id, blob, step, at),
+                "INSERT OR REPLACE INTO resume (job_id, blob, step, kind, at) "
+                "VALUES (?,?,?,?,?)",
+                (job_id, blob, step, kind, at),
             )
             self._db.commit()
 
-    def get_resume(self, job_id: str) -> tuple[bytes, int] | None:
+    def get_resume(
+        self, job_id: str, kind: str = "adapter"
+    ) -> tuple[bytes, int] | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT blob, step FROM resume WHERE job_id = ?", (job_id,)
+                "SELECT blob, step FROM resume WHERE job_id = ? AND kind = ?",
+                (job_id, kind),
             ).fetchone()
         return (bytes(row["blob"]), int(row["step"])) if row else None
 

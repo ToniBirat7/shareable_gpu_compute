@@ -200,6 +200,98 @@ def apply_lora(
     return trainable
 
 
+def save_optimizer(model: Any, opt: Any, out: Path) -> tuple[int, int]:
+    """Adam's moments, keyed the way the adapter tensors are.
+
+    A **separate file**, never mixed into the adapter. The adapter is the
+    artefact - PEFT's key convention is what makes it loadable by anyone who was
+    not us - and a file carrying optimiser tensors under keys `merge()` does not
+    recognise would either be rejected or, worse, carried into what a student
+    downloads.
+
+    Keyed by module path rather than by parameter index, for the reason the
+    adapter is: after a re-plan the machine holding layer 20 is a different one,
+    and an index into *this* run's parameter list means nothing to it. A path
+    does.
+
+    Without this every recovery restarted Adam at zero, which is measurable:
+    `docs/reference/ORCHESTRATOR.md` recorded loss 1.941 against 1.899 three
+    steps after a resume. Over 24 steps that is noise; over a real run it is a
+    spike at every restart, and recovery is meant to be routine.
+    """
+    from safetensors.torch import save_file
+
+    state = opt.state_dict()["state"]
+    params = [p for group in opt.param_groups for p in group["params"]]
+    by_id = {id(p): i for i, p in enumerate(params)}
+
+    tensors: dict[str, torch.Tensor] = {}
+    steps: dict[str, float] = {}
+    for path, mod in model.named_modules():
+        if not isinstance(mod, LoRALinear):
+            continue
+        for suffix, param in (("lora_A", mod.lora_a), ("lora_B", mod.lora_b)):
+            entry = state.get(by_id.get(id(param), -1))
+            if not entry:
+                continue        # this parameter has not been stepped yet
+            key = f"base_model.model.{path}.{suffix}.weight"
+            for moment in ("exp_avg", "exp_avg_sq"):
+                if moment in entry:
+                    tensors[f"{key}.{moment}"] = entry[moment].detach().cpu().contiguous()
+            # Adam's bias correction depends on how many steps this parameter has
+            # taken. Restoring the moments without it corrects by the wrong
+            # amount and undoes most of the point.
+            if "step" in entry:
+                steps[key] = float(entry["step"])
+
+    if not tensors:
+        return 0, 0
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save_file(tensors, str(out), metadata={
+        "format": "pt", "kind": "optimizer", "steps": json.dumps(steps),
+    })
+    return len(tensors), out.stat().st_size
+
+
+def load_optimizer(model: Any, opt: Any, path: Path) -> int:
+    """Restore whatever of this stage's moments the file carries.
+
+    Missing keys are not an error, for the same reason they are not when loading
+    an adapter: a replacement machine may hold layers nothing has trained yet,
+    and starting those at zero is correct.
+
+    The optimiser's state is created lazily on the first `step()`, so this seeds
+    it directly rather than through `load_state_dict` - which would need the
+    whole state to be present and correctly indexed for *this* process's
+    parameter list, which is exactly what a re-plan invalidates.
+    """
+    from safetensors import safe_open
+
+    params = [p for group in opt.param_groups for p in group["params"]]
+    by_id = {id(p): p for p in params}
+
+    with safe_open(str(path), framework="pt", device="cpu") as f:
+        keys = set(f.keys())
+        steps = json.loads(f.metadata().get("steps", "{}"))
+        loaded = 0
+        for mod_path, mod in model.named_modules():
+            if not isinstance(mod, LoRALinear):
+                continue
+            for suffix, param in (("lora_A", mod.lora_a), ("lora_B", mod.lora_b)):
+                key = f"base_model.model.{mod_path}.{suffix}.weight"
+                if f"{key}.exp_avg" not in keys or id(param) not in by_id:
+                    continue
+                entry = opt.state[param]
+                for moment in ("exp_avg", "exp_avg_sq"):
+                    if f"{key}.{moment}" in keys:
+                        entry[moment] = f.get_tensor(f"{key}.{moment}").to(
+                            param.device, param.dtype
+                        )
+                entry["step"] = torch.tensor(steps.get(key, 0.0))
+                loaded += 1
+    return loaded
+
+
 def load_adapter(model: Any, path: Path) -> int:
     """Resume from a checkpoint, taking only the layers this stage holds.
 
@@ -641,13 +733,20 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     train = shard(train, args.group_id, args.groups)
     train = [train[i] for i in order(len(train), spec.seed)]
 
+    # Where this run picks the corpus up. A resumed stage starts its loop at 0
+    # however far the job had got, so the position cannot come from the loop -
+    # it has to be baked into the batches. Without this a job recovered at step
+    # 400 retrains the first 400 steps' data, which is not a resume.
+    offset = args.start_step * args.microbatches * batch
     note(f"corpus: {counts['used']} documents -> {len(windows)} windows "
-         f"({len(train)} train for group {args.group_id}/{args.groups}, {len(held)} held out)")
+         f"({len(train)} train for group {args.group_id}/{args.groups}, {len(held)} held out)"
+         + (f", resuming at window {offset % len(train)}" if offset else ""))
     emit(event="corpus", job_id=args.job_id, stage=args.stage_idx,
          source=spec.source, format=spec.fmt, documents=counts["used"],
          skipped=counts["skipped"], windows=len(windows),
-         train_windows=len(train), holdout_windows=len(held))
-    return batches(train, batch, count), held
+         train_windows=len(train), holdout_windows=len(held),
+         resume_offset=offset)
+    return batches(train, batch, count, offset=offset), held
 
 
 def fixed_batches(model_dir: Path, count: int, batch: int, seq: int):
@@ -725,7 +824,15 @@ def lr_schedule(
     return at
 
 
-def _write_adapter(model: Any, args: Any, *, step: int, checkpoint: bool) -> None:
+def _optimizer_path(args: Any) -> Path:
+    """Beside the adapter, with a name nothing will mistake for one."""
+    out = Path(args.adapter_out)
+    return out.with_name(out.stem + ".optim" + out.suffix)
+
+
+def _write_adapter(
+    model: Any, args: Any, *, step: int, checkpoint: bool, opt: Any = None
+) -> None:
     """Save and announce, or announce that saving failed.
 
     A failed save must not look like a failed run. The training really happened
@@ -736,10 +843,20 @@ def _write_adapter(model: Any, args: Any, *, step: int, checkpoint: bool) -> Non
         return
     try:
         count, size = save_adapter(model, Path(args.adapter_out), args.model_dir)
+        # Beside the adapter, never inside it: the adapter is the artefact and
+        # its keys are what make it loadable by anyone else. Written after, so a
+        # crash between the two leaves an adapter with no moments - which
+        # resumes correctly, just without the head start - rather than moments
+        # with no weights, which resumes nothing.
+        moments = opt_count = opt_bytes = 0
+        if opt is not None:
+            opt_count, opt_bytes = save_optimizer(model, opt, _optimizer_path(args))
+            moments = opt_count
         emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
              path=str(args.adapter_out), tensors=count, bytes=size,
              rank=args.lora_rank, alpha=args.lora_alpha, targets=args.lora_target_names,
              layers=[args.layer_start, args.layer_end],
+             optimizer_tensors=moments, optimizer_bytes=opt_bytes,
              step=step, checkpoint=checkpoint)
     except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
         emit(event="adapter_failed", job_id=args.job_id, stage=args.stage_idx,
@@ -844,6 +961,16 @@ def train(args, device: torch.device) -> int:
         n = load_adapter(model, Path(args.adapter_in))
         note(f"resumed {n} adapter tensors from {args.adapter_in}")
     opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=args.weight_decay)
+    if args.optimizer_in and Path(args.optimizer_in).exists():
+        # After the optimiser exists and before any step, so the moments are the
+        # ones the previous run left rather than ones this run has begun to
+        # overwrite. A missing file is not an error: a job resumed from a
+        # checkpoint written before this existed still resumes, just from zero
+        # moments, which is what every resume did until now.
+        n = load_optimizer(model, opt, Path(args.optimizer_in))
+        note(f"resumed Adam moments for {n} adapter tensors from {args.optimizer_in}")
+    elif args.optimizer_in:
+        note(f"no optimiser state at {args.optimizer_in}; Adam restarts from zero")
     lr_at = lr_schedule(args.lr, args.steps, args.warmup_steps, args.min_lr_ratio)
 
     first = args.stage_idx == 0
@@ -1029,7 +1156,7 @@ def train(args, device: torch.device) -> int:
         # at most this many steps. Written during the run rather than only at the
         # end, because the end is exactly what a dead node never reaches.
         if args.checkpoint_every and (step + 1) % args.checkpoint_every == 0:
-            _write_adapter(model, args, step=absolute, checkpoint=True)
+            _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
 
     wall = time.perf_counter() - t0
 
@@ -1049,7 +1176,9 @@ def train(args, device: torch.device) -> int:
 
     # Saved before the done event, so a supervisor that acts on `done` finds the
     # file already there rather than racing the write.
-    _write_adapter(model, args, step=args.start_step + args.steps - 1, checkpoint=False)
+    _write_adapter(
+        model, args, step=args.start_step + args.steps - 1, checkpoint=False, opt=opt
+    )
 
     emit(
         event="done", job_id=args.job_id, stage=args.stage_idx, steps=args.steps,
@@ -1120,6 +1249,10 @@ def main() -> int:
                     help="where to write this stage's LoRA weights when training ends")
     ap.add_argument("--adapter-in", default=None, metavar="PATH",
                     help="resume from a checkpoint; only this stage's layers are read")
+    ap.add_argument("--optimizer-in", default=None, metavar="PATH",
+                    help="Adam's moments from the run being resumed. Without them every "
+                         "recovery restarts the optimiser at zero, which measures as a "
+                         "loss spike at each restart.")
     ap.add_argument("--checkpoint-every", type=int, default=0, metavar="N",
                     help="also save every N steps, so a lost node costs N steps not the run")
     ap.add_argument("--eval-every", type=int, default=0, metavar="N",

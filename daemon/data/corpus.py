@@ -193,9 +193,17 @@ def shard(windows: Sequence[Window], group_id: int, groups: int) -> list[Window]
 
 
 def batches(
-    windows: Sequence[Window], batch: int, count: int, *, repeat: bool = True
+    windows: Sequence[Window], batch: int, count: int, *,
+    repeat: bool = True, offset: int = 0,
 ) -> list[list[Window]]:
-    """`count` batches of `batch` windows each, in the order given.
+    """`count` batches of `batch` windows each, starting `offset` windows in.
+
+    `offset` is what makes a resume continue rather than start again. The loop
+    that consumes these indexes by its own step, which is 0 on a replacement
+    machine however far the job had got, so the position has to be baked in
+    here: without it a job recovered at step 400 trains the first 400 steps'
+    data a second time, which is not a resume, it is an epoch the run did not
+    ask for.
 
     Repeats the corpus when it is shorter than the run asks for, which is the
     ordinary case for a small dataset and a long run: that is an epoch boundary,
@@ -206,12 +214,14 @@ def batches(
         raise ValueError("no windows to train on: the corpus is empty after packing")
     if batch < 1 or count < 1:
         raise ValueError(f"batch and count must be positive, got {batch} and {count}")
+    if offset < 0:
+        raise ValueError(f"offset cannot be negative, got {offset}")
 
     need = batch * count
-    if not repeat and need > len(windows):
+    if not repeat and offset + need > len(windows):
         raise ValueError(
-            f"{need} windows needed for {count} steps of {batch}, corpus has "
-            f"{len(windows)}"
+            f"{need} windows needed for {count} steps of {batch} from offset "
+            f"{offset}, corpus has {len(windows)}"
         )
-    picked = [windows[i % len(windows)] for i in range(need)]
+    picked = [windows[(offset + i) % len(windows)] for i in range(need)]
     return [picked[i * batch : (i + 1) * batch] for i in range(count)]

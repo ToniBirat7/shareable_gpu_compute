@@ -213,3 +213,40 @@ def test_repeat_can_be_refused_when_a_single_pass_is_wanted():
     windows = list(pack(docs(*([3] * 3)), width=4, eos=EOS))
     with pytest.raises(ValueError, match="corpus has"):
         batches(windows, batch=2, count=10, repeat=False)
+
+
+# ───────────────── resuming at the position it stopped (#23) ─────────────────
+
+
+def test_an_offset_continues_the_corpus_rather_than_restarting_it():
+    """The loop that consumes these indexes by its own step, which is 0 on a
+    replacement machine however far the job had got. Without the offset a job
+    recovered at step 400 retrains the first 400 steps' data."""
+    windows = list(pack(docs(*([3] * 40)), width=4, eos=EOS))
+
+    first = batches(windows, batch=2, count=5)
+    resumed = batches(windows, batch=2, count=5, offset=10)
+
+    assert first[0] != resumed[0]
+    # Position 10 is where the first run's five batches of two ended.
+    assert resumed[0] == first[0][:0] + [windows[10], windows[11]]
+
+
+def test_the_offset_wraps_with_the_corpus():
+    """An epoch boundary, not an error: a resume past the end of a small corpus
+    continues into the next pass rather than refusing."""
+    windows = list(pack(docs(*([3] * 6)), width=4, eos=EOS))
+    got = batches(windows, batch=2, count=1, offset=len(windows) + 1)
+    assert got[0][0] == windows[1]
+
+
+def test_a_negative_offset_is_refused():
+    windows = list(pack(docs(*([3] * 6)), width=4, eos=EOS))
+    with pytest.raises(ValueError, match="cannot be negative"):
+        batches(windows, batch=2, count=1, offset=-1)
+
+
+def test_a_single_pass_accounts_for_where_it_started():
+    windows = list(pack(docs(*([3] * 10)), width=4, eos=EOS))
+    with pytest.raises(ValueError, match="from offset"):
+        batches(windows, batch=2, count=4, repeat=False, offset=len(windows) - 2)

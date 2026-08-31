@@ -683,7 +683,7 @@ class JobQueue:
     def record_adapter(
         self, job: Job, node_id: str, blob: bytes, *,
         rank: int, alpha: int, targets: str, step: int = -1,
-        at: float | None = None,
+        at: float | None = None, kind: str = "adapter",
     ) -> None:
         """Take one stage's LoRA weights.
 
@@ -699,7 +699,7 @@ class JobQueue:
         self.store.put_adapter(
             job.job_id, node_id, blob,
             tensors=0, rank=rank, alpha=alpha, targets=targets, step=step,
-            at=at if at is not None else time.time(),
+            at=at if at is not None else time.time(), kind=kind,
         )
 
     @guarded
@@ -762,7 +762,26 @@ class JobQueue:
             # Incomplete or overlapping. Not a checkpoint, and pretending it is
             # would resume some layers from a point they never reached.
             return -1
-        self.store.put_resume(job.job_id, blob, step, at if at is not None else time.time())
+        when = at if at is not None else time.time()
+        self.store.put_resume(job.job_id, blob, step, when)
+
+        # Adam's moments, best effort. A job whose stages have not all uploaded
+        # them - one crashed between the two writes, or the run predates them -
+        # still freezes a usable adapter checkpoint and resumes from zero
+        # moments, which is what every resume did before this. Refusing the
+        # whole freeze over the optional half would turn a recoverable job into
+        # a failed one to protect a head start.
+        moments = self.store.adapter_shards(job.job_id, "optimizer")
+        if moments:
+            try:
+                merged, _ = merge(moments, job.profile.num_layers)
+            except AdapterError as exc:
+                log.warning(
+                    "optimiser state incomplete; resuming with fresh moments",
+                    job_id=job.job_id, why=str(exc), stages=sorted(moments),
+                )
+            else:
+                self.store.put_resume(job.job_id, merged, step, when, kind="optimizer")
         return step
 
     @guarded
@@ -777,11 +796,22 @@ class JobQueue:
             self.store.clear_adapters(job.job_id)
 
     @guarded
-    def resume_checkpoint(self, job: Job) -> tuple[bytes, int]:
-        """The frozen checkpoint this job resumes from."""
-        got = self.store.get_resume(job.job_id) if self.store else None
+    def resume_checkpoint(
+        self, job: Job, kind: str = "adapter"
+    ) -> tuple[bytes, int]:
+        """The frozen checkpoint this job resumes from.
+
+        `optimizer` may legitimately be absent where `adapter` is not: a job
+        checkpointed before moments were kept, or a stage that crashed between
+        writing the two. Resuming without them is what every resume did until
+        now, so it is a 404 the worker treats as "start Adam at zero" rather
+        than a failure.
+        """
+        got = self.store.get_resume(job.job_id, kind) if self.store else None
         if got is None:
-            raise AdapterError(f"job {job.job_id} has no checkpoint to resume from")
+            raise AdapterError(
+                f"job {job.job_id} has no {kind} checkpoint to resume from"
+            )
         return got
 
     @guarded

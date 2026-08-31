@@ -598,13 +598,32 @@ all of them from the checkpoint. D13's warm standby, with its shard already
 paged in and the client replaying cached activations into it, would restart only
 the missing stage. That is a real improvement and it is not built.
 
-**The checkpoint carries LoRA weights, not optimiser state.** Adam's first and
-second moments are left behind, so a resumed run's trajectory differs slightly
-from an uninterrupted one while they rebuild. Measured on SmolLM2-135M at nf4:
-three steps after a resume the loss was 1.941 against 1.899 for the run that was
-never interrupted. The weights are what a student downloads, and keeping the
-optimiser out of that file keeps the artefact clean; a separate state file is
-the obvious fix and is not built either.
+**The checkpoint carries optimiser state, in a second file (#23).** It used to
+carry LoRA weights alone, so Adam's moments were left behind and a resumed run's
+trajectory differed from an uninterrupted one while they rebuilt: measured on
+SmolLM2-135M at nf4, three steps after a resume the loss was 1.941 against 1.899
+for the run that was never interrupted.
+
+A second file rather than more keys in the first, because the adapter is the
+artefact and PEFT's key convention is what makes it loadable by anyone who was
+not us - optimiser tensors in it would be carried into what a student downloads.
+The moments are keyed by module path, like the adapter's, so a replacement
+machine that now holds layers 20 to 30 reads exactly its own; an index into the
+previous run's parameter list would mean nothing to it. The step count travels
+with them, because Adam's bias correction depends on it and restoring moments
+without it corrects by the wrong amount.
+
+Best effort throughout: a job checkpointed before this existed, or a stage that
+died between the two writes, still resumes from the right weights and simply
+starts Adam at zero. Refusing the whole recovery over the optional half would
+turn a recoverable job into a failed one to protect a head start.
+
+**The corpus resumes where it stopped (#23).** The training loop indexes by its
+own step, which is 0 on a replacement machine however far the job had got, so
+the position is baked into the batches at build time. Without it a job recovered
+at step 400 retrained the first 400 steps' data - not a resume, an epoch nobody
+asked for. Invisible against the hardcoded corpus, which is why it survived
+until there was a real one.
 
 **Checkpointing costs a write every 20 steps** on each stage. That interval is a
 trade rather than a measurement: longer and a lost machine costs more, shorter

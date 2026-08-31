@@ -790,11 +790,24 @@ fn launch_trainer(
     if a.resume_step >= 0 {
         let resume = home().join("adapters").join(format!("{}-resume.safetensors", a.job_id));
         let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
-        match c.fetch_adapter(&a.job_id, &resume) {
+        match c.fetch_adapter(&a.job_id, &resume, "adapter") {
             Ok(bytes) => {
                 println!("  resuming from step {} ({bytes} bytes)", a.resume_step);
                 cmd.arg("--adapter-in").arg(&resume);
                 cmd.arg("--start-step").arg(a.resume_step.to_string());
+                // Best effort, and a 404 is ordinary: a job checkpointed before
+                // moments were kept has none. Resuming without them is correct,
+                // just slower to settle.
+                let optim = home()
+                    .join("adapters")
+                    .join(format!("{}-resume.optim.safetensors", a.job_id));
+                match c.fetch_adapter(&a.job_id, &optim, "optimizer") {
+                    Ok(n) => {
+                        println!("  optimiser state restored ({n} bytes)");
+                        cmd.arg("--optimizer-in").arg(&optim);
+                    }
+                    Err(e) => println!("  no optimiser state; Adam restarts from zero ({e})"),
+                }
             }
             // Starting from scratch is a worse outcome than resuming and a much
             // better one than not running, so this is a warning, not a failure.
@@ -878,18 +891,36 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
         .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","))
         .unwrap_or_else(|| "q_proj,v_proj".to_string());
     let step = v["step"].as_i64().unwrap_or(-1);
-    match client::Client::new(base, node_id, tier, DATA_PORT).and_then(|c| {
-        c.upload_adapter(
-            job_id,
-            &path,
-            v["rank"].as_u64().unwrap_or(8) as u32,
-            v["alpha"].as_u64().unwrap_or(16) as u32,
-            &targets,
-            step,
-        )
-    }) {
+    let shard = |kind| client::Shard {
+        rank: v["rank"].as_u64().unwrap_or(8) as u32,
+        alpha: v["alpha"].as_u64().unwrap_or(16) as u32,
+        targets: targets.clone(),
+        step,
+        kind,
+    };
+    match client::Client::new(base, node_id, tier, DATA_PORT)
+        .and_then(|c| c.upload_adapter(job_id, &path, &shard("adapter")))
+    {
         Ok(what) => println!("  adapter uploaded at step {step} ({what})"),
         Err(e) => error!("  ADAPTER NOT UPLOADED: {e}"),
+    }
+
+    // Adam's moments, beside the adapter and never inside it. A warning rather
+    // than an error: without them a recovery still resumes from the right
+    // weights and the right data position, it just restarts the optimiser at
+    // zero - which is what every recovery did until now.
+    if v["optimizer_tensors"].as_u64().unwrap_or(0) > 0 {
+        // The name the trainer writes: the adapter's stem plus `.optim`.
+        let optim = path.with_file_name(format!(
+            "{}.optim.safetensors",
+            path.file_stem().and_then(|s| s.to_str()).unwrap_or("adapter")
+        ));
+        match client::Client::new(base, node_id, tier, DATA_PORT)
+            .and_then(|c| c.upload_adapter(job_id, &optim, &shard("optimizer")))
+        {
+            Ok(_) => println!("  optimiser state uploaded at step {step}"),
+            Err(e) => warn!("  optimiser state not uploaded, a resume will restart Adam: {e}"),
+        }
     }
 }
 
