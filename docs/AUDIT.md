@@ -342,18 +342,28 @@ behind a proxy has to be able to train.
 
 ## 11. Dead weight
 
-Zero production callers: `daemon/execution/checkpoint.py`, `execution/sandbox.py`,
-`models/registry.py`, `scheduler/fault.py` (kept alive only by its own test).
+**Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,
+`models/registry.py` and `scheduler/fault.py` are deleted - 270 lines with zero
+production callers, the last kept alive only by its own test.
 
-`daemon/accounting/ledger.py` computes `gpu_seconds * price_per_gpu_second`, **exactly what D14
-rejects**, and is still served live at `GET /credits`. Two credit systems in two different units
-in one process.
+**The two credit systems are still two, and now say so.** `accounting/ledger.py`
+computes `gpu_seconds * price_per_gpu_second`, which D14 rejects for training,
+and it is *not* dead: it serves the live inference surface, which 444 tests
+cover. Deleting it would be a far larger change than consolidation needs.
 
-`daemon/cli.py` is 1419 lines and makes **zero** `/api/v1` calls - there is no command-line path
-to the training system at all.
+What consolidation actually needs is that the two cannot be confused, so both
+responses now carry `unit` and `surface`, `/credits` carries
+`superseded_by: /api/v1/credits`, and the CLI says which one it is reading. A
+number that means one thing and reads like another is worse than a missing one.
 
-`docs/reference/API.md` documents 56 inference endpoints and none of the 22 the worker and
-dashboard actually use.
+**The CLI reaches the training surface.** It was 1419 lines making zero
+`/api/v1` calls. `dscp jobs`, `dscp job <id>`, `dscp workers` and
+`dscp pool-credits` now do, and `dscp job` draws the training and held-out
+curves side by side - which is the comparison that says whether a fine-tune
+worked.
+
+`docs/reference/API.md` leads with `/api/v1` and files the 56 inference
+endpoints under a heading that says they are superseded.
 
 ## 12. Test coverage is lopsided
 

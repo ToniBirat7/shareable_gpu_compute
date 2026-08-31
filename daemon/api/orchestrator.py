@@ -572,6 +572,11 @@ def credits() -> dict[str, Any]:
     """
     rows = _jobs.balances()
     return {
+        # Stated because the process serves a second, older credit system at
+        # `/credits` in GPU-seconds. Two quantities in two units, and a client
+        # holding one should be able to tell which.
+        "unit": "flops",
+        "surface": "training",
         "nodes": len(rows),
         # Summed from the entries, not from the rows above: those are rounded for
         # reading, and summing them produced a net of 1e-06 on a ledger that

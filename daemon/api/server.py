@@ -2878,12 +2878,35 @@ def create_app() -> FastAPI:
 
     @app.get("/credits")
     async def credits(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+        """Inference credit, in **GPU-seconds**. Not the training ledger.
+
+        There are two credit systems in this process and they are in different
+        units, which is a thing to state rather than leave to be discovered.
+        This one meters `gpu_seconds * price_per_gpu_second` for the inference
+        surface, and **D14 explicitly rejects that** as a basis for training:
+        a node that joins a pipeline group and leaves mid-step has negative
+        value, and per-second accrual pays exactly that behaviour.
+
+        `GET /api/v1/credits` is the training ledger, metered in FLOPs of
+        finished work, and it is the authority for anything a pool owes.
+        """
         return {
             "node_id": cfg.node_id,
             "total_credits": get_total_credits(cfg.db_path),
             "price_per_gpu_second": _state.price_per_gpu_second,
             "statement": get_credit_statement(cfg.db_path),
             "by_caller": get_credits_by_caller(cfg.db_path),
+            # Said in the payload, not only in the docs. A client that reads
+            # this number and a client that reads /api/v1/credits are holding
+            # quantities in different units, and nothing in either response
+            # used to say so.
+            "unit": "gpu_seconds",
+            "surface": "inference",
+            "superseded_by": "/api/v1/credits",
+            "note": (
+                "Inference-era accrual, in GPU-seconds. D14 meters training in "
+                "FLOPs of finished work; see /api/v1/credits."
+            ),
         }
 
     @app.post("/inference", response_model=InferenceResponse)

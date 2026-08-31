@@ -131,14 +131,112 @@ def _config(args: argparse.Namespace) -> None:
         print(f"{key:<30} {val}")
 
 
+# ───────────────────────── the training surface ─────────────────────────
+#
+# This file was 1419 lines and made **zero** `/api/v1` calls: there was no
+# command-line path to the training system at all, only to the superseded
+# inference one. These are the three questions an operator actually has.
+
+
+def _api(args: argparse.Namespace) -> str:
+    return f"{_base(args)}/api/v1"
+
+
+def _get(url: str) -> Any:
+    try:
+        return httpx.get(url, timeout=_TIMEOUT).raise_for_status().json()
+    except Exception as exc:
+        _die(str(exc))
+
+
+def _jobs(args: argparse.Namespace) -> None:
+    data = _get(f"{_api(args)}/jobs")
+    jobs = data.get("jobs") or []
+    if not jobs:
+        print("no jobs")
+        return
+    print(f"{'job':<14}{'state':<11}{'model':<24}{'steps':>7}  reason")
+    for j in jobs:
+        stages = j.get("progress", {}).get("stages") or []
+        step = max((s.get("step", -1) for s in stages), default=-1)
+        print(
+            f"{j['job_id']:<14}{j['state']:<11}{j['model_name'][:23]:<24}"
+            f"{max(step, 0):>7}  {j.get('reason', '')[:40]}"
+        )
+
+
+def _job(args: argparse.Namespace) -> None:
+    j = _get(f"{_api(args)}/jobs/{args.job_id}")
+    print(f"job       : {j['job_id']}  ({j['state']})")
+    print(f"model     : {j['model_name']}  {j['layers']} layers")
+    print(f"reason    : {j.get('reason', '')}")
+    print(f"data      : {(j.get('dataset') or {}).get('source', 'smoke-corpus')}"
+          f"   privacy {j.get('dataset_privacy')}  tier1_only {j.get('tier1_only')}")
+    print(f"memory    : recompute {j.get('recompute')}  loss_chunk {j.get('loss_chunk')}")
+    if j.get("restarts"):
+        print(f"restarts  : {j['restarts']}  (resume step {j.get('resume_step')})")
+    for w in j.get("warnings") or []:
+        print(f"  warning : {w}")
+    stages = j.get("progress", {}).get("stages") or []
+    if stages:
+        print(f"\nstages ({len(stages)}):")
+        for st in stages:
+            print(f"  {st['node_id']:<20} g{st['group']} s{st['stage']}  "
+                  f"{st['state']:<10} step {st.get('step', -1):>5}  "
+                  f"{st.get('vram_mb', 0):.0f} MB")
+    # Both curves, because the only reason to have both is to compare them: a
+    # training loss falling while the held-out one flattens is memorisation.
+    losses = j.get("progress", {}).get("losses") or {}
+    evals = j.get("progress", {}).get("eval_losses") or {}
+    for gid in sorted(losses):
+        pts = losses[gid].get("points") or []
+        ev = {p["step"]: p["loss"] for p in (evals.get(gid) or {}).get("points", [])}
+        if not pts:
+            continue
+        print(f"\nloss, group {gid}:")
+        for pt in pts[-8:]:
+            held = f"   held-out {ev[pt['step']]:.4f}" if pt["step"] in ev else ""
+            print(f"  step {pt['step']:>5}  {pt['loss']:.6f}{held}")
+
+
+def _workers(args: argparse.Namespace) -> None:
+    data = _get(f"{_api(args)}/workers")
+    rows = data.get("workers") or []
+    if not rows:
+        print("no workers registered")
+        return
+    print(f"{'node':<22}{'tier':>5}{'health':>11}{'vram free':>11}  gpu")
+    for w in rows:
+        print(f"{w['node_id']:<22}{w['tier']:>5}{w['health']:>11}"
+              f"{w['vram_free_gb']:>9.1f} GB  {w.get('gpu_name', '')}")
+
+
+def _pool_credits(args: argparse.Namespace) -> None:
+    """The training ledger. D14 meters FLOPs of finished work, not attachment time."""
+    data = _get(f"{_api(args)}/credits")
+    print(f"unit      : {data.get('unit', 'flops')}   surface: {data.get('surface')}")
+    print(f"nodes     : {data['nodes']}")
+    print(f"net       : {data['net']:.9f}")
+    rows = data.get("balances") or []
+    if rows:
+        print(f"\n{'node':<22}{'balance':>14}{'verified':>14}")
+        for r in rows:
+            print(f"{str(r['node_id']):<22}{r['balance']:>14.6f}"
+                  f"{r.get('verified_credits', 0):>14.6f}")
+
+
 def _credits(args: argparse.Namespace) -> None:
     try:
         data = httpx.get(f"{_base(args)}/credits", timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
         _die(str(exc))
     print(f"node_id   : {data['node_id']}")
-    print(f"total     : {data['total_credits']:.6f} DSCP")
+    print(f"total     : {data['total_credits']:.6f} DSCP  (GPU-seconds)")
     print(f"rate      : {data['price_per_gpu_second']:.4f} DSCP/GPU-sec")
+    # There are two credit systems in this process, in different units. Saying
+    # which one this is costs a line and stops a number being read as the other.
+    print("surface   : inference, superseded. D14 meters training in FLOPs of")
+    print("            finished work - see `dscp pool-credits`.")
     callers = data.get("by_caller") or []
     if callers:
         print(f"\nby caller ({len(callers)}):")
@@ -1257,7 +1355,13 @@ def main() -> None:
     p_peers_list.add_argument("--sort", default=None, choices=["routing_score", "vram", "latency"], help="Sort order (default: routing_score desc)")
     sub.add_parser("metrics", help="Show GPU utilization, VRAM, credits")
     sub.add_parser("models", help="List supported models and load status")
-    sub.add_parser("credits", help="Show earned DSCP credits and ledger statement")
+    sub.add_parser("credits",
+                   help="Inference credit in GPU-seconds (superseded; see pool-credits)")
+    sub.add_parser("jobs", help="Training jobs on /api/v1")
+    p_job = sub.add_parser("job", help="One training job, its stages and its loss curves")
+    p_job.add_argument("job_id")
+    sub.add_parser("workers", help="Workers registered with the orchestrator")
+    sub.add_parser("pool-credits", help="Training credit in FLOPs of finished work (D14)")
     sub.add_parser("config", help="Show running node configuration")
     sub.add_parser("node-stop", help="Gracefully stop the running daemon")
 
@@ -1395,6 +1499,10 @@ def main() -> None:
         "metrics": _metrics,
         "models": _models,
         "credits": _credits,
+        "jobs": _jobs,
+        "job": _job,
+        "workers": _workers,
+        "pool-credits": _pool_credits,
         "config": _config,
         "config-set": _config_set,
         "node-stop": _node_stop,
