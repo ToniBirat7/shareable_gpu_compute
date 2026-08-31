@@ -11,6 +11,7 @@ what it rejected and why.
 | If you want to | Read, in order |
 |---|---|
 | Pick up where the last session stopped | [`RESUME.md`](RESUME.md) |
+| Know what is next and what is blocked on a decision | [`ROADMAP.md`](ROADMAP.md) |
 | Know what is missing before relying on it | [`AUDIT.md`](AUDIT.md) |
 | Understand the project at all | [`../README.md`](../README.md), then [`DECISIONS.md`](DECISIONS.md) |
 | Change anything | [`DECISIONS.md`](DECISIONS.md), then the design doc for the area |
@@ -81,6 +82,7 @@ revision.** That is the point of running them before building.
 | Document | Answers |
 |---|---|
 | [`DECISIONS.md`](DECISIONS.md) | The 19 locked decisions, what each rejected, and which spike revised it |
+| [`ROADMAP.md`](ROADMAP.md) | The five milestones in dependency order, and the four decisions blocking them |
 
 ### `design/` - what we are building
 

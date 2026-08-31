@@ -1,12 +1,34 @@
-# Where we stopped: 2026-08-26
+# Where we stopped: 2026-08-30
 
-Read [`spikes/GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) first - it is the evidence behind all of this.
+Read [`ROADMAP.md`](ROADMAP.md) for what is next and what is blocked on a decision.
+Read [`spikes/GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) for the evidence behind the run below.
 
 ## One sentence
 
-**The three-node pipeline ran.** Qwen3-4B across all three GPUs with four micro-batches, a merged
-adapter at the end, and it took three planner fixes to get there: training memory, position costs,
-and reachability.
+**The three-node pipeline ran, and v0.2.0 closed around it.** Qwen3-4B across all three GPUs, and
+then the work that makes it survivable: recovery, cancellation, restart, logging, a health check
+that can fail, a frame checksum, a lock, and tests for the trainer.
+
+## Since 2026-08-26
+
+Ten issues closed. In the order they landed:
+
+| | |
+|---|---|
+| #9, #11 | recovery fires for reported errors; the Docker entry point starts the orchestrator |
+| #13 | a job can be cancelled, and the stop reaches a stage that is training |
+| #15 | structured logging, a `dscp.audit` channel, `/api/v1/health` that answers 503, `/api/v1/metrics` |
+| #17 | CRC-32 in the frame header; keepalive and `TCP_USER_TIMEOUT` instead of a socket timeout |
+| #18 | one reentrant lock across the registry, queue and dispatcher; the upload caps while reading |
+| #40 | `worker/` in the test image, 25 trainer tests, both lifespans exercised, `verify.sh` |
+
+**Verify with one command:** `./scripts/ops/verify.sh` - ruff, mypy, both test images, cargo
+build/test/clippy, tsc. 1137 tests in the fast image, 1166 with a CPU torch, 3 in Rust.
+
+**One thing to know before the next run.** #17 changed the wire format (`!QB` to `!QBI`). An old
+stage talking to a new one fails as `FrameTooLarge`, not as a version mismatch, so the pool has to
+be redeployed as a unit: `scripts/ops/deploy.sh` moves the binary, the trainer and `daemon/`
+together, and that is now load-bearing rather than tidiness.
 
 ## What ran
 
@@ -56,19 +78,31 @@ constraint on a deployment is the number of anchors, not the total VRAM.
 
 ## Open, in the order they matter
 
-1. **Three stages**, which needs node-a's GPU free.
-2. **Selective (MLP-only) recomputation.** Whole-block gradient checkpointing is built and
-   measured: 2281 MB saved for 33% more time. The `7*intermediate` term is 82% of the stored
-   activation and lives in the MLP, so recomputing only that should recover most of the memory
-   for a fraction of the time.
-3. **The activation coefficients are fitted to one architecture.** A differently shaped block
-   will be mis-sized, and the failure is an OOM the planner did not predict.
-4. **The planner does not model reachability, host RAM, or disk.** An unreachable pair reads as
-   unmeasured and unmeasured is treated as free.
-5. **Nothing verifies arithmetic.** D14 settles on group corroboration, which is agreement, not
-   correctness. Real verification needs the same micro-batch computed twice.
-6. `POST /shard` still has no callers. D8's relay is specified and unbuilt. The repo is private,
-   so the one-line installer 404s; `DSCP_DIST=<dir>` is the working route.
+Full reasoning and the dependency graph are in [`ROADMAP.md`](ROADMAP.md). In short:
+
+**Four decisions are waiting on a person**, and three of them block v0.3.0 entirely.
+How the loss sees the labels (#20 - it changes D12's text), where the data comes from (#19), what
+G>1 does until DiLoCo exists (#12 - the last thing holding v0.2.0 open), and whether all-linear
+LoRA becomes the default (#21).
+
+**Three things need no decision and can start now.**
+
+1. **#22, the architecture harness.** Four of fifteen entries in `SUPPORTED_MODEL_TYPES` have ever
+   been run. Two are *silently wrong* rather than crashing - gemma2's logit softcapping and
+   cohere's `logit_scale`, which on Command-R is 0.0625, so the loss temperature is 16x off. They
+   produce a plausible loss curve while not training that model.
+2. **#21, discover LoRA targets by module type** rather than literal attribute name. Fixes the
+   adapter-quality problem and two architectures at once - Phi-3's fused `qkv_proj` and DeepSeek's
+   MLA, which has no `v_proj`. Add a schedule while there: today it is `AdamW(lr)` and nothing
+   else, no warmup, no clipping, no dropout.
+3. **#26, pin `attn_implementation`.** The fitted memory model has no attention-score term, which
+   is what an SDPA kernel that never materialises them looks like. A silent fallback to eager
+   attention makes the planner wrong by a quadratic term.
+
+Still true and still unfixed: the activation coefficients are fitted to one architecture; the
+planner models neither host RAM nor disk; D14 corroborates step counts rather than arithmetic
+(#33); `POST /shard` has no callers and D8's relay is unbuilt (#34); the repo is private so the
+one-line installer 404s and `DSCP_DIST=<dir>` is the working route.
 
 ## Machine state
 
