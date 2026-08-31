@@ -83,6 +83,14 @@ COMPUTE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 2, "nf4": 2,
 # linear in tokens to within half a percent. Attention scores do not appear,
 # which is what a flash/SDPA kernel that never materialises them looks like.
 #
+# That is now enforced rather than assumed. `worker/trainer.py` pins
+# `attn_implementation="sdpa"` on both load paths and refuses to run if the model
+# reports anything else - eager attention materialises the `seq x seq` matrix,
+# nothing below charges for it, and the extra memory is quadratic in sequence
+# length. Before the pin, a transformers release changing its default was enough
+# to invalidate every coefficient here, and the symptom would have been an OOM
+# the planner did not predict.
+#
 # Measured on one architecture. A model whose block is shaped very differently
 # will be mis-sized, and the honest failure is an OOM the planner did not
 # predict, so this is a floor to improve on rather than a constant to trust.

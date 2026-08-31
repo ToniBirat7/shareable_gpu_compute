@@ -257,3 +257,44 @@ def test_the_profiler_sizes_a_layer_within_reach_of_the_real_one(arch):
         f"{real / 1e6:.3f} MB - {ratio:.2f}x. A stage would be placed on a card "
         f"that cannot hold it, or a card that could would be refused."
     )
+
+
+# ───────────────── the kernel the memory model was fitted to ─────────────────
+
+
+def test_every_supported_type_builds_with_the_pinned_attention_kernel(arch):
+    """The planner's coefficients have no attention-score term, which is only
+    true of a kernel that never materialises one. An architecture that cannot
+    run SDPA cannot be sized by this planner, whatever else it can do."""
+    from trainer import ATTENTION_IMPL, pin_attention
+    from transformers import AutoModelForCausalLM
+
+    name, model = arch
+    built = AutoModelForCausalLM.from_config(
+        model.config, attn_implementation=ATTENTION_IMPL
+    )
+    assert pin_attention(built) in (ATTENTION_IMPL, "unknown (transformers does not "
+                                    "report _attn_implementation)"), name
+
+
+def test_an_eager_fallback_is_refused_rather_than_trained_on(arch):
+    """The failure this pin exists for. Eager attention materialises the
+    `seq x seq` score matrix, the planner charges nothing for it, and the result
+    is an OOM at a size the plan called safe - so it has to be an error and not
+    a slower run."""
+    from trainer import pin_attention
+
+    name, model = arch
+    model.config._attn_implementation = "eager"
+    with pytest.raises(SystemExit, match="quadratic in sequence length"):
+        pin_attention(model)
+
+
+def test_a_transformers_that_reports_nothing_says_so_rather_than_claiming_a_check():
+    """Saying "unknown" beats claiming a check that did not happen."""
+    from trainer import pin_attention
+
+    class NoReport:
+        config = type("Cfg", (), {})()
+
+    assert "unknown" in pin_attention(NoReport())

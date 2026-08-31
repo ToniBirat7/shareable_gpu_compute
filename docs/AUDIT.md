@@ -263,6 +263,21 @@ elsewhere"* into *"train without the final norm"*. `find_final_norm` now
 discovers it and raises `EpilogueError` when it cannot, which is what D19 asks
 for.
 
+**The kernel the model rests on is pinned (#26).** The coefficients have no
+attention-score term, which is only true of a kernel that never materialises the
+`seq x seq` matrix - a *default* of SDPA, not a contract, with `transformers`
+declared `>=4.40.0` and no upper bound. `load_stage` now asks for
+`attn_implementation="sdpa"` on both load paths and **checks it got it**,
+refusing to run otherwise, because eager attention costs memory quadratic in
+sequence length that nothing charges for. The harness proves all 15 architectures
+accept it. Not flash-attn: it does not build for sm_120, and node-c is an
+RTX 5070.
+
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` is set by both the supervisor
+and the trainer. Fragmentation rather than exhaustion is what OOMs a card shared
+with somebody else's work - the failure is no free *contiguous* block - and both
+node-a and node-c were shared during the three-GPU run.
+
 **Still open here:** the fitted activation coefficients were measured with
 adapters on q/v alone and all-linear is now the default. The error direction is
 understating a stage, which is the direction that OOMs. Re-fit against a real

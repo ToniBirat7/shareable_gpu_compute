@@ -35,6 +35,7 @@ import argparse
 import contextlib
 import json
 import math
+import os
 import signal
 import socket
 import sys
@@ -265,6 +266,50 @@ def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
 # What the planner's dtype names mean to torch. The planner sizes a job in one
 # of these, and loading a different one makes the plan wrong: the same model is
 # 33 GB at float32 and about 4 GB at nf4.
+# The attention kernel the planner's memory model was fitted against.
+#
+# `profiler.py`'s activation coefficients have **no attention-score term**, which
+# is what a kernel that never materialises the `seq x seq` matrix looks like.
+# That is a property of SDPA's flash and memory-efficient backends, and it is a
+# *default*, not a contract: transformers is pinned `>=4.40.0` with no upper
+# bound, a release could change the default, and a checkpoint's own config can
+# ask for eager attention. Any of those silently reintroduces a term quadratic in
+# sequence length that the planner does not charge for, and the failure is an OOM
+# it did not predict.
+#
+# So it is asked for and then checked, which is D19's rule applied to a
+# dependency rather than to a model.
+#
+# Not flash-attn. It does not build for sm_120 - nvcc segfaults on the FA2
+# backward kernels - and node-c is an RTX 5070, so only unofficial community
+# wheels exist. SDPA's cuDNN flash backend already gives FA-class kernels, which
+# is why the coefficients fit in the first place.
+ATTENTION_IMPL = "sdpa"
+
+def pin_attention(model: Any) -> str:
+    """Check the model really got the kernel the plan was sized against.
+
+    Passing `attn_implementation` is a request. This is the confirmation, and it
+    is the half that matters: a silent fall back to eager attention materialises
+    the score matrix, which the planner charges nothing for.
+    """
+    cfg = getattr(model, "config", None)
+    got = getattr(cfg, "_attn_implementation", None) if cfg is not None else None
+    if got is None:
+        # An older transformers that does not record it. Say so rather than
+        # claim a check that did not happen.
+        return "unknown (transformers does not report _attn_implementation)"
+    if got != ATTENTION_IMPL:
+        raise SystemExit(
+            f"attention kernel is {got!r}, not {ATTENTION_IMPL!r}. The planner sized "
+            f"this stage with no attention-score term, which is only true of a "
+            f"kernel that never materialises one; {got!r} does, and the extra "
+            f"memory is quadratic in sequence length. This stage would OOM at a "
+            f"size the plan called safe."
+        )
+    return got
+
+
 TORCH_DTYPES = {
     "float32": torch.float32,
     "bfloat16": torch.bfloat16,
@@ -375,8 +420,10 @@ def _load_stage_streaming(
 
     torch_dtype = TORCH_DTYPES[dtype]
     cfg = AutoConfig.from_pretrained(model_dir)
+    cfg._attn_implementation = ATTENTION_IMPL
     with init_empty_weights():
-        model = AutoModelForCausalLM.from_config(cfg)
+        model = AutoModelForCausalLM.from_config(cfg, attn_implementation=ATTENTION_IMPL)
+    pin_attention(model)
 
     _, layers = find_decoder_layers(model)
     total = len(layers)
@@ -435,7 +482,7 @@ def load_stage(
         if streamed is not None:
             return streamed
 
-    kwargs: dict[str, Any] = {}
+    kwargs: dict[str, Any] = {"attn_implementation": ATTENTION_IMPL}
     if dtype in QUANTISED:
         # QLoRA (D2). bitsandbytes keeps the base in 4-bit and the adapters in
         # a compute dtype, which is the whole reason an 8B model fits on
@@ -467,6 +514,7 @@ def load_stage(
             kwargs["torch_dtype"] = kwargs.pop("dtype")
         model = AutoModelForCausalLM.from_pretrained(model_dir, **kwargs)
     model.eval()
+    pin_attention(model)
     _, layers = find_decoder_layers(model)
     total = len(layers)
     if not 0 <= start < end <= total:
@@ -676,6 +724,7 @@ def train(args, device: torch.device) -> int:
         total_stages=args.total_stages, layers=[args.layer_start, args.layer_end],
         trainable_params=sum(p.numel() for p in trainable), dtype=args.dtype,
         schedule=[str(o) for o in sched], device=str(device),
+        attention=pin_attention(model), lora_mode=args.lora_mode,
         # Said once here rather than repeated on every step. The orchestrator
         # meters credit in FLOPs (D14) and cannot work these out for itself:
         # batch and microbatch count are the trainer's own arguments.
@@ -898,6 +947,16 @@ def main() -> int:
         raise SystemExit(f"stopped by signal {signum}")
 
     signal.signal(signal.SIGTERM, _asked_to_stop)
+
+    # Set before the first allocation, which is what initialises the caching
+    # allocator. Fragmentation is the real OOM mechanism on a card shared with
+    # somebody else's work - both node-a (Speech-to-Text) and node-c
+    # (`nepali-v5`) were during the three-GPU run - because the failure is not
+    # "no free memory" but "no free *contiguous* block". Expandable segments let
+    # the allocator grow a segment instead of needing a new one.
+    #
+    # `setdefault`, so an operator who has tuned this keeps their setting.
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
     if args.device:
         device = torch.device(args.device)

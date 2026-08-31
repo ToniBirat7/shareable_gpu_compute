@@ -719,6 +719,16 @@ fn launch_trainer(
     }
 
     let mut cmd = Command::new(&py);
+    // Set here rather than only inside the trainer, because the caching
+    // allocator reads this when CUDA initialises and an import can get there
+    // first. Fragmentation, not exhaustion, is what OOMs a card shared with
+    // somebody else's work: the failure is no free *contiguous* block.
+    // `env_remove` is deliberately not called - an operator who exported their
+    // own tuning keeps it, because `env` only sets what we name here and the
+    // child otherwise inherits.
+    if std::env::var_os("PYTORCH_CUDA_ALLOC_CONF").is_none() {
+        cmd.env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True");
+    }
     cmd.arg(&script)
         .arg("--job-id").arg(&a.job_id)
         .arg("--stage-idx").arg(a.stage_index.to_string())
