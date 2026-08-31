@@ -744,6 +744,9 @@ fn launch_trainer(
         cmd.arg("--gradient-checkpointing");
     }
     cmd.arg("--recompute").arg(&a.recompute);
+    if !a.job_secret.is_empty() {
+        cmd.arg("--job-secret").arg(&a.job_secret);
+    }
     if a.loss_chunk > 0 {
         cmd.arg("--loss-chunk").arg(a.loss_chunk.to_string());
     }

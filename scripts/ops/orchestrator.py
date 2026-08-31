@@ -35,7 +35,9 @@ from fastapi.middleware.cors import CORSMiddleware
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import daemon.api.orchestrator as orch  # noqa: E402
+from daemon.api import auth  # noqa: E402
 from daemon.api.orchestrator import router  # noqa: E402
+from daemon.config import get_settings  # noqa: E402
 from daemon.utils.logging import configure  # noqa: E402
 
 # Beside the ledger the inference daemon already keeps, and separate from it:
@@ -47,6 +49,10 @@ DEFAULT_DB = "data/orchestrator.db"
 def create_app(db_path: str | None = DEFAULT_DB) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Before the router serves anything. An orchestrator that came up open
+        # for even a second is one that was open on a shared network.
+        cfg = get_settings()
+        auth.configure(cfg.enrolment_secret, cfg.operator_token)
         orch.start(db_path)
         try:
             yield
@@ -57,6 +63,12 @@ def create_app(db_path: str | None = DEFAULT_DB) -> FastAPI:
     app.include_router(router, prefix="/api/v1", tags=["orchestrator"])
     # The dashboard is a separate origin in development, so without this every
     # fetch from it fails in the browser and nowhere else.
+    # `allow_origins=["*"]` because the dashboard is a separate origin in
+    # development and every fetch from it fails without this. Deliberately
+    # **without** `allow_credentials`: with it, any page a user visits could
+    # drive this orchestrator using their browser's stored credentials. The
+    # dashboard sends its token in a header it sets itself, which CORS with
+    # `*` permits and a cookie would not be.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

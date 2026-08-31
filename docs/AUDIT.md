@@ -359,6 +359,38 @@ avoided it and broken D16's promise that volunteers get used once a job is
 anchored, leaving lab machines idle instead. It disappears when DiLoCo (#31)
 gives the second group something to do.
 
+## 10e. The pool has credentials now (#27)
+
+**Fixed 2026-08-31**, and it is the first issue of v0.4.0 rather than the last of
+v0.3.0 because it is what makes the rest of that milestone mean anything.
+
+Every row of #27's table is closed except the last. Three roles - a shared
+enrolment secret that buys only the right to register, a per-node token bound to
+the `node_id` it was minted for, and an operator token for the dashboard and CLI.
+The binding is the substance: a token stolen from one laptop cannot heartbeat as
+an anchor, forge `ready` events whose `tokens_per_step` multiplies into D14
+credit, or upload over another stage's adapter shard.
+
+Tokens are HMACs rather than rows. The salt is per process, so a restart rotates
+every credential and workers re-register on their own; `DELETE /workers/{id}`
+revokes immediately by bumping that node's epoch.
+
+**The data plane too.** `srv.bind(("0.0.0.0", port))` with no check meant
+whoever reached the port first was the upstream stage. The dialler now proves
+which job and group it belongs to before a tensor is read, using a token derived
+from fields both ends already hold - no extra wire field, no second channel.
+Verified on real sockets: a peer with the wrong secret is refused with *"it is
+not a stage of this job"*.
+
+**Off unless configured, and `/health` reports which.** Turning it on silently
+would lock every existing deployment out of its own orchestrator on upgrade.
+
+**What it does not do, and these are real:** no TLS, so the activation stream is
+authenticated at connect and then in the clear. No quota or rate limit on
+`/api/v1`, so an enrolled node can still monopolise the pool - the one row of
+the table left open. And enrolment is one shared secret, so a worker that leaves
+with it can rejoin until it is rotated.
+
 ## 11. Dead weight
 
 **Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,

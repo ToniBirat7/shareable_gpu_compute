@@ -360,3 +360,82 @@ def test_harden_survives_a_platform_that_refuses_every_option(monkeypatch):
 
     sock = Refuses()
     assert harden(sock) is sock              # no exception; the link still works
+
+
+# ───────────── the data plane was equally open (#27) ─────────────
+
+
+def test_a_stranger_that_reaches_the_port_is_refused(pair):
+    """`srv.bind(("0.0.0.0", port))` with no check meant whoever connected first
+    became the upstream stage, on a network of student laptops."""
+    from daemon.net.wire import NotOurPeer, job_token, recv_hello, send_hello
+
+    ours = job_token("pool-secret", "job1", 0)
+    theirs = job_token("pool-secret", "some-other-job", 0)
+
+    a, b = pair
+    send_hello(a, theirs, "attacker")
+    with pytest.raises(NotOurPeer, match="not a stage of this job"):
+        recv_hello(b, ours)
+
+
+def test_the_right_peer_is_admitted_and_names_itself(pair):
+    from daemon.net.wire import job_token, recv_hello, send_hello
+
+    token = job_token("pool-secret", "job1", 0)
+    a, b = pair
+    send_hello(a, token, "stage0")
+    assert recv_hello(b, token) == "stage0"
+
+
+def test_stages_of_one_group_agree_without_exchanging_anything(pair):
+    """Derived rather than distributed: both ends are handed the same `job_id`
+    and `group_id` in their assignments, so this needs no extra field on the
+    wire and no second channel to leak."""
+    from daemon.net.wire import job_token
+
+    assert job_token("s", "job1", 0) == job_token("s", "job1", 0)
+    # And a different group, or a different job, is a different token.
+    assert job_token("s", "job1", 0) != job_token("s", "job1", 1)
+    assert job_token("s", "job1", 0) != job_token("s", "job2", 0)
+    assert job_token("s", "job1", 0) != job_token("other", "job1", 0)
+
+
+def test_a_peer_that_says_nothing_does_not_hold_the_stage_open(pair):
+    """An unauthenticated socket that never speaks is the same denial the check
+    exists to prevent, arrived at more slowly."""
+    import daemon.net.wire as wire
+
+    assert wire.HANDSHAKE_TIMEOUT_S <= 60
+    a, b = pair
+    was, wire.HANDSHAKE_TIMEOUT_S = wire.HANDSHAKE_TIMEOUT_S, 0.2
+    try:
+        with pytest.raises(wire.NotOurPeer, match="did not complete the handshake"):
+            # Nothing is ever sent on `a`; the deadline is what returns control.
+            wire.recv_hello(b, "whatever")
+    finally:
+        wire.HANDSHAKE_TIMEOUT_S = was
+    assert a
+
+
+def test_a_handshake_that_is_not_a_handshake_is_refused(pair):
+    from daemon.net.wire import KIND_JSON, NotOurPeer, recv_hello, send_frame
+
+    a, b = pair
+    send_frame(a, KIND_JSON, b'{"not": "a token"}')
+    with pytest.raises(NotOurPeer, match="expected a handshake"):
+        recv_hello(b, "token")
+
+
+def test_the_deadline_is_restored_so_a_cold_step_is_not_killed(pair):
+    """The socket has no data deadline by design - a first step on a cold
+    machine outlasts any sane one - so the handshake must put back what it
+    borrowed."""
+    from daemon.net.wire import job_token, recv_hello, send_hello
+
+    token = job_token("s", "j", 0)
+    a, b = pair
+    assert b.gettimeout() is None
+    send_hello(a, token, "stage0")
+    recv_hello(b, token)
+    assert b.gettimeout() is None

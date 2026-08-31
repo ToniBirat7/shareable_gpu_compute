@@ -56,6 +56,7 @@ def main() -> None:
     logger.info("  bootstrap   : %s", cfg.bootstrap_peers or "none (I am bootstrap)")
     logger.info("=" * 60)
 
+    from daemon.api import auth
     from daemon.api import orchestrator as orch
     from daemon.api.server import create_app
 
@@ -68,6 +69,7 @@ def main() -> None:
     # serving 22 endpoints with `_store = None` and no dispatcher, so every
     # adapter upload answered 503 and nothing was ever re-planned or recovered.
     # The artefact a job exists to produce could not be stored.
+    auth.configure(cfg.enrolment_secret, cfg.operator_token)
     orch.start(str(cfg.orchestrator_db))
     logger.info("  orchestrator: %s", cfg.orchestrator_db)
 

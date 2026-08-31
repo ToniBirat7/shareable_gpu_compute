@@ -68,6 +68,16 @@ class Settings(BaseSettings):
     # logs. The file, when set, is always JSON lines whichever this is: it
     # exists to be queried later, not read.
     log_format: Literal["text", "json"] = "text"
+
+    # Security. Both empty means every endpoint is open to anyone who can reach
+    # it, which is a legitimate way to run this on one laptop and is reported by
+    # `/health` rather than assumed. See `daemon/api/auth.py`.
+    #
+    # The enrolment secret is the one thing a person types when installing a
+    # worker; it buys the right to register and be given a token, and nothing
+    # else accepts it. The operator token is for the dashboard and the CLI.
+    enrolment_secret: str = ""
+    operator_token: str = ""
     log_file: Path | None = None
 
     @field_validator("node_id", mode="before")

@@ -58,7 +58,7 @@ from daemon.models.boundary import (  # noqa: E402
     run_layers,
 )
 from daemon.net.channel import Channel  # noqa: E402
-from daemon.net.wire import harden  # noqa: E402
+from daemon.net.wire import harden, job_token, recv_hello, send_hello  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 
 SEED = 1234
@@ -629,7 +629,7 @@ def load_stage(
 # ─────────────────────────── connections ───────────────────────────
 
 
-def listen_once(port: int) -> socket.socket:
+def listen_once(port: int, token: str = "", job_id: str = "") -> socket.socket:
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", port))
@@ -638,11 +638,22 @@ def listen_once(port: int) -> socket.socket:
     conn, addr = srv.accept()
     srv.close()
     harden(conn)
-    note(f"  peer connected from {addr[0]}")
+    # Before a single tensor is read. Without this whoever reached the port
+    # first became the upstream stage - the port is bound to 0.0.0.0 and the
+    # plan was never consulted about who turned up.
+    if token:
+        try:
+            who = recv_hello(conn, token)
+        except Exception:
+            conn.close()
+            raise
+        note(f"  peer connected from {addr[0]} and proved it holds job {job_id}: {who}")
+    else:
+        note(f"  peer connected from {addr[0]} (unauthenticated: no job token)")
     return conn
 
 
-def dial(spec: str) -> socket.socket:
+def dial(spec: str, token: str = "", who: str = "") -> socket.socket:
     """Connect to `host:port`, retrying while the peer finishes loading.
 
     Retrying is not politeness. Stages start at different times and a cold CUDA
@@ -664,6 +675,10 @@ def dial(spec: str) -> socket.socket:
             # gone", which is the distinction this code cannot make itself.
             s.settimeout(None)
             harden(s)
+            # The dialler speaks first, so a listener never has to guess whether
+            # silence is a slow peer or a stranger.
+            if token:
+                send_hello(s, token, who)
             note(f"  connected to {host}:{port}")
             return s
         except OSError as exc:
@@ -672,11 +687,20 @@ def dial(spec: str) -> socket.socket:
     raise SystemExit(f"could not reach {host}:{port} within {DIAL_TIMEOUT_S:.0f}s ({last})")
 
 
-def open_link(listen_port: int | None, dial_spec: str | None) -> Channel | None:
+def open_link(
+    listen_port: int | None, dial_spec: str | None,
+    token: str = "", job_id: str = "", who: str = "",
+) -> Channel | None:
+    """One end of a boundary. Which end is the orchestrator's decision (D9).
+
+    `token` is derived from the job and group both ends already know, so it
+    needs no extra field on the wire. Empty means an unauthenticated pool, which
+    is the same choice the control plane offers and is reported the same way.
+    """
     if listen_port is not None:
-        return Channel(listen_once(listen_port))
+        return Channel(listen_once(listen_port, token, job_id))
     if dial_spec:
-        return Channel(dial(dial_spec))
+        return Channel(dial(dial_spec, token, who))
     return None
 
 
@@ -1106,8 +1130,14 @@ def train(args, device: torch.device) -> int:
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
 
-    up = open_link(args.upstream_listen, args.upstream_dial)
-    down = open_link(args.downstream_listen, args.downstream_dial)
+    token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
+    if not token:
+        note("  data plane is unauthenticated: no --job-secret, so any host that "
+             "reaches the port can be a stage")
+    up = open_link(args.upstream_listen, args.upstream_dial,
+                   token, args.job_id, f"stage{args.stage_idx}")
+    down = open_link(args.downstream_listen, args.downstream_dial,
+                     token, args.job_id, f"stage{args.stage_idx}")
     if not first and up is None:
         raise SystemExit("a stage after the first needs an upstream link")
     if not last and down is None:
@@ -1337,6 +1367,11 @@ def main() -> int:
                          "smoke corpus, which proves the pipeline and teaches nothing.")
     ap.add_argument("--dataset-dir", default=".",
                     help="where uploaded corpora were fetched to")
+    ap.add_argument("--job-secret", default="",
+                    help="the pool secret this job's data-plane token is derived from. "
+                         "Empty leaves the sockets unauthenticated, which is what they "
+                         "were before: whoever reached the port first was the upstream "
+                         "stage.")
     ap.add_argument("--group-id", type=int, default=0,
                     help="this stage's data-parallel group, which decides its shard")
     ap.add_argument("--groups", type=int, default=1)

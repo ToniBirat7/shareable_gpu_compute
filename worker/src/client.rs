@@ -24,6 +24,7 @@
 
 use std::net::{IpAddr, UdpSocket};
 use std::process::Command;
+use std::sync::RwLock;
 use std::thread;
 use std::time::Duration;
 
@@ -137,6 +138,10 @@ pub struct Assignment {
     /// run: 13.2% of a stage's peak for 1.9% more time.
     #[serde(default)]
     pub loss_chunk: u32,
+    /// What both ends of this job's boundaries derive their handshake from.
+    /// Empty on an open pool, which leaves the sockets as they were.
+    #[serde(default)]
+    pub job_secret: String,
     #[serde(default)]
     pub stage_index: u32,
     #[serde(default)]
@@ -293,6 +298,21 @@ pub fn local_address_towards(orchestrator: &str) -> String {
     String::new()
 }
 
+/// The token this worker was given at registration, for the life of the process.
+///
+/// Process-global rather than a field, because `Client` is built fresh at half a
+/// dozen call sites - the poller, the heartbeat thread, each upload - and a
+/// credential held per instance would be minted once and then unavailable to
+/// every other one.
+static TOKEN: RwLock<String> = RwLock::new(String::new());
+
+/// The one thing a person types when installing a worker. Empty means the pool
+/// is open, which is a legitimate way to run this and is the orchestrator's
+/// decision to make, not ours: we send what we have and let it refuse.
+fn enrolment_secret() -> String {
+    std::env::var("DSCP_ENROLMENT_SECRET").unwrap_or_default()
+}
+
 pub struct Client {
     base: String,
     node_id: String,
@@ -316,6 +336,21 @@ impl Client {
         })
     }
 
+    /// Attach whatever credential this request should carry.
+    ///
+    /// The worker token once we have one, the enrolment secret before that -
+    /// and nothing at all on an open pool, which is why every route still works
+    /// against an orchestrator that was never given a secret.
+    fn authed(&self, rb: reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder {
+        let token = TOKEN.read().map(|t| t.clone()).unwrap_or_default();
+        let bearer = if token.is_empty() { enrolment_secret() } else { token };
+        if bearer.is_empty() {
+            rb
+        } else {
+            rb.bearer_auth(bearer)
+        }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}/api/v1{}", self.base, path)
     }
@@ -337,18 +372,30 @@ impl Client {
             port: self.data_port,
             compute_capability: facts.compute_capability,
         };
-        let resp = self
-            .http
-            .post(self.url("/workers/register"))
-            .json(&body)
-            .send()
-            .map_err(|e| format!("register failed: {e}"))?;
+        // Deliberately not `authed`: registration is the one route the
+        // enrolment secret opens, and a stale token from a previous
+        // orchestrator must not be sent in its place.
+        let mut rb = self.http.post(self.url("/workers/register")).json(&body);
+        let secret = enrolment_secret();
+        if !secret.is_empty() {
+            rb = rb.bearer_auth(secret);
+        }
+        let resp = rb.send().map_err(|e| format!("register failed: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!(
                 "register rejected with {}: {}",
                 resp.status(),
                 resp.text().unwrap_or_default()
             ));
+        }
+        // The credential for every other route. An open pool returns none, and
+        // an empty token means `authed` sends nothing - which is correct there.
+        if let Ok(v) = resp.json::<serde_json::Value>() {
+            if let Some(t) = v.get("token").and_then(|t| t.as_str()) {
+                if let Ok(mut slot) = TOKEN.write() {
+                    *slot = t.to_string();
+                }
+            }
         }
         Ok(())
     }
@@ -361,15 +408,15 @@ impl Client {
             vram_free_gb: Some(facts.vram_free_gb),
             yielded,
         };
-        let resp = self
-            .http
-            .post(self.url("/workers/heartbeat"))
+        let resp = self.authed(self.http.post(self.url("/workers/heartbeat")))
             .json(&body)
             .send()
             .map_err(|e| format!("heartbeat failed: {e}"))?;
-        // 409 means the orchestrator restarted and has forgotten us. Say so, so
-        // the caller can register again rather than heartbeat into a void.
-        if resp.status().as_u16() == 409 {
+        // 409 means the orchestrator restarted and has forgotten us; 401 means
+        // it no longer accepts our token, which a restart also causes because
+        // the signing salt is per process. Both say the same thing: register
+        // again rather than heartbeat into a void.
+        if matches!(resp.status().as_u16(), 401 | 409) {
             return Err("unregistered".into());
         }
         if !resp.status().is_success() {
@@ -379,12 +426,10 @@ impl Client {
     }
 
     pub fn assignment(&self) -> Result<Option<Assignment>, String> {
-        let resp = self
-            .http
-            .get(self.url(&format!("/workers/{}/assignment", self.node_id)))
+        let resp = self.authed(self.http.get(self.url(&format!("/workers/{}/assignment", self.node_id))))
             .send()
             .map_err(|e| format!("assignment poll failed: {e}"))?;
-        if resp.status().as_u16() == 409 {
+        if matches!(resp.status().as_u16(), 401 | 409) {
             return Err("unregistered".into());
         }
         if !resp.status().is_success() {
@@ -420,9 +465,7 @@ impl Client {
             return Ok(String::new());
         }
         let body = ProgressBody { node_id: &self.node_id, events };
-        let resp = self
-            .http
-            .post(self.url(&format!("/jobs/{job_id}/progress")))
+        let resp = self.authed(self.http.post(self.url(&format!("/jobs/{job_id}/progress"))))
             .json(&body)
             .send()
             .map_err(|e| format!("progress report failed: {e}"))?;
@@ -462,9 +505,7 @@ impl Client {
         let blob = std::fs::read(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let bytes = blob.len();
-        let resp = self
-            .http
-            .post(self.url(&format!("/jobs/{job_id}/adapter")))
+        let resp = self.authed(self.http.post(self.url(&format!("/jobs/{job_id}/adapter"))))
             .query(&[
                 ("node_id", self.node_id.as_str()),
                 ("rank", &shard.rank.to_string()),
@@ -532,9 +573,7 @@ impl Client {
         if let Ok(meta) = std::fs::metadata(into) {
             return Ok(meta.len());
         }
-        let resp = self
-            .http
-            .get(self.url(&format!("/datasets/{dataset_id}")))
+        let resp = self.authed(self.http.get(self.url(&format!("/datasets/{dataset_id}"))))
             .timeout(Duration::from_secs(600))
             .send()
             .map_err(|e| format!("dataset fetch failed: {e}"))?;

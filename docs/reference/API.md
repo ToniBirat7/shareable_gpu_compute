@@ -450,3 +450,54 @@ Nothing in the training system calls any of it. `docs/AUDIT.md` has the full acc
 - Row 3: InferenceStats (SWR 10s → /inference/stats; avg/p50/p95 bars; spot-check pass rate bar; by-model breakdown)
 
 
+
+
+## Authentication (#27)
+
+**Off unless a secret is set, and `/health` says which.** A pool that has not been given one keeps
+working, because turning this on silently would lock every existing deployment out of its own
+orchestrator on upgrade.
+
+    DSCP_ENROLMENT_SECRET=...    the one thing a person types when installing a worker
+    DSCP_OPERATOR_TOKEN=...      for the dashboard and the CLI
+
+Three roles, because there are three kinds of caller:
+
+| | credential | may |
+|---|---|---|
+| enrolment | the shared secret | `POST /workers/register`, and **nothing else** |
+| a worker | the token that register returns | heartbeat, its own assignment, its own progress and adapter, fetch a corpus or a checkpoint |
+| an operator | the operator token | submit, cancel, evict, download the artefact, upload a corpus, tick |
+
+A worker token is **bound to the `node_id` it was minted for**, and that binding is the point: a
+token stolen from one laptop cannot heartbeat as an anchor, report progress on another machine's
+stages, or upload over its adapter - all of which are the same request with a different name in
+it. Those answer **403**, not 401, because the caller is authenticated and simply is not that node.
+
+Tokens are HMACs, not rows: a pool of laptops re-registers constantly, and a table of live
+credentials is state to keep, restore and expire. The signing salt is random per process, so an
+orchestrator restart rotates every credential - which sounds harsh and is not, because workers
+already re-register when told they are unknown. `DELETE /workers/{id}` revokes immediately by
+bumping that node's epoch.
+
+### The data plane
+
+`srv.bind(("0.0.0.0", port))` with no check meant **whoever reached 47600 first was the upstream
+stage**. Now the dialler sends a handshake naming a token derived from the job and group both ends
+already have, and the listener refuses anything else before reading a single tensor.
+
+Derived rather than distributed: every stage of a group is handed the same `job_id` and
+`group_id`, and both ends of a boundary are in the same group, so this needs no extra field on the
+wire and no second channel to leak. The value it is derived from arrives on the assignment, which
+a worker only receives after proving which node it is.
+
+It authenticates **the connection, not the tensors on it**. A peer that passes can still send
+whatever it likes - that is what the frame checksum (#17) and safetensors-over-pickle are for.
+
+### What this does not do
+
+No TLS: the activation stream is authenticated at connect and then in the clear, so anyone who can
+observe the network can read it. No rate limiting or quota on `/api/v1`, so an enrolled node can
+still monopolise the pool - the last row of the issue's table, and the one this does not close.
+Enrolment is a single shared secret, so a worker that leaves with it can rejoin until it is
+rotated.

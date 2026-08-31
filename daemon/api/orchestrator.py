@@ -34,6 +34,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from daemon.api import auth
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.profiler import ProfileError, profile_config
@@ -69,6 +70,8 @@ def reset_state(db_path: str | None = None) -> None:
     if _store is not None:
         _store.close()
     _registry = WorkerRegistry()
+    # Every token was minted for workers this orchestrator no longer knows.
+    auth.reset()
     _store = Store(db_path) if db_path else None
     _jobs = JobQueue(_registry, _store)
     _dispatcher = Dispatcher(_registry, _jobs)
@@ -200,7 +203,16 @@ class SubmitBody(BaseModel):
 
 
 @router.post("/workers/register")
-def register_worker(body: RegisterBody) -> dict[str, Any]:
+def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
+    """Join the pool, and be given the token every other route wants.
+
+    The one place the enrolment secret is accepted. Without this a host on the
+    LAN could register as a Tier 1 anchor and be planned into pipelines, which
+    means receiving other students' activations - the reconstruction risk D12
+    exists to bound - or re-register a known `node_id` to overwrite the `host`
+    and `port` peers are told to dial, which is a MITM on the activation stream.
+    """
+    auth.require_enrolment(request)
     try:
         report = WorkerReport(
             node_id=body.node_id, tier=body.tier, vram_free_gb=body.vram_free_gb,
@@ -212,11 +224,15 @@ def register_worker(body: RegisterBody) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _registry.register(report)
-    return {"node_id": report.node_id, "tier": report.tier, "registered": True}
+    return {
+        # The credential for every other route, bound to this node. Minted here
+        # rather than stored, so there is no table to keep, restore or expire.
+        "token": auth.mint(body.node_id),"node_id": report.node_id, "tier": report.tier, "registered": True}
 
 
 @router.post("/workers/heartbeat")
-def worker_heartbeat(body: HeartbeatBody) -> dict[str, Any]:
+def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
+    auth.verify_worker(request, body.node_id)
     try:
         if body.yielded is not None:
             _registry.set_yielded(body.node_id, body.yielded)
@@ -234,7 +250,11 @@ def worker_heartbeat(body: HeartbeatBody) -> dict[str, Any]:
 
 
 @router.post("/workers/link")
-def record_link(body: LinkBody) -> dict[str, Any]:
+def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
+    # Bound to `src`: a fabricated measurement feeds `_order_by_link` and
+    # `_link_owners` directly, so a node that could report links it is not an
+    # end of could steer the solver's whole topology.
+    auth.verify_worker(request, body.src)
     _registry.record_link(body.src, body.dst, body.mb_s)
     return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s}
 
@@ -273,7 +293,8 @@ def list_workers() -> dict[str, Any]:
 
 
 @router.get("/workers/{node_id}/assignment")
-def worker_assignment(node_id: str) -> dict[str, Any]:
+def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
+    auth.verify_worker(request, node_id)
     """What this worker should run, if anything.
 
     Polled rather than pushed: a worker knows when it is ready to ask, and the
@@ -336,12 +357,21 @@ def worker_assignment(node_id: str) -> dict[str, Any]:
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,
+        # What both ends of this job's boundaries derive their handshake from.
+        # Sent only to a worker that has already proved which node it is, and
+        # only for a stage it actually holds - which is what the check above
+        # this line establishes. Empty on an open pool.
+        "job_secret": auth.data_plane_secret(),
     }
 
 
 @router.delete("/workers/{node_id}")
-def drop_worker(node_id: str) -> dict[str, Any]:
+def drop_worker(node_id: str, request: Request) -> dict[str, Any]:
+    auth.require_operator(request)
     _registry.drop(node_id)
+    # And its credentials with it. Dropping a node that keeps a working token
+    # is an eviction it can undo by carrying on as if nothing happened.
+    auth.revoke(node_id)
     return {"node_id": node_id, "dropped": True}
 
 
@@ -415,7 +445,8 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
 
 
 @router.post("/jobs")
-def submit_job(body: SubmitBody) -> dict[str, Any]:
+def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
+    auth.require_operator(request)
     try:
         profile = profile_config(
             body.config, name=body.model_name, dtype=body.dtype, seq_len=body.seq_len
@@ -462,7 +493,8 @@ def submit_job(body: SubmitBody) -> dict[str, Any]:
 
 
 @router.delete("/jobs/{job_id}")
-def cancel_job(job_id: str, reason: str = "") -> dict[str, Any]:
+def cancel_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any]:
+    auth.require_operator(request)
     """Stop a job. Idempotent, and it settles what was already earned.
 
     The workers are not told directly. A stage that is training is not polling
@@ -489,7 +521,10 @@ def cancel_job(job_id: str, reason: str = "") -> dict[str, Any]:
 
 
 @router.post("/jobs/{job_id}/progress")
-def report_progress(job_id: str, body: ProgressBody) -> dict[str, Any]:
+def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[str, Any]:
+    # Bound, because a `ready` event's `tokens_per_step` multiplies straight
+    # into D14 credit: forging progress for another node is forging its pay.
+    auth.verify_worker(request, body.node_id)
     """A worker forwards what its trainer said.
 
     The reporter is identified by `node_id` and checked against the plan, not
@@ -623,7 +658,8 @@ def dispatcher_status() -> dict[str, Any]:
 
 
 @router.post("/dispatcher/tick")
-def dispatcher_tick() -> dict[str, Any]:
+def dispatcher_tick(request: Request) -> dict[str, Any]:
+    auth.require_operator(request)
     """Run one pass now. For operators and for tests; the loop runs anyway."""
     r = _dispatcher.tick()
     return {
@@ -693,6 +729,9 @@ async def upload_adapter(
     Raw rather than multipart because the client is a small Rust supervisor and
     a file upload here is one file with no fields around it.
     """
+    # Bound to the `node_id` in the query: uploading over another stage's shard
+    # is how a merged adapter comes out as somebody else's weights.
+    auth.verify_worker(request, node_id)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -727,7 +766,10 @@ async def upload_adapter(
 
 
 @router.get("/jobs/{job_id}/adapter")
-def download_adapter(job_id: str) -> Response:
+def download_adapter(job_id: str, request: Request) -> Response:
+    # The artefact. D2 says the submitter owns these weights, and until now
+    # anyone who could reach the port could take them.
+    auth.require_operator(request)
     """The finished adapter, or a refusal that says what is missing.
 
     409 rather than a partial file. A merged adapter with a hole in it loads
@@ -752,8 +794,13 @@ def download_adapter(job_id: str) -> Response:
 
 @router.get("/jobs/{job_id}/resume")
 def download_resume(
-    job_id: str, kind: Literal["adapter", "optimizer"] = "adapter"
+    job_id: str, request: Request,
+    kind: Literal["adapter", "optimizer"] = "adapter",
 ) -> Response:
+    # Any enrolled worker, not a named one: a re-plan can hand this job's stages
+    # to any machine in the pool, and the one that needs the checkpoint is
+    # whichever the solver just chose.
+    auth.verify_worker(request)
     """The checkpoint a recovering job continues from.
 
     Separate from `/adapter`, which is the finished artefact. They answer
@@ -784,7 +831,8 @@ def download_resume(
 
 
 @router.get("/jobs/{job_id}/adapter/config")
-def adapter_config(job_id: str) -> Response:
+def adapter_config(job_id: str, request: Request) -> Response:
+    auth.require_operator(request)
     """`adapter_config.json`, in PEFT's schema, so the pair loads anywhere."""
     job = _jobs.get(job_id)
     if job is None:
@@ -828,6 +876,7 @@ def _dataset_dir() -> Path:
 
 @router.post("/datasets")
 async def upload_dataset(request: Request) -> dict[str, Any]:
+    auth.require_operator(request)
     """Store a corpus and return the id a job names it by.
 
     Streamed to disk with a running hash, so the cap applies while reading and a
@@ -869,7 +918,8 @@ async def upload_dataset(request: Request) -> dict[str, Any]:
 
 
 @router.get("/datasets/{dataset_id}")
-def download_dataset(dataset_id: str) -> Response:
+def download_dataset(dataset_id: str, request: Request) -> Response:
+    auth.verify_worker(request)
     """The corpus itself, for a worker that was assigned a job naming it."""
     directory = _dataset_dir()
     path = (directory / dataset_id).resolve()
@@ -883,7 +933,8 @@ def download_dataset(dataset_id: str) -> Response:
 
 
 @router.get("/datasets")
-def list_datasets() -> dict[str, Any]:
+def list_datasets(request: Request) -> dict[str, Any]:
+    auth.require_operator(request)
     directory = _dataset_dir()
     if not directory.exists():
         return {"count": 0, "datasets": []}
@@ -946,6 +997,9 @@ def health_snapshot() -> dict[str, Any]:
     return {
         "status": "ok" if ok else "degraded",
         "surface": "orchestrator",
+        # Not a check, because an open pool is a legitimate way to run this on a
+        # laptop. It is reported so nobody has to guess which mode they are in.
+        "security": auth.status(),
         "checks": checks,
         "jobs": _job_counts(),
         "workers": {

@@ -238,6 +238,78 @@ KEEPALIVE_PROBES = 3
 USER_TIMEOUT_MS = 60_000
 
 
+KIND_HELLO = 3
+
+# How long a peer has to prove itself once the socket is up. Short: this is one
+# small frame over a connection that has already completed a TCP handshake, and
+# a stage that has not spoken by now is not a stage.
+HANDSHAKE_TIMEOUT_S = 30.0
+
+
+class NotOurPeer(WireError):
+    """Whoever connected is not the stage the plan said would."""
+
+
+def job_token(secret: str, job_id: str, group_id: int) -> str:
+    """A per-job, per-group secret both ends of a link already share.
+
+    Derived rather than distributed: every stage of a group is handed the same
+    `job_id` and `group_id` in its assignment, and both ends of a boundary are
+    in the same group, so this needs no extra field on the wire and no second
+    channel to leak.
+
+    It authenticates *the connection*, not the tensors on it - a peer that
+    passes this can still send whatever it likes, which is what the frame
+    checksum and safetensors-over-pickle are for. What it stops is the thing
+    that was actually open: `srv.bind(("0.0.0.0", port))` with no check at all,
+    so whoever reached 47600 first became the upstream stage.
+    """
+    import hmac
+    from hashlib import sha256
+
+    return hmac.new(secret.encode(), f"{job_id}:{group_id}".encode(), sha256).hexdigest()
+
+
+def send_hello(sock: socket.socket, token: str, who: str) -> None:
+    """Prove which job and group this connection belongs to."""
+    send_frame(sock, KIND_HELLO, json.dumps({"token": token, "node_id": who}).encode())
+
+
+def recv_hello(sock: socket.socket, token: str, max_frame: int = MAX_FRAME) -> str:
+    """Check the peer's proof before anything else is read. Returns its node id.
+
+    A deadline, because an unauthenticated socket that never speaks is a stage
+    held open by anyone who can reach the port - which is the same denial the
+    check exists to prevent, arrived at more slowly.
+    """
+    import hmac
+
+    previous = sock.gettimeout()
+    sock.settimeout(HANDSHAKE_TIMEOUT_S)
+    try:
+        kind, payload = recv_frame(sock, max_frame)
+    except (WireError, OSError) as exc:
+        # `OSError` covers the case this deadline exists for: a socket timeout
+        # is not a `WireError`, and catching only those left a silent peer
+        # raising something no caller was looking for.
+        raise NotOurPeer(f"peer did not complete the handshake: {exc}") from exc
+    finally:
+        sock.settimeout(previous)
+
+    if kind != KIND_HELLO:
+        raise NotOurPeer(f"expected a handshake, got frame kind {kind}")
+    try:
+        got = json.loads(payload.decode())
+        presented = str(got["token"])
+    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise NotOurPeer(f"handshake is not a token: {exc}") from exc
+    if not hmac.compare_digest(presented, token):
+        raise NotOurPeer(
+            "peer presented the wrong job token; it is not a stage of this job"
+        )
+    return str(got.get("node_id", "unknown"))
+
+
 def harden(sock: socket.socket) -> socket.socket:
     """Make a blackholed peer fail in about a minute instead of never.
 
