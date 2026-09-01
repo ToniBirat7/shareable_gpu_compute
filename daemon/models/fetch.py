@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -51,6 +52,14 @@ from daemon.utils.logging import get_logger
 log = get_logger(__name__)
 
 HUB = "https://huggingface.co"
+
+# How long to wait out a mirror that is still fetching a model, and how long a
+# single wait may be (#34). The whole wait is generous because the alternative
+# is failing a job over a model that is arriving; each individual wait is capped
+# because a `Retry-After` of an hour is a mirror that has lost track of itself.
+MIRROR_WAIT_S = 1800
+MIRROR_RETRY_S = 30
+MIRROR_RETRY_MAX_S = 120
 MANIFEST = "manifest.json"
 
 # What a worker actually needs to load a model: weights, the index that says how
@@ -83,22 +92,76 @@ def base_url() -> str:
     return os.environ.get("DSCP_MODEL_MIRROR", HUB).rstrip("/")
 
 
+# `base` overrides it, and the mirror is why (#34). The mirror runs inside the
+# orchestrator and fills its cache with this same `fetch()`, so if it read
+# `DSCP_MODEL_MIRROR` it would ask *itself* for anything it did not have - and
+# on a host where an operator set that variable once for everything, the first
+# request for an uncached model hangs until it times out. Found exactly that
+# way. An explicit argument beats swapping an environment variable around a
+# call that runs on a background thread.
+
+
+def _auth() -> dict[str, str]:
+    """A bearer token for the mirror, when one is configured (#34).
+
+    The Hub needs none for a public model, and a mirror on the campus LAN does:
+    an unauthenticated file server there is a bandwidth amplifier pointed at the
+    department's own uplink. Absent means unauthenticated, which is right for
+    the Hub and for a pool with no secret set.
+    """
+    token = os.environ.get("DSCP_MIRROR_TOKEN", "")
+    return {"authorization": f"Bearer {token}"} if token else {}
+
+
+def _wait_for(resp_headers: Any, default: int = MIRROR_RETRY_S) -> int:
+    """`Retry-After`, bounded. A mirror asking us to wait an hour is a mirror
+    that has lost track of itself, and honouring it would hang a job."""
+    try:
+        want = int(resp_headers.get("retry-after", default))
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(want, MIRROR_RETRY_MAX_S))
+
+
+def _open(request: urllib.request.Request, timeout: int = TIMEOUT_S) -> Any:
+    """Open a request, waiting out a mirror that is still fetching the file.
+
+    503 from the mirror means "not here yet, I have started getting it" (#34).
+    That is not a failure and must not be treated as one: without this, the
+    first worker to ask for a cold model fails its job and the mirror finishes
+    the download seconds later with nobody waiting for it.
+    """
+    deadline = time.monotonic() + MIRROR_WAIT_S
+    while True:
+        try:
+            return urllib.request.urlopen(request, timeout=timeout)  # noqa: S310
+        except urllib.error.HTTPError as exc:
+            if exc.code != 503 or time.monotonic() >= deadline:
+                raise
+            wait = _wait_for(exc.headers)
+            log.info(
+                "the mirror is still fetching this; waiting",
+                url=request.full_url, seconds=wait,
+            )
+            time.sleep(wait)
+
+
 def _get(url: str, timeout: int = TIMEOUT_S) -> bytes:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
+        with _open(urllib.request.Request(url, headers=_auth()), timeout) as resp:  # noqa: S310
             body: bytes = resp.read()
             return body
     except (urllib.error.URLError, OSError) as exc:
         raise FetchError(f"cannot reach {url}: {exc}") from exc
 
 
-def manifest(repo: str) -> list[File]:
+def manifest(repo: str, base: str = "") -> list[File]:
     """What this repository contains, with digests where the Hub has them.
 
     `?blobs=true` is what makes the digests appear at all: without it the API
     lists filenames and nothing to check them against.
     """
-    raw = _get(f"{base_url()}/api/models/{repo}?blobs=true")
+    raw = _get(f"{base or base_url()}/api/models/{repo}?blobs=true")
     try:
         got = json.loads(raw)
         siblings = got["siblings"]
@@ -186,14 +249,14 @@ def _download(url: str, target: Path, expect: int, sha256: str) -> int:
         part.unlink()
         have = 0
 
-    request = urllib.request.Request(url)  # noqa: S310
+    request = urllib.request.Request(url, headers=_auth())  # noqa: S310
     if have:
         request.add_header("Range", f"bytes={have}-")
         log.info("resuming a download", file=target.name, have_bytes=have, want=expect)
 
     moved = 0
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:  # noqa: S310
+        with _open(request) as resp:
             # A server that ignores the Range gives 200 and the whole file;
             # appending it to what is already there would corrupt silently.
             mode = "ab" if (have and resp.status == 206) else "wb"
@@ -226,7 +289,7 @@ def _download(url: str, target: Path, expect: int, sha256: str) -> int:
 
 def fetch(
     repo: str, root: Path, *, cap_gb: float = 0.0, name: str = "",
-    force: bool = False,
+    force: bool = False, base: str = "",
 ) -> dict[str, Any]:
     """Ensure `repo` is present and correct under `root`. Returns what it did.
 
@@ -236,7 +299,7 @@ def fetch(
     """
     name = name or repo.split("/")[-1]
     model_dir = root / name
-    files = manifest(repo)
+    files = manifest(repo, base)
     needed = sum(f.size for f in files)
 
     if not force:
@@ -265,7 +328,7 @@ def fetch(
         right_size = target.exists() and (not f.size or target.stat().st_size == f.size)
         if right_size and (not f.verifiable or _digest(target) == f.sha256):
             continue
-        url = f"{base_url()}/{repo}/resolve/main/{f.name}"
+        url = f"{base or base_url()}/{repo}/resolve/main/{f.name}"
         moved += _download(url, target, f.size, f.sha256)
 
     (model_dir / MANIFEST).write_text(

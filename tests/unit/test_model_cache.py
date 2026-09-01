@@ -225,7 +225,19 @@ class Hub:
 
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
+    """A fake Hub, and a cache that does not care how full the real disk is.
+
+    `DISK_FLOOR` is pinned to zero here. These tests are about eviction under a
+    **cap**, and leaving the floor in place makes them a test of the host: on a
+    machine above 90% full, `make_room` correctly refuses to fetch four kilobytes
+    and every one of them fails with a message about gigabytes. That is D15
+    working, and it is not what is being measured.
+
+    The floor keeps its own tests in this file, against a stated disk size rather
+    than against whatever the developer's laptop happens to have left.
+    """
     made = {}
+    monkeypatch.setattr("daemon.models.cache.DISK_FLOOR", 0.0)
 
     def build(blobs, cut_after=0):
         h = Hub(tmp_path, blobs, cut_after)

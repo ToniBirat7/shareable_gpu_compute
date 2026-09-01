@@ -458,6 +458,23 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
         .unwrap_or_else(|| model_name.to_string());
 
     let mut cmd = Command::new(&py);
+    // The campus mirror (#34), when the orchestrator is running one. Pointing
+    // the fetcher at it is the entire client-side change - it already speaks the
+    // Hub's paths - and the token goes with it because the mirror requires an
+    // enrolled worker on a pool that has a secret.
+    //
+    // Derived from the orchestrator's own address rather than configured
+    // separately: a mirror that has to be pointed at by hand is one that will
+    // be pointed at by nobody, and every worker already knows this URL.
+    if std::env::var("DSCP_MODEL_MIRROR").is_err() {
+        if let Ok(base) = std::env::var("DSCP_ORCHESTRATOR") {
+            cmd.env("DSCP_MODEL_MIRROR", format!("{}/mirror", base.trim_end_matches('/')));
+        }
+    }
+    let token = client::token();
+    if !token.is_empty() {
+        cmd.env("DSCP_MIRROR_TOKEN", token);
+    }
     cmd.arg("-m").arg("daemon.models.fetch")
         .arg(&repo).arg(&root)
         .arg("--name").arg(&name)

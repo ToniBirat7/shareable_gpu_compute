@@ -170,6 +170,46 @@ Nothing here calls `bin/pip` - it is always `python3 -m pip` - but the first
 thing anyone debugging a runtime reaches for is `bin/pip`, and finding it broken
 sends them a long way in the wrong direction.
 
+## The model mirror (#34)
+
+Thirty laptops fine-tuning the same 8B model pull the same ~5 GB each, over the
+same uplink, at the same time.
+The orchestrator can serve those bytes instead.
+
+```
+export DSCP_MIRROR_DIR=/srv/dscp-mirror          # on the orchestrator
+python -m daemon.models.mirror warm Qwen/Qwen3-4B
+python -m daemon.models.mirror status
+```
+
+Workers need nothing configured: `dscp-worker agent` points its fetcher at
+`$DSCP_ORCHESTRATOR/mirror` on its own, and passes its enrolment token with it.
+Set `DSCP_MODEL_MIRROR` on a worker only to override that.
+
+Warm a model before a lab session.
+A worker asking for one that is not there gets **503 with `Retry-After`** and
+waits while the mirror fetches it, which works but means the first worker waits
+for the whole download.
+
+**On a closed network**, put the weights in `$DSCP_MIRROR_DIR/<org>/<model>/`
+along with the `manifest.json` a previous fetch wrote, and the mirror serves
+them with no upstream at all.
+
+Two things worth knowing:
+
+- **The mirror is trusted for nothing.** Workers verify every file against the
+  sha256 in the manifest, so a mirror can withhold a model but cannot substitute
+  one. An operator putting the wrong weights in the cache is caught at the
+  worker, loudly.
+- **`DSCP_MIRROR_UPSTREAM`, not `DSCP_MODEL_MIRROR`,** is where the mirror
+  itself fetches from (default: the Hub). They are different variables on
+  purpose: the second points a *client* at a mirror, and a mirror that read it
+  would ask itself for anything it did not have.
+
+The mirror's cache is **not** under D15's cap and is never evicted - evicting a
+model thirty machines are about to ask for is the opposite of the point. Size
+`DSCP_MIRROR_DIR` deliberately.
+
 ## Which PyTorch wheel a machine needs
 
 **Decided by the card, not by the driver.** A recent driver says nothing about

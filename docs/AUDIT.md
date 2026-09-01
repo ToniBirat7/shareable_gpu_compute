@@ -589,6 +589,66 @@ arrangement that was good when it was made. This is a known limitation of D17 on
 long runs rather than something #32 introduced, and it has not been measured on
 this pool - our runs are hours, not days.
 
+## 10j. A campus mirror for model weights (#34 in part, D8)
+
+**Done 2026-09-01, and it is one third of #34.**
+
+Thirty laptops fine-tuning the same 8B model each pulled the same ~5 GB from
+huggingface.co over the same campus uplink: 150 GB of identical bytes to fetch
+one model. `DSCP_MODEL_MIRROR` existed and pointed at nothing. Now the
+orchestrator serves it.
+
+Two paths, shaped like the Hub's, so `daemon/models/fetch.py` needed no new code
+path and the mirror needed no protocol of its own -
+`DSCP_MODEL_MIRROR=http://orchestrator:8000/mirror` is the entire change on a
+worker.
+
+**The orchestrator serves this rather than a peer**, and that is D8's absence
+showing. A worker that already holds the weights is the better source at scale,
+but the measured pool is not fully connected - node-a cannot dial node-b at all,
+node-c cannot dial anyone - so a peer-to-peer mirror reaches whoever happens to
+be dialable. The orchestrator is the one host every worker demonstrably reaches,
+because it handed out the assignment. The relay does not become unnecessary; it
+becomes an optimisation over a path that already works.
+
+**The mirror is trusted for nothing.** The worker checks every file against the
+sha256 in the manifest, so a mirror can withhold a model but cannot substitute
+one - the property `DSCP_RELEASE_BASE` has in #28. It matters more here, because
+"an operator put the wrong weights in the cache" is a likelier accident than an
+attack.
+
+A cold model is **503 with Retry-After**, not 404, and the fetcher waits: 404
+would fail a job over a model that is on its way. Warming deliberately -
+`python -m daemon.models.mirror warm <repo>` - makes the cold path rare, and a
+pre-seeded directory is the whole story on a network with no route to the Hub.
+
+**One bug worth recording**, because it was found by a test that timed out
+rather than failed. The mirror is itself a client of the Hub, and it was reading
+`DSCP_MODEL_MIRROR` to decide where to look - so it asked *itself* for anything
+it did not have. On an orchestrator host where an operator set that variable
+once for everything, the first request for an uncached model hangs until it
+times out. The mirror's upstream is now its own variable.
+
+**Also fixed:** `make_room`'s disk floor was a default argument, so it was bound
+at import and could not be changed by anything afterwards. That made the floor
+untestable except against whatever the developer's disk had free - and on a
+machine above 90% full, every model-fetch test failed with a message about
+gigabytes while trying to fetch four kilobytes.
+
+### The two thirds of #34 still open
+
+**D8's relay itself.** The tensor data plane still has no relay, so a pool
+without at least one machine everybody can dial cannot form a pipeline at all.
+That is the part D8 actually decided - headscale plus a DERP relay on a
+university VPS - and it is a deployment and an adoption, not code to hand-roll;
+D8 rejected hand-rolled STUN/TURN explicitly.
+
+**Per-port reachability.** `node-b -> node-a` works on 47600 only, and links are
+modelled per *pair*, so recording it would let the solver place that pair at a
+boundary whose port it cannot carry. It is therefore deliberately not recorded,
+which throws away a usable link. Per-port is the honest model and it is a
+contained change to `record_link` and the solver.
+
 ## 11. Dead weight
 
 **Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,

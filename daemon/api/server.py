@@ -271,6 +271,14 @@ def create_app() -> FastAPI:
     # is the one external programs (the Rust worker, a CLI) will build against.
     app.include_router(orchestrator_router, prefix="/api/v1", tags=["orchestrator"])
 
+    # The campus model mirror (#34), at its own prefix rather than the root.
+    # Its file route ends in a greedy `{filename:path}`; at the root that would
+    # sit in front of every route registered after it. Registered last as well,
+    # so that even within its own prefix it cannot shadow anything.
+    from daemon.api.mirror import mirror_router
+
+    app.include_router(mirror_router, prefix="/mirror", tags=["mirror"])
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins,

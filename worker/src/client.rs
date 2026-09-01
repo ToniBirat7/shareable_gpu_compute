@@ -312,6 +312,16 @@ pub fn local_address_towards(orchestrator: &str) -> String {
 /// every other one.
 static TOKEN: RwLock<String> = RwLock::new(String::new());
 
+/// This worker's token, for handing to the Python fetcher (#34).
+///
+/// The model mirror lives on the orchestrator and requires an enrolled worker,
+/// but the fetcher is a separate process talking to it with `urllib` - so the
+/// credential has to cross as an environment variable. Empty on an open pool,
+/// where the mirror does not ask for one.
+pub fn token() -> String {
+    TOKEN.read().map(|t| t.clone()).unwrap_or_default()
+}
+
 /// The one thing a person types when installing a worker. Empty means the pool
 /// is open, which is a legitimate way to run this and is the orchestrator's
 /// decision to make, not ours: we send what we have and let it refuse.

@@ -139,7 +139,7 @@ def usage(root: Path, cap_gb: float = 0.0) -> dict[str, object]:
 
 def make_room(
     root: Path, need_bytes: int, cap_gb: float = 0.0, *, keep: str = "",
-    floor: float = DISK_FLOOR,
+    floor: float | None = None,
 ) -> list[str]:
     """Evict least-recently-used models until `need_bytes` fits. Returns the names.
 
@@ -152,6 +152,12 @@ def make_room(
     """
     if need_bytes <= 0:
         return []
+    # Read here rather than as a default argument. A module constant used as a
+    # default is bound once, at definition, so `DISK_FLOOR` could not be changed
+    # by anything afterwards - which made the floor untestable except against
+    # whatever the developer's disk happened to have free, and made every fetch
+    # test fail on a machine above 90% full with a message about gigabytes.
+    floor = DISK_FLOOR if floor is None else floor
     root.mkdir(parents=True, exist_ok=True)
     total = shutil.disk_usage(root).total
     reserve = int(total * floor)
