@@ -643,11 +643,50 @@ That is the part D8 actually decided - headscale plus a DERP relay on a
 university VPS - and it is a deployment and an adoption, not code to hand-roll;
 D8 rejected hand-rolled STUN/TURN explicitly.
 
-**Per-port reachability.** `node-b -> node-a` works on 47600 only, and links are
-modelled per *pair*, so recording it would let the solver place that pair at a
-boundary whose port it cannot carry. It is therefore deliberately not recorded,
-which throws away a usable link. Per-port is the honest model and it is a
-contained change to `record_link` and the solver.
+**Per-port reachability** was the other, and it is done - see 10k below.
+
+## 10k. Reachability is per port now (#34 in part)
+
+**Done 2026-09-01.**
+
+`node-b -> node-a` works on 47600 and nowhere else. A boundary `j` binds
+`base + j`, so that pair is usable at boundary 0 and dead at boundary 1 - which
+a pair-level model cannot express. The link was therefore deliberately not
+recorded at all, and a link that works was thrown away to avoid a plan that
+hangs on connect.
+
+Three states, and the third is what keeps every existing pool behaving exactly
+as it did:
+
+| | meaning |
+|---|---|
+| recorded **open** | usable |
+| recorded **closed** | not usable |
+| **never tried** | assumed usable |
+
+The third is not laziness. Absence of a measurement has never been treated as
+evidence anywhere else in this scheduler - `unmeasured_pairs` and
+`has_unmeasured_links` both exist to say "unknown, not zero" - and doing it here
+would re-plan every deployment that has not probed a port. It is also why
+`record_port` stores **both** answers: "open on 47600" alone constrains nothing,
+because nobody tried 47601. Only a blocked result can rule a boundary out.
+
+Two places read this and they have to agree. The planner asks whether *either*
+end could answer a boundary (`boundary_is_workable`); `_link_owners` picks which
+one does. An order the planner accepted because one end could answer, handed to
+an owner-picker that chose the other, is a stage hanging on connect - so both
+call `carries()`.
+
+A blocked port outranks every other term in the ordering, including D16's tier
+preference. That preference exists to *predict* reachability; a measurement is
+reachability observed, so it wins where the two disagree - and only ever swaps
+away from a port measured closed and toward one that is not.
+
+**The test that matters** builds a case where bandwidth actively favours the
+unusable arrangement, and asserts the old ordering really is unusable before
+asserting the new one is not. The first version of it passed against both
+models, because the greedy happened to avoid that adjacency anyway - a test that
+would have reported this feature working if it had never been written.
 
 ## 11. Dead weight
 

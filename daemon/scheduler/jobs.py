@@ -41,6 +41,7 @@ from daemon.scheduler.topology import (
     Plan,
     Stage,
     TopologyError,
+    carries,
     solve,
 )
 from daemon.utils.locking import guarded
@@ -1543,10 +1544,39 @@ class Assignment:
     resume_step: int = -1
 
 
+def _port_of(reports: list[WorkerReport | None], j: int, idx: int) -> int:
+    """The port boundary `j` binds if stage `idx` answers it."""
+    report = reports[idx]
+    return (report.port if report is not None else 47600) + j
+
+
+def _dialable(
+    stages: list[Stage],
+    reports: list[WorkerReport | None],
+    ports: dict[tuple[str, str], dict[int, bool]] | None,
+    j: int,
+    listen_at: int,
+) -> bool:
+    """Can the other end of boundary `j` reach `listen_at` on the port it binds?
+
+    Module level rather than a closure inside the loop. Both helpers read `j`,
+    and a function defined in a loop that captures the loop variable is a bug
+    waiting for someone to defer the call - which ruff's B023 says out loud.
+    """
+    dial_from = j + 1 if listen_at == j else j
+    return carries(
+        ports,
+        stages[dial_from].node_id,
+        stages[listen_at].node_id,
+        _port_of(reports, j, listen_at),
+    )
+
+
 def _link_owners(
     stages: list[Stage],
     reports: list[WorkerReport | None],
     links: dict[tuple[str, str], float] | None = None,
+    ports: dict[tuple[str, str], dict[int, bool]] | None = None,
 ) -> list[tuple[int, int]]:
     """For each adjacent pair, which stage answers and on which port.
 
@@ -1580,6 +1610,27 @@ def _link_owners(
         chosen_id, other_id = stages[listener].node_id, stages[other].node_id
         if (other_id, chosen_id) not in reach and (chosen_id, other_id) in reach:
             listener = other
+
+        # And per port (#34). The planner ordered these stages using
+        # `boundary_is_workable`, which asks whether *either* end could answer;
+        # the choice of which one is made here. Picking the end the other cannot
+        # dial on this boundary's port would take an arrangement the planner
+        # accepted for a good reason and make it hang on connect - so the same
+        # rule has to run in both places.
+        #
+        # Only ever swaps away from a port measured closed and toward one that
+        # is not, so a pool nobody has probed lands exactly where it did before.
+        if not _dialable(stages, reports, ports, j, listener):
+            alternative = j + 1 if listener == j else j
+            if _dialable(stages, reports, ports, j, alternative):
+                log.info(
+                    "boundary listener swapped: the chosen end's port is blocked",
+                    boundary=j, was=stages[listener].node_id,
+                    now=stages[alternative].node_id,
+                    port=_port_of(reports, j, listener),
+                )
+                listener = alternative
+
         owner = reports[listener]
         base = owner.port if owner is not None else 47600
         owners.append((listener, base + j))
@@ -1619,7 +1670,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
     for group in job.plan.groups:
         stages = list(group.stages)
         reports = [registry.report(s.node_id) for s in stages]
-        owners = _link_owners(stages, reports, registry.links())
+        owners = _link_owners(stages, reports, registry.links(), registry.ports())
         for i, stage in enumerate(stages):
             out.append(
                 Assignment(

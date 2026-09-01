@@ -76,6 +76,10 @@ class Peer:
     tier: int
     vram_free_gb: float
     tflops: float
+    # The base port this machine answers on. Boundary `j` of a group uses
+    # `port + j`, so the solver needs this to know which port a candidate
+    # arrangement would actually require (#34).
+    port: int = 47600
 
     @property
     def usable_gb(self) -> float:
@@ -374,9 +378,56 @@ def _assign_layers(
     return tuple(stages)
 
 
+def carries(
+    ports: dict[tuple[str, str], dict[int, bool]] | None,
+    src: str, dst: str, port: int,
+) -> bool:
+    """Can `src` open a socket to `dst` on this port?
+
+    Three states, and the third is the common one:
+
+    - **recorded open** -> yes
+    - **recorded closed** -> no
+    - **never tried** -> yes, because absence of a measurement is not evidence
+      against it and is not treated as evidence anywhere else in this scheduler
+
+    That last rule is what keeps a pool nobody has probed behaving exactly as it
+    did before per-port reachability existed. It also means a single "open on
+    47600" measurement constrains nothing on its own: a *blocked* result is what
+    rules a boundary out, which is why `record_port` stores both answers.
+    """
+    seen = (ports or {}).get((src, dst))
+    if not seen:
+        return True
+    return seen.get(int(port), True)
+
+
+def boundary_is_workable(
+    a: Peer, b: Peer, j: int,
+    ports: dict[tuple[str, str], dict[int, bool]] | None,
+) -> bool:
+    """Could boundary `j` between these two be opened by *either* end answering?
+
+    The listener is chosen later, by `_link_owners`, so the planner cannot ask
+    about one arrangement - it asks whether any arrangement works. Both use the
+    same rule, and they have to: an order the planner accepted because one end
+    could answer, handed to an owner-picker that chose the other end, is a stage
+    hanging on connect.
+
+    Link `j` listens on `listener.port + j`, so which port is needed depends on
+    which end answers, which is the whole reason this is not a property of the
+    pair alone.
+    """
+    return (
+        carries(ports, b.node_id, a.node_id, a.port + j)
+        or carries(ports, a.node_id, b.node_id, b.port + j)
+    )
+
+
 def _order_by_link(
     members: list[Peer],
     links: dict[tuple[str, str], float],
+    ports: dict[tuple[str, str], dict[int, bool]] | None = None,
 ) -> list[Peer]:
     """Order stages so anchors carry the boundaries and slow links cross fewest.
 
@@ -425,8 +476,22 @@ def _order_by_link(
             and (b.node_id, a.node_id) not in links
         )
 
+    def blocked(order: list[Peer]) -> int:
+        """Boundaries whose port is *known* to be closed both ways (#34).
+
+        Different in kind from `unconnectable`, which counts absence of
+        evidence. This counts evidence of absence, and it depends on the
+        position: `node-b -> node-a` works on 47600 and nowhere else, so that
+        pair is fine at boundary 0 and dead at boundary 1. A pair-level model
+        could not say that, which is why the link was thrown away instead.
+        """
+        return sum(
+            1 for j, (a, b) in enumerate(zip(order, order[1:], strict=False))
+            if not boundary_is_workable(a, b, j, ports)
+        )
+
     best_order: list[Peer] = []
-    best_key: tuple[int, int, float] | None = None
+    best_key: tuple[int, int, int, float] | None = None
     for start in members:
         remaining = [p for p in members if p is not start]
         order = [start]
@@ -442,7 +507,16 @@ def _order_by_link(
         # bandwidth elsewhere makes up for it. On the real pool node-a and
         # node-b cannot reach each other at all, so every arrangement with them
         # adjacent is dead, however the tiers are labelled.
-        key = (-unconnectable(order), -volunteer_boundaries(order), min_hop)
+        # A port measured closed outranks everything: it is the one term here
+        # backed by evidence rather than by inference, and a boundary that
+        # cannot be opened is not a slow boundary, it is a stage hanging on
+        # connect while the rest of the pipeline waits behind it.
+        key = (
+            -blocked(order),
+            -unconnectable(order),
+            -volunteer_boundaries(order),
+            min_hop,
+        )
         if best_key is None or key > best_key:
             best_key, best_order = key, order
     return best_order
@@ -454,6 +528,7 @@ def _build_groups(
     model: ModelProfile,
     lab: list[Peer],
     *,
+    ports: dict[tuple[str, str], dict[int, bool]] | None = None,
     stages_per_group: int,
     max_groups: int | None,
     submitter_id: str | None,
@@ -507,7 +582,7 @@ def _build_groups(
             raise TopologyError(
                 f"group {g} has {len(members)} of {stages_per_group} stages"
             )
-        ordered = _order_by_link(members, links)
+        ordered = _order_by_link(members, links, ports)
         if submitter_id is not None and pinned_first_k > 0:
             sub = next((p for p in ordered if p.node_id == submitter_id), None)
             if sub is not None:
@@ -530,6 +605,7 @@ def solve(
     links: dict[tuple[str, str], float],
     model: ModelProfile,
     *,
+    ports: dict[tuple[str, str], dict[int, bool]] | None = None,
     seq_len: int = 2048,
     submitter_id: str | None = None,
     pinned_first_k: int = 0,
@@ -598,6 +674,7 @@ def solve(
         try:
             groups, n_groups, group_notes = _build_groups(
                 peers, links, model, lab,
+                ports=ports,
                 stages_per_group=stages_per_group,
                 max_groups=max_groups,
                 tokens=batch * seq_len,

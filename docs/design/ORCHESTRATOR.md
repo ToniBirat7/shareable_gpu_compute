@@ -230,7 +230,8 @@ build against: the Rust worker, and a CLI later.
 |---|---|
 | `POST /api/v1/workers/register` | node_id, tier, VRAM, the address peers should dial |
 | `POST /api/v1/workers/heartbeat` | liveness, optional VRAM refresh, optional yield |
-| `POST /api/v1/workers/link` | measured directional throughput, MB/s |
+| `POST /api/v1/workers/link` | measured directional throughput, MB/s, optionally with the port it went over |
+| `POST /api/v1/workers/port` | whether one machine can reach another on one port (#34) |
 | `GET /api/v1/workers` | health, phi, seconds since heartbeat, unmeasured link count |
 | `GET /api/v1/workers/{id}/assignment` | what this worker should run, if anything |
 | `DELETE /api/v1/workers/{id}` | remove a worker |

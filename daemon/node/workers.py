@@ -88,6 +88,8 @@ class WorkerRegistry:
         self.detector = detector or PhiDetector()
         self._workers: dict[str, WorkerReport] = {}
         self._links: dict[tuple[str, str], float] = {}
+        # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
+        self._ports: dict[tuple[str, str], dict[int, bool]] = {}
         # The one lock for this orchestrator's mutable state. `JobQueue` and
         # `Dispatcher` take it from here rather than making their own, so a
         # decision that spans all three is atomic. See `daemon/utils/locking.py`.
@@ -169,6 +171,9 @@ class WorkerRegistry:
                 tier=v.report.tier,
                 vram_free_gb=v.report.vram_free_gb,
                 tflops=v.report.tflops,
+                # The base the solver adds the boundary index to, so it can work
+                # out which port a given arrangement would actually need.
+                port=v.report.port,
             )
             for v in self.snapshot(now)
             if v.dispatchable
@@ -186,16 +191,49 @@ class WorkerRegistry:
     # ───────────────────────── links ─────────────────────────
 
     @guarded
-    def record_link(self, src: str, dst: str, mb_s: float) -> None:
-        """Measured, directional throughput. Spike 1: the directions differ."""
+    def record_link(
+        self, src: str, dst: str, mb_s: float, port: int | None = None
+    ) -> None:
+        """Measured, directional throughput. Spike 1: the directions differ.
+
+        `port` records *which* port the measurement went over. Reachability used
+        to be modelled per pair, and the three-machine pool showed why that is
+        not enough: `node-b -> node-a` works on 47600 and nowhere else. Recorded
+        as a plain pair, the solver could place that pair at boundary 1, which
+        binds 47601, and the stage would hang on connect forever. So it was
+        deliberately not recorded at all - which threw away a link that works.
+        """
         if mb_s <= 0:
             raise ValueError("throughput must be positive; absence is not zero")
         self._links[(src, dst)] = mb_s
-        log.info("link measured", src=src, dst=dst, mb_s=round(mb_s, 2))
+        if port is not None:
+            self.record_port(src, dst, port, ok=True)
+        log.info("link measured", src=src, dst=dst, mb_s=round(mb_s, 2), port=port)
+
+    @guarded
+    def record_port(self, src: str, dst: str, port: int, ok: bool) -> None:
+        """Whether `src` could open a socket to `dst` on this port.
+
+        Both answers are recorded, and that is the point. "Open on 47600" alone
+        cannot constrain anything, because never having tried 47601 is not
+        evidence against it; a *blocked* result is what lets the solver rule a
+        boundary out. Three states, and the third is the common one:
+
+        - recorded open   -> usable
+        - recorded closed -> not usable
+        - never tried     -> assumed usable, because absence of a measurement has
+          never been treated as evidence anywhere else in this scheduler either
+        """
+        self._ports.setdefault((src, dst), {})[int(port)] = bool(ok)
+        log.info("port probed", src=src, dst=dst, port=port, open=ok)
 
     @guarded
     def links(self) -> dict[tuple[str, str], float]:
         return dict(self._links)
+
+    @guarded
+    def ports(self) -> dict[tuple[str, str], dict[int, bool]]:
+        return {pair: dict(seen) for pair, seen in self._ports.items()}
 
     @guarded
     def unmeasured_pairs(self, now: float | None = None) -> list[tuple[str, str]]:

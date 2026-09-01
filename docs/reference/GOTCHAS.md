@@ -206,13 +206,25 @@ boundaries with no measurement in either direction, ahead of anchor placement an
 `_link_owners` overrides the tier heuristic when nobody has been measured reaching the machine
 tier chose. Both act only on positive evidence, so an unmeasured pool behaves exactly as before.
 
-**`node-b -> node-a` is deliberately not recorded** even though it works. It works on 47600 only,
-and reachability is modelled per pair rather than per port, so recording it would let the solver
-place the pair at a boundary whose port that link cannot carry. Per-port reachability does not
-exist yet and this is the gap it would close.
+**`node-b -> node-a` can be recorded now** (#34). It was deliberately left out for a year, because
+it works on 47600 only and reachability was modelled per pair - so recording it would have let the
+solver place that pair at a boundary whose port the link cannot carry, and the stage would hang on
+connect. Per-port reachability closes that, and the link is usable again at boundary 0.
 
-Record links with `POST /api/v1/workers/link` - `{"src", "dst", "mb_s"}`, directional, and it
-refuses a non-positive throughput because absence is not zero.
+Record it as:
+
+```
+POST /api/v1/workers/link   {"src": "node-b", "dst": "node-a", "mb_s": 20.0, "port": 47600}
+POST /api/v1/workers/port   {"src": "node-b", "dst": "node-a", "port": 47601, "ok": false}
+POST /api/v1/workers/port   {"src": "node-a", "dst": "node-b", "port": 47600, "ok": false}
+```
+
+**Both answers matter, and the blocked one does the work.** "Open on 47600" constrains nothing on
+its own, because nobody tried 47601 and an untried port is assumed usable - that is what keeps a
+pool nobody has probed planning exactly as it did. Only a recorded *block* rules a boundary out.
+
+`POST /api/v1/workers/link` is directional and refuses a non-positive throughput, because absence
+is not zero. `port` on it is optional and records that port as open.
 
 ## SIGKILL on a CUDA process can leave the card needing a reset
 

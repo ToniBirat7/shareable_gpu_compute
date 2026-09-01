@@ -140,6 +140,25 @@ class LinkBody(BaseModel):
     src: str
     dst: str
     mb_s: float = Field(gt=0, description="measured throughput in MB/s, directional")
+    port: int | None = Field(
+        default=None, gt=0, lt=65536,
+        description="the port the measurement went over, if it was one port (#34)",
+    )
+
+
+class PortBody(BaseModel):
+    """One probe: could `src` open a socket to `dst` on this port?
+
+    Separate from a throughput measurement because the interesting answer is
+    usually **no**, and there is no throughput to report for a port that refused
+    the connection. A blocked result is also the only kind that constrains the
+    solver - "open on 47600" alone says nothing about 47601.
+    """
+
+    src: str
+    dst: str
+    port: int = Field(gt=0, lt=65536)
+    ok: bool
 
 
 # What a worker forwards from its trainer. The events are the trainer's own JSON
@@ -255,8 +274,27 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
     # `_link_owners` directly, so a node that could report links it is not an
     # end of could steer the solver's whole topology.
     auth.verify_worker(request, body.src)
-    _registry.record_link(body.src, body.dst, body.mb_s)
-    return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s}
+    _registry.record_link(body.src, body.dst, body.mb_s, body.port)
+    return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s, "port": body.port}
+
+
+@router.post("/workers/port")
+def record_port(body: PortBody, request: Request) -> dict[str, Any]:
+    """Whether one machine can reach another on one port (#34).
+
+    Reachability was modelled per pair, and the three-machine pool showed why
+    that is not enough: `node-b -> node-a` works on 47600 and nowhere else.
+    Recorded as a plain pair, the solver could place that pair at boundary 1,
+    which binds 47601, and the stage would hang on connect - so the link was
+    deliberately not recorded at all, which threw away a link that works.
+    """
+    # Bound to `src` for the same reason `/workers/link` is, and a little more
+    # sharply: a node able to report ports it is not an end of could mark every
+    # other pair blocked and have the solver route every boundary through
+    # itself.
+    auth.verify_worker(request, body.src)
+    _registry.record_port(body.src, body.dst, body.port, body.ok)
+    return {"src": body.src, "dst": body.dst, "port": body.port, "ok": body.ok}
 
 
 @router.get("/workers")
