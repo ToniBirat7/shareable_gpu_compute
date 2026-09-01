@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from daemon.models.profiler import DTYPE_BYTES
+from daemon.utils.logging import audit
 
 if TYPE_CHECKING:
     from daemon.scheduler.jobs import Job
@@ -169,17 +170,38 @@ def meter(
         tokens = steps * sp.tokens_per_step
         flops = FLOPS_PER_PARAM_PER_TOKEN * stage_params(job, start, end) * tokens
         total_flops += flops
+        # A stage whose recomputed arithmetic did not match what it committed to
+        # is not paid (#33). Not "paid and flagged": D14 meters *verified* work,
+        # and paying for work a spot-check says was not done is the thing this
+        # decision exists to refuse.
+        #
+        # Unchecked work is still paid. Nobody looked at it, and refusing to pay
+        # for what nobody examined would make credit depend on the orchestrator's
+        # sampling rate rather than on the work.
+        if arithmetic.get(sp.node_id) is False:
+            audit().error(
+                "credit refused: a spot-check failed",
+                job_id=job.job_id, node_id=sp.node_id,
+                would_have_earned=round(flops / FLOPS_PER_CREDIT, 6),
+                steps=steps, checks=checks.get(sp.node_id) if checks else None,
+            )
+            total_flops -= flops
+            entries.append(CreditEntry(
+                job_id=job.job_id, node_id=sp.node_id, kind="rejected",
+                flops=0.0, microbatches=steps * sp.microbatches,
+                credits=0.0, verified=False, at=at,
+            ))
+            continue
         entries.append(CreditEntry(
             job_id=job.job_id, node_id=sp.node_id, kind="earned", flops=flops,
             microbatches=steps * sp.microbatches,
             # Both, and the arithmetic wins where it spoke. A step count
             # matching its group's median says the stage ran as many steps as
             # its peers; a recomputed microbatch says it did the work. The
-            # second is the stronger claim, so a failed spot-check marks the
-            # entry unverified however well the counts agreed - and a passed one
-            # does not rescue a stage whose counts did not.
+            # second is the stronger claim, so a stage whose counts disagreed is
+            # still unverified however well its arithmetic checked out.
             credits=flops / FLOPS_PER_CREDIT,
-            verified=matched and arithmetic.get(sp.node_id) is not False,
+            verified=matched,
             at=at,
         ))
 
@@ -189,6 +211,7 @@ def meter(
         entries.append(CreditEntry(
             job_id=job.job_id, node_id=job.submitter_id, kind="spent", flops=-total_flops,
             microbatches=0, credits=-total_flops / FLOPS_PER_CREDIT,
-            verified=all(e.verified for e in entries), at=at,
+            verified=all(e.verified for e in entries if e.kind == "earned"),
+            at=at,
         ))
     return entries

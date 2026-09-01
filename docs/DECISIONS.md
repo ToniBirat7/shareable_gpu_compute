@@ -329,10 +329,26 @@ counts as neither verified nor failed. And **commitments are made at float32
 even in a bfloat16 run**, because bfloat16's calibrated bound is 15% relative
 and this decision's own module says 15% admits a great deal of dishonest work.
 
-**Not yet closed:** nothing recomputes a challenge. The commitment, sampling,
-comparison and ledger exist; a worker that answers a challenge does not, and
-only a first stage is independently checkable from the data alone - a middle
-stage needs its whole prefix recomputed. See AUDIT 10l.
+**The verifier is a Tier 1 anchor, and that is D16 applied to verification.** A
+verdict decides whether somebody is paid, so it comes from a machine an
+administrator controls rather than from a volunteer laptop that could be the
+node being checked. It recomputes **stage 0 only** - a later stage's input is
+its upstream neighbour's output, so checking one means recomputing the whole
+prefix - and it **refuses rather than approximates** a stage it cannot
+reconstruct, because a verifier guessing at a missing prefix would condemn a
+node that did nothing wrong.
+
+**A failed spot-check is not paid.** `meter` emits a zero-credit `rejected`
+entry and `dscp.audit` records what the node would have earned. Unchecked work
+is still paid: refusing would make credit depend on the sampling rate rather
+than on the work.
+
+**Not yet closed:** nothing schedules a verifier - the loop in `dscp-worker
+agent` that asks for work when idle is the last link, and it is plumbing rather
+than a decision. Later stages stay unverifiable until the prefix recomputation
+is judged worth its cost. And a dishonest verifier can still send wrong numbers;
+it cannot decide a verdict, because the orchestrator judges, but Tier 1 is the
+only thing standing between that and a false rejection. See AUDIT 10l.
 
 ---
 

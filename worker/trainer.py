@@ -1156,6 +1156,135 @@ def evaluate(
     return total / counted if counted else None
 
 
+def verify(args: Any, device: torch.device) -> int:
+    """Recompute one stage-0 microbatch and report what it came to (#33, D14).
+
+    The answer to a challenge from `GET /verify/work`. It loads the layers the
+    claim covers, loads the adapter **as it was at the challenged step**, builds
+    the same micro-batch from the same shard of the same corpus, runs the
+    forward, and prints the four small things a verdict needs.
+
+    ## Stage 0 only, and that is not a shortcut
+
+    A stage's boundary activation is a function of its input. For the first
+    stage that input is the tokens, which a verifier can reconstruct from the
+    dataset. For any later stage it is the *previous* stage's output, so
+    checking one means recomputing every layer before it as well - affordable
+    for a 1% sample and a different amount of work, needing VRAM for the prefix
+    rather than for one stage. Stage 0 is exact, cheap, and needs no decision;
+    the rest is AUDIT 10l.
+
+    A stage that does not hold layer 0 is refused rather than approximated. A
+    verifier that guessed at the missing prefix would produce a tensor that
+    disagrees with an honest claim, and the node it condemned would have done
+    nothing wrong.
+
+    ## Everything else about the run has to match
+
+    Same shard (`--group-id`), because groups train disjoint slices of the
+    corpus (#31) and reading the wrong one recomputes a different micro-batch.
+    Same seed, so `order()` shuffles the same way. Same batch and micro-batch
+    sizes, because the window offset is derived from them.
+
+    ## Float32, whatever the job trained in
+
+    The calibrated bfloat16 tolerance is 15% relative - eight mantissa bits need
+    it - and `tolerance.py` says in as many words that 15% "admits a great deal
+    of dishonest work too". A verifier computing at bfloat16 would be comparing
+    two weak numbers; at float32 the claim is the weak one and the check is not.
+    """
+    if args.layer_start != 0:
+        raise SystemExit(
+            f"this verifier recomputes stage 0 only, and the claim covers "
+            f"[{args.layer_start}, {args.layer_end}). A later stage's input is "
+            f"the previous stage's output, so checking one means recomputing "
+            f"the whole prefix - see AUDIT 10l."
+        )
+
+    model_dir = Path(args.model_dir)
+    model, layers, _ = load_stage(
+        model_dir, device, args.layer_start, args.layer_end, "float32"
+    )
+    apply_lora(
+        layers, range(args.layer_start, args.layer_end), args.lora_rank,
+        args.lora_alpha, torch.float32, mode=args.lora_mode, dropout=0.0,
+    )
+    # The weights as they were when the claim was made. "The current adapter" is
+    # a different model, and comparing against it would fail every honest stage.
+    if args.adapter_in:
+        loaded = load_adapter(model, Path(args.adapter_in))
+        note(f"verifier loaded {loaded} adapter tensors from {args.adapter_in}")
+
+    # The same window the claimant trained on, chosen exactly as `train` chooses
+    # it. Mirroring rather than reimplementing: a verifier that built its batches
+    # a slightly different way would recompute a different micro-batch and
+    # condemn honest work, and it would do it silently.
+    if args.dataset:
+        # `training_batches` takes the resume offset in steps, so asking for the
+        # challenged step starts the stream there and the micro-batch is a
+        # position within it.
+        args.start_step = args.step
+        packed, _ = training_batches(
+            args, model_dir, args.microbatches, args.batch, args.seq
+        )
+        micro = [_to_tensors(b) for b in packed]
+        want = args.microbatch
+    else:
+        # The three-sentence smoke corpus ignores any offset, so the whole
+        # stream up to this step has to be built and indexed absolutely - the
+        # same arithmetic `train`'s own loop does.
+        need = (args.step + 1) * args.microbatches
+        micro = fixed_batches(model_dir, need, args.batch, args.seq)
+        want = args.step * args.microbatches + args.microbatch
+
+    if want >= len(micro):
+        raise SystemExit(
+            f"micro-batch {want} is past the {len(micro)} this shard produced; "
+            f"the challenge and the corpus disagree"
+        )
+    ids, _ = micro[want]
+    ids = ids.to(device)
+
+    model.eval()
+    with torch.no_grad():
+        hidden = embed(model, ids)
+        # `boundary_kwargs` rebuilds the rotary embeddings, position ids and
+        # masks from the activation's own shape - the same contract a real stage
+        # uses, and the reason only the tensor ever crosses the wire.
+        out = run_layers(
+            layers, hidden, boundary_kwargs(model, hidden)[0],
+            args.layer_start, args.layer_end,
+        )
+        flat = out.detach().reshape(-1).to(torch.float32)
+
+        indices = torch.tensor(args.indices, dtype=torch.long, device=flat.device)
+        if int(indices.max()) >= flat.numel():
+            raise SystemExit(
+                f"the challenge names index {int(indices.max())} of a tensor "
+                f"with {flat.numel()} elements; the claim and this "
+                f"recomputation are different shapes"
+            )
+        k = min(len(args.indices), flat.numel())
+        emit(
+            event="verdict",
+            job_id=args.job_id,
+            node_id=args.verify_node,
+            step=args.step,
+            microbatch=args.microbatch,
+            count=int(flat.numel()),
+            norm=float(torch.linalg.vector_norm(flat).item()),
+            # The claim's own positions, in the claim's order - check 1 is about
+            # those and no others.
+            at_indices=[float(v) for v in flat[indices].tolist()],
+            # And this tensor's own largest, which is the only thing that can
+            # answer whether the claim's values really were the top-k.
+            top_magnitudes=[
+                float(v) for v in torch.topk(flat.abs(), k).values.tolist()
+            ],
+        )
+    return 0
+
+
 def train(args, device: torch.device) -> int:
     model_dir = Path(args.model_dir)
     model, layers, total_layers = load_stage(
@@ -1537,6 +1666,19 @@ def main() -> int:
     ap.add_argument("--group-id", type=int, default=0,
                     help="this stage's data-parallel group, which decides its shard")
     ap.add_argument("--groups", type=int, default=1)
+    # ── the verifier (#33, D14) ──
+    ap.add_argument("--verify-node", default="", metavar="NODE",
+                    help="recompute one micro-batch and report what it came to, "
+                         "instead of training. NODE is whose claim is being "
+                         "checked; its presence is what selects this mode.")
+    ap.add_argument("--step", type=int, default=0,
+                    help="the step whose claim is being checked")
+    ap.add_argument("--microbatch", type=int, default=0,
+                    help="which micro-batch of that step")
+    ap.add_argument("--indices", type=int, nargs="*", default=[],
+                    help="the positions the claim committed to. The values there "
+                         "are deliberately not given: a verifier handed them "
+                         "could echo them back without computing anything.")
     ap.add_argument("--commit-every", type=int, default=0, metavar="N",
                     help="commit to boundary activations every N steps (#33, D14). "
                          "0 disables it. The commitment is cheap; what costs is "
@@ -1616,7 +1758,10 @@ def main() -> int:
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     try:
-        return train(args, device)
+        # A verifier runs one forward and reports; it never trains, never opens
+        # a peer socket and never writes an adapter, so it takes its own path
+        # rather than a flag threaded through `train`.
+        return verify(args, device) if args.verify_node else train(args, device)
     except Exception as exc:  # noqa: BLE001 - the supervisor needs this as data
         emit(event="error", job_id=args.job_id, stage=args.stage_idx,
              error=f"{type(exc).__name__}: {exc}")

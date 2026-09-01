@@ -186,6 +186,66 @@ class Commitment:
 
 
 @dataclass(frozen=True)
+class Evidence:
+    """What a verifier reports back, and deliberately not the whole tensor.
+
+    A real boundary activation is around a million floats. Posting it is ~20 MB
+    of JSON per spot-check, which turns a 1% sampling scheme into a bandwidth
+    problem on the network this project exists to work around. Everything the
+    three checks need is four small things, so those are what cross the wire.
+
+    The verifier does no judging. It reports what it computed - the values at
+    positions it was told to look at, its own top-k magnitudes, the norm and the
+    element count - and the orchestrator compares them against the claim. A
+    verifier can therefore decline to answer, and cannot decide an answer.
+    """
+
+    count: int
+    norm: float
+    #: The recomputed values at *the claim's* indices, in the claim's order.
+    at_indices: tuple[float, ...]
+    #: The verifier's own top-k magnitudes, sorted descending. Its own, because
+    #: check 2 asks whether the claim's values really are the largest, and only
+    #: the verifier's tensor can answer that.
+    top_magnitudes: tuple[float, ...]
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "count": self.count, "norm": self.norm,
+            "at_indices": list(self.at_indices),
+            "top_magnitudes": list(self.top_magnitudes),
+        }
+
+    @classmethod
+    def from_json(cls, got: dict[str, Any]) -> Evidence:
+        try:
+            return cls(
+                count=int(got["count"]), norm=float(got["norm"]),
+                at_indices=tuple(float(v) for v in got["at_indices"]),
+                top_magnitudes=tuple(float(v) for v in got["top_magnitudes"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise CommitError(f"not usable evidence: {exc}") from exc
+
+
+def evidence_from(claim: Commitment, recomputed: Sequence[float]) -> Evidence:
+    """Reduce a whole recomputed tensor to what a verdict needs."""
+    if len(recomputed) != claim.count:
+        raise CommitError(
+            f"recomputed {len(recomputed)} elements against a claim about "
+            f"{claim.count}; this is a different tensor, not a distant one"
+        )
+    return Evidence(
+        count=len(recomputed),
+        norm=l2(recomputed),
+        at_indices=tuple(float(recomputed[i]) for i in claim.indices),
+        top_magnitudes=tuple(
+            sorted((abs(float(v)) for v in recomputed), reverse=True)[:claim.k]
+        ),
+    )
+
+
+@dataclass(frozen=True)
 class Verdict:
     """Why a commitment was accepted or rejected."""
 
@@ -249,42 +309,58 @@ def commit(
 def check(claim: Commitment, recomputed: Sequence[float]) -> Verdict:
     """Does a recomputation of the same microbatch bear out what was claimed?
 
-    The verifier holds the whole tensor; the prover committed to a summary of
-    it. All three checks below have to pass, and each catches something the
-    others do not - see the module docstring.
+    Takes the whole tensor, which is what a caller holding one has. It reduces
+    to `Evidence` and defers, so there is exactly one implementation of the
+    comparison and the wire path is not the lightly-tested one.
     """
     claim.validate()
-    if len(recomputed) != claim.count:
-        # Not a disagreement about values. The verifier ran something a
-        # different shape, which means the challenge was answered with the
-        # wrong work and no tolerance can express that.
+    try:
+        return check_against(claim, evidence_from(claim, recomputed))
+    except CommitError as exc:
+        return Verdict(ok=False, reason=str(exc))
+
+
+def check_against(claim: Commitment, got: Evidence) -> Verdict:
+    """The three checks, against what a verifier reported.
+
+    See the module docstring for what each one catches. They are evaluated in
+    order and the first failure is the reason, because the first failure is the
+    most specific thing that is wrong.
+    """
+    claim.validate()
+    if got.count != claim.count:
         return Verdict(
             ok=False,
             reason=(
-                f"recomputed {len(recomputed)} elements against a claim about "
-                f"{claim.count}; this is a different tensor, not a distant one"
+                f"the verifier computed {got.count} elements against a claim "
+                f"about {claim.count}; this is a different tensor, not a "
+                f"distant one"
             ),
         )
-    if any(not math.isfinite(v) for v in recomputed):
+    if len(got.at_indices) != claim.k or len(got.top_magnitudes) != claim.k:
+        return Verdict(
+            ok=False,
+            reason=(
+                f"evidence covers {len(got.at_indices)} of the claim's "
+                f"{claim.k} positions"
+            ),
+        )
+    if not math.isfinite(got.norm) or any(
+        not math.isfinite(v) for v in (*got.at_indices, *got.top_magnitudes)
+    ):
         return Verdict(ok=False, reason="the recomputation is not finite")
 
-    # 1. The committed values, at the prover's own indices. Using the prover's
-    #    indices is what makes near-ties harmless.
-    mine = [float(recomputed[i]) for i in claim.indices]
-    values = compare(list(claim.values), mine, claim.dtype)
-
+    # 1. The committed values, at the prover's own indices.
+    values = compare(list(claim.values), list(got.at_indices), claim.dtype)
     # 2. Are those really the largest? Sorted magnitudes, so a different
     #    ordering of equal values is not a disagreement.
-    k = claim.k
-    top = sorted((abs(float(v)) for v in recomputed), reverse=True)[:k]
     theirs = sorted((abs(v) for v in claim.values), reverse=True)
-    magnitudes = compare(theirs, top, claim.dtype)
-
-    # 3. The rest of the tensor. Relative, because a norm scales with the
-    #    tensor and an absolute bound would mean nothing across models.
-    here = l2(recomputed)
+    magnitudes = compare(theirs, list(got.top_magnitudes), claim.dtype)
+    # 3. The rest of the tensor.
     _, rtol = tolerance_for(claim.dtype)
-    norm_error = abs(here - claim.norm) / here if here else abs(claim.norm)
+    norm_error = (
+        abs(got.norm - claim.norm) / got.norm if got.norm else abs(claim.norm)
+    )
 
     if not values.agrees:
         reason = (
@@ -293,10 +369,10 @@ def check(claim: Commitment, recomputed: Sequence[float]) -> Verdict:
         )
     elif not magnitudes.agrees:
         reason = (
-            f"the committed values are not this tensor's largest {k}: "
-            f"{magnitudes.violations} of {k} magnitudes disagree. A commitment "
-            f"to positions of the prover's choosing is one it could have "
-            f"computed alone."
+            f"the committed values are not this tensor's largest {claim.k}: "
+            f"{magnitudes.violations} of {claim.k} magnitudes disagree. A "
+            f"commitment to positions of the prover's choosing is one it could "
+            f"have computed alone."
         )
     elif norm_error > rtol:
         reason = (

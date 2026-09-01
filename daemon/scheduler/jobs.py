@@ -31,7 +31,12 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from daemon.accounting.commit import Commitment, Verdict, check
+from daemon.accounting.commit import (
+    Commitment,
+    Evidence,
+    Verdict,
+    check_against,
+)
 from daemon.accounting.credits import CreditEntry, meter
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
@@ -1114,6 +1119,7 @@ class JobQueue:
         out = []
         for row in rows[:limit]:
             claim = json.loads(row["claim"])
+            stage = job.progress.stages.get(row["node_id"])
             out.append({
                 "job_id": job.job_id,
                 "node_id": row["node_id"],
@@ -1121,14 +1127,29 @@ class JobQueue:
                 "microbatch": int(row["microbatch"]),
                 "layers": claim["layers"],
                 "dtype": claim["dtype"],
+                # The positions to look at, and **not** the values there.
+                # A challenge carrying the committed values would let a verifier
+                # echo them back and pass everything without computing anything,
+                # which is the cheapest possible way to be a useless verifier.
+                "indices": claim["indices"],
+                "count": claim["count"],
                 # What weights to load. The verifier fetches this checkpoint
                 # rather than guessing, because "the current adapter" is a
                 # different model from the one that produced the claim.
                 "weights_at": self._checkpoint_at(job, int(row["step"])),
+                # Which shard the tokens come from. Groups train disjoint slices
+                # of the corpus (#31), so a verifier reading the wrong group's
+                # shard recomputes a different microbatch and condemns honest
+                # work.
+                "group_id": stage.group_id if stage else 0,
+                "groups": job.plan.num_groups if job.plan else 1,
+                "model_name": job.model_name,
                 "microbatches": job.microbatches,
                 "batch": job.batch,
                 "seq_len": job.seq_len,
                 "dataset": job.dataset,
+                "lora_rank": 8,
+                "lora_alpha": 16,
             })
         return out
 
@@ -1161,9 +1182,9 @@ class JobQueue:
     @guarded
     def record_verdict(
         self, job: Job, node_id: str, step: int, microbatch: int,
-        recomputed: list[float], by: str = "",
+        got: Evidence, by: str = "",
     ) -> Verdict:
-        """Check a recomputation against what was claimed, and store the answer."""
+        """Check what a verifier reported against what was claimed, and store it."""
         if self.store is None:
             raise AdapterError("this orchestrator has no store; nothing can be checked")
         rows = [
@@ -1175,7 +1196,7 @@ class JobQueue:
                 f"no commitment from {node_id} for step {step} microbatch {microbatch}"
             )
         claim = Commitment.from_json(json.loads(rows[0]["claim"]), node_id=node_id)
-        verdict = check(claim, recomputed)
+        verdict = check_against(claim, got)
         self.store.record_verdict(
             job.job_id, node_id, step, microbatch, verdict.ok, verdict.reason
         )
@@ -1214,6 +1235,25 @@ class JobQueue:
                 continue
             got["checked"] += 1
             got["passed"] += int(row["checked"])
+        return out
+
+    @guarded
+    def verification_work(self, limit: int = 1, seed: int = 0) -> list[dict[str, Any]]:
+        """Challenges across every running job, for an idle anchor to pick up.
+
+        Pool-wide rather than per job, because a verifier does not know which
+        jobs exist and should not have to ask about each one. Terminal jobs are
+        skipped: their credit is already settled, and re-litigating a payment
+        made an hour ago is a different feature from spot-checking a run.
+        """
+        out: list[dict[str, Any]] = []
+        for job in reversed(list(self._jobs.values())):
+            if job.state in TERMINAL:
+                continue
+            for one in self.challenges(job, limit, seed):
+                out.append(one)
+                if len(out) >= limit:
+                    return out
         return out
 
     # ─────────────── the group as the failure domain (#32) ───────────────

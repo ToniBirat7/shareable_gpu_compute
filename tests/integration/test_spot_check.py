@@ -21,7 +21,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from daemon.accounting.commit import commit
+from daemon.accounting.commit import commit, evidence_from
 
 CONFIGS = Path(__file__).resolve().parents[1] / "fixtures" / "configs"
 SPLIT_SLUG = "qwen3-8b"
@@ -82,6 +82,16 @@ async def planned(client, tmp_path, nodes: int = 8):
         "config": json.loads((CONFIGS / f"{SPLIT_SLUG}.json").read_text()),
         "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
     })).json()
+
+
+def evidence(flat: list[float], step: int = 20, microbatch: int = 0) -> dict:
+    """What a verifier reports: not the tensor, which would be ~20 MB of JSON
+    for a real activation, but the four things the three checks need."""
+    claim = commit(
+        flat, job_id="", node_id="", step=step, microbatch=microbatch,
+        layer_start=0, layer_end=12, dtype="float32",
+    )
+    return evidence_from(claim, flat).as_json()
 
 
 def some_stage(job) -> str:
@@ -234,7 +244,7 @@ async def test_an_honest_recomputation_passes(client, tmp_path):
     )
 
     r = await client.post(f"/api/v1/jobs/{job['job_id']}/verdict", json={
-        "node_id": node, "step": 20, "microbatch": 0, "recomputed": flat,
+        "node_id": node, "step": 20, "microbatch": 0, **evidence(flat),
     })
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
@@ -254,7 +264,7 @@ async def test_a_dishonest_claim_is_caught(client, tmp_path):
 
     r = await client.post(f"/api/v1/jobs/{job['job_id']}/verdict", json={
         "node_id": node, "step": 20, "microbatch": 0,
-        "recomputed": activation(seed=2),
+        **evidence(activation(seed=2)),
     })
     assert r.status_code == 200
     assert r.json()["ok"] is False
@@ -266,7 +276,7 @@ async def test_a_verdict_on_a_claim_nobody_made_is_a_404(client, tmp_path):
     job = await planned(client, tmp_path)
     r = await client.post(f"/api/v1/jobs/{job['job_id']}/verdict", json={
         "node_id": some_stage(job), "step": 99, "microbatch": 0,
-        "recomputed": activation(),
+        **evidence(activation()),
     })
     assert r.status_code == 404
 
@@ -304,14 +314,14 @@ async def test_a_stage_cannot_rule_on_its_own_commitment(client, tmp_path):
         )
 
         mine = await client.post(f"/api/v1/jobs/{job['job_id']}/verdict", json={
-            "node_id": node, "step": 20, "microbatch": 0, "recomputed": flat,
+            "node_id": node, "step": 20, "microbatch": 0, **evidence(flat),
         }, headers={"authorization": f"Bearer {tokens[node]}"})
         assert mine.status_code == 403
 
         # Somebody else may.
         other = next(n for n in tokens if n != node)
         theirs = await client.post(f"/api/v1/jobs/{job['job_id']}/verdict", json={
-            "node_id": node, "step": 20, "microbatch": 0, "recomputed": flat,
+            "node_id": node, "step": 20, "microbatch": 0, **evidence(flat),
         }, headers={"authorization": f"Bearer {tokens[other]}"})
         assert theirs.status_code == 200
 

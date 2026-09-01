@@ -762,29 +762,62 @@ more than the step it summarises. The orchestrator has no tensor library and
 uses the pure one. `test_trainer.py` runs both over the same data and requires
 them to agree, because a disagreement here rejects honest work.
 
-### Still open: nothing recomputes yet
+### The verifier exists, and it is a Tier 1 anchor
 
-The commitment, the sampling, the challenge, the comparison and the ledger are
-built and tested. **What does not exist is a worker that answers a challenge.**
-`GET /jobs/{id}/challenges` says which claim to recompute and which checkpoint
-to load; something has to load those layers, replay that micro-batch and POST
-the tensor.
+`dscp-worker`'s trainer gained a verify mode: it loads the claim's layers, loads
+the adapter **as it was at the challenged step**, rebuilds the same micro-batch
+from the same shard, runs the forward at float32 and reports what it came to.
+`GET /verify/work` hands out challenges across every running job.
 
-Two things make that more than plumbing, and both are worth deciding rather than
-guessing:
+**Tier 1 only, and that is D16 rather than convenience.** A verdict decides
+whether somebody is paid, so it comes from a machine an administrator controls
+rather than from a volunteer laptop - which could be the very node being
+checked.
 
-- **Only a first stage is independently verifiable from the data alone.** A
-  middle stage's activation depends on its upstream neighbour's output, so
-  checking one means recomputing the whole prefix `[0, layer_end)`. That is
-  affordable for a 1% spot-check and it is not free, and it needs enough VRAM on
-  the verifier for the prefix rather than for one stage.
-- **A verifier needs the dataset**, so it must be a machine the job's data
-  privacy allows (D12). On a `tier1_only` job that is a lab machine, which is
-  also where the spare capacity is.
+**Stage 0 only, and that is not a shortcut either.** A stage's activation is a
+function of its input; for the first stage that input is the tokens, which a
+verifier can reconstruct. For any later stage it is the previous stage's output,
+so checking one means recomputing the whole prefix `[0, layer_end)` - affordable
+for a 1% sample, a different amount of work, and needing VRAM for the prefix
+rather than for one stage. A later stage is **refused rather than
+approximated**: a verifier that guessed at the missing prefix would produce a
+tensor that disagrees with an honest claim, and the node it condemned would have
+done nothing wrong.
 
-Until that exists, `verified` still cannot become true on arithmetic grounds -
-only false, if somebody posts a verdict by hand. That is a smaller gap than it
-was, and it is a gap.
+**The verifier reports evidence, not the tensor.** A real boundary activation is
+around a million floats, so posting it would be ~20 MB per spot-check and would
+turn a 1% sampling scheme into a bandwidth problem on the network this project
+exists to work around. Four small things cross the wire: the values at the
+claim's positions, the verifier's own top-k magnitudes, the norm and the count -
+one per check, plus the shape.
+
+**A challenge carries the claim's indices and not its values.** A verifier
+handed the committed values could echo them back and pass everything without
+computing anything, which is the cheapest possible way to be a useless verifier.
+
+**A failed spot-check is not paid.** `meter()` emits a `rejected` entry worth
+zero credits and `dscp.audit` records what the node would have earned. Not "paid
+and flagged": D14 meters verified work, and paying for work a recomputation says
+was not done is what this decision exists to refuse. Unchecked work is still
+paid - refusing would make credit depend on the orchestrator's sampling rate
+rather than on the work.
+
+### Still open
+
+**Nothing schedules a verifier yet.** The endpoint, the challenge, the
+recomputation and the ledger are built and tested end to end against a real
+model; what does not exist is the loop in `dscp-worker agent` that asks for work
+when idle. That is plumbing rather than a design question, and it is the last
+link.
+
+**Later stages are unverifiable** until somebody decides the prefix recomputation
+is worth its cost, which wants a real run to measure against rather than a
+guess.
+
+**A dishonest verifier can still condemn.** It sends numbers, and the
+orchestrator judges them, so it cannot *decide* a verdict - but it can send
+wrong numbers. Tier 1 is the answer today, and a second opinion before a
+rejection sticks is the answer if that stops being enough.
 
 ## 11. Dead weight
 

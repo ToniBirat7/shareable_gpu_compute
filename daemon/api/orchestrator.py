@@ -34,7 +34,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from daemon.accounting.commit import CommitError
+from daemon.accounting.commit import CommitError, Evidence
 from daemon.api import auth
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
@@ -43,7 +43,7 @@ from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import Job, JobQueue, JobState, Link
-from daemon.scheduler.topology import TopologyError
+from daemon.scheduler.topology import TIER_LAB, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import get_logger
 
@@ -166,12 +166,21 @@ class CommitmentBody(BaseModel):
 
 
 class VerdictBody(BaseModel):
-    """A recomputation of a challenged microbatch, as a flat tensor."""
+    """What a verifier computed for a challenged microbatch.
+
+    The evidence rather than the tensor. A real boundary activation is around a
+    million floats, so posting it would be ~20 MB per spot-check and would turn
+    a 1% sampling scheme into a bandwidth problem on the network this project
+    exists to work around.
+    """
 
     node_id: str = Field(description="whose claim was recomputed")
     step: int
     microbatch: int
-    recomputed: list[float]
+    count: int
+    norm: float
+    at_indices: list[float]
+    top_magnitudes: list[float]
 
 
 class PortBody(BaseModel):
@@ -1043,6 +1052,30 @@ def job_challenges(
     return {"job_id": job_id, "challenges": _jobs.challenges(job, limit, seed)}
 
 
+@router.get("/verify/work")
+def verification_work(request: Request, limit: int = 1, seed: int = 0) -> dict[str, Any]:
+    """A spot-check for an idle machine to run (#33, D14).
+
+    Pool-wide, because a verifier does not know which jobs exist. Tier 1 only,
+    and that is D16 rather than convenience: a verifier's answer decides whether
+    somebody gets paid, so it has to come from a machine an administrator
+    controls rather than from a volunteer laptop that could be the very node
+    being checked.
+    """
+    node_id = auth.verify_worker(request)
+    report = _registry.report(node_id) if node_id else None
+    if report is not None and report.tier != TIER_LAB:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "verification is Tier 1 work (D16): a verdict decides whether "
+                "somebody is paid, so it comes from a machine an administrator "
+                "controls"
+            ),
+        )
+    return {"work": _jobs.verification_work(limit, seed)}
+
+
 @router.post("/jobs/{job_id}/verdict")
 def submit_verdict(
     job_id: str, body: VerdictBody, request: Request,
@@ -1071,8 +1104,8 @@ def submit_verdict(
         )
     try:
         verdict = _jobs.record_verdict(
-            job, body.node_id, body.step, body.microbatch, body.recomputed,
-            by=verifier,
+            job, body.node_id, body.step, body.microbatch,
+            Evidence.from_json(body.model_dump()), by=verifier,
         )
     except AdapterError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
