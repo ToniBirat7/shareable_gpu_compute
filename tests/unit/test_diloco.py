@@ -1,0 +1,434 @@
+"""Tests for the outer sync that makes a second group worth having (#31).
+
+Three things are being defended here, in descending order of how badly they fail
+when wrong and how invisibly.
+
+**Averaging by name rather than by stage.** `topology._assign_layers` runs per
+group against each machine's own free VRAM, so two groups on unlike hardware
+split the model in different places. Averaging what "stage 1" sent would average
+layer 9 against layer 12 and produce a file that loads, trains onward, and is not
+the model anyone asked for. `groups_that_split_the_model_differently_still_average`
+is the test that pins this, and it is the reason this module keys on names.
+
+**bfloat16 arithmetic without numpy.** The orchestrator has no tensor library by
+design. bf16 is float32 with the low mantissa dropped, so this is byte work - and
+byte work that rounds the wrong way biases every value toward zero on every outer
+step, in the same direction each time.
+
+**Refusing rather than averaging something that is not an average.** A group
+missing a parameter, or one that diverged to NaN, must stop the step. Both would
+otherwise be fed back into the global weights and from there into every group.
+
+No torch. These run in an image that has never installed it.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from array import array
+
+import pytest
+
+from daemon.models.adapter import Tensor, read, write
+from daemon.models.diloco import (
+    OUTER_GRADIENT,
+    OUTER_MOMENTUM,
+    OUTER_NESTEROV,
+    SyncError,
+    _read_momentum,
+    _write_momentum,
+    apply,
+    average,
+    for_layers,
+    from_floats,
+    outer_step,
+    seed,
+    to_floats,
+)
+
+TARGETS = ("q_proj", "v_proj")
+
+
+def key(layer: int, target: str = "q_proj", ab: str = "A") -> str:
+    return f"base_model.model.model.layers.{layer}.self_attn.{target}.lora_{ab}.weight"
+
+
+def f32(values: list[float]) -> bytes:
+    return array("f", values).tobytes()
+
+
+def shard(layers, value: float = 1.0, dtype: str = "F32") -> bytes:
+    """One stage's adapter, every parameter filled with the same value."""
+    tensors = []
+    for i in layers:
+        for t in TARGETS:
+            for ab in ("A", "B"):
+                data = from_floats(array("f", [value, value]), dtype)
+                tensors.append(
+                    Tensor(name=key(i, t, ab), dtype=dtype, shape=(1, 2), data=data)
+                )
+    return write(tensors)
+
+
+def values_of(blob: bytes) -> dict[str, list[float]]:
+    tensors, _ = read(blob)
+    return {t.name: list(to_floats(t.data, t.dtype)) for t in tensors}
+
+
+# ───────────────────── float bytes, without numpy ─────────────────────
+
+
+def test_float32_survives_a_round_trip():
+    vals = array("f", [0.0, 1.5, -2.25, 1e-8, 3.4e38])
+    assert list(to_floats(from_floats(vals, "F32"), "F32")) == list(vals)
+
+
+@pytest.mark.parametrize("v", [0.0, 1.0, -1.0, 0.5, 256.0, -3.75, 2.0**-30, 2.0**30])
+def test_bfloat16_round_trips_values_it_can_represent(v):
+    """bf16 has 8 mantissa bits. These all fit exactly - their float32 low 16
+    bits are zero - so the round trip is lossless and any error here is byte
+    handling rather than precision.
+
+    Powers of two rather than 1e-8 and 1e8, which look like the same test and
+    are not: neither is representable, so they would be asserting that lossy
+    rounding is lossless.
+    """
+    assert struct.unpack("<I", struct.pack("<f", v))[0] & 0xFFFF == 0, "not exact in bf16"
+    got = list(to_floats(from_floats(array("f", [v]), "BF16"), "BF16"))
+    assert got == [v]
+
+
+def test_bfloat16_is_the_top_half_of_float32():
+    """Not a related format - the same bits, truncated. If this stops being true
+    the widening in `to_floats` is wrong, and it would be wrong quietly."""
+    for v in (1.0, -2.5, 1234.5):
+        whole = struct.unpack("<I", struct.pack("<f", v))[0]
+        half = struct.unpack("<H", from_floats(array("f", [v]), "BF16"))[0]
+        assert half == whole >> 16
+
+
+def test_narrowing_rounds_to_nearest_even_rather_than_truncating():
+    """The claim the module makes about itself, and the reason it costs a few
+    lines instead of one.
+
+    Truncation always moves a value toward zero. Applied at every outer step, in
+    the same direction each time, that is drift rather than noise - so a value
+    just above a representable bf16 must round *up*, not down.
+    """
+    # Halfway between two bf16 values, biased upward by one ulp of float32.
+    low = struct.unpack("<f", struct.pack("<I", 0x3F800000))[0]   # 1.0
+    nxt = struct.unpack("<f", struct.pack("<I", 0x3F810000))[0]   # next bf16 up
+    just_above = struct.unpack("<f", struct.pack("<I", 0x3F808001))[0]
+
+    got = to_floats(from_floats(array("f", [just_above]), "BF16"), "BF16")[0]
+    assert got == nxt, "a value above the midpoint must round up, not truncate to 1.0"
+
+    # And a value just below the midpoint still rounds down, so this is rounding
+    # and not simply "always up".
+    just_below = struct.unpack("<f", struct.pack("<I", 0x3F807FFF))[0]
+    assert to_floats(from_floats(array("f", [just_below]), "BF16"), "BF16")[0] == low
+
+
+def test_infinities_and_nan_are_not_turned_into_each_other_by_rounding():
+    """Adding the rounding constant to a saturated exponent would carry into it.
+    An Inf that becomes a NaN is a different failure from the one that produced
+    the Inf, and it would be diagnosed as a different bug."""
+    for v in (float("inf"), float("-inf")):
+        assert to_floats(from_floats(array("f", [v]), "BF16"), "BF16")[0] == v
+    got = to_floats(from_floats(array("f", [float("nan")]), "BF16"), "BF16")[0]
+    assert math.isnan(got)
+
+
+def test_an_unsupported_dtype_is_refused_rather_than_guessed():
+    with pytest.raises(SyncError, match="cannot average"):
+        to_floats(b"\x00" * 8, "F16")
+
+
+def test_a_truncated_tensor_is_refused():
+    with pytest.raises(SyncError, match="not a whole number"):
+        to_floats(b"\x00" * 3, "F32")
+
+
+# ───────────────────────────── averaging ─────────────────────────────
+
+
+def test_two_groups_average_to_the_midpoint():
+    got = average({0: [shard(range(2), 1.0)], 1: [shard(range(2), 3.0)]})
+    assert set(got) == {key(i, t, ab) for i in range(2) for t in TARGETS for ab in "AB"}
+    for name, t in got.items():
+        assert list(to_floats(t.data, t.dtype)) == [2.0, 2.0], name
+
+
+def test_one_group_averages_to_itself():
+    """G=1 is the common case and must be a no-op rather than a special case."""
+    got = average({0: [shard(range(2), 1.5)]})
+    for t in got.values():
+        assert list(to_floats(t.data, t.dtype)) == [1.5, 1.5]
+
+
+def test_groups_that_split_the_model_differently_still_average():
+    """The finding this module exists around.
+
+    `_assign_layers` runs per group against each machine's own free VRAM, so
+    group 0 may hold layers [0,1) and [1,4) where group 1 holds [0,3) and [3,4).
+    Averaging by stage index would pair layer 1 with layer 3. Averaging by name
+    cannot, whatever the split.
+    """
+    group0 = [shard(range(0, 1), 1.0), shard(range(1, 4), 1.0)]
+    group1 = [shard(range(0, 3), 3.0), shard(range(3, 4), 3.0)]
+    got = average({0: group0, 1: group1})
+
+    assert len(got) == 4 * len(TARGETS) * 2, "every layer of the model, once"
+    for layer in range(4):
+        for t in TARGETS:
+            for ab in ("A", "B"):
+                name = key(layer, t, ab)
+                assert list(to_floats(got[name].data, got[name].dtype)) == [2.0, 2.0], name
+
+
+def test_a_group_that_sent_a_layer_twice_is_refused():
+    """Two stages of one group claiming the same layer is the overlap `merge()`
+    also refuses: one set of weights would silently win."""
+    with pytest.raises(SyncError, match="from two stages"):
+        average({0: [shard(range(0, 2)), shard(range(1, 3))]})
+
+
+def test_a_group_missing_a_parameter_is_refused():
+    """Averaging it anyway would scale that layer by (G-1)/G toward the other
+    groups - not an average of anything, and invisible in the output."""
+    with pytest.raises(SyncError, match="does not hold the same parameters"):
+        average({0: [shard(range(3))], 1: [shard(range(2))]})
+
+
+def test_groups_disagreeing_on_shape_or_dtype_are_refused():
+    a = write([Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([1.0, 1.0]))])
+    b = write([Tensor(name=key(0), dtype="F32", shape=(1, 3), data=f32([1.0, 1.0, 1.0]))])
+    with pytest.raises(SyncError, match="group 1 has"):
+        average({0: [a], 1: [b]})
+
+
+def test_averaging_nothing_is_refused():
+    with pytest.raises(SyncError, match="no groups"):
+        average({})
+    with pytest.raises(SyncError, match="sent no weights"):
+        average({0: []})
+
+
+# ──────────────────────────── the outer step ────────────────────────────
+
+
+def test_the_first_outer_step_is_the_paper_formula():
+    """Hand-computed against the algorithm in the docstring, because a plausible
+    but wrong update converges anyway - just worse - and nothing downstream
+    would ever say so.
+
+        D = theta - mean;  m = 0.9*m + D;  theta' = theta - (0.7*m + 0.3*D)
+    """
+    outer = {key(0): Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([1.0, 1.0]))}
+    # Both groups at 0.5, so the mean is 0.5 and the pseudo-gradient is 0.5.
+    shards = {
+        0: [write([Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([0.5, 0.5]))])],
+        1: [write([Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([0.5, 0.5]))])],
+    }
+    new, momentum, drift = outer_step(outer, {}, shards)
+
+    pseudo = 0.5
+    m = OUTER_MOMENTUM * 0.0 + pseudo
+    expected = 1.0 - (OUTER_NESTEROV * m + OUTER_GRADIENT * pseudo)
+    assert list(to_floats(new[key(0)].data, "F32")) == pytest.approx([expected, expected])
+    assert list(momentum[key(0)]) == pytest.approx([m, m])
+    assert drift == pytest.approx(pseudo)
+
+
+def test_momentum_builds_under_a_sustained_pseudo_gradient():
+    """The whole point of carrying it: a persistent disagreement should push
+    harder each step, which is what lets DiLoCo cover ground between syncs.
+
+    The groups are placed a *constant distance* below the global weights each
+    step. Holding them at a fixed value instead would be a different test: the
+    global weights catch up, the pseudo-gradient goes to zero, and the momentum
+    correctly decays - which looks like a failure and is the algorithm working.
+    """
+    gap = 1.0
+    theta = {key(0): Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([10.0, 10.0]))}
+    momentum: dict = {}
+    magnitudes = []
+
+    for _ in range(3):
+        here = list(to_floats(theta[key(0)].data, "F32"))[0]
+        local = write([
+            Tensor(name=key(0), dtype="F32", shape=(1, 2),
+                   data=f32([here - gap, here - gap]))
+        ])
+        theta, momentum, drift = outer_step(theta, momentum, {0: [local]})
+        assert drift == pytest.approx(gap)
+        magnitudes.append(list(momentum[key(0)])[0])
+
+    # 1.0, then 0.9*1+1 = 1.9, then 0.9*1.9+1 = 2.71.
+    assert magnitudes == pytest.approx([1.0, 1.9, 2.71])
+
+
+def test_momentum_decays_once_the_groups_are_caught_up():
+    """The other half, and the one that looks like a bug at first glance. When
+    the outer weights reach where the groups are, the pseudo-gradient is zero,
+    so momentum decays by 0.9 per step rather than accumulating - the buffer
+    coasting to a stop rather than driving past."""
+    theta = {key(0): Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([1.0, 1.0]))}
+    still = write([Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([0.0, 0.0]))])
+
+    theta, m1, _ = outer_step(theta, {}, {0: [still]})
+    # theta has now landed exactly on 0.0, where the group is.
+    assert list(to_floats(theta[key(0)].data, "F32"))[0] == pytest.approx(0.0)
+    _, m2, drift = outer_step(theta, m1, {0: [still]})
+    assert drift == 0.0
+    assert list(m2[key(0)])[0] == pytest.approx(OUTER_MOMENTUM * list(m1[key(0)])[0])
+
+
+def test_an_outer_step_does_not_mutate_the_momentum_it_was_given():
+    """Found by `momentum_decays_once_the_groups_are_caught_up`, which compared
+    the buffer before and after and got the same object twice.
+
+    Two things depend on this. A step that raises part-way through - the
+    non-finite check fires after some parameters have been updated - must not
+    leave the caller holding a half-advanced buffer to retry with. And a caller
+    comparing old against new has to be given two different things.
+    """
+    theta = {key(0): Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([1.0, 1.0]))}
+    local = write([Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([0.0, 0.0]))])
+
+    before = {key(0): array("f", [0.25, 0.25])}
+    snapshot = {k: list(v) for k, v in before.items()}
+    _, after, _ = outer_step(theta, before, {0: [local]})
+
+    assert {k: list(v) for k, v in before.items()} == snapshot, "the input was written to"
+    assert list(after[key(0)]) != snapshot[key(0)], "and the output really is new"
+
+
+def test_identical_groups_produce_no_drift_and_no_movement():
+    """If every group already agrees with the global weights the pseudo-gradient
+    is zero, so the outer step must be a no-op. A sync that moves the weights
+    when nothing disagreed is adding noise to a converged run."""
+    t = Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([2.0, 2.0]))
+    shards = {
+        g: [write([Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([2.0, 2.0]))])]
+        for g in (0, 1)
+    }
+    new, _, drift = outer_step({key(0): t}, {}, shards)
+    assert drift == 0.0
+    assert list(to_floats(new[key(0)].data, "F32")) == [2.0, 2.0]
+
+
+def test_a_group_that_diverged_to_nan_stops_the_step():
+    """Fed back into the global weights it would reach every group at the next
+    sync, so one dead group would take the whole job with it - and only at the
+    step after the one that caused it."""
+    t = Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([1.0, 1.0]))
+    bad = write([
+        Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([float("nan"), 0.0]))
+    ])
+    with pytest.raises(SyncError, match="non-finite"):
+        outer_step({key(0): t}, {}, {0: [bad]})
+
+
+def test_parameters_that_do_not_match_the_global_weights_are_refused():
+    t = Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([1.0, 1.0]))
+    other = write([Tensor(name=key(9), dtype="F32", shape=(1, 2), data=f32([0.0, 0.0]))])
+    with pytest.raises(SyncError, match="do not match the global weights"):
+        outer_step({key(0): t}, {}, {0: [other]})
+
+
+# ─────────────────────── serialised state ───────────────────────
+
+
+def test_apply_round_trips_through_stored_state():
+    """The orchestrator restarts mid-job - that was v0.2.0's theme - and losing
+    the momentum buffer silently downgrades the outer optimiser to plain SGD for
+    the rest of the run."""
+    start = seed({0: [shard(range(2), 1.0)], 1: [shard(range(2), 1.0)]})
+    shards = {0: [shard(range(2), 0.0)], 1: [shard(range(2), 0.0)]}
+
+    first, mom1 = apply(start, b"", shards)
+    assert first.groups == (0, 1)
+    assert first.tensors == 2 * len(TARGETS) * 2
+    assert first.drift > 0
+
+    # The point of storing it: a second step that remembers must not land in the
+    # same place as one that forgot. If these agreed, the momentum buffer could
+    # be dropped on restart and nothing would ever say so.
+    remembered, _ = apply(first.blob, bytes(mom1), shards)
+    forgotten, _ = apply(first.blob, b"", shards)
+    assert values_of(remembered.blob) != values_of(forgotten.blob)
+
+
+def test_momentum_serialisation_round_trips_exactly():
+    m = {key(0): array("f", [1.5, -2.25]), key(1): array("f", [0.0])}
+    got = _read_momentum(_write_momentum(m))
+    assert {k: list(v) for k, v in got.items()} == {k: list(v) for k, v in m.items()}
+
+
+def test_momentum_with_the_wrong_magic_is_refused():
+    with pytest.raises(SyncError, match="wrong magic"):
+        _read_momentum(b"not ours at all")
+
+
+def test_truncated_momentum_is_refused_rather_than_silently_short():
+    blob = _write_momentum({key(0): array("f", [1.0, 2.0, 3.0])})
+    with pytest.raises(SyncError, match="truncated"):
+        _read_momentum(blob[:-4])
+
+
+def test_seed_is_the_mean_and_not_one_arbitrary_group():
+    """Groups have already trained H steps by the first sync, so taking group 0
+    would make an arbitrary choice load-bearing on every run's first step."""
+    start = seed({0: [shard(range(1), 0.0)], 1: [shard(range(1), 4.0)]})
+    for vals in values_of(start).values():
+        assert vals == [2.0, 2.0]
+
+
+# ─────────────────────── slicing for one stage ───────────────────────
+
+
+def test_a_stage_is_sent_only_its_own_layers():
+    """Handing every stage the whole adapter multiplies return traffic by P for
+    no gain, and it is the direction that scales with G x P."""
+    blob = seed({0: [shard(range(4), 1.0)]})
+    mine = for_layers(blob, 1, 3)
+    layers = {t.layer for t in read(mine)[0]}
+    assert layers == {1, 2}
+
+
+def test_asking_for_layers_that_are_not_there_is_refused():
+    """Silently returning an empty adapter would let a stage carry on with its
+    own diverged weights while believing it had synced."""
+    blob = seed({0: [shard(range(2), 1.0)]})
+    with pytest.raises(SyncError, match="hold nothing for layers"):
+        for_layers(blob, 8, 12)
+
+
+# ─────────────────────── the property that matters ───────────────────────
+
+
+def test_bfloat16_groups_average_the_same_as_float32_ones():
+    """The precision the pool actually trains in is bfloat16 (float32 only when
+    a job asks for it), so the bf16 path is the real one and must not be the
+    lightly-tested one."""
+    lo, hi = 1.0, 3.0
+    got_bf = average({0: [shard(range(1), lo, "BF16")], 1: [shard(range(1), hi, "BF16")]})
+    got_f32 = average({0: [shard(range(1), lo, "F32")], 1: [shard(range(1), hi, "F32")]})
+    for name in got_f32:
+        assert list(to_floats(got_bf[name].data, "BF16")) == pytest.approx(
+            list(to_floats(got_f32[name].data, "F32"))
+        )
+
+
+def test_averaging_moves_every_group_toward_the_others():
+    """The one behavioural claim the whole feature rests on: after a sync, each
+    group is closer to every other group than it was. Without this a second
+    group is redundancy, which is what #12 currently reports and #31 exists to
+    stop being true."""
+    a, b = 0.0, 8.0
+    start = seed({0: [shard(range(1), a)], 1: [shard(range(1), b)]})
+    globally = next(iter(values_of(start).values()))[0]
+    assert abs(globally - a) < abs(b - a)
+    assert abs(globally - b) < abs(b - a)
