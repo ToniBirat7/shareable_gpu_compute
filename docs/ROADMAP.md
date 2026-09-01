@@ -14,16 +14,25 @@ not tasks.
 | milestone | | state |
 |---|---|---|
 | v0.1.0 | it runs | tagged |
-| **v0.2.0** | **it survives** | **10 of 11 closed**; only #12 remains, and it needs a decision |
-| v0.3.0 | it trains your data | 9 open, 3 of them blocked on decisions |
-| v0.4.0 | anyone can join | 5 open |
+| v0.2.0 | it survives | closed |
+| v0.3.0 | it trains your data | closed |
+| **v0.4.0** | **anyone can join** | **4 of 5 closed**; only #29 remains, and it needs a decision |
 | v1.0 | a department runs it | 6 open |
-| Backlog | needs a decision | 3 open |
+| Backlog | needs a decision | 4 open |
 
 v0.2.0 delivered recovery that fires for the failures that actually happen, a job that survives an
 orchestrator restart, cancellation that reaches a training stage, a worker that does not exit after
 one job, structured logging with an audit channel, a `/health` that can fail, a frame checksum, a
 lock around the mutable state, and tests for the one file that computes gradients.
+
+v0.3.0 delivered a dataset pipeline, held-out evaluation, resume of both data position and Adam
+moments, a memory model refitted against a live GPU, selective recomputation and a chunked
+cross-entropy, and an architecture harness that makes a `SUPPORTED_MODEL_TYPES` entry a claim
+something checks.
+
+v0.4.0 has so far delivered credentials on both planes (#27), a worker that fetches and verifies its
+own weights under a cap (#30), and a signed release with a runtime fetch that cannot be
+half-completed (#28). What remains is #29, which is a decision about Windows rather than work.
 
 ## The one sentence that shapes everything next
 

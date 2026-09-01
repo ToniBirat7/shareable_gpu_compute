@@ -1,0 +1,565 @@
+//! Release signing, and the two atomic replacements that use it (#28).
+//!
+//! D4 says the worker binary is signed. It was not: `release.sh` produced
+//! `SHA256SUMS` and the installer checked it, but that file is served from the
+//! same GitHub release as the binary it describes. Whoever can replace one can
+//! replace the other, so the checksum detects a truncated download and nothing
+//! else.
+//!
+//! The fix is Syncthing's, and it costs nothing and needs no certificate
+//! authority: the release-signing **public** key is compiled into this binary,
+//! and an upgrade is verified against it before anything is applied. The key
+//! travels with the code, not with the download, so a compromised release page
+//! cannot supply a key that vouches for its own contents.
+//!
+//! This is deliberately not a paid code-signing certificate. Microsoft stated
+//! in 2024 that an EV certificate no longer bypasses SmartScreen and paying for
+//! one on those grounds "is no longer justified"; SmartScreen reputation needs
+//! several weeks and hundreds of clean installs from a wide audience, which a
+//! few-hundred-machine department rollout will never organically reach. If DSCP
+//! goes public, SignPath Foundation is free for qualifying open source and is
+//! named in Microsoft's own documentation - that is the upgrade path, and it
+//! sits on top of this rather than replacing it.
+//!
+//! ## What is signed
+//!
+//! Only `SHA256SUMS`. It names every asset by digest, so one signature covers
+//! all of them and adding an asset later needs no new signing step. The chain
+//! is: key (compiled in) -> signature -> SHA256SUMS -> each asset's digest.
+//!
+//! ## The atomic half
+//!
+//! Both replacements in this file follow the same rule: **build the new thing
+//! somewhere else, verify it there, and only then move it into place.** A
+//! failure at any earlier point leaves the working installation untouched,
+//! which is the difference between "the download failed, try again" and "the
+//! download failed and now nothing runs".
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use sha2::{Digest, Sha256};
+
+/// The release-signing public key, as the 32 raw bytes of an Ed25519 key.
+///
+/// Written by `./scripts/ops/release.sh keygen`, which writes the same key to
+/// `scripts/release-key.pub` (for the installer) at the same moment. Keeping
+/// them in step by hand was the obvious alternative and its failure mode is a
+/// binary that rejects every signature the build machine can produce, found by
+/// a student rather than by the build.
+const PUBKEY_HEX: &str = include_str!("../release-key.hex");
+
+const REPO: &str = "ToniBirat7/shareable_gpu_compute";
+const ASSET: &str = "dscp-worker-x86_64-unknown-linux";
+
+/// A download that stalls is the normal failure on a campus network, so this is
+/// a read timeout on the whole transfer rather than a connect timeout.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn verifying_key() -> Result<VerifyingKey, String> {
+    let raw = hex::decode(PUBKEY_HEX.trim())
+        .map_err(|e| format!("release-key.hex is not hex: {e}"))?;
+    let bytes: [u8; 32] = raw
+        .try_into()
+        .map_err(|_| "release-key.hex is not 32 bytes; re-run `release.sh keygen`".to_string())?;
+    VerifyingKey::from_bytes(&bytes)
+        .map_err(|e| format!("release-key.hex is not a valid Ed25519 key: {e}"))
+}
+
+/// Check an Ed25519 signature over the exact bytes of `SHA256SUMS`.
+pub fn verify_sums(sums: &[u8], sig: &[u8]) -> Result<(), String> {
+    let key = verifying_key()?;
+    let sig: [u8; 64] = sig
+        .try_into()
+        .map_err(|_| format!("signature is {} bytes, not 64", sig.len()))?;
+    key.verify(sums, &Signature::from_bytes(&sig))
+        .map_err(|_| "signature does not match this binary's release key".to_string())
+}
+
+/// The digest `SHA256SUMS` claims for one named file.
+///
+/// The format is `<hex>  <name>`, two spaces, as `sha256sum` writes it. Split
+/// on whitespace rather than on a fixed column so a `*name` binary-mode marker
+/// or a single space does not silently match nothing.
+pub fn want_digest(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let mut it = line.split_whitespace();
+        let hex = it.next()?;
+        let got = it.next()?.trim_start_matches('*');
+        (got == name).then(|| hex.to_lowercase())
+    })
+}
+
+/// SHA-256 of a file, streamed. A release asset is tens of megabytes and a
+/// model shard is gigabytes; neither belongs in memory to be hashed.
+pub fn digest_file(path: &Path) -> Result<String, String> {
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Put `staged` where `target` is, as nearly atomically as the filesystem
+/// allows, and never leave the caller with neither.
+///
+/// `rename(2)` will not replace a non-empty directory, so an existing target is
+/// moved aside first and deleted after. That is two syscalls rather than one,
+/// and the window between them is the one moment where `target` does not exist.
+/// It is microseconds wide and it is recoverable: the displaced copy is still
+/// on disk under a `.old-` name, and `sweep_stale` clears whatever a crash in
+/// that window left behind.
+///
+/// Both paths must be on the same filesystem, which is why every caller stages
+/// inside the target's own parent directory rather than in `/tmp`.
+pub fn replace_atomically(staged: &Path, target: &Path) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", target.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+
+    let displaced = parent.join(format!(
+        ".old-{}-{}",
+        target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        std::process::id()
+    ));
+    let had_target = target.exists();
+    if had_target {
+        std::fs::rename(target, &displaced).map_err(|e| {
+            format!("cannot move {} aside: {e}", target.display())
+        })?;
+    }
+    if let Err(e) = std::fs::rename(staged, target) {
+        // Put back what was there. Failing an upgrade is acceptable; failing an
+        // upgrade and taking the working installation with it is not.
+        if had_target {
+            let _ = std::fs::rename(&displaced, target);
+        }
+        return Err(format!(
+            "cannot move {} into place at {}: {e}",
+            staged.display(),
+            target.display()
+        ));
+    }
+    if had_target {
+        if displaced.is_dir() {
+            let _ = std::fs::remove_dir_all(&displaced);
+        } else {
+            let _ = std::fs::remove_file(&displaced);
+        }
+    }
+    Ok(())
+}
+
+/// Delete the `.staging-` and `.old-` leftovers of a run that was killed
+/// part-way. Called before staging anything, so a machine that lost power in
+/// the middle of an upgrade does not accumulate half-built runtimes on a disk
+/// D15 is trying to keep under a cap.
+pub fn sweep_stale(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(".staging-") && !name.starts_with(".old-") {
+            continue;
+        }
+        let path = entry.path();
+        let freed = path.is_dir();
+        let _ = if freed {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        println!("  cleared a leftover from an interrupted run: {name}");
+    }
+}
+
+fn http() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        // GitHub's API refuses a request with no User-Agent, with a 403 that
+        // reads like an auth failure.
+        .user_agent(concat!("dscp-worker/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("cannot build an HTTP client: {e}"))
+}
+
+fn get_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("GET {url} failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GET {url} returned {}", resp.status()));
+    }
+    resp.bytes()
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("reading {url} failed: {e}"))
+}
+
+/// Stream a URL to a file, printing progress. Returns the bytes written.
+fn download_to(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    dest: &Path,
+) -> Result<u64, String> {
+    let mut resp = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("GET {url} failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GET {url} returned {}", resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let mut file = std::fs::File::create(dest)
+        .map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    let mut buf = vec![0u8; 1 << 16];
+    let mut done: u64 = 0;
+    let mut last_shown = 0u64;
+    loop {
+        let n = resp
+            .read(&mut buf)
+            .map_err(|e| format!("download of {url} broke off after {done} bytes: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+        done += n as u64;
+        // Every 4 MB rather than every chunk: a progress line per 64 KB is
+        // thousands of lines in a log file nobody can then read.
+        if done - last_shown >= 4 << 20 {
+            last_shown = done;
+            if total > 0 {
+                println!(
+                    "    {:.0}% ({:.1} of {:.1} MB)",
+                    100.0 * done as f64 / total as f64,
+                    done as f64 / 1e6,
+                    total as f64 / 1e6
+                );
+            } else {
+                println!("    {:.1} MB", done as f64 / 1e6);
+            }
+        }
+    }
+    file.sync_all()
+        .map_err(|e| format!("cannot flush {}: {e}", dest.display()))?;
+    if total > 0 && done != total {
+        return Err(format!(
+            "expected {total} bytes and got {done}; the download was cut short"
+        ));
+    }
+    Ok(done)
+}
+
+fn latest_version(client: &reqwest::blocking::Client) -> Result<String, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let body = get_bytes(client, &url).map_err(|e| {
+        if e.contains("404") {
+            // What this actually is, nine times out of ten. GitHub returns 404
+            // rather than 403 for a repository an unauthenticated caller cannot
+            // see, so "not found" and "private" are the same response and only
+            // the operator can tell them apart.
+            format!(
+                "{e}\nA private repository looks exactly like this to an \
+                 unauthenticated request, and this binary deliberately carries \
+                 no token. Point DSCP_RELEASE_BASE at a directory holding the \
+                 release assets - a departmental web server, or a file:// path \
+                 on a share - or upgrade by re-running install.sh."
+            )
+        } else {
+            e
+        }
+    })?;
+    let v: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| format!("GitHub's release listing was not JSON: {e}"))?;
+    v.get("tag_name")
+        .and_then(|t| t.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "GitHub's release listing has no tag_name".to_string())
+}
+
+/// Replace this binary with the newest signed release.
+///
+/// Nothing is applied until the signature verifies and the digest matches, and
+/// a failure at either step deletes what was downloaded rather than leaving it
+/// next to the real binary for somebody to find and run.
+pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot find this binary's own path: {e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", exe.display()))?
+        .to_path_buf();
+    sweep_stale(&dir);
+
+    let client = http()?;
+    // A departmental mirror, for the case this project keeps running into: a
+    // closed campus network, or a private repository whose releases an
+    // unauthenticated request cannot see at all. The assets are expected to sit
+    // directly under it, exactly as `release.sh` writes them into `dist/`.
+    //
+    // This is not a hole in the trust model. The mirror supplies bytes; the
+    // signature still has to verify against the key compiled in here, so an
+    // untrustworthy mirror can withhold an upgrade but cannot supply one.
+    let (base, version) = match std::env::var("DSCP_RELEASE_BASE") {
+        Ok(base) => (base.trim_end_matches('/').to_string(), "from DSCP_RELEASE_BASE".to_string()),
+        Err(_) => {
+            let version = match requested {
+                Some(v) => v.to_string(),
+                None => {
+                    println!("==> finding the latest release");
+                    latest_version(&client)?
+                }
+            };
+            (
+                format!("https://github.com/{REPO}/releases/download/{version}"),
+                version,
+            )
+        }
+    };
+    println!("==> {version}");
+
+    let sums = String::from_utf8(get_bytes(&client, &format!("{base}/SHA256SUMS"))?)
+        .map_err(|_| "SHA256SUMS is not text".to_string())?;
+    let sig = get_bytes(&client, &format!("{base}/SHA256SUMS.sig")).map_err(|e| {
+        format!(
+            "{e}\nThis release is not signed. Releases published before signing \
+             existed cannot be verified, and this refuses to install one rather \
+             than telling you it checked something it did not."
+        )
+    })?;
+    verify_sums(sums.as_bytes(), &sig)?;
+    println!("    signature ok");
+
+    let want = want_digest(&sums, ASSET)
+        .ok_or_else(|| format!("SHA256SUMS has no entry for {ASSET}"))?;
+
+    // Staged beside the binary, not in /tmp: the move into place has to be a
+    // rename on one filesystem, and /tmp is very often a different one.
+    let staged = dir.join(format!(".staging-{}", std::process::id()));
+    let result = (|| -> Result<(), String> {
+        download_to(&client, &format!("{base}/{ASSET}"), &staged)?;
+        let got = digest_file(&staged)?;
+        if got != want {
+            return Err(format!(
+                "digest mismatch: SHA256SUMS says {want}, the download hashes to \
+                 {got}. The signature over SHA256SUMS was good, so this is a \
+                 corrupted or altered asset rather than a wrong key."
+            ));
+        }
+        println!("    checksum ok");
+        // Before the running binary is replaced by it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("cannot make the new binary executable: {e}"))?;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        // The issue is specific about this: delete temp files on mismatch. An
+        // unverified binary sitting next to a verified one is a trap.
+        let _ = std::fs::remove_file(&staged);
+        return Err(e);
+    }
+
+    // Renaming over a running executable is fine on Linux: the kernel keeps the
+    // old inode alive for this process, and the next launch gets the new one.
+    replace_atomically(&staged, &exe)?;
+    println!("    installed {version} at {}", exe.display());
+    println!("\nRestart any running `dscp-worker agent` to pick it up.");
+    Ok(())
+}
+
+/// The public key this binary trusts, for `doctor` to print.
+pub fn key_fingerprint() -> String {
+    match verifying_key() {
+        Ok(k) => hex::encode(&k.to_bytes()[..8]),
+        Err(_) => "invalid".to_string(),
+    }
+}
+
+/// Rewrite the `#!` line of every script in a venv's `bin/` from the path it
+/// was built at to the path it now lives at.
+///
+/// A venv survives being moved for everything this worker actually does -
+/// `sys.prefix` is derived from the location of the running interpreter, and
+/// wheel shared objects use `$ORIGIN`-relative RUNPATHs because a wheel cannot
+/// know its install path at build time. What does not survive is the absolute
+/// interpreter path baked into each console script's shebang, so `bin/pip`
+/// would be left pointing at a staging directory that no longer exists.
+///
+/// Nothing here calls `bin/pip` - it is always `python3 -m pip`, which is why
+/// this was not load-bearing. It is done anyway because the first thing anyone
+/// debugging a runtime reaches for is `bin/pip`, and finding it broken sends
+/// them a long way in the wrong direction.
+pub fn rewrite_shebangs(bin: &Path, from: &Path, to: &Path) {
+    let (Ok(from), Ok(to)) = (from.canonicalize(), Ok::<PathBuf, ()>(to.to_path_buf())) else {
+        return;
+    };
+    let (from, to) = (from.to_string_lossy().to_string(), to.to_string_lossy().to_string());
+    let Ok(entries) = std::fs::read_dir(bin) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue; // A real binary, not a script. Nothing to rewrite.
+        };
+        if !text.contains(&from) {
+            continue;
+        }
+        let _ = std::fs::write(&path, text.replace(&from, &to));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUMS: &str = "0123456789abcdef  dscp-worker-x86_64-unknown-linux\n";
+
+    /// Signed at `release.sh keygen` time by the private half, committed beside
+    /// the public half.
+    const SELFTEST: &[u8] = b"dscp release key self-test\n";
+    const SELFTEST_SIG: &[u8] = include_bytes!("../release-key.selftest.sig");
+
+    #[test]
+    fn the_compiled_in_key_is_a_valid_ed25519_key() {
+        verifying_key().expect("release-key.hex should parse");
+    }
+
+    #[test]
+    fn the_key_in_this_binary_verifies_what_the_build_machine_signs() {
+        // The one failure nothing else catches: somebody rotates the signing
+        // key and does not commit the public half, or commits a public half
+        // that belongs to a different key. Every test above still passes -
+        // rejecting a bad signature is easy with the wrong key too - and the
+        // first symptom is every student's `upgrade` refusing every release the
+        // build machine can produce.
+        verify_sums(SELFTEST, SELFTEST_SIG).expect(
+            "release-key.hex and the key that signed release-key.selftest.sig \
+             are not a pair; re-run `./scripts/ops/release.sh keygen`",
+        );
+    }
+
+    #[test]
+    fn one_altered_byte_breaks_the_signature() {
+        let mut tampered = SELFTEST.to_vec();
+        tampered[0] ^= 1;
+        assert!(verify_sums(&tampered, SELFTEST_SIG).is_err());
+    }
+
+    #[test]
+    fn a_signature_from_another_key_is_refused() {
+        // Not a crafted attack, just the everyday case: somebody else's release
+        // page, or a build machine whose key was never committed.
+        let sig = [0u8; 64];
+        assert!(verify_sums(SUMS.as_bytes(), &sig).is_err());
+    }
+
+    #[test]
+    fn a_signature_of_the_wrong_length_is_refused_before_verifying() {
+        assert!(verify_sums(SUMS.as_bytes(), &[0u8; 8]).is_err());
+        assert!(verify_sums(SUMS.as_bytes(), &[]).is_err());
+    }
+
+    #[test]
+    fn a_digest_is_found_by_name_not_by_column() {
+        let sums = "aa11  install.sh\nbb22  dscp-worker-x86_64-unknown-linux\n";
+        assert_eq!(want_digest(sums, ASSET).as_deref(), Some("bb22"));
+        assert_eq!(want_digest(sums, "install.sh").as_deref(), Some("aa11"));
+        assert_eq!(want_digest(sums, "not-there"), None);
+    }
+
+    #[test]
+    fn a_name_that_is_a_suffix_of_another_does_not_match_it() {
+        // `dscp-worker` is a suffix of the asset name. Matching on `ends_with`
+        // or on `contains` would hand back the wrong digest here.
+        let sums = "bb22  dscp-worker-x86_64-unknown-linux\n";
+        assert_eq!(want_digest(sums, "dscp-worker"), None);
+    }
+
+    #[test]
+    fn replacing_atomically_leaves_the_old_one_in_place_on_failure() {
+        let root = std::env::temp_dir().join(format!("dscp-rep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("thing");
+        std::fs::write(&target, b"original").unwrap();
+
+        // Staging path does not exist, so the second rename fails.
+        let err = replace_atomically(&root.join(".staging-nope"), &target);
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+
+        // And the happy path really does swap.
+        let staged = root.join(".staging-1");
+        std::fs::write(&staged, b"new").unwrap();
+        replace_atomically(&staged, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!staged.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replacing_a_non_empty_directory_works() {
+        // The case plain `fs::rename` cannot do: rename(2) refuses to replace a
+        // directory that has anything in it.
+        let root = std::env::temp_dir().join(format!("dscp-repd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("runtime");
+        std::fs::create_dir_all(target.join("bin")).unwrap();
+        std::fs::write(target.join("bin/python3"), b"old").unwrap();
+
+        let staged = root.join(".staging-2");
+        std::fs::create_dir_all(staged.join("bin")).unwrap();
+        std::fs::write(staged.join("bin/python3"), b"new").unwrap();
+
+        replace_atomically(&staged, &target).unwrap();
+        assert_eq!(std::fs::read(target.join("bin/python3")).unwrap(), b"new");
+        assert!(!staged.exists());
+        // Nothing left over to count against D15's cap.
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with(".old-") || n.starts_with(".staging-"))
+            .collect();
+        assert!(leftovers.is_empty(), "left behind {leftovers:?}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_sweep_clears_only_the_leftovers() {
+        let root = std::env::temp_dir().join(format!("dscp-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".staging-123/bin")).unwrap();
+        std::fs::create_dir_all(root.join(".old-runtime-9/bin")).unwrap();
+        std::fs::create_dir_all(root.join("py312/bin")).unwrap();
+
+        sweep_stale(&root);
+
+        assert!(root.join("py312/bin").exists(), "a real runtime must survive");
+        assert!(!root.join(".staging-123").exists());
+        assert!(!root.join(".old-runtime-9").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

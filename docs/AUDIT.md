@@ -193,7 +193,7 @@ open-weights model a student can LoRA on the same pool in an hour.
   trainer holding several GB of VRAM.
 - **The worker exits after one job.** No loop, no systemd unit, no `Restart=always`. A department
   pool goes idle after one job per machine.
-- **No release signature.** D4 says the binary is signed. It ships `SHA256SUMS` and no signature.
+- ~~**No release signature.**~~ Fixed (#28). See 10g.
 - **No protocol version anywhere**, and the failure mode is named in the code: if `microbatches`
   ever fails to deserialise it defaults to 1, and two stages that disagree wait forever.
 - ~~**No locking.**~~ Fixed (#18). One reentrant lock, created by `WorkerRegistry` and taken
@@ -422,6 +422,67 @@ the failure the probe exists to replace.
 
 **Still open:** no relay (D8, #34), so thirty laptops still pull from the Hub
 independently unless `DSCP_MODEL_MIRROR` points them somewhere closer.
+
+## 10g. The release is signed, and the runtime fetch is atomic (#28, D4)
+
+**Done 2026-09-01.**
+
+D4 said the binary was signed since the day it was written.
+It was not.
+`release.sh` produced `SHA256SUMS` and the installer checked it, which sounds
+like the same thing and is not: that file is served from the same GitHub release
+as the binary it describes, so whoever can replace one can replace the other.
+It detects a truncated download.
+It authenticates nothing.
+
+An Ed25519 signature over `SHA256SUMS` now covers every asset by digest, and the
+public key travels with the *code* rather than with the download - compiled into
+`dscp-worker` and embedded in `install.sh`, both written by
+`release.sh keygen` in one step so they cannot drift.
+
+The distinction the tests are built around: **swapping the binary is caught by
+the checksum; swapping the binary *and* the checksum together is caught only by
+the signature.** That second case is the realistic one, and it is the case the
+old code passed cleanly.
+
+`DSCP_INSECURE=1` exists for the release published before any of this, and it
+deliberately does not cover a signature that is present and wrong - every other
+refusal is something absent, and that one is the only case where installing
+anyway is precisely the wrong response.
+The installer refuses rather than warning, because the old behaviour printed
+"the binary was NOT verified" and carried on, into a pipe nobody reads.
+
+Not a paid certificate, and not for lack of looking: Microsoft stated in 2024
+that an EV certificate no longer bypasses SmartScreen; SmartScreen reputation
+needs weeks and hundreds of installs from a wide audience that a department
+rollout will never reach; Azure Artifact Signing needs three years of tax
+history with no exception process.
+SignPath Foundation is free for qualifying open source and is the upgrade path
+if this goes public - on top of this, not instead of it.
+
+**The runtime fetch is now one operation that cannot be half-completed.** It was
+two: a bash script made the venv and `provision` filled it, so the documented
+setup had a step a user could skip and the machine looked provisioned either
+way. And `provision` pip-installed into the *live* runtime, so a network drop
+part-way through left a directory importing some of what it needs.
+
+It now builds at `runtime/.staging-<pid>`, proves itself there - pinned torch
+version, imports, and a real matmul on the card, because `cuda.is_available()`
+returning true is exactly what a wheel with no kernels for this architecture
+also does - and only then renames into place.
+Verified by breaking it on purpose: a provision pointed at a nonexistent wheel
+index retried four times, failed, left no staging directory, and left a working
+runtime still importing torch 2.13.0.
+
+**Still open:** `upgrade` with no argument cannot work while the repository is
+private, because GitHub answers an unauthenticated request for an invisible
+repository with a 404 and this binary carries no token.
+`DSCP_RELEASE_BASE` points it at a mirror instead, which is what a closed campus
+network needs anyway; the signature still has to verify, so a mirror can
+withhold an upgrade but cannot supply one.
+And nothing yet upgrades a pool as a unit - the wire format is versioned by
+deployment discipline, not by a handshake (#28 does not close the
+"no protocol version anywhere" item above).
 
 ## 11. Dead weight
 

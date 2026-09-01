@@ -3,10 +3,28 @@
 #
 #   ./scripts/ops/release.sh              # build into dist/
 #   ./scripts/ops/release.sh v0.1.0       # build, then print the publish command
+#   ./scripts/ops/release.sh keygen       # create the pool's release-signing key
 #
 # Publishing is deliberately not automated. It is the one step here that is
 # visible to other people, and it should be a decision someone makes rather than
 # something a build script did.
+#
+# ── why the checksum is not the security control ─────────────────────────────
+#
+# SHA256SUMS is served from the same GitHub release as the binary. Whoever can
+# replace one can replace the other, so on its own it detects a truncated
+# download and nothing else. That is worth having and is not authentication.
+#
+# The signature is. `SHA256SUMS.sig` is an Ed25519 signature over SHA256SUMS,
+# and the public key is compiled into `dscp-worker` (so it can verify its own
+# upgrades with no network trust at all) and embedded in `install.sh` (so the
+# first install has something to check against before any binary exists).
+#
+# This is Syncthing's pattern, and it is here rather than a paid code-signing
+# certificate because the paid options do not solve this problem: Microsoft
+# stated in 2024 that an EV certificate no longer bypasses SmartScreen, and
+# SmartScreen reputation needs hundreds of clean installs from a wide audience,
+# which a few-hundred-machine department rollout will never organically reach.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -14,6 +32,58 @@ VERSION="${1:-}"
 DIST="dist"
 TARGET="x86_64-unknown-linux-gnu"
 ASSET="dscp-worker-x86_64-unknown-linux"
+
+# The private half never enters the repository. Default is outside the checkout
+# on purpose: a key inside a working tree gets committed eventually.
+SIGNING_KEY="${DSCP_SIGNING_KEY:-$HOME/.dscp-signing/release.key}"
+PUB_PEM="scripts/release-key.pub"     # committed; public, and meant to be
+PUB_HEX="worker/release-key.hex"      # the same key, as the 32 raw bytes Rust embeds
+PUB_SIG="worker/release-key.selftest.sig"   # proof the two halves are a pair
+
+# Signed at keygen and checked by `cargo test`. The public key and the private
+# key can drift apart in exactly one way that nothing else catches - somebody
+# rotates the key on the build machine and does not commit the public half - and
+# the first symptom is every student's `upgrade` rejecting every release. A
+# signature over a fixed string, committed beside the key, turns that into a
+# failing test on the machine that caused it.
+SELFTEST_STRING="dscp release key self-test"
+
+# ── keygen ───────────────────────────────────────────────────────────────────
+# Writes the public half to all three places that need it in one go, because the
+# failure mode of keeping them in sync by hand is a binary that rejects every
+# signature the build machine produces, discovered by a student.
+if [ "$VERSION" = "keygen" ]; then
+  if [ -f "$SIGNING_KEY" ]; then
+    echo "refusing to overwrite $SIGNING_KEY" >&2
+    echo "Every binary already shipped verifies against this key alone. Move it" >&2
+    echo "aside deliberately if you really mean to rotate." >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$SIGNING_KEY")"
+  chmod 700 "$(dirname "$SIGNING_KEY")"
+  ( umask 077 && openssl genpkey -algorithm ed25519 -out "$SIGNING_KEY" )
+  openssl pkey -in "$SIGNING_KEY" -pubout -out "$PUB_PEM"
+  # An Ed25519 SubjectPublicKeyInfo is 44 DER bytes: a 12-byte prefix then the
+  # key. `tail -c 32` is the whole extraction.
+  openssl pkey -in "$SIGNING_KEY" -pubout -outform DER | tail -c 32 \
+    | od -An -tx1 | tr -d ' \n' > "$PUB_HEX"
+  printf '\n' >> "$PUB_HEX"
+  # Via a file, not a pipe: `-rawin` has to know the length up front and
+  # reports a pipe as "unable to determine file size for oneshot operation".
+  selftest_tmp=$(mktemp)
+  printf '%s\n' "$SELFTEST_STRING" > "$selftest_tmp"
+  openssl pkeyutl -sign -inkey "$SIGNING_KEY" -rawin -in "$selftest_tmp" -out "$PUB_SIG"
+  rm -f "$selftest_tmp"
+  python3 scripts/ops/embed_key.py "$PUB_PEM" scripts/install.sh
+  echo "==> key created"
+  echo "    private  $SIGNING_KEY   (back this up; it is not recoverable)"
+  echo "    public   $PUB_PEM, $PUB_HEX, and inline in scripts/install.sh"
+  echo
+  echo "Commit the three public copies. Losing the private half does not break"
+  echo "anything already installed - it means no future release can be signed by"
+  echo "the key those installs trust, so every machine needs reinstalling by hand."
+  exit 0
+fi
 
 # Statically linked, on purpose. A dynamically linked binary built here needs
 # the glibc it was built against, and this machine has 2.44, which is newer than
@@ -53,11 +123,60 @@ cp scripts/install.sh "$DIST/install.sh"
 
 (cd "$DIST" && sha256sum "$ASSET" install.sh > SHA256SUMS)
 
+# ── sign ─────────────────────────────────────────────────────────────────────
+# Only SHA256SUMS is signed. It names every asset by digest, so one signature
+# covers all of them and adding an asset later needs no new signing step.
+#
+# A missing key is not an error here: a local build to test a change should not
+# need the pool's release identity. It *is* an error at publish time, below.
+rm -f "$DIST/SHA256SUMS.sig"
+SIGNED=no
+if [ -f "$SIGNING_KEY" ]; then
+  openssl pkeyutl -sign -inkey "$SIGNING_KEY" -rawin \
+    -in "$DIST/SHA256SUMS" -out "$DIST/SHA256SUMS.sig"
+  # Verify against the *committed* public key rather than against the private
+  # one we just signed with. Signing with a key nothing shipped trusts produces
+  # a signature that verifies perfectly here and nowhere else, and this is the
+  # only place that can catch it.
+  if openssl pkeyutl -verify -pubin -inkey "$PUB_PEM" -rawin \
+       -in "$DIST/SHA256SUMS" -sigfile "$DIST/SHA256SUMS.sig" >/dev/null 2>&1; then
+    SIGNED=yes
+  else
+    echo "signed with $SIGNING_KEY, but $PUB_PEM does not verify it." >&2
+    echo "The build machine's key and the key shipped in the binary and the" >&2
+    echo "installer are different keys. Re-run keygen, or restore the right one." >&2
+    exit 1
+  fi
+  # The binary has to carry the same key, or `dscp-worker upgrade` rejects
+  # everything this script will ever produce.
+  if ! cmp -s <(openssl pkey -in "$SIGNING_KEY" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n') \
+              <(tr -d ' \n' < "$PUB_HEX"); then
+    echo "$PUB_HEX does not match $SIGNING_KEY; re-run keygen" >&2
+    exit 1
+  fi
+  # And the fixture `cargo test` checks, so a stale one is caught here rather
+  # than by a test failure on somebody else's machine.
+  selftest_tmp=$(mktemp)
+  printf '%s\n' "$SELFTEST_STRING" > "$selftest_tmp"
+  if ! openssl pkeyutl -verify -pubin -inkey "$PUB_PEM" -rawin \
+         -in "$selftest_tmp" -sigfile "$PUB_SIG" >/dev/null 2>&1; then
+    rm -f "$selftest_tmp"
+    echo "$PUB_SIG is stale; re-run keygen" >&2
+    exit 1
+  fi
+  rm -f "$selftest_tmp"
+fi
+
 echo "==> $DIST"
 ls -lh "$DIST"
 echo
 echo "    size    $(du -h "$DIST/$ASSET" | cut -f1)"
 echo "    linkage $(ldd "$DIST/$ASSET" 2>&1 | head -1 | tr -d '\t')"
+if [ "$SIGNED" = yes ]; then
+  echo "    signed  yes, and verified against $PUB_PEM"
+else
+  echo "    signed  NO - no key at $SIGNING_KEY (fine for a local build)"
+fi
 
 # Proof it runs at all before anyone downloads it. `doctor` touches storage,
 # the GPU and the runtime, which is most of what could be wrong with a build.
@@ -65,11 +184,24 @@ echo "==> smoke test"
 DSCP_HOME="$(mktemp -d)" "$DIST/$ASSET" doctor | sed 's/^/    /' || true
 
 if [ -n "$VERSION" ]; then
+  # An unsigned publish is the one thing this script will not help with. The
+  # installer refuses an unsigned release, so publishing one produces a download
+  # that fails for every student who runs the documented command - and the
+  # obvious way out of that is telling them to set DSCP_INSECURE=1, which is how
+  # a pool ends up permanently unverified.
+  if [ "$SIGNED" != yes ]; then
+    echo >&2
+    echo "refusing to print publish instructions for an unsigned build." >&2
+    echo "No key at $SIGNING_KEY. Create the pool's key once with:" >&2
+    echo >&2
+    echo "  ./scripts/ops/release.sh keygen" >&2
+    exit 1
+  fi
   cat <<NEXT
 
 Ready. To publish, run this yourself:
 
-  gh release create $VERSION $DIST/$ASSET $DIST/SHA256SUMS \\
+  gh release create $VERSION $DIST/$ASSET $DIST/SHA256SUMS $DIST/SHA256SUMS.sig \\
      --repo ToniBirat7/shareable_gpu_compute \\
      --title "$VERSION" --notes "dscp-worker $VERSION"
 

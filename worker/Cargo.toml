@@ -26,6 +26,9 @@ hickory-resolver = "0.25"
 # Only to drive that one lookup. hickory is async and this supervisor is not, so
 # a single-threaded runtime is spun up for the resolve and dropped again.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.10"
+hex = "0.4"
 
 [profile.release]
 opt-level = "z"

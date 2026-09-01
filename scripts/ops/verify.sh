@@ -49,6 +49,13 @@ else
   NAMES+=("cargo"); RESULTS+=("skipped: no cargo on this machine")
 fi
 
+# The release chain, which is shell rather than Python or Rust and so ran in
+# nothing before this. `test_upgrade.sh` skips itself unless dist/ has been
+# built, because building it is a four-minute static release build and this
+# command is meant to be run often.
+stage "install.sh"      ./tests/integration/test_install.sh
+stage "upgrade"         ./tests/integration/test_upgrade.sh
+
 if [ "$FAST" -eq 0 ] && [ -d dashboard/node_modules ]; then
   stage "tsc"           npx --prefix dashboard tsc --noEmit --project dashboard
 elif [ "$FAST" -eq 0 ]; then

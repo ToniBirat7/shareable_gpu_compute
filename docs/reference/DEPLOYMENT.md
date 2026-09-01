@@ -108,6 +108,68 @@ Dry run by default, because what it deletes is usually several gigabytes of
 weights that took an hour to fetch. It names a running worker rather than
 killing one: stopping somebody's job is their decision, not a script's.
 
+## Provisioning the runtime (#28)
+
+```
+dscp-worker provision
+```
+
+One command, and it either finishes or changes nothing.
+
+It used to be two.
+A bash script created the venv and `provision` filled it, which meant the
+documented setup had a step a user could complete and a step they could skip -
+and the machine looked provisioned either way.
+`provision` now finds a base interpreter itself (3.12 first, then 3.13, 3.11,
+3.10, 3.14, `python3`; CPython versions need not match across nodes, the torch
+version must) and builds the whole thing.
+
+**It builds somewhere else and moves it into place when it works.** The runtime
+is assembled at `runtime/.staging-<pid>`, asked to prove itself there, and only
+then renamed over `runtime/py312`.
+Provisioning used to pip-install straight into the live runtime, so a network
+drop part-way through - which is the normal outcome, not the unlucky one - left
+a directory that imports some of what it needs.
+Now a failure costs a staging directory, and whatever was working five minutes
+ago is still working.
+
+The self-check is the point of staging.
+Spike 3 found a half-written runtime on a slow disk that looked complete and
+failed on import; a directory listing is not evidence.
+It checks the pinned torch version, `transformers`, `bitsandbytes` on a GPU
+machine, and - on a GPU machine - an actual matmul on the card, because
+`cuda.is_available()` returning true is exactly what a wheel with no kernels for
+this architecture also does.
+
+Retries are built in.
+The relevant numbers: LTX-Desktop's release counts show roughly a quarter of
+users who begin a runtime download never fetch its second part, llama.cpp loses
+about a third at its separately-linked `cudart` zip, and this project's own
+node-b download stalled twice and stopped at 6.3 GB of 8.06.
+A multi-gigabyte fetch over campus Wi-Fi does not usually fail, it stalls, so
+each pip install gets four attempts with a linear backoff and a 60-second
+transfer timeout.
+`pip-cache/` lives outside the staging directory on purpose, so a retry only
+re-pulls whatever was in flight - resume granularity is one wheel, which is the
+best pip offers, since it has no range-resume of its own.
+
+Two consequences worth knowing.
+A staged build is briefly two runtimes on one disk, so `provision` refuses to
+start with less than 12 GB free and says so rather than filling the disk.
+And `.staging-` sorts before `py312`, so the runtime lookup skips any directory
+whose name begins with a dot - otherwise atomic staging would be defeated from
+the lookup side, where nothing in `provision` could catch it.
+
+A venv survives being moved because `sys.prefix` follows the running interpreter
+and wheel shared objects use `$ORIGIN`-relative RUNPATHs - a wheel cannot know
+its install path at build time, so this is true by construction rather than by
+luck.
+What does not survive is the absolute interpreter path baked into each console
+script's `#!` line, so those are rewritten before the move.
+Nothing here calls `bin/pip` - it is always `python3 -m pip` - but the first
+thing anyone debugging a runtime reaches for is `bin/pip`, and finding it broken
+sends them a long way in the wrong direction.
+
 ## Which PyTorch wheel a machine needs
 
 **Decided by the card, not by the driver.** A recent driver says nothing about
@@ -201,14 +263,99 @@ float32, so a run that fell back to CPU looks like a hang and is not one.
 ## Building a release
 
 ```
-./scripts/ops/release.sh v0.1.0
+./scripts/ops/release.sh keygen     # once, ever
+./scripts/ops/release.sh v0.2.0
 ```
 
-Builds static, refuses to continue if the result is dynamic, writes
-`dist/` with the binary, the installer and `SHA256SUMS`, and smoke-tests the
-binary with `doctor` before anyone downloads it. It prints the `gh release
-create` line rather than running it: publishing is the one step here that other
-people can see, and it should be a decision someone makes.
+Builds static, refuses to continue if the result is dynamic, writes `dist/` with
+the binary, the installer, `SHA256SUMS` and `SHA256SUMS.sig`, and smoke-tests
+the binary with `doctor` before anyone downloads it.
+It prints the `gh release create` line rather than running it: publishing is the
+one step here that other people can see, and it should be a decision someone
+makes.
+
+Without a version argument it builds unsigned if no key is present, which is
+right for testing a change.
+With one, it refuses to print publish instructions for an unsigned build - the
+installer rejects an unsigned release, so publishing one produces a download
+that fails for every student who runs the documented command, and the obvious
+way out of that is telling them to set `DSCP_INSECURE=1`.
+
+### Signing (#28, D4)
+
+D4 said the binary was signed.
+It was not.
+`SHA256SUMS` is served from the same GitHub release as the binary it describes,
+so whoever can replace one can replace the other: it detects a truncated
+download, and authenticates nothing.
+
+`keygen` creates an Ed25519 keypair and writes the public half to three places
+at once - `scripts/release-key.pub` for the installer, `worker/release-key.hex`
+for the binary, and inline into `scripts/install.sh`, which is fetched by curl
+and so cannot read a key from a file beside it.
+All three are public and committed.
+The private half goes to `~/.dscp-signing/release.key` (override with
+`DSCP_SIGNING_KEY`), outside the checkout, because a key inside a working tree
+gets committed eventually.
+
+**Back it up.** Losing it breaks nothing already installed; it means no future
+release can be signed by the key those installs trust, so every machine needs
+reinstalling by hand.
+
+Only `SHA256SUMS` is signed.
+It names every asset by digest, so one signature covers all of them and adding
+an asset later needs no new signing step.
+The chain is: key (compiled in) -> signature -> `SHA256SUMS` -> each asset.
+
+The three public copies can only drift apart by hand, and the symptom of that
+drift is every install and every upgrade failing against every release.
+Three things check it: `release.sh` verifies its own signature against the
+committed public key before it will publish, `cargo test` verifies a fixture
+signature made by the private half at keygen time, and
+`tests/integration/test_install.sh` compares the installer's inline copy with
+`release-key.pub`.
+
+This is Syncthing's pattern, and it is here rather than a paid code-signing
+certificate because the paid options do not solve this problem.
+Microsoft stated in 2024 that an EV certificate no longer bypasses SmartScreen
+and that paying for one on those grounds "is no longer justified"; SmartScreen
+reputation needs several weeks and hundreds of clean installs from a wide
+audience, which a few-hundred-machine department rollout will never organically
+reach; Azure Artifact Signing's organisation validation needs three or more
+years of verifiable tax history with no exception process.
+If DSCP goes public, [SignPath
+Foundation](https://about.signpath.io/product/open-source) is free for
+qualifying open source and is named in Microsoft's own documentation - that is
+the upgrade path, and it sits on top of this rather than replacing it.
+Apple's $99/yr Developer ID is waivable to $0 for educational institutions, for
+whenever D3's Apple Silicon work happens.
+
+### Upgrading a worker
+
+```
+dscp-worker upgrade             # the latest release
+dscp-worker upgrade v0.2.0      # a specific one
+```
+
+Fetches, verifies the signature against the key compiled into the running
+binary, verifies the digest, and only then replaces itself - by rename, so a
+failure at any earlier point leaves the working binary exactly where it was.
+A rejected download is deleted rather than left beside the real binary for
+somebody to find and run.
+
+`doctor` prints the first eight bytes of the key each binary trusts.
+Two workers that disagree there cannot both be upgraded from the same release
+page.
+
+**On a private repository, `upgrade` with no argument cannot work.** GitHub
+returns 404 for a repository an unauthenticated caller cannot see, and this
+binary deliberately carries no token.
+Set `DSCP_RELEASE_BASE` to a directory holding the release assets - a
+departmental web server, or a share - which is also what a closed campus network
+needs.
+The mirror supplies bytes and nothing more: the signature still has to verify
+against the compiled-in key, so an untrustworthy mirror can withhold an upgrade
+but cannot supply one.
 
 ## Runbook: the three-node run
 

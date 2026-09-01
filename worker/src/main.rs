@@ -14,6 +14,7 @@
 //!   dscp-worker provision   ensure the embedded runtime exists
 //!   dscp-worker run         provision, launch the trainer, run one step
 //!   dscp-worker agent       join an orchestrator: register, heartbeat, take work
+//!   dscp-worker upgrade     fetch and verify a newer signed release
 //!
 //! Paths default to the external HDD so the system disk stays free; override
 //! with DSCP_HOME.
@@ -22,6 +23,7 @@
 mod log;
 
 mod client;
+mod release;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -71,13 +73,29 @@ fn home() -> PathBuf {
 /// that is what is looked for, and the directory name is treated as a name
 /// rather than as a claim about the version inside it.
 fn python_path() -> PathBuf {
-    let runtime = home().join("runtime");
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(&runtime)
+    python_path_in(&home().join("runtime"))
+}
+
+/// Split out from `python_path` so the staging rule below can be tested without
+/// a test having to mutate `DSCP_HOME` in a process running tests in parallel.
+fn python_path_in(runtime: &Path) -> PathBuf {
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(runtime)
         .map(|entries| {
             entries
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
                 .filter(|p| p.is_dir())
+                // Never a half-built one. `provision` stages into
+                // `runtime/.staging-<pid>`, and because that name sorts before
+                // `py312` a scan that did not filter it would prefer the
+                // unfinished runtime to the working one - which is the exact
+                // failure atomic staging exists to prevent, reintroduced by the
+                // lookup rather than by the install.
+                .filter(|p| {
+                    !p.file_name()
+                        .map(|n| n.to_string_lossy().starts_with('.'))
+                        .unwrap_or(true)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -196,6 +214,10 @@ fn doctor() -> Diagnosis {
     println!("=== dscp-worker doctor ===");
     let h = home();
     println!("  DSCP_HOME        : {}", h.display());
+    // Which release key this binary trusts. Two workers that disagree here
+    // cannot both be upgraded from the same release page, and finding that out
+    // from `doctor` beats finding it out from one machine's `upgrade` failing.
+    println!("  release key      : {}", release::key_fingerprint());
 
     let mut ok = true;
 
@@ -541,29 +563,36 @@ fn repo_root() -> PathBuf {
 
 // ─────────────────────── provisioning ───────────────────────
 
-fn provision() -> Result<(), String> {
-    let py = python_path();
-    if !py.exists() {
-        return Err(format!(
-            "no interpreter at {}\n\
-             The supervisor ships a relocatable interpreter; it is not built in place, \
-             because this filesystem has no symlink support.",
-            py.display()
-        ));
-    }
-    let (index, why) = torch_index();
-    let want_gpu = index.ends_with("cu126");
+/// Where a freshly built runtime is moved to. `python_path()` finds a runtime by
+/// scanning, not by this name, so one built earlier under a different name keeps
+/// working; this is only where a new one lands.
+const RUNTIME_NAME: &str = "py312";
 
-    // "import torch" succeeding is not enough. A CPU wheel on a CUDA machine
-    // imports cleanly and then trains an order of magnitude slower without
-    // saying so, so a runtime that cannot see the GPU counts as unprovisioned.
-    // bitsandbytes is in the probe, not an afterthought. Every quantised
-    // precision needs it, `nf4` is the default a job is submitted with, and
-    // without it a run gets all the way through planning, assignment and a cold
-    // model load before failing. A runtime that cannot execute the default
-    // precision is not provisioned.
-    // The version is part of "provisioned". Importing successfully only says a
-    // torch is here, not that it is the one the pool agreed on.
+/// How many times a pip install is retried before provisioning gives up.
+///
+/// The number that motivates this: LTX-Desktop's release counts show roughly a
+/// quarter of users who begin a runtime download never fetch its second part,
+/// and llama.cpp loses about a third at its separately-linked cudart zip. Our
+/// own node-b download stalled twice and stopped at 6.3 GB of 8.06. A multi-
+/// gigabyte fetch over campus Wi-Fi does not usually fail, it usually stalls,
+/// and the person watching it has no way to tell those apart.
+const PIP_ATTEMPTS: u32 = 4;
+
+/// Is this interpreter the runtime the pool agreed on, and can it actually run?
+///
+/// "import torch" succeeding is not enough. A CPU wheel on a CUDA machine
+/// imports cleanly and then trains an order of magnitude slower without saying
+/// so, so a runtime that cannot see the GPU counts as unprovisioned.
+///
+/// bitsandbytes is in the probe, not an afterthought. Every quantised precision
+/// needs it, `nf4` is the default a job is submitted with, and without it a run
+/// gets all the way through planning, assignment and a cold model load before
+/// failing. A runtime that cannot execute the default precision is not
+/// provisioned.
+///
+/// The version is part of "provisioned". Importing successfully only says a
+/// torch is here, not that it is the one the pool agreed on.
+fn runtime_ready(py: &Path, want_gpu: bool) -> bool {
     let want_torch = format!(
         "import torch;assert torch.__version__.split('+')[0]=='{TORCH_VERSION}',torch.__version__"
     );
@@ -574,16 +603,129 @@ fn provision() -> Result<(), String> {
         // not going to be asked for a quantised stage.
         format!("{want_torch};import transformers")
     };
-    let probe = probe.as_str();
-    let ready = Command::new(&py)
-        .args(["-c", probe])
+    Command::new(py)
+        .args(["-c", probe.as_str()])
         .status()
         .map(|s| s.success())
-        .unwrap_or(false);
-    if ready {
-        println!("  runtime already provisioned");
-        return Ok(());
+        .unwrap_or(false)
+}
+
+/// The system interpreter to build the runtime from.
+///
+/// Not just "python3". A machine's default can be newer than the torch wheels:
+/// this was found on an Arch box whose python3 is 3.14 while the pool runs 3.12.
+/// Preference order is closest-to-the-pool first, then descending. CPython
+/// versions do not have to match across nodes; the torch version does, because
+/// that is what fixes the CUDA kernels, and `runtime_ready` checks it.
+fn base_interpreter() -> Option<PathBuf> {
+    for cand in [
+        "python3.12", "python3.13", "python3.11", "python3.10", "python3.14", "python3",
+    ] {
+        let ok = Command::new(cand)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            return Some(PathBuf::from(cand));
+        }
     }
+    None
+}
+
+/// Run one pip install, retrying a transfer that stalls or breaks.
+///
+/// Resumability is real but its granularity is a wheel: `PIP_CACHE_DIR` lives
+/// outside the staging directory on purpose, so a wheel that finished on the
+/// first attempt is not fetched again on the second, and a retry only re-pulls
+/// whatever was in flight when the network went. For the 2.5 GB torch wheel
+/// that still means starting that one file over, which is the best pip offers -
+/// it has no range-resume of its own.
+fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
+    let mut base: Vec<&str> = vec![
+        "-m",
+        "pip",
+        "install",
+        "--no-warn-script-location",
+        "--no-input",
+        // pip's own retry covers a refused connection. It does not cover a
+        // transfer that opens, delivers 6 GB and then goes quiet, which is what
+        // actually happens on this network - that is what the timeout is for.
+        "--retries",
+        "5",
+        "--timeout",
+        "60",
+    ];
+    base.extend_from_slice(args);
+
+    let mut last = String::new();
+    for attempt in 1..=PIP_ATTEMPTS {
+        let status = Command::new(py)
+            .args(&base)
+            .env("PIP_CACHE_DIR", home().join("pip-cache"))
+            .env("TMPDIR", tmp)
+            .status()
+            .map_err(|e| format!("pip failed to start: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        last = format!("pip exited {}", status.code().unwrap_or(-1));
+        if attempt < PIP_ATTEMPTS {
+            // Linear, not exponential. The thing being waited out is a campus
+            // access point or a saturated uplink, not a rate limit, and making
+            // a student wait 8 minutes before the last attempt helps nobody.
+            let wait = Duration::from_secs(5 * attempt as u64);
+            warn!(
+                "  attempt {attempt} of {PIP_ATTEMPTS} failed ({last}); \
+                 retrying in {}s. Wheels already downloaded are cached and will \
+                 not be fetched again.",
+                wait.as_secs()
+            );
+            thread::sleep(wait);
+        }
+    }
+    Err(format!("{last} after {PIP_ATTEMPTS} attempts"))
+}
+
+/// Build a complete runtime at `staged`. Nothing outside `staged` and the pip
+/// cache is touched, so a failure here costs a directory and no more.
+fn build_runtime(staged: &Path, index: &str, want_gpu: bool) -> Result<(), String> {
+    let base = base_interpreter().ok_or_else(|| {
+        "no python3 on this machine at all. Install one (3.10 to 3.14; the pool \
+         runs 3.12) and re-run `provision`."
+            .to_string()
+    })?;
+    let version = Command::new(&base)
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    println!("  building a runtime from {} ({version})", base.display());
+
+    let made = Command::new(&base)
+        .arg("-m")
+        .arg("venv")
+        .arg(staged)
+        .status()
+        .map_err(|e| format!("cannot run `python -m venv`: {e}"))?;
+    if !made.success() {
+        return Err(format!(
+            "venv creation failed at {}.\n\
+             This is the Spike 3 filesystem case: venv needs symlinks and \
+             NTFS/exFAT do not have them. Put DSCP_HOME on a native filesystem, \
+             or copy a relocatable interpreter into runtime/ with `cp -rL`.",
+            staged.display()
+        ));
+    }
+    // A standalone interpreter ships EXTERNALLY-MANAGED (PEP 668). Correct for
+    // a system Python, wrong for a private runtime no package manager touches.
+    for found in walk_files(staged) {
+        if found.file_name().map(|n| n == "EXTERNALLY-MANAGED").unwrap_or(false) {
+            let _ = std::fs::remove_file(&found);
+        }
+    }
+
+    let py = staged.join("bin/python3");
 
     // pip unpacks each wheel before installing it, and the CUDA wheel set is
     // several gigabytes. The default /tmp is tmpfs on most Linux desktops, so
@@ -592,25 +734,16 @@ fn provision() -> Result<(), String> {
     let tmp = home().join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
 
-    println!("  torch from {index}\n    ({why})");
-    let status = Command::new(&py)
-        .args([
-            "-m", "pip", "install", "--no-warn-script-location", "--no-input",
-            &format!("torch=={TORCH_VERSION}"), "--index-url", &index,
-        ])
-        .env("PIP_CACHE_DIR", home().join("pip-cache"))
-        .env("TMPDIR", &tmp)
-        .status()
-        .map_err(|e| format!("pip failed to start: {e}"))?;
-    if !status.success() {
-        return Err("pip install of torch failed".into());
-    }
+    println!("  torch {TORCH_VERSION} from {index}");
+    let spec = format!("torch=={TORCH_VERSION}");
+    pip_install(&py, &[&spec, "--index-url", index], &tmp)
+        .map_err(|e| format!("installing torch failed: {e}"))?;
 
     // transformers comes from PyPI, not the torch index, which carries only the
     // torch stack. bitsandbytes and accelerate come with it: QLoRA (D2) is the
     // whole reason an 8B model fits on a laptop, and `nf4` is what a job is
     // submitted with unless someone changes it.
-    println!("  installing transformers, bitsandbytes, accelerate...");
+    println!("  transformers, safetensors{}", if want_gpu { ", bitsandbytes, accelerate" } else { "" });
     let tf = format!("transformers=={TRANSFORMERS_VERSION}");
     let st = format!("safetensors=={SAFETENSORS_VERSION}");
     let bnb = format!("bitsandbytes=={BITSANDBYTES_VERSION}");
@@ -619,36 +752,144 @@ fn provision() -> Result<(), String> {
     if want_gpu {
         pkgs.extend([bnb.as_str(), acc.as_str()]);
     }
-    let status = Command::new(&py)
-        .args(
-            ["-m", "pip", "install", "--no-warn-script-location", "--no-input"]
-                .iter()
-                .copied()
-                .chain(pkgs)
-                .collect::<Vec<_>>(),
-        )
-        .env("PIP_CACHE_DIR", home().join("pip-cache"))
-        .env("TMPDIR", &tmp)
-        .status()
-        .map_err(|e| format!("pip failed to start: {e}"))?;
-    if !status.success() {
-        return Err("pip install of transformers failed".into());
-    }
+    pip_install(&py, &pkgs, &tmp)
+        .map_err(|e| format!("installing transformers failed: {e}"))?;
 
+    // ── the self-check, run before this becomes the runtime ──────────────────
+    //
+    // This is the point of staging. Spike 3 found a half-written runtime on a
+    // slow disk that looked complete and failed on import, and a directory
+    // listing is not evidence. Everything above can succeed and still leave
+    // something that cannot train, so it is asked to prove it here - where
+    // failing costs a staging directory rather than the runtime a machine was
+    // using five minutes ago.
+    println!("  self-check");
+    if !runtime_ready(&py, want_gpu) {
+        return Err(format!(
+            "the newly built runtime failed its own self-check.\n\
+             It has torch {TORCH_VERSION}, transformers and (on a GPU machine) \
+             bitsandbytes installed, and one of those cannot be imported or \
+             cannot see the card. Nothing has been changed: whatever runtime was \
+             here before is still in place.\n\
+             The usual cause is a CPU wheel left in the pip cache from an \
+             earlier install - `rm -rf {}` and re-run.",
+            home().join("pip-cache").display()
+        ));
+    }
     if want_gpu {
-        let sees_gpu = Command::new(&py)
-            .args(["-c", "import torch;assert torch.cuda.is_available()"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !sees_gpu {
-            return Err(
-                "torch installed but cannot see the GPU. The driver is present, so this is \
-                 usually a CPU wheel left over from an earlier install.".into(),
-            );
+        // A matmul, not just `cuda.is_available()`. cu126 has no sm_120, so on
+        // Blackwell it installs cleanly, reports CUDA available, and dies at the
+        // first matmul with "no kernel image is available for execution on the
+        // device" - minutes into a job and a long way from here.
+        let out = Command::new(&py)
+            .args([
+                "-c",
+                "import torch;x=torch.randn(256,256,device='cuda');\
+                 assert torch.allclose(x@torch.eye(256,device='cuda'),x,atol=1e-4);\
+                 print(torch.cuda.get_device_name(0))",
+            ])
+            .output()
+            .map_err(|e| format!("cannot run the GPU self-check: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "torch imported and reported CUDA available, but a matmul on the \
+                 card failed. This is what a wheel without kernels for this \
+                 architecture looks like, and it would otherwise surface minutes \
+                 into a real job:\n{}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
+        println!("    matmul on {}", String::from_utf8_lossy(&out.stdout).trim());
     }
     Ok(())
+}
+
+/// Every file under `root`, for the one thing that needs to look at all of them.
+fn walk_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Ensure a working embedded runtime exists, without ever being able to leave
+/// half of one behind (#28).
+///
+/// The shape is: build somewhere else, prove it works there, and only then move
+/// it into place. Provisioning used to pip-install straight into the live
+/// runtime, so a network drop part-way through - which is the normal outcome,
+/// not the unlucky one - left a directory that imports some of what it needs.
+/// The probe caught most of that on the next run and pip was asked to fix it in
+/// place, which is a repair on top of an unknown state rather than a clean
+/// build.
+///
+/// It is also one command now. It used to be two: a bash script created the
+/// venv and this filled it, which meant the documented setup had a step a user
+/// could complete and a step they could skip, and the machine looked provisioned
+/// either way.
+fn provision() -> Result<(), String> {
+    let (index, why) = torch_index();
+    let want_gpu = index.ends_with("cu126") || index.ends_with("cu129");
+
+    let py = python_path();
+    if py.exists() && runtime_ready(&py, want_gpu) {
+        println!("  runtime already provisioned");
+        return Ok(());
+    }
+
+    let runtime = home().join("runtime");
+    std::fs::create_dir_all(&runtime)
+        .map_err(|e| format!("cannot create {}: {e}", runtime.display()))?;
+    // Whatever a killed run left behind, before measuring free space against it.
+    release::sweep_stale(&runtime);
+
+    // A staged build is briefly two runtimes on one disk. Say so before
+    // starting rather than after filling the disk, because the machine this
+    // runs on is somebody's laptop and D15 spends the rest of its time keeping
+    // models off it.
+    if let Some((free, _)) = disk_free_gb(&runtime) {
+        if free < 12.0 {
+            return Err(format!(
+                "{:.1} GB free at {}, and a staged build needs room for the new \
+                 runtime alongside the old one - about 12 GB for a CUDA install. \
+                 Free some space, or point DSCP_HOME at a larger disk.\n\
+                 Nothing has been changed.",
+                free,
+                runtime.display()
+            ));
+        }
+    }
+
+    println!("  torch index {index}\n    ({why})");
+    let staged = runtime.join(format!(".staging-{}", std::process::id()));
+    let target = runtime.join(RUNTIME_NAME);
+
+    match build_runtime(&staged, &index, want_gpu) {
+        Err(e) => {
+            // The whole point: the failure costs this directory and nothing
+            // else. Whatever was at `target` never stopped working.
+            let _ = std::fs::remove_dir_all(&staged);
+            Err(e)
+        }
+        Ok(()) => {
+            // Before the move, because after it the staging path is gone and
+            // every shebang would name a directory that no longer exists.
+            release::rewrite_shebangs(&staged.join("bin"), &staged, &target);
+            release::replace_atomically(&staged, &target)?;
+            println!("  runtime ready at {}", target.join("bin/python3").display());
+            Ok(())
+        }
+    }
 }
 
 // ─────────────────── supervised trainer ───────────────────
@@ -1332,8 +1573,11 @@ fn main() {
         "provision" => provision(),
         "run" => run(),
         "agent" => agent(),
+        // `upgrade v0.2.0` pins a version; with no argument it takes the latest.
+        // Either way the signature decides whether it is applied.
+        "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
-            eprintln!("usage: dscp-worker <doctor|provision|run|agent>");
+            eprintln!("usage: dscp-worker <doctor|provision|run|agent|upgrade [version]>");
             std::process::exit(2);
         }
     };
@@ -1369,5 +1613,63 @@ mod tests {
     #[test]
     fn an_empty_batch_is_never_sent() {
         assert!(!should_flush(0, Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn a_half_built_runtime_is_never_chosen_over_a_working_one() {
+        // `.staging-1234` sorts before `py312`, so a scan that took the first
+        // directory it found would prefer the runtime that is still being
+        // built - defeating atomic staging from the lookup side, where nothing
+        // in `provision` could catch it. This is the test that pins the filter.
+        let root = std::env::temp_dir().join(format!("dscp-pp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".staging-1234/bin")).unwrap();
+        std::fs::write(root.join(".staging-1234/bin/python3"), b"half").unwrap();
+        std::fs::create_dir_all(root.join("py312/bin")).unwrap();
+        std::fs::write(root.join("py312/bin/python3"), b"real").unwrap();
+
+        assert_eq!(python_path_in(&root), root.join("py312/bin/python3"));
+
+        // And with only a staging directory present, provisioning has not
+        // happened: the answer is where a runtime *will* go, not a path into
+        // something unfinished.
+        std::fs::remove_dir_all(root.join("py312")).unwrap();
+        assert_eq!(python_path_in(&root), root.join("py312/bin/python3"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moving_a_runtime_repoints_its_console_scripts() {
+        // A venv survives being moved for everything this worker does, because
+        // `sys.prefix` follows the running interpreter and wheel shared objects
+        // use $ORIGIN-relative RUNPATHs. The exception is the absolute path each
+        // console script bakes into its `#!` line, which would otherwise name a
+        // staging directory that no longer exists.
+        let root = std::env::temp_dir().join(format!("dscp-sb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let staged = root.join(".staging-7");
+        let target = root.join("py312");
+        std::fs::create_dir_all(staged.join("bin")).unwrap();
+        let pip = staged.join("bin/pip");
+        std::fs::write(
+            &pip,
+            format!("#!{}/bin/python3\nprint('hi')\n", staged.display()),
+        )
+        .unwrap();
+        // A real binary sitting in bin/ must be stepped over, not mangled.
+        std::fs::write(staged.join("bin/python3"), [0x7f, b'E', b'L', b'F', 0, 1, 2]).unwrap();
+
+        release::rewrite_shebangs(&staged.join("bin"), &staged, &target);
+
+        let got = std::fs::read_to_string(&pip).unwrap();
+        assert!(got.starts_with(&format!("#!{}/bin/python3", target.display())), "{got}");
+        assert!(!got.contains(".staging-7"));
+        assert_eq!(
+            std::fs::read(staged.join("bin/python3")).unwrap(),
+            [0x7f, b'E', b'L', b'F', 0, 1, 2]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -10,6 +10,20 @@
 #
 #   ./scripts/bootstrap_gpu_node.sh
 #   DSCP_HOME=/mnt/big/dscp ./scripts/bootstrap_gpu_node.sh
+#
+# ── superseded for the runtime half, as of #28 ───────────────────────────────
+#
+# `dscp-worker provision` now builds the runtime itself, into a staging
+# directory it moves into place only once it works. Prefer it: this script
+# installs into the live directory, so a network drop part-way through leaves a
+# runtime that imports some of what it needs.
+#
+# Kept because it is the only thing that fetches SmolLM2-135M as plain files for
+# a closed network, and because a machine with no binary on it yet has to start
+# somewhere. The version pins below are duplicated from the consts in
+# `worker/src/main.rs` and nothing checks that they agree - if they drift, this
+# script produces a runtime `provision` will immediately rebuild, which is
+# wasteful rather than wrong.
 set -euo pipefail
 
 DSCP_HOME="${DSCP_HOME:-$HOME/dscp}"

@@ -45,6 +45,14 @@ and says which to read for which question. Not duplicated here so the two cannot
   first, or you test the last image - the same false green the mounts exist to prevent.
 - **Always mount `daemon/` and `tests/` when testing.** The Dockerfile bakes source at build time,
   so an unmounted run silently tests the last-built image and reports a false green.
+- **The release key has three committed public copies** (`scripts/release-key.pub`,
+  `worker/release-key.hex`, inline in `scripts/install.sh`) plus a signature fixture
+  (`worker/release-key.selftest.sig`). Only `./scripts/ops/release.sh keygen` writes them, and it
+  writes all four together. Editing one by hand makes every install and every `upgrade` reject
+  every release; `cargo test` and `tests/integration/test_install.sh` are what catch it.
+- **A new directory under `$DSCP_HOME/runtime/` starting with `.` is invisible to the worker.**
+  That is deliberate - `provision` stages at `.staging-<pid>` and `.staging-` sorts before `py312` -
+  so a runtime placed by hand must not be dot-prefixed.
 - CI was removed Aug 2026. Verification is local only.
 - `ruff format --check` fails under ruff >= 0.16: code was formatted with 0.4.4 (pinned in
   `.pre-commit-config.yaml`) while `pyproject.toml` leaves `ruff>=0.4.4` unpinned.
