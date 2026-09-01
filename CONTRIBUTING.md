@@ -3,7 +3,7 @@
 ## Read this first
 
 `docs/README.md` indexes every document and says which to read for which question.
-`docs/DECISIONS.md` is the authority: nineteen locked decisions, each with what it rejected and
+`docs/DECISIONS.md` is the authority: twenty locked decisions, each with what it rejected and
 why.
 If anything else contradicts it, the other thing is stale.
 

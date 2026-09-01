@@ -671,10 +671,13 @@ phi-accrual, not "it detects faster".
 
 ## 18. Packaging, from systems that ship to non-experts
 
-- **The Windows Service plan is probably wrong.** `DISTRIBUTION_STRATEGY.md` says the Windows
-  worker registers a Service. CUDA cannot run in Session 0 under WDDM, and TCC mode is unavailable
-  on GeForce - which is the entire Tier 2 pool. Ollama and Syncthing independently chose a
-  per-user logon task instead.
+- ~~**The Windows Service plan is probably wrong.**~~ Resolved 2026-09-01 (#29) as **D20**, and
+  the reasoning moved: the decisive argument is not NVIDIA's but Windows'. A Session 0 process
+  cannot see the interactive session's foreground window, so D18's primary yield signal cannot
+  work from a Service at all - documented behaviour since Vista, not a driver quirk. The CUDA
+  claim turned out murkier than this line stated: it *was* documented as impossible, a driver
+  change around r361 apparently lifted it, and the current CUDA Windows guide does not mention
+  Session 0 either way. TCC being unavailable on GeForce is confirmed and still current.
 - **The runtime fetch must be atomic and resumable.** LTX-Desktop's release counts show roughly
   **a quarter of users who start the runtime download never fetch its second part**, and
   llama.cpp loses about a third at its separate `cudart` zip. Our own node-b download stalled

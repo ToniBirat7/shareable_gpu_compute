@@ -16,7 +16,7 @@ not tasks.
 | v0.1.0 | it runs | tagged |
 | v0.2.0 | it survives | closed |
 | v0.3.0 | it trains your data | closed |
-| **v0.4.0** | **anyone can join** | **4 of 5 closed**; only #29 remains, and it needs a decision |
+| v0.4.0 | anyone can join | closed |
 | v1.0 | a department runs it | 6 open |
 | Backlog | needs a decision | 4 open |
 
@@ -30,9 +30,17 @@ moments, a memory model refitted against a live GPU, selective recomputation and
 cross-entropy, and an architecture harness that makes a `SUPPORTED_MODEL_TYPES` entry a claim
 something checks.
 
-v0.4.0 has so far delivered credentials on both planes (#27), a worker that fetches and verifies its
-own weights under a cap (#30), and a signed release with a runtime fetch that cannot be
-half-completed (#28). What remains is #29, which is a decision about Windows rather than work.
+v0.4.0 delivered credentials on both planes (#27), a worker that fetches and verifies its own
+weights under a cap (#30), a signed release with a runtime fetch that cannot be half-completed
+(#28), and D20, which settles how a Windows worker starts (#29) - a Task Scheduler logon task,
+never a Service, because a Session 0 process cannot see the foreground window D18's gaming guard
+depends on.
+
+**Everything through v0.4.0 is closed.** What is left is v1.0, and it is a different kind of work:
+six issues that are mostly about making the distributed part *mean* something rather than making it
+run. #31 (DiLoCo outer sync) and #32 (group as failure domain) are the two that matter most - until
+they land, a second data-parallel group buys redundancy and nothing else, which #12 already
+measures and reports as waste.
 
 ## The one sentence that shapes everything next
 

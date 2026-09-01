@@ -5,7 +5,7 @@ LoRA fine-tuning. Nvidia first; Apple Silicon in v2. Start with `docs/design/REQ
 `docs/DECISIONS.md`.
 
 ## Direction (current)
-Read `docs/DECISIONS.md` (19 locked decisions) before changing anything.
+Read `docs/DECISIONS.md` (20 locked decisions) before changing anything.
 - **Goal:** distributed LoRA/QLoRA fine-tuning across a university's lab machines + student laptops.
 - **Worker** = Rust supervisor + embedded Python/PyTorch runtime. Not yet written.
 - **Orchestrator** = the existing Python `daemon/`. Keep.

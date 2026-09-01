@@ -173,6 +173,10 @@ regardless of how many students have installed anything.
 Sequencing: Tier 1 service → distributed LoRA proven on stable hardware → tray client and guards →
 open to students.
 
+**"Service" here means `systemd`.** D20 rules out a Windows Service, so a Windows Tier 1 machine is
+a logon task and needs auto-logon to behave like an always-on anchor. Linux is the preferred Tier 1
+platform.
+
 ---
 
 ## D12. Public training data only in v1, plus data-locality scheduling
@@ -387,6 +391,70 @@ embedding table can be several GB).
 Silently mis-splitting produces wrong gradients, which is worse than a refusal.
 
 Full analysis in `MODEL_SUPPORT.md`.
+
+---
+
+## D20. Windows autostart is a Task Scheduler logon task, never a Windows Service
+
+**Decided 2026-09-01 (#29).** The worker starts in the interactive session at logon. It does not register a Windows Service, and it does not use Task Scheduler's *"Run whether user is logged on or not"*, which is the same thing wearing a different hat: that option runs the task in **Session 0**.
+
+`DISTRIBUTION_STRATEGY.md` said the Windows worker registers a Service. That was written before anyone checked what Session 0 costs.
+
+### The decisive argument is Windows', not NVIDIA's
+
+D18's primary yield signal is `GetForegroundWindow()`. **A Session 0 process cannot see the user's foreground window, ever.** Each session gets its own window station, the interactive one is `WinSta0`, and a service is created in a separate non-interactive window station in Session 0. Messages pass only within a desktop. This is documented Windows behaviour since Vista, it is not a driver quirk, and no driver update will change it.
+
+So a Windows Service on a student's laptop cannot tell whether they are playing a game. D18 already records that `nvmlDeviceGetProcessUtilization` returns `NVML_VALUE_NOT_AVAILABLE` under WDDM, so the **secondary** signal is degraded on Windows too. A service would leave Tier 2 on Windows with no working yield mechanism at all.
+
+That breaks the only promise Tier 2 rests on. A student lends a laptop because the thing gets out of the way when they want it. Software that cannot detect that it is in the way will be uninstalled, correctly.
+
+### The CUDA argument is real but murkier than the issue assumed, and it is not what decides this
+
+Stated precisely, because the shape of the uncertainty matters more than the conclusion:
+
+- NVIDIA **documented** that a CUDA application could not run as a service in Session 0 under WDDM.
+- **TCC mode, the sanctioned escape, is unavailable on GeForce.** The current CUDA Windows install guide still says so: *"NVIDIA GeForce GPUs (excluding GeForce GTX Titan GPUs) do not support TCC mode."* GeForce is the whole Tier 2 pool and most of Tier 1.
+- A driver change **around r352/r361 (2015-16) appears to have lifted the restriction.** An NVIDIA moderator says newer drivers "have worked around this limitation", pointing at driver release notes rather than any specification.
+- The current CUDA Windows installation guide **does not mention Session 0 at all**. Not to permit it, not to forbid it.
+
+So: probably works, never documented as supported, no test, no contract. That is a fine basis for a machine you administer and watch. It is a bad basis for an unattended install on hardware belonging to someone who will not read a log, where the failure mode is a silent driver update turning a lab into nothing.
+
+We do not need to resolve it. Even if Session 0 CUDA works perfectly forever, the window station argument above still rules it out for Tier 2.
+
+### Two projects that ship to non-experts reached the same place
+
+Syncthing says it outright: *"starting Syncthing on login is the preferred approach for almost any end-user scenario. The only scenario where running Syncthing as a service makes sense is for (mostly) headless servers, administered by a sysadmin who knows enough to understand the security implications."* Their reasoning is a different one - an unprotected local API - which makes the agreement worth more, not less.
+
+Ollama installs per-user into `%LOCALAPPDATA%\Programs\Ollama` with no administrator rights and autostarts from the interactive session.
+
+### Rejected alternatives
+
+**A Service in Session 0 that launches a helper into the user's session** (`WTSQueryUserToken` + `CreateProcessAsUser`). This is the recommended workaround wherever the Session 0 problem is discussed, and it does work - but `WTSQueryUserToken` **only succeeds for a session where a user is logged on**. It buys nothing on the axis we care about. What it costs is administrator rights, `SeTcbPrivilege`, and a second process lifecycle to get wrong. Strictly worse for v1: same capability, more privilege, more code.
+
+**WSL2.** Tempting, because it would run the existing Linux worker unmodified. It is not a lifecycle answer: a Linux process inside WSL cannot call `GetForegroundWindow` on the host session either, so D18 is no better off. It also carries documented CUDA limitations - no full Unified Memory, restricted pinned memory, `--gpus all` only, Maxwell unsupported. Worth revisiting as a way to avoid a *Windows port* for Tier 1 lab machines; not as a way to avoid this decision.
+
+**The Startup folder** (`shell:startup`), which is what Ollama uses. Task Scheduler instead, for three things the Startup folder does not have: restart-on-failure, a "stop on battery" condition that implements half of D18's battery guard for free, and enumerability - `schtasks /query` lists it and `schtasks /delete` removes it. Ollama has standing complaints (ollama#8783, ollama#14237) about adding itself to Startup silently with no visible way to stop it, and that is a mistake available to us for free.
+
+### What this costs, stated plainly
+
+**The worker does not run when nobody is logged in.** For Tier 2 that is correct behaviour and not a cost - a laptop with nobody at it is usually a laptop that is closed.
+
+For **Tier 1 it is a real cost**, and it reaches further than availability. D16 anchors gang scheduling on Tier 1, and D17 makes a pipeline immutable once placed, so an anchor whose lifetime follows a human's logon session is a materially worse anchor: a logoff at 17:00 fails every job placed on it.
+
+Two consequences follow:
+
+1. **Prefer Linux for Tier 1.** `systemd` has none of these problems, and Tier 1 machines are administered by people who can choose the OS. This is now a recommendation in `DISTRIBUTION_STRATEGY.md`, not an accident of which machines we happened to have.
+2. **A Windows Tier 1 machine needs auto-logon to a locked kiosk account**, and that is a lab administrator's decision, not the installer's. The installer must never configure it. The reason is specific: Windows auto-logon stores the password in the registry, in plaintext under `DefaultPassword` if set by hand, or as an LSA secret if set with Sysinternals Autologon - and an LSA secret is retrievable by any local administrator. A departmental machine may be fine with that. The installer cannot know, and a security trade made silently by an installer is the wrong kind of default.
+
+### Implementation notes
+
+- The task runs as **"Run only when user is logged on"**. The other option is Session 0. This is one checkbox, and ticking it silently undoes everything above.
+- Restart on failure, and a start delay so the task does not race the NVIDIA driver at logon.
+- Visible and removable without the installer: `schtasks /query /tn DSCP-Worker`, `schtasks /delete /tn DSCP-Worker`. Documented in the same place as the install command, not buried.
+- Per-user install under `%LOCALAPPDATA%`, no administrator, matching Ollama. An install that needs admin is an install a student cannot do on a managed laptop.
+
+**Revisit if:** NVIDIA documents Session 0 CUDA under WDDM as supported *and* a Tier 1 Windows deployment actually needs unattended operation that auto-logon cannot provide. Both, not either - the window station limit on D18 is independent of NVIDIA and does not move.
+
 
 ---
 

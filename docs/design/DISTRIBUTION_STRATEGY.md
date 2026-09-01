@@ -99,13 +99,42 @@ curl -fsSL https://<host>/install.sh | sudo sh     # Linux
 # registers a systemd unit, fetches the runtime, joins the mesh
 ```
 
-Windows equivalent registers a Windows Service. This is the entire v1 distribution story and it is
-a few hundred lines modelled on Ollama's installer.
+This is the entire v1 distribution story and it is a few hundred lines modelled on Ollama's
+installer.
+
+**Prefer Linux for Tier 1.** This used to be an accident of which machines the project happened to
+have; D20 makes it a recommendation. `systemd` starts at boot, restarts on failure, and does not
+care whether anyone is logged in. Windows can do none of those three without either a Service - see
+below, it is ruled out - or auto-logon.
+
+**The Windows worker does not register a Windows Service.** It registers a Task Scheduler task at
+logon, running in the interactive session. Fully argued in D20; the two-line version is that a
+Session 0 process cannot see the user's foreground window, so D18's gaming guard cannot work from
+one, and NVIDIA's own position on CUDA in Session 0 under WDDM is undocumented rather than
+supported.
+
+A Windows Tier 1 machine therefore stops contributing at logoff, which for an anchor matters more
+than it sounds - D16 anchors gang scheduling on Tier 1 and D17 makes a placed pipeline immutable,
+so a 17:00 logoff fails every job on that machine. The mitigation is auto-logon to a locked kiosk
+account. That is a lab administrator's decision with a real security cost (the password is
+recoverable by any local admin), and the installer must never configure it.
 
 ### Tier 2 - student laptops (later)
 
 Signed `.exe` / `.dmg` / AppImage with a system tray, the D18 yield guards, a visible on/off
 switch, and a live view of contribution and credits earned.
+
+**Per-user install, no administrator**, into `%LOCALAPPDATA%` on Windows, as Ollama does. An
+install that needs admin is an install a student on a managed laptop cannot do, and the guards in
+D18 need the interactive session anyway.
+
+Autostart is a Task Scheduler logon task rather than the Startup folder, and the difference is
+worth the extra work: the task can restart on failure, it can carry a "stop on battery" condition
+that implements half of D18's battery guard for free, and `schtasks /query` and `schtasks /delete`
+make it something a student can find and remove. Ollama adds itself to the Startup folder silently
+and has standing complaints about it ([#8783](https://github.com/ollama/ollama/issues/8783),
+[#14237](https://github.com/ollama/ollama/issues/14237)); that is a mistake available to us for
+free.
 
 **UI: serve it from the binary.** The worker exposes a local web UI on `127.0.0.1` and the browser
 renders it, as Ollama and exo both do. Zero bundle cost, zero extra signing surface, and the

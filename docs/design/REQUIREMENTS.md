@@ -13,7 +13,9 @@ The deployment target is a single institution: one university department, its la
 
 GPU workstations in CS/AI labs, enrolled directly by sysadmins.
 
-- Headless worker, run as an OS background service (`systemd` / Windows Service).
+- Headless worker, run as an OS background service (`systemd`). **Not a Windows Service** - D20
+  rules that out, and a Windows Tier 1 machine runs a Task Scheduler logon task plus lab-configured
+  auto-logon. Linux is the preferred Tier 1 platform for exactly this reason.
 - Always on. No tray icon, no user interaction, no consent prompt per job.
 - **No individual incentive required.** These are departmental infrastructure.
 - Continuously donate compute to maintain a **baseline credit buffer**, so a student who joins today can run something today.

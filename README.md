@@ -121,7 +121,7 @@ alternative rejected and why. The load-bearing ones:
 | File | Purpose |
 |---|---|
 | [`docs/design/REQUIREMENTS.md`](docs/design/REQUIREMENTS.md) | What we are building, for whom, on whose hardware |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | The 19 locked decisions and what each rejected |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | The 20 locked decisions and what each rejected |
 | [`docs/design/ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) | Technical specification |
 | [`docs/research/RESEARCH_FINDINGS.md`](docs/research/RESEARCH_FINDINGS.md) | Engine survey, topology math, training-from-scratch bounds |
 | [`docs/design/MODEL_SUPPORT.md`](docs/design/MODEL_SUPPORT.md) | Which architectures we split, and why the rest run single-node |
