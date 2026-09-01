@@ -418,6 +418,10 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # the last outer step, and who is holding the next one up. Without this
         # a G>1 job looks identical to one whose groups are quietly diverging.
         "sync": _jobs.sync_status(job),
+        # Which groups have been replaced under a job that never stopped (#32).
+        # A run that quietly lost and rebuilt half its groups reads exactly like
+        # an uneventful one otherwise, and the difference is what the pool spent.
+        "group_restarts": {str(g): n for g, n in sorted(job.group_restarts.items())},
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()

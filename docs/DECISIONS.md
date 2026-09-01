@@ -351,6 +351,20 @@ receive current weights plus outer momentum. Elasticity with zero mid-step disru
 
 Node loss *within* a group is handled by standby promotion (D13), not resharding.
 
+**Sharpened 2026-09-01 (#32).** A group that loses a stage is now replaced **as a whole**, on
+whatever is spare, while the other groups keep training - and the replacement is allowed a
+different number of stages and a different layer split from the group it replaced. That is not a
+breach of this decision: nothing that is *running* is resharded. The distinction that makes it safe
+is that groups meet only at the outer sync and exchange adapters rather than activations, so a
+replacement has no peer waiting on a tensor from the group it succeeded.
+
+**The caution this decision has not answered.** SWARM's 32-hour preemption trace shows a pipeline
+drifting to **45% of optimal within a day** without periodic rebalancing. Immutability buys zero
+mid-step disruption and pays for it in drift: every replacement is placed against the pool as it
+stands at that moment, and nothing ever revisits an arrangement that was good when it was made.
+Unmeasured here, because our runs are hours rather than days. It is the thing to look at first if
+that changes.
+
 Two consequences to engineer for:
 - Admitting a group means a **full model transfer to each of its nodes**, a bandwidth burst at sync
   boundaries. Schedule against relay capacity.

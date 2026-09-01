@@ -58,6 +58,16 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- is the default: a job planned before this existed must keep running
     -- exactly as it did rather than acquiring a barrier nothing will meet.
     sync_every INTEGER NOT NULL DEFAULT 0,
+    -- Per-group recovery state (#32), as JSON objects keyed by group id.
+    --
+    -- `group_resume` is the step a recovered group restarts at, which is the
+    -- last outer sync boundary rather than the job's own resume point: the
+    -- global weights are what that group is about to load, and they are the
+    -- state at that boundary. `group_restarts` is how many times each group has
+    -- been replaced, capped per group rather than per job - one flaky machine
+    -- in one group must not spend the whole job's budget.
+    group_resume    TEXT NOT NULL DEFAULT '{}',
+    group_restarts  TEXT NOT NULL DEFAULT '{}',
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -313,6 +323,8 @@ class Store:
         ("jobs", "recompute", "TEXT NOT NULL DEFAULT 'none'"),
         ("jobs", "loss_chunk", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "sync_every", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "group_resume", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "group_restarts", "TEXT NOT NULL DEFAULT '{}'"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
@@ -366,12 +378,15 @@ class Store:
                                   pinned_first_k, steps, microbatches, batch,
                                   gradient_checkpointing, dataset_privacy, tier1_only,
                                   dataset, eval_every, eval_batches,
-                                  recompute, loss_chunk, sync_every, state,
+                                  recompute, loss_chunk, sync_every,
+                                  group_resume, group_restarts, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
+                    group_resume=excluded.group_resume,
+                    group_restarts=excluded.group_restarts,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -380,7 +395,10 @@ class Store:
                     job.batch, int(job.gradient_checkpointing),
                     job.dataset_privacy, int(job.tier1_only), job.dataset,
                     job.eval_every, job.eval_batches,
-                    job.recompute, job.loss_chunk, job.sync_every, str(job.state),
+                    job.recompute, job.loss_chunk, job.sync_every,
+                    json.dumps({str(k): v for k, v in job.group_resume.items()}),
+                    json.dumps({str(k): v for k, v in job.group_restarts.items()}),
+                    str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),
@@ -618,6 +636,21 @@ class Store:
     def clear_sync(self, job_id: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM sync WHERE job_id = ?", (job_id,))
+            self._db.commit()
+
+    def drop_adapter(self, job_id: str, node_id: str) -> None:
+        """Drop one machine's shards, of every kind, leaving the rest alone.
+
+        For a group replaced on its own (#32). `clear_adapters` takes the whole
+        job, which would throw away the surviving groups' shards - and those are
+        exactly what lets an outer sync still happen while one group is being
+        put back together.
+        """
+        with self._lock:
+            self._db.execute(
+                "DELETE FROM adapters WHERE job_id = ? AND node_id = ?",
+                (job_id, node_id),
+            )
             self._db.commit()
 
     def clear_adapters(self, job_id: str) -> None:

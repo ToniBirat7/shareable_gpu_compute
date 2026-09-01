@@ -526,6 +526,69 @@ confirm both the group scaling and the momentum finding before either is treated
 as settled. #32 is what makes a group's *failure* survivable; today a group that
 dies still fails the job.
 
+## 10i. The group is the failure domain now (#32)
+
+**Done 2026-09-01.**
+
+A stage that dies takes its own data-parallel group down and nothing else. The
+other groups keep training, keep their machines, keep their step counts and
+keep their shards; the broken group is replaced on spare capacity and rejoins at
+the next outer sync.
+
+This is TorchFT's design, and the reason it is reachable here is #31: **groups
+exchange adapters, not activations.** A replacement group has no peer waiting on
+a tensor from the one it replaced - it only has to be present at the next
+barrier, and the barrier already closes over whoever arrived once its deadline
+passes. Meta measured 82.3% step efficiency at a failure every 60 seconds over
+1100 failures on this topology.
+
+Three things gate it, and each is a real condition rather than a technicality:
+
+- **Outer sync must have completed at least once.** The global weights are what
+  a replacement starts from. Without them it would begin at the base model and
+  drag the average back toward it at the next step, so before the first sync the
+  whole-job restart is the honest answer.
+- **Some group must be healthy.** Replacing the only group is a whole-job
+  restart under another name, and that path already does it correctly.
+- **The replacement must be different machines.** Otherwise the interval since
+  the last sync is lost again, and again.
+
+Two smaller changes follow from it. A completed outer sync now counts as a
+checkpoint, so a job that has synced is recoverable even when no stage has
+uploaded an adapter checkpoint of its own - which is the common case early on,
+since `checkpoint_every` and the sync interval are both 20 steps and the sync
+writes first. And `/jobs/{id}/resume` hands back the global weights when they
+are newer than the frozen checkpoint, because that is the state the surviving
+groups went on training from.
+
+**A replacement group may have a different number of stages and a different
+layer split from the one it replaced.** That is deliberate and it is the payoff
+for averaging by parameter name rather than by stage index: a group has to come
+back on whatever is spare, not only on machines shaped like the ones that died.
+
+### Not built, and why
+
+**Petals' per-span replay** - re-running the forward for one span against a
+replacement instead of restarting - is the other idea in #32, and its measured
+value is the highest in the whole audit (3.38 steps/s against 0.18 with restart,
+19x at 1% request failure). It is a different mechanism from this one: intra-
+group, mid-step, and it needs a standby that already holds the span's layers. It
+deserves its own issue rather than being half-done inside this one.
+
+**Live pipeline re-stitching stays out**, as #32 asks. ReCycle, Oobleck and
+Gemini all achieve it and all were measured on interconnects 450 to 1400 times
+faster than ours; nobody has shown it at ~500 Mb/s. SWARM trains at that
+bandwidth by making membership redundant rather than by repairing pipelines,
+which is the approach taken here.
+
+**No periodic rebalancing.** SWARM's 32-hour preemption trace shows a pipeline
+drifting to 45% of optimal within a day without it. D17 makes a placed topology
+immutable, so a long run here will drift the same way: every replacement is
+placed against the pool as it is at that moment, and nothing ever revisits an
+arrangement that was good when it was made. This is a known limitation of D17 on
+long runs rather than something #32 introduced, and it has not been measured on
+this pool - our runs are hours, not days.
+
 ## 11. Dead weight
 
 **Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,

@@ -17,7 +17,7 @@ not tasks.
 | v0.2.0 | it survives | closed |
 | v0.3.0 | it trains your data | closed |
 | v0.4.0 | anyone can join | closed |
-| v1.0 | a department runs it | 6 open |
+| v1.0 | a department runs it | 4 open |
 | Backlog | needs a decision | 4 open |
 
 v0.2.0 delivered recovery that fires for the failures that actually happen, a job that survives an
@@ -36,11 +36,14 @@ weights under a cap (#30), a signed release with a runtime fetch that cannot be 
 never a Service, because a Session 0 process cannot see the foreground window D18's gaming guard
 depends on.
 
-**Everything through v0.4.0 is closed.** What is left is v1.0, and it is a different kind of work:
-six issues that are mostly about making the distributed part *mean* something rather than making it
-run. #31 (DiLoCo outer sync) and #32 (group as failure domain) are the two that matter most - until
-they land, a second data-parallel group buys redundancy and nothing else, which #12 already
-measures and reports as waste.
+**Everything through v0.4.0 is closed**, and v1.0's two load-bearing issues with it. #31 made a
+second group into data parallelism rather than waste, and #32 made a group the failure domain, so a
+dead stage costs its own group and not the job.
+
+What is left in v1.0 is four issues and a wallet, and none is structural in the way those two were:
+#33 (verification checks step counts, not arithmetic), #34 (D8's relay, which is what stops thirty
+laptops each pulling their own copy of a base model), #35 (D18's yield guards have no producer),
+and #5. #34 is the one a real deployment hits first.
 
 ## The one sentence that shapes everything next
 

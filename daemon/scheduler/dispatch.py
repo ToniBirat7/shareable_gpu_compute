@@ -59,7 +59,7 @@ from daemon.node.workers import WorkerRegistry
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import Job, JobQueue, JobState, assignments_for_plan
 from daemon.utils.locking import guarded
-from daemon.utils.logging import get_logger
+from daemon.utils.logging import audit, get_logger
 
 log = get_logger(__name__)
 
@@ -302,6 +302,8 @@ class Dispatcher:
             # refuses on the grounds that nothing changed - which is true, and
             # is why an errored stage has to take its machine out of the running
             # rather than merely announce itself.
+            if self._recover_groups(job, t, report, why, set(broken)):
+                return
             if not self._recover(job, t, report, why, avoid=set(broken)):
                 self._fail(job, report, why)
             return
@@ -309,6 +311,8 @@ class Dispatcher:
         gone = sorted(set(job.progress.stages) & self._seen_live - live)
         if gone:
             why = f"{', '.join(gone)} stopped answering"
+            if self._recover_groups(job, t, report, why, set(gone)):
+                return
             if not self._recover(job, t, report, why):
                 self._fail(job, report, why)
             return
@@ -347,8 +351,98 @@ class Dispatcher:
             f"{budget:.0f}s; stage(s) {', '.join(quiet) or 'unknown'} "
             "stopped reporting"
         )
+        # A stall names every stage that has not finished, which on a healthy
+        # G>1 job is most of them - so there is no single group to blame and the
+        # whole-job path is the honest remedy.
         if not self._recover(job, t, report, why):
             self._fail(job, report, why)
+
+    def _recover_groups(
+        self, job: Job, t: float, report: DispatchReport, why: str, broken: set[str]
+    ) -> bool:
+        """Replace the groups that lost a machine, and leave the rest training (#32).
+
+        Returns whether this handled the failure. `False` means fall through to
+        the whole-job path, which is still the right answer in every case this
+        one cannot cover.
+
+        Three things have to hold, and none of them is a technicality:
+
+        - **Outer sync has to be on and to have happened at least once.** It is
+          what gives a replacement group somewhere to rejoin from: the global
+          weights at the last boundary are the state every group agrees on, and
+          without them a fresh group would start from the base model and drag
+          the average back toward it at the next sync.
+        - **Some group has to be healthy.** Replacing the only group is a
+          whole-job restart wearing a different name, and the whole-job path
+          already does that correctly, including freezing a checkpoint.
+        - **The replacement has to actually be different machines.** Handing the
+          group back to the machine it just died on loses the interval again.
+        """
+        if job.sync_every <= 0:
+            return False
+        outer = self.queue.sync_step(job)
+        if outer <= 0:
+            # Nothing has been averaged yet, so there is no global state for a
+            # replacement to start from. Early in a run this is the common case
+            # and the whole-job restart is the honest answer.
+            return False
+        healthy = self.queue.healthy_groups(job, broken)
+        if not healthy:
+            return False
+
+        hurt = sorted({
+            g for g in (self.queue.group_of(job, n) for n in broken) if g is not None
+        })
+        if not hurt:
+            return False
+
+        # Where the replacement picks the run up: the last outer boundary, which
+        # is the step the global weights it will load correspond to.
+        resume_step = outer * job.sync_every
+        replaced: list[str] = []
+        refused: list[str] = []
+        for group_id in hurt:
+            attempts = job.group_restarts.get(group_id, 0)
+            if attempts >= self.max_restarts:
+                refused.append(f"group {group_id} has been replaced {attempts} times")
+                continue
+            ok, detail = self.queue.replan_group(
+                job, group_id, avoid=broken, resume_step=resume_step, now=t
+            )
+            (replaced if ok else refused).append(detail)
+
+        if not replaced:
+            log.warning(
+                "no group could be replaced on its own",
+                job_id=job.job_id, groups=hurt, why=why, refused=refused,
+            )
+            return False
+
+        # The job never stopped. The healthy groups have been training
+        # throughout, and their next outer step simply closes without the group
+        # that is being rebuilt - which the barrier already handles, because it
+        # closes over whoever arrived once the deadline passes.
+        job.state = JobState.RUNNING
+        job.last_report_at = t
+        job.reason = (
+            f"group(s) {', '.join(str(g) for g in hurt)} replaced after {why}; "
+            f"group(s) {', '.join(str(g) for g in healthy)} kept training"
+        )
+        self.queue._persist(job, progress=True)  # noqa: SLF001 - same package
+        audit().info(
+            "group replaced without stopping the job",
+            job_id=job.job_id, groups=hurt, healthy=healthy,
+            resume_step=resume_step, outer_step=outer, why=why,
+            detail=replaced, refused=refused,
+        )
+        log.warning(
+            "group recovered",
+            job_id=job.job_id, groups=hurt, healthy=healthy,
+            resume_step=resume_step, why=why, detail=replaced,
+        )
+        report.recovered.append((job.job_id, job.reason))
+        return True
 
     def _recover(
         self, job: Job, t: float, report: DispatchReport, why: str,

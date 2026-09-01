@@ -22,6 +22,8 @@ queued in the hope that enough volunteers appear.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -163,6 +165,18 @@ class Job:
     # every group has to stop at the same step or the ones that did not are
     # averaged in at a different point in their schedule than the ones that did.
     sync_every: int = 0
+    # Per-group recovery (#32). A group that lost a machine is replaced on its
+    # own, while the other groups keep training - which is only sound because
+    # the outer sync gives the replacement somewhere to rejoin from, and only
+    # possible because groups exchange adapters rather than activations.
+    #
+    # `group_resume` is where a replaced group restarts: the last outer sync
+    # boundary, because the global weights it will load are the state at that
+    # boundary and starting anywhere else would train from weights it does not
+    # have. `group_restarts` caps each group separately, so one flaky machine
+    # cannot spend the whole job's budget.
+    group_resume: dict[int, int] = field(default_factory=dict)
+    group_restarts: dict[int, int] = field(default_factory=dict)
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -257,6 +271,14 @@ class JobQueue:
                 recompute=row["recompute"],
                 loss_chunk=row["loss_chunk"],
                 sync_every=row["sync_every"],
+                group_resume={
+                    int(k): int(v)
+                    for k, v in json.loads(row["group_resume"] or "{}").items()
+                },
+                group_restarts={
+                    int(k): int(v)
+                    for k, v in json.loads(row["group_restarts"] or "{}").items()
+                },
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -815,6 +837,17 @@ class JobQueue:
         for nodes in self.groups(job).values():
             if nodes and all(n in have for n in nodes):
                 best = max(best, min(have[n] for n in nodes))
+
+        # A completed outer sync is a checkpoint too, and a better one (#31,
+        # #32). The global weights are the state every group agreed on at that
+        # boundary, so a job that has synced is recoverable even if no stage has
+        # uploaded an adapter checkpoint of its own - which is the common case
+        # early on, since `checkpoint_every` is 20 steps and so is the sync
+        # interval, and the sync writes first.
+        if job.sync_every > 0:
+            state = self.store.get_sync(job.job_id)
+            if state is not None and int(state["outer_step"]) > 0:
+                best = max(best, int(state["outer_step"]) * job.sync_every)
         return best
 
     @guarded
@@ -894,12 +927,33 @@ class JobQueue:
         now, so it is a 404 the worker treats as "start Adam at zero" rather
         than a failure.
         """
-        got = self.store.get_resume(job.job_id, kind) if self.store else None
-        if got is None:
+        frozen = self.store.get_resume(job.job_id, kind) if self.store else None
+
+        # The global weights from the last outer sync, when they are newer
+        # (#31, #32).
+        #
+        # This is what a group replaced on its own has to load: the other groups
+        # went on training from those weights, and a replacement starting from a
+        # frozen checkpoint taken before the last sync would be behind everyone
+        # and would drag the average back at the next outer step. It is also the
+        # better answer for a whole-job restart, for the same reason - it is the
+        # most recent state every group agreed on.
+        #
+        # Adapter only. There is no averaged optimiser state and there should
+        # not be: the outer step replaces the weights, so Adam's moments are
+        # cleared after every sync anyway.
+        if kind == "adapter" and job.sync_every > 0 and self.store is not None:
+            state = self.store.get_sync(job.job_id)
+            if state is not None and int(state["outer_step"]) > 0:
+                at = int(state["outer_step"]) * job.sync_every
+                if frozen is None or at >= frozen[1]:
+                    return bytes(state["weights"]), at
+
+        if frozen is None:
             raise AdapterError(
                 f"job {job.job_id} has no {kind} checkpoint to resume from"
             )
-        return got
+        return frozen
 
     @guarded
     def groups(self, job: Job) -> dict[int, list[str]]:
@@ -988,6 +1042,153 @@ class JobQueue:
             stages_redundant=[n for g in redundant for n in by_group[g]],
         )
         return blob, warnings
+
+    # ─────────────── the group as the failure domain (#32) ───────────────
+    #
+    # Recovery used to restart the whole job with a replacement set, which is
+    # the industry baseline rather than a deficit: TorchElastic kills every
+    # surviving worker on a membership change, and Determined and Ray Train both
+    # restart from a checkpoint.
+    #
+    # TorchFT does better on exactly this topology, and the reason it can is the
+    # reason we can: pipeline stages live **inside** a data-parallel group, so a
+    # stage death is confined to its group and the other G-1 keep training. Meta
+    # measured 82.3% step efficiency at a failure every 60 seconds over 1100
+    # failures. It depends on DiLoCo, which is why this comes after #31 and not
+    # before it.
+    #
+    # What makes it sound here is that groups exchange **adapters, not
+    # activations**. A replacement group has no peer waiting on a tensor from
+    # the old one; it only has to be present at the next outer sync. So there is
+    # no live re-stitching, which is the thing #32 explicitly says not to
+    # attempt - ReCycle, Oobleck and Gemini all achieve it and all were measured
+    # on interconnects 450 to 1400 times faster than ours.
+
+    @guarded
+    def group_of(self, job: Job, node_id: str) -> int | None:
+        """Which data-parallel group a node holds a stage in."""
+        sp = job.progress.stages.get(node_id)
+        return sp.group_id if sp else None
+
+    @guarded
+    def healthy_groups(self, job: Job, broken: set[str]) -> list[int]:
+        """Groups with no broken stage in them.
+
+        A group is whole or it is nothing: it holds a contiguous pipeline, so
+        one dead stage in the middle stops the group as surely as all of them.
+        """
+        out = []
+        for group_id, nodes in self.groups(job).items():
+            if not set(nodes) & broken:
+                out.append(group_id)
+        return out
+
+    @guarded
+    def replan_group(
+        self, job: Job, group_id: int, *, avoid: set[str] | None = None,
+        resume_step: int = -1, now: float | None = None,
+    ) -> tuple[bool, str]:
+        """Put one group back on new machines, leaving the others alone.
+
+        Returns `(replaced, why)`. The job's plan, progress and assignments are
+        updated for this group only; every other group keeps the machines,
+        layer split and stage ordering it already had, so nothing that is
+        currently training is disturbed.
+
+        The replacement is free to have a **different number of stages and a
+        different layer split** from the group it replaces, and that is not a
+        loophole - it is what lets a group come back on whatever is spare rather
+        than only on machines shaped like the ones that died. Nothing downstream
+        cares: groups meet only at the outer sync, and `diloco.average` keys on
+        the parameter name, so two groups that split the model differently
+        average correctly. This is the payoff for that decision.
+        """
+        if job.plan is None:
+            return False, "the job has no plan to replace a group in"
+        if not any(g.group_id == group_id for g in job.plan.groups):
+            return False, f"group {group_id} is not in this job"
+
+        avoid = avoid or set()
+        # Machines the other groups are using. They are still training and must
+        # not be taken, whatever the solver would prefer.
+        elsewhere = {
+            node
+            for g in job.plan.groups if g.group_id != group_id
+            for node in (s.node_id for s in g.stages)
+        }
+        candidates = [
+            p for p in self.registry.dispatchable_peers(now)
+            if p.node_id not in elsewhere and p.node_id not in avoid
+        ]
+        if not candidates:
+            return False, "nothing is left that is not already in this job"
+
+        try:
+            one = solve(
+                candidates,
+                self.registry.links(),
+                job.profile,
+                seq_len=job.seq_len,
+                max_groups=1,
+                batch=job.batch,
+                microbatches=job.microbatches,
+                recompute=job.recompute,
+                loss_chunk=job.loss_chunk,
+                tier1_only=job.tier1_only,
+            )
+        except TopologyError as exc:
+            return False, f"no replacement group fits: {exc}"
+        if not one.groups:
+            return False, "the solver returned no group"
+
+        before = {s.node_id for g in job.plan.groups if g.group_id == group_id
+                  for s in g.stages}
+        replacement = dataclasses.replace(one.groups[0], group_id=group_id)
+        after = {s.node_id for s in replacement.stages}
+        if after == before:
+            # The same machines, including whichever one just died. Restarting
+            # onto them would lose the interval since the last sync again, and
+            # again.
+            return False, "the solver returned the same machines"
+
+        job.plan = dataclasses.replace(
+            job.plan,
+            groups=tuple(
+                replacement if g.group_id == group_id else g for g in job.plan.groups
+            ),
+        )
+        # Only this group's stage rows. The others are mid-run and their step
+        # counts, losses and credit basis are live data.
+        for node in before:
+            job.progress.stages.pop(node, None)
+        for i, stage in enumerate(replacement.stages):
+            job.progress.track(stage.node_id, group_id, i)
+
+        job.group_resume[group_id] = resume_step
+        job.group_restarts[group_id] = job.group_restarts.get(group_id, 0) + 1
+        # Its shards belong to a stage set that no longer exists and to a layer
+        # split that may have moved. The other groups' shards are untouched,
+        # which is the whole point.
+        self.clear_group_shards(job, before)
+        self._persist(job, progress=True)
+        return True, (
+            f"group {group_id} replaced {', '.join(sorted(before))} with "
+            f"{', '.join(sorted(after))}"
+        )
+
+    @guarded
+    def clear_group_shards(self, job: Job, nodes: set[str]) -> None:
+        """Drop the adapter and sync shards of machines leaving a job.
+
+        Scoped to the nodes given, unlike `clear_shards`. The surviving groups'
+        shards are the thing that makes an outer sync possible while one group
+        is being replaced, so clearing all of them would turn a group failure
+        into a job-wide loss of exactly the state #32 exists to preserve.
+        """
+        if self.store is None:
+            return
+        for node in nodes:
+            self.store.drop_adapter(job.job_id, node)
 
     # ───────────────────────── outer sync (#31) ─────────────────────────
     #
@@ -1448,7 +1649,12 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     batch=job.batch,
                     seq_len=job.seq_len,
                     gradient_checkpointing=job.gradient_checkpointing,
-                    resume_step=job.resume_step,
+                    # Per group (#32): a group replaced on its own resumes at
+                    # the last outer sync, not at the job's own resume point,
+                    # because the global weights it loads are the state there.
+                    resume_step=job.group_resume.get(
+                        group.group_id, job.resume_step
+                    ),
                 )
             )
     return out

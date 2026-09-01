@@ -1,0 +1,366 @@
+"""The data-parallel group as the failure domain, not the job (#32).
+
+Recovery used to restart the whole job with a replacement set. That is the
+industry baseline rather than a deficit - TorchElastic kills every surviving
+worker on a membership change, and Determined and Ray Train both restart from a
+checkpoint - but TorchFT does better on exactly this topology, and for a reason
+that applies here: pipeline stages live *inside* a data-parallel group, so a
+stage death is confined to its group.
+
+Meta measured 82.3% step efficiency at a failure every 60 seconds over 1100
+failures. What makes it reachable for us is #31: groups exchange **adapters, not
+activations**, so a replacement group has no peer waiting on a tensor from the
+one it replaced. It only has to be present at the next outer sync.
+
+The tests below are mostly about what must *not* move. A group failure that
+disturbed the surviving groups - their machines, their step counts, their shards
+- would be a whole-job restart wearing a different name, and the interesting
+failures all look like that.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.scheduler.dispatch import Dispatcher
+from daemon.scheduler.jobs import DEFAULT_SYNC_EVERY, JobQueue, JobState
+from daemon.scheduler.topology import ModelProfile
+from daemon.store.sqlite import Store
+
+GB = 1_000_000_000
+
+
+def model(layers: int = 8, layer_gb: float = 1.2) -> ModelProfile:
+    """Small enough that a group is one or two machines, so an eight-machine
+    pool plans several groups and still has spares to recover onto."""
+    n = int(layer_gb * GB)
+    return ModelProfile(
+        name="test-model", hidden_size=2048,
+        per_layer_bytes=tuple([n] * layers), per_layer_kv_bytes=tuple([0] * layers),
+        embedding_bytes=0, lm_head_bytes=0,
+    )
+
+
+def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float = 0.0) -> None:
+    t = start
+    while t < upto:
+        t += 30.0
+        for n in ids:
+            reg.heartbeat(n, at=t)
+
+
+def pool(n: int, upto: float = 300.0) -> tuple[WorkerRegistry, list[str]]:
+    reg = WorkerRegistry()
+    ids = [f"lab{i}" for i in range(n)]
+    for i, node in enumerate(ids):
+        reg.register(
+            WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
+                         host=f"192.168.10.{10 + i}"),
+            at=0.0,
+        )
+    beat(reg, ids, upto)
+    for a in ids:
+        for b in ids:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    return reg, ids
+
+
+def adapter_bytes(layers) -> bytes:
+    """A shard shaped like a real one, so the sync path can actually run."""
+    from array import array
+
+    from daemon.models.adapter import Tensor, write
+    from daemon.models.diloco import from_floats
+
+    return write([
+        Tensor(
+            name=f"base_model.model.model.layers.{i}.self_attn.q_proj.lora_{ab}.weight",
+            dtype="F32", shape=(1, 2),
+            data=from_floats(array("f", [1.0, 1.0]), "F32"),
+        )
+        for i in layers for ab in ("A", "B")
+    ])
+
+
+@pytest.fixture
+def running(tmp_path):
+    """A G>1 job that has completed one outer sync, on a pool with spares.
+
+    Two things the first version of this got wrong, both of which are facts
+    about the system rather than about the test.
+
+    **The planner consumes the whole pool.** `n_groups = len(peers) //
+    stages_per_group`, so eight machines and a two-stage model give four groups
+    of two and nothing spare - and a group failure on a fully committed pool has
+    nowhere to go. The spares are registered *after* planning, which is also
+    what recovery looks like in reality: a machine that was busy becomes free,
+    or a laptop joins.
+
+    **The clock has to keep running.** `dispatchable_peers` asks who has
+    heartbeated recently, so ticking at 400 s against a registry last beaten at
+    300 s finds an empty pool and refuses every recovery for the wrong reason.
+    """
+    reg, ids = pool(8)
+    store = Store(tmp_path / "o.db")
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("m", model()), now=300.0)
+    assert job.state is JobState.PLANNED
+    if job.plan.num_groups < 2:
+        pytest.skip("this pool planned one group")
+    assert job.sync_every == DEFAULT_SYNC_EVERY
+
+    spares = [f"spare{i}" for i in range(4)]
+    for i, node in enumerate(spares):
+        reg.register(
+            WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
+                         host=f"192.168.10.{40 + i}"),
+            at=300.0,
+        )
+    everyone = ids + spares
+    for a in everyone:
+        for b in everyone:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    beat(reg, everyone, upto=420.0, start=300.0)
+
+    # Every stage reports and then contributes to outer step 0, so the job is
+    # RUNNING and there are global weights to recover onto.
+    for node in list(job.progress.stages):
+        q.record_progress(job, node, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 20, "loss": 1.5},
+        ])
+    for group_id, nodes in q.groups(job).items():
+        for node in nodes:
+            span = next(
+                (s.layer_start, s.layer_end)
+                for g in job.plan.groups if g.group_id == group_id
+                for s in g.stages if s.node_id == node
+            )
+            q.sync_upload(job, node, adapter_bytes(range(*span)), 0, at=1.0)
+    assert q.sync_step(job) == 1, "the fixture needs one completed outer step"
+    return Dispatcher(reg, q), q, job, reg, everyone, store
+
+
+def group_nodes(q, job):
+    return {g: set(n) for g, n in q.groups(job).items()}
+
+
+# ─────────────────── one group dies, the others do not ───────────────────
+
+
+def test_a_dead_stage_replaces_its_group_and_leaves_the_others_alone(running):
+    d, q, job, reg, ids, _ = running
+    before = group_nodes(q, job)
+    victim_group = sorted(before)[0]
+    survivor = sorted(before)[1]
+    victim = sorted(before[victim_group])[0]
+
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    report = d.tick(now=400.0)
+
+    assert job.state is JobState.RUNNING, "the surviving groups never stopped"
+    assert job.job_id in [j for j, _ in report.recovered]
+    after = group_nodes(q, job)
+    assert after[survivor] == before[survivor], "a healthy group was disturbed"
+    assert after[victim_group] != before[victim_group]
+    assert victim not in after[victim_group], "handed back to the machine that died"
+
+
+def test_the_surviving_group_keeps_its_progress(running):
+    """Its step count and loss curve are live data that the credit basis is
+    computed from. A group failure that reset them would charge the pool for
+    work it then threw away."""
+    d, q, job, reg, ids, _ = running
+    before = group_nodes(q, job)
+    survivor = sorted(before)[1]
+    kept = {n: job.progress.stages[n].step for n in before[survivor]}
+
+    victim = sorted(before[sorted(before)[0]])[0]
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    d.tick(now=400.0)
+
+    for node, step in kept.items():
+        assert node in job.progress.stages, f"{node} was dropped"
+        assert job.progress.stages[node].step == step
+
+
+def test_the_surviving_group_keeps_its_shards(running):
+    """They are what lets an outer sync still happen while one group is being
+    rebuilt. Clearing every shard - which is what whole-job recovery does - would
+    turn a group failure into a job-wide loss of exactly that state."""
+    d, q, job, reg, ids, store = running
+    before = group_nodes(q, job)
+    victim_group, survivor = sorted(before)[0], sorted(before)[1]
+    victim = sorted(before[victim_group])[0]
+
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    d.tick(now=400.0)
+
+    left = set(store.adapter_shards(job.job_id, kind="sync"))
+    assert before[survivor] <= left, "the healthy group's shards were dropped"
+    assert victim not in left, "the dead machine's shards were kept"
+
+
+def test_the_replacement_resumes_at_the_last_outer_sync(running):
+    """Not at the job's own resume point and not at zero. The global weights it
+    is about to load are the state at that boundary, so starting anywhere else
+    would train from weights it does not have."""
+    d, q, job, reg, ids, _ = running
+    victim_group = sorted(group_nodes(q, job))[0]
+    victim = sorted(group_nodes(q, job)[victim_group])[0]
+
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    d.tick(now=400.0)
+
+    assert job.group_resume[victim_group] == q.sync_step(job) * job.sync_every
+    # And the assignment the replacement fetches carries it, while the
+    # untouched group's assignment does not.
+    from daemon.scheduler.jobs import assignments_for_plan
+
+    by_group = {}
+    for a in assignments_for_plan(job, reg):
+        by_group.setdefault(a.group_id, set()).add(a.resume_step)
+    assert by_group[victim_group] == {job.group_resume[victim_group]}
+    for g, steps in by_group.items():
+        if g != victim_group:
+            assert steps == {job.resume_step}
+
+
+def test_the_replacement_group_is_counted_separately(running):
+    """One flaky machine in one group must not spend the whole job's restart
+    budget - which is what a single job-wide counter would let it do."""
+    d, q, job, reg, ids, _ = running
+    victim_group = sorted(group_nodes(q, job))[0]
+    victim = sorted(group_nodes(q, job)[victim_group])[0]
+
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    d.tick(now=400.0)
+
+    assert job.group_restarts[victim_group] == 1
+    assert job.restarts == 0, "a group replacement is not a job restart"
+
+
+# ──────────────── when the whole-job path is still right ────────────────
+
+
+def test_a_job_with_no_outer_sync_falls_back_to_restarting_everything(tmp_path):
+    """Before the first sync there is nothing every group has agreed on, so a
+    replacement would start from the base model and drag the average back toward
+    it at the next outer step. Restarting the job is the honest answer."""
+    reg, ids = pool(8)
+    store = Store(tmp_path / "o.db")
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("m", model()), now=300.0)
+    if job.plan.num_groups < 2:
+        pytest.skip("this pool planned one group")
+    for node in list(job.progress.stages):
+        q.record_progress(job, node, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 20, "loss": 1.5},
+        ])
+    assert q.sync_step(job) == 0
+
+    beat(reg, ids, upto=420.0, start=300.0)
+    victim = sorted(job.progress.stages)[0]
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    d = Dispatcher(reg, q)
+    d.tick(now=400.0)
+
+    assert not job.group_restarts, "a group was replaced with nothing to rejoin"
+    assert job.state in (JobState.RUNNING, JobState.PLANNED, JobState.FAILED)
+
+
+def test_a_single_group_job_is_not_a_group_failure(tmp_path):
+    """Replacing the only group is a whole-job restart wearing a different name,
+    and the whole-job path already does that correctly - including freezing a
+    checkpoint first."""
+    reg, ids = pool(1)
+    store = Store(tmp_path / "o.db")
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("m", model(layers=4, layer_gb=1.0)), now=300.0)
+    assert job.plan.num_groups == 1, "one machine is one group"
+    assert job.sync_every == 0, "one group has nothing to average against"
+
+    victim = sorted(job.progress.stages)[0]
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    Dispatcher(reg, q).tick(now=400.0)
+    assert not job.group_restarts
+
+
+def test_a_group_that_cannot_be_replaced_does_not_take_the_job_with_it(running):
+    """Every spare is already in the job, so there is nothing to move to. The
+    job must not silently continue as if the group were still there."""
+    d, q, job, reg, ids, _ = running
+    before = group_nodes(q, job)
+    victim_group = sorted(before)[0]
+    # Everything not already in this job stops answering, so nothing is spare.
+    in_job = {n for nodes in before.values() for n in nodes}
+    for node in ids:
+        if node not in in_job:
+            reg.drop(node)
+
+    victim = sorted(before[victim_group])[0]
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    d.tick(now=400.0)
+
+    assert victim_group not in job.group_restarts, "replaced onto nothing"
+    assert job.state is not JobState.RUNNING or job.reason, (
+        "a job that lost a group should say so"
+    )
+
+
+def test_the_per_group_cap_stops_an_endless_replacement(running):
+    """A group whose replacement keeps dying has to stop somewhere, or a flaky
+    corner of the lab burns the pool's time forever."""
+    d, q, job, reg, ids, _ = running
+    victim_group = sorted(group_nodes(q, job))[0]
+    job.group_restarts[victim_group] = d.max_restarts
+
+    victim = sorted(group_nodes(q, job)[victim_group])[0]
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    d.tick(now=400.0)
+
+    assert job.group_restarts[victim_group] == d.max_restarts, "the cap was ignored"
+
+
+# ──────────────── what the replacement is allowed to look like ────────────────
+
+
+def test_a_replacement_group_may_have_a_different_shape(running):
+    """Deliberate, and it is the payoff for averaging by parameter name.
+
+    A group has to come back on whatever is spare, not only on machines shaped
+    like the ones that died. Groups meet at the outer sync and nowhere else, and
+    `diloco.average` keys on the PEFT name, so two groups that split the model
+    differently still average correctly.
+    """
+    d, q, job, reg, ids, _ = running
+    before = group_nodes(q, job)
+    victim_group = sorted(before)[0]
+    victim = sorted(before[victim_group])[0]
+
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    d.tick(now=400.0)
+
+    plan_groups = {g.group_id: g for g in job.plan.groups}
+    replaced = plan_groups[victim_group]
+    # Whatever shape it came back as, it still covers the whole model - a group
+    # holding a hole would produce an adapter that loads as the base for those
+    # layers.
+    covered = set()
+    for s in replaced.stages:
+        covered |= set(range(s.layer_start, s.layer_end))
+    assert covered == set(range(job.profile.num_layers))
+
+
+def test_the_global_weights_are_what_a_recovering_group_is_given(running):
+    """`/resume` hands back the last outer sync rather than an older frozen
+    checkpoint, because that is the state the surviving groups went on training
+    from."""
+    d, q, job, reg, ids, store = running
+    blob, step = q.resume_checkpoint(job, "adapter")
+    assert step == q.sync_step(job) * job.sync_every
+    assert blob == bytes(store.get_sync(job.job_id)["weights"])
