@@ -802,17 +802,24 @@ was not done is what this decision exists to refuse. Unchecked work is still
 paid - refusing would make credit depend on the orchestrator's sampling rate
 rather than on the work.
 
-### Still open
+### The loop is closed
 
-**Nothing schedules a verifier yet.** The endpoint, the challenge, the
-recomputation and the ledger are built and tested end to end against a real
-model; what does not exist is the loop in `dscp-worker agent` that asks for work
-when idle. That is plumbing rather than a design question, and it is the last
-link.
+`dscp-worker agent` asks for a spot-check whenever it has no assignment, runs
+it, and posts what it computed. **Only when idle**, and that is the throughput
+argument: a verifier does a full forward over a stage's layers, so a machine
+that stopped training to audit somebody else would be trading the pool's work
+for its own honesty check. A Tier 2 machine gets a 403 and reports it as nothing
+to do rather than logging a refusal every five seconds for doing exactly what
+D16 says it should.
 
-**Later stages are unverifiable** until somebody decides the prefix recomputation
-is worth its cost, which wants a real run to measure against rather than a
-guess.
+A check the verifier could not run - no local copy of the model, no runtime -
+is reported as *not completed*, never as a failure. "Could not verify" and "did
+not verify" are different findings about different machines, and only one of
+them is about the node being checked.
+
+**Still open:** later stages are unverifiable until somebody decides the prefix
+recomputation is worth its cost, which wants a real run to measure against
+rather than a guess.
 
 **A dishonest verifier can still condemn.** It sends numbers, and the
 orchestrator judges them, so it cannot *decide* a verdict - but it can send

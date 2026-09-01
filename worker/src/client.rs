@@ -304,6 +304,44 @@ pub fn local_address_towards(orchestrator: &str) -> String {
     String::new()
 }
 
+/// One spot-check the orchestrator wants run (#33).
+///
+/// It carries the claim's **indices and not its values**. A verifier handed the
+/// committed values could echo them back and pass everything without computing
+/// anything, which is the cheapest possible way to be a useless verifier.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Challenge {
+    pub job_id: String,
+    /// Whose claim is being checked - not this machine.
+    pub node_id: String,
+    pub step: u32,
+    pub microbatch: u32,
+    pub layers: (u32, u32),
+    #[serde(default)]
+    pub indices: Vec<u64>,
+    /// The step whose adapter reproduces the weights that made the claim.
+    /// "The current adapter" is a different model.
+    pub weights_at: i64,
+    #[serde(default)]
+    pub group_id: u32,
+    #[serde(default = "one_group")]
+    pub groups: u32,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default)]
+    pub dataset: Option<serde_json::Value>,
+    #[serde(default = "one_group")]
+    pub microbatches: u32,
+    #[serde(default = "one_group")]
+    pub batch: u32,
+    #[serde(default)]
+    pub seq_len: u32,
+    #[serde(default)]
+    pub lora_rank: u32,
+    #[serde(default)]
+    pub lora_alpha: u32,
+}
+
 /// The token this worker was given at registration, for the life of the process.
 ///
 /// Process-global rather than a field, because `Client` is built fresh at half a
@@ -615,6 +653,66 @@ impl Client {
         std::fs::rename(&staging, into)
             .map_err(|e| format!("cannot move {staging:?} into place: {e}"))?;
         Ok(Some(blob.len() as u64))
+    }
+
+    /// One spot-check to run, or nothing (#33, D14).
+    ///
+    /// Asked for only when this machine has no assignment. Verification is real
+    /// GPU work and a stage that stopped training to check somebody else's
+    /// arithmetic would be trading the pool's throughput for its own audit.
+    ///
+    /// A 403 is the ordinary answer on a Tier 2 machine - verification is Tier 1
+    /// work by D16, because a verdict decides whether somebody is paid - so it is
+    /// reported as "nothing to do" rather than as an error that would fill a
+    /// laptop's log every five seconds.
+    pub fn verification_work(&self) -> Result<Option<Challenge>, String> {
+        let resp = self
+            .authed(self.http.get(self.url("/verify/work")))
+            .query(&[("limit", "1")])
+            .send()
+            .map_err(|e| format!("asking for verification work failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::FORBIDDEN {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("verification work rejected with {}", resp.status()));
+        }
+        let v: serde_json::Value = resp
+            .json()
+            .map_err(|e| format!("verification work was not JSON: {e}"))?;
+        let first = match v["work"].as_array().and_then(|a| a.first()) {
+            Some(one) => one.clone(),
+            None => return Ok(None),
+        };
+        serde_json::from_value(first)
+            .map(Some)
+            .map_err(|e| format!("unusable challenge: {e}"))
+    }
+
+    /// Send what this machine computed for a challenged micro-batch.
+    ///
+    /// The evidence and not the tensor: a real boundary activation is around a
+    /// million floats. And no verdict - the orchestrator compares against the
+    /// claim, so a verifier can decline to answer but cannot decide an answer.
+    pub fn submit_verdict(
+        &self, job_id: &str, body: &serde_json::Value,
+    ) -> Result<bool, String> {
+        let resp = self
+            .authed(self.http.post(self.url(&format!("/jobs/{job_id}/verdict"))))
+            .json(body)
+            .send()
+            .map_err(|e| format!("submitting a verdict failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "verdict rejected with {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            ));
+        }
+        let v: serde_json::Value = resp
+            .json()
+            .map_err(|e| format!("the verdict reply was not JSON: {e}"))?;
+        Ok(v["ok"].as_bool().unwrap_or(false))
     }
 
     /// Fetch the merged adapter to resume a job from.

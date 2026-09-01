@@ -1147,7 +1147,12 @@ class JobQueue:
                 "microbatches": job.microbatches,
                 "batch": job.batch,
                 "seq_len": job.seq_len,
-                "dataset": job.dataset,
+                # Parsed, and None when there is none - the same shape the
+                # assignment uses. Handing the raw string across would send
+                # `--dataset ""` to a verifier, which then tries to parse an
+                # empty spec instead of falling back to the smoke corpus the
+                # claimant actually trained on.
+                "dataset": json.loads(job.dataset) if job.dataset else None,
                 "lora_rank": 8,
                 "lora_alpha": 16,
             })

@@ -1111,7 +1111,29 @@ fn agent() -> Result<(), String> {
                     error!("  could not re-register after {job}: {e}");
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                // Idle. Ask whether there is somebody's arithmetic to check
+                // (#33). Tier 2 gets a 403 and `verification_work` reports it
+                // as nothing to do, so a laptop does not log a refusal every
+                // five seconds for doing exactly what D16 says it should.
+                match poller.verification_work() {
+                    Ok(Some(ch)) => {
+                        println!(
+                            "\n  spot-checking {} step {} micro-batch {} of {}",
+                            ch.node_id, ch.step, ch.microbatch, ch.job_id
+                        );
+                        if let Err(e) = answer_challenge(&ch, &base, &node_id, tier) {
+                            // A check this machine could not run is not a
+                            // finding about the node being checked. Saying so
+                            // quietly beats leaving somebody to read "could not
+                            // verify" as "did not verify".
+                            warn!("  spot-check not completed: {e}");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => warn!("  could not ask for verification work: {e}"),
+                }
+            }
             Err(e) if e == "unregistered" => {
                 warn!("  orchestrator forgot us; registering again");
                 poller.register()?;
@@ -1120,6 +1142,132 @@ fn agent() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_secs(5));
     }
+}
+
+/// Answer one spot-check: recompute the micro-batch and report what it came to.
+///
+/// Run only when this machine has no assignment. A verifier is doing a full
+/// forward over a stage's layers, which is real GPU work, and a machine that
+/// stopped training to audit somebody else would be trading the pool's
+/// throughput for its own honesty check.
+///
+/// Everything the trainer needs comes from the challenge rather than from this
+/// machine's own idea of the job: the same shard, the same batch shape, the
+/// same layer range, and the adapter as it was at the challenged step. A
+/// verifier that used its own defaults would recompute a different micro-batch
+/// and condemn a stage that did its work.
+fn answer_challenge(
+    ch: &client::Challenge, base: &str, node_id: &str, tier: u8,
+) -> Result<(), String> {
+    let py = python_path();
+    if !py.exists() {
+        return Err(format!("no runtime at {}; run `provision` first", py.display()));
+    }
+    let script = std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| {
+        home().join("dscp_run/worker/trainer.py")
+    });
+    if !script.exists() {
+        return Err(format!("no trainer at {}", script.display()));
+    }
+
+    let model_dir = models_dir().join(&ch.model_name);
+    if !model_dir.exists() {
+        // Not an error worth shouting about: a machine that has never held this
+        // model has nothing to verify with, and fetching several gigabytes to
+        // check one micro-batch is a worse trade than skipping it.
+        return Err(format!(
+            "no local copy of {}; skipping this check", ch.model_name
+        ));
+    }
+
+    let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
+    // The weights that produced the claim. Named by the challenge rather than
+    // taken from whatever is current, because the adapter moves every step.
+    let adapter = home()
+        .join("adapters")
+        .join(format!("{}-verify-{}.safetensors", ch.job_id, ch.weights_at));
+    c.fetch_adapter(&ch.job_id, &adapter, "adapter")?;
+
+    let mut cmd = Command::new(&py);
+    cmd.arg(&script)
+        .arg("--job-id").arg(&ch.job_id)
+        .arg("--model-dir").arg(&model_dir)
+        .arg("--layer-start").arg(ch.layers.0.to_string())
+        .arg("--layer-end").arg(ch.layers.1.to_string())
+        .arg("--verify-node").arg(&ch.node_id)
+        .arg("--step").arg(ch.step.to_string())
+        .arg("--microbatch").arg(ch.microbatch.to_string())
+        .arg("--microbatches").arg(ch.microbatches.to_string())
+        .arg("--batch").arg(ch.batch.to_string())
+        .arg("--group-id").arg(ch.group_id.to_string())
+        .arg("--groups").arg(ch.groups.to_string())
+        .arg("--adapter-in").arg(&adapter)
+        .env("PYTHONPATH", repo_root())
+        .current_dir(repo_root());
+    if ch.seq_len > 0 {
+        cmd.arg("--seq").arg(ch.seq_len.to_string());
+    }
+    if ch.lora_rank > 0 {
+        cmd.arg("--lora-rank").arg(ch.lora_rank.to_string());
+    }
+    if ch.lora_alpha > 0 {
+        cmd.arg("--lora-alpha").arg(ch.lora_alpha.to_string());
+    }
+    if !ch.indices.is_empty() {
+        cmd.arg("--indices");
+        for i in &ch.indices {
+            cmd.arg(i.to_string());
+        }
+    }
+    // An object or nothing. `null` means the job trained on the smoke corpus,
+    // and passing `--dataset` for it would have the verifier parse an empty
+    // spec instead of rebuilding the batches the claimant actually used.
+    if let Some(spec) = ch.dataset.as_ref().filter(|s| s.is_object()) {
+        cmd.arg("--dataset").arg(spec.to_string())
+            .arg("--dataset-dir").arg(home().join("datasets"));
+    }
+
+    let out = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("could not start the verifier: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "the verifier exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or_default()
+        ));
+    }
+
+    // The `verdict` line, and nothing else the trainer printed.
+    let mut evidence: Option<serde_json::Value> = None;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            if v["event"] == "verdict" {
+                evidence = Some(v);
+            }
+        }
+    }
+    let mut body = evidence.ok_or("the verifier produced no verdict")?;
+    if let Some(map) = body.as_object_mut() {
+        map.remove("event");
+    }
+
+    match c.submit_verdict(&ch.job_id, &body) {
+        Ok(true) => println!(
+            "  spot-check: {} step {} micro-batch {} agrees",
+            ch.node_id, ch.step, ch.microbatch
+        ),
+        Ok(false) => error!(
+            "  spot-check FAILED: {} step {} micro-batch {} does not match what \
+             it committed to; the orchestrator has refused its credit",
+            ch.node_id, ch.step, ch.microbatch
+        ),
+        Err(e) => return Err(e),
+    }
+    let _ = std::fs::remove_file(&adapter);
+    Ok(())
 }
 
 /// Launch the embedded runtime against an assignment.
@@ -1716,6 +1864,50 @@ mod tests {
     #[test]
     fn an_empty_batch_is_never_sent() {
         assert!(!should_flush(0, Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn a_challenge_parses_exactly_what_the_orchestrator_sends() {
+        // Captured from a real `GET /verify/work`. This seam breaks silently:
+        // a field the orchestrator renamed would leave `serde` filling in a
+        // default, and the verifier would recompute a different micro-batch and
+        // report that an honest stage disagreed.
+        let body = r#"{
+            "job_id": "abc123", "node_id": "lab0", "step": 20, "microbatch": 0,
+            "layers": [0, 12], "dtype": "float32",
+            "indices": [3, 9, 27], "count": 64, "weights_at": 20,
+            "group_id": 1, "groups": 2, "model_name": "Qwen3-8B",
+            "microbatches": 1, "batch": 2, "seq_len": 256,
+            "dataset": null, "lora_rank": 8, "lora_alpha": 16
+        }"#;
+        let ch: client::Challenge = serde_json::from_str(body).expect("parses");
+        assert_eq!(ch.node_id, "lab0");
+        assert_eq!(ch.layers, (0, 12));
+        assert_eq!(ch.indices, vec![3, 9, 27]);
+        assert_eq!(ch.weights_at, 20);
+        assert_eq!(ch.group_id, 1);
+        assert_eq!(ch.batch, 2);
+        // `null` and not an empty string: a verifier handed `""` would parse an
+        // empty spec instead of falling back to the corpus the claimant used.
+        assert!(ch.dataset.as_ref().filter(|s| s.is_object()).is_none());
+    }
+
+    #[test]
+    fn a_challenge_never_carries_the_committed_values() {
+        // The whole point of sending indices alone. A verifier given the values
+        // could echo them back and pass everything without computing anything,
+        // and `Challenge` having no field for them is what makes that
+        // impossible rather than merely discouraged.
+        let body = r#"{
+            "job_id": "j", "node_id": "n", "step": 1, "microbatch": 0,
+            "layers": [0, 4], "dtype": "float32", "indices": [1],
+            "count": 8, "weights_at": 0, "values": [0.5]
+        }"#;
+        let ch: client::Challenge = serde_json::from_str(body).expect("parses");
+        assert_eq!(ch.indices, vec![1]);
+        // `values` is not a field, so it is dropped rather than available.
+        let json = serde_json::to_value(&ch.indices).unwrap();
+        assert_eq!(json, serde_json::json!([1]));
     }
 
     #[test]

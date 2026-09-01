@@ -204,6 +204,78 @@ async def test_a_claim_backed_by_a_checkpoint_is_challenged(client, tmp_path):
     assert one["layers"] == [0, 12]
 
 
+async def test_a_challenge_carries_indices_and_not_values(client, tmp_path):
+    """A verifier handed the committed values could echo them back and pass
+    everything without computing anything - the cheapest possible way to be a
+    useless verifier."""
+    from daemon.api.orchestrator import get_store
+
+    job = await planned(client, tmp_path)
+    node = some_stage(job)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+    body = claim_for(activation(), step=20)
+    await client.post(
+        f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},
+        json=body,
+    )
+    one = (await client.get(
+        f"/api/v1/jobs/{job['job_id']}/challenges"
+    )).json()["challenges"][0]
+
+    assert one["indices"] == body["indices"]
+    assert "values" not in one
+    assert "norm" not in one, "the claim's norm is check 3's answer, not its question"
+
+
+async def test_a_challenge_sends_a_parsed_dataset_or_nothing(client, tmp_path):
+    """The same shape an assignment uses. Handing the raw string across would
+    send `--dataset ""` to a verifier, which then parses an empty spec instead
+    of rebuilding the batches the claimant actually trained on - and the
+    disagreement would be reported as the claimant's fault."""
+    from daemon.api.orchestrator import get_store
+
+    job = await planned(client, tmp_path)
+    node = some_stage(job)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+    await client.post(
+        f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},
+        json=claim_for(activation(), step=20),
+    )
+    one = (await client.get(
+        f"/api/v1/jobs/{job['job_id']}/challenges"
+    )).json()["challenges"][0]
+    assert one["dataset"] is None, "an empty spec must be null, never an empty string"
+
+
+async def test_verification_work_is_tier_one_only(client, tmp_path):
+    """D16 applied to verification: a verdict decides whether somebody is paid,
+    so it comes from a machine an administrator controls - not from a volunteer
+    laptop that could be the very node being checked."""
+    from daemon.api import auth
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orch.db"))
+    auth.configure("enrol-me", "operator-only")
+    try:
+        laptop = (await client.post("/api/v1/workers/register", json={
+            "node_id": "laptop", "tier": 2, "vram_free_gb": 8.0,
+            "vram_total_gb": 8.0, "tflops": 12.7,
+        }, headers={"authorization": "Bearer enrol-me"})).json()["token"]
+        anchor = (await client.post("/api/v1/workers/register", json={
+            "node_id": "lab0", "tier": 1, "vram_free_gb": 8.0,
+            "vram_total_gb": 8.0, "tflops": 12.7,
+        }, headers={"authorization": "Bearer enrol-me"})).json()["token"]
+
+        assert (await client.get("/api/v1/verify/work", headers={
+            "authorization": f"Bearer {laptop}"
+        })).status_code == 403
+        assert (await client.get("/api/v1/verify/work", headers={
+            "authorization": f"Bearer {anchor}"
+        })).status_code == 200
+    finally:
+        auth.configure("", "")
+
+
 async def test_sampling_is_stable_for_a_seed(client, tmp_path):
     """So a verifier that retries gets the same question, and so this is
     testable at all."""

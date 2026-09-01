@@ -343,12 +343,15 @@ entry and `dscp.audit` records what the node would have earned. Unchecked work
 is still paid: refusing would make credit depend on the sampling rate rather
 than on the work.
 
-**Not yet closed:** nothing schedules a verifier - the loop in `dscp-worker
-agent` that asks for work when idle is the last link, and it is plumbing rather
-than a decision. Later stages stay unverifiable until the prefix recomputation
-is judged worth its cost. And a dishonest verifier can still send wrong numbers;
-it cannot decide a verdict, because the orchestrator judges, but Tier 1 is the
-only thing standing between that and a false rejection. See AUDIT 10l.
+An anchor asks for a spot-check whenever it has no assignment, and only then: a
+verifier does a full forward, so a machine that stopped training to audit
+somebody else would trade the pool's work for its own honesty check.
+
+**Not yet closed:** later stages stay unverifiable until the prefix
+recomputation is judged worth its cost. And a dishonest verifier can still send
+wrong numbers - it cannot decide a verdict, because the orchestrator judges,
+but Tier 1 is the only thing standing between that and a false rejection. See
+AUDIT 10l.
 
 ---
 

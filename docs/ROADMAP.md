@@ -40,10 +40,12 @@ depends on.
 second group into data parallelism rather than waste, and #32 made a group the failure domain, so a
 dead stage costs its own group and not the job.
 
-What is left in v1.0 is four issues and a wallet, and none is structural in the way those two were:
-#33 (verification checks step counts, not arithmetic), #34 (D8's relay, which is what stops thirty
-laptops each pulling their own copy of a base model), #35 (D18's yield guards have no producer),
-and #5. #34 is the one a real deployment hits first.
+Since then #33 (D14's verification now checks arithmetic, not step counts) and most of #34 (a
+campus model mirror, and per-port reachability) have closed too.
+
+What is left in v1.0 is **D8's relay**, **#35** (D18's yield guards have no producer) and **#5**.
+The relay is a deployment decision rather than a coding one - D8 chose headscale plus DERP and
+rejected anything hand-rolled - so #35 is the next thing that is actually code.
 
 ## The one sentence that shapes everything next
 
