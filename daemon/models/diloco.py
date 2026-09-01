@@ -163,10 +163,16 @@ class Update:
     blob: bytes
     groups: tuple[int, ...]
     tensors: int
-    #: Root-mean-square of the pseudo-gradient, over every parameter. The one
-    #: number that says whether the groups are still drifting apart or have
-    #: converged onto each other; a run where this goes to zero is a run where
-    #: the outer sync has stopped doing anything.
+    #: Root-mean-square of the pseudo-gradient, over every parameter - that is,
+    #: how far the groups' *average* has moved away from the global weights
+    #: since the last outer step.
+    #:
+    #: Not the spread between groups, which is a different number and the one
+    #: the name first suggests: two groups either side of the global weights by
+    #: the same distance disagree with each other and have a pseudo-gradient of
+    #: zero. This is the quantity the outer optimiser actually steps along, so
+    #: it is the one worth reporting - a run where it falls toward zero is one
+    #: where the inner steps have stopped moving the average anywhere.
     drift: float
 
 

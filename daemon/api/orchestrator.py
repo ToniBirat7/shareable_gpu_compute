@@ -414,6 +414,10 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "adapter": {
             k: v for k, v in _jobs.adapter_status(job).items() if k != "shards"
         },
+        # Whether the groups are averaging, how far apart they had drifted at
+        # the last outer step, and who is holding the next one up. Without this
+        # a G>1 job looks identical to one whose groups are quietly diverging.
+        "sync": _jobs.sync_status(job),
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
@@ -790,6 +794,93 @@ def download_adapter(job_id: str, request: Request) -> Response:
     if warnings:
         headers["x-dscp-warnings"] = "; ".join(warnings)
     return Response(content=blob, media_type="application/octet-stream", headers=headers)
+
+
+# ─────────────────────────── outer sync (#31) ───────────────────────────
+#
+# Two calls, in the order a stage makes them: put my weights in for outer step
+# n, then give me the result. Polling rather than a push, per D9 - half this
+# pool cannot be dialled, and the stage is already talking to this orchestrator
+# every couple of seconds to report progress.
+#
+# The barrier is here rather than between peers because the orchestrator is the
+# only thing every group already talks to. A peer-to-peer all-reduce across
+# groups would need every group to reach every other, which is exactly the
+# reachability problem D8's relay exists for and #34 says is unbuilt.
+
+
+@router.post("/jobs/{job_id}/sync/{outer_step}")
+async def upload_sync(
+    job_id: str, outer_step: int, request: Request, node_id: str,
+) -> dict[str, Any]:
+    """This stage's adapter weights, as its group's contribution to one outer step.
+
+    The reply says whether the step closed. A stage that sees `closed: false`
+    polls the GET below; one that sees `true` can fetch immediately.
+    """
+    # Bound to the `node_id` in the query, like the adapter upload and for a
+    # sharper reason: these weights are averaged into what every other group
+    # then trains from, so a node able to upload as another node steers the
+    # whole job rather than only its own artefact.
+    auth.verify_worker(request, node_id)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    if outer_step < 0:
+        raise HTTPException(status_code=422, detail="outer_step cannot be negative")
+    try:
+        blob = await _read_capped(request, MAX_ADAPTER_BYTES)
+    except _TooLarge as exc:
+        raise HTTPException(
+            status_code=413,
+            detail=f"over the {MAX_ADAPTER_BYTES} byte limit; stopped reading at {exc.read}",
+        ) from exc
+    if not blob:
+        raise HTTPException(status_code=422, detail="empty body")
+    try:
+        result = _jobs.sync_upload(job, node_id, blob, outer_step)
+    except AdapterError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"job_id": job_id, "node_id": node_id, "bytes": len(blob), **result}
+
+
+@router.get("/jobs/{job_id}/sync/{outer_step}")
+def download_sync(
+    job_id: str, outer_step: int, request: Request, node_id: str,
+) -> Response:
+    """The averaged global weights for this stage's layers, once the step closes.
+
+    **202 while the step is still open**, which is the normal answer for however
+    long the slowest group takes. A 404 would say the job or the stage is wrong
+    and send a worker looking in the wrong place; an empty 200 would let it
+    carry on with its own diverged weights believing it had synced.
+    """
+    # Any enrolled worker, and bound to the node whose layers are being asked
+    # for: the slice returned says which layers this stage holds, which is not
+    # secret, but the weights in it are the job's.
+    auth.verify_worker(request, node_id)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    try:
+        blob = _jobs.sync_fetch(job, node_id, outer_step)
+    except AdapterError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if blob is None:
+        waiting = _jobs.sync_waiting_for(job, outer_step)
+        return Response(
+            content=json.dumps({
+                "job_id": job_id, "outer_step": outer_step, "ready": False,
+                "waiting_for": {str(g): n for g, n in waiting.items()},
+            }),
+            status_code=202,
+            media_type="application/json",
+        )
+    return Response(
+        content=blob,
+        media_type="application/octet-stream",
+        headers={"x-dscp-job": job_id, "x-dscp-outer-step": str(outer_step + 1)},
+    )
 
 
 @router.get("/jobs/{job_id}/resume")

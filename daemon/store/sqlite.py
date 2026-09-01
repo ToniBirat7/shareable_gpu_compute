@@ -54,6 +54,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     eval_batches INTEGER NOT NULL DEFAULT 4,
     recompute TEXT NOT NULL DEFAULT 'none',
     loss_chunk INTEGER NOT NULL DEFAULT 0,
+    -- How many inner steps between DiLoCo outer syncs (#31). 0 is off, and
+    -- is the default: a job planned before this existed must keep running
+    -- exactly as it did rather than acquiring a barrier nothing will meet.
+    sync_every INTEGER NOT NULL DEFAULT 0,
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -157,6 +161,31 @@ CREATE TABLE IF NOT EXISTS resume (
     kind   TEXT NOT NULL DEFAULT 'adapter',
     at     REAL NOT NULL,
     PRIMARY KEY (job_id, kind)
+);
+
+-- The DiLoCo global weights, and the outer optimiser's momentum (#31).
+--
+-- One row per job: this is the *current* state, not a history. The weights are
+-- what every group is pulled back toward at each outer step, and the momentum
+-- is what makes the outer optimiser Nesterov SGD rather than plain averaging.
+--
+-- Both are here rather than in memory because an orchestrator restart mid-job
+-- is something v0.2.0 made survivable, and losing the momentum silently
+-- downgrades the outer optimiser for the rest of the run - a run that still
+-- converges, slightly worse, with nothing anywhere saying why.
+CREATE TABLE IF NOT EXISTS sync (
+    job_id     TEXT PRIMARY KEY,
+    -- How many outer steps have been applied. A stage waits for this to pass
+    -- the step it uploaded for.
+    outer_step INTEGER NOT NULL DEFAULT 0,
+    weights    BLOB NOT NULL,
+    momentum   BLOB NOT NULL,
+    -- RMS of the last pseudo-gradient: how far the groups had drifted apart.
+    drift      REAL NOT NULL DEFAULT 0,
+    -- Which groups were in the last step, as JSON. A group that missed the
+    -- deadline is absent, and that is worth being able to see after the fact.
+    groups     TEXT NOT NULL DEFAULT '[]',
+    at         REAL NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS credits_by_node ON credits (node_id);
@@ -283,6 +312,7 @@ class Store:
         ("jobs", "eval_batches", "INTEGER NOT NULL DEFAULT 4"),
         ("jobs", "recompute", "TEXT NOT NULL DEFAULT 'none'"),
         ("jobs", "loss_chunk", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "sync_every", "INTEGER NOT NULL DEFAULT 0"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
@@ -336,9 +366,9 @@ class Store:
                                   pinned_first_k, steps, microbatches, batch,
                                   gradient_checkpointing, dataset_privacy, tier1_only,
                                   dataset, eval_every, eval_batches,
-                                  recompute, loss_chunk, state,
+                                  recompute, loss_chunk, sync_every, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -350,7 +380,7 @@ class Store:
                     job.batch, int(job.gradient_checkpointing),
                     job.dataset_privacy, int(job.tier1_only), job.dataset,
                     job.eval_every, job.eval_batches,
-                    job.recompute, job.loss_chunk, str(job.state),
+                    job.recompute, job.loss_chunk, job.sync_every, str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),
@@ -513,13 +543,13 @@ class Store:
             ).fetchall()
         return {r["node_id"]: bytes(r["blob"]) for r in rows}
 
-    def adapter_meta(self, job_id: str) -> list[dict[str, Any]]:
+    def adapter_meta(self, job_id: str, kind: str = "adapter") -> list[dict[str, Any]]:
         """Everything about the shards except the bytes, which are large."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT node_id, tensors, bytes, rank, alpha, targets, step, at "
-                "FROM adapters WHERE job_id = ? AND kind = 'adapter' ORDER BY node_id",
-                (job_id,),
+                "FROM adapters WHERE job_id = ? AND kind = ? ORDER BY node_id",
+                (job_id, kind),
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -545,6 +575,50 @@ class Store:
                 (job_id, kind),
             ).fetchone()
         return (bytes(row["blob"]), int(row["step"])) if row else None
+
+    # ───────────────────────── outer sync (#31) ─────────────────────────
+
+    def put_sync(
+        self, job_id: str, *, outer_step: int, weights: bytes, momentum: bytes,
+        drift: float, groups: list[int], at: float,
+    ) -> None:
+        """Replace a job's global weights. One row, overwritten each outer step.
+
+        No history. A DiLoCo run's intermediate global weights are not something
+        anybody resumes from or audits - `resume` already holds the checkpoint a
+        recovery uses - and keeping every step would put hundreds of megabytes
+        in the database for a job that produces one artefact.
+        """
+        log.info(
+            "outer step stored", job_id=job_id, outer_step=outer_step,
+            groups=groups, drift=round(drift, 6), bytes=len(weights),
+        )
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO sync (job_id, outer_step, weights, momentum, "
+                "drift, groups, at) VALUES (?,?,?,?,?,?,?)",
+                (job_id, outer_step, weights, momentum, drift,
+                 json.dumps(sorted(groups)), at),
+            )
+            self._db.commit()
+
+    def get_sync(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM sync WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        got = dict(row)
+        got["weights"] = bytes(row["weights"])
+        got["momentum"] = bytes(row["momentum"])
+        got["groups"] = json.loads(row["groups"])
+        return got
+
+    def clear_sync(self, job_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM sync WHERE job_id = ?", (job_id,))
+            self._db.commit()
 
     def clear_adapters(self, job_id: str) -> None:
         """Drop the shards. Called once their contents are safely frozen.

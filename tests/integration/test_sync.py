@@ -1,0 +1,528 @@
+"""The outer-sync barrier, over the real HTTP surface (#31).
+
+`tests/unit/test_diloco.py` covers the arithmetic. This covers the part that
+only exists once several machines are involved: who has to arrive before a step
+closes, what a stage is told while it waits, and what happens when a group never
+comes.
+
+The barrier is the whole risk here. Too strict and one wedged laptop stops a job
+forever, which is the thing D13 exists to avoid doing on a quiet worker. Too
+loose and a step closes over one group, which advances the counter and lets
+every stage carry on with its own diverged weights believing it synced - the
+failure that is indistinguishable from working.
+"""
+
+from __future__ import annotations
+
+import json
+from array import array
+from pathlib import Path
+
+import httpx
+import pytest
+
+from daemon.models.adapter import Tensor, write
+from daemon.models.diloco import from_floats, to_floats
+
+CONFIGS = Path(__file__).resolve().parents[1] / "fixtures" / "configs"
+
+# Big enough that the planner splits it, and real config bytes rather than a
+# hand-written one - a missing `head_dim` silently understates the model.
+SPLIT_SLUG = "qwen3-8b"
+SPLIT_NAME = "Qwen3-8B"
+SPLIT_SEQ = 256
+
+
+@pytest.fixture(autouse=True)
+def _clean_state(monkeypatch):
+    monkeypatch.setenv("DSCP_LOAD_MODEL", "0")
+    from daemon.api.orchestrator import reset_state
+    from daemon.config import get_settings
+
+    get_settings.cache_clear()
+    reset_state()
+    yield
+    reset_state()
+
+
+@pytest.fixture
+async def client():
+    from daemon.api.server import create_app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as c:
+        yield c
+
+
+async def enrol(client, node_id: str, tier: int, vram: float = 8.0):
+    return await client.post("/api/v1/workers/register", json={
+        "node_id": node_id, "tier": tier, "vram_free_gb": vram,
+        "vram_total_gb": vram, "tflops": 12.7, "gpu_name": "RTX 3060",
+    })
+
+
+def key(layer: int, ab: str = "A") -> str:
+    return f"base_model.model.model.layers.{layer}.self_attn.q_proj.lora_{ab}.weight"
+
+
+def weights(layers, value: float) -> bytes:
+    """One stage's adapter over `layers`, every parameter at `value`."""
+    return write([
+        Tensor(name=key(i, ab), dtype="F32", shape=(1, 2),
+               data=from_floats(array("f", [value, value]), "F32"))
+        for i in layers
+        for ab in ("A", "B")
+    ])
+
+
+async def planned_job(client, tmp_path, nodes: int = 8):
+    """A job the planner gives more than one data-parallel group.
+
+    Enough Tier 1 machines that D16 can anchor a second group: `admit` limits
+    groups to the number of lab machines, because a group anchored only by
+    volunteers is a group that goes home at five.
+
+    On an orchestrator with a store, because there is nowhere to keep global
+    weights without one - and `sync_status` correctly reports `enabled: false`
+    on an orchestrator that could not persist them.
+    """
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orch.db"))
+    for i in range(nodes):
+        await enrol(client, f"lab{i}", tier=1)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME,
+        "config": json.loads((CONFIGS / f"{SPLIT_SLUG}.json").read_text()),
+        "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
+    })
+    return r.json()
+
+
+def stages_by_group(job) -> dict[int, list[dict]]:
+    """Node ids and layer spans, by group, from the plan.
+
+    From the plan rather than from `progress.stages`, because the spans are the
+    point: groups split the model in different places whenever their machines
+    differ, and a test that assumed otherwise would pass here and mean nothing.
+    """
+    return {
+        g["group"]: [(s["node_id"], range(s["layers"][0], s["layers"][1]))
+                     for s in g["stages"]]
+        for g in job["plan"]["assignments"]
+    }
+
+
+async def upload(client, job_id, node_id, step, value, layers):
+    return await client.post(
+        f"/api/v1/jobs/{job_id}/sync/{step}", params={"node_id": node_id},
+        content=weights(layers, value),
+    )
+
+
+# ───────────────────────── when sync is on at all ─────────────────────────
+
+
+async def test_a_multi_group_job_turns_sync_on_by_itself(client, tmp_path):
+    """The submitter does not know how many groups they will get - that is the
+    planner's answer - so asking them to set an interval would mean the common
+    case is set wrong."""
+    job = await planned_job(client, tmp_path)
+    assert job["plan"]["groups"] >= 2, "this pool should plan two groups"
+    assert job["sync"]["enabled"] is True
+    assert job["sync"]["every"] > 0
+    assert job["sync"]["outer_step"] == 0
+
+
+async def test_a_single_group_job_does_not_sync(client, tmp_path):
+    """A barrier over one group costs an upload and a fetch to arrive at the
+    weights it already has."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orch.db"))
+    # One machine, so there is only one group to be had. Two would give two
+    # groups of one stage, which is the case this test is not about.
+    await enrol(client, "lab0", tier=1)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M",
+        "config": json.loads((CONFIGS / "smollm2-135m.json").read_text()),
+        "seq_len": 256, "dtype": "bfloat16",
+    })).json()
+    assert job["plan"]["groups"] == 1
+    assert job["sync"]["enabled"] is False
+
+    node, layers = stages_by_group(job)[0][0]
+    r = await upload(client, job["job_id"], node, 0, 1.0, layers)
+    assert r.status_code == 409
+    assert "one data-parallel group" in r.text
+
+
+async def test_an_orchestrator_with_no_store_reports_sync_off(client):
+    """There is nowhere to keep global weights without one, and reporting sync
+    as on would promise an average that cannot happen."""
+    for i in range(8):
+        await enrol(client, f"lab{i}", tier=1)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME,
+        "config": json.loads((CONFIGS / f"{SPLIT_SLUG}.json").read_text()),
+        "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
+    })).json()
+    assert job["sync"] == {"enabled": False}
+
+
+# ───────────────────────────── the barrier ─────────────────────────────
+
+
+async def test_a_step_stays_open_until_every_group_has_arrived(client, tmp_path):
+    """The failure this prevents is the quiet one: closing over one group
+    advances the counter, and every stage then believes it synced."""
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    first, second = sorted(by_group)[:2]
+
+    for node, layers in by_group[first]:
+        r = await upload(client, job["job_id"], node, 0, 1.0, layers)
+        assert r.status_code == 200
+        assert r.json()["closed"] is False, "one group is not every group"
+
+    # And the stage is told it is waiting rather than given an empty answer.
+    node = by_group[first][0][0]
+    r = await client.get(
+        f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": node}
+    )
+    assert r.status_code == 202
+    body = r.json()
+    assert body["ready"] is False
+    assert str(second) in body["waiting_for"]
+
+
+async def test_a_step_closes_when_the_last_group_arrives(client, tmp_path):
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+
+    last = None
+    for g in groups:
+        for node, layers in by_group[g]:
+            last = await upload(client, job["job_id"], node, 0, 1.0, layers)
+    assert last is not None
+    assert last.json()["closed"] is True
+    assert last.json()["outer_step"] == 1
+    assert sorted(last.json()["groups"]) == groups
+
+    state = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()["sync"]
+    assert state["outer_step"] == 1
+    # `waiting_for` reads against the step now in progress, so once step 0
+    # closes every stage is outstanding for step 1. That is what an operator
+    # wants to see - who is holding up the *next* sync - rather than a record
+    # of the one that finished.
+    assert {int(g) for g in state["waiting_for"]} == set(groups)
+
+
+async def test_a_group_missing_one_stage_contributes_nothing(client, tmp_path):
+    """Averaging a group that is short a layer would scale that layer toward the
+    others by (G-1)/G and look exactly like an average."""
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    if len(by_group[groups[0]]) < 2:
+        pytest.skip("one stage per group; nothing to leave out")
+
+    # Every stage of the second group, but only the first stage of the first.
+    node, layers = by_group[groups[0]][0]
+    await upload(client, job["job_id"], node, 0, 1.0, layers)
+    last = None
+    for node, layers in by_group[groups[1]]:
+        last = await upload(client, job["job_id"], node, 0, 3.0, layers)
+    assert last is not None and last.json()["closed"] is False
+    assert groups[0] in {int(g) for g in last.json()["waiting_for"]}
+
+
+async def test_the_averaged_weights_come_back_sliced_to_this_stage(client, tmp_path):
+    """Handing every stage the whole adapter multiplies return traffic by P, and
+    that is the direction that scales with G x P."""
+    from daemon.models.adapter import read
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    for g in sorted(by_group):
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, 1.0 if g == 0 else 3.0, layers)
+
+    node, layers = by_group[sorted(by_group)[0]][0]
+    r = await client.get(
+        f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": node}
+    )
+    assert r.status_code == 200
+    assert r.headers["x-dscp-outer-step"] == "1"
+
+    tensors, _ = read(r.content)
+    assert {t.layer for t in tensors} == set(layers), "this stage's layers, and no others"
+
+
+async def test_the_first_sync_averages_rather_than_picking_a_group(client, tmp_path):
+    """Both groups have already trained an interval by the first sync, so taking
+    group 0's copy would make an arbitrary choice load-bearing on every run."""
+    from daemon.models.adapter import read
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    lo, hi = 1.0, 3.0
+    for g in groups:
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, lo if g == groups[0] else hi, layers)
+
+    node, _ = by_group[groups[0]][0]
+    r = await client.get(
+        f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": node}
+    )
+    tensors, _ = read(r.content)
+    assert tensors
+    for t in tensors:
+        assert list(to_floats(t.data, t.dtype)) == pytest.approx([2.0, 2.0]), t.name
+
+
+async def test_groups_that_split_the_model_differently_still_average(client, tmp_path):
+    """The finding the whole module is shaped around, over the real surface.
+
+    `_assign_layers` runs per group against each machine's own free VRAM, so
+    unlike hardware splits the model in different places. Averaging what "stage
+    1" sent would then pair unrelated layers. Here group 1's machines are
+    smaller, so its boundaries move, and the average must still be by layer.
+    """
+    from daemon.api.orchestrator import reset_state
+    from daemon.models.adapter import read
+
+    reset_state(str(tmp_path / "orch.db"))
+    # Two unequal anchors and four identical fillers. The planner anchors each
+    # group with the largest machines it has and then fills round-robin by
+    # capability, so a pool it *can* balance produces two identical splits -
+    # which is the common case and proves nothing here. Unequal anchors are what
+    # force the boundaries apart: 24 and 20 GB give [0,23) and [0,21).
+    for vram in (24.0, 20.0):
+        await enrol(client, f"anchor{int(vram)}", tier=1, vram=vram)
+    for i in range(4):
+        await enrol(client, f"filler{i}", tier=1, vram=8.0)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME,
+        "config": json.loads((CONFIGS / f"{SPLIT_SLUG}.json").read_text()),
+        "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
+    })).json()
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    if len(groups) < 2:
+        pytest.skip("this pool planned one group")
+
+    splits = {g: [list(layers)[0] for _, layers in by_group[g]] for g in groups}
+    assert splits[groups[0]] != splits[groups[1]], (
+        f"this pool was balanced into identical splits ({splits}), so it cannot "
+        "show that averaging is by layer rather than by stage position"
+    )
+
+    for g in groups:
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, 1.0 if g == groups[0] else 3.0, layers)
+
+    # Every stage of every group gets the mean for its own layers, whatever the
+    # split - the average was over layers, not over stage positions.
+    for g in groups:
+        for node, layers in by_group[g]:
+            r = await client.get(
+                f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": node}
+            )
+            assert r.status_code == 200
+            tensors, _ = read(r.content)
+            assert {t.layer for t in tensors} == set(layers)
+            for t in tensors:
+                assert list(to_floats(t.data, t.dtype)) == pytest.approx([2.0, 2.0])
+
+
+# ─────────────────────────── who may sync ───────────────────────────
+
+
+async def test_a_stage_cannot_upload_as_another_stage(client, tmp_path):
+    """Sharper than the adapter upload's version of this rule: these weights are
+    averaged into what every other group then trains from, so uploading as
+    another node steers the whole job rather than only its own artefact."""
+    from daemon.api import auth
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orch.db"))
+    auth.configure("enrol-me", "operator-only")
+    try:
+        for i in range(8):
+            await client.post("/api/v1/workers/register", json={
+                "node_id": f"lab{i}", "tier": 1, "vram_free_gb": 8.0,
+                "vram_total_gb": 8.0, "tflops": 12.7,
+            }, headers={"authorization": "Bearer enrol-me"})
+        mine = (await client.post("/api/v1/workers/register", json={
+            "node_id": "lab0", "tier": 1, "vram_free_gb": 8.0,
+            "vram_total_gb": 8.0, "tflops": 12.7,
+        }, headers={"authorization": "Bearer enrol-me"})).json()["token"]
+
+        job = (await client.post("/api/v1/jobs", json={
+            "model_name": SPLIT_NAME,
+            "config": json.loads((CONFIGS / f"{SPLIT_SLUG}.json").read_text()),
+            "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
+        }, headers={"authorization": "Bearer operator-only"})).json()
+
+        victim = next(
+            node for g in stages_by_group(job).values() for node, _ in g
+            if node != "lab0"
+        )
+        r = await client.post(
+            f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": victim},
+            content=weights(range(2), 1.0),
+            headers={"authorization": f"Bearer {mine}"},
+        )
+        assert r.status_code == 403
+
+        # And an unauthenticated host cannot contribute at all.
+        assert (await client.post(
+            f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": "lab0"},
+            content=weights(range(2), 1.0),
+        )).status_code == 401
+        # Nor read what the groups averaged to.
+        assert (await client.get(
+            f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": "lab0"},
+        )).status_code == 401
+    finally:
+        auth.configure("", "")
+
+
+# ───────────────────────────── odd inputs ─────────────────────────────
+
+
+async def test_an_unknown_job_is_a_404_not_a_409(client, tmp_path):
+    await planned_job(client, tmp_path)
+    r = await client.post(
+        "/api/v1/jobs/nosuchjob/sync/0", params={"node_id": "lab0"},
+        content=weights(range(2), 1.0),
+    )
+    assert r.status_code == 404
+
+
+async def test_an_empty_body_is_refused(client, tmp_path):
+    job = await planned_job(client, tmp_path)
+    node, _ = stages_by_group(job)[0][0]
+    r = await client.post(
+        f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": node}, content=b"",
+    )
+    assert r.status_code == 422
+
+
+async def test_a_negative_outer_step_is_refused(client, tmp_path):
+    job = await planned_job(client, tmp_path)
+    node, layers = stages_by_group(job)[0][0]
+    r = await upload(client, job["job_id"], node, -1, 1.0, layers)
+    assert r.status_code == 422
+
+
+async def test_a_node_that_holds_no_stage_is_refused(client, tmp_path):
+    job = await planned_job(client, tmp_path)
+    await enrol(client, "outsider", tier=2)
+    r = await upload(client, job["job_id"], "outsider", 0, 1.0, range(2))
+    assert r.status_code == 409
+    assert "not a stage" in r.text
+
+
+async def test_a_stage_that_sent_the_wrong_layers_is_refused(client, tmp_path):
+    """A stage uploading layers it does not hold would collide with the stage
+    that does, and `average` refuses that for the same reason `merge` does: one
+    set of weights would silently win."""
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    if len(by_group[groups[0]]) < 2:
+        pytest.skip("one stage per group; no other stage's layers to claim")
+
+    stages = by_group[groups[0]]
+    stolen = stages[1][1]
+    # The first stage claims the second's layers. Every stage still uploads,
+    # because a step that never closes would not reach the averaging at all and
+    # the test would pass for the wrong reason.
+    for i, (node, layers) in enumerate(stages):
+        await upload(client, job["job_id"], node, 0, 1.0, stolen if i == 0 else layers)
+    last = None
+    for node, layers in by_group[groups[1]]:
+        last = await upload(client, job["job_id"], node, 0, 1.0, layers)
+    assert last is not None
+    assert last.status_code == 409
+    assert "two stages" in last.text
+
+
+async def test_a_late_stage_is_told_the_step_already_closed(client, tmp_path):
+    """Not an error. The right answer for a slow stage is the newer weights, not
+    a demand that it redo a step nobody is waiting for."""
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    for g in groups:
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, 1.0, layers)
+
+    node, layers = by_group[groups[0]][0]
+    r = await upload(client, job["job_id"], node, 0, 1.0, layers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["accepted"] is False
+    assert body["outer_step"] == 1
+    assert body["reason"] == "already closed"
+
+
+# ──────────────────────── what the run survives ────────────────────────
+
+
+async def test_two_outer_steps_run_back_to_back(client, tmp_path):
+    """The second step is the one that uses the stored momentum, so a job that
+    only ever does one sync would never exercise the state that has to survive
+    a restart."""
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+
+    # The groups move between syncs, because that is what training is. Sending
+    # the same numbers twice would be a job that did nothing in the interval,
+    # and its pseudo-gradient would correctly be zero.
+    for step, (lo, hi) in enumerate([(1.0, 3.0), (5.0, 7.0)]):
+        last = None
+        for g in groups:
+            for node, layers in by_group[g]:
+                last = await upload(
+                    client, job["job_id"], node, step, lo if g == groups[0] else hi, layers
+                )
+        assert last is not None
+        assert last.json()["closed"] is True, f"outer step {step} did not close"
+        assert last.json()["outer_step"] == step + 1
+
+    state = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()["sync"]
+    assert state["outer_step"] == 2
+    # The first step seeds from the mean and has nothing to compare against, so
+    # its drift is zero by construction. The second has the groups four away
+    # from where the global weights were left, and that is the pseudo-gradient.
+    assert state["drift"] == pytest.approx(4.0)
+
+
+async def test_the_global_weights_survive_an_orchestrator_restart(tmp_path):
+    """v0.2.0 made a job survive a restart. Losing the momentum buffer would
+    silently downgrade the outer optimiser to plain SGD for the rest of the run
+    - a job that still converges, slightly worse, with nothing saying why."""
+    from daemon.store.sqlite import Store
+
+    store = Store(tmp_path / "o.db")
+    store.put_sync(
+        "j1", outer_step=3, weights=weights(range(2), 1.0), momentum=b"DSCPMOM1x",
+        drift=0.5, groups=[0, 1], at=1.0,
+    )
+    store.close()
+
+    again = Store(tmp_path / "o.db")
+    got = again.get_sync("j1")
+    assert got is not None
+    assert got["outer_step"] == 3
+    assert got["groups"] == [0, 1]
+    assert got["drift"] == 0.5
+    assert got["momentum"] == b"DSCPMOM1x"
+    again.close()

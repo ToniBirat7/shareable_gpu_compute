@@ -29,6 +29,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from daemon.accounting.credits import CreditEntry, meter
+from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.progress import JobProgress
@@ -85,6 +86,25 @@ class JobState(StrEnum):
 # told to run the same stage forever.
 TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED, JobState.CANCELLED)
 
+# How long an outer step waits for the slowest group before closing without it.
+#
+# A barrier with no deadline is a job one wedged machine stops forever, and D13
+# is already explicit that quiet is not dead. Generous rather than tight: the
+# groups are meant to arrive within a step or two of each other, so anything
+# this long means something is actually wrong, and closing early would drop a
+# group that was merely slow - which costs its whole interval of training.
+SYNC_DEADLINE_S = 300.0
+
+# Inner steps between outer syncs, when the planner produces more than one group.
+#
+# DiLoCo's own experiments use 50 to 500, and the paper's headline result is at
+# 500. Ours is lower for a reason that is about this pool rather than about the
+# algorithm: a job here is tens to hundreds of steps, so H=500 would mean a run
+# that never syncs at all, and a second group that never averages is the exact
+# thing #31 exists to stop. The traffic argument that motivates a large H does
+# not bind either - the payload is one LoRA adapter, about 1.86 MB, not a model.
+DEFAULT_SYNC_EVERY = 20
+
 
 @dataclass
 class Job:
@@ -132,6 +152,17 @@ class Job:
     # tensor, which is the largest in the run. 128 measured -13.2% peak for
     # +1.9% time, the best trade available.
     loss_chunk: int = 0
+    # How many inner steps between DiLoCo outer syncs (#31). 0 is off.
+    #
+    # Off by default, and deliberately: a job at G=1 has nothing to average
+    # against itself, and turning this on for one would add a barrier that
+    # costs an upload and a fetch per interval to reach the weights it already
+    # has. `admit` sets it when the plan comes back with more than one group.
+    #
+    # On the job rather than on a machine, for the reason `microbatches` is:
+    # every group has to stop at the same step or the ones that did not are
+    # averaged in at a different point in their schedule than the ones that did.
+    sync_every: int = 0
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -225,6 +256,7 @@ class JobQueue:
                 eval_batches=row["eval_batches"],
                 recompute=row["recompute"],
                 loss_chunk=row["loss_chunk"],
+                sync_every=row["sync_every"],
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -307,6 +339,7 @@ class JobQueue:
         eval_batches: int = 4,
         recompute: str = "none",
         loss_chunk: int = 0,
+        sync_every: int = 0,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -327,6 +360,7 @@ class JobQueue:
             eval_batches=eval_batches,
             recompute=recompute or ("block" if gradient_checkpointing else "none"),
             loss_chunk=loss_chunk,
+            sync_every=sync_every,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
@@ -446,6 +480,13 @@ class JobQueue:
 
         job.plan = plan
         job.state = JobState.PLANNED
+        # DiLoCo is only meaningful once there is a second group to average
+        # against, and a barrier on a single group costs an upload and a fetch
+        # to reach the weights it already has. Set here rather than at submit
+        # because how many groups a job gets is the planner's answer, not the
+        # submitter's.
+        if plan.num_groups > 1 and job.sync_every <= 0:
+            job.sync_every = DEFAULT_SYNC_EVERY
         warnings = list(plan.warnings)
         if plan.has_unmeasured_links:
             # Worth saying out loud. Spike 1 showed hardware does not predict
@@ -948,6 +989,225 @@ class JobQueue:
         )
         return blob, warnings
 
+    # ───────────────────────── outer sync (#31) ─────────────────────────
+    #
+    # D6 makes DiLoCo between data-parallel groups the load-bearing idea, and
+    # until now nothing all-reduced. The consequence was not the redundancy #12
+    # reports: `corpus.shard()` already gives group `g` every G-th window, so a
+    # job at G=2 trained on half the corpus and threw away the half group 1
+    # learned. This is what makes the second group data parallelism.
+    #
+    # The shape follows D9 - workers poll, and are never pushed. A stage uploads
+    # its weights for outer step n and then asks for the result; the orchestrator
+    # is the all-reduce point because it is the one thing every stage already
+    # talks to, and it is where the shards were already going.
+    #
+    # The arithmetic is in `daemon/models/diloco.py`, without torch.
+
+    @guarded
+    def sync_upload(
+        self, job: Job, node_id: str, blob: bytes, outer_step: int,
+        at: float | None = None,
+    ) -> dict[str, Any]:
+        """Take one stage's weights for outer step `n`, and close the step if
+        that was the last one needed.
+
+        Stored with `kind='sync'` and the outer step in `step`, so a stage that
+        uploads twice for the same step replaces itself rather than appearing
+        as two contributions, and a stage still on the previous step is visibly
+        behind rather than silently counted.
+        """
+        if self.store is None:
+            raise AdapterError("this orchestrator has no store; nothing can be synced")
+        if job.sync_every <= 0:
+            raise AdapterError(
+                f"job {job.job_id} does not sync: it was planned with one "
+                "data-parallel group, which has nothing to average against"
+            )
+        stage = job.progress.stages.get(node_id)
+        if stage is None:
+            raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
+        current = self.sync_step(job)
+        if outer_step < current:
+            # Not an error. A stage that was slow to upload finds the step
+            # already closed, and the right answer is to hand it the newer
+            # weights rather than to make it redo a step nobody is waiting for.
+            return {"accepted": False, "outer_step": current, "reason": "already closed"}
+
+        now = at if at is not None else time.time()
+        self.store.put_adapter(
+            job.job_id, node_id, blob, tensors=0, rank=0, alpha=0, targets="",
+            at=now, step=outer_step, kind="sync",
+        )
+        return self._close_outer_step(job, outer_step, now)
+
+    @guarded
+    def sync_step(self, job: Job) -> int:
+        """How many outer steps this job has completed."""
+        if self.store is None:
+            return 0
+        got = self.store.get_sync(job.job_id)
+        return int(got["outer_step"]) if got else 0
+
+    @guarded
+    def sync_waiting_for(self, job: Job, outer_step: int) -> dict[int, list[str]]:
+        """Which stages of which groups have not uploaded for `outer_step` yet.
+
+        By group, because that is the unit the barrier is over: a group with one
+        stage outstanding contributes nothing, since averaging a group that is
+        missing a layer scales that layer toward the others by (G-1)/G.
+        """
+        if self.store is None:
+            return {}
+        have = self._sync_arrivals(job, outer_step)
+        out: dict[int, list[str]] = {}
+        for group_id, nodes in self.groups(job).items():
+            late = [n for n in nodes if n not in have]
+            if late:
+                out[group_id] = late
+        return out
+
+    @guarded
+    def _sync_arrivals(self, job: Job, outer_step: int) -> dict[str, bytes]:
+        """Uploads standing at exactly `outer_step`."""
+        if self.store is None:
+            return {}
+        blobs = self.store.adapter_shards(job.job_id, kind="sync")
+        steps = {
+            r["node_id"]: r["step"]
+            for r in self.store.adapter_meta(job.job_id, kind="sync")
+        }
+        return {n: b for n, b in blobs.items() if steps.get(n) == outer_step}
+
+    @guarded
+    def _close_outer_step(
+        self, job: Job, outer_step: int, now: float
+    ) -> dict[str, Any]:
+        """Apply the DiLoCo update if every group has arrived, or say who is late."""
+        assert self.store is not None
+        have = self._sync_arrivals(job, outer_step)
+        by_group = self.groups(job)
+        complete = {
+            g: [have[n] for n in nodes]
+            for g, nodes in by_group.items()
+            if nodes and all(n in have for n in nodes)
+        }
+        late = {g: [n for n in nodes if n not in have] for g, nodes in by_group.items()}
+        late = {g: n for g, n in late.items() if n}
+
+        if late and not self._sync_deadline_passed(job, outer_step, now):
+            return {
+                "accepted": True, "outer_step": outer_step, "closed": False,
+                "waiting_for": late,
+            }
+        if not complete:
+            # Every group is incomplete and the deadline has gone. Nothing can be
+            # averaged, so the step stays open rather than being closed on
+            # nothing: a "sync" over zero groups would advance the counter and
+            # let every stage carry on with its own diverged weights believing
+            # it had synced.
+            return {
+                "accepted": True, "outer_step": outer_step, "closed": False,
+                "waiting_for": late,
+            }
+
+        state = self.store.get_sync(job.job_id)
+        if state is None:
+            weights, momentum = diloco.seed(complete), b""
+            drift = 0.0
+        else:
+            update, momentum = diloco.apply(
+                state["weights"], state["momentum"], complete
+            )
+            weights, drift = update.blob, update.drift
+
+        self.store.put_sync(
+            job.job_id, outer_step=outer_step + 1, weights=weights,
+            momentum=momentum, drift=drift, groups=sorted(complete), at=now,
+        )
+        dropped = sorted(set(by_group) - set(complete))
+        audit().info(
+            "outer sync applied",
+            job_id=job.job_id, outer_step=outer_step + 1,
+            groups=sorted(complete), dropped_groups=dropped,
+            drift=round(drift, 6), stages=sum(len(v) for v in complete.values()),
+        )
+        if dropped:
+            log.warning(
+                "an outer step closed without every group",
+                job_id=job.job_id, outer_step=outer_step + 1, dropped_groups=dropped,
+                waiting_for=late,
+            )
+        return {
+            "accepted": True, "outer_step": outer_step + 1, "closed": True,
+            "groups": sorted(complete), "dropped_groups": dropped, "drift": drift,
+        }
+
+    @guarded
+    def _sync_deadline_passed(self, job: Job, outer_step: int, now: float) -> bool:
+        """Has the slowest group had long enough?
+
+        A barrier with no deadline is a job that one wedged machine stops
+        forever, and D13 already refuses to treat quiet as dead. Measured from
+        the *first* arrival for this step rather than from the step beginning,
+        because the orchestrator does not know when a group started its inner
+        steps - only when one of them finished.
+        """
+        assert self.store is not None
+        arrivals = [
+            r["at"] for r in self.store.adapter_meta(job.job_id, kind="sync")
+            if r["step"] == outer_step
+        ]
+        return bool(arrivals) and (now - min(arrivals)) > SYNC_DEADLINE_S
+
+    @guarded
+    def sync_fetch(self, job: Job, node_id: str, outer_step: int) -> bytes | None:
+        """The global weights for this stage's layers, or None if the step is
+        still open.
+
+        Sliced to the layers this stage holds. Handing every stage the whole
+        adapter would multiply the return traffic by P for no gain, and that is
+        the direction that scales with G x P.
+        """
+        if self.store is None:
+            raise AdapterError("this orchestrator has no store; nothing can be synced")
+        state = self.store.get_sync(job.job_id)
+        if state is None or int(state["outer_step"]) <= outer_step:
+            return None
+        span = self._layers_of(job, node_id)
+        if span is None:
+            raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
+        return diloco.for_layers(state["weights"], *span)
+
+    @staticmethod
+    def _layers_of(job: Job, node_id: str) -> tuple[int, int] | None:
+        """Which layers a node holds, from the plan rather than from what it
+        uploaded. Groups split the model in different places, so this cannot be
+        derived from the stage index."""
+        if job.plan is None:
+            return None
+        for group in job.plan.groups:
+            for stage in group.stages:
+                if stage.node_id == node_id:
+                    return stage.layer_start, stage.layer_end
+        return None
+
+    @guarded
+    def sync_status(self, job: Job) -> dict[str, Any]:
+        """What the dashboard and `/jobs/{id}` show about outer sync."""
+        if job.sync_every <= 0 or self.store is None:
+            return {"enabled": False}
+        state = self.store.get_sync(job.job_id)
+        step = int(state["outer_step"]) if state else 0
+        return {
+            "enabled": True,
+            "every": job.sync_every,
+            "outer_step": step,
+            "groups": state["groups"] if state else [],
+            "drift": state["drift"] if state else None,
+            "waiting_for": self.sync_waiting_for(job, step),
+        }
+
     @staticmethod
     def redundancy_note(job: Job, chosen: int, redundant: list[int]) -> str:
         """What to tell a person about the groups whose work was not used."""
@@ -956,9 +1216,11 @@ class JobQueue:
         return (
             f"ran across {len(redundant) + 1} data-parallel groups; group {chosen} "
             f"was assembled into the adapter and group(s) "
-            f"{', '.join(str(g) for g in redundant)} were redundant. Nothing "
-            f"all-reduces yet (#31), so the groups trained the same data and "
-            f"their adapters diverged - only one can be the artefact."
+            f"{', '.join(str(g) for g in redundant)} were not. Outer sync was off "
+            f"for this job, so the groups never averaged and their adapters "
+            f"diverged - and because each group trains its own slice of the "
+            f"corpus, what the others learned is gone rather than duplicated. "
+            f"Set sync_every to turn the extra groups into data parallelism."
         )
 
     @guarded
