@@ -113,7 +113,34 @@ def corroborated_steps(job: Job) -> dict[str, tuple[int, bool]]:
     return out
 
 
-def meter(job: Job, at: float) -> list[CreditEntry]:
+def spot_checked(
+    results: dict[str, dict[str, int]] | None,
+) -> dict[str, bool | None]:
+    """Per node: did its arithmetic hold, as far as anyone looked? (#33)
+
+    Three answers, and the third is the common one:
+
+    - **True**  - claims were recomputed and they held
+    - **False** - at least one did not
+    - **None**  - nobody checked, which is not the same as passing
+
+    That last distinction is the whole reason this returns `None` rather than
+    defaulting to True. A ledger that marks unexamined work verified is the
+    ledger D14 already had, with an extra step.
+    """
+    out: dict[str, bool | None] = {}
+    for node_id, got in (results or {}).items():
+        if got.get("checked", 0) <= 0:
+            out[node_id] = None
+        else:
+            out[node_id] = got.get("passed", 0) == got["checked"]
+    return out
+
+
+def meter(
+    job: Job, at: float,
+    checks: dict[str, dict[str, int]] | None = None,
+) -> list[CreditEntry]:
     """What each stage of this job earned, and what the submitter owes.
 
     Returns an empty list for a job with no plan or no reported work, rather than
@@ -123,6 +150,10 @@ def meter(job: Job, at: float) -> list[CreditEntry]:
     if job.plan is None:
         return []
     agreed = corroborated_steps(job)
+    # What the arithmetic spot-checks found, where any were run (#33). Absent
+    # for a job nobody sampled, which is every job before this existed and every
+    # job on a pool that has not turned commitments on.
+    arithmetic = spot_checked(checks)
     layers_of = {
         s.node_id: (s.layer_start, s.layer_end)
         for g in job.plan.groups for s in g.stages
@@ -141,7 +172,15 @@ def meter(job: Job, at: float) -> list[CreditEntry]:
         entries.append(CreditEntry(
             job_id=job.job_id, node_id=sp.node_id, kind="earned", flops=flops,
             microbatches=steps * sp.microbatches,
-            credits=flops / FLOPS_PER_CREDIT, verified=matched, at=at,
+            # Both, and the arithmetic wins where it spoke. A step count
+            # matching its group's median says the stage ran as many steps as
+            # its peers; a recomputed microbatch says it did the work. The
+            # second is the stronger claim, so a failed spot-check marks the
+            # entry unverified however well the counts agreed - and a passed one
+            # does not rescue a stage whose counts did not.
+            credits=flops / FLOPS_PER_CREDIT,
+            verified=matched and arithmetic.get(sp.node_id) is not False,
+            at=at,
         ))
 
     if job.submitter_id and total_flops > 0:

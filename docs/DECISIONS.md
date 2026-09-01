@@ -313,6 +313,27 @@ Also decided: meter in useful FLOPs or completed micro-batches rather than GPU-s
 
 **Verification must use a tolerance, never exact comparison or hashing.** Spike 2b measured this directly: the same computation on an AMD Ryzen 5 6600H and an Intel i7-12700H produced gradients differing by up to **1.49e-08**, while identical code on one machine was bit-exact. Different BLAS microkernels and SIMD paths reorder floating-point reductions, and float addition is not associative. **An honest peer on different hardware produces different bits**, so output hashing would flag every heterogeneous node as a cheat. Compare within a tolerance calibrated against measured cross-hardware divergence (0.125 ULP at float32 here; expect more in bf16 and more again across CUDA architectures). zkML remains non-viable at these overheads.
 
+**Built 2026-09-01 (#33), and what "verified" means today.** `tolerance.py` had
+been calibrated since Spike 8 with no caller; `corroborated_steps` compared step
+counts and called that verification. The gap is now filled by TOPLOC-style
+commitments: a stage commits to the top-k by magnitude of each sampled boundary
+activation plus the tensor's norm, the orchestrator samples claims to challenge,
+and a recomputation is compared within the calibrated tolerance. Three checks -
+the committed values, that they really are the largest, and the norm - because
+each catches an attack the others pass.
+
+Two consequences worth recording in the decision itself. **A commitment is only
+checkable where the weights that produced it still exist**, so claims are
+challenged at checkpoint or outer-sync boundaries and an unreconstructable claim
+counts as neither verified nor failed. And **commitments are made at float32
+even in a bfloat16 run**, because bfloat16's calibrated bound is 15% relative
+and this decision's own module says 15% admits a great deal of dishonest work.
+
+**Not yet closed:** nothing recomputes a challenge. The commitment, sampling,
+comparison and ledger exist; a worker that answers a challenge does not, and
+only a first stage is independently checkable from the data alone - a middle
+stage needs its whole prefix recomputed. See AUDIT 10l.
+
 ---
 
 ## D15. Hard cap on local model cache, with the number visible

@@ -34,6 +34,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from daemon.accounting.commit import CommitError
 from daemon.api import auth
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
@@ -83,6 +84,11 @@ def get_registry() -> WorkerRegistry:
 
 def get_queue() -> JobQueue:
     return _jobs
+
+
+def get_store() -> Store | None:
+    """The store, or None on an orchestrator that was given no database."""
+    return _store
 
 
 def get_dispatcher() -> Dispatcher:
@@ -144,6 +150,28 @@ class LinkBody(BaseModel):
         default=None, gt=0, lt=65536,
         description="the port the measurement went over, if it was one port (#34)",
     )
+
+
+class CommitmentBody(BaseModel):
+    """One stage's claim about one boundary activation (#33)."""
+
+    step: int
+    microbatch: int
+    layers: list[int]
+    dtype: str
+    count: int
+    norm: float
+    indices: list[int]
+    values: list[float]
+
+
+class VerdictBody(BaseModel):
+    """A recomputation of a challenged microbatch, as a flat tensor."""
+
+    node_id: str = Field(description="whose claim was recomputed")
+    step: int
+    microbatch: int
+    recomputed: list[float]
 
 
 class PortBody(BaseModel):
@@ -961,6 +989,96 @@ def download_resume(
             "x-dscp-step": str(step),
         },
     )
+
+
+# ───────────────── arithmetic spot-checks (#33, D14) ─────────────────
+#
+# D14 meters *verified* work, and until now "verified" meant a stage's step
+# count matched its group's median. These are what let it mean the arithmetic:
+# a stage commits to what it computed, the orchestrator samples a few claims,
+# somebody recomputes them, and the answer reaches the ledger.
+
+
+@router.post("/jobs/{job_id}/commitments")
+def upload_commitment(
+    job_id: str, body: CommitmentBody, request: Request, node_id: str,
+) -> dict[str, Any]:
+    """What this stage claims it computed for one microbatch."""
+    # Bound to the `node_id` in the query. A stage committing as another stage
+    # is a way to have somebody else's credit marked unverified, which is a
+    # cheaper attack than doing the work badly.
+    auth.verify_worker(request, node_id)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    try:
+        claim = _jobs.record_commitment(job, node_id, body.model_dump())
+    except CommitError as exc:
+        # 422 rather than 409: the claim is malformed, not in conflict with
+        # anything, and those send a worker author to different places. Caught
+        # before `AdapterError` because it is not one - `CommitError` is a
+        # `ValueError`, and without this it left here as a 500.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except AdapterError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"job_id": job_id, "node_id": node_id, "step": claim.step,
+            "microbatch": claim.microbatch, "k": claim.k}
+
+
+@router.get("/jobs/{job_id}/challenges")
+def job_challenges(
+    job_id: str, request: Request, limit: int = 4, seed: int = 0,
+) -> dict[str, Any]:
+    """Which of this job's claims are worth recomputing, and what that needs.
+
+    Any enrolled worker may ask: a verifier is whichever machine has capacity,
+    not a named one. What it may *not* do is choose which claim to check - the
+    sampling is the orchestrator's, because a verifier that picked its own
+    targets could agree to check only its friends.
+    """
+    auth.verify_worker(request)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    return {"job_id": job_id, "challenges": _jobs.challenges(job, limit, seed)}
+
+
+@router.post("/jobs/{job_id}/verdict")
+def submit_verdict(
+    job_id: str, body: VerdictBody, request: Request,
+) -> dict[str, Any]:
+    """A recomputation of a challenged microbatch. The orchestrator judges it.
+
+    The verifier sends the tensor it computed and nothing else - it does not get
+    to say whether the claim held. The comparison and the calibrated tolerance
+    live here, so a dishonest verifier can decline to answer but cannot condemn
+    a stage that did its work.
+    """
+    # Any enrolled worker, and deliberately *not* bound to `body.node_id`: the
+    # whole point is that somebody other than the claimant recomputed this.
+    # `verify_worker` returns whoever the token belongs to.
+    verifier = auth.verify_worker(request)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    # Marking your own homework. Only reachable on a pool with a secret set -
+    # an open pool has no identities to compare, and that is one more reason an
+    # open pool's "verified" is worth less.
+    if verifier and body.node_id == verifier:
+        raise HTTPException(
+            status_code=403,
+            detail="a stage cannot rule on its own commitment",
+        )
+    try:
+        verdict = _jobs.record_verdict(
+            job, body.node_id, body.step, body.microbatch, body.recomputed,
+            by=verifier,
+        )
+    except AdapterError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CommitError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"job_id": job_id, **verdict.as_json()}
 
 
 @router.get("/jobs/{job_id}/adapter/config")

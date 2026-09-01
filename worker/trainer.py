@@ -945,6 +945,57 @@ def _write_adapter(
              error=f"{type(exc).__name__}: {exc}")
 
 
+def commit_activation(
+    args: Any, tensor: Any, step: int, microbatch: int
+) -> dict[str, Any] | None:
+    """A TOPLOC-style commitment to one boundary activation (#33, D14).
+
+    Returns the JSON a `daemon.accounting.commit.Commitment` parses, or None
+    when commitments are off.
+
+    **Computed with torch rather than through `commit()`.** That module is pure
+    Python so the orchestrator - which has no tensor library - can verify with
+    it, and a pure-Python top-k over the ~650k elements of a real activation,
+    once per micro-batch per step, would cost more than the training step it is
+    summarising. `torch.topk` is the same selection in one kernel.
+
+    Two implementations of one thing is the risk that buys, and it is a real
+    one, so `test_trainer.py` runs both over the same data and requires them to
+    agree.
+
+    The commitment is made **at float32** whatever the run trains in. The
+    calibrated tolerance for bfloat16 is a 15% relative bound - eight mantissa
+    bits need it to admit honest cross-hardware disagreement - and `tolerance.py`
+    says in as many words that 15% "admits a great deal of dishonest work too".
+    Upcasting a 32-element summary costs nothing and is the difference between a
+    check that means something and one that does not.
+    """
+    if not args.commit_every or step % args.commit_every:
+        return None
+    with torch.no_grad():
+        flat = tensor.detach().reshape(-1).to(torch.float32)
+        k = min(args.commit_k, flat.numel())
+        # By magnitude, matching `commit()`'s selection. Sorted indices after
+        # the fact so the commitment is the same whichever order topk returned
+        # ties in - two runs on one machine must produce the same bytes.
+        top = torch.topk(flat.abs(), k)
+        idx = torch.sort(top.indices).values
+        return {
+            "job_id": args.job_id,
+            # No `node_id`. The trainer does not know it and should not claim
+            # it: the orchestrator fills it in from the token the upload was
+            # authenticated with, so a stage cannot commit as another stage.
+            "step": step,
+            "microbatch": microbatch,
+            "layers": [args.layer_start, args.layer_end],
+            "dtype": "float32",
+            "count": int(flat.numel()),
+            "norm": float(torch.linalg.vector_norm(flat).item()),
+            "indices": [int(i) for i in idx.tolist()],
+            "values": [float(v) for v in flat[idx].tolist()],
+        }
+
+
 def _sync_due(args: Any, step: int) -> bool:
     """Whether this step ends with a DiLoCo outer sync (#31).
 
@@ -1282,6 +1333,13 @@ def train(args, device: torch.device) -> int:
                 else:
                     assert down is not None
                     held_out[k] = y
+                    # What this stage claims it computed (#33). Emitted before
+                    # the send, so a stage cannot see how the next one reacted
+                    # and adjust - the commitment is to the tensor it is about
+                    # to put on the wire, not to whatever happened afterwards.
+                    claim = commit_activation(args, y, absolute, k)
+                    if claim is not None:
+                        emit(event="commitment", **claim)
                     # The labels go with the activation, and a middle stage
                     # forwards the ones it was given. `batch x seq` int64 is
                     # about 5 KB against a megabyte of activation, so this is
@@ -1479,6 +1537,14 @@ def main() -> int:
     ap.add_argument("--group-id", type=int, default=0,
                     help="this stage's data-parallel group, which decides its shard")
     ap.add_argument("--groups", type=int, default=1)
+    ap.add_argument("--commit-every", type=int, default=0, metavar="N",
+                    help="commit to boundary activations every N steps (#33, D14). "
+                         "0 disables it. The commitment is cheap; what costs is "
+                         "recomputing a sampled one, which the orchestrator asks "
+                         "for separately.")
+    ap.add_argument("--commit-k", type=int, default=32, metavar="K",
+                    help="how many of the largest activation elements a "
+                         "commitment carries")
     ap.add_argument("--sync-every", type=int, default=0, metavar="N",
                     help="DiLoCo outer sync every N steps (#31). 0 disables it, "
                          "and one group has nothing to average against. Every "

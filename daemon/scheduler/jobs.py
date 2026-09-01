@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import random
 import time
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from daemon.accounting.commit import Commitment, Verdict, check
 from daemon.accounting.credits import CreditEntry, meter
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
@@ -733,7 +735,10 @@ class JobQueue:
         """
         if job.settled:
             return []
-        entries = meter(job, at if at is not None else time.time())
+        entries = meter(
+            job, at if at is not None else time.time(),
+            checks=self.spot_check_results(job),
+        )
         job.settled = True
         self._credits.extend(entries)
         if self.store is not None:
@@ -1043,6 +1048,173 @@ class JobQueue:
             stages_redundant=[n for g in redundant for n in by_group[g]],
         )
         return blob, warnings
+
+    # ───────────── spot-checked arithmetic (#33, D14) ─────────────
+    #
+    # D14 meters *verified* work. What `corroborated_steps` checks is whether a
+    # stage's step count matched its group's median - a real check on a real lie,
+    # and not a check on any arithmetic. These are what let it mean more.
+    #
+    # A stage commits to the boundary activations it computed; the orchestrator
+    # samples a few and asks somebody to recompute them. The commitment is
+    # cheap, the recomputation is not, and because a stage cannot know which of
+    # its claims will be sampled, honesty is incentivised on all of them.
+
+    @guarded
+    def record_commitment(
+        self, job: Job, node_id: str, payload: dict[str, Any],
+        at: float | None = None,
+    ) -> Commitment:
+        """Take one claim about one microbatch.
+
+        The node comes from the authenticated request rather than the payload:
+        a stage must not be able to commit as another stage, since a false
+        commitment attributed elsewhere is a way to have somebody else's credit
+        marked unverified.
+        """
+        if self.store is None:
+            raise AdapterError("this orchestrator has no store; nothing can be checked")
+        if node_id not in job.progress.stages:
+            raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
+        claim = Commitment.from_json({**payload, "job_id": job.job_id}, node_id=node_id)
+        self.store.put_commitment(
+            job.job_id, node_id, claim.step, claim.microbatch,
+            json.dumps(claim.as_json()),
+            at if at is not None else time.time(),
+        )
+        return claim
+
+    @guarded
+    def challenges(self, job: Job, limit: int = 4, seed: int = 0) -> list[dict[str, Any]]:
+        """Which commitments to have recomputed, and what a verifier needs.
+
+        Sampled rather than exhaustive - that is the whole design; checking
+        everything doubles the cost of the pool. Sampled *pseudo-randomly from a
+        seed* so the same question asked twice gets the same answer, which makes
+        this testable and makes a challenge idempotent if a verifier retries.
+
+        **Only steps whose weights still exist can be challenged**, and that is
+        a real constraint rather than a simplification. A LoRA adapter changes
+        every step, so recomputing step 7 needs the weights as they were at step
+        7; the pool keeps a checkpoint every 20 steps and an outer sync every 20,
+        not one per step. A commitment at a step nobody can reconstruct is a
+        claim nobody can check, so it is not offered as a challenge and is not
+        counted as unverified either - it is simply not evidence.
+        """
+        if self.store is None:
+            return []
+        rows = [
+            r for r in self.store.commitments(job.job_id, unchecked_only=True)
+            if self._reconstructable(job, int(r["step"]))
+        ]
+        if not rows:
+            return []
+        rng = random.Random(f"{job.job_id}:{seed}")
+        rng.shuffle(rows)
+        out = []
+        for row in rows[:limit]:
+            claim = json.loads(row["claim"])
+            out.append({
+                "job_id": job.job_id,
+                "node_id": row["node_id"],
+                "step": int(row["step"]),
+                "microbatch": int(row["microbatch"]),
+                "layers": claim["layers"],
+                "dtype": claim["dtype"],
+                # What weights to load. The verifier fetches this checkpoint
+                # rather than guessing, because "the current adapter" is a
+                # different model from the one that produced the claim.
+                "weights_at": self._checkpoint_at(job, int(row["step"])),
+                "microbatches": job.microbatches,
+                "batch": job.batch,
+                "seq_len": job.seq_len,
+                "dataset": job.dataset,
+            })
+        return out
+
+    @guarded
+    def _reconstructable(self, job: Job, step: int) -> bool:
+        return self._checkpoint_at(job, step) >= 0
+
+    @guarded
+    def _checkpoint_at(self, job: Job, step: int) -> int:
+        """The last step at or before `step` whose weights the pool still holds.
+
+        An outer sync boundary or a stored checkpoint. A commitment made *during*
+        the step immediately after one is verifiable against it, because the
+        weights do not change again until that step ends.
+        """
+        if self.store is None:
+            return -1
+        best = -1
+        if job.sync_every > 0:
+            state = self.store.get_sync(job.job_id)
+            if state is not None and int(state["outer_step"]) > 0:
+                at = int(state["outer_step"]) * job.sync_every
+                if at <= step:
+                    best = max(best, at)
+        frozen = self.store.get_resume(job.job_id, "adapter")
+        if frozen is not None and frozen[1] <= step:
+            best = max(best, frozen[1])
+        return best
+
+    @guarded
+    def record_verdict(
+        self, job: Job, node_id: str, step: int, microbatch: int,
+        recomputed: list[float], by: str = "",
+    ) -> Verdict:
+        """Check a recomputation against what was claimed, and store the answer."""
+        if self.store is None:
+            raise AdapterError("this orchestrator has no store; nothing can be checked")
+        rows = [
+            r for r in self.store.commitments(job.job_id, node_id)
+            if int(r["step"]) == step and int(r["microbatch"]) == microbatch
+        ]
+        if not rows:
+            raise AdapterError(
+                f"no commitment from {node_id} for step {step} microbatch {microbatch}"
+            )
+        claim = Commitment.from_json(json.loads(rows[0]["claim"]), node_id=node_id)
+        verdict = check(claim, recomputed)
+        self.store.record_verdict(
+            job.job_id, node_id, step, microbatch, verdict.ok, verdict.reason
+        )
+        audit().info(
+            "arithmetic spot-check",
+            job_id=job.job_id, node_id=node_id, step=step, microbatch=microbatch,
+            ok=verdict.ok, checked_by=by, reason=verdict.reason,
+            layers=[claim.layer_start, claim.layer_end],
+        )
+        if not verdict.ok:
+            log.warning(
+                "a stage's arithmetic did not check out",
+                job_id=job.job_id, node_id=node_id, step=step,
+                microbatch=microbatch, reason=verdict.reason,
+            )
+        return verdict
+
+    @guarded
+    def spot_check_results(self, job: Job) -> dict[str, dict[str, int]]:
+        """Per node: how many of its claims were checked, and how many held.
+
+        Three states per commitment and this keeps them apart. A node with no
+        checked commitments is not a node that failed - it is a node nobody
+        looked at, and a ledger that cannot tell those apart is the one D14
+        already had.
+        """
+        if self.store is None:
+            return {}
+        out: dict[str, dict[str, int]] = {}
+        for row in self.store.commitments(job.job_id):
+            got = out.setdefault(
+                row["node_id"], {"claimed": 0, "checked": 0, "passed": 0}
+            )
+            got["claimed"] += 1
+            if row["checked"] is None:
+                continue
+            got["checked"] += 1
+            got["passed"] += int(row["checked"])
+        return out
 
     # ─────────────── the group as the failure domain (#32) ───────────────
     #

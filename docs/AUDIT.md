@@ -688,6 +688,104 @@ asserting the new one is not. The first version of it passed against both
 models, because the greedy happened to avoid that adjacency anyway - a test that
 would have reported this feature working if it had never been written.
 
+## 10l. "Verified" can mean the arithmetic now (#33, D14)
+
+**Done 2026-09-01, and the loop has one link missing - stated at the end.**
+
+D14 meters *verified* work. What `corroborated_steps` checked was whether a
+stage's step count matched its group's median, which is a real check on a real
+lie and not a check on any arithmetic; its own docstring said so. Meanwhile
+`tolerance.py` had been built and calibrated across two GPU architectures since
+Spike 8 and had **no caller at all**.
+
+`daemon/accounting/commit.py` is the piece between them, and it is TOPLOC's
+design: commit to a small summary of a boundary activation, then recompute only
+**sampled** claims. About 1% throughput, and because a stage cannot know which
+of its claims will be checked, honesty is incentivised on all of them.
+
+### The three checks, and why one is not enough
+
+A verifier recomputes the tensor and asks three things. Each catches something
+the others cannot, and the tests are written as the attacks:
+
+1. **The committed values are right**, looked up at *the prover's own indices*.
+   Using the prover's indices rather than the verifier's is what makes near-ties
+   harmless: two honest peers may order nearly-equal values differently, and
+   demanding the same index set would fail them for running on different
+   hardware - which is the exact failure D14 rejects hashing to avoid.
+2. **They really are the largest.** Otherwise check 1 is circular: a prover that
+   committed to k positions it had computed carefully passes it completely. This
+   catches that, because those values are not the tensor's top-k.
+3. **The rest of the tensor exists**, by L2 norm. A prover that computed the k
+   largest honestly and filled the rest with noise passes 1 and 2 - a norm is a
+   whole-tensor property and no partial computation produces one.
+
+None is sufficient alone and the combination is not a proof. It raises the cost
+of faking a microbatch above the cost of computing it, which is what an
+incentive scheme needs, and it is not zkML - which D14 already records as
+non-viable at these overheads.
+
+### Two constraints that shaped it, both real
+
+**A commitment is only checkable if the weights at that step still exist.** A
+LoRA adapter changes every step; the pool keeps a checkpoint every 20 and an
+outer sync every 20, not one per step. So a claim at an unreconstructable step
+is not offered as a challenge - and is not counted against the node either.
+**Unverifiable is not failed**, and a ledger that conflated them would punish a
+stage for the orchestrator's checkpoint interval.
+
+**Commitments are made at float32 even in a bfloat16 run.** `tolerance.py` says
+a bfloat16 comparison needs a 15% relative bound and that 15% "admits a great
+deal of dishonest work too". Upcasting a 32-element summary costs nothing and is
+the difference between a check that means something and one that does not.
+
+### Who is allowed to do what
+
+A stage commits only as itself; the orchestrator takes the node from the
+authenticated token rather than the payload, because committing as another stage
+is a way to have somebody else's credit marked unverified - a cheaper attack
+than doing the work badly. The *sampling* is the orchestrator's, or a verifier
+could agree to check only its friends. The *judgement* is the orchestrator's
+too: a verifier sends the tensor it computed and nothing else, so it can decline
+to answer but cannot condemn a stage that did its work. And a stage cannot rule
+on its own commitment.
+
+`meter()` now marks an entry verified only when the step counts agreed **and**
+no spot-check failed. A node nobody sampled keeps the old meaning, reported as
+`None` rather than `True` - which is the distinction the whole feature rests on.
+
+### Two implementations of one selection
+
+The trainer computes commitments with `torch.topk`, because a pure-Python top-k
+over the ~650k elements of a real activation once per micro-batch would cost
+more than the step it summarises. The orchestrator has no tensor library and
+uses the pure one. `test_trainer.py` runs both over the same data and requires
+them to agree, because a disagreement here rejects honest work.
+
+### Still open: nothing recomputes yet
+
+The commitment, the sampling, the challenge, the comparison and the ledger are
+built and tested. **What does not exist is a worker that answers a challenge.**
+`GET /jobs/{id}/challenges` says which claim to recompute and which checkpoint
+to load; something has to load those layers, replay that micro-batch and POST
+the tensor.
+
+Two things make that more than plumbing, and both are worth deciding rather than
+guessing:
+
+- **Only a first stage is independently verifiable from the data alone.** A
+  middle stage's activation depends on its upstream neighbour's output, so
+  checking one means recomputing the whole prefix `[0, layer_end)`. That is
+  affordable for a 1% spot-check and it is not free, and it needs enough VRAM on
+  the verifier for the prefix rather than for one stage.
+- **A verifier needs the dataset**, so it must be a machine the job's data
+  privacy allows (D12). On a `tier1_only` job that is a lab machine, which is
+  also where the spare capacity is.
+
+Until that exists, `verified` still cannot become true on arithmetic grounds -
+only false, if somebody posts a verdict by hand. That is a smaller gap than it
+was, and it is a gap.
+
 ## 11. Dead weight
 
 **Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,

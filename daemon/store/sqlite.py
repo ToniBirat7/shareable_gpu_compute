@@ -198,6 +198,29 @@ CREATE TABLE IF NOT EXISTS sync (
     at         REAL NOT NULL
 );
 
+-- What a stage claimed about one boundary activation (#33, D14).
+--
+-- Small: 32 values, 32 indices, a norm and a count, against the ~2.6 MB
+-- activation they summarise. That is the point - the commitment is cheap enough
+-- to make on every sampled step, and only the *checking* costs anything.
+--
+-- `checked` is NULL until somebody recomputes it, then 1 or 0. Three states, so
+-- "nobody looked" is distinguishable from "looked and it was fine" - a credit
+-- ledger that cannot tell those apart is the one D14 already has.
+CREATE TABLE IF NOT EXISTS commitments (
+    job_id     TEXT NOT NULL,
+    node_id    TEXT NOT NULL,
+    step       INTEGER NOT NULL,
+    microbatch INTEGER NOT NULL,
+    claim      TEXT NOT NULL,
+    checked    INTEGER,
+    verdict    TEXT NOT NULL DEFAULT '',
+    at         REAL NOT NULL,
+    PRIMARY KEY (job_id, node_id, step, microbatch)
+);
+
+CREATE INDEX IF NOT EXISTS commitments_by_job ON commitments (job_id);
+
 CREATE INDEX IF NOT EXISTS credits_by_node ON credits (node_id);
 CREATE INDEX IF NOT EXISTS credits_by_job ON credits (job_id);
 """
@@ -652,6 +675,68 @@ class Store:
                 (job_id, node_id),
             )
             self._db.commit()
+
+    # ─────────────────── commitments (#33) ───────────────────
+
+    def put_commitment(
+        self, job_id: str, node_id: str, step: int, microbatch: int,
+        claim: str, at: float,
+    ) -> None:
+        """Store one claim. Re-sending the same one replaces it.
+
+        `INSERT OR REPLACE` rather than `IGNORE`: a worker that retries a failed
+        POST resends what it already sent, and the two are the same claim. What
+        it must not do is change a claim after seeing a challenge, which is why
+        `checked` is cleared here - a commitment that has already been ruled on
+        keeps its verdict through `record_verdict`, not through this.
+        """
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO commitments "
+                "(job_id, node_id, step, microbatch, claim, checked, verdict, at) "
+                "VALUES (?,?,?,?,?,"
+                "  (SELECT checked FROM commitments WHERE job_id=? AND node_id=? "
+                "   AND step=? AND microbatch=?),"
+                "  COALESCE((SELECT verdict FROM commitments WHERE job_id=? AND node_id=? "
+                "   AND step=? AND microbatch=?), ''), ?)",
+                (job_id, node_id, step, microbatch, claim,
+                 job_id, node_id, step, microbatch,
+                 job_id, node_id, step, microbatch, at),
+            )
+            self._db.commit()
+
+    def commitments(
+        self, job_id: str, node_id: str = "", unchecked_only: bool = False
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM commitments WHERE job_id = ?"
+        args: list[Any] = [job_id]
+        if node_id:
+            sql += " AND node_id = ?"
+            args.append(node_id)
+        if unchecked_only:
+            sql += " AND checked IS NULL"
+        sql += " ORDER BY node_id, step, microbatch"
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_verdict(
+        self, job_id: str, node_id: str, step: int, microbatch: int,
+        ok: bool, why: str,
+    ) -> bool:
+        """Rule on one commitment. Returns whether there was one to rule on."""
+        log.info(
+            "commitment checked", job_id=job_id, node_id=node_id, step=step,
+            microbatch=microbatch, ok=ok, why=why[:160],
+        )
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE commitments SET checked = ?, verdict = ? "
+                "WHERE job_id = ? AND node_id = ? AND step = ? AND microbatch = ?",
+                (1 if ok else 0, why, job_id, node_id, step, microbatch),
+            )
+            self._db.commit()
+            return cur.rowcount > 0
 
     def clear_adapters(self, job_id: str) -> None:
         """Drop the shards. Called once their contents are safely frozen.

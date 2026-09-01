@@ -1022,3 +1022,92 @@ def test_the_recomputed_mlp_still_produces_gradients(model):
     )
     out.sum().backward()
     assert model.layers[0].mlp.inner.up_proj.lora_a.grad is not None
+
+
+# ─────────────── commitments: two implementations of one thing ───────────────
+
+
+class _CommitArgs:
+    """The handful of fields `commit_activation` reads."""
+
+    def __init__(self, every=1, k=32, job_id="j1", start=0, end=4):
+        self.commit_every = every
+        self.commit_k = k
+        self.job_id = job_id
+        self.layer_start = start
+        self.layer_end = end
+
+
+def test_the_torch_commitment_matches_the_pure_python_one():
+    """The risk the torch path buys, tested rather than assumed (#33).
+
+    `daemon/accounting/commit.py` is pure Python so the orchestrator - which has
+    no tensor library - can verify with it. The trainer cannot use it: a
+    pure-Python top-k over the ~650k elements of a real activation, once per
+    micro-batch per step, would cost more than the step it summarises. So there
+    are two implementations of one selection, and they have to agree or a
+    verifier rejects honest work.
+    """
+    from daemon.accounting.commit import commit
+
+    torch.manual_seed(0)
+    tensor = torch.randn(4, 8, 16)
+    flat = [float(v) for v in tensor.reshape(-1).tolist()]
+
+    theirs = trainer.commit_activation(_CommitArgs(), tensor, step=7, microbatch=2)
+    ours = commit(
+        flat, job_id="j1", node_id="", step=7, microbatch=2,
+        layer_start=0, layer_end=4, dtype="float32",
+    )
+
+    assert theirs is not None
+    assert tuple(theirs["indices"]) == ours.indices
+    assert theirs["count"] == ours.count
+    assert theirs["values"] == pytest.approx(list(ours.values))
+    assert theirs["norm"] == pytest.approx(ours.norm, rel=1e-6)
+
+
+def test_a_torch_commitment_verifies_against_the_pure_checker():
+    """The whole round trip: the trainer commits with torch, the orchestrator
+    checks with plain floats."""
+    from daemon.accounting.commit import Commitment, check
+
+    torch.manual_seed(1)
+    tensor = torch.randn(2, 6, 32)
+    claim = Commitment.from_json(
+        trainer.commit_activation(_CommitArgs(), tensor, step=1, microbatch=0),
+        node_id="lab0",
+    )
+    verdict = check(claim, [float(v) for v in tensor.reshape(-1).tolist()])
+    assert verdict.ok, verdict.reason
+
+
+def test_a_commitment_is_made_at_float32_even_when_training_in_bfloat16():
+    """`tolerance.py` says a bfloat16 comparison needs a 15% relative bound and
+    that 15% "admits a great deal of dishonest work too". Upcasting a
+    32-element summary costs nothing and is the difference between a check that
+    means something and one that does not."""
+    torch.manual_seed(2)
+    tensor = torch.randn(2, 4, 16, dtype=torch.bfloat16)
+    got = trainer.commit_activation(_CommitArgs(), tensor, step=0, microbatch=0)
+    assert got is not None
+    assert got["dtype"] == "float32"
+
+
+def test_commitments_are_off_unless_asked_for():
+    torch.manual_seed(3)
+    tensor = torch.randn(2, 4, 8)
+    assert trainer.commit_activation(_CommitArgs(every=0), tensor, 0, 0) is None
+    # And sampled by step when they are on.
+    args = _CommitArgs(every=4)
+    assert trainer.commit_activation(args, tensor, step=4, microbatch=0) is not None
+    assert trainer.commit_activation(args, tensor, step=5, microbatch=0) is None
+
+
+def test_a_commitment_carries_no_node_id():
+    """The trainer does not know it and must not claim it - the orchestrator
+    fills it in from the token the upload was authenticated with, so a stage
+    cannot commit as another stage."""
+    torch.manual_seed(4)
+    got = trainer.commit_activation(_CommitArgs(), torch.randn(2, 4, 8), 0, 0)
+    assert got is not None and "node_id" not in got
