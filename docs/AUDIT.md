@@ -484,6 +484,48 @@ And nothing yet upgrades a pool as a unit - the wire format is versioned by
 deployment discipline, not by a handshake (#28 does not close the
 "no protocol version anywhere" item above).
 
+## 10h. A second group is data parallelism now (#31, D6)
+
+**Done 2026-09-01.**
+
+D6 made DiLoCo between groups the load-bearing idea and it was never built.
+
+**What that cost was not what `#12` reports.** `corpus.shard()` splits the
+corpus by group and the trainer calls it, so the groups never trained the same
+data - a G=2 job trained group 0 on half the corpus, and `#12` ships group 0's
+adapter. What the other group learned was discarded, not duplicated, and the
+warning users saw said the opposite. Measured: one group 0.0929 held-out, two
+unsynced groups **0.3154**.
+
+With averaging every 10 steps, two groups reach 0.0876 and four reach 0.0703 -
+monotone in the number of groups, which is D6's actual claim and the thing that
+makes a second lab machine worth having.
+
+**The paper's outer momentum did not survive contact.** DiLoCo uses Nesterov
+momentum 0.9; here that measured consistently worse than plain averaging, and
+the shipped default is now 0. Degradation is monotone in the momentum (0.0 ->
+0.0876, 0.3 -> 0.0882, 0.6 -> 0.1141, 0.9 -> 0.1811), and plain averaging won at
+every interval tried and at every run length including 400 outer steps - so the
+first hypothesis, that our runs are too short for momentum to warm up, was
+wrong. The likely reason is the workload: with a small corpus the groups
+converge toward different optima, so the pseudo-gradient is dominated by
+disagreement rather than by consistent progress, and momentum accumulates the
+disagreement. DiLoCo was measured on LLM pre-training, where nothing overfits.
+
+**The design decision that is easy to get wrong.** `topology._assign_layers`
+runs once per group against each machine's own free VRAM, so two groups on
+unlike hardware split the model in different places - 24 GB and 20 GB anchors
+give `[0,23)` against `[0,21)`. Averaging by stage index would pair layer 23
+with layer 21 and produce a file that loads, trains onward, and is not the model
+anyone asked for. The average is by PEFT parameter name, which carries the
+layer.
+
+**Still open.** The evidence is one synthetic linear problem, not a language
+model, and it has not run on more than one GPU. A real multi-GPU run should
+confirm both the group scaling and the momentum finding before either is treated
+as settled. #32 is what makes a group's *failure* survivable; today a group that
+dies still fails the job.
+
 ## 11. Dead weight
 
 **Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,

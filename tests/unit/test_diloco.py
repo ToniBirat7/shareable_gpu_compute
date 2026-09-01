@@ -30,6 +30,7 @@ from array import array
 
 import pytest
 
+from daemon.models import diloco
 from daemon.models.adapter import Tensor, read, write
 from daemon.models.diloco import (
     OUTER_GRADIENT,
@@ -218,7 +219,7 @@ def test_averaging_nothing_is_refused():
 # ──────────────────────────── the outer step ────────────────────────────
 
 
-def test_the_first_outer_step_is_the_paper_formula():
+def test_the_first_outer_step_is_the_paper_formula(with_momentum):
     """Hand-computed against the algorithm in the docstring, because a plausible
     but wrong update converges anyway - just worse - and nothing downstream
     would ever say so.
@@ -241,7 +242,35 @@ def test_the_first_outer_step_is_the_paper_formula():
     assert drift == pytest.approx(pseudo)
 
 
-def test_momentum_builds_under_a_sustained_pseudo_gradient():
+@pytest.fixture
+def with_momentum(monkeypatch):
+    """The outer momentum, turned on for the tests that are about it.
+
+    The shipped default is 0 because that is what measured better here (Spike
+    10), which makes plain averaging the default outer step. The Nesterov
+    machinery is still there and still has to be correct for the day a longer
+    run wants it back, so these tests set it rather than reading it.
+    """
+    monkeypatch.setattr("daemon.models.diloco.OUTER_MOMENTUM", 0.9)
+    return 0.9
+
+
+def test_the_default_outer_step_is_plain_averaging():
+    """With momentum 0, `m = D` and `0.7 D + 0.3 D` is `D`, so the update lands
+    exactly on the groups' mean. Worth pinning: it is the behaviour every job
+    gets today, and it arrives through the Nesterov code path rather than
+    through a branch that says so."""
+    assert diloco.OUTER_MOMENTUM == 0.0
+    theta = {key(0): Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([4.0, 4.0]))}
+    shards = {
+        0: [write([Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([0.0, 0.0]))])],
+        1: [write([Tensor(name=key(0), dtype="F32", shape=(1, 2), data=f32([2.0, 2.0]))])],
+    }
+    new, _, _ = outer_step(theta, {}, shards)
+    assert list(to_floats(new[key(0)].data, "F32")) == pytest.approx([1.0, 1.0])
+
+
+def test_momentum_builds_under_a_sustained_pseudo_gradient(with_momentum):
     """The whole point of carrying it: a persistent disagreement should push
     harder each step, which is what lets DiLoCo cover ground between syncs.
 
@@ -269,7 +298,7 @@ def test_momentum_builds_under_a_sustained_pseudo_gradient():
     assert magnitudes == pytest.approx([1.0, 1.9, 2.71])
 
 
-def test_momentum_decays_once_the_groups_are_caught_up():
+def test_momentum_decays_once_the_groups_are_caught_up(with_momentum):
     """The other half, and the one that looks like a bug at first glance. When
     the outer weights reach where the groups are, the pseudo-gradient is zero,
     so momentum decays by 0.9 per step rather than accumulating - the buffer
@@ -282,7 +311,10 @@ def test_momentum_decays_once_the_groups_are_caught_up():
     assert list(to_floats(theta[key(0)].data, "F32"))[0] == pytest.approx(0.0)
     _, m2, drift = outer_step(theta, m1, {0: [still]})
     assert drift == 0.0
-    assert list(m2[key(0)])[0] == pytest.approx(OUTER_MOMENTUM * list(m1[key(0)])[0])
+    # `with_momentum`, not the module-level import: that one is bound to the
+    # value at import time, which is the shipped 0.0, and would quietly assert
+    # the buffer decays to nothing.
+    assert list(m2[key(0)])[0] == pytest.approx(with_momentum * list(m1[key(0)])[0])
 
 
 def test_an_outer_step_does_not_mutate_the_momentum_it_was_given():
@@ -341,7 +373,7 @@ def test_parameters_that_do_not_match_the_global_weights_are_refused():
 # ─────────────────────── serialised state ───────────────────────
 
 
-def test_apply_round_trips_through_stored_state():
+def test_apply_round_trips_through_stored_state(with_momentum):
     """The orchestrator restarts mid-job - that was v0.2.0's theme - and losing
     the momentum buffer silently downgrades the outer optimiser to plain SGD for
     the rest of the run."""

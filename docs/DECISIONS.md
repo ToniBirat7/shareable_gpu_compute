@@ -114,6 +114,37 @@ two peers were also on different 5 GHz channels, so traffic crossed two wireless
 specs do not predict link quality; the solver must measure actual pairwise directional throughput
 and place the slowest links at the fewest boundaries.
 
+### Built 2026-09-01 (#31), and the paper's outer optimiser did not survive contact
+
+DiLoCo between groups was specified here from the beginning and was unbuilt until now: `grep -rn
+diloco` found a spike and two docstrings saying it was not there.
+
+What that cost was not the redundancy `#12` reports. `corpus.shard()` splits the corpus by group
+and the trainer calls it, so a G=2 job trained group 0 on half the data, and `#12` shipped group
+0's adapter - the other half was discarded rather than duplicated. Measured on a data-limited
+synthetic problem: one group 0.0929 held-out, two unsynced groups **0.3154**, which is three times
+worse.
+
+With averaging every 10 steps, two groups reach 0.0876 and four reach 0.0703 - monotone in the
+number of groups, which is this decision's actual claim.
+
+**The paper's outer momentum of 0.9 measured consistently worse than plain averaging, and the
+default is now 0.** Degradation is monotone in the momentum (0.0 -> 0.0876, 0.3 -> 0.0882, 0.6 ->
+0.1141, 0.9 -> 0.1811) and plain averaging won at every sync interval tried (5, 10, 20, 40) and at
+every run length, including 400 outer steps - so this is not a "too few outer steps for momentum to
+warm up" effect, which was the first hypothesis and was wrong.
+
+The likely reason is a property of the workload rather than of the algorithm: with a small corpus
+the groups converge toward *different* optima, so the pseudo-gradient is dominated by disagreement
+between groups rather than by consistent progress, and momentum accumulates that disagreement.
+DiLoCo was measured on LLM pre-training, where data is effectively unlimited and nothing overfits.
+Fine-tuning a LoRA on a student's dataset is the opposite regime.
+
+**This is one synthetic problem, not a language model.** The mechanism above is an explanation
+rather than a measurement, and a real multi-GPU run should check it. Until then the default is the
+value that measured better rather than the one that is published. `scripts/spikes/spike10_diloco_outer.py`
+reproduces all of it.
+
 ---
 
 ## D7. Transport: QUIC control plane, TCP data plane behind a trait

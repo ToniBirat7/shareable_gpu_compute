@@ -138,6 +138,12 @@ pub struct Assignment {
     /// run: 13.2% of a stage's peak for 1.9% more time.
     #[serde(default)]
     pub loss_chunk: u32,
+    /// DiLoCo outer sync interval (#31). 0 is off, and one group has nothing to
+    /// average against. From the job for the same reason `eval_every` is: every
+    /// stage of every group has to stop on the same step, and the ones that did
+    /// not would be averaged in at a different point in their schedule.
+    #[serde(default)]
+    pub sync_every: u32,
     /// What both ends of this job's boundaries derive their handshake from.
     /// Empty on an open pool, which leaves the sockets as they were.
     #[serde(default)]
@@ -529,6 +535,76 @@ impl Client {
             ));
         }
         Ok(format!("{bytes} bytes"))
+    }
+
+    /// Put this stage's weights in as its group's contribution to one outer step.
+    ///
+    /// Returns whether the step closed on this upload. Not an error either way:
+    /// a stage that is not last simply waits, and the caller polls.
+    pub fn upload_sync(
+        &self, job_id: &str, outer_step: u32, path: &std::path::Path,
+    ) -> Result<bool, String> {
+        let blob = std::fs::read(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let resp = self
+            .authed(self.http.post(self.url(&format!("/jobs/{job_id}/sync/{outer_step}"))))
+            .query(&[("node_id", self.node_id.as_str())])
+            .header("content-type", "application/octet-stream")
+            .timeout(Duration::from_secs(180))
+            .body(blob)
+            .send()
+            .map_err(|e| format!("sync upload failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "sync upload rejected with {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            ));
+        }
+        let v: serde_json::Value = resp
+            .json()
+            .map_err(|e| format!("sync upload reply was not JSON: {e}"))?;
+        // `accepted: false` means this stage was late and the step is already
+        // closed - which is a reason to go and fetch, not a reason to fail.
+        Ok(v["closed"].as_bool().unwrap_or(false) || !v["accepted"].as_bool().unwrap_or(true))
+    }
+
+    /// The averaged weights for this stage's layers, once every group has arrived.
+    ///
+    /// `Ok(None)` while the step is still open, which is the normal answer for
+    /// however long the slowest group takes. Written by rename so the trainer,
+    /// which is watching for the file, cannot read a half-written one.
+    pub fn fetch_sync(
+        &self, job_id: &str, outer_step: u32, into: &std::path::Path,
+    ) -> Result<Option<u64>, String> {
+        let resp = self
+            .authed(self.http.get(self.url(&format!("/jobs/{job_id}/sync/{outer_step}"))))
+            .query(&[("node_id", self.node_id.as_str())])
+            .timeout(Duration::from_secs(180))
+            .send()
+            .map_err(|e| format!("sync fetch failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::ACCEPTED {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!(
+                "sync fetch rejected with {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            ));
+        }
+        let blob = resp.bytes().map_err(|e| format!("sync body failed: {e}"))?;
+        if let Some(dir) = into.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
+        }
+        // Staged beside the target and renamed, because the trainer is polling
+        // for exactly this path and would otherwise load whatever had arrived
+        // so far. Same directory, so the rename is on one filesystem.
+        let staging = into.with_extension(format!("part-{}", std::process::id()));
+        std::fs::write(&staging, &blob).map_err(|e| format!("cannot write {staging:?}: {e}"))?;
+        std::fs::rename(&staging, into)
+            .map_err(|e| format!("cannot move {staging:?} into place: {e}"))?;
+        Ok(Some(blob.len() as u64))
     }
 
     /// Fetch the merged adapter to resume a job from.

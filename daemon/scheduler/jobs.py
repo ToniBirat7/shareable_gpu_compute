@@ -915,9 +915,9 @@ class JobQueue:
 
         **This is the whole of #12.** `n_groups = len(peers) // stages_per_group`
         happily produced four groups of one stage from four lab machines and a
-        model that fits on one card, and nothing all-reduces - DiLoCo is
-        specified in D6 and unbuilt - so the groups train the same data and
-        diverge into four different adapters. Merging all of them raised
+        model that fits on one card, and at the time nothing all-reduced, so the
+        groups trained disjoint slices of the corpus and diverged into four
+        different adapters. Merging all of them raised
         `layer 0 is in shards from both lab0 and lab1`, so `GET /jobs/{id}/adapter`
         answered 409 forever and `freeze_checkpoint` returned -1, meaning the job
         could never be recovered either. Reproduced.
@@ -1332,6 +1332,10 @@ class Assignment:
     eval_batches: int = 4
     recompute: str = "none"
     loss_chunk: int = 0
+    # DiLoCo outer sync interval (#31). From the job, like `eval_every` and for
+    # a sharper reason: a stage syncing on different steps from its peers has
+    # its group averaged in at a point in the schedule nobody chose.
+    sync_every: int = 0
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -1436,6 +1440,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     groups=job.plan.num_groups if job.plan else 1,
                     dataset=job.dataset,
                     eval_every=job.eval_every,
+                    sync_every=job.sync_every,
                     eval_batches=job.eval_batches,
                     recompute=job.recompute,
                     loss_chunk=job.loss_chunk,

@@ -1198,6 +1198,13 @@ fn launch_trainer(
             .arg("--eval-every").arg(a.eval_every.to_string())
             .arg("--eval-batches").arg(a.eval_batches.to_string());
     }
+    // DiLoCo (#31). Outside the dataset block on purpose: the smoke corpus is
+    // three sentences and syncing over it proves nothing, but the flag has to
+    // reach the trainer whenever the plan has more than one group, and a job
+    // with no dataset still has groups.
+    if a.sync_every > 0 && a.groups > 1 {
+        cmd.arg("--sync-every").arg(a.sync_every.to_string());
+    }
     if !a.dtype.is_empty() {
         cmd.arg("--dtype").arg(&a.dtype);
     }
@@ -1285,6 +1292,16 @@ fn launch_trainer(
                     upload(base, node_id, tier, &a.job_id, &v);
                     saved = Some(v.clone());
                 }
+                if v["event"] == "sync" {
+                    // On a thread: the trainer is blocked waiting for the file
+                    // this produces, and doing it here would stop draining its
+                    // stdout - which is how a slow orchestrator becomes a
+                    // deadlocked run.
+                    let (b, n, j, val) = (
+                        base.to_string(), node_id.to_string(), a.job_id.clone(), v.clone(),
+                    );
+                    thread::spawn(move || carry_sync(&b, &n, tier, &j, &val));
+                }
                 if v["event"] == "error" && !watchdog_armed {
                     watchdog_armed = true;
                     arm_watchdog(child.id(), a.job_id.clone(), Arc::clone(&gone));
@@ -1310,6 +1327,66 @@ fn launch_trainer(
         error!("  the trainer saved no adapter; this job produced no weights");
     }
     Ok(())
+}
+
+/// Carry one outer step for the trainer: upload, wait, write the answer down.
+///
+/// The trainer is blocked polling for `want` while this runs, so this is the
+/// one place the supervisor is deliberately slow. It runs on its own thread
+/// anyway: the caller is the loop draining the trainer's stdout, and a pipe
+/// that is not drained fills, which would turn a slow orchestrator into a
+/// deadlocked training run.
+///
+/// Never writes `want` on failure. The trainer times out and carries on with
+/// its own group's weights, which is worse than syncing and far better than
+/// loading something that is not an average.
+fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value) {
+    let outer_step = v["outer_step"].as_u64().unwrap_or(0) as u32;
+    let mine = PathBuf::from(v["path"].as_str().unwrap_or_default());
+    let want = PathBuf::from(v["want"].as_str().unwrap_or_default());
+    if want.as_os_str().is_empty() {
+        error!("  sync {outer_step}: the trainer named no destination");
+        return;
+    }
+
+    let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
+        Ok(c) => c,
+        Err(e) => {
+            error!("  sync {outer_step} not sent: {e}");
+            return;
+        }
+    };
+    if let Err(e) = c.upload_sync(job_id, outer_step, &mine) {
+        error!("  sync {outer_step} not sent: {e}");
+        return;
+    }
+
+    // Poll rather than hold a request open. D9 has workers poll, and a request
+    // held open for the length of another group's training interval is a
+    // request that any proxy or NAT between here and the orchestrator will drop
+    // without telling either end.
+    let deadline = Instant::now() + SYNC_WAIT;
+    loop {
+        match c.fetch_sync(job_id, outer_step, &want) {
+            Ok(Some(bytes)) => {
+                println!("  outer sync {outer_step} applied ({bytes} bytes)");
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                error!("  sync {outer_step} could not be fetched: {e}");
+                return;
+            }
+        }
+        if Instant::now() >= deadline {
+            error!(
+                "  sync {outer_step} never closed; the trainer will carry on \
+                 with this group's own weights"
+            );
+            return;
+        }
+        thread::sleep(SYNC_POLL);
+    }
 }
 
 /// Send one adapter, whether it is a checkpoint or the finished thing.
@@ -1393,6 +1470,15 @@ const TRAINER_GRACE: Duration = Duration::from_secs(30);
 /// How long SIGTERM gets before SIGKILL. Long enough for PyTorch to unwind and
 /// release the CUDA context, which is the whole reason for asking first.
 const TRAINER_TERM_GRACE: Duration = Duration::from_secs(15);
+
+/// How long the supervisor waits at an outer step before giving up on it.
+///
+/// Longer than the orchestrator's own deadline for the slowest group, so a step
+/// that does close late is not abandoned here moments before its answer lands -
+/// and shorter than the trainer's own timeout, so the supervisor is the one
+/// that reports the failure rather than the trainer simply finding no file.
+const SYNC_WAIT: Duration = Duration::from_secs(480);
+const SYNC_POLL: Duration = Duration::from_secs(2);
 
 const PROGRESS_BATCH: usize = 64;
 const PROGRESS_FLUSH: Duration = Duration::from_secs(2);

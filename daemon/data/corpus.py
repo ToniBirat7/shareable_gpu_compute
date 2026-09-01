@@ -22,8 +22,8 @@ sequence of hundreds.
 **Sharding is by position, not by assignment.** Group `g` of `G` takes every
 `G`-th window. No coordination, no message, and no way for two groups to be
 handed the same data by a scheduler that thought it had already sent it -
-which matters because nothing all-reduces yet (#12), so two groups training the
-same windows is pure waste rather than data parallelism.
+which matters because the groups are averaged rather than merged (#31): two
+groups handed the same windows would count one gradient twice and call it two.
 
 **Shuffling is a seeded permutation, not `random.shuffle`.** A resumed run has
 to produce the same order as the run it replaces, and a run on a machine that
@@ -181,9 +181,12 @@ def shard(windows: Sequence[Window], group_id: int, groups: int) -> list[Window]
     can be handed the same window by a scheduler that thought it had already
     sent it.
 
-    With one group this is the whole corpus, which is the common case today:
-    nothing all-reduces yet, so a second group is redundant work (#12) rather
-    than data parallelism.
+    With one group this is the whole corpus, which is the common case.
+
+    With more, each group holds a disjoint slice and the slices only come back
+    together at the outer sync (#31). Before that existed this was a quiet way
+    to lose data rather than to parallelise it: `#12` ships one group's adapter,
+    so at G=2 half the corpus trained weights nobody kept.
     """
     if groups < 1:
         raise ValueError(f"groups must be at least 1, got {groups}")

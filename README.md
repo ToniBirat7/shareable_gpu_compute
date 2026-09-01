@@ -74,8 +74,11 @@ export and merge, a Next.js dashboard, and 1084 tests.
 - **Llama-family architectures only.** Anything with a non-uniform block list needs work.
 - **Data loading is a placeholder.** `fixed_batches` synthesises tokens; there is no dataset
   pipeline, so a loss curve today is a correctness signal and not a learning one.
-- **DiLoCo between data-parallel groups is specified and not built.** Nothing all-reduces, so
-  today G is effectively 1.
+- ~~**DiLoCo between data-parallel groups is specified and not built.**~~ Built (#31). Groups
+  average their adapters every 20 steps through the orchestrator. Measured on a data-limited
+  synthetic problem: one group 0.0929 held-out, two unsynced 0.3154, two synced 0.0876, four
+  synced 0.0703. The paper's outer momentum of 0.9 measured worse than plain averaging and the
+  default is 0 - see D6.
 
 Honest timeline to the full goal (~100 devices, one-click install), solo and part-time:
 **12-18+ months.**

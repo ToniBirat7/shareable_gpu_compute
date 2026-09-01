@@ -10,7 +10,7 @@
   "milestones": [
     {
       "id": "m:research-phase-complete-go-verdict-issued",
-      "title": "Research phase complete \u2014 GO verdict issued",
+      "title": "Research phase complete — GO verdict issued",
       "due": null,
       "status": "completed",
       "source": "machine"
@@ -70,6 +70,14 @@
       "due": null,
       "status": "planned",
       "source": "machine"
+    },
+    {
+      "id": "tag:v0.1.0",
+      "title": "v0.1.0 — feat(dispatcher): a closed laptop lid costs steps, not the run",
+      "due": null,
+      "at": "2026-08-25T14:03:10+00:00",
+      "status": "done",
+      "source": "machine"
     }
   ],
   "links": [],
@@ -82,10 +90,10 @@
     "remoteUrl": "github.com/ToniBirat7/shareable_gpu_compute",
     "githubSlug": "ToniBirat7/shareable_gpu_compute",
     "lastCommit": {
-      "sha": "dd24f29",
-      "subject": "docs: an index that maps the set, and tests that keep it honest",
-      "authoredAt": "2026-08-24T16:04:15+00:00",
-      "ageDays": 0.0
+      "sha": "0cc552f",
+      "subject": "feat(models): a worker fetches its own weights, resumably and under a cap",
+      "authoredAt": "2026-08-31T17:49:32+00:00",
+      "ageDays": 0.6
     },
     "dirty": true,
     "ahead": 0,
@@ -95,8 +103,8 @@
   "branches": [
     {
       "name": "master",
-      "lastCommitAt": "2026-08-24T16:04:15+00:00",
-      "ageDays": 0.0,
+      "lastCommitAt": "2026-08-31T17:49:32+00:00",
+      "ageDays": 0.6,
       "isCurrent": true,
       "merged": false,
       "linkedPrNumber": null
@@ -104,7 +112,7 @@
     {
       "name": "research/dashboard-ux",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -112,7 +120,7 @@
     {
       "name": "research/incentive-design",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -120,7 +128,7 @@
     {
       "name": "research/security-model",
       "lastCommitAt": "2026-06-11T06:39:31+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -128,7 +136,7 @@
     {
       "name": "research/fault-tolerance",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -136,7 +144,7 @@
     {
       "name": "research/hardware-benchmarks",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -144,7 +152,7 @@
     {
       "name": "research/p2p-networking",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -152,7 +160,7 @@
     {
       "name": "research/pipeline-parallelism",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -160,7 +168,7 @@
     {
       "name": "research/prior-art",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -168,7 +176,7 @@
     {
       "name": "research/quantization",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -176,7 +184,7 @@
     {
       "name": "research/tensor-transport",
       "lastCommitAt": "2026-06-11T06:39:30+00:00",
-      "ageDays": 74.4,
+      "ageDays": 82.0,
       "isCurrent": false,
       "merged": true,
       "linkedPrNumber": null
@@ -216,7 +224,9 @@
     "components": [
       "daemon",
       "dashboard",
+      "data",
       "docs",
+      "packaging",
       "results",
       "scripts",
       "tests",
@@ -404,18 +414,10 @@
     "doneTasks": 1,
     "openPrs": 0,
     "staleBranches": 10,
-    "commitsLast7d": 50,
-    "commitsLast30d": 50,
+    "commitsLast7d": 49,
+    "commitsLast30d": 105,
     "progress": 26,
     "activityDaily": [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
       0,
       0,
       0,
@@ -497,14 +499,22 @@
       16,
       0,
       0,
-      7
+      13,
+      14,
+      20,
+      0,
+      0,
+      0,
+      0,
+      15,
+      0
     ],
-    "activityFrom": "2026-05-27",
-    "activityTotal90d": 515,
+    "activityFrom": "2026-06-04",
+    "activityTotal90d": 570,
     "contributors": [
       {
         "name": "ToniBirat7",
-        "commits": 509
+        "commits": 564
       },
       {
         "name": "Birat",
@@ -520,19 +530,571 @@
       }
     ]
   },
-  "generatedAt": "2026-08-24T16:20:54.401365+00:00",
-  "generatedBy": "pulse-skill@0.1.0",
+  "generatedAt": "2026-09-01T07:20:30.110068+00:00",
+  "generatedBy": "pulse-autosync@0.1.0",
   "commitGraph": [
     {
-      "sha": "dd24f29",
+      "sha": "0cc552f",
       "parents": [
-        "7f3ff82"
+        "8e30808"
       ],
       "refs": [
         "master",
         "origin/master",
         "origin/HEAD"
       ],
+      "author": "ToniBirat7",
+      "subject": "feat(models): a worker fetches its own weights, resumably and under a cap",
+      "at": "2026-08-31T17:49:32+00:00"
+    },
+    {
+      "sha": "8e30808",
+      "parents": [
+        "4535b4a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(security): the pool has credentials, on both planes",
+      "at": "2026-08-31T17:24:48+00:00"
+    },
+    {
+      "sha": "4535b4a",
+      "parents": [
+        "fe7d5a4"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(planner): a G>1 job produces an adapter, and says what it wasted",
+      "at": "2026-08-31T16:59:27+00:00"
+    },
+    {
+      "sha": "fe7d5a4",
+      "parents": [
+        "9f226be"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore: delete the orphans, name both credit systems, give the CLI a training path",
+      "at": "2026-08-31T16:40:47+00:00"
+    },
+    {
+      "sha": "9f226be",
+      "parents": [
+        "730748a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(trainer): selective recomputation and a chunked head, both measured",
+      "at": "2026-08-31T16:29:47+00:00"
+    },
+    {
+      "sha": "730748a",
+      "parents": [
+        "5e3f9b4"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(profiler): refit the memory model on a live GPU, and correct three errors",
+      "at": "2026-08-31T16:00:41+00:00"
+    },
+    {
+      "sha": "5e3f9b4",
+      "parents": [
+        "183d6a5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(resume): continue the corpus where it stopped, with Adam's moments",
+      "at": "2026-08-31T15:04:15+00:00"
+    },
+    {
+      "sha": "183d6a5",
+      "parents": [
+        "4836442"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(eval): score the held-out set, and draw it beside the training curve",
+      "at": "2026-08-31T14:49:24+00:00"
+    },
+    {
+      "sha": "4836442",
+      "parents": [
+        "04f9481"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(data): a job trains on a real corpus instead of three sentences",
+      "at": "2026-08-31T13:30:17+00:00"
+    },
+    {
+      "sha": "04f9481",
+      "parents": [
+        "5d19c34"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: labels travel with the activation, and privacy is a thing the pool enforces",
+      "at": "2026-08-31T12:43:17+00:00"
+    },
+    {
+      "sha": "5d19c34",
+      "parents": [
+        "4987590"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(trainer): pin the attention kernel the memory model was fitted to",
+      "at": "2026-08-31T12:24:49+00:00"
+    },
+    {
+      "sha": "4987590",
+      "parents": [
+        "6f5aea9"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(models): the supported list is checked, and adapters go on every linear",
+      "at": "2026-08-31T11:39:22+00:00"
+    },
+    {
+      "sha": "6f5aea9",
+      "parents": [
+        "22d5093"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: the four decisions are made, and D12 is amended",
+      "at": "2026-08-31T10:55:17+00:00"
+    },
+    {
+      "sha": "22d5093",
+      "parents": [
+        "db6cc2f"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: what is next, and the four decisions that block it",
+      "at": "2026-08-31T10:35:39+00:00"
+    },
+    {
+      "sha": "db6cc2f",
+      "parents": [
+        "444ce0e"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: a corrupt frame is refused, the state has a lock, and the trainer has tests",
+      "at": "2026-08-31T10:19:47+00:00"
+    },
+    {
+      "sha": "444ce0e",
+      "parents": [
+        "6472327"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(obs): the training path says what it did, and health can fail",
+      "at": "2026-08-26T17:36:24+00:00"
+    },
+    {
+      "sha": "6472327",
+      "parents": [
+        "ffd517a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: a job can be cancelled, and the stop reaches a stage that is training",
+      "at": "2026-08-26T16:57:49+00:00"
+    },
+    {
+      "sha": "ffd517a",
+      "parents": [
+        "c18a400"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(dispatch): a job was failed for loading its model, and pin what the pool runs",
+      "at": "2026-08-26T16:40:18+00:00"
+    },
+    {
+      "sha": "c18a400",
+      "parents": [
+        "76316ea"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "ops: deploy the three pieces together, and bring the pool up in one command",
+      "at": "2026-08-26T16:33:41+00:00"
+    },
+    {
+      "sha": "76316ea",
+      "parents": [
+        "5f69417"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix: ask a trainer to stop before killing it, and never fall back to CPU quietly",
+      "at": "2026-08-26T15:06:12+00:00"
+    },
+    {
+      "sha": "5f69417",
+      "parents": [
+        "03d2ba0"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix: recovery fires on a reported error, and a trainer that will not leave is killed",
+      "at": "2026-08-26T14:56:15+00:00"
+    },
+    {
+      "sha": "03d2ba0",
+      "parents": [
+        "818bef5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix: the process docker actually runs never started the orchestrator",
+      "at": "2026-08-26T14:38:13+00:00"
+    },
+    {
+      "sha": "818bef5",
+      "parents": [
+        "25e2ec8"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(worker): the agent stays up across jobs, and there are units to keep it up",
+      "at": "2026-08-26T12:53:30+00:00"
+    },
+    {
+      "sha": "25e2ec8",
+      "parents": [
+        "9c99f6a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(dispatch): a restored job was failed before its machines could re-register",
+      "at": "2026-08-26T12:50:33+00:00"
+    },
+    {
+      "sha": "9c99f6a",
+      "parents": [
+        "edb9d4b"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "Apache 2.0, and the private-repo consequence written down",
+      "at": "2026-08-26T12:37:24+00:00"
+    },
+    {
+      "sha": "edb9d4b",
+      "parents": [
+        "0bffee2"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: gradient checkpointing, sized by what the GPU did rather than by theory",
+      "at": "2026-08-26T12:31:23+00:00"
+    },
+    {
+      "sha": "0bffee2",
+      "parents": [
+        "ed9f242"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix: two gaps the audit found, and the audit itself",
+      "at": "2026-08-26T12:18:30+00:00"
+    },
+    {
+      "sha": "ed9f242",
+      "parents": [
+        "69672db"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore: do not ignore every png, only the playwright scratch",
+      "at": "2026-08-26T12:05:17+00:00"
+    },
+    {
+      "sha": "69672db",
+      "parents": [
+        "748d89e"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(dashboard): the orchestrator address was baked into the build",
+      "at": "2026-08-26T12:05:05+00:00"
+    },
+    {
+      "sha": "748d89e",
+      "parents": [
+        "07a2acd"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: contributor scaffolding, and a README status that matches reality",
+      "at": "2026-08-26T12:00:11+00:00"
+    },
+    {
+      "sha": "07a2acd",
+      "parents": [
+        "9d17c96"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: the three-node run",
+      "at": "2026-08-26T11:40:19+00:00"
+    },
+    {
+      "sha": "9d17c96",
+      "parents": [
+        "707a2a0"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(topology): reachability decides the pipeline, not tier and not bandwidth",
+      "at": "2026-08-26T11:39:41+00:00"
+    },
+    {
+      "sha": "707a2a0",
+      "parents": [
+        "0ff64b5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs: the two-stage run, and where it stopped",
+      "at": "2026-08-26T11:17:27+00:00"
+    },
+    {
+      "sha": "0ff64b5",
+      "parents": [
+        "1ca82ca"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(planner): size a job by what training costs, not what the weights weigh",
+      "at": "2026-08-26T11:16:56+00:00"
+    },
+    {
+      "sha": "1ca82ca",
+      "parents": [
+        "6a192c5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(topology): the ends were charged for a vocabulary the weighting never saw",
+      "at": "2026-08-26T10:28:18+00:00"
+    },
+    {
+      "sha": "6a192c5",
+      "parents": [
+        "f44f8db"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: the real trainer runs against the real orchestrator, on real GPUs",
+      "at": "2026-08-25T17:14:07+00:00"
+    },
+    {
+      "sha": "f44f8db",
+      "parents": [
+        "a326185"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(topology): the pipeline depth floor forced deeper pipelines than D6 wants",
+      "at": "2026-08-25T16:13:02+00:00"
+    },
+    {
+      "sha": "a326185",
+      "parents": [
+        "57e9081"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "spike8: Blackwell measured, and the tolerance holds across architectures",
+      "at": "2026-08-25T15:32:26+00:00"
+    },
+    {
+      "sha": "57e9081",
+      "parents": [
+        "da54198"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(worker): pick the PyTorch wheel by the card, not by the driver",
+      "at": "2026-08-25T15:29:08+00:00"
+    },
+    {
+      "sha": "da54198",
+      "parents": [
+        "5b5a6e5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "spike8: a GPU disagrees with a CPU 144x more than two CPUs disagree",
+      "at": "2026-08-25T15:02:55+00:00"
+    },
+    {
+      "sha": "5b5a6e5",
+      "parents": [
+        "6b94190"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "spike7: MoE needs no expert parallelism, because LoRA never touches an expert",
+      "at": "2026-08-25T14:51:37+00:00"
+    },
+    {
+      "sha": "6b94190",
+      "parents": [
+        "7026cc2"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(install): the published release is unreachable, and a 404 was being piped into sh",
+      "at": "2026-08-25T14:46:30+00:00"
+    },
+    {
+      "sha": "7026cc2",
+      "parents": [
+        "870d6f5"
+      ],
+      "refs": [
+        "tag:v0.1.0"
+      ],
+      "author": "ToniBirat7",
+      "subject": "feat(dispatcher): a closed laptop lid costs steps, not the run",
+      "at": "2026-08-25T14:03:10+00:00"
+    },
+    {
+      "sha": "870d6f5",
+      "parents": [
+        "ee87f2a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix: the default precision could not run on any worker, and release.sh found nothing",
+      "at": "2026-08-25T13:36:01+00:00"
+    },
+    {
+      "sha": "ee87f2a",
+      "parents": [
+        "4bd81e2"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: a job produces a model, and a laptop can install the worker",
+      "at": "2026-08-25T13:02:36+00:00"
+    },
+    {
+      "sha": "4bd81e2",
+      "parents": [
+        "6746eea"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(dashboard): rebuild the frontend on a design system of its own",
+      "at": "2026-08-25T12:02:50+00:00"
+    },
+    {
+      "sha": "6746eea",
+      "parents": [
+        "a4f9c42"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(orchestrator): jobs that outlive a restart, a loop that watches them, and D14 credits",
+      "at": "2026-08-25T11:47:29+00:00"
+    },
+    {
+      "sha": "a4f9c42",
+      "parents": [
+        "6239ff5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(dashboard): the orchestrator surface, and three bugs it found",
+      "at": "2026-08-25T11:16:10+00:00"
+    },
+    {
+      "sha": "6239ff5",
+      "parents": [
+        "98c87e3"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(orchestrator): a job reports what it is actually doing",
+      "at": "2026-08-25T10:54:02+00:00"
+    },
+    {
+      "sha": "98c87e3",
+      "parents": [
+        "ad72528"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat: a 1.7B model trained across two laptops, bit-identical to one",
+      "at": "2026-08-24T17:54:19+00:00"
+    },
+    {
+      "sha": "ad72528",
+      "parents": [
+        "37ad9d9"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "docs(models): what actually fits at each precision, measured",
+      "at": "2026-08-24T17:33:05+00:00"
+    },
+    {
+      "sha": "37ad9d9",
+      "parents": [
+        "782bd7a"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "fix(worker): the trainer honours the dtype the job was planned at",
+      "at": "2026-08-24T17:23:27+00:00"
+    },
+    {
+      "sha": "782bd7a",
+      "parents": [
+        "b738e9c"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(worker): a real trainer, and per-link topology for pipelines deeper than two",
+      "at": "2026-08-24T17:05:05+00:00"
+    },
+    {
+      "sha": "b738e9c",
+      "parents": [
+        "67182d5"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "feat(worker): dscp-worker joins an orchestrator and takes work",
+      "at": "2026-08-24T16:46:43+00:00"
+    },
+    {
+      "sha": "67182d5",
+      "parents": [
+        "dd24f29"
+      ],
+      "refs": [],
+      "author": "ToniBirat7",
+      "subject": "chore: clear the root, and stop two files from drifting apart again",
+      "at": "2026-08-24T16:23:19+00:00"
+    },
+    {
+      "sha": "dd24f29",
+      "parents": [
+        "7f3ff82"
+      ],
+      "refs": [],
       "author": "ToniBirat7",
       "subject": "docs: an index that maps the set, and tests that keep it honest",
       "at": "2026-08-24T16:04:15+00:00"
@@ -576,566 +1138,6 @@
       "author": "ToniBirat7",
       "subject": "feat(spike6): the distributed run reproduces the baseline exactly, on CPU",
       "at": "2026-08-24T13:14:28+00:00"
-    },
-    {
-      "sha": "a96283d",
-      "parents": [
-        "45001b3"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(net): one wire format for the data plane, bounded and tested",
-      "at": "2026-08-24T13:10:00+00:00"
-    },
-    {
-      "sha": "45001b3",
-      "parents": [
-        "db830ac"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(spikes): add Spike 6 distributed LoRA script and bootstrap fix",
-      "at": "2026-08-24T12:48:11+00:00"
-    },
-    {
-      "sha": "db830ac",
-      "parents": [
-        "e1bbb89"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(spike5): the plan holds against real weights, 19/19 on GPU",
-      "at": "2026-08-21T16:19:56+00:00"
-    },
-    {
-      "sha": "e1bbb89",
-      "parents": [
-        "7600a0d"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore: bring scripts/ under lint, restore the rm -rf guard",
-      "at": "2026-08-21T16:00:30+00:00"
-    },
-    {
-      "sha": "7600a0d",
-      "parents": [
-        "771956b"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(models): the stage boundary contract as a module",
-      "at": "2026-08-21T16:00:23+00:00"
-    },
-    {
-      "sha": "771956b",
-      "parents": [
-        "ece60a6"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(worker): provision a CUDA runtime, not a CPU one",
-      "at": "2026-08-21T16:00:12+00:00"
-    },
-    {
-      "sha": "ece60a6",
-      "parents": [
-        "72d037f"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(models): config profiler feeding the topology solver",
-      "at": "2026-08-21T15:31:29+00:00"
-    },
-    {
-      "sha": "72d037f",
-      "parents": [
-        "ca296fb"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(scheduler): Halda-style G x P topology solver",
-      "at": "2026-08-21T15:19:08+00:00"
-    },
-    {
-      "sha": "ca296fb",
-      "parents": [
-        "cedba38"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(spike4): hybrid topology converges; all four blocking spikes now pass",
-      "at": "2026-08-21T14:47:17+00:00"
-    },
-    {
-      "sha": "cedba38",
-      "parents": [
-        "bbd14ff"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(spike3): record results; revise D4 provisioning",
-      "at": "2026-08-21T13:20:15+00:00"
-    },
-    {
-      "sha": "bbd14ff",
-      "parents": [
-        "17447dd"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(spike3): Rust supervisor + embedded PyTorch runtime",
-      "at": "2026-08-21T13:17:13+00:00"
-    },
-    {
-      "sha": "17447dd",
-      "parents": [
-        "a5a4452"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(spike2b): boundary autograd over Wi-Fi; revises D14 verification",
-      "at": "2026-08-21T12:58:08+00:00"
-    },
-    {
-      "sha": "a5a4452",
-      "parents": [
-        "1171f08"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(spike2): autograd survives a process boundary, bit-exactly",
-      "at": "2026-08-21T12:43:33+00:00"
-    },
-    {
-      "sha": "1171f08",
-      "parents": [
-        "44c41fd"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(spike1): record measured Wi-Fi results; revise D6",
-      "at": "2026-08-21T12:21:09+00:00"
-    },
-    {
-      "sha": "44c41fd",
-      "parents": [
-        "08815e0"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "fix(spike1): stop the script asserting AP isolation on any timeout",
-      "at": "2026-08-21T11:57:39+00:00"
-    },
-    {
-      "sha": "08815e0",
-      "parents": [
-        "d2d9e4c"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat(spike1): network reality check tooling and runbook",
-      "at": "2026-08-21T11:51:12+00:00"
-    },
-    {
-      "sha": "d2d9e4c",
-      "parents": [
-        "cae6d38"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: scope model architecture support (D19 + MODEL_SUPPORT.md)",
-      "at": "2026-08-21T11:24:51+00:00"
-    },
-    {
-      "sha": "cae6d38",
-      "parents": [
-        "335531a"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore: remove artifacts from the pre-pivot direction",
-      "at": "2026-08-21T09:59:53+00:00"
-    },
-    {
-      "sha": "335531a",
-      "parents": [
-        "6ed08fc"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: fix stale CLAUDE.md header (Nvidia-first per D3, correct entry point)",
-      "at": "2026-08-20T17:42:02+00:00"
-    },
-    {
-      "sha": "6ed08fc",
-      "parents": [
-        "058196e"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: rewrite ARCHITECTURE and README against D1-D18",
-      "at": "2026-08-20T17:41:51+00:00"
-    },
-    {
-      "sha": "058196e",
-      "parents": [
-        "7262aed"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: capture closed-network requirements; add D11-D16",
-      "at": "2026-08-20T17:31:04+00:00"
-    },
-    {
-      "sha": "7262aed",
-      "parents": [
-        "c732a85"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: lock the 10 direction decisions for the training pivot",
-      "at": "2026-08-20T16:29:05+00:00"
-    },
-    {
-      "sha": "c732a85",
-      "parents": [
-        "9507287"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: research pass for the training pivot; corrects three plan assumptions",
-      "at": "2026-08-20T16:22:57+00:00"
-    },
-    {
-      "sha": "9507287",
-      "parents": [
-        "38137de"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: pivot to native worker + Python orchestrator",
-      "at": "2026-08-20T16:08:20+00:00"
-    },
-    {
-      "sha": "38137de",
-      "parents": [
-        "e164f86"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: consolidate the two reality-check docs into one",
-      "at": "2026-08-20T15:44:17+00:00"
-    },
-    {
-      "sha": "e164f86",
-      "parents": [
-        "684e1be"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: client distribution strategy for the shared-GPU worker",
-      "at": "2026-08-20T15:43:10+00:00"
-    },
-    {
-      "sha": "684e1be",
-      "parents": [
-        "3678890"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: feasibility reality check for the shared-GPU premise",
-      "at": "2026-08-20T15:24:51+00:00"
-    },
-    {
-      "sha": "3678890",
-      "parents": [
-        "6599502"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs: add feasibility reality check for the shared-GPU premise",
-      "at": "2026-08-20T13:54:39+00:00"
-    },
-    {
-      "sha": "6599502",
-      "parents": [
-        "b7fa982",
-        "db322c1"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge dashboard-ux domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "b7fa982",
-      "parents": [
-        "8e3a22d",
-        "f708149"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge incentive-design domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "8e3a22d",
-      "parents": [
-        "2b59adf",
-        "0b3d152"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge security-model domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "2b59adf",
-      "parents": [
-        "8eb2e66",
-        "4041345"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge fault-tolerance domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "8eb2e66",
-      "parents": [
-        "1d260f7",
-        "a12cc47"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge tensor-transport domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "1d260f7",
-      "parents": [
-        "d5282ef",
-        "56bcd85"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge quantization domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "d5282ef",
-      "parents": [
-        "113235d",
-        "00fb80e"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge p2p-networking domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "113235d",
-      "parents": [
-        "fe59740",
-        "45c5e69"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge hardware-benchmarks domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "fe59740",
-      "parents": [
-        "ea6931c",
-        "8a41913"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge pipeline-parallelism domain wiki into master",
-      "at": "2026-08-19T17:53:43+00:00"
-    },
-    {
-      "sha": "ea6931c",
-      "parents": [
-        "86ad7f0",
-        "4416278"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "research: merge prior-art domain wiki into master",
-      "at": "2026-08-19T17:53:37+00:00"
-    },
-    {
-      "sha": "86ad7f0",
-      "parents": [
-        "93ab3e0"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "docs(wiki): consolidate 10 domain wikis into the master wiki",
-      "at": "2026-08-19T17:53:29+00:00"
-    },
-    {
-      "sha": "93ab3e0",
-      "parents": [
-        "2808958"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "fix(api): secure /node/stop, unify history schema, unblock 2-node peering",
-      "at": "2026-08-19T17:53:23+00:00"
-    },
-    {
-      "sha": "2808958",
-      "parents": [
-        "ff9ac81"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "fix(fault): a fast-failing replica no longer aborts the redundancy race",
-      "at": "2026-08-19T17:53:10+00:00"
-    },
-    {
-      "sha": "ff9ac81",
-      "parents": [
-        "c47482a"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): commit tracked .pulse/ project state",
-      "at": "2026-08-19T17:36:04+00:00"
-    },
-    {
-      "sha": "c47482a",
-      "parents": [
-        "5b23181"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore: regenerate uv.lock (drop deprecated [package.dev-dependencies] section)",
-      "at": "2026-08-19T17:36:04+00:00"
-    },
-    {
-      "sha": "5b23181",
-      "parents": [
-        "e1a301e"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore: remove GitHub Actions CI workflow",
-      "at": "2026-08-19T17:35:57+00:00"
-    },
-    {
-      "sha": "e1a301e",
-      "parents": [
-        "dd33e94"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "latest push",
-      "at": "2026-08-19T11:12:24+00:00"
-    },
-    {
-      "sha": "dd33e94",
-      "parents": [
-        "ea94192"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat: GET /network/summary adds caller_count + model_count (Sprint 428)",
-      "at": "2026-06-25T10:51:32+00:00"
-    },
-    {
-      "sha": "ea94192",
-      "parents": [
-        "a22ebd5"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore: add CURRENT_CONTEXT.md + gitignore .context-claude",
-      "at": "2026-06-25T05:19:37+00:00"
-    },
-    {
-      "sha": "a22ebd5",
-      "parents": [
-        "ba724e7"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): commit tracked .pulse/ project state",
-      "at": "2026-06-22T04:15:03+00:00"
-    },
-    {
-      "sha": "ba724e7",
-      "parents": [
-        "0896b6c"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): commit tracked .pulse/ project state",
-      "at": "2026-06-22T04:14:48+00:00"
-    },
-    {
-      "sha": "0896b6c",
-      "parents": [
-        "0556ab0"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): commit tracked .pulse/ project state",
-      "at": "2026-06-21T02:19:45+00:00"
-    },
-    {
-      "sha": "0556ab0",
-      "parents": [
-        "d56dfb5"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "chore(pulse): commit tracked .pulse/ project state",
-      "at": "2026-06-20T05:46:14+00:00"
-    },
-    {
-      "sha": "d56dfb5",
-      "parents": [
-        "9b182d3"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat: model_count+caller_count+spot_check_count on GET /diagnostics (Sprint 427)",
-      "at": "2026-06-17T14:50:26+00:00"
-    },
-    {
-      "sha": "9b182d3",
-      "parents": [
-        "2c2a19c"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat: model_count+caller_count on summary endpoints (Sprint 426)",
-      "at": "2026-06-17T14:48:32+00:00"
-    },
-    {
-      "sha": "2c2a19c",
-      "parents": [
-        "e5632b9"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat: model_count+caller_count on /inference/stats; model_count+recent_total_latency_ms on /shard/stats (Sprint 425)",
-      "at": "2026-06-17T14:46:33+00:00"
-    },
-    {
-      "sha": "e5632b9",
-      "parents": [
-        "bd53ef2"
-      ],
-      "refs": [],
-      "author": "ToniBirat7",
-      "subject": "feat: total_count on by-hour endpoints + total_latency_ms on stats/by-status rows (Sprint 424)",
-      "at": "2026-06-17T14:43:31+00:00"
     }
   ],
   "pipeline": {
@@ -1733,7 +1735,7 @@
       },
       {
         "id": "peer-scoring",
-        "title": "Peer Scoring (VRAM \u00d7 reliability \u00d7 latency)",
+        "title": "Peer Scoring (VRAM × reliability × latency)",
         "type": "concept",
         "tags": [
           "routing",

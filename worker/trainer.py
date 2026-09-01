@@ -760,8 +760,8 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
         )
     windows = list(pack(documents, width=seq + 1, eos=eos, masks=masks))
     train, held = split_holdout(windows, spec.holdout, spec.seed)
-    # This group's share. With one group that is everything, which is the case
-    # today: nothing all-reduces yet, so a second group is redundant work (#12).
+    # This group's share. With one group that is everything; with more, the
+    # slices are disjoint and only come back together at the outer sync (#31).
     train = shard(train, args.group_id, args.groups)
     train = [train[i] for i in order(len(train), spec.seed)]
 
@@ -943,6 +943,96 @@ def _write_adapter(
     except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
         emit(event="adapter_failed", job_id=args.job_id, stage=args.stage_idx,
              error=f"{type(exc).__name__}: {exc}")
+
+
+def _sync_due(args: Any, step: int) -> bool:
+    """Whether this step ends with a DiLoCo outer sync (#31).
+
+    From the **relative** step and from arguments alone, exactly as `_eval_due`
+    is and for a sharper version of the same reason. Evaluation out of lockstep
+    deadlocks a pipeline; a sync out of lockstep silently averages one group at
+    step 40 against another at step 60, and the result converges - just to
+    something nobody chose. There is no message here for the stages to disagree
+    about.
+
+    The last step never syncs. The weights are uploaded as the artefact at that
+    point anyway, and an outer step whose result nothing will train from is a
+    barrier every stage waits at for nothing.
+    """
+    if args.sync_every <= 0 or args.groups <= 1:
+        return False
+    if step + 1 >= args.steps:
+        return False
+    return (step + 1) % args.sync_every == 0
+
+
+def _sync_paths(args: Any, outer_step: int) -> tuple[Path, Path]:
+    """Where this stage puts its weights, and where it waits for the answer.
+
+    Beside the adapter, because that directory already exists and is already the
+    one the supervisor writes into.
+    """
+    out = Path(args.adapter_out or f"sync-{args.job_id}.safetensors")
+    stem = out.stem
+    return (
+        out.with_name(f"{stem}.sync-{outer_step}{out.suffix}"),
+        out.with_name(f"{stem}.global-{outer_step}{out.suffix}"),
+    )
+
+
+def outer_sync(args: Any, model: Any, opt: Any, outer_step: int) -> bool:
+    """Hand this group's weights to the pool and take back the average.
+
+    Returns whether the sync completed. A `False` is not fatal: the group keeps
+    its own weights and trains on, which is worse than syncing and much better
+    than stopping a job because one other group is slow.
+
+    The supervisor does the network half, as D4 requires - Rust owns anything
+    facing the network, and these weights arrive from other people's machines.
+    This is the same shape as the resume path: the supervisor fetches, writes a
+    file, and the trainer loads it.
+    """
+    mine, theirs = _sync_paths(args, outer_step)
+    try:
+        count, size = save_adapter(model, mine, args.model_dir)
+    except Exception as exc:  # noqa: BLE001 - a failed sync must not fail the run
+        emit(event="sync_failed", job_id=args.job_id, stage=args.stage_idx,
+             outer_step=outer_step, error=f"{type(exc).__name__}: {exc}")
+        return False
+
+    emit(event="sync", job_id=args.job_id, stage=args.stage_idx,
+         outer_step=outer_step, path=str(mine), want=str(theirs),
+         tensors=count, bytes=size, layers=[args.layer_start, args.layer_end])
+
+    # The supervisor writes `theirs` by rename, so it appears whole or not at
+    # all - a half-written file read here would load as garbage weights into
+    # every group at once.
+    deadline = time.monotonic() + args.sync_timeout
+    while not theirs.exists():
+        if time.monotonic() > deadline:
+            emit(event="sync_failed", job_id=args.job_id, stage=args.stage_idx,
+                 outer_step=outer_step,
+                 error=f"no global weights within {args.sync_timeout:.0f}s")
+            note(f"  outer sync {outer_step} timed out; continuing on this "
+                 f"group's own weights")
+            return False
+        time.sleep(0.25)
+
+    loaded = load_adapter(model, theirs)
+    # DiLoCo replaces the weights, so Adam's moments are now moments for
+    # parameters that no longer exist. Spike 4 found this: keeping them applies
+    # a velocity measured against the pre-sync trajectory to weights that just
+    # jumped, and the first steps after every sync are then in a direction
+    # nothing computed. Resetting costs one warm-up step per interval.
+    opt.state.clear()
+    emit(event="synced", job_id=args.job_id, stage=args.stage_idx,
+         outer_step=outer_step, tensors=loaded)
+    # Neither file is needed again, and an interval's worth of adapters per
+    # stage adds up on a laptop D15 is trying to keep clear.
+    for path in (mine, theirs):
+        with contextlib.suppress(OSError):
+            path.unlink()
+    return True
 
 
 def _eval_due(args, step: int) -> bool:
@@ -1253,6 +1343,13 @@ def train(args, device: torch.device) -> int:
         if args.checkpoint_every and (step + 1) % args.checkpoint_every == 0:
             _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
 
+        # DiLoCo (#31). After the checkpoint, so a stage that dies waiting at
+        # the barrier still leaves the step it reached recoverable - the sync
+        # is the longest a stage is ever deliberately idle, and it would be a
+        # poor moment to have nothing on disk.
+        if _sync_due(args, step):
+            outer_sync(args, model, opt, step // args.sync_every)
+
     wall = time.perf_counter() - t0
 
     # Flush before counting. The writer runs on its own thread, so reading the
@@ -1382,6 +1479,18 @@ def main() -> int:
     ap.add_argument("--group-id", type=int, default=0,
                     help="this stage's data-parallel group, which decides its shard")
     ap.add_argument("--groups", type=int, default=1)
+    ap.add_argument("--sync-every", type=int, default=0, metavar="N",
+                    help="DiLoCo outer sync every N steps (#31). 0 disables it, "
+                         "and one group has nothing to average against. Every "
+                         "stage of every group must agree, so this comes from "
+                         "the job: a stage syncing on different steps from its "
+                         "peers averages them at a point nobody chose.")
+    ap.add_argument("--sync-timeout", type=float, default=600.0, metavar="S",
+                    help="how long to wait at an outer sync before carrying on "
+                         "with this group's own weights. Longer than the "
+                         "orchestrator's own deadline for the slowest group, so "
+                         "that a step which does close is not abandoned here "
+                         "moments before its answer arrives.")
     ap.add_argument("--start-step", type=int, default=0,
                     help="the step this run resumes at, so the loss curve continues")
     args = ap.parse_args()

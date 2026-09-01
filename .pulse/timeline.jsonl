@@ -511,3 +511,29 @@
 {"id": "commit:cae6d38", "type": "commit", "at": "2026-08-21T09:59:53+00:00", "summary": "chore: remove artifacts from the pre-pivot direction"}
 {"id": "commit:335531a", "type": "commit", "at": "2026-08-20T17:42:02+00:00", "summary": "docs: fix stale CLAUDE.md header (Nvidia-first per D3, correct entry point)"}
 {"id": "commit:6ed08fc", "type": "commit", "at": "2026-08-20T17:41:51+00:00", "summary": "docs: rewrite ARCHITECTURE and README against D1-D18"}
+{"id": "commit:0cc552f", "type": "commit", "at": "2026-08-31T17:49:32+00:00", "summary": "feat(models): a worker fetches its own weights, resumably and under a cap"}
+{"id": "commit:8e30808", "type": "commit", "at": "2026-08-31T17:24:48+00:00", "summary": "feat(security): the pool has credentials, on both planes"}
+{"id": "commit:4535b4a", "type": "commit", "at": "2026-08-31T16:59:27+00:00", "summary": "feat(planner): a G>1 job produces an adapter, and says what it wasted"}
+{"id": "commit:fe7d5a4", "type": "commit", "at": "2026-08-31T16:40:47+00:00", "summary": "chore: delete the orphans, name both credit systems, give the CLI a training path"}
+{"id": "commit:9f226be", "type": "commit", "at": "2026-08-31T16:29:47+00:00", "summary": "feat(trainer): selective recomputation and a chunked head, both measured"}
+{"id": "commit:730748a", "type": "commit", "at": "2026-08-31T16:00:41+00:00", "summary": "fix(profiler): refit the memory model on a live GPU, and correct three errors"}
+{"id": "commit:5e3f9b4", "type": "commit", "at": "2026-08-31T15:04:15+00:00", "summary": "fix(resume): continue the corpus where it stopped, with Adam's moments"}
+{"id": "commit:183d6a5", "type": "commit", "at": "2026-08-31T14:49:24+00:00", "summary": "feat(eval): score the held-out set, and draw it beside the training curve"}
+{"id": "commit:4836442", "type": "commit", "at": "2026-08-31T13:30:17+00:00", "summary": "feat(data): a job trains on a real corpus instead of three sentences"}
+{"id": "commit:04f9481", "type": "commit", "at": "2026-08-31T12:43:17+00:00", "summary": "feat: labels travel with the activation, and privacy is a thing the pool enforces"}
+{"id": "commit:5d19c34", "type": "commit", "at": "2026-08-31T12:24:49+00:00", "summary": "feat(trainer): pin the attention kernel the memory model was fitted to"}
+{"id": "commit:4987590", "type": "commit", "at": "2026-08-31T11:39:22+00:00", "summary": "feat(models): the supported list is checked, and adapters go on every linear"}
+{"id": "commit:6f5aea9", "type": "commit", "at": "2026-08-31T10:55:17+00:00", "summary": "docs: the four decisions are made, and D12 is amended"}
+{"id": "commit:22d5093", "type": "commit", "at": "2026-08-31T10:35:39+00:00", "summary": "docs: what is next, and the four decisions that block it"}
+{"id": "commit:db6cc2f", "type": "commit", "at": "2026-08-31T10:19:47+00:00", "summary": "feat: a corrupt frame is refused, the state has a lock, and the trainer has tests"}
+{"id": "commit:444ce0e", "type": "commit", "at": "2026-08-26T17:36:24+00:00", "summary": "feat(obs): the training path says what it did, and health can fail"}
+{"id": "commit:6472327", "type": "commit", "at": "2026-08-26T16:57:49+00:00", "summary": "feat: a job can be cancelled, and the stop reaches a stage that is training"}
+{"id": "commit:ffd517a", "type": "commit", "at": "2026-08-26T16:40:18+00:00", "summary": "fix(dispatch): a job was failed for loading its model, and pin what the pool runs"}
+{"id": "commit:c18a400", "type": "commit", "at": "2026-08-26T16:33:41+00:00", "summary": "ops: deploy the three pieces together, and bring the pool up in one command"}
+{"id": "commit:76316ea", "type": "commit", "at": "2026-08-26T15:06:12+00:00", "summary": "fix: ask a trainer to stop before killing it, and never fall back to CPU quietly"}
+{"id": "commit:5f69417", "type": "commit", "at": "2026-08-26T14:56:15+00:00", "summary": "fix: recovery fires on a reported error, and a trainer that will not leave is killed"}
+{"id": "commit:03d2ba0", "type": "commit", "at": "2026-08-26T14:38:13+00:00", "summary": "fix: the process docker actually runs never started the orchestrator"}
+{"id": "commit:818bef5", "type": "commit", "at": "2026-08-26T12:53:30+00:00", "summary": "feat(worker): the agent stays up across jobs, and there are units to keep it up"}
+{"id": "commit:25e2ec8", "type": "commit", "at": "2026-08-26T12:50:33+00:00", "summary": "fix(dispatch): a restored job was failed before its machines could re-register"}
+{"id": "commit:9c99f6a", "type": "commit", "at": "2026-08-26T12:37:24+00:00", "summary": "Apache 2.0, and the private-repo consequence written down"}
+{"id": "milestone:tag:v0.1.0:done", "type": "milestone", "at": "2026-08-25T14:03:10+00:00", "summary": "Milestone: v0.1.0 — feat(dispatcher): a closed laptop lid costs steps, not the run"}

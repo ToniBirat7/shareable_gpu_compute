@@ -76,9 +76,33 @@ from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
 
-# The paper's values, and Spike 4's. Exposed as constants rather than buried so
-# that a future sweep changes one place and the docstring above stays true.
-OUTER_MOMENTUM = 0.9
+# The outer optimiser, measured rather than adopted.
+#
+# The paper uses momentum 0.9, and Spike 10 says that is wrong for us. On a
+# data-limited problem the degradation is monotonic in the momentum - 0.0 gives
+# 0.0876 held-out, 0.3 gives 0.0882, 0.6 gives 0.1141, 0.9 gives 0.1811 - and
+# plain averaging won at every sync interval (5, 10, 20, 40) and at every run
+# length tried, including 400 outer steps. So this is not the "too few outer
+# steps for momentum to warm up" story it first looked like.
+#
+# The likely reason, and it is a property of the workload rather than of the
+# algorithm: with a small corpus the groups converge to *different* optima, so
+# the pseudo-gradient is dominated by disagreement between them rather than by
+# consistent progress in one direction. Momentum accumulates that disagreement
+# and overshoots. DiLoCo was measured on LLM pre-training, where data is
+# effectively unlimited, nothing overfits, and the pseudo-gradient really does
+# point the same way for hundreds of outer steps. Fine-tuning a LoRA on a
+# student's dataset is the opposite regime.
+#
+# **The evidence is one synthetic problem.** It is a rank-4 linear map, not a
+# language model, and the mechanism above is an explanation rather than a
+# measurement. A real multi-GPU run should check it; until then the conservative
+# choice is the one that measured better rather than the one that is published.
+#
+# At momentum 0 this is exactly plain averaging: `m = D`, and
+# `0.7 * D + 0.3 * D` is `D`, so the update lands on the groups' mean. The
+# Nesterov machinery stays because turning it back on is then one constant.
+OUTER_MOMENTUM = 0.0
 OUTER_NESTEROV = 0.7
 OUTER_GRADIENT = 0.3
 
