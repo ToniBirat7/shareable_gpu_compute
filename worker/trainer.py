@@ -733,6 +733,13 @@ def _to_tensors(windows: list[Any]) -> tuple[torch.Tensor, torch.Tensor]:
     return ids[:, :-1].contiguous(), labels[:, 1:].contiguous()
 
 
+# How many held-out windows to materialise. Evaluation reads a fixed sample
+# rather than the whole held-out set: at D21's scale 5% of a 9.7M-window corpus
+# is half a million windows, and scoring all of them every `eval_every` steps
+# would cost more than the training it is measuring.
+EVAL_WINDOWS = 256
+
+
 def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: int):
     """The batches this job trains on, from its dataset. First stage only.
 
@@ -741,44 +748,130 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     property of the corpus and not of the run: two runs that disagree about which
     examples were held out cannot be compared, which is the only thing a held-out
     number is for.
+
+    ## What this used to do, and why it could not stay
+
+    It tokenised the corpus, packed it, split it, sharded it and shuffled it, all
+    resident, **on every run and every resume**. At D21's first workload that is
+    322 GB of Python objects (measured at 16.1 bytes per token) and several
+    minutes of tokenisation, repeated per restart, for a pre-training run that
+    restarts often. `prepare()` now does it once into a file and `Corpus` reads
+    windows out of it at 0.18 bytes per token.
+
+    ## And why the sharding had to change, not just the storage
+
+    `shard(train, group_id, groups)` took `windows[g::G]`, which makes the
+    window-to-group mapping a function of `G`. D17 admits a new data-parallel
+    group at an outer-sync boundary, and when `G` changed every group's slice
+    became a *different set of windows*: measured, a job that trained 100 steps at
+    `G=2` and then admitted a third group re-served 379 windows it had already
+    trained and skipped 45 it had never seen, silently.
+
+    Now a stage is handed a contiguous **span of positions** in a global order
+    that is a pure function of `(window count, seed, epoch)` and takes no group
+    count at all. Changing `G` re-slices the same order instead of producing a
+    different one, so a position means the same window whatever `G` is, the union
+    of the spans is always the whole corpus, and no window is ever in two spans.
     """
     from transformers import AutoTokenizer
 
-    from daemon.data.corpus import batches, order, pack, shard, split_holdout
-    from daemon.data.source import DatasetSpec, tokenise
+    from daemon.data.corpus import IGNORE_INDEX, Window
+    from daemon.data.prepare import held_out, prepare
+    from daemon.data.schedule import permute
+    from daemon.data.source import DatasetSpec
+    from daemon.data.store import Corpus
 
+    width = seq + 1
     spec = DatasetSpec.from_json(json.loads(args.dataset))
     tok = AutoTokenizer.from_pretrained(model_dir)
-    documents, masks, counts = tokenise(spec, tok, Path(args.dataset_dir))
+    cache = Path(getattr(args, "corpus_dir", "") or Path(args.dataset_dir) / "corpora")
+    path, stats = prepare(spec, tok, Path(args.dataset_dir), cache, width)
 
-    eos = tok.eos_token_id
-    if eos is None:
+    corpus = Corpus(path)
+    total = corpus.windows(width)
+    if total == 0:
+        raise SystemExit(f"{path} holds no windows of {width} ids")
+
+    # This stage's span: a contiguous slice of the *global* order. Contiguous
+    # rather than strided because the order is already a permutation - striding a
+    # shuffled sequence buys nothing and reintroduces the dependence on `G`.
+    groups = max(1, int(args.groups))
+    gid = min(max(0, int(args.group_id)), groups - 1)
+    lo = total * gid // groups
+    hi = total * (gid + 1) // groups
+    width_of_span = hi - lo
+    if width_of_span <= 0:
         raise SystemExit(
-            f"{model_dir} has no eos_token_id, so documents cannot be separated. "
-            f"Packing without a separator teaches the model that documents run "
-            f"into each other."
+            f"group {gid} of {groups} gets no windows from a corpus of {total}; "
+            f"the corpus is smaller than the number of groups"
         )
-    windows = list(pack(documents, width=seq + 1, eos=eos, masks=masks))
-    train, held = split_holdout(windows, spec.holdout, spec.seed)
-    # This group's share. With one group that is everything; with more, the
-    # slices are disjoint and only come back together at the outer sync (#31).
-    train = shard(train, args.group_id, args.groups)
-    train = [train[i] for i in order(len(train), spec.seed)]
 
     # Where this run picks the corpus up. A resumed stage starts its loop at 0
-    # however far the job had got, so the position cannot come from the loop -
-    # it has to be baked into the batches. Without this a job recovered at step
-    # 400 retrains the first 400 steps' data, which is not a resume.
+    # however far the job had got, so the position cannot come from the loop - it
+    # has to be baked into the batches. Without this a job recovered at step 400
+    # retrains the first 400 steps' data, which is not a resume.
     offset = args.start_step * args.microbatches * batch
-    note(f"corpus: {counts['used']} documents -> {len(windows)} windows "
-         f"({len(train)} train for group {args.group_id}/{args.groups}, {len(held)} held out)"
-         + (f", resuming at window {offset % len(train)}" if offset else ""))
+
+    def window_at(k: int) -> Any:
+        """Window `k` of this stage's stream, counting from the resume offset.
+
+        Wrapping past the end of the span advances the epoch, so a second pass
+        over the same windows is in a different order rather than the same one.
+        """
+        step = offset + k
+        epoch, within = divmod(step, width_of_span)
+        wid = permute(lo + within, total, spec.seed, epoch)
+        ids, mask = corpus.window(wid, width)
+        labels = ids if mask is None else [
+            t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
+        ]
+        return Window(ids=tuple(ids), labels=tuple(labels)), wid
+
+    # Held-out windows are skipped rather than trained on.
+    packed: list[list[Any]] = []
+    k = 0
+    guard = count * batch * 4 + width_of_span
+    while len(packed) < count and k < guard:
+        row: list[Any] = []
+        while len(row) < batch and k < guard:
+            win, wid = window_at(k)
+            k += 1
+            if held_out(wid, spec.holdout, spec.seed):
+                continue
+            row.append(win)
+        if len(row) < batch:
+            break
+        packed.append(row)
+
+    # The held-out set is scanned over window *ids*, not taken out of the
+    # training stream. Taking it from the stream starves it: a run that wants
+    # four batches of two reads eight windows, and a fifth of eight is often
+    # none. Scanning ids from zero also means every group evaluates on the same
+    # windows, which is the only thing that makes their numbers comparable.
+    held: list[Any] = []
+    if spec.holdout:
+        want_held = min(EVAL_WINDOWS, max(1, total // 8))
+        for wid in range(total):
+            if len(held) >= want_held:
+                break
+            if not held_out(wid, spec.holdout, spec.seed):
+                continue
+            ids, mask = corpus.window(wid, width)
+            labels = ids if mask is None else [
+                t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
+            ]
+            held.append(Window(ids=tuple(ids), labels=tuple(labels)))
+
+    note(f"corpus: {stats['windows']} windows in {path.name} "
+         f"({width_of_span} for group {gid}/{groups}, positions [{lo}, {hi}))"
+         + (f", resuming at position {offset % width_of_span}" if offset else ""))
     emit(event="corpus", job_id=args.job_id, stage=args.stage_idx,
-         source=spec.source, format=spec.fmt, documents=counts["used"],
-         skipped=counts["skipped"], windows=len(windows),
-         train_windows=len(train), holdout_windows=len(held),
-         resume_offset=offset)
-    return batches(train, batch, count, offset=offset), held
+         source=spec.source, format=spec.fmt,
+         documents=stats.get("documents", -1), skipped=stats.get("skipped", -1),
+         windows=stats["windows"], tokens=stats["tokens"],
+         train_windows=width_of_span, holdout_windows=len(held),
+         span=[lo, hi], seed=spec.seed, resume_offset=offset, corpus=path.name)
+    return packed, held
 
 
 def fixed_batches(model_dir: Path, count: int, batch: int, seq: int):

@@ -130,6 +130,13 @@ def pack(
 def order(count: int, seed: int, epoch: int = 0) -> list[int]:
     """A deterministic permutation of `range(count)`.
 
+    **Superseded by `daemon.data.schedule.permute` (D21).** No production caller
+    remains. It is kept because `tests/unit/test_schedule.py` runs it against the
+    replacement to pin the failure the replacement removes, and a regression test
+    that reimplements the code it is testing proves nothing. Do not add callers:
+    this materialises the whole order, which at D21's first workload is ~0.4 GB
+    per worker to answer an O(1) question.
+
     Seeded from `(seed, epoch)` and nothing else, so a run that is resumed, or
     taken over by a replacement machine, reproduces the order the original had.
     `random.shuffle` reads global state and cannot promise that.
@@ -147,6 +154,12 @@ def split_holdout(windows: Sequence[Window], fraction: float, seed: int) -> tupl
     list[Window], list[Window]
 ]:
     """Divide into (train, held-out), by hash rather than by position.
+
+    **Superseded by `daemon.data.prepare.held_out` (D21).** Hashing contents means
+    reading every window to decide, which is a full pass over a 40 GB file, and it
+    has a failure the id-keyed version does not: two windows with identical ids
+    always land on the same side, so a repeated document cannot be split - and
+    repetition is exactly what a web corpus has. No production caller remains.
 
     By hash so the same window lands on the same side whatever else is in the
     corpus. Taking the last N% instead would move every example's assignment
@@ -175,6 +188,13 @@ def split_holdout(windows: Sequence[Window], fraction: float, seed: int) -> tupl
 
 def shard(windows: Sequence[Window], group_id: int, groups: int) -> list[Window]:
     """The slice of the corpus that data-parallel group `group_id` trains on.
+
+    **Superseded by contiguous spans over `schedule.permute` (D21), and unsafe.**
+    `windows[g::G]` makes the window-to-group mapping a function of `G`, so
+    admitting a data-parallel group - which D17 specifies - re-serves windows
+    already trained and skips windows never seen, silently. Measured: 379
+    re-served and 45 skipped going from `G=2` to `G=3`. No production caller
+    remains; `tests/unit/test_schedule.py` keeps it to pin exactly that.
 
     Every `groups`-th window, offset by the group. By position rather than by
     assignment, so no message has to say which group got what and no two groups

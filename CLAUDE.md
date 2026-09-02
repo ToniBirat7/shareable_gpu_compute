@@ -64,6 +64,22 @@ and says which to read for which question. Not duplicated here so the two cannot
 - Pydantic models used as FastAPI body params must be module level.
 - `DSCP_LOAD_MODEL=0` skips GPU load in tests.
 
+## Data path (D21)
+The corpus is a file, not a list. `daemon/data/prepare.py` tokenises once into a cached
+`daemon/data/store.py` corpus keyed by a hash of (spec, tokeniser identity, vocab, width);
+`training_batches` opens it and reads windows by arithmetic. Measured 0.18 bytes/token resident
+against 16.1 for `list[Window]`.
+
+A stage gets a **contiguous span of positions** in a global order that is a pure function of
+`(window count, seed, epoch)` - `daemon/data/schedule.py:permute`, a Feistel network, never
+materialised. **There is no group count to pass it, and that is the point.** `corpus.shard()`'s
+`windows[g::G]` made the mapping a function of `G` and silently re-served 379 windows and skipped 45
+going from `G=2` to `G=3`; `order`, `shard` and `split_holdout` are superseded and kept only so
+`tests/unit/test_schedule.py` can pin that failure against the replacement. Do not add callers.
+
+Held-out windows are chosen by **window id**, not contents, so every group evaluates on the same
+ones. A content hash also cannot split a repeated document, and repetition is what a corpus has.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

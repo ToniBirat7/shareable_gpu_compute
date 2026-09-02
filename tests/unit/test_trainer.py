@@ -654,6 +654,116 @@ def test_each_group_gets_a_different_shard(tmp_path, monkeypatch):
     assert not (batches_for(0) & batches_for(1)), "both groups trained the same windows"
 
 
+def _corpus_args(tmp_path, **kw):
+    import json as _json
+
+    base = {
+        "dataset": _json.dumps({"source": "file:c.jsonl", "holdout": 0.0}),
+        "dataset_dir": str(tmp_path), "group_id": 0, "groups": 1,
+        "job_id": "J", "stage_idx": 0, "start_step": 0, "microbatches": 1,
+    }
+    base.update(kw)
+    return type("Args", (), base)()
+
+
+def test_a_resumed_stage_does_not_retrain_what_it_already_saw(tmp_path, monkeypatch):
+    """The whole point of baking the offset into the batches. A stage recovered
+    at step 4 must continue the stream, not restart it."""
+    import json as _json
+
+    (tmp_path / "c.jsonl").write_text(
+        "\n".join(_json.dumps({"text": f"doc {i} " * 40}) for i in range(80)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+    whole, _ = trainer.training_batches(
+        _corpus_args(tmp_path), tmp_path, count=8, batch=2, seq=16
+    )
+    resumed, _ = trainer.training_batches(
+        _corpus_args(tmp_path, start_step=4, microbatches=1),
+        tmp_path, count=4, batch=2, seq=16,
+    )
+    # Resuming at step 4 with 1 microbatch of 2 skips 8 windows = 4 batches.
+    assert [[w.ids for w in b] for b in resumed] == [
+        [w.ids for w in b] for b in whole[4:8]
+    ]
+
+
+def test_the_same_span_replays_to_the_same_windows(tmp_path, monkeypatch):
+    """Replayability is the precondition for a loss-spike rollback: what a stage
+    trained has to be recomputable after the stage is gone."""
+    import json as _json
+
+    (tmp_path / "c.jsonl").write_text(
+        "\n".join(_json.dumps({"text": f"doc {i} " * 40}) for i in range(60)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+    once, _ = trainer.training_batches(
+        _corpus_args(tmp_path), tmp_path, count=5, batch=2, seq=16
+    )
+    twice, _ = trainer.training_batches(
+        _corpus_args(tmp_path), tmp_path, count=5, batch=2, seq=16
+    )
+    assert [[w.ids for w in b] for b in once] == [[w.ids for w in b] for b in twice]
+
+
+def test_every_group_evaluates_on_the_same_held_out_windows(tmp_path, monkeypatch):
+    """Two groups reporting eval loss over different data are reporting two
+    different numbers, and the comparison between them means nothing."""
+    import json as _json
+
+    (tmp_path / "c.jsonl").write_text(
+        "\n".join(_json.dumps({"text": f"doc {i} " * 40}) for i in range(80)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+    spec = _json.dumps({"source": "file:c.jsonl", "holdout": 0.2})
+    a = trainer.training_batches(
+        _corpus_args(tmp_path, dataset=spec, group_id=0, groups=3),
+        tmp_path, count=2, batch=2, seq=16)[1]
+    b = trainer.training_batches(
+        _corpus_args(tmp_path, dataset=spec, group_id=2, groups=3),
+        tmp_path, count=2, batch=2, seq=16)[1]
+    assert a and [w.ids for w in a] == [w.ids for w in b]
+
+
+def test_no_group_trains_on_a_held_out_window(tmp_path, monkeypatch):
+    """A held-out set that leaks into training measures memorisation.
+
+    The corpus is deliberately non-repeating. With `"doc 3 " * 40` two *different*
+    windows have identical ids, so a content comparison cannot tell them apart and
+    the test fails against correct code - which is the mirror of why the holdout
+    is keyed on the window id and not on its contents.
+    """
+    import json as _json
+
+    words = (f"w{i}" for i in range(1_000_000))
+    (tmp_path / "c.jsonl").write_text(
+        "\n".join(
+            _json.dumps({"text": " ".join(next(words) for _ in range(60))})
+            for _ in range(80)
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+    spec = _json.dumps({"source": "file:c.jsonl", "holdout": 0.25})
+    packed, held = trainer.training_batches(
+        _corpus_args(tmp_path, dataset=spec), tmp_path, count=10, batch=2, seq=16)
+    trained = [w.ids for b in packed for w in b]
+    assert trained and held
+    assert len(set(trained)) == len(trained), "fixture is not distinct enough"
+    assert not (set(trained) & {w.ids for w in held})
+
+
 # ───────────────── evaluation, and agreeing on when ─────────────────
 
 
