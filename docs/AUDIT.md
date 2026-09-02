@@ -826,6 +826,93 @@ orchestrator judges them, so it cannot *decide* a verdict - but it can send
 wrong numbers. Tier 1 is the answer today, and a second opinion before a
 rejection sticks is the answer if that stops being enough.
 
+## 10m. D18's yield guards have a producer now (#35)
+
+**Done 2026-09-02.**
+
+`HeartbeatBody.yielded` reached `PhiDetector.YIELDED` and the dashboard rendered
+it, and the only caller of `heartbeat()` passed `None`.
+The front page promised *"guards: battery, thermal, gaming"* and shipped a field
+that was always null, so a student who installed this and opened a game got a
+stuttering game.
+`worker/src/guard.rs` is the producer.
+
+**Why it mattered more than the size of the gap suggests.**
+§16 already says churn is the design driver: enterprise desktop-grid
+availability intervals run under three hours on a weekday, so at twenty nodes
+somebody leaves roughly every nine minutes.
+A yield is a departure the pool is *warned about*, which is the difference
+between draining a stage and finding out two minutes later that one stopped
+answering.
+D13 keeps the two apart deliberately - a quiet node is suspected, a yielded node
+is known - and until now nothing ever put a node in the second state.
+
+**The four signals, and which of them is honest.**
+
+- **Battery** reads `/sys/class/power_supply`. Two file reads, no dependency.
+  A machine with no `Mains` supply is a desktop and the guard does not apply, so
+  a lab machine needs no configuration to opt out of a laptop's guard.
+- **Thermal** takes a threshold *and* the card's own throttle reasons. The
+  threshold alone is a magic number; the throttle reason alone fires only once
+  the throughput is already gone. `[N/A]` is not `Active` - an RTX 3060 on the
+  current driver reports `[N/A]` for `temperature.gpu.tlimit`, and reading a
+  missing counter as a firing one would yield that card permanently.
+- **Fullscreen**, D18's primary, over Hyprland and sway IPC and X11 `xprop`.
+  Hyprland's `fullscreen` field is `eFullscreenMode` from its own header:
+  `FSMODE_NONE = 0`, `FSMODE_MAXIMIZED`, `FSMODE_FULLSCREEN`. **Maximized is not
+  fullscreen.** A maximized editor is somebody working, and yielding for it
+  would take a lab machine out of the pool for a working day.
+- **Foreign GPU load**, D18's secondary, is the one with a real limit. D18's own
+  implementation correction records that `nvmlDeviceGetProcessUtilization`
+  returns `NVML_VALUE_NOT_AVAILABLE` under WDDM. It is worse than that:
+  `nvidia-smi pmon` on Linux reports `-` for the `sm` column of a *graphics*
+  process too, verified on this machine, so per-process attribution is missing
+  on the platform D18 assumed was fine. So it fires only while our own trainer
+  is not running, where attribution needs no per-process data at all. That is
+  the case that matters most anyway - it is what stops the orchestrator placing
+  a job on a machine whose GPU is already busy.
+
+**"No session" and "a session that will not answer" are different answers.**
+A headless lab machine has nothing to yield to, and that is `Some(false)`.
+A Wayland compositor whose IPC we do not speak is `None`, and `None` never fires
+a guard: Wayland deliberately does not let a client ask what is focused, and
+guessing would be worse than saying so. `doctor` prints which of the two this
+machine is, because the person installing it on a laptop is the only one who can
+do anything about it and that is the only moment they are looking.
+
+**The hysteresis is asymmetric, and that is the design.**
+Firing takes four seconds - D18 asks for "more than 3 consecutive seconds".
+Releasing takes a minute of continuous quiet.
+Yielding costs the pool one node for a while; un-yielding costs a model load,
+and a game alt-tabbed for five seconds is not a game that has finished.
+
+**A yield that only reports itself is the cosmetic version.**
+The guard thread holds the running trainer, so a guard firing mid-job sends the
+heartbeat *first* and then stops the trainer - told before acted on, so the
+stage that goes quiet a moment later is a known departure and not a suspected
+one, which is the difference between #32 replanning the group and D13 waiting
+out a phi threshold. While yielded the agent stops polling for work entirely,
+including for #33 spot-checks, which are GPU work too.
+
+**The reason travels with the yield.** `yielded` alone cannot tell a room of
+unplugged laptops from a rack that is overheating, and both are the same amber
+chip on the fleet page. `yield_reason` is free text, not an enum: it is
+displayed and never branched on, so a worker one release ahead can name a guard
+this orchestrator has not heard of instead of being rejected for it. It is
+cleared on release, because a machine taking work again that still says
+"battery" reads as one that is still on battery.
+
+**On both tiers, except fullscreen.** D18 is written about Tier 2, but battery and thermal are
+about the hardware and belong on a lab machine too. Fullscreen is not: Tier 1 is what D16 anchors
+and verifies on, and a student watching a video would take it out of the anchor set for the length
+of the video. `DSCP_GUARD_FULLSCREEN=1` enables it where a lab machine shares a desk, and `doctor`
+prints which way round this machine is.
+
+**Still open: Windows.** The release builds `x86_64-unknown-linux-gnu` only, so
+every probe here is Linux. D20 already settled that a Windows worker runs as a
+logon task precisely so it *can* see the foreground window; writing the
+`GetForegroundWindow` half waits for a Windows target to exist to run it on.
+
 ## 11. Dead weight
 
 **Cleared 2026-08-31 (#39).** `execution/checkpoint.py`, `execution/sandbox.py`,

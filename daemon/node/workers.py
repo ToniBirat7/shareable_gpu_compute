@@ -75,6 +75,11 @@ class WorkerView:
     health: NodeHealth
     phi: float
     seconds_since_heartbeat: float
+    # Which of D18's guards fired (#35). Empty unless health is YIELDED. The
+    # health alone says a machine stepped aside; a fleet page needs to say
+    # whether that is a room of unplugged laptops or a rack overheating, and
+    # those are the same `yielded`.
+    yield_reason: str = ""
 
     @property
     def dispatchable(self) -> bool:
@@ -132,12 +137,15 @@ class WorkerRegistry:
         log.debug("worker heartbeat", node_id=node_id, vram_free_gb=vram_free_gb)
 
     @guarded
-    def set_yielded(self, node_id: str, yielded: bool = True) -> None:
-        """D18's gaming guard fired, or released. Not a failure."""
+    def set_yielded(self, node_id: str, yielded: bool = True, reason: str = "") -> None:
+        """One of D18's guards fired, or released. Not a failure."""
         if node_id not in self._workers:
             raise KeyError(f"{node_id} has not registered")
-        self.detector.set_yielded(node_id, yielded)
-        log.info("worker yielded" if yielded else "worker released", node_id=node_id)
+        self.detector.set_yielded(node_id, yielded, reason)
+        log.info(
+            "worker yielded" if yielded else "worker released",
+            node_id=node_id, reason=reason or None,
+        )
 
     @guarded
     def drop(self, node_id: str) -> None:
@@ -157,6 +165,7 @@ class WorkerRegistry:
                 health=self.detector.status(node_id, now=t),
                 phi=self.detector.phi(node_id, now=t),
                 seconds_since_heartbeat=self.detector.seconds_since_heartbeat(node_id, t) or 0.0,
+                yield_reason=self.detector.yield_reason(node_id),
             )
             for node_id, report in self._workers.items()
         ]

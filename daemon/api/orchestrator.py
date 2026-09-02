@@ -140,6 +140,11 @@ class HeartbeatBody(BaseModel):
     vram_free_gb: float | None = None
     # PAUSE_YIELD and its release (D18). Told to us, never inferred from timing.
     yielded: bool | None = None
+    # Which guards fired: "battery", "thermal", "fullscreen", "gpu-busy", or
+    # several joined by commas (#35). Free text on purpose - it is displayed,
+    # never branched on, and a worker one release ahead must be able to name a
+    # guard this orchestrator has not heard of rather than be rejected for it.
+    yield_reason: str = Field(default="", max_length=120)
 
 
 class LinkBody(BaseModel):
@@ -291,7 +296,7 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
     auth.verify_worker(request, body.node_id)
     try:
         if body.yielded is not None:
-            _registry.set_yielded(body.node_id, body.yielded)
+            _registry.set_yielded(body.node_id, body.yielded, body.yield_reason)
         _registry.heartbeat(body.node_id, vram_free_gb=body.vram_free_gb)
     except KeyError as exc:
         # 409, not 404: the worker exists, it just has not told us what it is.
@@ -302,6 +307,7 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
     return {
         "node_id": body.node_id,
         "health": _registry.detector.status(body.node_id).value,
+        "yield_reason": _registry.detector.yield_reason(body.node_id),
     }
 
 
@@ -358,6 +364,10 @@ def list_workers() -> dict[str, Any]:
                 "host": v.report.host,
                 "port": v.report.port,
                 "health": v.health.value,
+                # Why it stepped aside, when it did. The issue this closes asks
+                # for a machine that yielded to read differently from one that
+                # died, and "yielded" alone does not manage that on its own.
+                "yield_reason": v.yield_reason,
                 "dispatchable": v.dispatchable,
                 "phi": round(v.phi, 2),
                 "seconds_since_heartbeat": round(v.seconds_since_heartbeat, 1),

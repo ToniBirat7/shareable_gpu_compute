@@ -34,7 +34,7 @@ A single institution runs one orchestrator. Workers are enrolled lab machines an
                      activations forward, activation-gradients backward
 ```
 
-Every worker is the same binary in two modes. Tier 1 runs headless as a system service; Tier 2 adds a tray UI and yield guards. One codebase, one protocol.
+Every worker is the same binary in two modes. Tier 1 runs headless as a system service; Tier 2 adds a tray UI. One codebase, one protocol. The yield guards run on both - only the *fullscreen* one is Tier 2 by default, because the others are about the hardware and a lab machine at 92 C should step aside whoever owns it (#35).
 
 ---
 
@@ -49,7 +49,7 @@ dscp-worker  (Rust, native, signed, ~15-30 MB binary)
 ├─ connectivity: headscale join, relay fallback
 ├─ transport: QUIC control, TCP bulk, both behind one trait
 ├─ tensor framing, safetensors, raw binary on the wire
-├─ yield guards (Tier 2 only): battery, thermal, gaming
+├─ yield guards: battery, thermal, foreign GPU load; fullscreen on Tier 2
 ├─ model cache: mmap, hard cap, LRU, usage visible
 └─ supervises ──► trainer process
                   ├─ embedded Python, isolated in the install dir
@@ -180,6 +180,20 @@ A Tier 2 worker must be invisible to its owner. Too eager and it never contribut
 **Also required:** battery guard (pause on battery by default), thermal guard (yield above a temperature threshold), and note that hybrid-graphics laptops may run the game on the dGPU while the desktop composites on the iGPU, which complicates both signals.
 
 On any guard firing: `PAUSE_YIELD`, no eviction.
+
+**Built 2026-09-02 (#35) in `worker/src/guard.rs`, Linux only, and on both tiers except the
+fullscreen guard.** A Tier 1 machine is departmental infrastructure that D16 leans on as an anchor
+and a verifier; a student watching a video on it would take it out of the anchor set for as long as
+the video ran, and the department has already decided that machine contributes.
+`DSCP_GUARD_FULLSCREEN=1` turns it on for a lab machine that shares a desk with somebody. Battery from
+`/sys/class/power_supply`; thermal from a threshold *and* the card's own throttle reasons;
+fullscreen over Hyprland and sway IPC and X11 `xprop`; foreign GPU load only while our own trainer
+is not running, because per-process attribution turns out to be unavailable on Linux too - `pmon`
+reports `-` for a graphics process's `sm`, not just NVML under WDDM. A session that will not say
+what is focused is a *missing* signal, not a negative one, and never fires the guard. Firing takes
+4 s and releasing takes 60 s of quiet, because un-yielding costs a model load. The heartbeat goes
+out before the trainer is stopped, so the stage that goes quiet is a known departure rather than a
+suspected one. See AUDIT 10m.
 
 ---
 

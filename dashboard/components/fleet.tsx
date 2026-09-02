@@ -25,7 +25,14 @@ export function WorkerCard({ w }: { w: Worker }) {
             </p>
           </div>
         </div>
-        <Chip tone={healthTone(w.health)}>{w.health}</Chip>
+        {/* A machine that stepped aside and one that died are both "not
+            healthy", and an operator cannot act on the same word for both.
+            The reason is what makes the difference legible: a room of
+            unplugged laptops is a scheduling fact, a rack reading "thermal"
+            is somebody's afternoon. */}
+        <Chip tone={healthTone(w.health)}>
+          {w.yield_reason ? `${w.health} · ${w.yield_reason}` : w.health}
+        </Chip>
       </div>
 
       <div className="mt-3 space-y-1.5">

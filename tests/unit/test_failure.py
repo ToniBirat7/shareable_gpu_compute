@@ -184,6 +184,33 @@ def test_a_heartbeat_ends_a_migration():
     assert d.status("roamer", now=t + 5) is NodeHealth.HEALTHY
 
 
+def test_a_yield_carries_which_guard_fired():
+    """#35: "yielded" alone cannot tell a flat battery from an overheating rack."""
+    d = PhiDetector()
+    t = feed(d, "laptop", regular())
+    d.set_yielded("laptop", True, "battery,fullscreen")
+    assert d.status("laptop", now=t) is NodeHealth.YIELDED
+    assert d.yield_reason("laptop") == "battery,fullscreen"
+
+
+def test_a_released_yield_does_not_keep_its_reason():
+    """A machine taking work again that still says "battery" reads as one that
+    is still on battery, and nobody can tell that from a stale field."""
+    d = PhiDetector()
+    t = feed(d, "laptop", regular())
+    d.set_yielded("laptop", True, "battery")
+    d.set_yielded("laptop", False)
+    assert d.status("laptop", now=t) is NodeHealth.HEALTHY
+    assert d.yield_reason("laptop") == ""
+
+
+def test_a_worker_that_never_yielded_has_no_reason():
+    d = PhiDetector()
+    feed(d, "laptop", regular())
+    assert d.yield_reason("laptop") == ""
+    assert d.yield_reason("never-seen") == ""
+
+
 def test_yield_outranks_migration_and_both_outrank_timing():
     d = PhiDetector()
     t = feed(d, "n", regular())

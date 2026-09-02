@@ -23,6 +23,7 @@
 mod log;
 
 mod client;
+mod guard;
 mod release;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -425,8 +426,58 @@ fn doctor() -> Diagnosis {
         Err(e) => println!("  model weights    : could not be checked ({e})"),
     }
 
+    // 7. D18's guards (#35). Never a failure - a machine that cannot see its
+    //    own foreground window still trains perfectly well - but the operator
+    //    installing this on a student's laptop is the one person who can do
+    //    anything about it, and this is the only moment they are looking.
+    // Tier is declared, not detected (D16), and the doctor may run before a
+    // machine has been told which it is - so this reports what an agent started
+    // right now would do, and DSCP_TIER changes it in both places at once.
+    report_guards(std::env::var("DSCP_TIER").ok().and_then(|t| t.parse().ok()).unwrap_or(2));
+
     println!("  verdict          : {}", if ok { "READY" } else { "BLOCKED" });
     Diagnosis { ok }
+}
+
+/// What D18's guards can actually see on this machine, right now.
+fn report_guards(tier: u8) {
+    let cfg = guard::Config::from_env(tier);
+    if !cfg.enabled {
+        println!("  yield guards     : off (DSCP_GUARD=0)");
+        return;
+    }
+    match guard::on_battery() {
+        None => println!("  battery guard    : n/a (no mains supply; this is a desktop)"),
+        Some(true) => println!("  battery guard    : on, and this machine is on battery now"),
+        Some(false) => println!("  battery guard    : on, mains connected"),
+    }
+    if !cfg.fullscreen {
+        println!(
+            "  fullscreen guard : off for tier 1 - departmental infrastructure does not step"
+        );
+        println!(
+            "\x20                    aside for a video. DSCP_GUARD_FULLSCREEN=1 enables it"
+        );
+    } else {
+        match guard::fullscreen() {
+            Some(true) => println!("  fullscreen guard : on, and something is fullscreen now"),
+            Some(false) => println!("  fullscreen guard : on, nothing fullscreen"),
+            // The one guard that can be silently absent, so it is said out
+            // loud. A Wayland compositor we have no IPC for will never fire
+            // D18's primary signal, and the alternative to saying so is a
+            // student wondering why their game stutters.
+            None => {
+                println!(
+                    "  fullscreen guard : UNAVAILABLE - this session will not say what is focused"
+                );
+                println!(
+                    "\x20                    so only battery, thermal and GPU load can yield here"
+                );
+            }
+        }
+    }
+    println!("  thermal guard    : on above {} C, or on the card's own throttle", cfg.temp_c);
+    println!("  gpu-load guard   : on above {}% while idle", cfg.gpu_pct);
 }
 
 /// Fetch a base model into the cache, resumably and under D15's cap.
@@ -1083,10 +1134,41 @@ fn agent() -> Result<(), String> {
     println!("  registered");
 
     let poller = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
-    let _beat = c.spawn_heartbeat();
+    // D18's guards (#35). Started before the first assignment poll, so a
+    // machine that is already on battery or already running a game never takes
+    // a job it would have to abandon four seconds later.
+    let guards = Arc::new(guard::Guard::from_env(tier));
+    let _beat = c.spawn_heartbeat(Arc::clone(&guards));
     println!("  heartbeating every {}s", client::HEARTBEAT_INTERVAL.as_secs());
+    if guards.enabled() {
+        let on = guards.active();
+        println!(
+            "  guards           : {}",
+            if on.is_empty() { "none enabled".to_string() } else { on.join(", ") },
+        );
+        let announcer = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+        let _watch = Arc::clone(&guards).watch(
+            // On the edge, not on the next 30 s beat. A yield is only worth
+            // more than a silent departure if it arrives before the departure.
+            move |v| {
+                if let Err(e) = announcer.heartbeat(Some(v)) {
+                    warn!("  could not report the yield: {e}");
+                }
+            },
+            stop_trainer,
+        );
+    } else {
+        println!("  guards           : off (DSCP_GUARD=0)");
+    }
 
     loop {
+        // Stepped aside. Not polling at all is the point: the orchestrator has
+        // been told, and asking for work we would immediately abandon would
+        // churn a plan for nothing.
+        if guards.yielded() {
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        }
         match poller.assignment() {
             Ok(Some(a)) => {
                 println!(
@@ -1101,8 +1183,17 @@ fn agent() -> Result<(), String> {
                 // A failed job is this job's problem, not the agent's: the
                 // orchestrator has already been told by the forwarded error,
                 // and the next job is a different question.
-                match launch_trainer(&a, &base, &node_id, tier) {
+                match launch_trainer(&a, &base, &node_id, tier, Some(&guards)) {
                     Ok(()) => println!("\n  {job} finished; waiting for the next"),
+                    // A trainer this machine stopped on purpose exits on a
+                    // signal, which is indistinguishable from a crash at this
+                    // point. Reading "job failed" in journald for a laptop that
+                    // was unplugged is how a working guard gets debugged as a
+                    // bug.
+                    Err(e) if guards.yielded() => println!(
+                        "\n  {job} stopped: this machine yielded ({})\n                           waiting until the guards clear ({e})",
+                        guards.verdict().map(|v| v.reason).unwrap_or_default(),
+                    ),
                     Err(e) => error!("\n  {job} failed: {e}\n  waiting for the next"),
                 }
                 // A job can outlast the orchestrator's memory of us, and the
@@ -1280,6 +1371,7 @@ fn launch_trainer(
     base: &str,
     node_id: &str,
     tier: u8,
+    guards: Option<&Arc<guard::Guard>>,
 ) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
@@ -1433,6 +1525,13 @@ fn launch_trainer(
     let reporter = spawn_reporter(
         rx, base, node_id, tier, &a.job_id, child.id(), Arc::clone(&gone),
     );
+    // Two things the guard thread needs this for: to know that the load on the
+    // card is ours rather than somebody else's, and to be able to stop it. A
+    // yield that reports itself and then keeps holding the GPU is the cosmetic
+    // version of D18.
+    if let Some(g) = guards {
+        g.hold(child.id(), &a.job_id, Arc::clone(&gone));
+    }
     // Captured while reading, uploaded after the child exits. Sending 20 MB
     // from inside the read loop would stop draining the pipe, and a pipe that
     // is not drained blocks the trainer inside `print`.
@@ -1478,6 +1577,9 @@ fn launch_trainer(
         }
     }
     gone.store(true, Ordering::Relaxed);
+    if let Some(g) = guards {
+        g.release();
+    }
     drop(tx);
     if let Some(r) = reporter {
         let _ = r.join();

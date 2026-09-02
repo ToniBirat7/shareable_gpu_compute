@@ -40,12 +40,13 @@ depends on.
 second group into data parallelism rather than waste, and #32 made a group the failure domain, so a
 dead stage costs its own group and not the job.
 
-Since then #33 (D14's verification now checks arithmetic, not step counts) and most of #34 (a
-campus model mirror, and per-port reachability) have closed too.
+Since then #33 (D14's verification now checks arithmetic, not step counts), most of #34 (a
+campus model mirror, and per-port reachability) and #35 (D18's yield guards have a producer) have
+closed too.
 
-What is left in v1.0 is **D8's relay**, **#35** (D18's yield guards have no producer) and **#5**.
-The relay is a deployment decision rather than a coding one - D8 chose headscale plus DERP and
-rejected anything hand-rolled - so #35 is the next thing that is actually code.
+**Every buildable software item in v1.0 is now closed.** What is left is **D8's relay**, which is a
+deployment decision rather than a coding one - D8 chose headscale plus DERP and rejected anything
+hand-rolled - and **#5**, the wallet.
 
 ## The one sentence that shapes everything next
 

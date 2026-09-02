@@ -24,9 +24,11 @@
 
 use std::net::{IpAddr, UdpSocket};
 use std::process::Command;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
+
+use crate::guard;
 
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +72,14 @@ struct HeartbeatBody<'a> {
     vram_free_gb: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     yielded: Option<bool>,
+    /// Which of D18's guards fired (#35). Omitted when nothing did.
+    ///
+    /// The bool alone makes a yielded machine look like a shrug on the
+    /// dashboard. An operator looking at a lab that has gone quiet needs to
+    /// know whether it is a room of unplugged laptops or a rack that is
+    /// overheating, and those are the same `yielded: true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    yield_reason: Option<&'a str>,
 }
 
 /// One end of a connection to an adjacent stage.
@@ -455,12 +465,17 @@ impl Client {
     }
 
     /// One heartbeat. Refreshes free VRAM, because it moves.
-    pub fn heartbeat(&self, yielded: Option<bool>) -> Result<(), String> {
+    pub fn heartbeat(&self, verdict: Option<&guard::Verdict>) -> Result<(), String> {
         let facts = probe_host();
         let body = HeartbeatBody {
             node_id: &self.node_id,
             vram_free_gb: Some(facts.vram_free_gb),
-            yielded,
+            yielded: verdict.map(|v| v.yielded),
+            // Sent only with a yield. A reason attached to `yielded: false`
+            // would be a stale one the orchestrator then has to know to ignore.
+            yield_reason: verdict
+                .filter(|v| v.yielded && !v.reason.is_empty())
+                .map(|v| v.reason.as_str()),
         };
         let resp = self.authed(self.http.post(self.url("/workers/heartbeat")))
             .json(&body)
@@ -781,7 +796,7 @@ impl Client {
     /// A failed beat is logged and retried rather than fatal: D13 treats a gap
     /// as rising suspicion, not death, and a worker that exits on one missed
     /// request would turn a two-second Wi-Fi spike into a group drain.
-    pub fn spawn_heartbeat(self) -> thread::JoinHandle<()> {
+    pub fn spawn_heartbeat(self, guard: Arc<guard::Guard>) -> thread::JoinHandle<()> {
         thread::spawn(move || loop {
             // Sleep first. Registration already counts as a heartbeat, so
             // beating immediately after it records an interval of a fraction of
@@ -789,7 +804,11 @@ impl Client {
             // catastrophically late. It declared four healthy workers draining
             // twenty seconds after they joined.
             thread::sleep(HEARTBEAT_INTERVAL);
-            match self.heartbeat(None) {
+            // The steady state. An *edge* does not wait for this: the guard
+            // thread heartbeats the moment it fires, because a yield the
+            // orchestrator hears about twenty-eight seconds late is a stage
+            // that vanished before anybody knew why.
+            match self.heartbeat(guard.verdict().as_ref()) {
                 Ok(()) => {}
                 Err(e) if e == "unregistered" => {
                     warn!("  orchestrator forgot us; registering again");

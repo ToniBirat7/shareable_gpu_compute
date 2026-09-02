@@ -440,6 +440,33 @@ Also required: battery guard (pause on battery by default) and thermal guard. No
 hybrid-graphics laptops may run a game on the dGPU while the desktop composites on the iGPU, which
 complicates both signals.
 
+**Built 2026-09-02 (#35), Linux only** - `worker/src/guard.rs`. Four things the decision above did
+not anticipate:
+
+0. **The battery and thermal guards belong on Tier 1 too.** This decision is written about a Tier 2
+   worker, but a lab machine at 92 C should step aside whoever owns it, and a desktop has no
+   mains-less state to detect so its battery guard turns itself off unconfigured. Only the
+   *fullscreen* guard is Tier 2 by default: a Tier 1 machine is what D16 anchors and verifies on,
+   and a student watching a video would take it out of the anchor set for as long as the video ran.
+   `DSCP_GUARD_FULLSCREEN=1` enables it on a lab machine that shares a desk.
+
+1. **The implementation correction generalises past Windows.** `nvidia-smi pmon` on Linux reports
+   `-` for the `sm` column of every *graphics* process, so "total device utilisation minus our own
+   known contribution" cannot be computed there either. The secondary signal therefore fires only
+   while our own trainer is not running, where nothing has to be subtracted. That is the case that
+   matters most anyway: it is what stops a job being placed on a machine whose GPU is already busy.
+2. **A session that will not answer is not an empty desktop.** `Some(false)` and `None` are
+   different answers. A headless lab machine has nothing to yield to; a Wayland compositor whose
+   IPC we do not speak is a *missing* signal, and a missing signal never fires a guard. `doctor`
+   says which of the two a machine is.
+3. **The hysteresis is asymmetric.** Firing takes 4 s (this decision asks for more than 3);
+   releasing takes 60 s of continuous quiet. Yielding costs the pool a node, un-yielding costs a
+   model load, and a game alt-tabbed for five seconds has not finished.
+
+The heartbeat carries `yield_reason` alongside `yielded`, because a room of unplugged laptops and
+an overheating rack are otherwise the same amber chip. It is free text and never branched on, so a
+worker one release ahead can name a guard the orchestrator has not heard of.
+
 ---
 
 ## D19. Support dense decoder-only transformers; run everything else single-node

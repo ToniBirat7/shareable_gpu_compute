@@ -127,6 +127,10 @@ class _NodeState:
     # testing a float for truthiness silently discarded the first interval.
     last_seen: float | None = None
     yielded: bool = False
+    # Which of D18's guards fired (#35). A yielded node with no reason is one
+    # running a worker from before this existed, which is why the default is
+    # empty rather than "unknown": absent, not mysterious.
+    yield_reason: str = ""
     migrating: bool = False
 
 
@@ -163,9 +167,17 @@ class PhiDetector:
         # Arriving at all means it found its way back.
         state.migrating = False
 
-    def set_yielded(self, node_id: str, yielded: bool = True) -> None:
-        """PAUSE_YIELD, or its release. Told to us, never inferred."""
-        self._nodes.setdefault(node_id, _NodeState(last_seen=time.monotonic())).yielded = yielded
+    def set_yielded(self, node_id: str, yielded: bool = True, reason: str = "") -> None:
+        """PAUSE_YIELD, or its release. Told to us, never inferred.
+
+        The reason is cleared on release rather than kept as history. A machine
+        that is taking work again and still says "battery" reads as one that is
+        still on battery, and an operator scanning a fleet page cannot tell the
+        difference between that and a stale field.
+        """
+        state = self._nodes.setdefault(node_id, _NodeState(last_seen=time.monotonic()))
+        state.yielded = yielded
+        state.yield_reason = reason if yielded else ""
 
     def set_migrating(self, node_id: str, migrating: bool = True) -> None:
         """Transport reports a connection migration in progress."""
@@ -227,6 +239,11 @@ class PhiDetector:
         if value >= self.thresholds.suspect:
             return NodeHealth.SUSPECT
         return NodeHealth.HEALTHY
+
+    def yield_reason(self, node_id: str) -> str:
+        """Which guards fired, or empty for a node that has not yielded."""
+        state = self._nodes.get(node_id)
+        return state.yield_reason if state is not None and state.yielded else ""
 
     def dispatchable(self, node_id: str, now: float | None = None) -> bool:
         """Whether new microbatches may be sent here."""

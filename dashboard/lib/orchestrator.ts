@@ -35,6 +35,8 @@ export interface Worker {
   host: string;
   port: number;
   health: Health;
+  /** Which of D18's guards fired (#35). Empty unless `health` is `yielded`. */
+  yield_reason: string;
   dispatchable: boolean;
   phi: number;
   seconds_since_heartbeat: number;

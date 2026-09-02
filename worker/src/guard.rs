@@ -1,0 +1,885 @@
+//! D18's yield guards: the producer for a data path that had none (#35).
+//!
+//! `HeartbeatBody.yielded` has always flowed to `PhiDetector.YIELDED` and onto
+//! the dashboard. Nothing ever set it. This is what sets it.
+//!
+//! ## What a yield is
+//!
+//! A yield is **a departure the pool gets warning of**. That is the whole
+//! value. Enterprise desktop-grid availability intervals are under three hours
+//! on a weekday, so at twenty nodes somebody leaves roughly every nine minutes,
+//! and the difference between draining a stage cleanly and noticing two minutes
+//! later that a stage stopped answering is exactly this signal. D13 is explicit
+//! that a yield is told, never inferred from silence: a node that goes quiet is
+//! suspected, a node that yields is *known* to have stepped aside.
+//!
+//! ## The four signals
+//!
+//! **Battery** (`/sys/class/power_supply`). Two sysfs reads, no dependency, and
+//! decisive: a machine with no `Mains` supply is a desktop and can never be on
+//! battery, so a lab machine needs no configuration to opt out of this.
+//!
+//! **Thermal** (`nvidia-smi`). A threshold *and* the card's own throttle
+//! reasons. The threshold alone is a magic number; the throttle reason alone
+//! fires only once the damage to throughput is already done. Together they say
+//! "hot" before and during.
+//!
+//! **Fullscreen** - D18's primary signal. Hyprland and sway over their IPC,
+//! X11 through `xprop`. A machine with no graphical session is not "unknown",
+//! it is a machine with nothing to yield to; a session we cannot ask *is*
+//! unknown, and unknown never fires a guard.
+//!
+//! **Foreign GPU load** - D18's secondary, and the one with a real limit.
+//! D18's own implementation correction records that
+//! `nvmlDeviceGetProcessUtilization` returns `NVML_VALUE_NOT_AVAILABLE` under
+//! WDDM. It is worse than that: `nvidia-smi pmon` on Linux reports `-` for the
+//! `sm` column of every *graphics* process too, so per-process attribution is
+//! unavailable on the platform D18 assumed was fine. So this fires only while
+//! **our own trainer is not running**, where attribution needs no per-process
+//! data at all: nothing of ours is on the card, so the load is somebody's. That
+//! is the case that matters most anyway - it is what stops the orchestrator
+//! placing a job on a machine whose GPU is already busy. While we *are*
+//! training, the primary signal and the battery and thermal guards still run,
+//! and the secondary is honestly unavailable rather than guessed at.
+//!
+//! ## Why it debounces in both directions, asymmetrically
+//!
+//! Firing takes 4 seconds (D18 asks for "more than 3 consecutive seconds", and
+//! two samples at 2 s is the cheapest thing above that). Releasing takes a
+//! minute of continuous quiet.
+//!
+//! Every probe is a subprocess, so a machine left running all day spends about
+//! 43,000 `nvidia-smi` invocations on this. That is the price of D18's
+//! three-second rule and it is visible in `ps`; it is not a leak.
+//!
+//! A probe that cannot answer never fires a guard. No `nvidia-smi` means no
+//! thermal and no GPU-load signal, not a reading of zero, so this module is
+//! silent on a machine it cannot measure rather than wrong about it.
+//!
+//! The asymmetry is the point. Yielding costs the pool one node for a while;
+//! un-yielding costs a model load, and a game that is alt-tabbed for five
+//! seconds is not a game that has finished. Symmetric hysteresis here would
+//! thrash a laptop between loading a 4 GB model and dropping it.
+
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How often the guards are sampled.
+///
+/// Every probe is a subprocess, so this is a real cost on an idle laptop: 1 s
+/// would spawn two processes a second forever to satisfy a rule about three
+/// seconds. Two samples at 2 s is 4 s, which is "more than 3 consecutive
+/// seconds" with one process per second instead of two.
+const SAMPLE: Duration = Duration::from_secs(2);
+
+/// Consecutive samples with a signal before the guard fires. 2 x 2 s = 4 s.
+const FIRE_SAMPLES: u32 = 2;
+
+/// How long every signal must stay clear before the node rejoins the pool.
+///
+/// Not symmetric with `FIRE_SAMPLES`, deliberately. See the module note.
+const RELEASE_HOLD: Duration = Duration::from_secs(60);
+
+/// Where a GPU is hot enough to step aside before the driver has to.
+///
+/// 85 C, which is under the 90-95 C at which consumer NVIDIA parts begin
+/// thermal slowdown. Yielding at the slowdown point would mean yielding only
+/// after throughput had already collapsed.
+const DEFAULT_TEMP_C: f64 = 85.0;
+
+/// D18's "non-DSCP GPU utilisation above ~75%".
+const DEFAULT_GPU_PCT: f64 = 75.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    Battery,
+    Thermal,
+    Fullscreen,
+    ForeignGpu,
+}
+
+impl Signal {
+    /// What the dashboard shows. Short, because it goes in a chip beside the
+    /// health, and the point of it is that a machine that yielded reads
+    /// differently from one that died.
+    pub fn label(self) -> &'static str {
+        match self {
+            Signal::Battery => "battery",
+            Signal::Thermal => "thermal",
+            Signal::Fullscreen => "fullscreen",
+            Signal::ForeignGpu => "gpu-busy",
+        }
+    }
+}
+
+/// What the guards currently say, in the form a heartbeat carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    pub yielded: bool,
+    /// Empty when not yielded. Several signals can fire at once - a laptop
+    /// unplugged to play a game fires two - and reporting only the first would
+    /// make the release look premature when one of them clears.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub enabled: bool,
+    pub battery: bool,
+    pub thermal: bool,
+    pub fullscreen: bool,
+    pub foreign_gpu: bool,
+    pub temp_c: f64,
+    pub gpu_pct: f64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            battery: true,
+            thermal: true,
+            fullscreen: true,
+            foreign_gpu: true,
+            temp_c: DEFAULT_TEMP_C,
+            gpu_pct: DEFAULT_GPU_PCT,
+        }
+    }
+}
+
+impl Config {
+    /// Defaults for one tier, then whatever the environment overrides.
+    ///
+    /// **Only the fullscreen guard differs by tier, and it is the one that
+    /// should.** D18 is written about Tier 2, and battery and thermal clearly
+    /// belong on both - a lab machine at 92 C should step aside whoever owns
+    /// it, and a desktop has no mains-less state to detect, so the battery
+    /// guard turns itself off there without being configured.
+    ///
+    /// Fullscreen is different. A Tier 1 machine is departmental infrastructure
+    /// that D16 leans on as an anchor and a verifier, and a student watching a
+    /// video on it would take it out of the anchor set for as long as the video
+    /// ran. The department has already decided that machine contributes; a
+    /// person sitting at it has not overruled them. `DSCP_GUARD_FULLSCREEN=1`
+    /// turns it on for a Tier 1 machine that shares a desk with somebody.
+    pub fn from_env(tier: u8) -> Self {
+        let flag = |name: &str, default: bool| {
+            std::env::var(name)
+                .ok()
+                .map(|v| !matches!(v.trim(), "0" | "false" | "no" | ""))
+                .unwrap_or(default)
+        };
+        let num = |name: &str, default: f64| {
+            std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+        };
+        Self {
+            enabled: flag("DSCP_GUARD", true),
+            // D18: "battery guard (pause on battery by default)".
+            battery: flag("DSCP_GUARD_BATTERY", true),
+            thermal: flag("DSCP_GUARD_THERMAL", true),
+            fullscreen: flag("DSCP_GUARD_FULLSCREEN", tier != 1),
+            foreign_gpu: flag("DSCP_GUARD_GPU", true),
+            temp_c: num("DSCP_GUARD_TEMP_C", DEFAULT_TEMP_C),
+            gpu_pct: num("DSCP_GUARD_GPU_PCT", DEFAULT_GPU_PCT),
+        }
+    }
+}
+
+/// The trainer this supervisor is currently running, if any.
+///
+/// The guard thread needs it for two different reasons, and both matter: to
+/// know that GPU load is ours rather than foreign, and to be able to stop it
+/// when a guard fires. Yielding without stopping the trainer would report a
+/// yield to the orchestrator while continuing to hold the card, which is the
+/// cosmetic version of this feature.
+struct Running {
+    pid: u32,
+    job_id: String,
+    gone: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct State {
+    firing: u32,
+    clear_since: Option<Instant>,
+    yielded: bool,
+    reason: String,
+}
+
+/// How a guard ends a trainer. `stop_trainer` in `main.rs`, in every build
+/// except the tests - passed in rather than called, so the debouncing above can
+/// be tested without a process to kill.
+type StopFn = dyn Fn(u32, &str, &Arc<AtomicBool>, &str);
+
+pub struct Guard {
+    cfg: Config,
+    state: Mutex<State>,
+    running: Mutex<Option<Running>>,
+    /// Logged once, not every two seconds: a session we cannot ask about is a
+    /// standing fact about this machine, and repeating it forever in journald
+    /// would bury the events that are not.
+    warned_blind: AtomicBool,
+}
+
+impl Guard {
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            state: Mutex::new(State::default()),
+            running: Mutex::new(None),
+            warned_blind: AtomicBool::new(false),
+        }
+    }
+
+    pub fn from_env(tier: u8) -> Self {
+        Self::new(Config::from_env(tier))
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.cfg.enabled
+    }
+
+    /// Which guards are actually live, for the banner an operator reads.
+    ///
+    /// Listed rather than assumed: a machine started with `DSCP_GUARD_GPU=0`
+    /// that still prints "foreign GPU load" is one somebody will later debug as
+    /// a broken guard.
+    pub fn active(&self) -> Vec<&'static str> {
+        let mut on = Vec::new();
+        if self.cfg.battery {
+            on.push("battery");
+        }
+        if self.cfg.thermal {
+            on.push("thermal");
+        }
+        if self.cfg.fullscreen {
+            on.push("fullscreen");
+        }
+        if self.cfg.foreign_gpu {
+            on.push("foreign GPU load");
+        }
+        on
+    }
+
+    /// What to put on a heartbeat.
+    ///
+    /// `None` when the guards are off, which leaves the wire exactly as it was
+    /// before this existed: the orchestrator is told nothing rather than told
+    /// "not yielded", because a machine with the guards disabled has no opinion
+    /// to report.
+    pub fn verdict(&self) -> Option<Verdict> {
+        if !self.cfg.enabled {
+            return None;
+        }
+        let s = self.state.lock().ok()?;
+        Some(Verdict { yielded: s.yielded, reason: s.reason.clone() })
+    }
+
+    pub fn yielded(&self) -> bool {
+        self.cfg.enabled && self.state.lock().map(|s| s.yielded).unwrap_or(false)
+    }
+
+    /// Register the trainer that is now running on this machine.
+    pub fn hold(&self, pid: u32, job_id: &str, gone: Arc<AtomicBool>) {
+        if let Ok(mut slot) = self.running.lock() {
+            *slot = Some(Running { pid, job_id: job_id.to_string(), gone });
+        }
+    }
+
+    pub fn release(&self) {
+        if let Ok(mut slot) = self.running.lock() {
+            *slot = None;
+        }
+    }
+
+    fn training(&self) -> bool {
+        self.running.lock().map(|s| s.is_some()).unwrap_or(false)
+    }
+
+    /// Which guards are firing right now, before any debouncing.
+    fn sample(&self) -> Vec<Signal> {
+        let mut hit = Vec::new();
+        if self.cfg.battery && on_battery().unwrap_or(false) {
+            hit.push(Signal::Battery);
+        }
+        if self.cfg.fullscreen {
+            match fullscreen() {
+                Some(true) => hit.push(Signal::Fullscreen),
+                Some(false) => {}
+                // A session that will not answer is not a session with nothing
+                // in it. Never fires the guard, and says so once.
+                None => {
+                    if !self.warned_blind.swap(true, Ordering::Relaxed) {
+                        warn!(
+                            "  guard: there is a graphical session here that this worker \
+                             cannot query, so D18's fullscreen signal is off on this machine"
+                        );
+                    }
+                }
+            }
+        }
+        if self.cfg.thermal || self.cfg.foreign_gpu {
+            if let Some(g) = gpu() {
+                if self.cfg.thermal && (g.temp_c >= self.cfg.temp_c || g.thermal_throttled) {
+                    hit.push(Signal::Thermal);
+                }
+                // Only meaningful when nothing of ours is on the card. See the
+                // module note: per-process attribution is not available.
+                if self.cfg.foreign_gpu && !self.training() && g.util_pct >= self.cfg.gpu_pct {
+                    hit.push(Signal::ForeignGpu);
+                }
+            }
+        }
+        hit
+    }
+
+    /// One debounced step. Returns the verdict if it changed, and nothing if it
+    /// did not - so a caller can send a heartbeat on the edge without sending
+    /// one every two seconds.
+    fn step(&self, hit: &[Signal], now: Instant) -> Option<Verdict> {
+        let mut s = self.state.lock().ok()?;
+        if hit.is_empty() {
+            s.firing = 0;
+            let since = *s.clear_since.get_or_insert(now);
+            if s.yielded && now.duration_since(since) >= RELEASE_HOLD {
+                s.yielded = false;
+                s.reason.clear();
+                return Some(Verdict { yielded: false, reason: String::new() });
+            }
+            return None;
+        }
+        s.clear_since = None;
+        s.firing = s.firing.saturating_add(1);
+        if s.firing < FIRE_SAMPLES {
+            return None;
+        }
+        let reason = hit.iter().map(|g| g.label()).collect::<Vec<_>>().join(",");
+        // A yielded node whose reasons changed - unplugged, then a game - is
+        // still yielded, but the dashboard should say which. Reported as a
+        // change so the reason on the orchestrator does not go stale.
+        if s.yielded && s.reason == reason {
+            return None;
+        }
+        s.yielded = true;
+        s.reason = reason.clone();
+        Some(Verdict { yielded: true, reason })
+    }
+
+    /// Stop the trainer, if one is running, because a guard fired.
+    ///
+    /// D18: yielding is never treated as failure. The orchestrator has already
+    /// been told `yielded`, so the stage that goes quiet a moment later is a
+    /// known departure rather than a suspected one - which is the difference
+    /// between #32 replanning the group and D13 waiting out a phi threshold.
+    fn stand_down(&self, reason: &str, stop: &StopFn) {
+        let taken = match self.running.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(_) => None,
+        };
+        if let Some(r) = taken {
+            stop(r.pid, &r.job_id, &r.gone, &format!("D18 yield ({reason})"));
+        }
+    }
+
+    /// Sample forever. `announce` sends the edge to the orchestrator; `stop`
+    /// ends a running trainer.
+    ///
+    /// Both are passed in rather than called directly so this module knows
+    /// nothing about HTTP or about how a trainer is killed, which is what makes
+    /// the debouncing testable without either.
+    pub fn watch(
+        self: Arc<Self>,
+        announce: impl Fn(&Verdict) + Send + 'static,
+        stop: impl Fn(u32, &str, &Arc<AtomicBool>, &str) + Send + 'static,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || loop {
+            thread::sleep(SAMPLE);
+            let hit = self.sample();
+            if let Some(v) = self.step(&hit, Instant::now()) {
+                if v.yielded {
+                    warn!("  yielding: {}", v.reason);
+                    // Told first, then acted on. A stage that disappears before
+                    // the orchestrator has heard why is a failure to it.
+                    announce(&v);
+                    self.stand_down(&v.reason, &stop);
+                } else {
+                    println!("  guards clear; taking work again");
+                    announce(&v);
+                }
+            }
+        })
+    }
+}
+
+// ───────────────────────── battery ─────────────────────────
+
+/// Whether this machine is running off its battery.
+///
+/// `None` means there is nothing to decide from - no `Mains` supply exists, so
+/// this is a desktop and the guard does not apply. A desktop therefore needs no
+/// configuration to opt out of a laptop's guard.
+pub fn on_battery() -> Option<bool> {
+    let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    let mut supplies = Vec::new();
+    for entry in dir.flatten() {
+        let p = entry.path();
+        let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+        let online = std::fs::read_to_string(p.join("online")).unwrap_or_default();
+        supplies.push((kind.trim().to_string(), online.trim().to_string()));
+    }
+    on_battery_from(&supplies)
+}
+
+/// The decision, split from the sysfs read so it can be tested against a
+/// desktop, a plugged-in laptop and an unplugged one without any of the three.
+pub fn on_battery_from(supplies: &[(String, String)]) -> Option<bool> {
+    let mains: Vec<&(String, String)> =
+        supplies.iter().filter(|(kind, _)| kind == "Mains").collect();
+    if mains.is_empty() {
+        return None;
+    }
+    // Any live mains supply is enough. A dock and a barrel charger are two
+    // supplies and only one of them is usually plugged in.
+    Some(!mains.iter().any(|(_, online)| online == "1"))
+}
+
+// ───────────────────────── the card ─────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gpu {
+    pub temp_c: f64,
+    pub util_pct: f64,
+    pub thermal_throttled: bool,
+}
+
+fn gpu() -> Option<Gpu> {
+    let out = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=temperature.gpu,utilization.gpu,\
+             clocks_throttle_reasons.sw_thermal_slowdown,\
+             clocks_throttle_reasons.hw_thermal_slowdown",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    gpu_from(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Parse one `nvidia-smi` row. Split out because the interesting cases -
+/// `[N/A]` for a throttle reason the driver does not expose, several GPUs -
+/// are all about the text and none of them about having a GPU.
+pub fn gpu_from(text: &str) -> Option<Gpu> {
+    // The hottest and busiest of however many cards are here. A second GPU at
+    // 92 C is still this machine overheating.
+    let mut best: Option<Gpu> = None;
+    for line in text.lines() {
+        let f: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+        if f.len() < 4 {
+            continue;
+        }
+        let (Ok(temp), Ok(util)) = (f[0].parse::<f64>(), f[1].parse::<f64>()) else {
+            continue;
+        };
+        // "Active" / "Not Active" / "[N/A]". Only the first is a fact; the
+        // other two are both "the card is not telling us it is throttling",
+        // which must not be read as "it is".
+        let throttled = f[2].eq_ignore_ascii_case("Active") || f[3].eq_ignore_ascii_case("Active");
+        let g = Gpu { temp_c: temp, util_pct: util, thermal_throttled: throttled };
+        best = Some(match best {
+            None => g,
+            Some(b) => Gpu {
+                temp_c: b.temp_c.max(g.temp_c),
+                util_pct: b.util_pct.max(g.util_pct),
+                thermal_throttled: b.thermal_throttled || g.thermal_throttled,
+            },
+        });
+    }
+    best
+}
+
+// ───────────────────────── fullscreen ─────────────────────────
+
+/// Is a fullscreen application in the foreground?
+///
+/// `Some(false)` and `None` are different answers and the difference is the
+/// whole design. `Some(false)` is "asked, nothing is fullscreen" - which
+/// includes a headless lab machine, where there is no session and so nothing to
+/// yield to. `None` is "there is a session and it will not tell us", which is a
+/// missing signal, not a negative one, and never fires the guard.
+pub fn fullscreen() -> Option<bool> {
+    // Hyprland first: if its instance signature is set, its IPC is the answer,
+    // and falling through to xprop under XWayland would ask a root window that
+    // no window manager owns.
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        return run("hyprctl", &["activewindow", "-j"]).and_then(|o| hypr_fullscreen(&o));
+    }
+    if std::env::var_os("SWAYSOCK").is_some() {
+        return run("swaymsg", &["-t", "get_tree"]).and_then(|o| sway_fullscreen(&o));
+    }
+    if std::env::var_os("DISPLAY").is_some() {
+        let root = run("xprop", &["-root", "_NET_ACTIVE_WINDOW"])?;
+        let id = x11_active_window(&root)?;
+        // 0x0 means no window is active, which `x11_active_window` reports as
+        // no window rather than as an id to go and ask about.
+        let state = run("xprop", &["-id", &id, "_NET_WM_STATE"])?;
+        return Some(x11_fullscreen(&state));
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // A Wayland session under a compositor with no IPC we speak. Not a gap
+        // to paper over: Wayland deliberately does not let a client ask what is
+        // focused, and guessing would be worse than saying so.
+        return None;
+    }
+    // No session at all. A headless Tier 1 lab machine, where nobody can be
+    // playing anything.
+    Some(false)
+}
+
+fn run(bin: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(bin).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `hyprctl activewindow -j`.
+///
+/// `fullscreen` is an integer in Hyprland 0.42 and later and was a boolean
+/// before that. Both are accepted, because a worker cannot choose which
+/// Hyprland a student runs.
+///
+/// The integer is `eFullscreenMode`, read from Hyprland 0.56.2's own header
+/// (`managers/fullscreen/FullscreenController.hpp`): `FSMODE_NONE = 0`,
+/// `FSMODE_MAXIMIZED`, `FSMODE_FULLSCREEN`. So fullscreen is 2, and
+/// **maximized is not fullscreen**: a maximized editor is somebody working,
+/// and yielding for it would take a lab machine out of the pool for the whole
+/// working day.
+pub fn hypr_fullscreen(json: &str) -> Option<bool> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    match v.get("fullscreen")? {
+        serde_json::Value::Bool(b) => Some(*b),
+        serde_json::Value::Number(n) => Some(n.as_i64().unwrap_or(0) >= 2),
+        _ => None,
+    }
+}
+
+/// `swaymsg -t get_tree`: the focused node's `fullscreen_mode`, where 0 is
+/// none, 1 is fullscreen on its output and 2 is global.
+pub fn sway_fullscreen(json: &str) -> Option<bool> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    fn focused(v: &serde_json::Value) -> Option<&serde_json::Value> {
+        if v.get("focused") == Some(&serde_json::Value::Bool(true)) {
+            return Some(v);
+        }
+        for key in ["nodes", "floating_nodes"] {
+            for child in v.get(key).and_then(|n| n.as_array()).into_iter().flatten() {
+                if let Some(f) = focused(child) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+    // A tree with nothing focused is a session with nothing in the foreground,
+    // which is an answer.
+    let Some(node) = focused(&v) else { return Some(false) };
+    Some(node.get("fullscreen_mode").and_then(|m| m.as_i64()).unwrap_or(0) >= 1)
+}
+
+/// `xprop -root _NET_ACTIVE_WINDOW` -> `_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2400003`.
+pub fn x11_active_window(out: &str) -> Option<String> {
+    let id = out.rsplit('#').next()?.trim().split(',').next()?.trim();
+    // 0x0 is what a root window reports when no window is active - and what
+    // XWayland reports always, because no window manager owns that root.
+    if !id.starts_with("0x") || id == "0x0" {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+/// D18's primary signal on X11, verbatim: `_NET_WM_STATE_FULLSCREEN`.
+pub fn x11_fullscreen(state: &str) -> bool {
+    state.contains("_NET_WM_STATE_FULLSCREEN")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(a: &str, b: &str) -> (String, String) {
+        (a.to_string(), b.to_string())
+    }
+
+    #[test]
+    fn a_lab_machine_does_not_yield_because_somebody_is_watching_a_video_on_it() {
+        // D16 leans on Tier 1 as an anchor and a verifier. A student playing a
+        // video on a lab machine would otherwise take it out of the anchor set
+        // for as long as the video ran, and the department has already decided
+        // that machine contributes.
+        assert!(!Config::from_env(1).fullscreen);
+        assert!(Config::from_env(2).fullscreen);
+        // The guards that are about the hardware apply to both.
+        for tier in [1, 2] {
+            assert!(Config::from_env(tier).battery);
+            assert!(Config::from_env(tier).thermal);
+            assert!(Config::from_env(tier).foreign_gpu);
+        }
+    }
+
+    #[test]
+    fn a_desktop_has_no_battery_guard_to_configure() {
+        // No Mains supply at all: this is not "on battery", it is a machine the
+        // question does not apply to.
+        assert_eq!(on_battery_from(&[]), None);
+        assert_eq!(on_battery_from(&[s("Battery", "")]), None);
+    }
+
+    #[test]
+    fn a_laptop_is_on_battery_only_when_every_mains_supply_is_offline() {
+        assert_eq!(on_battery_from(&[s("Mains", "1"), s("Battery", "")]), Some(false));
+        assert_eq!(on_battery_from(&[s("Mains", "0"), s("Battery", "")]), Some(true));
+        // A dock and a charger: one plugged in is plugged in.
+        assert_eq!(on_battery_from(&[s("Mains", "0"), s("Mains", "1")]), Some(false));
+        assert_eq!(on_battery_from(&[s("Mains", "0"), s("Mains", "0")]), Some(true));
+    }
+
+    #[test]
+    fn a_throttle_reason_the_driver_will_not_report_is_not_a_throttle() {
+        // Verified against a real RTX 3060: `temperature.gpu.tlimit` is [N/A]
+        // on this driver, and a reason that reads [N/A] must not be taken as
+        // Active or every card without the counter yields permanently.
+        let g = gpu_from("52, 8, [N/A], [N/A]").unwrap();
+        assert!(!g.thermal_throttled);
+        assert_eq!(g.temp_c, 52.0);
+        assert_eq!(g.util_pct, 8.0);
+        let g = gpu_from("52, 8, Not Active, Not Active").unwrap();
+        assert!(!g.thermal_throttled);
+        let g = gpu_from("91, 99, Not Active, Active").unwrap();
+        assert!(g.thermal_throttled);
+    }
+
+    #[test]
+    fn two_cards_report_the_hotter_and_the_busier() {
+        let g = gpu_from("40, 3, Not Active, Not Active\n88, 97, Not Active, Not Active").unwrap();
+        assert_eq!(g.temp_c, 88.0);
+        assert_eq!(g.util_pct, 97.0);
+    }
+
+    #[test]
+    fn nvidia_smi_saying_nothing_is_not_a_reading_of_zero() {
+        assert_eq!(gpu_from(""), None);
+        assert_eq!(gpu_from("no devices were found"), None);
+    }
+
+    #[test]
+    fn maximized_is_not_fullscreen() {
+        // A maximized editor is somebody working. Yielding for it would take a
+        // lab machine out of the pool for the whole working day.
+        assert_eq!(hypr_fullscreen(r#"{"fullscreen": 1}"#), Some(false));
+        assert_eq!(hypr_fullscreen(r#"{"fullscreen": 2}"#), Some(true));
+        assert_eq!(hypr_fullscreen(r#"{"fullscreen": 0}"#), Some(false));
+        // Hyprland before 0.42.
+        assert_eq!(hypr_fullscreen(r#"{"fullscreen": true}"#), Some(true));
+        assert_eq!(hypr_fullscreen(r#"{"fullscreen": false}"#), Some(false));
+        // Captured from Hyprland 0.56.2 on the development laptop.
+        let real = r#"{"address":"0x5640627634c0","mapped":true,"class":"code",
+            "title":"Visual Studio Code","pid":46672,"xwayland":false,
+            "pinFullscreened":false,"fullscreen":0,"fullscreenClient":0}"#;
+        assert_eq!(hypr_fullscreen(real), Some(false));
+    }
+
+    #[test]
+    fn an_unanswerable_compositor_is_not_an_empty_desktop() {
+        // No `fullscreen` key at all, so nothing was learned. `None`, which
+        // never fires the guard - as opposed to `Some(false)`, which asserts
+        // that nothing is fullscreen.
+        assert_eq!(hypr_fullscreen(r#"{"class":"code"}"#), None);
+        assert_eq!(hypr_fullscreen("not json"), None);
+    }
+
+    #[test]
+    fn sway_reports_the_focused_node_however_deep_it_is() {
+        let tree = r#"{"focused": false, "nodes": [
+            {"focused": false, "nodes": [
+                {"focused": true, "fullscreen_mode": 1, "nodes": []}
+            ]}
+        ]}"#;
+        assert_eq!(sway_fullscreen(tree), Some(true));
+        let tree = r#"{"focused": false, "nodes": [
+            {"focused": true, "fullscreen_mode": 0, "nodes": []}
+        ]}"#;
+        assert_eq!(sway_fullscreen(tree), Some(false));
+        // Nothing focused is an answer: nothing is in the foreground.
+        assert_eq!(sway_fullscreen(r#"{"focused": false, "nodes": []}"#), Some(false));
+    }
+
+    #[test]
+    fn xwaylands_root_window_is_never_a_window_to_ask_about() {
+        // Captured on the development laptop: under Hyprland, XWayland's root
+        // reports 0x0 forever because no window manager owns it. Treating that
+        // as an id makes `xprop -id 0x0` fail on every single sample.
+        assert_eq!(x11_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0"), None);
+        assert_eq!(
+            x11_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2400003").as_deref(),
+            Some("0x2400003"),
+        );
+        // Some window managers list two.
+        assert_eq!(
+            x11_active_window("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2400003, 0x0").as_deref(),
+            Some("0x2400003"),
+        );
+        assert_eq!(x11_active_window("_NET_ACTIVE_WINDOW:  not found."), None);
+    }
+
+    #[test]
+    fn x11_fullscreen_is_the_atom_d18_names() {
+        assert!(x11_fullscreen(
+            "_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED, _NET_WM_STATE_FULLSCREEN"
+        ));
+        assert!(!x11_fullscreen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_MAXIMIZED_VERT"));
+        assert!(!x11_fullscreen("_NET_WM_STATE:  not found."));
+    }
+
+    // ───────── debouncing ─────────
+
+    fn guard() -> Guard {
+        Guard::new(Config::default())
+    }
+
+    #[test]
+    fn one_sample_is_never_enough_to_yield() {
+        // D18 asks for more than three consecutive seconds. A single spike -
+        // a compile that pegs the GPU for a second, a window that goes
+        // fullscreen while somebody scrubs a video - is not a departure.
+        let g = guard();
+        let t = Instant::now();
+        assert_eq!(g.step(&[Signal::ForeignGpu], t), None);
+        assert!(!g.yielded());
+        assert!(g.step(&[Signal::ForeignGpu], t + Duration::from_secs(2)).is_some());
+        assert!(g.yielded());
+    }
+
+    #[test]
+    fn a_signal_that_clears_before_it_fires_resets_the_count() {
+        let g = guard();
+        let t = Instant::now();
+        assert_eq!(g.step(&[Signal::Fullscreen], t), None);
+        assert_eq!(g.step(&[], t + Duration::from_secs(2)), None);
+        // Back to zero, so this is the first sample again and not the second.
+        assert_eq!(g.step(&[Signal::Fullscreen], t + Duration::from_secs(4)), None);
+        assert!(!g.yielded());
+    }
+
+    #[test]
+    fn rejoining_waits_a_minute_and_yielding_does_not() {
+        // The asymmetry is the design: yielding costs the pool a node, and
+        // un-yielding costs a model load. A game alt-tabbed for five seconds
+        // is not a game that has finished.
+        let g = guard();
+        let t = Instant::now();
+        g.step(&[Signal::Fullscreen], t);
+        g.step(&[Signal::Fullscreen], t + Duration::from_secs(2));
+        assert!(g.yielded());
+        assert_eq!(g.step(&[], t + Duration::from_secs(4)), None);
+        assert_eq!(g.step(&[], t + Duration::from_secs(40)), None);
+        assert!(g.yielded());
+        let v = g.step(&[], t + Duration::from_secs(64)).expect("released after a clear minute");
+        assert!(!v.yielded);
+        assert_eq!(v.reason, "");
+    }
+
+    #[test]
+    fn a_flicker_during_the_release_hold_restarts_it() {
+        let g = guard();
+        let t = Instant::now();
+        g.step(&[Signal::Fullscreen], t);
+        g.step(&[Signal::Fullscreen], t + Duration::from_secs(2));
+        assert_eq!(g.step(&[], t + Duration::from_secs(4)), None);
+        // Alt-tabbed back in at 50 s. The minute starts again from there, so
+        // 64 s - which would have released - must not.
+        assert_eq!(g.step(&[Signal::Fullscreen], t + Duration::from_secs(50)), None);
+        assert_eq!(g.step(&[], t + Duration::from_secs(52)), None);
+        assert_eq!(g.step(&[], t + Duration::from_secs(64)), None);
+        assert!(g.yielded());
+        assert!(g.step(&[], t + Duration::from_secs(113)).is_some());
+    }
+
+    #[test]
+    fn a_yield_reports_every_signal_that_fired() {
+        // A laptop unplugged to play a game fires two. Reporting only the first
+        // makes the release look premature when one of them clears.
+        let g = guard();
+        let t = Instant::now();
+        g.step(&[Signal::Battery, Signal::Fullscreen], t);
+        let v = g.step(&[Signal::Battery, Signal::Fullscreen], t + Duration::from_secs(2)).unwrap();
+        assert_eq!(v.reason, "battery,fullscreen");
+    }
+
+    #[test]
+    fn a_changed_reason_is_reported_and_an_unchanged_one_is_not() {
+        let g = guard();
+        let t = Instant::now();
+        g.step(&[Signal::Battery], t);
+        assert!(g.step(&[Signal::Battery], t + Duration::from_secs(2)).is_some());
+        // Still yielded for the same reason: nothing to say.
+        assert_eq!(g.step(&[Signal::Battery], t + Duration::from_secs(4)), None);
+        // Still yielded, different reason: the dashboard would otherwise show
+        // "battery" for a machine that is now plugged in and running a game.
+        let v = g.step(&[Signal::Fullscreen], t + Duration::from_secs(6)).unwrap();
+        assert!(v.yielded);
+        assert_eq!(v.reason, "fullscreen");
+    }
+
+    #[test]
+    fn guards_switched_off_report_nothing_rather_than_not_yielded() {
+        // The wire is left exactly as it was before this existed. A machine
+        // with the guards disabled has no opinion, and `yielded: false` is an
+        // opinion.
+        let g = Guard::new(Config { enabled: false, ..Config::default() });
+        assert_eq!(g.verdict(), None);
+        assert!(!g.yielded());
+        let g = guard();
+        assert_eq!(g.verdict(), Some(Verdict { yielded: false, reason: String::new() }));
+    }
+
+    #[test]
+    fn foreign_gpu_load_is_only_read_while_nothing_of_ours_is_on_the_card() {
+        // Per-process attribution is not available - NVML returns
+        // NVML_VALUE_NOT_AVAILABLE under WDDM, and `nvidia-smi pmon` reports
+        // `-` for a graphics process's sm% on Linux - so the only honest
+        // reading of device utilisation is one taken when we are not using it.
+        let g = guard();
+        assert!(!g.training());
+        g.hold(4242, "job-1", Arc::new(AtomicBool::new(false)));
+        assert!(g.training());
+        g.release();
+        assert!(!g.training());
+    }
+
+    #[test]
+    fn standing_down_stops_the_trainer_exactly_once() {
+        let g = guard();
+        let gone = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(Mutex::new(Vec::<(u32, String)>::new()));
+        let seen = Arc::clone(&stopped);
+        let stop = move |pid: u32, job: &str, _g: &Arc<AtomicBool>, why: &str| {
+            seen.lock().unwrap().push((pid, format!("{job}: {why}")));
+        };
+        g.hold(99, "job-7", gone);
+        g.stand_down("battery", &stop);
+        // A second guard firing while the first stop is still in flight must
+        // not send a second SIGTERM to a pid that may already have been reused.
+        g.stand_down("battery", &stop);
+        let seen = stopped.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, 99);
+        assert_eq!(seen[0].1, "job-7: D18 yield (battery)");
+    }
+}

@@ -130,6 +130,44 @@ async def test_yielding_is_reported_as_yielded_not_as_a_failure(client):
     assert body["dispatchable"] == 0
 
 
+async def test_a_yield_says_which_guard_fired_and_the_release_forgets_it(client):
+    """#35. D18's guards are the producer; this is what an operator reads."""
+    await enrol(client, "lap0", 2)
+    r = await client.post("/api/v1/workers/heartbeat", json={
+        "node_id": "lap0", "yielded": True, "yield_reason": "battery,fullscreen",
+    })
+    assert r.json()["yield_reason"] == "battery,fullscreen"
+    worker = (await client.get("/api/v1/workers")).json()["workers"][0]
+    assert worker["health"] == "yielded"
+    assert worker["yield_reason"] == "battery,fullscreen"
+
+    await client.post("/api/v1/workers/heartbeat", json={"node_id": "lap0", "yielded": False})
+    worker = (await client.get("/api/v1/workers")).json()["workers"][0]
+    assert worker["health"] == "healthy"
+    assert worker["yield_reason"] == ""
+
+
+async def test_a_worker_from_before_the_guards_existed_still_yields(client):
+    """The reason is additive. A worker that sends only `yielded` - every
+    release before #35 - must still be recorded as yielded rather than 422."""
+    await enrol(client, "old0", 2)
+    await client.post("/api/v1/workers/heartbeat", json={"node_id": "old0", "yielded": True})
+    worker = (await client.get("/api/v1/workers")).json()["workers"][0]
+    assert worker["health"] == "yielded"
+    assert worker["yield_reason"] == ""
+
+
+async def test_a_guard_this_orchestrator_has_not_heard_of_is_still_recorded(client):
+    """Free text, not an enum. A worker one release ahead naming a new guard
+    must be displayed, not rejected - the field is shown, never branched on."""
+    await enrol(client, "new0", 2)
+    await client.post("/api/v1/workers/heartbeat", json={
+        "node_id": "new0", "yielded": True, "yield_reason": "lid-closed",
+    })
+    worker = (await client.get("/api/v1/workers")).json()["workers"][0]
+    assert worker["yield_reason"] == "lid-closed"
+
+
 async def test_an_invalid_tier_is_refused(client):
     r = await client.post("/api/v1/workers/register", json={
         "node_id": "x", "tier": 7, "vram_free_gb": 8.0,
