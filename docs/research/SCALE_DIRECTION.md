@@ -347,7 +347,58 @@ would not put on a roadmap at any horizon. Everything else on this page is reach
 **"Any architecture" is worth replacing with a list.** The families cost very different amounts, and
 one of them is already failing in the code: MoE is refused by the solver for tiling reasons, not
 capacity. Encoder-decoder puts cross-attention across every cut; Mamba-style models carry recurrent
-state over a stage boundary; diffusion U-Nets push long skips through every intervening stage.
+state over a stage boundary.
+
+### What a U-Net actually costs to cut, in numbers
+
+D19 rejected U-Nets on the argument that a long skip must propagate through every intervening stage.
+That argument is now measured, and it is worse than the wording suggested.
+
+Cutting SDXL's U-Net at the mid block, at 1024px in bf16 **[A on measured configs]**:
+
+| | |
+|---|---|
+| the activation you would expect to send | 2.50 MiB |
+| the nine skip tensors that must cross with it | **48.75 MiB** |
+| total | 51.25 MiB, **95% of it skips** |
+
+**19.5x amplification over the natural activation**, and the ratio is resolution-invariant. Three
+things make it worse than that number alone:
+
+- **The worst skips come from the cheapest layers.** The three 10 MiB tensors are the 320-channel
+  128x128 stage, which is the least compute-dense part of the net. Balancing by compute puts a
+  boundary exactly where the traffic is worst.
+- **There are only about seven places to cut**, and `transformer_layers_per_block = [1, 2, 10]`
+  means they are wildly unequal. Balanced N-way splitting is not available at any useful N.
+- The published fix (Pulse, ICDCS'26) is to **collocate each down block with its mirror up block**,
+  so a stage holds a matched pair. That reaches 89% communication reduction, but it makes the
+  pipeline a set of nested brackets rather than a chain - a stage's two halves are separated in time
+  by everything the inner stages do.
+
+Pulse measures skip traffic at **85.5-90% of all inter-device communication** on UViT and SDv2. And
+`DeepSpeed`'s pipeline API has no answer at all: it requires the model to be "a sequence of layers"
+passing a single tensor or tuple, so a skip must be relayed through every intermediate stage by
+hand.
+
+**By contrast a DiT is the easy case, and by a wide margin.** FLUX.1-dev at the same resolution
+costs **27.00 MiB per cut - 1.0x the natural activation - at any of 57 identical cut points**, with
+a per-block granularity of 2.86%. Everything else it needs is a **6 KiB modulation vector**
+broadcast per step. Even PixArt's per-block cross-attention, which looks like a problem, is a
+**270 KiB per-prompt** broadcast that amortises to nothing over 20-50 denoising steps.
+
+**So the honest scope for diffusion is: DiT-family yes, U-Net no.** That is a narrower and better
+claim than "diffusion is out", and it is the same shape as D19's existing rule - a deep, mostly
+linear chain of similar-cost blocks with narrow interfaces. FLUX satisfies it; SDXL does not.
+
+One implementation note if a DiT is ever wired up: FLUX's boundaries are not uniform. Cuts 1-18
+carry **two** tensors (`hidden_states` and `encoder_hidden_states`); from cut 19 they are
+concatenated into one. Total bytes are identical, the frame shape is not. Its RoPE frequencies are
+recomputable at each stage from the sequence shape and must not cross the wire - the same fix as
+Spike 5's `position_embeddings`.
+
+**Layer-wise pipelining for diffusion *training* is a two-paper literature** (DiffusionPipe, Pulse);
+everything else in the field is FSDP plus sequence or context parallelism. Worth knowing before
+treating it as a solved technique to adopt.
 
 **Tensor parallelism is permanently off the table** and should be written down as such - 8.72 GB per
 step at 30B means 4:1 communication-to-compute at 500 Mbit/s and 21:1 at 100. Pipeline parallelism
