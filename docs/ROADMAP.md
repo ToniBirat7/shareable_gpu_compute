@@ -48,6 +48,29 @@ closed too.
 deployment decision rather than a coding one - D8 chose headscale plus DERP and rejected anything
 hand-rolled - and **#5**, the wallet.
 
+## What comes after v1.0, and how it was sized
+
+**D21, decided 2026-09-02, settles the scope by arithmetic.** Two workloads: **pre-training from
+scratch at 1-2B**, and **LoRA at 7-40B** so a student can adapt a frontier-class model on the
+department's consumer GPUs. Pre-training at 30-40B was rejected as arithmetically void (285 years on
+three machines, ~10,000 GPUs for a thirty-day run) and full fine-tuning at that size was rejected on
+three independent walls - memory, a Daly checkpoint efficiency of 21%, and licensing. The reasoning
+and every measurement behind it is in `docs/research/SCALE_DIRECTION.md`.
+
+What that leaves to build, in order:
+
+1. **The data plane.** `daemon/data/store.py` is the first piece: a flat token file read by
+   arithmetic. Measured at **0.18 bytes per token resident against 16.1**, which is what turns a 1B
+   model's 322 GB corpus into a 40 GB file. Still to come: a global seeded order that survives a
+   change in `G`, and consumed-position tracking by ID range rather than by `windows[g::G]`.
+2. **A full-weight training path.** `worker/trainer.py` freezes every parameter in three places and
+   trains adapters. Correct for D2, unusable for pre-training.
+3. **Loss-spike detection, rollback and batch skip**, which every published pre-training run reports
+   needing, and which only works over a replayable data order - so it is a constraint on (1), not a
+   later feature.
+4. **LoRA at 40B**, which at 24.2 GB against a 23.9 GB pool needs a fourth machine or a tighter
+   configuration. 32B already fits at 20.0 GB.
+
 ## The one sentence that shapes everything next
 
 **The system is mechanically correct and semantically empty.**

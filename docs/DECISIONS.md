@@ -570,6 +570,75 @@ Two consequences follow:
 
 ---
 
+## D21. Two workloads, sized by arithmetic: pre-train 1-2B, LoRA 7-40B
+
+**Decided 2026-09-02.** The project supports exactly two things, and both were chosen because the
+measured numbers support them rather than because they sounded ambitious.
+
+1. **Pre-training from scratch at 1-2B parameters**, Chinchilla-optimal, verifiable, converged.
+2. **LoRA / QLoRA fine-tuning at 7-40B**, so a student can adapt a frontier-class model on the
+   department's consumer GPUs.
+
+**Rejected: pre-training 30-40B from scratch.** Not on cost grounds - on arithmetic. `6ND` at
+Chinchilla-optimal is 1.1e23 FLOP for 30B. Against this pool's **measured** 4 TFLOPS per GPU that is
+**285 years on three machines and about 10,000 GPUs for a thirty-day run**. Three independent routes
+agree: 32.4 years even at a physically impossible 100% MFU, 44 years at the 73% MFU Puro-2B actually
+measured on consumer cards, ~350 years by rescaling Meta's published A100-hours. The largest model
+anyone has pre-trained from scratch on consumer GPUs is **2B, and it took 96 RTX 5090s for 17.6 days**.
+D2 already said "above ~3B it becomes a compute-budget problem no engineering fixes"; this is that
+sentence with the measurement attached.
+
+**Rejected: full fine-tuning at 30-40B.** Three separate walls, any one of which is disqualifying on
+three machines. Memory: 450 GB of state against 23.9 GB of VRAM and 67 GB of host RAM, so it lands on
+NVMe, where the measured penalty is 9x for CPU offload and **167x for NVMe** (LLaMA-20B on 4x H100,
+0.4 s -> 3.7 s -> 67 s per iteration). Churn: Daly's checkpoint optimum gives **21% efficiency** for a
+480-640 GB training state at a 4-hour MTBF, against **98%** for a 244 MB adapter. And licensing: a
+full fine-tune ships the base weights, so the base licence attaches, and an MAU cap disqualifies a
+licence from "free and open-source" under the Commission's GPAI Guidelines - Llama and Qwen2.5-72B
+derivatives lose even the Art. 53(2) documentation waiver. It becomes reachable at **~12 nodes** with
+an 8-bit stack, which is a scaling target and not a v1 one.
+
+### Why these two sizes, specifically
+
+| | memory | time on 3 GPUs | Daly efficiency at 4 h MTBF |
+|---|---|---|---|
+| pre-train 0.5B (10B tokens) | 8 GB AdamW | **29 days** | 90% |
+| pre-train 1B (20B tokens) | 16 GB AdamW, 6 GB 8-bit | 116 days (12 GPUs for 30 d) | 83-90% |
+| pre-train 2B (40B tokens) | 32 GB AdamW, **12 GB 8-bit** | 463 days (46 GPUs for 30 d) | 76-86% |
+| LoRA 32B nf4 | 20.0 GB | ~3.5 days on 30M tokens | 98.6% |
+
+Everything above fits, and the checkpoint efficiency stays in a band where a churning pool converges.
+**0.5B is the size that actually finishes on today's three machines**; 1-2B is the size the department
+reaches. That is the honest ladder.
+
+**And the corpus fits.** 20-40B tokens is **40-80 GB at uint16** against 645 GB of free disk. This is
+the single largest simplification the re-scope buys: at 30-40B the corpus was 1.2-2.4 TB and did not
+fit on the pool at any encoding, forcing a streaming-with-remote-cache design. At 1-2B the whole
+corpus is a local file, and the entire `cache_limit` / eviction / predownload apparatus that Mosaic
+Streaming exists to provide is **not needed and should not be built**.
+
+### What this does not excuse
+
+**The data layer still has to be rebuilt, and the re-scope makes the case sharper, not weaker.**
+A `Window` holds Python int tuples, measured with `tracemalloc` at **16.1 bytes per token resident**
+over realistic repeating ids. A 1B model's 20B-token corpus is therefore **322 GB resident**, on
+machines with 30, 30 and 7 GB of RAM. Read through `daemon/data/store.py` the same corpus costs
+**0.18 bytes per token resident** and 40 GB on disk - an **89x** difference, and the difference
+between the smallest viable run being impossible and being a file.
+
+**A full-weight training path does not exist.** `worker/trainer.py` calls `requires_grad_(False)` in
+three places and trains adapters over a frozen base - correct for D2's workload and unusable for
+target 1. From-scratch also needs random init, and it needs the loss-spike machinery that every
+published pre-training run reports needing: PaLM restarted ~100 steps back and skipped 200-500
+batches; OPT-175B took 35+ manual restarts; OLMo 2 traced divergence to repeated n-grams. That
+procedure is only possible over a **replayable** data order, which is a requirement on the data plane
+and not a separate feature.
+
+**Revisit if:** the pool passes ~12 nodes (full fine-tuning at 30B becomes memory-feasible with an
+8-bit stack), or a measurement overturns the 4 TFLOPS/GPU figure the time column rests on.
+
+---
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.
