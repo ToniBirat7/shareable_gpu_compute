@@ -351,7 +351,15 @@ class Dispatcher:
         # not begun, which is exactly what this is, so use that until every
         # stage has connected.
         starting = any(sp.state == "ready" for sp in job.progress.stages.values())
-        budget = self.start_within_s if starting else self.stall_after_s
+        # And a stage waiting at a DiLoCo barrier is silent for the same reason
+        # a loading one is: it is blocked on a peer, deliberately, and nothing
+        # is wrong. The trainer gives the barrier `--sync-timeout` - 600 s -
+        # before it gives up and trains on with its own weights, so a 120 s
+        # stall clock condemns the job first. The first outer sync that ever
+        # actually ran on this pool was failed this way, with all three groups
+        # healthy and holding at step 19.
+        waiting = self.queue.sync_open(job)
+        budget = self.start_within_s if (starting or waiting) else self.stall_after_s
         if t - last <= budget:
             return
 

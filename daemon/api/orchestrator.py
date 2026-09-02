@@ -38,7 +38,7 @@ from daemon.accounting.commit import CommitError, Evidence
 from daemon.api import auth
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
-from daemon.models.profiler import ProfileError, profile_config
+from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
 from daemon.scheduler.failure import NodeHealth
@@ -258,6 +258,15 @@ class SubmitBody(BaseModel):
     # Run the head over this many positions at a time. The best trade in the
     # run: 13.2% of a stage's peak for 1.9% more time.
     loss_chunk: int = Field(0, ge=0)
+    # D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
+    # the stage's own blocks and the artefact is the weights themselves.
+    mode: Literal["lora", "pretrain"] = "lora"
+    # `random` is what makes `pretrain` a from-scratch run rather than continued
+    # pre-training. Checked here, against `mode` and `dtype`, rather than left to
+    # the trainer: the trainer discovers it after three machines have each
+    # loaded a model, and the answer is the same either way.
+    init: Literal["pretrained", "random"] = "pretrained"
+    optimizer: Literal["adamw", "adamw8bit"] = "adamw"
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -432,6 +441,19 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "eval_batches": a.eval_batches,
         "recompute": a.recompute,
         "loss_chunk": a.loss_chunk,
+        # DiLoCo's outer sync interval (#31). It was on the Assignment and on
+        # the worker's own struct and on the trainer's command line, and never
+        # here - so every worker read the serde default of 0, never passed
+        # `--sync-every`, and no multi-group job has ever actually synced. The
+        # orchestrator meanwhile reported an outer schedule and a `waiting_for`
+        # set, which is what made it look wired.
+        "sync_every": a.sync_every,
+        # D21. `lora` and the pretrained init are what every job did before this
+        # existed, so a worker reading an older orchestrator's reply gets the
+        # behaviour it always had.
+        "mode": a.mode,
+        "init": a.init,
+        "optimizer": a.optimizer,
         "microbatches": a.microbatches,
         # The planner sized the job at this sequence length; the trainer used to
         # run at its own default of 256 regardless, so the plan and the run
@@ -554,6 +576,23 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         # produces a wrong split, which produces wrong gradients.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    # The same two refusals the trainer makes, made before anything is planned.
+    # Both are unrecoverable and both are cheap to see from here, and the
+    # alternative is finding out from a stage that has already loaded a model.
+    if body.init == "random" and body.mode != "pretrain":
+        raise HTTPException(
+            status_code=422,
+            detail="init=random only makes sense with mode=pretrain: a LoRA run "
+                   "adapts a frozen base, and a randomly initialised base is not one.",
+        )
+    if body.mode == "pretrain" and body.dtype in QUANTISED_DTYPES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"mode=pretrain cannot train a {body.dtype} base: a quantised "
+                   f"weight has no gradient to take. nf4 exists so a frozen base "
+                   f"fits (D2); full-weight training needs bfloat16 or float32.",
+        )
+
     spec = None
     if body.dataset:
         try:
@@ -578,6 +617,9 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         eval_batches=body.eval_batches,
         recompute=body.recompute,
         loss_chunk=body.loss_chunk,
+        mode=body.mode,
+        init=body.init,
+        optimizer=body.optimizer,
     )
     try:
         _jobs.plan(job)

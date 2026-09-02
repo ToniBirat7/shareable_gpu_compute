@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     eval_batches INTEGER NOT NULL DEFAULT 4,
     recompute TEXT NOT NULL DEFAULT 'none',
     loss_chunk INTEGER NOT NULL DEFAULT 0,
+    -- D21's two workloads. The defaults are what every job did before this
+    -- column existed, so a restored older job runs exactly as it did.
+    mode TEXT NOT NULL DEFAULT 'lora',
+    init TEXT NOT NULL DEFAULT 'pretrained',
+    optimizer TEXT NOT NULL DEFAULT 'adamw',
     -- How many inner steps between DiLoCo outer syncs (#31). 0 is off, and
     -- is the default: a job planned before this existed must keep running
     -- exactly as it did rather than acquiring a barrier nothing will meet.
@@ -362,6 +367,9 @@ class Store:
         ("jobs", "eval_batches", "INTEGER NOT NULL DEFAULT 4"),
         ("jobs", "recompute", "TEXT NOT NULL DEFAULT 'none'"),
         ("jobs", "loss_chunk", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "mode", "TEXT NOT NULL DEFAULT 'lora'"),
+        ("jobs", "init", "TEXT NOT NULL DEFAULT 'pretrained'"),
+        ("jobs", "optimizer", "TEXT NOT NULL DEFAULT 'adamw'"),
         ("jobs", "sync_every", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "group_resume", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "group_restarts", "TEXT NOT NULL DEFAULT '{}'"),
@@ -423,12 +431,13 @@ class Store:
                                   pinned_first_k, steps, microbatches, batch,
                                   gradient_checkpointing, dataset_privacy, tier1_only,
                                   dataset, eval_every, eval_batches,
-                                  recompute, loss_chunk, sync_every,
+                                  recompute, loss_chunk,
+                                  mode, init, optimizer, sync_every,
                                   group_resume, group_restarts,
                                   group_skip, group_rollbacks, group_spiked_at,
                                   corpus_windows, corpus_seed, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -447,7 +456,8 @@ class Store:
                     job.batch, int(job.gradient_checkpointing),
                     job.dataset_privacy, int(job.tier1_only), job.dataset,
                     job.eval_every, job.eval_batches,
-                    job.recompute, job.loss_chunk, job.sync_every,
+                    job.recompute, job.loss_chunk,
+                    job.mode, job.init, job.optimizer, job.sync_every,
                     json.dumps({str(k): v for k, v in job.group_resume.items()}),
                     json.dumps({str(k): v for k, v in job.group_restarts.items()}),
                     json.dumps({str(k): v for k, v in job.group_skip.items()}),

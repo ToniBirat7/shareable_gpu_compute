@@ -21,9 +21,17 @@ POOL=(
 )
 
 TARGET="x86_64-unknown-linux-gnu"
+# Built here rather than found here. `--target` puts the binary under
+# `target/<triple>/release/`, while a plain `cargo build --release` puts it under
+# `target/release/` - two paths, and this script only ever read the first. So a
+# working session that built the ordinary way deployed **yesterday's release**,
+# passed its existence check, and put three machines a commit behind on a run
+# whose whole point was the new code. Nothing in the output said so.
+echo "==> building $TARGET"
+(cd worker && cargo build --release --target "$TARGET") || exit 1
 BIN=$(cd worker && cargo metadata --format-version 1 --no-deps \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/$TARGET/release/dscp-worker
-[ -f "$BIN" ] || { echo "no binary at $BIN; build it first" >&2; exit 1; }
+[ -f "$BIN" ] || { echo "no binary at $BIN after building" >&2; exit 1; }
 
 want=("$@")
 for entry in "${POOL[@]}"; do

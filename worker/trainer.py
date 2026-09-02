@@ -332,6 +332,32 @@ def load_adapter(model: Any, path: Path) -> int:
     return loaded
 
 
+def load_weights(model: Any, path: Path) -> int:
+    """Take back full weights written by `save_weights`, by their real names.
+
+    The mirror of `load_adapter` for `--mode pretrain`. The keys are the module
+    paths the model itself reports, so a stage picks out whatever of the file it
+    holds and ignores the rest - which is the same property that lets a
+    replacement machine resume a range that belonged to somebody else.
+
+    A key the file does not have is not an error, for the reason it is not one
+    in `load_adapter`: a stage may hold layers no other shard covers, and
+    keeping what it has is correct.
+    """
+    from safetensors.torch import load_file
+
+    saved = load_file(str(path))
+    loaded = 0
+    with torch.no_grad():
+        for name, prm in model.named_parameters(recurse=True):
+            got = saved.get(name)
+            if got is None:
+                continue
+            prm.copy_(got.to(prm.device, prm.dtype))
+            loaded += 1
+    return loaded
+
+
 def layers_of(model: Any) -> Any:
     """The block list, found the way `load_stage` finds it.
 
@@ -374,7 +400,23 @@ def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
     return len(tensors), out.stat().st_size
 
 
-def unfreeze_stage(model: Any, layers: Any, start: int, end: int) -> list[Any]:
+def _positional(path: str) -> tuple[bool, bool]:
+    """Whether a parameter path names the embedding or the output head.
+
+    One predicate, used by both `unfreeze_stage` and `save_weights`. They have to
+    agree: a tensor trained by one and not written by the other is lost at the
+    end of the run, and a tensor written without being trained is a random
+    initialisation presented as an artefact.
+    """
+    if ".layers." in path:
+        return False, False
+    return ("embed" in path or "wte" in path), ("lm_head" in path or "output" in path)
+
+
+def unfreeze_stage(
+    model: Any, layers: Any, start: int, end: int,
+    embedding: bool = False, head: bool = False,
+) -> list[Any]:
     """Make this stage's own parameters trainable (D21, `--mode pretrain`).
 
     `load_stage` freezes everything, which is right for D2's workload: a worker
@@ -389,6 +431,13 @@ def unfreeze_stage(model: Any, layers: Any, start: int, end: int) -> list[Any]:
     and the merge would then find the same tensor in several shards - which
     `merger.plan` refuses, correctly, having no way to tell which stage's copy is
     the trained one.
+
+    The embedding and head are unfrozen by **the one stage the plan says owns
+    them**, which is the same condition `save_weights` writes them under. Leaving
+    them frozen was wrong in a way a loss curve hides: a from-scratch run would
+    train its blocks to read a random embedding table nobody was updating, fall
+    for a while because the blocks can absorb some of it, and produce a model
+    whose token representations had never been learned at all.
     """
     for p in model.parameters():
         p.requires_grad_(False)
@@ -400,6 +449,21 @@ def unfreeze_stage(model: Any, layers: Any, start: int, end: int) -> list[Any]:
         for prm in block.parameters():
             prm.requires_grad_(True)
             trainable.append(prm)
+    if embedding or head:
+        # `id`-keyed, because a tied model is one tensor reachable by two paths
+        # and appending it twice hands the optimiser the same parameter under
+        # two names. Only one of the two flags is ever set on a given stage, so
+        # this matters only for a single-stage job that holds both ends.
+        seen: set[int] = {id(p) for p in trainable}
+        for path, prm in model.named_parameters(recurse=True):
+            is_embed, is_head = _positional(path)
+            if not ((is_embed and embedding) or (is_head and head)):
+                continue
+            if id(prm) in seen:
+                continue
+            prm.requires_grad_(True)
+            trainable.append(prm)
+            seen.add(id(prm))
     model.train()
     return trainable
 
@@ -434,10 +498,7 @@ def save_weights(model: Any, layers: Any, args: Any, out: Path) -> tuple[int, in
 
     if getattr(args, "holds_embedding", False) or getattr(args, "holds_head", False):
         for path, prm in model.named_parameters(recurse=True):
-            if ".layers." in path:
-                continue
-            head = "lm_head" in path or "output" in path
-            embed = "embed" in path or "wte" in path
+            embed, head = _positional(path)
             if (embed and args.holds_embedding) or (head and args.holds_head):
                 keep[path] = prm.detach().to("cpu", torch.float32).contiguous()
 
@@ -1322,8 +1383,16 @@ def outer_sync(args: Any, model: Any, opt: Any, outer_step: int) -> bool:
     file, and the trainer loads it.
     """
     mine, theirs = _sync_paths(args, outer_step)
+    # What this group actually owns. `save_adapter` finds no `LoRALinear` in a
+    # pre-training run and writes a header and nothing else, so every group
+    # uploaded 96 bytes, took back 96 bytes, and trained on alone - a barrier
+    # that cost a round trip per interval and averaged nothing.
+    pretrain = getattr(args, "mode", "lora") == "pretrain"
     try:
-        count, size = save_adapter(model, mine, args.model_dir)
+        if pretrain:
+            count, size = save_weights(model, layers_of(model), args, mine)
+        else:
+            count, size = save_adapter(model, mine, args.model_dir)
     except Exception as exc:  # noqa: BLE001 - a failed sync must not fail the run
         emit(event="sync_failed", job_id=args.job_id, stage=args.stage_idx,
              outer_step=outer_step, error=f"{type(exc).__name__}: {exc}")
@@ -1347,7 +1416,7 @@ def outer_sync(args: Any, model: Any, opt: Any, outer_step: int) -> bool:
             return False
         time.sleep(0.25)
 
-    loaded = load_adapter(model, theirs)
+    loaded = load_weights(model, theirs) if pretrain else load_adapter(model, theirs)
     # DiLoCo replaces the weights, so Adam's moments are now moments for
     # parameters that no longer exist. Spike 4 found this: keeping them applies
     # a velocity measured against the pre-sync trajectory to weights that just
@@ -1593,7 +1662,11 @@ def train(args, device: torch.device) -> int:
                 f"weight has no gradient to take. nf4 exists so a frozen base "
                 f"fits (D2); full-weight training needs bfloat16 or float32."
             )
-        trainable = unfreeze_stage(model, layers, args.layer_start, args.layer_end)
+        trainable = unfreeze_stage(
+            model, layers, args.layer_start, args.layer_end,
+            embedding=bool(getattr(args, "holds_embedding", False)),
+            head=bool(getattr(args, "holds_head", False)),
+        )
         args.lora_target_names = []
         note(f"training {len(trainable)} tensors of layers "
              f"[{args.layer_start}:{args.layer_end}] directly, no adapters")
@@ -1974,6 +2047,13 @@ def main() -> int:
                     help="steps before the ratio test may fire. From-scratch loss "
                          "falls steeply at first and a ratio test applied there "
                          "fires on ordinary progress")
+    # Which end of the model this stage owns. Only the owner trains and writes
+    # the embedding or the head; every stage has both resident, because a middle
+    # stage still needs the module tree intact to run its blocks.
+    ap.add_argument("--holds-embedding", action="store_true",
+                    help="this stage owns the input embedding (it is the first)")
+    ap.add_argument("--holds-head", action="store_true",
+                    help="this stage owns the output head (it is the last)")
     ap.add_argument("--mode", default="lora", choices=("lora", "pretrain"),
                     help="lora trains adapters over a frozen base (D2); pretrain "
                          "trains this stage's own weights (D21)")

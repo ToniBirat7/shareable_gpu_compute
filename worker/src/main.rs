@@ -1427,6 +1427,23 @@ fn launch_trainer(
         cmd.arg("--gradient-checkpointing");
     }
     cmd.arg("--recompute").arg(&a.recompute);
+    // D21. Passed always rather than only for `pretrain`, because `lora` and
+    // `pretrained` are the trainer's own defaults and naming them makes the
+    // command line say what the run is - which is what an operator reading a
+    // stuck process sees.
+    cmd.arg("--mode").arg(&a.mode)
+        .arg("--init").arg(&a.init)
+        .arg("--optimizer").arg(&a.optimizer);
+    // Which end of the model this stage owns. Only the owner trains and writes
+    // the embedding or the head; without these the trainer defaults both to
+    // false, and a from-scratch run then trains its blocks against an embedding
+    // table nobody updates and writes a shard set with no embedding in it.
+    if a.holds_embedding {
+        cmd.arg("--holds-embedding");
+    }
+    if a.holds_head {
+        cmd.arg("--holds-head");
+    }
     if !a.job_secret.is_empty() {
         cmd.arg("--job-secret").arg(&a.job_secret);
     }

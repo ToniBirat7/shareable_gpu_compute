@@ -90,6 +90,21 @@ const RELEASE_HOLD: Duration = Duration::from_secs(60);
 /// after throughput had already collapsed.
 const DEFAULT_TEMP_C: f64 = 85.0;
 
+/// How far below `temp_c` a reported throttle is still believed.
+///
+/// A driver saying it is thermally slowing a card that is 30 C below the yield
+/// threshold is not reporting heat. Measured on a laptop RTX 3060 idling at
+/// 55 C and 13 W: `sw_thermal_slowdown` flickers Active on roughly one sample
+/// in three, in lockstep with `sw_power_cap` - it is a software clock decision
+/// filed under the thermal field, not a temperature. Two of those land in a row
+/// often enough to clear `FIRE_SAMPLES`, and that machine then yielded within
+/// twenty seconds of every job it was given and never trained at all.
+///
+/// So a *reported* throttle has to be corroborated by the thermometer. The
+/// margin is wide - 15 C - because the point is only to reject a reading that
+/// cannot be about heat, not to second-guess a card that really is close.
+const THROTTLE_MARGIN_C: f64 = 15.0;
+
 /// D18's "non-DSCP GPU utilisation above ~75%".
 const DEFAULT_GPU_PCT: f64 = 75.0;
 
@@ -323,7 +338,7 @@ impl Guard {
         }
         if self.cfg.thermal || self.cfg.foreign_gpu {
             if let Some(g) = gpu() {
-                if self.cfg.thermal && (g.temp_c >= self.cfg.temp_c || g.thermal_throttled) {
+                if self.cfg.thermal && g.is_hot(self.cfg.temp_c) {
                     hit.push(Signal::Thermal);
                 }
                 // Only meaningful when nothing of ours is on the card. See the
@@ -453,6 +468,19 @@ pub struct Gpu {
     pub temp_c: f64,
     pub util_pct: f64,
     pub thermal_throttled: bool,
+}
+
+impl Gpu {
+    /// Whether this card is hot enough to step aside, at a yield threshold of
+    /// `temp_c`.
+    ///
+    /// Either the thermometer says so outright, or the driver says it is
+    /// throttling *and* the thermometer is close enough for that to be about
+    /// heat. See `THROTTLE_MARGIN_C` for why the second half needs the first.
+    pub fn is_hot(&self, temp_c: f64) -> bool {
+        self.temp_c >= temp_c
+            || (self.thermal_throttled && self.temp_c >= temp_c - THROTTLE_MARGIN_C)
+    }
 }
 
 fn gpu() -> Option<Gpu> {
@@ -663,6 +691,25 @@ mod tests {
         assert!(!g.thermal_throttled);
         let g = gpu_from("91, 99, Not Active, Active").unwrap();
         assert!(g.thermal_throttled);
+    }
+
+    #[test]
+    fn a_throttle_on_a_cold_card_is_not_heat() {
+        // Measured on node-b, a laptop RTX 3060 idling at 55 C and 13 W:
+        // `sw_thermal_slowdown` reads Active on about one sample in three, in
+        // lockstep with `sw_power_cap`. Two in a row clears FIRE_SAMPLES, so
+        // that machine yielded within twenty seconds of every job it was
+        // handed and never completed one.
+        let cold = gpu_from("55, 0, Active, Not Active").unwrap();
+        assert!(cold.thermal_throttled, "the field still says what it says");
+        assert!(!cold.is_hot(DEFAULT_TEMP_C), "55 C is not a thermal yield");
+
+        // Close to the threshold, the driver is believed: this is the case the
+        // corroboration exists to keep, not to suppress.
+        assert!(gpu_from("78, 99, Active, Not Active").unwrap().is_hot(DEFAULT_TEMP_C));
+        // And the thermometer alone is always enough, throttle reported or not.
+        assert!(gpu_from("86, 99, Not Active, Not Active").unwrap().is_hot(DEFAULT_TEMP_C));
+        assert!(!gpu_from("70, 99, Not Active, Not Active").unwrap().is_hot(DEFAULT_TEMP_C));
     }
 
     #[test]

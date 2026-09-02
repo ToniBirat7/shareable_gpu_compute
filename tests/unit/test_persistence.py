@@ -160,6 +160,50 @@ def test_the_curve_is_stored_as_it_is_drawn_not_step_by_step(db):
     store.close()
 
 
+def test_the_workload_survives_a_restart(db):
+    """`mode` decides what a stage computes and what it writes. A restored job
+    that came back as a LoRA run would re-assign its stages to adapt a base it
+    was never meant to freeze, and the loss curve would not say so."""
+    store = Store(db)
+    reg = pool(WorkerRegistry())
+    q = JobQueue(reg, store)
+    job = q.plan(
+        q.submit("m", model(), dtype="bfloat16", mode="pretrain",
+                 init="random", optimizer="adamw8bit"),
+        now=300.0,
+    )
+    store.close()
+
+    back = JobQueue(pool(WorkerRegistry()), Store(db))
+    restored = back.get(job.job_id)
+    assert restored is not None
+    assert restored.mode == "pretrain"
+    assert restored.init == "random"
+    assert restored.optimizer == "adamw8bit"
+
+
+def test_a_job_written_before_the_workload_column_restores_as_lora(tmp_path):
+    """The default is not a guess: it is what every job did before D21, so a row
+    that predates the column comes back running exactly as it ran."""
+    import sqlite3
+
+    store = Store(tmp_path / "o.db")
+    reg = pool(WorkerRegistry())
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("m", model()), now=300.0)
+    store.close()
+
+    conn = sqlite3.connect(tmp_path / "o.db")
+    conn.execute("UPDATE jobs SET mode='', init='', optimizer=''")
+    conn.commit()
+    conn.close()
+
+    restored = JobQueue(pool(WorkerRegistry()), Store(tmp_path / "o.db")).get(job.job_id)
+    assert restored is not None
+    assert restored.mode == "lora" and restored.init == "pretrained"
+    assert restored.optimizer == "adamw"
+
+
 def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):
     """`CREATE TABLE IF NOT EXISTS` does nothing to a table that already exists.
 

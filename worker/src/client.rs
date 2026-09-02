@@ -134,9 +134,9 @@ pub struct Assignment {
     pub dtype: String,
     #[serde(default)]
     pub group_id: u32,
-    /// How many data-parallel groups the plan has. The trainer shards the corpus
-    /// by position - group `g` of `G` takes every `G`-th window - so a stage has
-    /// to know both, and only the plan knows `G`.
+    /// How many data-parallel groups the plan has. The trainer takes group `g`'s
+    /// contiguous span of a global order that does not depend on `G` (D21), so a
+    /// stage has to know both, and only the plan knows `G`.
     #[serde(default = "one_group")]
     pub groups: u32,
     /// What this job trains on, as the orchestrator's `DatasetSpec` JSON. Passed
@@ -201,6 +201,22 @@ pub struct Assignment {
     /// Recompute each block in backward rather than keeping its activations.
     #[serde(default)]
     pub gradient_checkpointing: bool,
+    /// Which end of the model this stage owns. Only the owner trains and writes
+    /// the embedding or the head - every stage has both resident, and unfreezing
+    /// them everywhere would put one tensor in several shards.
+    #[serde(default)]
+    pub holds_embedding: bool,
+    #[serde(default)]
+    pub holds_head: bool,
+    /// D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
+    /// this stage's own blocks. The defaults are what every job did before these
+    /// existed, so a worker talking to an older orchestrator runs unchanged.
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default = "default_init")]
+    pub init: String,
+    #[serde(default = "default_optimizer")]
+    pub optimizer: String,
     /// Where to pick up, when this job is recovering from a machine that went
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]
@@ -227,6 +243,18 @@ fn default_eval_batches() -> u32 {
 
 fn default_recompute() -> String {
     "none".to_string()
+}
+
+fn default_mode() -> String {
+    "lora".to_string()
+}
+
+fn default_init() -> String {
+    "pretrained".to_string()
+}
+
+fn default_optimizer() -> String {
+    "adamw".to_string()
 }
 
 // An orchestrator too old to send these still produces a runnable job: the same

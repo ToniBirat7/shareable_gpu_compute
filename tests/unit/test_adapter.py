@@ -180,13 +180,39 @@ def test_optimiser_moment_keys_carry_a_layer_index():
     assert sq.layer == 7
 
 
-def test_an_unrelated_key_still_has_no_layer():
-    """The loosened pattern must not start matching things it should not."""
+def test_a_key_outside_any_block_has_no_layer():
+    """The pattern must not start matching things that are not per-layer.
+
+    The embedding and the output head are the whole point: they belong to the
+    ends of the model rather than to a block, `for_layers` must not hand them to
+    a stage by layer range, and `merge` must not count them toward completeness.
+    """
     from daemon.models.adapter import Tensor
 
     for name in (
-        "base_model.model.layers.7.self_attn.q_proj.weight",   # not an adapter
         "base_model.model.embed_tokens.weight",
-        "layers.7.self_attn.q_proj.lora_A.bias",
+        "model.embed_tokens.weight",
+        "lm_head.weight",
+        "model.norm.weight",
     ):
         assert Tensor(name=name, dtype="F32", shape=(1,), data=b"").layer is None, name
+
+
+def test_a_full_weight_key_carries_its_layer():
+    """D21's `--mode pretrain` writes the module paths the model itself reports,
+    with no `lora_` anywhere in them. These used to answer `None`, so
+    `for_layers` found nothing for any range and every DiLoCo fetch of a
+    pre-training run got a 409 - after the upload and the averaging had both
+    already succeeded."""
+    from daemon.models.adapter import Tensor
+
+    for name, want in (
+        ("model.layers.7.self_attn.q_proj.weight", 7),
+        ("layers.0.mlp.up_proj.weight", 0),
+        ("model.layers.15.input_layernorm.weight", 15),
+        # The LoRA convention still wins where it applies: an adapter key
+        # matches both patterns and must keep answering the same as before.
+        ("base_model.model.model.layers.3.self_attn.q_proj.lora_A.weight", 3),
+    ):
+        got = Tensor(name=name, dtype="F32", shape=(1,), data=b"").layer
+        assert got == want, f"{name} -> {got}"

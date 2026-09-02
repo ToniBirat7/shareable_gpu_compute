@@ -499,6 +499,36 @@ def test_a_stage_still_loading_its_model_is_not_a_stalled_job():
     assert d.tick(now=600.0).failed, "a genuinely quiet run must still be caught"
 
 
+def test_a_stage_waiting_at_the_outer_sync_is_not_a_stalled_job(monkeypatch):
+    """The barrier is the longest a healthy stage is ever deliberately idle.
+
+    A group that has uploaded for the current outer step waits on the others and
+    reports nothing while it waits, bounded only by the trainer's
+    `--sync-timeout` of 600 s - five times the stall clock. The first outer sync
+    that ever actually ran on the real pool was failed this way, with all three
+    groups healthy and every one of them holding at step 19.
+    """
+    from daemon.scheduler.jobs import JobQueue
+
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=None)
+    d.tick(now=300.0)
+    beat(reg, ids, upto=700.0, start=300.0)
+    for n in nodes:
+        job.progress.stages[n].state = "running"
+    job.last_report_at = 300.0
+
+    # Somebody has arrived and somebody has not, which is what an open barrier
+    # is. Nobody arrived means the groups are still training toward it, and the
+    # ordinary clock is the right judge of that.
+    monkeypatch.setattr(JobQueue, "sync_open", lambda self, j: True)
+    assert not d.tick(now=400.0).failed
+    assert job.state is JobState.RUNNING, job.reason
+
+    # A stage that really did die at the barrier is still caught: the budget is
+    # the sync timeout, not forever.
+    assert d.tick(now=300.0 + d.start_within_s + 1).failed
+
+
 # ───────────────────────── what the loop leaves behind ─────────────────────
 
 

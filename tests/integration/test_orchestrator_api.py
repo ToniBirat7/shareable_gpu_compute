@@ -296,6 +296,94 @@ async def test_the_submitter_keeps_the_first_layers_when_asked(client):
     assert first["layers"] == [0, 4]
 
 
+async def test_a_random_init_without_pretrain_is_refused_at_submission(client):
+    """The trainer refuses this too, but it refuses after every stage has loaded
+    a model. The answer is the same and it is decidable from the request."""
+    await enrol(client, "lab0", 1)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "init": "random",
+    })
+    assert r.status_code == 422
+    assert "only makes sense with mode=pretrain" in r.json()["detail"]
+
+
+async def test_a_quantised_base_is_refused_for_pretraining_at_submission(client):
+    """A quantised weight has no gradient to take. nf4 is the *default* dtype, so
+    the plausible mistake is asking for pretrain and forgetting to change it."""
+    await enrol(client, "lab0", 1)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "mode": "pretrain", "init": "random",
+    })
+    assert r.status_code == 422
+    assert "no gradient to take" in r.json()["detail"]
+
+
+async def test_the_workload_reaches_the_worker_that_has_to_run_it(client):
+    """`mode` decides what a stage computes, what it writes and how much memory
+    it needs. It lived on the job and on the trainer's command line and on
+    nothing in between, so no submitted job could ever be a pre-training run."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "mode": "pretrain", "init": "random",
+        "optimizer": "adamw8bit",
+    })
+    assert r.status_code == 200, r.json()
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["assigned"] and a["mode"] == "pretrain"
+    assert a["init"] == "random" and a["optimizer"] == "adamw8bit"
+
+
+async def test_the_outer_sync_interval_reaches_the_worker(client):
+    """#31's barrier lived on the Assignment, on the worker's own struct and on
+    the trainer's command line - and never in this reply. Every worker read the
+    default of 0, never passed `--sync-every`, and no multi-group job ever
+    synced, while the orchestrator went on reporting an outer schedule and a
+    `waiting_for` set. A live three-group run finished all 150 steps on one
+    machine before another had loaded its model."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    # A model that fits one card, so the solver gives each machine a group of
+    # its own rather than a stage of one pipeline. That is the shape the outer
+    # sync exists for, and the shape the live run took.
+    body = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16",
+    })).json()
+    assert len(body["plan"]["assignments"]) > 1, body["plan"]
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["assigned"] and a["groups"] > 1
+    # Not compared against `/jobs/{id}`'s `sync` block: `sync_status` needs a
+    # store to read the outer step from and reports `enabled: false` without
+    # one, so on this fixture the two would agree by both being absent. Two
+    # sources for one barrier is how this went unnoticed in the first place -
+    # the orchestrator's report was right and nothing was following it.
+    assert a["sync_every"] > 0
+
+
+async def test_an_ordinary_job_still_says_it_adapts_a_frozen_base(client):
+    """The defaults are what every job did before D21, so a worker one release
+    behind reads the behaviour it always had rather than nothing at all."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["mode"] == "lora" and a["init"] == "pretrained"
+    assert a["optimizer"] == "adamw"
+
+
 # ───────────────────── assignments (what a worker polls) ─────────────────────
 
 

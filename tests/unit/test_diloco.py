@@ -430,6 +430,55 @@ def test_a_stage_is_sent_only_its_own_layers():
     assert layers == {1, 2}
 
 
+def weight_shard(layers, value: float = 1.0) -> bytes:
+    """One stage's *full weights*, the shape `--mode pretrain` writes.
+
+    The module paths the model itself reports: no `lora_` anywhere, and an
+    embedding and a head that belong to no block.
+    """
+    tensors = []
+    for i in layers:
+        for t in ("q_proj", "up_proj"):
+            data = from_floats(array("f", [value, value]), "F32")
+            tensors.append(Tensor(
+                name=f"model.layers.{i}.{t}.weight",
+                dtype="F32", shape=(1, 2), data=data))
+    for name in ("model.embed_tokens.weight", "lm_head.weight"):
+        data = from_floats(array("f", [value, value]), "F32")
+        tensors.append(Tensor(name=name, dtype="F32", shape=(1, 2), data=data))
+    return write(tensors)
+
+
+def test_a_full_weight_stage_is_sent_its_layers():
+    """These keys used to carry no layer index at all, so every range matched
+    nothing and the fetch was refused - after the upload and the averaging had
+    both succeeded, which is what made it look like a network fault."""
+    blob = seed({0: [weight_shard(range(4), 1.0)]})
+    layers = {t.layer for t in read(for_layers(blob, 1, 3))[0]}
+    assert layers == {1, 2}
+
+
+def test_the_owning_stage_gets_the_averaged_embedding_back():
+    """A full-weight run trains the embedding on exactly one stage. Handing that
+    stage its blocks without it leaves every group carrying its own embedding
+    against averaged blocks - two halves of a model drawn from different
+    trajectories, which is worse than not syncing."""
+    blob = seed({0: [weight_shard(range(4), 1.0)]})
+
+    first = {t.name for t in read(for_layers(blob, 0, 2, embedding=True))[0]}
+    assert any("embed" in n for n in first)
+    assert not any("lm_head" in n for n in first)
+
+    last = {t.name for t in read(for_layers(blob, 2, 4, head=True))[0]}
+    assert any("lm_head" in n for n in last)
+    assert not any("embed" in n for n in last)
+
+    # A middle stage owns neither, and a LoRA run owns neither on any stage:
+    # D2 freezes the base, so the embedding is never trained and never averaged.
+    middle = {t.name for t in read(for_layers(blob, 1, 3))[0]}
+    assert not any("embed" in n or "lm_head" in n for n in middle)
+
+
 def test_asking_for_layers_that_are_not_there_is_refused():
     """Silently returning an empty adapter would let a stage carry on with its
     own diverged weights while believing it had synced."""

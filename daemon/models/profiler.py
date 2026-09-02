@@ -76,6 +76,13 @@ DTYPE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 1, "nf4": 0.5,
 # would understate them fourfold.
 COMPUTE_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2, "int8": 2, "nf4": 2, "4bit": 2}
 
+# The dtypes stored below the precision they compute at, which is exactly the
+# set full-weight training cannot use: the forward runs on a dequantised copy,
+# so the stored weight is not a leaf and has no gradient to take. Derived from
+# the two tables rather than listed beside them, so a dtype added above is
+# classified by its own numbers instead of by somebody remembering a third list.
+QUANTISED_DTYPES = frozenset(d for d, b in DTYPE_BYTES.items() if b < COMPUTE_BYTES[d])
+
 # What one token of one micro-batch costs a single decoder layer, in elements
 # that autograd keeps for the backward pass.
 #

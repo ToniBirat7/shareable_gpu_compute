@@ -49,6 +49,16 @@ _KEY = re.compile(
     r"(?:^|\.)layers\.(\d+)\..*\.lora_(A|B)\.weight(?:\.\w+)?$"
 )
 
+# A full-weight shard (D21's `--mode pretrain`) has no `lora_` in it: the keys
+# are the module paths the model itself reports, `model.layers.3.mlp.up_proj.weight`.
+# Without this every such tensor answered `layer is None`, so `for_layers` found
+# nothing for any range and returned 409 to every DiLoCo fetch of a pre-training
+# run - after the upload and the averaging had both succeeded.
+#
+# Tried second, never first. Where the LoRA convention applies it is the more
+# specific answer, and an adapter file's keys match both.
+_WEIGHT_KEY = re.compile(r"(?:^|\.)layers\.(\d+)\.")
+
 
 class AdapterError(ValueError):
     """A shard that cannot be trusted to be part of the model it claims."""
@@ -65,7 +75,7 @@ class Tensor:
 
     @property
     def layer(self) -> int | None:
-        m = _KEY.search(self.name)
+        m = _KEY.search(self.name) or _WEIGHT_KEY.search(self.name)
         return int(m.group(1)) if m else None
 
 

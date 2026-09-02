@@ -375,15 +375,33 @@ def seed(shards: dict[int, list[bytes]]) -> bytes:
     return write([mean[name] for name in sorted(mean)], metadata={"format": "pt"})
 
 
-def for_layers(blob: bytes, start: int, end: int) -> bytes:
+def for_layers(
+    blob: bytes, start: int, end: int, *, embedding: bool = False, head: bool = False,
+) -> bytes:
     """The slice of the global weights a stage holding `[start, end)` needs.
 
     A stage is sent its own layers and no more. The alternative - handing every
     stage the whole adapter - multiplies the return traffic by the number of
     stages for no gain, and this is the direction that scales with G x P.
+
+    `embedding` and `head` add back the tensors that belong to no block, for the
+    one stage the plan says owns each. They default off because a LoRA run has
+    none: D2 freezes the base, so the embedding is never trained and never
+    averaged. A full-weight run trains it on exactly one stage, and that stage
+    getting blocks back without it would leave every group carrying its own
+    embedding against averaged blocks - two halves of a model drawn from
+    different trajectories, which is worse than not syncing at all.
     """
     tensors, _ = read(blob)
     mine = [t for t in tensors if t.layer is not None and start <= t.layer < end]
+    if embedding or head:
+        for t in tensors:
+            if t.layer is not None:
+                continue
+            is_head = "lm_head" in t.name or "output" in t.name
+            is_embed = "embed" in t.name or "wte" in t.name
+            if (is_embed and embedding) or (is_head and head):
+                mine.append(t)
     if not mine:
         raise SyncError(f"the global weights hold nothing for layers [{start}, {end})")
     return write(mine, metadata={"format": "pt"})

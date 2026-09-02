@@ -119,6 +119,39 @@ when the group reports from the step it was rewound to.
 point makes a job rewind to the same place forever. Refuses with no checkpoint (rewinding to -1 is
 restarting the run, not a rollback) and caps at `MAX_ROLLBACKS`.
 
+## A job field has to cross five boundaries (learned the hard way)
+
+`SubmitBody` -> `JobQueue.submit` -> `Job` -> sqlite (column + migration + upsert + restore) ->
+`Assignment` -> **the assignment JSON** -> the Rust `Assignment` -> the trainer's command line.
+Miss the JSON and the Rust struct's `#[serde(default)]` silently supplies a plausible wrong
+answer. That is how `mode`/`init`/`optimizer` and `sync_every` each sat on both sides of the wire
+while no job could pretrain and **DiLoCo had never once run** - the orchestrator reported
+`sync.enabled: true, every: 20` the whole time, which is what made it look wired.
+`tests/integration/test_orchestrator_api.py` asserts the assignment reply carries them; a new
+field needs the same.
+
+## D21 limits that are real, not oversights
+
+- **A full-weight shard exceeds `MAX_ADAPTER_BYTES` (256 MB) by construction.** 135M params at
+  float32 is 538 MB, and the same cap governs the DiLoCo sync upload. It is not an arbitrary
+  number: `_read_capped` buffers into memory and node-c has 7 GB of RAM. Fixing it means
+  streaming to disk, which changes the endpoint's contract. Until then a pre-training job larger
+  than ~65M parameters cannot checkpoint or sync.
+- **`profiler` has no full-weight term.** It sized the live 135M run at 1.60 GB against a measured
+  2.25 GB, 29% under. Harmless there, not at 1-2B.
+- `save_weights` writes float32 whatever the run trains in, which doubles a bf16 checkpoint.
+
+## Live-hardware facts no test can hold
+
+- **node-b's driver reports `sw_thermal_slowdown: Active` at 55 C and 13 W idle**, flickering in
+  lockstep with `sw_power_cap`. D18's guard believed it and that machine yielded within twenty
+  seconds of every job. `Gpu::is_hot` now requires the thermometer within `THROTTLE_MARGIN_C` of
+  the threshold before a *reported* throttle counts.
+- `pool.sh` kills the supervisor and leaves its trainer holding the card. Clear orphans with
+  **`kill -TERM`, never `-9`** - SIGKILL wedges the GPU until the machine reboots.
+- node-b has no `bitsandbytes` unless installed by hand; `--optimizer adamw8bit` refuses rather
+  than downgrading, which is the design working.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

@@ -1253,6 +1253,54 @@ def test_pretrain_unfreezes_only_this_stage(model):
     assert not model.lm_head.weight.requires_grad
 
 
+def test_the_owning_stage_trains_the_embedding_and_the_head(model):
+    """The other half of what `save_weights` writes.
+
+    These were left frozen while `save_weights` wrote them, which no unit test
+    could see because nothing in production ever set `holds_embedding` at all -
+    the supervisor did not pass it. A from-scratch run would then train its
+    blocks to read a random embedding table nobody was updating: the loss falls
+    for a while, because the blocks absorb some of it, and the token
+    representations are never learned.
+    """
+    first = trainer.unfreeze_stage(model, model.layers, 0, 2, embedding=True)
+    assert model.embed_tokens.weight.requires_grad
+    assert not model.lm_head.weight.requires_grad
+    # `in` on a list of tensors compares elementwise and raises on a shape
+    # mismatch; identity is what is being asserted anyway.
+    assert any(p is model.embed_tokens.weight for p in first)
+
+    last = Tiny()
+    trainer.unfreeze_stage(last, last.layers, 2, 4, head=True)
+    assert last.lm_head.weight.requires_grad
+    assert not last.embed_tokens.weight.requires_grad
+
+
+def test_a_middle_stage_owns_neither_end(model):
+    """Every stage has the embedding and the head resident whatever it holds, so
+    ownership is what the plan says and never what the module tree shows."""
+    for i in (0, 3):
+        model.layers[i] = nn.Identity()
+    trainer.unfreeze_stage(model, model.layers, 1, 3)
+    assert not model.embed_tokens.weight.requires_grad
+    assert not model.lm_head.weight.requires_grad
+
+
+def test_a_tied_head_is_handed_to_the_optimiser_once(model):
+    """A tied model is one tensor reachable by two paths. Appending it under
+    both gives the optimiser the same parameter twice, which applies its update
+    twice - and tied embeddings are the default for the small models D21's
+    from-scratch workload is sized for."""
+    model.lm_head.weight = model.embed_tokens.weight
+
+    trainable = trainer.unfreeze_stage(
+        model, model.layers, 0, 4, embedding=True, head=True)
+
+    ids = [id(p) for p in trainable]
+    assert len(ids) == len(set(ids)), "a parameter was handed over twice"
+    assert id(model.embed_tokens.weight) in ids
+
+
 def test_pretrain_trains_the_base_weights_and_lora_does_not(model):
     """The point of the mode, stated as identity rather than as a count.
 

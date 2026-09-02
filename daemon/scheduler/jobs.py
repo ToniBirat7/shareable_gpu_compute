@@ -149,6 +149,21 @@ class Job:
     # unchanged - every field this parsed itself would be a second place to keep
     # in step with `daemon/data/source.py`.
     dataset: str = ""
+    # D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
+    # the stage's own blocks. On the job because it changes what every stage
+    # computes, what it writes, and how much memory it needs - a pipeline with
+    # one stage in each mode produces a shard set that cannot be merged.
+    mode: str = "lora"
+    # `random` builds the architecture from `config.json` with no trained
+    # weights, which is what makes `pretrain` a from-scratch run rather than
+    # continued pre-training. The two are different experiments and the
+    # difference is invisible from a loss curve, so it is recorded, not inferred.
+    init: str = "pretrained"
+    # 8-bit moments are 2 bytes per parameter against 8, which is the difference
+    # between a run fitting this pool and not. Refused rather than downgraded
+    # when unavailable: a run that asked for it and silently got 32-bit OOMs
+    # minutes later on some other machine.
+    optimizer: str = "adamw"
     # How often to score the held-out set, and how many forwards that takes.
     # On the job rather than on a machine, because every stage runs the pass in
     # lockstep and one that disagreed would block the pipeline.
@@ -313,6 +328,12 @@ class JobQueue:
                 eval_batches=row["eval_batches"],
                 recompute=row["recompute"],
                 loss_chunk=row["loss_chunk"],
+                # `.get` for the reason spelled out below: the defaults are what
+                # a job written before D21 ran as, so an older row restores to
+                # the behaviour it actually had rather than failing the restore.
+                mode=row.get("mode") or "lora",
+                init=row.get("init") or "pretrained",
+                optimizer=row.get("optimizer") or "adamw",
                 sync_every=row["sync_every"],
                 group_resume={
                     int(k): int(v)
@@ -422,6 +443,9 @@ class JobQueue:
         eval_batches: int = 4,
         recompute: str = "none",
         loss_chunk: int = 0,
+        mode: str = "lora",
+        init: str = "pretrained",
+        optimizer: str = "adamw",
         sync_every: int = 0,
         job_id: str | None = None,
     ) -> Job:
@@ -443,6 +467,9 @@ class JobQueue:
             eval_batches=eval_batches,
             recompute=recompute or ("block" if gradient_checkpointing else "none"),
             loss_chunk=loss_chunk,
+            mode=mode,
+            init=init,
+            optimizer=optimizer,
             sync_every=sync_every,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
@@ -1677,6 +1704,26 @@ class JobQueue:
         return int(got["outer_step"]) if got else 0
 
     @guarded
+    def sync_open(self, job: Job) -> bool:
+        """Whether a stage of this job is legitimately blocked at the barrier.
+
+        A group that has uploaded for the current outer step and is waiting on
+        the others reports nothing while it waits, and the wait is bounded only
+        by the trainer's `--sync-timeout`. It is the longest a healthy stage is
+        ever deliberately idle, which is exactly what the stall clock is not
+        allowed to read as death.
+        """
+        if job.sync_every <= 0 or self.store is None:
+            return False
+        step = self.sync_step(job)
+        # Somebody has arrived and somebody has not. Nobody arrived means the
+        # groups are still training toward the boundary, which the ordinary
+        # stall clock is the right judge of.
+        return bool(self._sync_arrivals(job, step)) and bool(
+            self.sync_waiting_for(job, step)
+        )
+
+    @guarded
     def sync_waiting_for(self, job: Job, outer_step: int) -> dict[int, list[str]]:
         """Which stages of which groups have not uploaded for `outer_step` yet.
 
@@ -1801,22 +1848,39 @@ class JobQueue:
         state = self.store.get_sync(job.job_id)
         if state is None or int(state["outer_step"]) <= outer_step:
             return None
-        span = self._layers_of(job, node_id)
-        if span is None:
+        held = self._held_by(job, node_id)
+        if held is None:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
-        return diloco.for_layers(state["weights"], *span)
+        start, end, embedding, head = held
+        return diloco.for_layers(
+            state["weights"], start, end, embedding=embedding, head=head
+        )
 
     @staticmethod
-    def _layers_of(job: Job, node_id: str) -> tuple[int, int] | None:
-        """Which layers a node holds, from the plan rather than from what it
-        uploaded. Groups split the model in different places, so this cannot be
-        derived from the stage index."""
+    def _held_by(job: Job, node_id: str) -> tuple[int, int, bool, bool] | None:
+        """What a node holds, from the plan rather than from what it uploaded.
+
+        Layers, and whether this stage owns the embedding and the head. Groups
+        split the model in different places, so none of this can be derived from
+        the stage index.
+
+        Ownership of the ends matters here for the same reason it does in the
+        trainer: a full-weight run trains the embedding on exactly one stage, so
+        that stage has to be handed the averaged copy back. Slicing by layer
+        range alone returned only blocks, and every group then kept its own
+        embedding for the whole run while the blocks around it were averaged
+        every interval - which is worse than not syncing, because the two halves
+        of the model would be drawn from different trajectories.
+        """
         if job.plan is None:
             return None
         for group in job.plan.groups:
             for stage in group.stages:
                 if stage.node_id == node_id:
-                    return stage.layer_start, stage.layer_end
+                    return (
+                        stage.layer_start, stage.layer_end,
+                        stage.holds_embedding, stage.holds_head,
+                    )
         return None
 
     @guarded
@@ -1959,6 +2023,12 @@ class Assignment:
     eval_batches: int = 4
     recompute: str = "none"
     loss_chunk: int = 0
+    # D21. From the job, never per machine: two stages in different modes write
+    # incompatible shards, and the one that adapted a frozen base has no weights
+    # to contribute to the merge at all.
+    mode: str = "lora"
+    init: str = "pretrained"
+    optimizer: str = "adamw"
     # DiLoCo outer sync interval (#31). From the job, like `eval_every` and for
     # a sharper reason: a stage syncing on different steps from its peers has
     # its group averaged in at a point in the schedule nobody chose.
@@ -2122,6 +2192,9 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     eval_batches=job.eval_batches,
                     recompute=job.recompute,
                     loss_chunk=job.loss_chunk,
+                    mode=job.mode,
+                    init=job.init,
+                    optimizer=job.optimizer,
                     microbatches=job.microbatches,
                     batch=job.batch,
                     seq_len=job.seq_len,
