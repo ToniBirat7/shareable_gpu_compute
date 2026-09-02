@@ -192,6 +192,12 @@ pub struct Assignment {
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]
     pub resume_step: i64,
+    /// Steps' worth of windows to step past after resuming, set by the
+    /// orchestrator after a loss-spike rollback (D21). Zero on every ordinary
+    /// assignment, so a worker one release behind an orchestrator that sets it
+    /// simply does not skip - which is a worse run, not a broken one.
+    #[serde(default)]
+    pub skip_steps: i64,
 }
 
 fn no_resume() -> i64 {

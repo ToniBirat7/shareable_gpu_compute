@@ -37,6 +37,31 @@ from typing import Any
 SERIES_CAPACITY = 512
 
 
+# How many spikes to keep. Enough to see a pattern - a run rolling back to the
+# same step repeatedly is diverging rather than unlucky - and bounded, because
+# a job that spikes every step must not grow the orchestrator's state without
+# limit while it does.
+SPIKES_KEPT = 32
+
+
+@dataclass(frozen=True)
+class Spiked:
+    """One reported spike. Evidence, not a decision."""
+
+    group_id: int
+    node_id: str
+    step: int
+    reason: str
+    loss: float | None = None
+    ema: float | None = None
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "group": self.group_id, "node_id": self.node_id, "step": self.step,
+            "reason": self.reason, "loss": self.loss, "ema": self.ema,
+        }
+
+
 class LossSeries:
     """A loss curve in bounded memory that keeps its overall shape.
 
@@ -122,6 +147,10 @@ class StageProgress:
     adapter_tensors: int = 0
     adapter_bytes: int = 0
     adapter_error: str = ""
+    # How many spikes this stage has reported. A count rather than a flag: one
+    # is an incident, a stream of them is a run that is not going to converge
+    # and that rolling back will not fix.
+    spikes: int = 0
 
     @property
     def finished(self) -> bool:
@@ -162,6 +191,22 @@ class JobProgress:
     # while this one flattens is memorisation, and that is exactly the question
     # a student has. One series would hide it.
     eval_losses: dict[int, LossSeries] = field(default_factory=dict)
+    # Reported spikes, newest last, capped. Evidence for the rollback decision,
+    # which `JobQueue` makes - this only records what was seen.
+    spikes: list[Spiked] = field(default_factory=list)
+
+    def spikes_since(self, step: int, group_id: int | None = None) -> list[Spiked]:
+        """Spikes at or after `step`, optionally for one group.
+
+        A rollback rewinds to a checkpoint and resumes; the spikes that led to it
+        are then history, and the ones that matter are the ones since. Without
+        this a job that rolled back once would keep rediscovering the same
+        spike and rewinding to the same place forever.
+        """
+        return [
+            s for s in self.spikes
+            if s.step >= step and (group_id is None or s.group_id == group_id)
+        ]
 
     @classmethod
     def restore(
@@ -232,9 +277,23 @@ class JobProgress:
             sp.step = step
             sp.ms = float(event.get("ms", 0.0))
             sp.vram_mb = float(event.get("vram_mb", 0.0))
-            if "loss" in event:
+            if event.get("loss") is not None:
                 series = self.losses.setdefault(sp.group_id, LossSeries())
                 series.add(step, float(event["loss"]))
+            # The trainer reports a spike; the orchestrator decides what to do
+            # about it, because it owns the checkpoints and the data schedule.
+            # Recorded per group: one group diverging is a rollback for that
+            # group, not for a job whose other groups are healthy.
+            raw = event.get("spike")
+            if isinstance(raw, dict):
+                sp.spikes += 1
+                self.spikes.append(Spiked(
+                    group_id=sp.group_id, node_id=node_id,
+                    step=int(raw.get("step", step)),
+                    reason=str(raw.get("reason", "")),
+                    loss=raw.get("loss"), ema=raw.get("ema"),
+                ))
+                del self.spikes[:-SPIKES_KEPT]
             return True
         if kind == "eval":
             step = int(event.get("step", -1))
@@ -302,4 +361,5 @@ class JobProgress:
             "eval_losses": {
                 str(g): s.as_json() for g, s in sorted(self.eval_losses.items())
             },
+            "spikes": [s.as_json() for s in self.spikes],
         }

@@ -38,6 +38,7 @@ from daemon.accounting.commit import (
     check_against,
 )
 from daemon.accounting.credits import CreditEntry, meter
+from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
@@ -185,6 +186,22 @@ class Job:
     # cannot spend the whole job's budget.
     group_resume: dict[int, int] = field(default_factory=dict)
     group_restarts: dict[int, int] = field(default_factory=dict)
+    # Loss-spike rollback (D21, step 3). `group_skip` is how many *steps* worth
+    # of windows a resuming group advances past, which is PaLM's mitigation
+    # verbatim: rewind to a checkpoint before the spike, then skip the batches
+    # around it. `group_rollbacks` caps it, because a run that keeps rewinding to
+    # the same place is diverging and rolling back will not fix that.
+    group_skip: dict[int, int] = field(default_factory=dict)
+    group_rollbacks: dict[int, int] = field(default_factory=dict)
+    # The highest spike step already acted on, per group. Not `group_resume`:
+    # rewinding to step 20 does not make a spike at step 44 history, and using
+    # the resume point as the watermark makes a job rediscover the spike it just
+    # rolled back from and rewind to the same place forever.
+    group_spiked_at: dict[int, int] = field(default_factory=dict)
+    # What a stage-0 worker reported about the corpus, so the orchestrator can
+    # address it in the same global order the workers do.
+    corpus_windows: int = 0
+    corpus_seed: int = 0
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -223,6 +240,18 @@ class Job:
         )
 
 
+# PaLM restarted about 100 steps before a spike and skipped 200-500 batches. The
+# skip is expressed in steps here because that is the unit a worker resumes in,
+# and 200 steps of the job's own batch size is the same order of magnitude.
+SPIKE_SKIP_STEPS = 200
+
+# How many times one group may rewind before the run is judged to be diverging
+# rather than unlucky. OPT-175B took 35+ manual restarts over two months with a
+# team watching; an unattended pool needs a number, and repeatedly rewinding to
+# the same step is the signature of a problem a rollback cannot fix.
+MAX_ROLLBACKS = 5
+
+
 class JobQueue:
     """Submit, admit, plan. Deliberately small and synchronous.
 
@@ -239,6 +268,12 @@ class JobQueue:
         # up to nothing. See `daemon/utils/locking.py`.
         self.lock = registry.lock
         self._jobs: dict[str, Job] = {}
+        # The global window order for each job's corpus (D21). Created on the
+        # first `corpus` event, because the window count depends on the
+        # tokeniser and only a worker can report it. In memory only: it records
+        # which positions a rollback retired, and a job that restarts from a
+        # checkpoint rebuilds it from `group_skip`, which is persisted.
+        self._schedules: dict[str, Schedule] = {}
         # Held in memory as well as in the store, so the credit surface works
         # identically with and without persistence. The store is for surviving a
         # restart, not for being the only copy.
@@ -822,6 +857,134 @@ class JobQueue:
             "redundant_groups": [g for g in by_group if g != chosen] if chosen is not None else [],
             "shards": shards,
         }
+
+    # ───────────── loss-spike rollback (D21, step 3) ─────────────
+
+    @guarded
+    def rollback_spiked_groups(
+        self, job: Job, *, skip_steps: int = SPIKE_SKIP_STEPS,
+        max_rollbacks: int = MAX_ROLLBACKS,
+    ) -> list[dict[str, Any]]:
+        """Rewind any group that reported a spike. Returns what was done.
+
+        This is PaLM's mitigation, which is the only one with a published
+        rationale: rewind to a checkpoint from before the spike and skip the
+        batches around it. The rationale is the part worth keeping - they found
+        that **re-running the same batches from a different, earlier checkpoint
+        did not spike**, so a spike is a property of *(this data, this parameter
+        state)* rather than of the data. The rewind is what fixes it; the skip is
+        insurance against the same pair recurring immediately.
+
+        Per group, because one group diverging is not a reason to rewind groups
+        that are converging. Groups meet only at the outer sync, so a rolled-back
+        group rejoins the others there.
+
+        **Refuses without a checkpoint.** Rewinding to step -1 is not a rollback,
+        it is restarting the run, and doing that silently under the name
+        "rollback" would throw away every step a healthy job had taken. A job
+        that spikes before its first checkpoint gets an unresolved spike and the
+        dispatcher's ordinary failure path, which is the honest answer.
+        """
+        checkpoint = self.checkpoint_step(job)
+        done: list[dict[str, Any]] = []
+        for group_id in sorted({s.group_id for s in job.progress.stages.values()}):
+            handled = job.group_spiked_at.get(group_id, -1)
+            spikes = job.progress.spikes_since(handled + 1, group_id)
+            if not spikes:
+                continue
+            seen = job.group_rollbacks.get(group_id, 0)
+            if seen >= max_rollbacks:
+                # Not silently: a group that has rewound this many times is
+                # diverging, and pretending otherwise burns the whole budget on
+                # the same step.
+                log.error(
+                    "group has rolled back too often; leaving it to fail",
+                    job_id=job.job_id, group=group_id, rollbacks=seen,
+                    at_step=spikes[-1].step,
+                )
+                continue
+            if checkpoint < 0:
+                log.error(
+                    "loss spike with no checkpoint to rewind to",
+                    job_id=job.job_id, group=group_id, at_step=spikes[-1].step,
+                    reason=spikes[-1].reason,
+                )
+                continue
+
+            job.group_resume[group_id] = checkpoint
+            job.group_spiked_at[group_id] = spikes[-1].step
+            job.group_rollbacks[group_id] = seen + 1
+            job.group_skip[group_id] = job.group_skip.get(group_id, 0) + skip_steps
+            record = {
+                "group": group_id, "rewound_to": checkpoint,
+                "spike_step": spikes[-1].step, "reason": spikes[-1].reason,
+                "skip_steps": skip_steps, "rollbacks": seen + 1,
+            }
+            done.append(record)
+            log.warning("rolling back a spiked group", job_id=job.job_id, **record)
+            audit().warning(
+                "loss spike rollback", job_id=job.job_id, **record,
+            )
+            self._skip_windows(job, group_id, checkpoint, skip_steps)
+        if done:
+            self._persist(job)
+        return done
+
+    @guarded
+    def _skip_windows(
+        self, job: Job, group_id: int, resume_step: int, skip_steps: int
+    ) -> None:
+        """Retire the positions the rewound group will step past.
+
+        Bookkeeping, not control: the worker skips because its assignment says
+        `skip_steps`, and this records *which windows* that was so the run stays
+        replayable. Without it the corpus accounting quietly disagrees with what
+        was trained, and D14's whole point is that "verified" means the
+        arithmetic was checked rather than assumed.
+
+        Silent when the corpus is unknown - a stage-0 worker reports its size in
+        the `corpus` event, and a spike before that event has nothing to record
+        against.
+        """
+        if job.corpus_windows <= 0:
+            return
+        sched = self._schedules.get(job.job_id)
+        if sched is None:
+            sched = Schedule(count=job.corpus_windows, seed=job.corpus_seed)
+            self._schedules[job.job_id] = sched
+        per_step = max(1, job.microbatches * job.batch)
+        lo = max(0, resume_step) * per_step
+        hi = min(job.corpus_windows, lo + skip_steps * per_step)
+        if hi <= lo:
+            return
+        sched.skip(Span(lo, hi))
+        log.info(
+            "retired windows after a rollback",
+            job_id=job.job_id, group=group_id, positions=[lo, hi],
+            retired=sched.done(),
+        )
+
+    @guarded
+    def note_corpus(self, job: Job, event: dict[str, Any]) -> None:
+        """Record what a stage-0 worker said the corpus is.
+
+        The orchestrator cannot compute this: the window count depends on the
+        tokeniser, which lives in the runtime. Taking it from the worker is the
+        same shape as taking free VRAM from a heartbeat.
+        """
+        windows = int(event.get("windows", 0) or 0)
+        if windows <= 0:
+            return
+        if job.corpus_windows and job.corpus_windows != windows:
+            # Two stage-0 workers disagreeing means two different corpora, which
+            # makes every position mean two things. Loud, and the first one wins.
+            log.error(
+                "stages disagree about the corpus size",
+                job_id=job.job_id, had=job.corpus_windows, got=windows,
+            )
+            return
+        job.corpus_windows = windows
+        job.corpus_seed = int(event.get("seed", 0) or 0)
 
     @guarded
     def checkpoint_step(self, job: Job) -> int:
@@ -1759,6 +1922,7 @@ class Assignment:
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
     resume_step: int = -1
+    skip_steps: int = 0
 
 
 def _port_of(reports: list[WorkerReport | None], j: int, idx: int) -> int:
@@ -1923,6 +2087,12 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     resume_step=job.group_resume.get(
                         group.group_id, job.resume_step
                     ),
+                    # Steps' worth of windows to step past after resuming. PaLM
+                    # found that the same batches from a *different* earlier
+                    # checkpoint did not spike, so the rewind is what fixes it
+                    # and this is insurance against the same combination
+                    # recurring immediately.
+                    skip_steps=job.group_skip.get(group.group_id, 0),
                 )
             )
     return out

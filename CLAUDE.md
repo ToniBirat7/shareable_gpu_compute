@@ -93,6 +93,25 @@ asked for it and got 32-bit OOMs minutes later on another machine.
 `merger.py` streams (peak memory is one 8 MB buffer, not one model) and refuses a missing layer, an
 overlap, or a truncated shard - each of which otherwise produces a file that *loads*.
 
+## Loss-spike rollback (D21 step 3)
+`daemon/scheduler/spike.py` is the rule, run on both sides so worker and orchestrator agree:
+non-finite fires at any step with no warmup (a NaN is the absence of a number and propagates to
+every gradient it touches); a finite loss fires at 3x the EMA after 50 steps of warmup, because
+from-scratch loss falls from `ln(vocab)` steeply and a ratio test there fires on ordinary progress.
+**A spiking step is never folded into the EMA** - letting it in raises the baseline by ~alpha*threshold
+and a diverging run walks its own detector upward until nothing fires.
+
+The trainer **skips the optimiser step on a non-finite loss** (no later rollback can undo NaN
+weights) and reports; the orchestrator decides. `loss` crosses the wire as `null` for non-finite,
+because `json.dumps(nan)` writes a bare NaN token a strict parser refuses - losing the whole batch
+including the report of what went wrong.
+
+`JobQueue.rollback_spiked_groups` rewinds **per group** to the last checkpoint and sets
+`group_skip`, which reaches the worker as `--skip-steps`. The watermark is `group_spiked_at`, not
+`group_resume`: rewinding to step 20 does not make a spike at step 44 history, and using the resume
+point makes a job rewind to the same place forever. Refuses with no checkpoint (rewinding to -1 is
+restarting the run, not a rollback) and caps at `MAX_ROLLBACKS`.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

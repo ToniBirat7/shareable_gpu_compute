@@ -439,6 +439,11 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "batch": a.batch,
         "seq_len": a.seq_len,
         "gradient_checkpointing": a.gradient_checkpointing,
+        # Windows to step past after resuming, in steps' worth (D21 step 3).
+        # Non-zero only after a loss-spike rollback: PaLM rewound ~100 steps and
+        # skipped the batches around the spike, having found the same batches
+        # from an earlier checkpoint did not spike.
+        "skip_steps": a.skip_steps,
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,

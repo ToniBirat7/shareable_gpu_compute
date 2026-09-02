@@ -1492,6 +1492,13 @@ fn launch_trainer(
                 println!("  resuming from step {} ({bytes} bytes)", a.resume_step);
                 cmd.arg("--adapter-in").arg(&resume);
                 cmd.arg("--start-step").arg(a.resume_step.to_string());
+                if a.skip_steps > 0 {
+                    // Past the windows a rollback retired. The run really is at
+                    // `resume_step`; it just must not be handed the data that
+                    // produced the spike again.
+                    println!("  skipping {} steps' windows after a rollback", a.skip_steps);
+                    cmd.arg("--skip-steps").arg(a.skip_steps.to_string());
+                }
                 // Best effort, and a 404 is ordinary: a job checkpointed before
                 // moments were kept has none. Resuming without them is correct,
                 // just slower to settle.

@@ -611,15 +611,21 @@ async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
     r = await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
         "node_id": node,
         "events": [
+            # `loss: null` is not malformed - it is what the trainer emits for a
+            # non-finite loss (D21 step 3), because `json.dumps(nan)` writes a
+            # bare NaN token that a strict parser refuses. The step happened and
+            # is applied; only its point is missing from the curve.
             {"event": "step", "step": 0, "loss": None},
             {"event": "step", "step": 1, "loss": "not a number"},
             {"event": "step", "step": 2, "loss": 0.5},
         ],
     })
     assert r.status_code == 200
-    assert r.json()["applied"] == 1
+    assert r.json()["applied"] == 2
     body = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()
     assert body["progress"]["stages"][0]["step"] == 2
+    curve = body["progress"]["losses"]["0"]["points"]
+    assert [p["step"] for p in curve] == [2], "a null loss reached the curve"
 
 
 async def test_the_net_is_summed_from_entries_not_from_rounded_rows(client):

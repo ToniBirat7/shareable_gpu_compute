@@ -60,6 +60,15 @@ from daemon.models.boundary import (  # noqa: E402
 from daemon.net.channel import Channel  # noqa: E402
 from daemon.net.wire import harden, job_token, recv_hello, send_hello  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
+from daemon.scheduler.spike import (  # noqa: E402
+    THRESHOLD as SPIKE_THRESHOLD,
+)
+from daemon.scheduler.spike import (  # noqa: E402
+    WARMUP as SPIKE_WARMUP,
+)
+from daemon.scheduler.spike import (  # noqa: E402
+    SpikeDetector,
+)
 
 SEED = 1234
 # Attention-only, which is what this trained until 2026-08-30 and what most
@@ -828,6 +837,11 @@ def _to_tensors(windows: list[Any]) -> tuple[torch.Tensor, torch.Tensor]:
 EVAL_WINDOWS = 256
 
 
+def last_stage(args: Any) -> bool:
+    """Whether this stage computes the loss, and so can see a spike at all."""
+    return int(args.stage_idx) == int(args.total_stages) - 1
+
+
 def build_optimizer(trainable: list[Any], args: Any) -> Any:
     """AdamW, or its 8-bit form when the state would not otherwise fit.
 
@@ -934,6 +948,10 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     # has to be baked into the batches. Without this a job recovered at step 400
     # retrains the first 400 steps' data, which is not a resume.
     offset = args.start_step * args.microbatches * batch
+    # And past whatever a rollback retired (D21 step 3). Added to the resume
+    # offset rather than to the step counter: the run really is at `start_step`,
+    # it just must not be handed the windows that produced the spike.
+    offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
 
     def window_at(k: int) -> Any:
         """Window `k` of this stage's stream, counting from the resume offset.
@@ -1560,6 +1578,11 @@ def train(args, device: torch.device) -> int:
         n = load_adapter(model, Path(args.adapter_in))
         note(f"resumed {n} adapter tensors from {args.adapter_in}")
     opt = build_optimizer(trainable, args)
+    # Only the last stage computes a loss, so only it can see a spike. The other
+    # stages learn about it the same way anyone else does: from the orchestrator.
+    detector = SpikeDetector(
+        threshold=args.spike_threshold, warmup=args.spike_warmup
+    ) if (args.spike_threshold > 1.0 and last_stage(args)) else None
     if args.optimizer_in and Path(args.optimizer_in).exists():
         # After the optimiser exists and before any step, so the moments are the
         # ones the previous run left rather than ones this run has begun to
@@ -1736,7 +1759,21 @@ def train(args, device: torch.device) -> int:
         grad_norm = float(
             torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
         ) if args.max_grad_norm > 0 else 0.0
-        opt.step()
+
+        # A spike is the orchestrator's decision - it owns the checkpoints and
+        # the data schedule - but a *non-finite* one is not a decision at all.
+        # Stepping on a NaN gradient makes every weight it touches NaN, and no
+        # later rollback can undo that for the steps between here and the next
+        # checkpoint. So the step is skipped locally and reported; whether to
+        # rewind is still decided upstream.
+        spike = None
+        if last and detector is not None:
+            spike = detector.observe(absolute, total / args.microbatches)
+        if spike is not None and spike.reason == "not finite":
+            opt.zero_grad(set_to_none=True)
+            note(f"step {absolute}: loss is {spike.loss}; not stepping")
+        else:
+            opt.step()
         elapsed_ms = (time.perf_counter() - t_step) * 1000
         record: dict[str, Any] = {
             "event": "step", "job_id": args.job_id, "stage": args.stage_idx,
@@ -1747,7 +1784,15 @@ def train(args, device: torch.device) -> int:
         }
         if last:
             losses.append(total / args.microbatches)
-            record["loss"] = round(losses[-1], 6)
+            # A non-finite loss has no rounding. `round(nan, 6)` is nan, and
+            # `json.dumps` writes it as a bare NaN token that a strict parser on
+            # the orchestrator refuses - losing the whole batch of events,
+            # including the report of the thing that went wrong.
+            record["loss"] = (
+                round(losses[-1], 6) if math.isfinite(losses[-1]) else None
+            )
+        if spike is not None:
+            record["spike"] = spike.as_json()
         emit(**record)
 
         # Held out, so a student can tell a fine-tune that worked from one that
@@ -1867,6 +1912,17 @@ def main() -> int:
     ap.add_argument("--lora-alpha", type=int, default=16)
     ap.add_argument("--lora-dropout", type=float, default=0.0,
                     help="dropout on the low-rank path only, never on the frozen base")
+    ap.add_argument("--skip-steps", type=int, default=0,
+                    help="steps' worth of windows to step past after resuming, "
+                         "set by the orchestrator after a loss-spike rollback")
+    ap.add_argument("--spike-threshold", type=float, default=SPIKE_THRESHOLD,
+                    help="report a step whose loss exceeds this multiple of the "
+                         "running mean; 0 disables the ratio test, and a "
+                         "non-finite loss is always reported and never stepped on")
+    ap.add_argument("--spike-warmup", type=int, default=SPIKE_WARMUP,
+                    help="steps before the ratio test may fire. From-scratch loss "
+                         "falls steeply at first and a ratio test applied there "
+                         "fires on ordinary progress")
     ap.add_argument("--mode", default="lora", choices=("lora", "pretrain"),
                     help="lora trains adapters over a frozen base (D2); pretrain "
                          "trains this stage's own weights (D21)")
