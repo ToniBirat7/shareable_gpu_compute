@@ -125,7 +125,13 @@ costs that stage's share of **weights plus optimiser state**. Against churn of o
 | 100 | 1.8 min | 5.7 min |
 
 **Recovery is slower than the failure rate at every pool size**, and the ratio does not improve,
-for a reason worth writing out. The recovery budget is `MTBF x link x stages`. MTBF shrinks as
+for a reason worth writing out.
+
+This is the textbook checkpointing result arriving by another route. Daly's first-order optimum gives
+efficiency `1 - sqrt(2d/M)` for checkpoint cost `d` and MTBF `M`. At a 4-hour MTBF: a **244 MB LoRA
+adapter (d~2 s) runs at 98.3%**; a **480-640 GB full training state over 1 GbE (d~75 min) runs at
+21%**. Checkpointing alone, before any consideration of compute or memory, converts a churning pool
+from viable to not. The recovery budget is `MTBF x link x stages`. MTBF shrinks as
 `A/n`; stages grow as `n/k`. **The `n` cancels exactly.**
 
 > The largest model this pool can *full-weight* train is a property of the campus - link bandwidth
@@ -393,15 +399,92 @@ is 1B tokens in one to two weeks **[M-derived]**.
 **Phase 5 - pre-training from scratch at 1-2B, not 30-40B.** 12 GPUs, Chinchilla-optimal, a real
 converged publishable model. At 30-40B it needs ~10,000 GPUs and no engineering changes that.
 
+### Prior art that is doing exactly this, and is a year ahead
+
+**Pluralis Research has built DSCP's architecture.** Agora (arXiv 2607.13332, July 2026) pre-trained
+an **8.6B model from scratch across 330 churning nodes in 7 pipeline stages where no participant
+holds full weights** - 669 joins and 607 departures mid-run, 500B tokens, 40 days, at **63% of a
+centralized H100 baseline's efficiency**, over links described as *"hundreds of megabits per second,
+tens to hundreds of milliseconds"*.
+
+Their method paper (Protocol Models / Subspace Networks, arXiv 2506.01260) is the one to read first:
+it compresses activations **and activation gradients, forward and backward**, at **100x from hidden
+4096**, and reports an **80 Mbps decentralised run matching a 100 Gbps centralised one on perplexity
+at 1.7% throughput loss**. That is the single most relevant result to the Wi-Fi-first choice on this
+page. They also have SENTINEL (arXiv 2603.03592) - stagewise integrity verification for
+pipeline-parallel training across untrusted stages, which is #33's problem in DSCP's exact topology.
+
+**Two things it does not establish.** Their demonstrated atomic unit is a **24 GB A10g or L4**, not a
+6-13 GB card. And Agora publishes **no weights and no benchmark table** on an empty HuggingFace org -
+it is currently a loss curve. So the closest thing to a proof that this architecture works is at
+8.6B not 40B, on 24 GB cards not 6 GB, and unfalsifiable. **More plausible than a year ago; still no
+independent confirmation at this hardware tier.**
+
+### The licensing changes shape too, and it points the same way
+
+Worth knowing before choosing full fine-tuning, because it is a second independent argument for the
+frozen base. With an adapter you ship a delta and the user brings the base. **With full fine-tuning
+the shipped artefact embeds the base weights, so the base licence attaches unambiguously** - the
+"Llama-" name prefix, the "Built with Llama" notice, the acceptable-use flow-through, the 700M MAU
+clause.
+
+And two EU AI Act findings that are sharper than expected. The Commission's GPAI Guidelines
+(C(2025) 7719, Nov 2025) para 80 lists **usage restrictions triggered by user-scale thresholds as
+disqualifying a licence from being "free and open-source"** - so Llama (700M MAU) and Qwen2.5-72B
+(100M MAU) derivatives do not even get Art. 53(2)'s documentation waiver. Meanwhile para 60 says a
+downstream modifier becomes a *provider* only if its training compute exceeds **a third of the
+original's**, and this pool at ~7e20 FLOP/year misses even the lowest fallback threshold by ~47x.
+
+**The frozen-base design keeps the project out of provider status; full fine-tuning and from-scratch
+walk it in.** If full FT does happen, do it on Apache-2.0 or MIT bases only - Qwen3, OLMo 2, Mistral,
+Granite, SmolLM, DeepSeek-R1. Note Qwen2.5-3B-Instruct is research-only and Qwen2.5-72B carries a
+100M MAU cap. (Not legal advice.)
+
 ### What I would push back on
 
 **Pre-training a 30-40B is not a scaling target, it is a category error**, and it is the one item I
 would not put on a roadmap at any horizon. Everything else on this page is reachable.
 
-**"Any architecture" is worth replacing with a list.** The families cost very different amounts, and
-one of them is already failing in the code: MoE is refused by the solver for tiling reasons, not
-capacity. Encoder-decoder puts cross-attention across every cut; Mamba-style models carry recurrent
-state over a stage boundary.
+**"Any architecture" is worth replacing with a list, and the census says how short that list is.**
+Grepping `transformers` 5.16.1: of 509 model directories, **53 (10.4%) are a genuinely uniform flat
+stack** where "give each stage L/P layers and ship `[B,S,H]`" is unconditionally correct. Of 164
+`*ForCausalLM` dirs, 82% have `self.layers`, but only **32%** survive the full funnel. 105 of the 323
+`self.layers` directories have **two or more** stacks, so `model.model.layers` does not exist at all.
+Every project that has tried to cover HF models for pipeline parallelism by hand lands in single
+digits: Colossal-AI ShardFormer supports PP for 6 of its 16 families, Megatron ~6, PiPPy's examples 4.
+
+**And the automatic splitters do not rescue this.** `torch.distributed.pipelining` has been alpha for
+nine PyTorch releases; `pytorch/PiPPy` was archived read-only in August 2025. Issue #155589 is open
+against **stock Llama-2-7b**, failing in `unflatten.py` because `LlamaRotaryEmbedding` is decorated
+`@torch.no_grad()` - a pattern in most modern HF decoders. The decisive signal: **torchtitan, written
+by the same team, uses the manual front-end and no tracer at all.**
+
+### I was wrong about MoE: it is the *easy* case
+
+I told you MoE "already fails in your solver". The refusal is real but I drew the wrong conclusion
+from it. `DeepseekV3DecoderLayer.forward` is **byte-identical** to `LlamaDecoderLayer.forward` -
+routing, dispatch and combine are entirely internal to `self.mlp`. **Nothing extra crosses a pipeline
+cut.** And expert parallelism, the thing MoE is normally split with, is the expensive alternative:
+all-to-all costs `4kTHb` per layer against `2THb` once for a PP cut, so **4x a whole PP cut per layer
+at top-2 and 16x at top-8** - and it is a collective that blocks on the slowest link, where a PP cut
+is point-to-point. Under pure PP there is no all-to-all, no capacity factor, no token dropping and no
+expert-skew barrier.
+
+The only real question is whether one layer fits, and at 4-bit nearly everything does: Mixtral 8x7B
+**0.73 GB/layer**, Qwen3-30B-A3B **0.31 GB/layer**, GPT-OSS-120B 1.60 GB. Mixtral's refusal at 23.55
+GB against a 23.9 GB pool is a **near miss on tiling** (31 of 32 layers fit), not a structural
+property of MoE. Two genuine caveats: layer-boundary quantisation is lumpy - Mixtral needs 32 devices
+at bf16 and 6 at int4 - and **fine-grained MoE is worse** for a resident-layer scheme, needing
+~10,240 tokens per microbatch to be compute-bound against Mixtral's 800.
+
+**So MoE and MLA belong in Tier A now, not v2.** MLA likewise costs the splitter nothing; it only
+breaks the memory *estimator*, which is 57x too conservative on KV cache if it assumes GQA.
+
+Encoder-decoder puts cross-attention across every cut - Megatron implemented it, capped it at *"at
+most one skip connection"* by source comment, forbids interleaving outright, and has **since deleted
+the feature from `main`**. Mamba-style models are fine for PP *training* (the scan is layer-internal),
+but layer-type cost spreads run **4x to 27x**, so equal-count balancing is meaningless; Zamba2 ties
+weights across depths, which PP has no channel to reconcile.
 
 ### What a U-Net actually costs to cut, in numbers
 
