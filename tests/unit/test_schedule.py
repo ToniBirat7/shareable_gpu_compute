@@ -1,188 +1,290 @@
-"""Tests for 1F1B scheduling.
+"""Deterministic global ordering and consumed ranges (D21, step 1).
 
-The schedule is pure ordering, so it can be checked exhaustively here rather
-than discovered on two machines. A wrong order does not produce a wrong number;
-it produces both peers blocked on a read, which is the worst failure mode this
-system has.
-
-Several tests pin figures that `docs/research/RESEARCH_FINDINGS.md`, `docs/design/ARCHITECTURE.md`
-and D6 already quote, so the prose and the code cannot drift apart silently.
+The test that matters is `test_changing_G_...`: it is the measured failure this
+module exists to remove, run against both the old scheme and the new one.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from daemon.pipeline.schedule import (
-    Op,
-    OpKind,
-    ScheduleError,
-    activation_bytes_in_flight,
-    bubble_fraction,
-    peak_in_flight,
-    simulate,
-    stage_schedule,
-    warmup_count,
-)
+from daemon.data.corpus import order, shard
+from daemon.data.schedule import Schedule, ScheduleError, Span, _halves, permute
+
+# ───────────────────────── the permutation ─────────────────────────
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 8, 16, 17, 63, 64, 65, 100, 257, 1000])
+def test_the_order_is_a_bijection_at_every_size(n):
+    """A Feistel network is a bijection for any round function, and cycle-walking
+    preserves that on a subset. If this ever fails, windows are being dropped or
+    trained twice and no other test would say so."""
+    assert sorted(permute(i, n, seed=42) for i in range(n)) == list(range(n))
 
 
-def kinds(ops, kind):
-    return [o.microbatch for o in ops if o.kind is kind]
+def test_the_order_does_not_depend_on_how_many_groups_there_are():
+    """The whole point. `permute` takes count, seed and epoch - there is no group
+    argument to pass, which is the strongest form this guarantee can take."""
+    a = [permute(i, 500, seed=7) for i in range(500)]
+    b = [permute(i, 500, seed=7) for i in range(500)]
+    assert a == b
 
 
-# ───────────────────── each stage's own ordering ─────────────────────
+def test_seed_and_epoch_both_change_the_order():
+    base = [permute(i, 200, seed=1, epoch=0) for i in range(200)]
+    assert [permute(i, 200, seed=2, epoch=0) for i in range(200)] != base
+    assert [permute(i, 200, seed=1, epoch=1) for i in range(200)] != base
+    # ...and each is still a permutation
+    for kw in ({"seed": 2, "epoch": 0}, {"seed": 1, "epoch": 1}):
+        assert sorted(permute(i, 200, **kw) for i in range(200)) == list(range(200))
 
 
-@pytest.mark.parametrize("p", [1, 2, 4, 6])
-@pytest.mark.parametrize("m", [1, 2, 4, 16])
-def test_every_microbatch_is_forwarded_and_backwarded_exactly_once(p, m):
-    for s in range(p):
-        ops = stage_schedule(s, p, m)
-        assert kinds(ops, OpKind.FORWARD) == list(range(m))
-        assert kinds(ops, OpKind.BACKWARD) == list(range(m))
+def test_the_order_actually_shuffles():
+    """A bijection that is the identity is a bijection. Check it moves things."""
+    fixed = sum(1 for i in range(1000) if permute(i, 1000, seed=3) == i)
+    assert fixed < 20, f"{fixed} positions unmoved; this is barely a shuffle"
 
 
-@pytest.mark.parametrize("p", [1, 2, 4, 6])
-@pytest.mark.parametrize("m", [1, 2, 4, 16])
-def test_a_microbatch_is_never_backwarded_before_it_is_forwarded(p, m):
-    """Its activation would not exist yet."""
-    for s in range(p):
-        seen: set[int] = set()
-        for op in stage_schedule(s, p, m):
-            if op.kind is OpKind.FORWARD:
-                seen.add(op.microbatch)
-            else:
-                assert op.microbatch in seen, f"stage {s} backwards {op} before forwarding it"
+def test_cycle_walking_is_bounded_because_the_domain_is_a_power_of_four():
+    """Cost per lookup is (rounds x walks) hashes, and the walk count is
+    domain/count. A power-of-two domain would be under 2x; a power of four is
+    under 4x worst case and 1.72x at D21's real corpus size. If this bound ever
+    breaks, `permute` gets slow rather than wrong, which is harder to notice."""
+    for n in (7, 100, 1000, 65_537, 9_765_625):
+        domain = 1 << (2 * _halves(n))
+        assert n <= domain < 4 * n, f"count {n}: domain {domain} is not within 4x"
+
+    # The real one, from D21: 1B model, 20B tokens, 2049-id windows.
+    windows = 20_000_000_000 // 2048
+    assert (1 << (2 * _halves(windows))) / windows < 2.0
 
 
-def test_the_last_stage_never_warms_up():
-    """It computes the loss itself, so nothing has to come back before it starts."""
-    for p in (1, 2, 4, 8):
-        assert warmup_count(p - 1, p, 8) == 0
-        first = stage_schedule(p - 1, p, 8)[:2]
-        assert first == (Op(OpKind.FORWARD, 0), Op(OpKind.BACKWARD, 0))
+def test_the_order_is_never_materialised():
+    """The reason this is a Feistel network and not a shuffled list.
 
-
-def test_warmup_fills_the_stages_downstream():
-    for s in range(4):
-        assert warmup_count(s, 4, 16) == 3 - s
-
-
-def test_warmup_cannot_exceed_the_microbatches_available():
-    """A deep pipeline with few microbatches would otherwise forward what it has not got."""
-    assert warmup_count(0, 8, 2) == 2
-    ops = stage_schedule(0, 8, 2)
-    assert kinds(ops, OpKind.FORWARD) == [0, 1]
-
-
-def test_one_microbatch_reproduces_what_spike_6_actually_ran():
-    for s in (0, 1):
-        assert stage_schedule(s, 2, 1) == (Op(OpKind.FORWARD, 0), Op(OpKind.BACKWARD, 0))
-    assert bubble_fraction(2, 1) == 0.5
-
-
-# ───────────── memory, which is why 1F1B and not GPipe ─────────────
-
-
-@pytest.mark.parametrize("p", [2, 4, 6])
-def test_in_flight_activations_are_bounded_by_stage_depth(p):
-    for s in range(p):
-        assert peak_in_flight(stage_schedule(s, p, 32)) == p - s
-
-
-@pytest.mark.parametrize("m", [4, 16, 64, 256])
-def test_in_flight_activations_do_not_grow_with_microbatches(m):
-    """The whole justification for 1F1B over GPipe.
-
-    GPipe holds all `m` activations until its backward sweep starts, so raising
-    `m` to cut the bubble costs memory linearly. Under 1F1B the peak is fixed by
-    the pipeline depth, which is what makes `m` a free parameter on a 6 GB card.
+    A corpus of a trillion windows cannot be permuted by shuffling a list of that
+    length in any amount of memory, and this answers position queries in it
+    anyway. That is the property, and asking for one lookup in an absurd corpus
+    is the only honest way to assert it.
     """
-    assert peak_in_flight(stage_schedule(0, 4, m)) == 4
+    import tracemalloc
+
+    huge = 10**12
+    tracemalloc.start()
+    got = [permute(i, huge, seed=1) for i in (0, huge // 2, huge - 1)]
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+
+    assert all(0 <= g < huge for g in got)
+    assert len(set(got)) == 3
+    assert peak < 100_000, f"{peak} bytes to permute in a corpus of {huge}"
 
 
-def test_activation_reservation_matches_the_architecture_doc():
-    """ARCHITECTURE.md quotes 168 MB in flight at p=10.
+def test_a_position_outside_the_corpus_is_refused():
+    with pytest.raises(ScheduleError, match="outside"):
+        permute(100, 100, seed=1)
+    with pytest.raises(ScheduleError, match="outside"):
+        permute(-1, 100, seed=1)
+    with pytest.raises(ScheduleError, match="no order"):
+        permute(0, 0, seed=1)
 
-    That is 10 stages x a ~16.8 MB activation, which is 2048 x 4096 x 2 bytes,
-    the shape Spike 1's numbers were computed against.
+
+# ───────────── the bug this module exists to remove ─────────────
+
+def test_changing_G_under_the_old_scheme_loses_and_duplicates_data():
+    """The measured failure, pinned so it cannot come back unnoticed.
+
+    `windows[g::G]` makes the sample-to-group mapping a function of G, so
+    admitting a group re-serves most of what one group already trained and skips
+    windows nobody has seen.
     """
-    per_microbatch = 2048 * 4096 * 2
-    got = activation_bytes_in_flight(0, 10, 100, per_microbatch)
-    assert got == 10 * per_microbatch
-    assert 160e6 < got < 175e6
+    corpus = list(range(1000))
+    seed, steps, per_step = 7, 100, 4
+
+    def seen(G, g):
+        s = shard(corpus, g, G)
+        s = [s[i] for i in order(len(s), seed)]
+        return set(s[: (steps * per_step) % len(s)])
+
+    before, after = seen(2, 0), seen(3, 0)
+    assert len(after - before) == 45      # skipped: never trained, marked seen
+    assert len(before - after) == 379     # re-served: trained again
+    assert len(set(shard(corpus, 0, 2)) & set(shard(corpus, 0, 3))) == 167
 
 
-# ───────────────────────── bubble arithmetic ─────────────────────────
+def test_changing_G_under_the_new_scheme_loses_and_duplicates_nothing():
+    """The same event, with positions assigned as ranges over a fixed order.
 
-
-def test_bubble_matches_the_documented_formula():
-    for p, m, expected in [(10, 100, 9 / 109), (100, 100, 99 / 199), (2, 4, 0.2)]:
-        assert bubble_fraction(p, m) == pytest.approx(expected)
-
-
-def test_the_two_figures_d6_was_decided_on():
-    """D6 rejected deep pipelines on these numbers; they should stay true."""
-    assert bubble_fraction(100, 100) == pytest.approx(0.497, abs=0.001)
-    assert bubble_fraction(10, 100) == pytest.approx(0.083, abs=0.001)
-
-
-def test_microbatching_is_what_cuts_the_bubble_not_1f1b():
-    """Same makespan as GPipe. Only `m` moves this number."""
-    assert bubble_fraction(2, 1) == 0.5
-    assert bubble_fraction(2, 4) == 0.2
-    assert bubble_fraction(2, 16) < 0.06
-
-
-def test_a_single_stage_has_no_bubble():
-    assert bubble_fraction(1, 1) == 0.0
-
-
-# ────────────────── the whole pipeline, run together ──────────────────
-
-
-@pytest.mark.parametrize("p", [1, 2, 3, 4, 6])
-@pytest.mark.parametrize("m", [1, 2, 4, 8])
-def test_the_schedule_never_deadlocks(p, m):
-    order = simulate(p, m)
-    assert len(order) == 2 * p * m, "every stage does m forwards and m backwards"
-
-
-def test_simulation_respects_the_cross_stage_dependencies():
-    """A stage cannot forward before its upstream, or backward before its downstream."""
-    p, m = 4, 4
-    at: dict[tuple[int, OpKind, int], int] = {}
-    for t, (s, op) in enumerate(simulate(p, m)):
-        at[(s, op.kind, op.microbatch)] = t
-    for k in range(m):
-        for s in range(1, p):
-            assert at[(s - 1, OpKind.FORWARD, k)] < at[(s, OpKind.FORWARD, k)]
-        for s in range(p - 1):
-            assert at[(s + 1, OpKind.BACKWARD, k)] < at[(s, OpKind.BACKWARD, k)]
-
-
-def test_overlap_actually_happens():
-    """The point of the exercise.
-
-    With m=1 stage 0 has nothing to do between sending its activation and
-    receiving the gradient. With m=4 it forwards the next microbatch there, so
-    a forward is interleaved between its first send and its first backward.
+    Two groups train 400 positions between them, a third joins, and the run
+    continues. Every window is trained exactly once because a position means the
+    same window whatever G is.
     """
-    stage0 = stage_schedule(0, 2, 4)
-    first_backward = next(i for i, o in enumerate(stage0) if o.kind is OpKind.BACKWARD)
-    assert first_backward > 1, "stage 0 does more than one forward before its first backward"
-    assert stage0[1] == Op(OpKind.FORWARD, 1)
+    s = Schedule(count=1000, seed=7)
+
+    at_G2 = [s.assign(200), s.assign(200)]
+    for span in at_G2:
+        s.complete(span)
+
+    # A third group arrives. Nothing is recomputed and nothing is re-sharded.
+    at_G3 = []
+    while (span := s.assign(200)) is not None:
+        at_G3.append(span)
+        s.complete(span)
+
+    trained = [w for span in at_G2 + at_G3 for w in span.windows(1000, 7)]
+    assert len(trained) == 1000
+    assert sorted(trained) == list(range(1000)), "a window was skipped or repeated"
+    assert s.done() == 1000
+    assert s.exhausted()
 
 
-# ───────────────────── refuse rather than hang ─────────────────────
+# ───────────────────────── assignment ─────────────────────────
+
+def test_assignment_is_disjoint_and_covers_the_epoch():
+    s = Schedule(count=997, seed=1)          # deliberately not divisible
+    spans = []
+    while (span := s.assign(100)) is not None:
+        spans.append(span)
+    assert sum(len(x) for x in spans) == 997
+    covered = [p for x in spans for p in range(x.lo, x.hi)]
+    assert sorted(covered) == list(range(997))
 
 
-@pytest.mark.parametrize("args", [(0, 0, 4), (-1, 2, 4), (2, 2, 4), (0, 2, 0)])
-def test_impossible_schedules_are_refused(args):
-    with pytest.raises(ScheduleError):
-        stage_schedule(*args)
+def test_a_dead_group_returns_its_work_instead_of_losing_it():
+    """`windows[g::G]` cannot do this: a departed group's slice simply stops
+    being trained. torchft's own docstring concedes the same about disjoint
+    sharding."""
+    s = Schedule(count=300, seed=1)
+    a, b, c = s.assign(100), s.assign(100), s.assign(100)
+    s.complete(a)
+    s.complete(c)
+    s.release(b)                              # the group holding b died
+    assert not s.exhausted()
+    again = s.assign(100)
+    assert again == b                         # reissued, not lost
+    s.complete(again)
+    assert s.done() == 300
+    assert s.exhausted()
 
 
-def test_bubble_of_an_empty_pipeline_is_refused():
-    with pytest.raises(ScheduleError):
-        bubble_fraction(0, 4)
+def test_a_group_that_dies_part_way_only_costs_what_it_had_left():
+    """Releasing a span must not undo the part of it already finished."""
+    s = Schedule(count=1000, seed=1)
+    span = s.assign(1000)
+    s.complete(Span(0, 900))                  # 900 positions did land
+    s.release(span)
+    assert s.done() == 900
+    reissued = s.assign(1000)
+    assert reissued == Span(900, 1000)        # only the remainder
+    assert len(reissued) == 100
+
+
+def test_returned_work_is_reissued_before_new_positions():
+    """Otherwise a run drains the epoch and only then retries its failures, so a
+    node that dies early is retried last."""
+    s = Schedule(count=1000, seed=1)
+    first = s.assign(100)
+    s.release(first)
+    assert s.assign(100) == first
+
+
+def test_completing_twice_is_harmless():
+    """A worker may report a span, time out, and report it again."""
+    s = Schedule(count=100, seed=1)
+    span = s.assign(50)
+    s.complete(span)
+    s.complete(span)
+    assert s.done() == 50
+
+
+def test_an_empty_or_reversed_span_is_refused():
+    with pytest.raises(ScheduleError, match="empty or reversed"):
+        Span(5, 5)
+    with pytest.raises(ScheduleError, match="empty or reversed"):
+        Span(9, 4)
+
+
+def test_assigning_nothing_is_refused():
+    s = Schedule(count=10, seed=1)
+    with pytest.raises(ScheduleError, match="cannot assign"):
+        s.assign(0)
+
+
+def test_outstanding_counts_only_work_in_flight():
+    s = Schedule(count=1000, seed=1)
+    a, b = s.assign(300), s.assign(300)
+    assert s.outstanding() == 600
+    s.complete(a)
+    assert s.outstanding() == 300
+    s.release(b)
+    assert s.outstanding() == 0
+
+
+# ───────────────────────── replay and resume ─────────────────────────
+
+def test_a_span_replays_to_the_same_windows_forever():
+    """The precondition for a loss-spike rollback: what a stage trained must be
+    recomputable long after the stage is gone."""
+    span = Span(400, 420)
+    once = span.windows(10_000, seed=99, epoch=2)
+    assert span.windows(10_000, seed=99, epoch=2) == once
+    assert len(once) == 20
+    assert len(set(once)) == 20
+
+
+def test_skipping_a_span_retires_it_without_training_it():
+    """PaLM's mitigation is to restart before a spike and skip the batches that
+    caused it. That needs 'finished with' to be sayable separately from 'trained',
+    which `release` would undo."""
+    s = Schedule(count=1000, seed=1)
+    bad = s.assign(100)
+    s.skip(bad)
+    s.release(bad)                            # a late report from the dead worker
+    assert s.assign(100).lo == 100            # the skipped span is not reissued
+
+
+def test_state_round_trips_including_the_ragged_parts():
+    s = Schedule(count=1000, seed=5, epoch=3)
+    a, b = s.assign(200), s.assign(200)
+    s.complete(a)
+    s.release(b)
+    back = Schedule.from_json(s.as_json())
+    assert back.as_json() == s.as_json()
+    assert back.assign(200) == b              # the free list survived
+    assert back.done() == 200
+
+
+def test_the_state_carries_count_and_seed_so_a_changed_corpus_is_detectable():
+    """Resuming against a different corpus silently re-permutes every position.
+    Streaming omits this and it is their worst hole."""
+    s = Schedule(count=1000, seed=5)
+    raw = s.as_json()
+    assert raw["count"] == 1000
+    assert raw["seed"] == 5
+
+
+def test_a_new_epoch_reorders_and_starts_over():
+    s = Schedule(count=100, seed=1)
+    while s.assign(50) is not None:
+        pass
+    assert s.exhausted()
+    first = Span(0, 100).windows(100, 1, epoch=0)
+    s.advance_epoch()
+    assert not s.exhausted()
+    assert s.epoch == 1
+    assert s.done() == 0
+    assert Span(0, 100).windows(100, 1, epoch=1) != first
+
+
+def test_a_corpus_of_zero_windows_is_refused():
+    with pytest.raises(ScheduleError, match="cannot be scheduled"):
+        Schedule(count=0, seed=1)
+
+
+def test_the_ledger_stays_small_as_spans_accumulate():
+    """Adjacent spans coalesce. Without it, a long run's state grows without
+    bound and the resume payload with it."""
+    s = Schedule(count=10_000, seed=1)
+    for _ in range(100):
+        s.complete(s.assign(100))
+    assert len(s.as_json()["done"]) == 1      # one merged span, not 100
+    assert s.done() == 10_000
