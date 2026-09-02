@@ -177,6 +177,13 @@ counted before the first step; `shard()` fixes `G` at plan time; the resume offs
 across a `G` change; and tokenisation is on the critical path rather than done once into a durable
 format.
 
+**The first of those has a measured cost.** A `tuple` of 2048 Python ints is **73,768 bytes on this
+machine - 36.0 bytes per token**, against 2 bytes as a uint16 memmap. A `Window` holds `ids` *and*
+`labels`, so the effective figure is ~72 B/token, an **18-36x blowup**. At `max_documents = 200_000`
+and everything resident in `list[Window]`, the practical ceiling on a 16 GB lab machine is roughly
+**200M tokens** - 0.03% of a 30B model's pre-training budget, and about 1% of even the 1-2B
+from-scratch budget this pool can actually reach.
+
 ### The data layer is why half of D17 was never built
 
 D17 says joining workers are "pooled into a **new data-parallel group** and admitted at the next
@@ -262,8 +269,55 @@ which IDs - it does not change what any ID means. The consumed-position checkpoi
 ID ranges, which stays meaningful across a reshape. D17's elasticity becomes buildable, and the
 379-windows-re-trained failure cannot occur.
 
+MosaicML states the same principle more precisely, and their `relaxed` partitioning is the reference
+implementation: **the global sample order is a pure function of `(epoch_size, canonical_nodes, seed,
+epoch)` and takes no node, rank or worker count at all.** Topology only *reshapes* that fixed 1-D
+order. Two details worth stealing rather than rediscovering: the resume state is five scalars, one of
+which (`initial_physical_nodes`) is **sticky and persisted forward across every resume**, because
+without it the reshape cannot be reproduced on the third restart; and a **hash of the corpus manifest
+belongs in that state**, which Streaming omits and Megatron includes - adding a shard shifts every
+global sample ID and nothing detects it.
+
+One bug of theirs not to copy: Streaming rounds a non-aligned resume offset **down**, replaying up to
+`P-1` samples on every resume at warning level. In a system where D14's "verified" is meant to mean
+arithmetic, a permanent unaudited duplication is not a rounding detail.
+
 Prime Intellect's ZeroBand reaches the same shape from the other direction: `data_files[rank::world]`
 with `StatefulDataLoader` for resume. Disjoint assignment by construction, no negotiation.
+
+### But strict disjointness is the wrong choice for *this* pool
+
+Every reference implementation - OpenDiLoCo, ZeroBand, torchft - shards disjointly, and it is worth
+being clear that they do it for **bookkeeping, not convergence**. Three things say so:
+
+- **The theory assumes the opposite.** Stich's Local SGD convergence result, the one torchft's own
+  `LocalSGD` cites, samples "uniformly in [n]" - **i.i.d. with replacement from the same global set**.
+  Overlap between workers is the modelling assumption, not a violation of it. A disjoint partition is
+  a variance-reduced special case.
+- **The variance it buys is nothing.** The finite-population correction is `1 - (B-1)/(n-1)`. At a
+  6T-token corpus and a 4M-token batch that is **1 - 6.7e-7**: disjointness buys a variance reduction
+  of **0.00007%**, far below the noise floor of any run.
+- **And it costs data under churn, which everyone acknowledges.** torchft's own docstring: *"if a
+  replica group is down that group examples will never be used."* OpenDiLoCo carries a
+  `fail_rank_drop` flag for the same reason.
+
+That trade is fine for Prime Intellect's rented H100s and wrong for student laptops. **With a static
+disjoint partition, a machine that leaves takes its slice of the corpus with it. With overlapping or
+resampled assignment, a departing node costs throughput and never costs data.** For a pool whose
+whole design driver is churn, that is the right side of a 1e-7 trade.
+
+The real hazard is not overlap, it is *structured* non-IID assignment. FedAvg's bound carries a
+`6L.Gamma` term that never vanishes and an `8(E-1)^2 G^2` term that grows **quadratically in the
+number of local steps** - which is exactly what DiLoCo maximises. DiLoCo survives large `H` only
+because `Gamma` is tiny when every shard is drawn from the same web corpus. So: overlap freely,
+but never let a group's slice become *systematically* different from another's. DiLoCo's own paper
+does one thing here worth copying - in its non-IID setting it **rescales each outer gradient by the
+number of examples in that shard** rather than taking a uniform mean.
+
+**A caveat on all of the above:** no published experiment isolates duplicate sample exposure across
+local-SGD replicas within one inner loop. The argument is Stich's sampling assumption plus the
+finite-population correction, not a measurement. It is a cheap ablation to run at ~150M scale, and
+worth running before relying on it.
 
 ### Compressed text on the wire beats pre-tokenised
 
