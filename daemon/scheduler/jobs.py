@@ -322,6 +322,24 @@ class JobQueue:
                     int(k): int(v)
                     for k, v in json.loads(row["group_restarts"] or "{}").items()
                 },
+                # `.get` rather than `row[...]`: a database written before these
+                # columns existed is migrated to have them, but a row loaded
+                # through any other path (a test fixture, a hand-built dict)
+                # need not, and a restore that raises loses every job.
+                group_skip={
+                    int(k): int(v)
+                    for k, v in json.loads(row.get("group_skip") or "{}").items()
+                },
+                group_rollbacks={
+                    int(k): int(v)
+                    for k, v in json.loads(row.get("group_rollbacks") or "{}").items()
+                },
+                group_spiked_at={
+                    int(k): int(v)
+                    for k, v in json.loads(row.get("group_spiked_at") or "{}").items()
+                },
+                corpus_windows=int(row.get("corpus_windows") or 0),
+                corpus_seed=int(row.get("corpus_seed") or 0),
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -620,6 +638,9 @@ class JobQueue:
         and the dispatcher fails the job then - with a reason that has been
         through a recovery attempt rather than one that assumed it was pointless.
         """
+        for e in events:
+            if e.get("event") == "corpus":
+                self.note_corpus(job, dict(e))
         applied = sum(1 for e in events if self._apply(job, node_id, e))
         if applied:
             job.last_report_at = time.monotonic() if at is None else at
@@ -963,6 +984,30 @@ class JobQueue:
             job_id=job.job_id, group=group_id, positions=[lo, hi],
             retired=sched.done(),
         )
+
+    @guarded
+    def restart_at(self, job: Job, node_id: str) -> int:
+        """The step this node's group must restart from, or -1.
+
+        Derived rather than stored, and self-clearing. A group is waiting to
+        restart when it has been rewound and is still reporting steps past the
+        point it was rewound to; once it comes back and reports from there, the
+        condition is false on its own. A stored flag would need clearing, and the
+        clear would be the thing that goes wrong.
+
+        This travels back on the progress response, which is the channel `cancel`
+        already uses and for the same reason: a stage that is training is not
+        polling for assignments - its supervisor is blocked reading the trainer's
+        stdout - so there is nowhere to push to. It *is* posting progress every
+        couple of seconds.
+        """
+        sp = job.progress.stages.get(node_id)
+        if sp is None or sp.group_id not in job.group_spiked_at:
+            return -1
+        resume = job.group_resume.get(sp.group_id, -1)
+        if resume < 0 or sp.step <= resume:
+            return -1
+        return resume
 
     @guarded
     def note_corpus(self, job: Job, event: dict[str, Any]) -> None:

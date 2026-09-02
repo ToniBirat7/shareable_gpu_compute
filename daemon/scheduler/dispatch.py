@@ -95,10 +95,17 @@ class DispatchReport:
     replanned: list[str] = field(default_factory=list)
     recovered: list[tuple[str, str]] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
+    # Groups rewound after a loss spike (D21 step 3), as (job_id, detail). Kept
+    # apart from `recovered`: nothing broke, and a run that conflated the two
+    # would report a healthy pool as failing hardware.
+    rolled_back: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def acted(self) -> bool:
-        return bool(self.planned or self.replanned or self.recovered or self.failed)
+        return bool(
+            self.planned or self.replanned or self.recovered
+            or self.failed or self.rolled_back
+        )
 
 
 class Dispatcher:
@@ -208,6 +215,7 @@ class Dispatcher:
                 tick=self.ticks,
                 planned=report.planned, replanned=report.replanned,
                 recovered=[j for j, _ in report.recovered],
+                rolled_back=[j for j, _ in report.rolled_back],
                 failed=[j for j, _ in report.failed],
                 live=len(live),
             )
@@ -287,6 +295,14 @@ class Dispatcher:
         # spend two minutes rediscovering something already reported, and
         # waiting for the detector would never work at all: the machine is fine,
         # it is the trainer on it that died.
+        # A loss spike first, because it is the one condition here where nothing
+        # is broken. The machines are answering and the stages are healthy; the
+        # arithmetic has gone wrong. Checking it after the failure paths would
+        # mean a job that spiked *and* lost a machine got the machine's remedy
+        # and kept the divergence.
+        if self._roll_back_spikes(job, t, report):
+            return
+
         broken = sorted(
             s.node_id for s in job.progress.stages.values() if s.state == "error"
         )
@@ -356,6 +372,45 @@ class Dispatcher:
         # whole-job path is the honest remedy.
         if not self._recover(job, t, report, why):
             self._fail(job, report, why)
+
+    def _roll_back_spikes(
+        self, job: Job, t: float, report: DispatchReport
+    ) -> bool:
+        """Rewind any group that reported a loss spike. Returns whether it did.
+
+        `rollback_spiked_groups` decides and records; this makes it happen. The
+        two are separate because a running trainer does not re-read its
+        assignment - setting `group_resume` alone would change nothing until the
+        stage next died - so the group has to be re-planned for the new resume
+        point and skip to reach it.
+
+        The group keeps its machines. Nothing is wrong with them, which is the
+        difference from `_recover_groups` - that one must avoid the machine that
+        just failed, and `replan_group` refuses to reuse machines already in the
+        job for exactly that reason. Here the stages are told to restart in
+        place: `JobQueue.restart_at` puts the new resume step on the progress
+        response, the supervisor stops the trainer the way it does for a cancel,
+        and the agent loop then asks for an assignment carrying the rewound
+        resume point and the skip.
+        """
+        decided = self.queue.rollback_spiked_groups(job)
+        if not decided:
+            return False
+
+        acted = [
+            f"group {d['group']} rewound to step {d['rewound_to']} after a loss "
+            f"spike at {d['spike_step']} ({d['reason']}), skipping "
+            f"{d['skip_steps']} steps"
+            for d in decided
+        ]
+
+        job.state = JobState.RUNNING
+        job.last_report_at = t
+        job.reason = "; ".join(acted)
+        for line in acted:
+            report.rolled_back.append((job.job_id, line))
+        log.warning("rolled back after a loss spike", job_id=job.job_id, acted=acted)
+        return True
 
     def _recover_groups(
         self, job: Job, t: float, report: DispatchReport, why: str, broken: set[str]

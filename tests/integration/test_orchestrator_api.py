@@ -437,6 +437,10 @@ async def test_forwarded_trainer_output_becomes_job_state(client):
     assert r.json() == {
         "job_id": job_id, "node_id": nodes[0],
         "received": 3, "applied": 3, "state": "running",
+        # -1 unless this stage's group was rewound after a loss spike (D21).
+        # The response is the only channel to a training stage, which is why a
+        # cancel rides it too.
+        "restart_at": -1,
     }
 
 

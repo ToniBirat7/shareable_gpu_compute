@@ -82,6 +82,19 @@ struct HeartbeatBody<'a> {
     yield_reason: Option<&'a str>,
 }
 
+/// What the orchestrator says back when a stage reports progress.
+///
+/// The only channel to a stage that is training: its supervisor is blocked
+/// reading the trainer's stdout and asks for nothing, so anything the
+/// orchestrator needs to tell it has to come back along the reports.
+#[derive(Default, Debug, Clone)]
+pub struct Reply {
+    pub state: String,
+    /// The step this stage's group must restart from, or -1. Set after a
+    /// loss-spike rollback (D21).
+    pub restart_at: i64,
+}
+
 /// One end of a connection to an adjacent stage.
 ///
 /// Exactly one field is set. Which end answers is the orchestrator's decision,
@@ -535,9 +548,9 @@ impl Client {
         &self,
         job_id: &str,
         events: &[serde_json::Value],
-    ) -> Result<String, String> {
+    ) -> Result<Reply, String> {
         if events.is_empty() {
-            return Ok(String::new());
+            return Ok(Reply::default());
         }
         let body = ProgressBody { node_id: &self.node_id, events };
         let resp = self.authed(self.http.post(self.url(&format!("/jobs/{job_id}/progress"))))
@@ -553,13 +566,15 @@ impl Client {
         }
         // A reply we cannot parse is not a failed report - the events landed,
         // which is what this call is for. An unknown state just means no cancel
-        // was seen this round.
-        let state = resp
-            .json::<serde_json::Value>()
-            .ok()
-            .and_then(|v| v["state"].as_str().map(str::to_string))
-            .unwrap_or_default();
-        Ok(state)
+        // and no rollback were seen this round.
+        let v = resp.json::<serde_json::Value>().unwrap_or_default();
+        Ok(Reply {
+            state: v["state"].as_str().unwrap_or_default().to_string(),
+            // -1 unless this stage's group was rewound after a loss spike. It
+            // rides this response rather than the assignment because a training
+            // stage polls for nothing, which is the same reason a cancel does.
+            restart_at: v["restart_at"].as_i64().unwrap_or(-1),
+        })
     }
 
     /// Hand this stage's trained LoRA weights to the orchestrator.

@@ -1798,13 +1798,25 @@ fn spawn_reporter(
                 }
             }
             if should_flush(batch.len(), sent_at.elapsed()) {
-                let state = flush(&c, &job_id, &mut batch);
+                let reply = flush(&c, &job_id, &mut batch);
                 // The reply is where a cancel arrives: nothing is pushed to a
                 // stage that is training, because its supervisor is blocked
                 // reading stdout and polls for nothing.
-                if state == "cancelled" && !stopping {
+                if reply.state == "cancelled" && !stopping {
                     stopping = true;
                     stop_trainer(pid, &job_id, &gone, "cancelled by the orchestrator");
+                }
+                // And where a loss-spike rollback arrives, for the same reason.
+                // Stopping is the whole action: the agent loop then asks for an
+                // assignment, which carries the rewound resume step and the
+                // windows to skip. Nothing here decides either.
+                if reply.restart_at >= 0 && !stopping {
+                    stopping = true;
+                    stop_trainer(
+                        pid, &job_id, &gone,
+                        &format!("rewinding to step {} after a loss spike",
+                                 reply.restart_at),
+                    );
                 }
                 sent_at = Instant::now();
             }
@@ -1858,21 +1870,23 @@ fn arm_watchdog(pid: u32, job_id: String, gone: Arc<AtomicBool>) {
 /// Send a batch, or keep it for the next attempt if the orchestrator is not
 /// answering. Dropping the oldest costs resolution on a chart: the `done` event
 /// carries the whole curve, so the end result is complete either way.
-fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -> String {
+fn flush(
+    c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>,
+) -> client::Reply {
     if batch.is_empty() {
-        return String::new();
+        return client::Reply::default();
     }
     match c.report_progress(job_id, batch) {
-        Ok(state) => {
+        Ok(reply) => {
             batch.clear();
-            state
+            reply
         }
         Err(e) => {
             warn!("  progress: {e}");
             if batch.len() > PROGRESS_CARRY {
                 batch.drain(..batch.len() - PROGRESS_CARRY);
             }
-            String::new()
+            client::Reply::default()
         }
     }
 }

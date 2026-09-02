@@ -238,3 +238,135 @@ def test_the_detector_and_the_orchestrator_agree_on_what_a_spike_is():
     }], at=300.0)
     assert job.progress.spikes[0].step == got.step
     assert job.progress.spikes[0].reason == "above threshold"
+
+
+# ───────────── the dispatcher acts on it (D21, step 3 wiring) ─────────────
+
+
+def _dispatcher(q, reg):
+    from daemon.scheduler.dispatch import Dispatcher
+
+    return Dispatcher(reg, q)
+
+
+def test_a_tick_rewinds_a_spiked_group(monkeypatch):
+    """The decision and the doing are separate: a running trainer does not
+    re-read its assignment, so the group has to be re-planned to pick up the new
+    resume point."""
+    reg = pool()
+    q = JobQueue(reg)
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    gid = job.progress.stages[node].group_id
+    monkeypatch.setattr(JobQueue, "checkpoint_step", lambda self, j: 20)
+    for n in job.progress.stages:
+        q.record_progress(job, n, [{"event": "ready"}], at=300.0)
+    _spike(q, job, node, 44)
+
+    report = _dispatcher(q, reg).tick(now=400.0)
+    assert [j for j, _ in report.rolled_back] == [job.job_id]
+    assert report.acted
+    assert job.group_resume[gid] == 20
+    assert "loss spike" in job.reason
+    # And the stage is told to restart, on the channel it is already using.
+    assert q.restart_at(job, node) == 20
+
+
+def test_a_healthy_job_is_not_rolled_back():
+    reg = pool()
+    q = JobQueue(reg)
+    job = _job(q)
+    for n in job.progress.stages:
+        q.record_progress(job, n, [
+            {"event": "ready"}, {"event": "step", "step": 1, "loss": 2.0},
+        ], at=300.0)
+    report = _dispatcher(q, reg).tick(now=400.0)
+    assert report.rolled_back == []
+
+
+def test_a_rollback_is_reported_apart_from_a_recovery(monkeypatch):
+    """Nothing broke. Conflating the two would report a healthy pool as failing
+    hardware, which is the wrong thing to page an operator about."""
+    reg = pool()
+    q = JobQueue(reg)
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    monkeypatch.setattr(JobQueue, "checkpoint_step", lambda self, j: 20)
+    for n in job.progress.stages:
+        q.record_progress(job, n, [{"event": "ready"}], at=300.0)
+    _spike(q, job, node, 44)
+    report = _dispatcher(q, reg).tick(now=400.0)
+    assert report.rolled_back and not report.recovered and not report.failed
+
+
+# ───────────── the rollback survives a restart ─────────────
+
+
+def test_rollback_state_survives_an_orchestrator_restart(tmp_path, monkeypatch):
+    """Without persisting the cap, a restart hands a diverging job a fresh
+    budget every time and it rewinds forever."""
+    from daemon.store.sqlite import Store
+
+    db = tmp_path / "o.db"
+    store = Store(str(db))
+    reg = pool()
+    q = JobQueue(reg, store)
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    gid = job.progress.stages[node].group_id
+    monkeypatch.setattr(JobQueue, "checkpoint_step", lambda self, j: 20)
+    q.note_corpus(job, {"windows": 50_000, "seed": 9})
+    _spike(q, job, node, 44)
+    q.rollback_spiked_groups(job, skip_steps=150)
+    store.save_job(job)
+
+    back = JobQueue(pool(), Store(str(db)))
+    restored = back.get(job.job_id)
+    assert restored is not None
+    assert restored.group_resume[gid] == 20
+    assert restored.group_skip[gid] == 150
+    assert restored.group_rollbacks[gid] == 1
+    assert restored.group_spiked_at[gid] == 44
+    assert restored.corpus_windows == 50_000 and restored.corpus_seed == 9
+
+
+def test_a_restored_job_does_not_rediscover_the_spike_it_handled(tmp_path, monkeypatch):
+    """The watermark is what stops it, and it only works if it is persisted."""
+    from daemon.store.sqlite import Store
+
+    db = tmp_path / "o.db"
+    store = Store(str(db))
+    reg = pool()
+    q = JobQueue(reg, store)
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    monkeypatch.setattr(JobQueue, "checkpoint_step", lambda self, j: 20)
+    _spike(q, job, node, 44)
+    q.rollback_spiked_groups(job)
+    store.save_job(job)
+    store.save_progress(job)
+
+    back = JobQueue(pool(), Store(str(db)))
+    restored = back.get(job.job_id)
+    assert restored is not None
+    monkeypatch.setattr(JobQueue, "checkpoint_step", lambda self, j: 20)
+    assert back.rollback_spiked_groups(restored) == []
+
+
+def test_a_database_written_before_these_columns_still_loads(tmp_path):
+    """The migration adds them; a job written by the older build must come back
+    with the defaults rather than raising and losing every job."""
+    from daemon.store.sqlite import Store
+
+    db = tmp_path / "o.db"
+    store = Store(str(db))
+    reg = pool()
+    q = JobQueue(reg, store)
+    job = _job(q)
+    store.save_job(job)
+    with store._db as conn:      # simulate the pre-migration shape
+        conn.execute("UPDATE jobs SET group_skip='{}', group_rollbacks='{}'")
+    back = JobQueue(pool(), Store(str(db)))
+    restored = back.get(job.job_id)
+    assert restored is not None
+    assert restored.group_skip == {} and restored.group_rollbacks == {}

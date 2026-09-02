@@ -1405,3 +1405,58 @@ def test_stage_shards_merge_back_into_one_model(tmp_path, model):
     entries, warnings = merge_to(shards, tmp_path / "merged.safetensors", 4)
     assert not warnings, warnings
     assert {e.layer for e in entries if e.layer is not None} == {0, 1, 2, 3}
+
+
+# ───────────── from scratch (D21, --init random) ─────────────
+
+
+def test_random_init_without_pretrain_is_refused(tmp_path, monkeypatch):
+    """Adapting randomly initialised weights trains an adapter to correct noise.
+    It runs, it produces a loss curve, and the artefact is meaningless."""
+    args = _pretrain_args(tmp_path, mode="lora", init="random")
+    monkeypatch.setattr(
+        trainer, "load_stage", lambda *a, **k: (Tiny(), Tiny().layers, 4))
+    with pytest.raises(SystemExit, match="only makes sense with --mode pretrain"):
+        trainer.train(args, torch.device("cpu"))
+
+
+def test_from_scratch_builds_the_architecture_with_no_trained_weights(monkeypatch):
+    """`from_config`, so the initialisation is the model family's own
+    `_init_weights` rather than something this file invented."""
+    seen = {}
+
+    class Cfg:
+        model_type = "llama"
+
+    def fake_from_config(cfg, **kw):
+        seen["cfg"] = cfg
+        seen["kw"] = kw
+        return Tiny()
+
+    import transformers
+
+    monkeypatch.setattr(
+        transformers.AutoConfig, "from_pretrained", classmethod(lambda cls, *a, **k: Cfg())
+    )
+    monkeypatch.setattr(
+        transformers.AutoModelForCausalLM, "from_config",
+        classmethod(lambda cls, cfg, **kw: fake_from_config(cfg, **kw)),
+    )
+    got = trainer._from_scratch(Path("/nowhere"), {"dtype": torch.bfloat16})
+    assert isinstance(got, Tiny)
+    assert isinstance(seen["cfg"], Cfg)
+    assert seen["kw"].get("dtype") is torch.bfloat16
+
+
+def test_the_streaming_loader_is_skipped_for_a_from_scratch_run(monkeypatch, tmp_path):
+    """It exists to read a checkpoint one tensor at a time. There is none, and
+    letting it run would load the trained weights this run is meant not to have."""
+    called = []
+    monkeypatch.setattr(
+        trainer, "_load_stage_streaming",
+        lambda *a, **k: called.append(1) or (Tiny(), Tiny().layers, 4),
+    )
+    monkeypatch.setattr(trainer, "_from_scratch", lambda *a, **k: Tiny())
+    monkeypatch.setattr("daemon.models.cache.touch", lambda *a, **k: None)
+    trainer.load_stage(tmp_path, torch.device("cpu"), 0, 4, "bfloat16", init="random")
+    assert not called, "the streaming loader read a checkpoint for a scratch run"

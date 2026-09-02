@@ -663,6 +663,12 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
         # silently absorbed.
         "applied": applied,
         "state": job.state.value,
+        # -1 unless this node's group has been rewound after a loss spike (D21).
+        # It travels here rather than on the assignment because a training stage
+        # is not polling for assignments - the same reason `cancel` rides this
+        # response. The supervisor stops the trainer and the agent loop then asks
+        # for an assignment carrying the rewound resume step and the skip.
+        "restart_at": _jobs.restart_at(job, body.node_id),
     }
 
 

@@ -657,8 +657,38 @@ def _load_stage_streaming(
     return model, layers, total
 
 
+def _from_scratch(model_dir: Path, kwargs: dict[str, Any]) -> Any:
+    """A model with this architecture and no trained weights (D21, `--init random`).
+
+    `from_config` rather than `from_pretrained`: it reads `config.json` and runs
+    the architecture's own `_init_weights`, so the initialisation is the one the
+    model family was designed with rather than something this file invented. That
+    matters more than it sounds - OLMo 2 traced a measurable share of its
+    divergences to initialisation, and reports a gradient-norm spike score
+    improving from 0.40 to 0.03 from an init change alone.
+
+    **`--mode pretrain` without this is continued pre-training, not from scratch.**
+    The two are different experiments and the distinction is invisible from a loss
+    curve, so it is a flag rather than an inference.
+    """
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg = AutoConfig.from_pretrained(model_dir)
+    # `from_config` takes neither a device map nor a quantisation config: there
+    # is nothing to place or quantise until the weights exist.
+    dtype = kwargs.get("dtype") or kwargs.get("torch_dtype")
+    try:
+        model = AutoModelForCausalLM.from_config(cfg, dtype=dtype)
+    except TypeError:
+        model = AutoModelForCausalLM.from_config(cfg, torch_dtype=dtype)
+    note(f"initialised {cfg.model_type} from config, untrained "
+         f"({sum(p.numel() for p in model.parameters()) / 1e6:.1f}M parameters)")
+    return model
+
+
 def load_stage(
-    model_dir: Path, device: torch.device, start: int, end: int, dtype: str
+    model_dir: Path, device: torch.device, start: int, end: int, dtype: str,
+    init: str = "pretrained",
 ) -> tuple[Any, Any, int]:
     """Load the model at the planned precision, keeping only this stage's layers.
 
@@ -675,7 +705,10 @@ def load_stage(
 
     touch(model_dir)
 
-    if dtype in TORCH_DTYPES:
+    # The streaming loader exists to read a checkpoint one tensor at a time.
+    # There is no checkpoint to read from scratch, and letting it run would load
+    # the trained weights this run is meant not to have.
+    if dtype in TORCH_DTYPES and init != "random":
         streamed = _load_stage_streaming(model_dir, device, start, end, dtype)
         if streamed is not None:
             return streamed
@@ -705,12 +738,15 @@ def load_stage(
             f"{sorted(set(TORCH_DTYPES) | QUANTISED)}"
         )
 
-    try:
-        model = AutoModelForCausalLM.from_pretrained(model_dir, **kwargs)
-    except TypeError:  # `torch_dtype` was renamed `dtype` in transformers 5.x
-        if "dtype" in kwargs:
-            kwargs["torch_dtype"] = kwargs.pop("dtype")
-        model = AutoModelForCausalLM.from_pretrained(model_dir, **kwargs)
+    if init == "random":
+        model = _from_scratch(model_dir, kwargs)
+    else:
+        try:
+            model = AutoModelForCausalLM.from_pretrained(model_dir, **kwargs)
+        except TypeError:  # `torch_dtype` was renamed `dtype` in transformers 5.x
+            if "dtype" in kwargs:
+                kwargs["torch_dtype"] = kwargs.pop("dtype")
+            model = AutoModelForCausalLM.from_pretrained(model_dir, **kwargs)
     model.eval()
     pin_attention(model)
     _, layers = find_decoder_layers(model)
@@ -1530,13 +1566,23 @@ def verify(args: Any, device: torch.device) -> int:
 def train(args, device: torch.device) -> int:
     model_dir = Path(args.model_dir)
     model, layers, total_layers = load_stage(
-        model_dir, device, args.layer_start, args.layer_end, args.dtype
+        model_dir, device, args.layer_start, args.layer_end, args.dtype,
+        init=getattr(args, "init", "pretrained"),
     )
     # Adapters train in a dtype autograd is happy with. float16 gradients
     # underflow without a loss scaler, so bfloat16 is used for both half
     # precisions and for the quantised bases.
     compute_dtype = torch.float32 if args.dtype == "float32" else torch.bfloat16
     pretrain = args.mode == "pretrain"
+    if getattr(args, "init", "pretrained") == "random" and not pretrain:
+        # Adapting randomly initialised weights trains an adapter to correct
+        # noise. It runs, it produces a loss curve, and the artefact is
+        # meaningless - which is exactly the class of mistake a flag should
+        # catch rather than a reviewer.
+        raise SystemExit(
+            "--init random only makes sense with --mode pretrain: a LoRA run "
+            "adapts a frozen base, and a randomly initialised base is not one."
+        )
     if pretrain:
         # D21's first workload. The stage's blocks are the artefact, so they are
         # trained directly rather than adapted - and `load_stage` froze them,
@@ -1912,6 +1958,11 @@ def main() -> int:
     ap.add_argument("--lora-alpha", type=int, default=16)
     ap.add_argument("--lora-dropout", type=float, default=0.0,
                     help="dropout on the low-rank path only, never on the frozen base")
+    ap.add_argument("--init", default="pretrained",
+                    choices=("pretrained", "random"),
+                    help="random builds the architecture from config.json with no "
+                         "trained weights, which is what makes --mode pretrain a "
+                         "from-scratch run rather than continued pre-training")
     ap.add_argument("--skip-steps", type=int, default=0,
                     help="steps' worth of windows to step past after resuming, "
                          "set by the orchestrator after a loss-spike rollback")

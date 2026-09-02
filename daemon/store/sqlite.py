@@ -68,6 +68,23 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- in one group must not spend the whole job's budget.
     group_resume    TEXT NOT NULL DEFAULT '{}',
     group_restarts  TEXT NOT NULL DEFAULT '{}',
+    -- Loss-spike rollback (D21 step 3), same shape and the same reasoning.
+    --
+    -- `group_skip` is how many steps' worth of windows a resuming group steps
+    -- past, and `group_spiked_at` is the highest spike step already acted on -
+    -- which is not `group_resume`, because rewinding to step 20 does not make a
+    -- spike at step 44 history and using the resume point as the watermark
+    -- makes a restored job rewind to the same place forever. `group_rollbacks`
+    -- caps it: a run that keeps rewinding is diverging, and without persisting
+    -- the count an orchestrator restart hands it a fresh budget every time.
+    group_skip       TEXT NOT NULL DEFAULT '{}',
+    group_rollbacks  TEXT NOT NULL DEFAULT '{}',
+    group_spiked_at  TEXT NOT NULL DEFAULT '{}',
+    -- What a stage-0 worker reported about the corpus. Kept so a restored job
+    -- can still say which windows a rollback retired; the window count depends
+    -- on the tokeniser and only a worker can report it.
+    corpus_windows  INTEGER NOT NULL DEFAULT 0,
+    corpus_seed     INTEGER NOT NULL DEFAULT 0,
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -348,6 +365,11 @@ class Store:
         ("jobs", "sync_every", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "group_resume", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "group_restarts", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "group_skip", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "group_rollbacks", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "group_spiked_at", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "corpus_windows", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "corpus_seed", "INTEGER NOT NULL DEFAULT 0"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
@@ -402,14 +424,21 @@ class Store:
                                   gradient_checkpointing, dataset_privacy, tier1_only,
                                   dataset, eval_every, eval_batches,
                                   recompute, loss_chunk, sync_every,
-                                  group_resume, group_restarts, state,
+                                  group_resume, group_restarts,
+                                  group_skip, group_rollbacks, group_spiked_at,
+                                  corpus_windows, corpus_seed, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
                     group_resume=excluded.group_resume,
                     group_restarts=excluded.group_restarts,
+                    group_skip=excluded.group_skip,
+                    group_rollbacks=excluded.group_rollbacks,
+                    group_spiked_at=excluded.group_spiked_at,
+                    corpus_windows=excluded.corpus_windows,
+                    corpus_seed=excluded.corpus_seed,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -421,6 +450,10 @@ class Store:
                     job.recompute, job.loss_chunk, job.sync_every,
                     json.dumps({str(k): v for k, v in job.group_resume.items()}),
                     json.dumps({str(k): v for k, v in job.group_restarts.items()}),
+                    json.dumps({str(k): v for k, v in job.group_skip.items()}),
+                    json.dumps({str(k): v for k, v in job.group_rollbacks.items()}),
+                    json.dumps({str(k): v for k, v in job.group_spiked_at.items()}),
+                    job.corpus_windows, job.corpus_seed,
                     str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,

@@ -107,7 +107,14 @@ because `json.dumps(nan)` writes a bare NaN token a strict parser refuses - losi
 including the report of what went wrong.
 
 `JobQueue.rollback_spiked_groups` rewinds **per group** to the last checkpoint and sets
-`group_skip`, which reaches the worker as `--skip-steps`. The watermark is `group_spiked_at`, not
+`group_skip`, which reaches the worker as `--skip-steps`. `Dispatcher.tick` calls it before the
+failure paths, because a spike is the one condition where nothing is broken. The stage is told to
+restart via `restart_at` on the **progress response** - not the assignment - because a training
+stage polls for nothing: its supervisor is blocked reading stdout. That is the same channel
+`cancel` uses, and the reason is the same. `restart_at` is derived, not stored, so it clears itself
+when the group reports from the step it was rewound to.
+`--init random` builds from `config.json` with no trained weights, skips the streaming loader
+(there is no checkpoint to stream), and is refused without `--mode pretrain`. The watermark is `group_spiked_at`, not
 `group_resume`: rewinding to step 20 does not make a spike at step 44 history, and using the resume
 point makes a job rewind to the same place forever. Refuses with no checkpoint (rewinding to -1 is
 restarting the run, not a rollback) and caps at `MAX_ROLLBACKS`.
