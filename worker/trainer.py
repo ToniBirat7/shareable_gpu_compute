@@ -323,6 +323,17 @@ def load_adapter(model: Any, path: Path) -> int:
     return loaded
 
 
+def layers_of(model: Any) -> Any:
+    """The block list, found the way `load_stage` finds it.
+
+    `save()` is handed the model and not the layer list, and a full-weight save
+    needs to know which blocks this stage owns. Re-deriving it here beats
+    threading the list through four call sites that do not otherwise want it.
+    """
+    _, layers = find_decoder_layers(model)
+    return layers
+
+
 def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
     """Write this stage's adapter weights, in the convention PEFT reads.
 
@@ -352,6 +363,83 @@ def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
     out.parent.mkdir(parents=True, exist_ok=True)
     save_file(tensors, str(out), metadata={"format": "pt", "base_model": base_name})
     return len(tensors), out.stat().st_size
+
+
+def unfreeze_stage(model: Any, layers: Any, start: int, end: int) -> list[Any]:
+    """Make this stage's own parameters trainable (D21, `--mode pretrain`).
+
+    `load_stage` freezes everything, which is right for D2's workload: a worker
+    holds frozen base layers and owns nothing. Pre-training inverts that - the
+    stage's blocks *are* the artefact - so exactly the blocks this stage holds
+    are unfrozen, and nothing else is.
+
+    **Only this stage's layers**, deliberately. Every stage loads the whole model
+    object and replaces the blocks it does not own with `nn.Identity`, but the
+    embedding and head are real everywhere. Unfreezing them on every stage would
+    have each one compute and keep an optimiser state for tensors it does not own,
+    and the merge would then find the same tensor in several shards - which
+    `merger.plan` refuses, correctly, having no way to tell which stage's copy is
+    the trained one.
+    """
+    for p in model.parameters():
+        p.requires_grad_(False)
+    trainable: list[Any] = []
+    for i in range(start, end):
+        block = layers[i]
+        if isinstance(block, nn.Identity):
+            continue
+        for prm in block.parameters():
+            prm.requires_grad_(True)
+            trainable.append(prm)
+    model.train()
+    return trainable
+
+
+def save_weights(model: Any, layers: Any, args: Any, out: Path) -> tuple[int, int]:
+    """Write this stage's full weights, keyed by their real parameter names.
+
+    The keys are the module paths the model itself reports, so the shards merge
+    back into something any consumer can load - the same property `save_adapter`
+    buys by matching PEFT's convention, for the same reason. `daemon/models/merger.py`
+    puts them together and refuses a set with a hole in it.
+
+    The embedding and head are written **only by the stage that owns them**, which
+    is the first and last. Every stage has them resident, so writing them
+    everywhere would put one tensor in several shards and the merge would have no
+    way to know which copy was trained.
+    """
+    from safetensors.torch import save_file
+
+    owned: dict[int, Any] = {}
+    for i in range(args.layer_start, args.layer_end):
+        if not isinstance(layers[i], nn.Identity):
+            owned[i] = layers[i]
+
+    keep: dict[str, torch.Tensor] = {}
+    blocks = {id(m): i for i, m in owned.items()}
+    for path, mod in model.named_modules():
+        if id(mod) not in blocks:
+            continue
+        for name, prm in mod.named_parameters(recurse=True):
+            keep[f"{path}.{name}"] = prm.detach().to("cpu", torch.float32).contiguous()
+
+    if getattr(args, "holds_embedding", False) or getattr(args, "holds_head", False):
+        for path, prm in model.named_parameters(recurse=True):
+            if ".layers." in path:
+                continue
+            head = "lm_head" in path or "output" in path
+            embed = "embed" in path or "wte" in path
+            if (embed and args.holds_embedding) or (head and args.holds_head):
+                keep[path] = prm.detach().to("cpu", torch.float32).contiguous()
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save_file(keep, str(out), metadata={
+        "format": "pt",
+        "base_model": str(args.model_dir),
+        "stage": str(args.stage_idx),
+        "layers": f"{args.layer_start}-{args.layer_end}",
+    })
+    return len(keep), out.stat().st_size
 
 
 # ─────────────────────── model, partially resident ───────────────────────
@@ -740,6 +828,41 @@ def _to_tensors(windows: list[Any]) -> tuple[torch.Tensor, torch.Tensor]:
 EVAL_WINDOWS = 256
 
 
+def build_optimizer(trainable: list[Any], args: Any) -> Any:
+    """AdamW, or its 8-bit form when the state would not otherwise fit.
+
+    **The optimiser is where full-weight training stops fitting.** Mixed-precision
+    AdamW keeps fp32 `m`, `v` and master weights: 12 bytes per parameter against 2
+    for the bf16 weights themselves, so the state is six times the model. At D21's
+    1-2B that is 16-32 GB against 23.9 GB of pool VRAM. `adamw8bit` holds the
+    moments blockwise-quantised at 2 bytes per parameter instead of 8, which takes
+    the same job to 6-12 GB and is the difference between 2B fitting and not.
+
+    Refused rather than silently downgraded when bitsandbytes is missing. A run
+    that asked for 8-bit and got 32-bit does not fail - it OOMs several minutes
+    in, on a different machine, with no indication that the flag was ignored.
+    """
+    kind = getattr(args, "optimizer", "adamw")
+    if kind == "adamw":
+        return torch.optim.AdamW(
+            trainable, lr=args.lr, weight_decay=args.weight_decay
+        )
+    if kind == "adamw8bit":
+        try:
+            import bitsandbytes as bnb
+        except ImportError as exc:
+            raise SystemExit(
+                "--optimizer adamw8bit needs bitsandbytes, which is not "
+                "installed in this runtime. Install it, or pass "
+                "`--optimizer adamw` and size the job for 12 bytes per "
+                "parameter of optimiser state instead of 2."
+            ) from exc
+        return bnb.optim.AdamW8bit(
+            trainable, lr=args.lr, weight_decay=args.weight_decay
+        )
+    raise SystemExit(f"unknown --optimizer {kind!r}; expected adamw or adamw8bit")
+
+
 def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: int):
     """The batches this job trains on, from its dataset. First stage only.
 
@@ -1017,7 +1140,15 @@ def _write_adapter(
     if not args.adapter_out:
         return
     try:
-        count, size = save_adapter(model, Path(args.adapter_out), args.model_dir)
+        # In pretrain mode the stage's own weights are the artefact, not an
+        # adapter over a frozen base. Same path and same event, because
+        # everything downstream - upload, checkpoint, resume - cares that a
+        # shard was written and not which kind.
+        count, size = (
+            save_weights(model, layers_of(model), args, Path(args.adapter_out))
+            if args.mode == "pretrain"
+            else save_adapter(model, Path(args.adapter_out), args.model_dir)
+        )
         # Beside the adapter, never inside it: the adapter is the artefact and
         # its keys are what make it loadable by anyone else. Written after, so a
         # crash between the two leaves an adapter with no moments - which
@@ -1387,31 +1518,48 @@ def train(args, device: torch.device) -> int:
     # underflow without a loss scaler, so bfloat16 is used for both half
     # precisions and for the quantised bases.
     compute_dtype = torch.float32 if args.dtype == "float32" else torch.bfloat16
-    trainable = apply_lora(
-        layers, range(args.layer_start, args.layer_end), args.lora_rank,
-        args.lora_alpha, compute_dtype, mode=args.lora_mode, dropout=args.lora_dropout,
-    )
+    pretrain = args.mode == "pretrain"
+    if pretrain:
+        # D21's first workload. The stage's blocks are the artefact, so they are
+        # trained directly rather than adapted - and `load_stage` froze them,
+        # which is right for D2 and exactly wrong here.
+        if args.dtype in QUANTISED:
+            raise SystemExit(
+                f"--mode pretrain cannot train a {args.dtype} base: a quantised "
+                f"weight has no gradient to take. nf4 exists so a frozen base "
+                f"fits (D2); full-weight training needs bfloat16 or float32."
+            )
+        trainable = unfreeze_stage(model, layers, args.layer_start, args.layer_end)
+        args.lora_target_names = []
+        note(f"training {len(trainable)} tensors of layers "
+             f"[{args.layer_start}:{args.layer_end}] directly, no adapters")
+    else:
+        trainable = apply_lora(
+            layers, range(args.layer_start, args.layer_end), args.lora_rank,
+            args.lora_alpha, compute_dtype, mode=args.lora_mode,
+            dropout=args.lora_dropout,
+        )
+        # Reported rather than assumed: which projections were adapted depends on
+        # the architecture, so the only honest answer comes from asking a block
+        # after the fact. This is what the adapter event carries.
+        args.lora_target_names = sorted({
+            p.rsplit(".", 1)[-1]
+            for p, m in model.named_modules() if isinstance(m, LoRALinear)
+        })
+        note(f"adapting {len(trainable) // 2} projections per stage: "
+             f"{', '.join(args.lora_target_names)}")
     # After the adapters, so the recomputed region contains them: an MLP wrapped
     # before `apply_lora` would recompute the base projections and store the
     # adapter ones, which is the worst of both.
     if args.recompute == "mlp":
         n = recompute_mlp(layers, args.layer_start, args.layer_end)
         note(f"recomputing the MLP of {n} block(s); attention stays resident")
-    # Reported rather than assumed: which projections were adapted depends on
-    # the architecture, so the only honest answer comes from asking a block
-    # after the fact. This is what the adapter event carries.
-    args.lora_target_names = sorted({
-        p.rsplit(".", 1)[-1]
-        for p, m in model.named_modules() if isinstance(m, LoRALinear)
-    })
-    note(f"adapting {len(trainable) // 2} projections per stage: "
-         f"{', '.join(args.lora_target_names)}")
     # Resume, if this run is picking up after a machine went away. Before the
     # optimiser exists, so it never sees the pre-resume parameters.
-    if args.adapter_in:
+    if args.adapter_in and not pretrain:
         n = load_adapter(model, Path(args.adapter_in))
         note(f"resumed {n} adapter tensors from {args.adapter_in}")
-    opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=args.weight_decay)
+    opt = build_optimizer(trainable, args)
     if args.optimizer_in and Path(args.optimizer_in).exists():
         # After the optimiser exists and before any step, so the moments are the
         # ones the previous run left rather than ones this run has begun to
@@ -1719,6 +1867,13 @@ def main() -> int:
     ap.add_argument("--lora-alpha", type=int, default=16)
     ap.add_argument("--lora-dropout", type=float, default=0.0,
                     help="dropout on the low-rank path only, never on the frozen base")
+    ap.add_argument("--mode", default="lora", choices=("lora", "pretrain"),
+                    help="lora trains adapters over a frozen base (D2); pretrain "
+                         "trains this stage's own weights (D21)")
+    ap.add_argument("--optimizer", default="adamw", choices=("adamw", "adamw8bit"),
+                    help="adamw8bit holds the moments blockwise-quantised at 2 "
+                         "bytes per parameter instead of 8, which is what makes "
+                         "a 2B full-weight run fit this pool")
     ap.add_argument("--lora-mode", default=DEFAULT_LORA_MODE,
                     choices=("all-linear", "attention"),
                     help="which projections to adapt. all-linear is the default because "

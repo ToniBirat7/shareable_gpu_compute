@@ -80,6 +80,19 @@ going from `G=2` to `G=3`; `order`, `shard` and `split_holdout` are superseded a
 Held-out windows are chosen by **window id**, not contents, so every group evaluates on the same
 ones. A content hash also cannot split a repeated document, and repetition is what a corpus has.
 
+## Full-weight training (D21 step 2)
+`--mode pretrain` trains the stage's own blocks instead of adapters over a frozen base;
+`unfreeze_stage` unfreezes **only this stage's layers**, because every stage holds the whole model
+object and unfreezing the embedding/head everywhere would put one tensor in several shards, which
+`daemon/models/merger.py` refuses. Only the first/last stage writes embedding/head.
+`--optimizer adamw8bit` is 2 bytes per parameter of moments against 8 - the difference between a 2B
+run fitting the pool and not - and is **refused, never silently downgraded**, because a run that
+asked for it and got 32-bit OOMs minutes later on another machine.
+`--mode pretrain` refuses a quantised base: a quantised weight has no gradient to take.
+
+`merger.py` streams (peak memory is one 8 MB buffer, not one model) and refuses a missing layer, an
+overlap, or a truncated shard - each of which otherwise produces a file that *loads*.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

@@ -1221,3 +1221,187 @@ def test_a_commitment_carries_no_node_id():
     torch.manual_seed(4)
     got = trainer.commit_activation(_CommitArgs(), torch.randn(2, 4, 8), 0, 0)
     assert got is not None and "node_id" not in got
+
+
+# ───────────── full-weight pre-training (D21, step 2) ─────────────
+
+
+def _pretrain_args(tmp_path, **kw):
+    base = {
+        "mode": "pretrain", "optimizer": "adamw", "dtype": "bfloat16",
+        "layer_start": 1, "layer_end": 3, "stage_idx": 0, "job_id": "J",
+        "model_dir": str(tmp_path), "lr": 1e-3, "weight_decay": 0.0,
+        "holds_embedding": False, "holds_head": False,
+    }
+    base.update(kw)
+    return type("Args", (), base)()
+
+
+def test_pretrain_unfreezes_only_this_stage(model):
+    """Every stage holds the whole model object with the blocks it does not own
+    replaced by Identity, but the embedding and head are real everywhere.
+    Unfreezing them everywhere would put one tensor in several shards, and the
+    merge has no way to know which copy was trained."""
+    for i in (0, 3):
+        model.layers[i] = nn.Identity()
+    trainable = trainer.unfreeze_stage(model, model.layers, 1, 3)
+
+    owned = {id(p) for i in (1, 2) for p in model.layers[i].parameters()}
+    assert owned and {id(p) for p in trainable} == owned
+    assert all(p.requires_grad for p in trainable)
+    assert not model.embed_tokens.weight.requires_grad
+    assert not model.lm_head.weight.requires_grad
+
+
+def test_pretrain_trains_the_base_weights_and_lora_does_not(model):
+    """The point of the mode, stated as identity rather than as a count.
+
+    A count would be the wrong assertion here: this fixture is 8-dimensional, so
+    a rank-8 adapter is *larger* than the weights it adapts. LoRA is only
+    parameter-efficient when rank is much smaller than the hidden size, which is
+    true of every real model and not of a test double.
+    """
+    import copy
+
+    full_model = copy.deepcopy(model)
+    trained = {id(p) for p in trainer.unfreeze_stage(
+        full_model, full_model.layers, 0, 4)}
+    base_weights = {id(p) for p in full_model.layers.parameters()}
+    assert trained == base_weights, "pretrain did not train the base weights"
+
+    lora_model = copy.deepcopy(model)
+    adapters = trainer.apply_lora(
+        lora_model.layers, range(0, 4), 8, 16, torch.float32, mode="all-linear")
+    lora_base = {id(m.base.weight)
+                 for m in lora_model.modules() if isinstance(m, trainer.LoRALinear)}
+    assert lora_base and not ({id(p) for p in adapters} & lora_base), \
+        "lora trained a base weight"
+    assert all(not p.requires_grad for p in
+               (m.base.weight for m in lora_model.modules()
+                if isinstance(m, trainer.LoRALinear)))
+
+
+def test_a_quantised_base_is_refused_for_pretraining(tmp_path, monkeypatch):
+    """A quantised weight has no gradient to take. nf4 exists so a *frozen* base
+    fits (D2); saying so beats an opaque autograd error twenty minutes in."""
+    args = _pretrain_args(tmp_path, dtype="nf4")
+    monkeypatch.setattr(
+        trainer, "load_stage",
+        lambda *a, **k: (Tiny(), Tiny().layers, 4),
+    )
+    with pytest.raises(SystemExit, match="quantised"):
+        trainer.train(args, torch.device("cpu"))
+
+
+def test_the_optimizer_is_refused_rather_than_silently_downgraded(model):
+    """A run that asked for 8-bit and got 32-bit does not fail - it OOMs several
+    minutes in, on another machine, with no sign the flag was ignored."""
+    trainable = [p for p in model.parameters()]
+    args = type("A", (), {"optimizer": "nonsense", "lr": 1e-3, "weight_decay": 0.0})()
+    with pytest.raises(SystemExit, match="unknown --optimizer"):
+        trainer.build_optimizer(trainable, args)
+
+
+def test_plain_adamw_is_the_default(model):
+    args = type("A", (), {"lr": 1e-3, "weight_decay": 0.0})()
+    assert isinstance(trainer.build_optimizer(list(model.parameters()), args),
+                      torch.optim.AdamW)
+
+
+def test_eight_bit_adamw_is_used_when_asked_for_or_refused_by_name(model):
+    args = type("A", (), {"optimizer": "adamw8bit", "lr": 1e-3, "weight_decay": 0.0})()
+    try:
+        import bitsandbytes  # noqa: F401
+    except ImportError:
+        with pytest.raises(SystemExit, match="bitsandbytes"):
+            trainer.build_optimizer(list(model.parameters()), args)
+        return
+    opt = trainer.build_optimizer(list(model.parameters()), args)
+    assert type(opt).__name__ == "AdamW8bit"
+
+
+def test_full_weight_training_actually_moves_the_weights(model):
+    """A mode that unfreezes but does not learn is the failure worth catching:
+    the loss curve looks fine because the adapter path is gone and nothing says
+    the gradients went nowhere."""
+    trainable = trainer.unfreeze_stage(model, model.layers, 0, 4)
+    before = model.layers[0].self_attn.q_proj.weight.detach().clone()
+    args = type("A", (), {"optimizer": "adamw", "lr": 0.1, "weight_decay": 0.0})()
+    opt = trainer.build_optimizer(trainable, args)
+
+    x = torch.randn(2, 8)
+    for _ in range(3):
+        opt.zero_grad()
+        out = x
+        for blk in model.layers:
+            out = blk.mlp.down_proj(blk.self_attn.q_proj(out))
+        out.pow(2).mean().backward()
+        torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+        opt.step()
+
+    after = model.layers[0].self_attn.q_proj.weight
+    assert not torch.allclose(before, after), "weights did not move"
+
+
+def test_a_stage_writes_only_the_blocks_it_owns(tmp_path, model):
+    """The merge refuses a tensor claimed by two shards, so a stage that writes
+    somebody else's layers makes the run unmergeable."""
+    for i in (0, 3):
+        model.layers[i] = nn.Identity()
+    trainer.unfreeze_stage(model, model.layers, 1, 3)
+    out = tmp_path / "shard.safetensors"
+    count, size = trainer.save_weights(
+        model, model.layers, _pretrain_args(tmp_path), out)
+
+    from daemon.models.merger import read_header
+
+    names = {e.name for e in read_header(out)[0]}
+    assert count == len(names) and size > 0
+    assert names, "nothing was written"
+    # The fixture registers its blocks at the top level, so names begin
+    # `layers.N.` with no prefix - which is also why `merger._LAYER` anchors on
+    # `(?:^|\.)` rather than assuming a `model.` prefix that real checkpoints
+    # have and test doubles do not.
+    assert all(n.startswith(("layers.1.", "layers.2.")) for n in names), names
+    assert not any("embed" in n or "lm_head" in n for n in names)
+
+
+def test_the_owning_stage_writes_the_embedding_and_head(tmp_path, model):
+    trainer.unfreeze_stage(model, model.layers, 0, 4)
+    out = tmp_path / "s.safetensors"
+    trainer.save_weights(
+        model, model.layers,
+        _pretrain_args(tmp_path, layer_start=0, layer_end=4,
+                       holds_embedding=True, holds_head=True),
+        out)
+
+    from daemon.models.merger import read_header
+
+    names = {e.name for e in read_header(out)[0]}
+    assert any("embed" in n for n in names), names
+    assert any("lm_head" in n for n in names), names
+
+
+def test_stage_shards_merge_back_into_one_model(tmp_path, model):
+    """End to end: two stages write disjoint shards and the merger accepts them.
+    A hole or an overlap would be refused, so this passing is the real check."""
+    from daemon.models.merger import merge_to
+
+    shards = {}
+    for idx, (lo, hi) in enumerate(((0, 2), (2, 4))):
+        m = Tiny()
+        for i in range(4):
+            if not lo <= i < hi:
+                m.layers[i] = nn.Identity()
+        trainer.unfreeze_stage(m, m.layers, lo, hi)
+        path = tmp_path / f"stage{idx}.safetensors"
+        trainer.save_weights(
+            m, m.layers,
+            _pretrain_args(tmp_path, layer_start=lo, layer_end=hi, stage_idx=idx,
+                           holds_embedding=(lo == 0), holds_head=(hi == 4)),
+            path)
+        shards[f"node-{idx}"] = path
+
+    entries, warnings = merge_to(shards, tmp_path / "merged.safetensors", 4)
+    assert not warnings, warnings
+    assert {e.layer for e in entries if e.layer is not None} == {0, 1, 2, 3}
