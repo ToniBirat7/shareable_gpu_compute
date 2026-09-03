@@ -136,6 +136,69 @@ Fixed in `_load_stage_streaming`: build on meta, prune there, stream the survivo
 planner still does not model host RAM**, so the same class of mismatch can return through any
 other path that materialises a whole model.
 
+## Nothing on the orchestrator may hold a whole model (the streaming rule)
+
+The same 7 GB is the ceiling on the *orchestrator*, and D21's full-weight workload walks straight
+into it: a 135M shard is 269 MB and three groups upload at once. Every path that once held a whole
+model now streams, and each was found by a live run rather than by a test.
+
+| path | what it did | what it does |
+|---|---|---|
+| adapter upload | buffered a `list[bytes]`, then a SQLite blob | streams to a file, row keeps a path |
+| sync upload | the same | the same |
+| DiLoCo averaging | `apply`, measured at **9.1x the model** | `apply_to`, chunked inside a tensor |
+| first outer step | `seed`, took node-c 1.1 GB to 4.0 GB | `seed_to`, same chunked loop |
+| global weights + momentum | one SQLite row, 200 MB per step | files, atomic rename |
+| artefact merge | whole model in memory | `merger.merge_to`, an 8 MB buffer |
+| checkpoint freeze | ~2x the model, on **every recovery** | `merge_to` |
+| artefact and resume download | `Response(content=...)` | `FileResponse` |
+
+Three things about this that cost real time:
+
+**The chunk is taken inside a tensor, not at its boundary.** Per-tensor streaming looks
+sufficient and is not: SmolLM2-135M's embedding is 56.6 MB in bf16, so its working copies come to
+679 MB at three groups, and a 1-2B embedding is several gigabytes. The embedding is always the
+largest tensor and always the one that breaks it. Measured: one 2M-value tensor at a 0.26M chunk
+peaks at 9.3 MB, and the peak tracks the chunk rather than the model.
+
+**An ingress left un-streamed silently disables all of it.** `_stream_outer_step` locates its
+inputs by path, so when `upload_sync` was still buffering, every outer step took the in-memory
+route and the only symptom was the orchestrator at 4.45 GB of RSS until phi-accrual declared the
+whole pool dead. It logs `averaging in memory` and names the shards that are not files now.
+
+**`adapter_shards()` returns models. Call it only where models are used.** Four callers wanted
+*facts* about the shards - who has arrived, which groups are complete, what step they are for -
+and got every byte. The worst was `sync_open`, the stall-clock check: it asked "is anyone waiting
+at the barrier?" by loading three 269 MB shards, and the dispatcher asks that on every tick. That
+is 807 MB allocated and discarded every ten seconds for a boolean. Ask `adapter_meta` unless the
+weights themselves are the answer.
+
+`MAX_ADAPTER_BYTES` is 1 GB, and the number is what is left rather than a round figure:
+`download_sync` still slices the global weights in memory, which is one model.
+
+## A stage waiting at the outer sync is not a stalled job
+
+The barrier is the longest a healthy stage is ever deliberately idle - the trainer allows it
+`--sync-timeout`, 600 s - against a 120 s stall clock. The first outer sync that ever actually ran
+was failed for waiting, with all three groups healthy and holding at step 19.
+
+`sync_open` is the exemption, and it only applies while somebody has arrived and somebody has not.
+A job where nobody has reached the boundary is still judged by the ordinary clock, and a stage that
+genuinely dies at the barrier is still caught at 600 s.
+
+## Averaging under the shared lock reads as the whole pool dying
+
+`diloco.apply` takes 13.7 s for a 33.4M model across three groups, linear in parameters, and it
+used to run inside a `@guarded` method. Heartbeats are metronome-regular at 30 s, so the
+phi-accrual detector sees a 14 s stall as an enormous outlier and marks **every machine unhealthy
+at once**; recovery then re-plans against an empty registry and rejects a job whose three stages
+are training perfectly well.
+
+`accept_sync` is a module-level function for exactly this reason. Every `JobQueue` method takes the
+shared lock and `test_every_public_method_of_the_shared_state_takes_the_lock` keeps it that way, so
+the expensive half cannot live on the class. The shard is stored under the lock, the arithmetic
+runs with it released, and the result is committed under it again.
+
 ## huggingface_hub has no download timeout by default
 
 Two stalls on node-b on the office uplink, each dead for over five minutes with the process alive

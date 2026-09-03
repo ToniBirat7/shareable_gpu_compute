@@ -2,6 +2,14 @@
 
 Written 2026-08-30, after v0.2.0 closed. **All four decisions were answered the same day**; each
 section below records what was chosen and what it costs.
+
+> **2026-09-03.** D21 was added after this was written and changed what "done" means: the
+> milestones below are about the pool running at all, and D21 is about the two workloads it runs.
+> The first of those - from-scratch pre-training - now works end to end on three GPUs
+> (`docs/RESUME.md`), and getting there cost eighteen defects that only a live run could find.
+> **What that says about this file:** a milestone marked closed here means the code was written and
+> tested, not that it had ever executed. Nine of those eighteen defects were in code this file
+> already called closed.
 The issue tracker is the authority on individual work; this says **why the milestones are in this
 order** and **what cannot start until someone decides something.**
 
@@ -47,6 +55,26 @@ closed too.
 **Every buildable software item in v1.0 is now closed.** What is left is **D8's relay**, which is a
 deployment decision rather than a coding one - D8 chose headscale plus DERP and rejected anything
 hand-rolled - and **#5**, the wallet.
+
+### What D21 added after that, and what it cost (2026-09-03)
+
+D21's data plane, full-weight path and spike rollback were written and unit-tested, and then run.
+The run found that **almost none of it was reachable**:
+
+| | |
+|---|---|
+| `mode`, `init`, `optimizer` | on the Job and on the trainer's command line, and on nothing between - **no submitted job could pre-train** |
+| `sync_every` | the same shape - **DiLoCo had never once run**, while the orchestrator reported an outer schedule throughout |
+| `holds_embedding` / `holds_head` | never reached the trainer, so the embedding was never trained and never written |
+| pre-training resume | gated on `not pretrain`, so recovery, rollback and replacement each restarted from random weights |
+| `Reply` deriving `Default` | `restart_at: 0` where "not rewound" is `-1`, so one dropped progress POST rewound a live run to step 0 |
+
+Plus the orchestrator's own memory: averaging under the shared lock, shards in SQLite, and
+`sync_open` reading three models per dispatcher tick to compute a boolean. See the streaming rule
+in `reference/GOTCHAS.md`.
+
+**The lesson for the milestones below**: a field has to cross five boundaries to reach the trainer,
+and a test on either side of a gap passes while the gap is open. Closing an item means running it.
 
 ## What comes after v1.0, and how it was sized
 

@@ -228,6 +228,64 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
   );
 }
 
+/** DiLoCo's outer sync, when the plan gave the job more than one group.
+ *
+ * Worth showing rather than inferring from the loss curves: the barrier is the
+ * longest a healthy stage is ever deliberately idle, so a job sitting at one
+ * looks stalled and is not. `waiting_for` names who has not arrived, which is
+ * the difference between a slow group and a dead one.
+ *
+ * `drift` is the RMS of the last pseudo-gradient - how far the groups had moved
+ * apart before they were averaged. It falling over a run is the sync working.
+ */
+function OuterSync({ job }: { job: Job }) {
+  const sync = job.sync;
+  if (!sync?.enabled) return null;
+  const waiting = Object.entries(sync.waiting_for ?? {}).filter(
+    ([, nodes]) => nodes.length > 0,
+  );
+  const settled = sync.groups ?? [];
+  return (
+    <div className="mt-3">
+      <div className="mb-1.5 flex items-baseline justify-between gap-3">
+        <span className="text-[12px] text-[var(--ink-2)]">Outer sync</span>
+        <span className="num text-[12px] text-[var(--ink-3)]">
+          every {sync.every} steps
+        </span>
+      </div>
+      <div className="grid gap-x-6 sm:grid-cols-2">
+        <Row label="Outer steps applied" value={sync.outer_step ?? 0} />
+        <Row
+          label="Drift"
+          // Null until a step closes. A number there would imply the groups
+          // have been compared, and before the first sync they have not.
+          value={
+            sync.drift === null || sync.drift === undefined
+              ? "not yet measured"
+              : sync.drift.toFixed(6)
+          }
+          tone={sync.drift === null || sync.drift === undefined ? "warn" : "ink"}
+        />
+      </div>
+      {settled.length > 0 && (
+        <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+          Last step averaged group{settled.length > 1 ? "s" : ""}{" "}
+          {settled.join(", ")}. Every group holds the same weights at each
+          boundary, so any one of them is the artefact.
+        </p>
+      )}
+      {waiting.length > 0 && (
+        <p className="mt-2 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+          Waiting at the barrier for{" "}
+          {waiting.map(([g, nodes]) => `group ${g} (${nodes.join(", ")})`).join("; ")}.
+          A stage at a barrier reports nothing while it waits, which is not the
+          same as a stage that has stopped.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function JobRow({
   job, selected, onSelect,
 }: { job: Job; selected: boolean; onSelect: () => void }) {
@@ -485,6 +543,14 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             <CancelJob job={job} />
             <Chip>{job.layers} layers</Chip>
             {job.plan && <Chip>{job.plan.groups}G x {job.plan.stages_per_group}P</Chip>}
+            {/* Which of D21's two workloads this is. Absent on a job planned
+                before the field existed, which is a LoRA run over a frozen
+                base - the same thing the default says. */}
+            {job.mode === "pretrain" && (
+              <Chip tone="warn">
+                {job.init === "random" ? "from scratch" : "pretrain"}
+              </Chip>
+            )}
             {/* A recovered job is not a fresh one, and the curve above it spans
                 both attempts. Saying so is the only way to read it correctly. */}
             {job.restarts > 0 && (
@@ -512,7 +578,35 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             trained by a different set of stages, and the curve spans both.
           </p>
         )}
+        {/* What the run actually is, in the terms the planner sized it in. A
+            job that asked to pre-train from scratch and shows `lora` here is
+            the bug this exists to make visible: `mode` once reached the Job and
+            the trainer and nothing in between, so no submitted job could
+            pre-train while every report about it looked ordinary. */}
+        <div className="mt-1 mb-3 grid gap-x-6 sm:grid-cols-2">
+          {job.mode && (
+            <Row
+              label="Workload"
+              value={
+                job.mode === "pretrain"
+                  ? `full weights, ${job.init === "random" ? "from scratch" : "continued"}`
+                  : "adapters over a frozen base"
+              }
+            />
+          )}
+          {job.dtype && <Row label="Precision" value={job.dtype} />}
+          {job.mode === "pretrain" && job.optimizer && (
+            <Row
+              label="Optimiser"
+              // 8-bit moments are 2 bytes a parameter against 8, which is the
+              // difference between a run fitting the pool and not. Refused
+              // rather than downgraded when bitsandbytes is missing.
+              value={job.optimizer === "adamw8bit" ? "AdamW, 8-bit moments" : "AdamW"}
+            />
+          )}
+        </div>
         {stages.length > 0 && <PlanBar stages={stages} layers={job.layers} />}
+        <OuterSync job={job} />
         {job.plan && (
           <div className="mt-3 grid gap-x-6 sm:grid-cols-2">
             <Row label="Activation per boundary" value={`${compact(job.plan.activation_bytes)}B`} />

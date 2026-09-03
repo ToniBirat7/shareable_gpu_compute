@@ -531,6 +531,16 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "eval_every": job.eval_every,
         "recompute": job.recompute,
         "loss_chunk": job.loss_chunk,
+        # D21's workload, and the precision it was planned at. Visible for the
+        # reason `dataset_privacy` is: a submitter who asked to pre-train from
+        # scratch and sees `mode: lora` is looking at a bug, and that bug existed
+        # - `mode` reached the Job and the trainer's command line and nothing in
+        # between, so no submitted job could pre-train while every report about
+        # it looked ordinary.
+        "mode": job.mode,
+        "init": job.init,
+        "optimizer": job.optimizer,
+        "dtype": job.dtype,
         "progress": job.progress.as_json(),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.

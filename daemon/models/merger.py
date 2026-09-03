@@ -177,7 +177,15 @@ def plan(shards: dict[str, Path], num_layers: int) -> tuple[list[Entry], list[st
             f"shards disagree about precision ({', '.join(sorted(widths))}); "
             f"a stage ran at a different dtype from the rest"
         )
-    if not loose:
+    # An adapter has no embedding or head **by definition** - it is the low-rank
+    # matrices and nothing else, and it loads onto a base rather than alone. So
+    # the warning is about a full-weight merge that is missing its ends, and
+    # saying it for a LoRA artefact told a student their perfectly good adapter
+    # was "not loadable on its own", which is true of every adapter ever made
+    # and is not a problem. Detected from the keys, because the merge is handed
+    # shards and not the job that produced them.
+    adapter = all(".lora_" in e.name for e in seen.values()) if seen else False
+    if not loose and not adapter:
         warnings.append(
             "no embedding or output head in any shard; the merged file holds "
             "blocks only and is not loadable on its own"

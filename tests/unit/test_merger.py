@@ -253,3 +253,31 @@ def test_a_shard_larger_than_the_copy_buffer_merges_intact(tmp_path):
     lo, hi = hdr["model.layers.0.w"]["data_offsets"]
     assert hi - lo == size
     assert raw[8 + n + lo : 8 + n + hi] == big["model.layers.0.w"][2]
+
+
+def test_an_adapter_is_not_warned_for_having_no_embedding(tmp_path):
+    """A LoRA adapter has no embedding or head by definition: it is the low-rank
+    matrices and nothing else, and it loads onto a base rather than alone.
+
+    The warning is about a *full-weight* merge missing its ends. Emitting it for
+    an adapter told a student their perfectly good 504-tensor QLoRA artefact was
+    "not loadable on its own" - true of every adapter ever made, and not a
+    problem. Seen on the live Qwen3-4B run.
+    """
+    shard = _shard(tmp_path / "a.safetensors", {
+        f"base_model.model.model.layers.{i}.self_attn.q_proj.lora_{ab}.weight":
+            ("BF16", (4, 4), b"\x01\x02" * 16)
+        for i in range(2) for ab in ("A", "B")
+    })
+    _, warnings = plan({"node-a": shard}, 2)
+    assert not any("no embedding" in w for w in warnings), warnings
+
+
+def test_a_full_weight_merge_still_says_when_its_ends_are_missing(tmp_path):
+    """The case the warning exists for: block weights with no embedding is a
+    file that loads and is a different model."""
+    shard = _shard(tmp_path / "w.safetensors", {
+        **_block(0), **_block(1),
+    })
+    _, warnings = plan({"node-a": shard}, 2)
+    assert any("no embedding" in w for w in warnings), warnings

@@ -343,6 +343,30 @@ async def test_the_workload_reaches_the_worker_that_has_to_run_it(client):
     assert a["init"] == "random" and a["optimizer"] == "adamw8bit"
 
 
+async def test_a_job_says_which_workload_it_is(client):
+    """A submitter who asked to pre-train from scratch and sees `mode: lora` is
+    looking at a bug - and that bug existed. `mode` reached the Job and the
+    trainer's command line and nothing in between, so no submitted job could
+    pre-train while every report about it looked ordinary. The dashboard reads
+    this, and reading it is the cheapest way to notice."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    body = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "mode": "pretrain",
+        "init": "random", "optimizer": "adamw8bit",
+    })).json()
+    assert body["mode"] == "pretrain"
+    assert body["init"] == "random"
+    assert body["optimizer"] == "adamw8bit"
+    assert body["dtype"] == "bfloat16"
+
+    fetched = (await client.get(f"/api/v1/jobs/{body['job_id']}")).json()
+    assert fetched["mode"] == "pretrain" and fetched["init"] == "random"
+
+
 async def test_the_outer_sync_interval_reaches_the_worker(client):
     """#31's barrier lived on the Assignment, on the worker's own struct and on
     the trainer's command line - and never in this reply. Every worker read the

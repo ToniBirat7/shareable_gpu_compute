@@ -96,9 +96,30 @@ export interface AdapterStatus {
   redundant_groups?: number[];
 }
 
+export interface SyncStatus {
+  enabled: boolean;
+  // Present only when enabled. An orchestrator with no store reports the job's
+  // sync as off, because there is nowhere to keep global weights.
+  every?: number;
+  outer_step?: number;
+  groups?: number[];
+  // RMS of the last pseudo-gradient: how far the groups had drifted apart.
+  // Null before the first outer step closes.
+  drift?: number | null;
+  // By group id, the stages that have not uploaded for the current step.
+  waiting_for?: Record<string, string[]>;
+}
+
 export interface Job {
   job_id: string;
   model_name: string;
+  // D21's two workloads. `lora` adapts a frozen base; `pretrain` trains the
+  // stage's own blocks, and `init: random` is what makes it from scratch.
+  // Absent on a job planned before these existed, which is `lora`/`pretrained`.
+  mode?: "lora" | "pretrain";
+  init?: "pretrained" | "random";
+  optimizer?: "adamw" | "adamw8bit";
+  dtype?: string;
   state:
     | "queued" | "admitted" | "planned" | "rejected"
     | "running" | "done" | "failed" | "cancelled";
@@ -116,6 +137,7 @@ export interface Job {
     eval_losses?: Record<string, LossCurve>;
   };
   adapter: AdapterStatus;
+  sync?: SyncStatus;
   plan?: {
     groups: number;
     stages_per_group: number;

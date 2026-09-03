@@ -634,6 +634,35 @@ batches; OPT-175B took 35+ manual restarts; OLMo 2 traced divergence to repeated
 procedure is only possible over a **replayable** data order, which is a requirement on the data plane
 and not a separate feature.
 
+### Both workloads ran on the pool, 2026-09-03
+
+Written a day after the decision, from live evidence rather than from the arithmetic above.
+
+**Pre-training.** Job `80517fa859eb`: SmolLM2-135M from scratch, three data-parallel groups, one
+stage each, nine DiLoCo outer steps, 200 steps. Train `11.27 -> 6.30 / 6.16 / 6.02`, held-out
+`7.07 -> 6.35` on all three **within 0.009 of each other** across disjoint corpus spans - which is
+the outer sync measured rather than assumed, because without it the groups train on different data
+and drift. Artefact 269 MB of bf16, 272 tensors, every layer, loads and generates.
+
+**LoRA.** Job `61dccaecc08d`: Qwen3-4B at nf4, one group x **two pipeline stages**, activations
+crossing a real Wi-Fi boundary. Loss `3.65 -> 3.14`, held-out `2.93 -> 2.91`, 1.58 s/step. Adapter
+504 tensors over layers 0..35 contiguous, all seven all-linear targets, 33 MB.
+
+**What the runs changed about the sizing.** The planner had **no full-weight term at all** - it
+modelled weights, KV and activations, which is right for a frozen base and wrong the moment a stage
+trains its own weights. It sized the 135M run 29% under. The term is a gradient plus Adam's two
+moments and **not** the weight, which the per-layer cost already carries: 4 bytes per trainable
+parameter for `adamw8bit` at bf16, 6 for `adamw`, 12 at float32. Now 5% under.
+
+A consequence worth stating because it enforces this decision by arithmetic: **an 8B full-weight
+job is refused**, where before it was admitted and would have OOMed. 8B of weights, gradients and
+moments is ~48 GB against ~21 GB usable on four 8 GB cards.
+
+**What the runs did not settle.** 4.3M tokens against the ~2.7B a 135M model wants is 600x short of
+Chinchilla, so the 135M artefact demonstrates the machinery and is not a good model. The 1-2B band
+in this decision rests on the arithmetic above, not on a run - the largest thing this pool has now
+actually pre-trained is 135M, and the largest it has fine-tuned is 4B.
+
 **Revisit if:** the pool passes ~12 nodes (full fine-tuning at 30B becomes memory-feasible with an
 8-bit stack), or a measurement overturns the 4 TFLOPS/GPU figure the time column rests on.
 

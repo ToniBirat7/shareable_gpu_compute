@@ -326,6 +326,72 @@ volunteers get used once a job is anchored, leaving three of four lab machines i
 This wastes their compute instead - **the same waste, made visible rather than prevented** - and
 it disappears when DiLoCo gives the second group something to do.
 
+## Pre-training from scratch (D21)
+
+    POST /api/v1/jobs  {"mode": "lora" | "pretrain",
+                        "init": "pretrained" | "random",
+                        "optimizer": "adamw" | "adamw8bit",
+                        "dtype": "bfloat16", ...}
+
+The defaults are `lora`, `pretrained` and `adamw`, which is what every job did before these
+existed - a worker one release behind an orchestrator that sets them runs unchanged.
+
+`mode: pretrain` trains the stage's own blocks instead of adapters over a frozen base. `init:
+random` builds the architecture from `config.json` with no trained weights, which is what makes it
+a *from-scratch* run rather than continued pre-training; the two are different experiments and the
+difference is invisible from a loss curve, so it is a flag rather than an inference.
+
+Two requests are refused at submission rather than by the trainer, because the answer is the same
+and the trainer discovers it after every stage has already loaded a model:
+
+- `init: random` without `mode: pretrain`. Adapting randomly initialised weights trains an adapter
+  to correct noise: it runs, it produces a loss curve, and the artefact is meaningless.
+- `mode: pretrain` with a quantised `dtype`. A quantised weight has no gradient to take. nf4 exists
+  so a *frozen* base fits (D2); full-weight training needs bfloat16 or float32. `nf4` is the
+  default dtype, so the plausible mistake is asking for pretrain and forgetting to change it.
+
+`optimizer: adamw8bit` holds Adam's moments blockwise-quantised at 2 bytes per parameter instead of
+8. It is **refused rather than silently downgraded** when bitsandbytes is missing: a run that asked
+for 8-bit and got 32-bit does not fail, it OOMs several minutes in, on a different machine, with no
+indication that the flag was ignored.
+
+### What the planner charges for it
+
+A full-weight stage pays for a gradient the size of the parameter plus Adam's two moments, and
+**not** for the weight, which the per-layer cost already covers. Counting it twice over-sizes a
+bf16 stage by a third.
+
+| | additional bytes per trainable parameter |
+|---|---|
+| `adamw8bit`, bfloat16 | 4 (2 gradient + 2 moments) |
+| `adamw`, bfloat16 | 6 (2 gradient + 4 moments) |
+| `adamw`, float32 | 12 |
+
+Measured on SmolLM2-135M across three RTX cards: 2140 MB planned against 2246 MB used, **5%
+under**. Without the term it was 29% under, which is the direction that admits a job and then OOMs
+on somebody else's machine.
+
+One consequence is the decision working rather than a regression: **an 8B full-weight job is now
+refused** where it used to be admitted. 8B of weights, gradients and moments is ~48 GB against
+~21 GB usable on four 8 GB cards. D21 puts pre-training at 1-2B and LoRA at 7-40B, and the planner
+enforces that by arithmetic instead of by intention.
+
+### What a full-weight run measured
+
+Job `80517fa859eb`: SmolLM2-135M from scratch, 3 groups x 1 stage, batch 2 x seq 512, 2
+micro-batches, 200 steps, sync every 20.
+
+    node-c  g0  2246 MB   94.6 ms/step  train 11.2650 -> 6.2991  held-out 7.0702 -> 6.3510
+    node-a  g1  2196 MB  205.5 ms/step  train 11.4426 -> 6.1583  held-out 7.1038 -> 6.3422
+    node-b  g2  2196 MB  252.6 ms/step  train 11.3485 -> 6.0154  held-out 7.0733 -> 6.3442
+
+The three held-out losses land within 0.009 of each other across disjoint corpus spans, which is
+the outer sync measured rather than asserted. The artefact is 269 MB of bf16, 272 tensors, every
+layer present.
+
+**4.3M tokens is 600x short of Chinchilla for a 135M model**, so that run demonstrates the
+machinery and not a good model. Say so rather than presenting the loss curve as a result.
+
 ## Trading time for memory (#25)
 
     POST /api/v1/jobs  {"recompute": "none" | "mlp" | "block", "loss_chunk": 128, ...}

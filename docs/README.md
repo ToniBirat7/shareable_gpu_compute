@@ -3,7 +3,7 @@
 Start here. Every document in this project, what it answers, and the order it makes sense in.
 
 One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
-the other document is stale and should be fixed. Nineteen decisions are locked there, each with
+the other document is stale and should be fixed. Twenty-one decisions are locked there, each with
 what it rejected and why.
 
 ## Read this first, depending on what you need
