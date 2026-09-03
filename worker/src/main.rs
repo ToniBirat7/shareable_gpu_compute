@@ -623,10 +623,28 @@ fn verify_models(
 }
 
 /// Where `daemon/` lives, for the embedded runtime to import.
+/// Where `daemon/` and `worker/trainer.py` live on this machine.
+///
+/// `$DSCP_HOME/repo`, which is where `deploy.sh` puts them and what every node's
+/// layout has looked like since. The default used to be `dscp_run`, a name that
+/// survives only in a superseded sync script, and nothing noticed because the
+/// two callers that mattered were handed `DSCP_TRAINER` by `pool.sh`. The one
+/// that was not - `fetch_model` - passed this to `current_dir`, which fails with
+/// ENOENT for a directory that does not exist, and `Command` reports that as
+/// "No such file or directory" about the *program*. So every model fetch on
+/// every node failed with a message pointing at the interpreter, and every model
+/// this pool has ever trained was placed there by hand.
 fn repo_root() -> PathBuf {
     std::env::var("DSCP_REPO")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| home().join("dscp_run"))
+        .unwrap_or_else(|_| default_repo_root(&home()))
+}
+
+/// Split out from `repo_root` so the name can be checked against the deployer
+/// without a test having to mutate `DSCP_HOME` in a process running tests in
+/// parallel - the same reason `python_path_in` exists.
+fn default_repo_root(home: &Path) -> PathBuf {
+    home.join("repo")
 }
 
 // ─────────────────────── provisioning ───────────────────────
@@ -1255,7 +1273,7 @@ fn answer_challenge(
         return Err(format!("no runtime at {}; run `provision` first", py.display()));
     }
     let script = std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| {
-        home().join("dscp_run/worker/trainer.py")
+        repo_root().join("worker/trainer.py")
     });
     if !script.exists() {
         return Err(format!("no trainer at {}", script.display()));
@@ -1381,7 +1399,7 @@ fn launch_trainer(
     // under DSCP_HOME, a development box runs it from the repo. Both are
     // legitimate, so it is configurable rather than assumed.
     let script = std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| {
-        home().join("dscp_run/worker/trainer.py")
+        repo_root().join("worker/trainer.py")
     });
     if !script.exists() {
         return Err(format!(
@@ -2093,6 +2111,37 @@ mod tests {
         assert_eq!(python_path_in(&root), root.join("py312/bin/python3"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_default_repo_root_is_where_the_deployer_puts_the_repo() {
+        // The two used to disagree: this defaulted to `dscp_run`, `deploy.sh`
+        // writes `repo`. Nothing caught it because the callers that mattered
+        // were handed `DSCP_TRAINER` by `pool.sh`, and the one that was not
+        // passed the path to `current_dir` - so every model fetch failed with
+        // ENOENT reported as if the *interpreter* were missing.
+        //
+        // Read from the deployer rather than restated here, because a constant
+        // asserted against itself is what let this drift in the first place.
+        let deploy = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ops/deploy.sh"),
+        )
+        .expect("deploy.sh");
+        let subdir = deploy
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("cp worker/trainer.py \"$h/"))
+            .and_then(|rest| rest.split('/').next())
+            .expect("deploy.sh no longer copies the trainer to a known place");
+        let home = std::path::Path::new("/somewhere");
+        assert_eq!(
+            default_repo_root(home),
+            home.join(subdir),
+            "the supervisor looks for the repo somewhere the deployer does not write it"
+        );
+        assert_eq!(
+            default_repo_root(home).join("worker/trainer.py"),
+            home.join(subdir).join("worker/trainer.py"),
+        );
     }
 
     #[test]
