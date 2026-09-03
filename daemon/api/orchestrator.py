@@ -41,6 +41,7 @@ from daemon.accounting.commit import CommitError, Evidence
 from daemon.api import auth
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
+from daemon.models.diloco import SyncError
 from daemon.models.merger import MergeError
 from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
@@ -1112,6 +1113,24 @@ def download_sync(
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    # Sliced on disk when the global weights are a file. `for_layers` parses
+    # them to slice them, so serving one stage its share read the whole model -
+    # 269 MB per fetch at 135M, with three stages fetching at once.
+    slice_path = _shard_dir(job_id) / f"slice-{node_id}-{outer_step}.safetensors"
+    try:
+        streamed = _jobs.sync_fetch_to(job, node_id, outer_step, slice_path)
+    except (SyncError, MergeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AdapterError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if streamed is not None and streamed >= 0:
+        return FileResponse(
+            slice_path,
+            media_type="application/octet-stream",
+            headers={"x-dscp-job": job_id, "x-dscp-outer-step": str(outer_step + 1)},
+            background=BackgroundTask(lambda: slice_path.unlink(missing_ok=True)),
+        )
+
     try:
         blob = _jobs.sync_fetch(job, node_id, outer_step)
     except AdapterError as exc:

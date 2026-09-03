@@ -634,3 +634,48 @@ def test_a_chunk_boundary_inside_a_tensor_changes_nothing(tmp_path, monkeypatch)
 
     assert split.read_bytes() == whole.read_bytes()
     assert (tmp_path / "split.mom").read_bytes() == (tmp_path / "whole.mom").read_bytes()
+
+
+def test_the_streamed_slice_is_the_in_memory_one(tmp_path):
+    """The last path on the orchestrator that held a whole model. `for_layers`
+    parses the global weights to slice them, so serving one stage its share read
+    every parameter into memory - 269 MB per fetch at 135M, three stages
+    fetching at once, on a machine with 7 GB."""
+    from daemon.models.diloco import for_layers_to
+
+    blob = seed({g: [shard(range(4), 1.0 + g)] for g in range(3)})
+    src = _write(tmp_path / "global.safetensors", blob)
+
+    for lo, hi in ((0, 2), (1, 3), (2, 4)):
+        out = tmp_path / f"slice-{lo}-{hi}.safetensors"
+        n = for_layers_to(src, out, lo, hi)
+        want = for_layers(blob, lo, hi)
+        assert n == len(values_of(want))
+        assert values_of(out.read_bytes()) == values_of(want), (lo, hi)
+
+    # And the refusal is the same: silently returning an empty file would let a
+    # stage carry on with its own diverged weights believing it had synced.
+    with pytest.raises(SyncError, match="hold nothing for layers"):
+        for_layers_to(src, tmp_path / "none.safetensors", 8, 12)
+
+
+def test_the_streamed_slice_carries_the_ends_to_their_owner(tmp_path):
+    """A full-weight run trains the embedding on exactly one stage, and that
+    stage has to get the averaged copy back or it drifts from the blocks around
+    it."""
+    from daemon.models.diloco import for_layers_to
+
+    blob = seed({0: [weight_shard(range(4), 1.0)]})
+    src = _write(tmp_path / "g.safetensors", blob)
+
+    first = tmp_path / "first.safetensors"
+    for_layers_to(src, first, 0, 2, embedding=True)
+    names = set(values_of(first.read_bytes()))
+    assert any("embed" in n for n in names)
+    assert not any("lm_head" in n for n in names)
+
+    last = tmp_path / "last.safetensors"
+    for_layers_to(src, last, 2, 4, head=True)
+    names = set(values_of(last.read_bytes()))
+    assert any("lm_head" in n for n in names)
+    assert not any("embed" in n for n in names)

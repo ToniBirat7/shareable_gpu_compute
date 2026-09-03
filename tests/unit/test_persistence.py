@@ -8,6 +8,7 @@ thing that cannot check it.
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -241,6 +242,53 @@ def test_an_in_memory_store_still_keeps_the_global_weights(tmp_path):
     row = next(iter(store._db.execute("SELECT * FROM sync WHERE job_id = 'j1'")))
     assert row["weights_path"] == "" and row["weights"] == b"W" * 32
     store.close()
+
+
+def test_a_full_weight_job_too_big_for_the_disk_is_refused(tmp_path, monkeypatch):
+    """`MAX_ADAPTER_BYTES` used to be sized by the orchestrator's memory. Now
+    that every path streams it is sized by disk, which moves the failure from an
+    OOM to a disk-full error partway through a run - after hours of GPU time.
+    `provision` refuses a worker below 12 GB free; nothing refused a job."""
+    import shutil as shutil_mod
+    from collections import namedtuple
+
+    Usage = namedtuple("Usage", "total used free")
+    store = Store(tmp_path / "o.db")
+    q = JobQueue(pool(WorkerRegistry()), store)
+
+    # A profile that knows its parameter size, which is what makes the estimate
+    # possible at all - a hand-built one reports zero and is not judged.
+    # Small enough that VRAM is not the binding constraint - otherwise the
+    # solver refuses it first and the disk check never runs.
+    prof = dataclasses.replace(
+        model(layers=4, layer_gb=0.5), weight_bytes_per_param=2.0)
+
+    monkeypatch.setattr(shutil_mod, "disk_usage", lambda p: Usage(0, 0, 1_000_000))
+    job = q.plan(q.submit("m", prof, dtype="bfloat16", mode="pretrain"), now=300.0)
+    assert job.state is JobState.REJECTED
+    assert "orchestrator disk" in job.reason, job.reason
+
+    # The same job on a disk that can hold it is planned.
+    monkeypatch.setattr(shutil_mod, "disk_usage", lambda p: Usage(0, 0, 10**13))
+    ok = q.plan(q.submit("m", prof, dtype="bfloat16", mode="pretrain"), now=300.0)
+    assert ok.state is JobState.PLANNED, ok.reason
+
+
+def test_a_lora_job_is_not_judged_on_disk(tmp_path, monkeypatch):
+    """Its shards are adapters - tens of megabytes against a model - so the
+    estimate would be noise and the refusal would be wrong."""
+    import shutil as shutil_mod
+    from collections import namedtuple
+
+    Usage = namedtuple("Usage", "total used free")
+    store = Store(tmp_path / "o.db")
+    q = JobQueue(pool(WorkerRegistry()), store)
+    prof = dataclasses.replace(
+        model(layers=4, layer_gb=0.5), weight_bytes_per_param=2.0)
+
+    monkeypatch.setattr(shutil_mod, "disk_usage", lambda p: Usage(0, 0, 1))
+    job = q.plan(q.submit("m", prof, dtype="bfloat16"), now=300.0)
+    assert job.state is JobState.PLANNED, job.reason
 
 
 def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):

@@ -68,6 +68,7 @@ it is.
 from __future__ import annotations
 
 import json
+import re
 import struct
 from array import array
 from dataclasses import dataclass
@@ -117,6 +118,16 @@ SUPPORTED_DTYPES = ("BF16", "F32")
 # Bytes per stored value, for seeking to one parameter's slice of a shard
 # without reading the tensors around it.
 _WIDTH = {"BF16": 2, "F32": 4}
+
+# Bytes moved per read when slicing the global weights for one stage. The same
+# 8 MB `merger.py` copies in, and for the same reason: a slice is bytes, not
+# arithmetic, so the buffer is the only memory it needs.
+_COPY = 8 * 1024 * 1024
+
+# `layers.<n>.` anywhere in a parameter name. Matches both conventions - a
+# full-weight `model.layers.3.mlp...` and an adapter's
+# `base_model.model.model.layers.3...lora_A.weight`.
+_LAYER_IN_NAME = re.compile(r"(?:^|\.)layers\.(\d+)\.")
 
 
 class SyncError(AdapterError):
@@ -616,6 +627,64 @@ def seed_to(shards: dict[int, list[Path]], out: Path) -> int:
                 fh.write(from_floats(acc, w.dtype))
     tmp.replace(out)
     return len(names)
+
+
+def for_layers_to(
+    weights: Path, out: Path, start: int, end: int, *,
+    embedding: bool = False, head: bool = False,
+) -> int:
+    """`for_layers`, from a file to a file. Returns the tensor count.
+
+    The last path on the orchestrator that held a whole model: `for_layers`
+    parses the global weights to slice them, so serving one stage its share read
+    every group's worth of parameters into memory. At 135M that is 269 MB per
+    fetch and three stages fetch at once; at D21's 1-2B it is gigabytes, on a
+    machine with seven.
+
+    Copied a chunk at a time rather than parsed, because a slice needs no
+    arithmetic - only the header says which bytes belong to whom.
+    """
+    entries, _ = read_header(weights)
+    want = []
+    for e in entries:
+        m = _LAYER_IN_NAME.search(e.name)
+        if m is not None:
+            if start <= int(m.group(1)) < end:
+                want.append(e)
+            continue
+        is_embed = "embed" in e.name or "wte" in e.name
+        if is_embed if embedding else (head and not is_embed):
+            want.append(e)
+    if not want:
+        raise SyncError(f"the global weights hold nothing for layers [{start}, {end})")
+
+    header, offset = {}, 0
+    for e in sorted(want, key=lambda x: x.name):
+        header[e.name] = {
+            "dtype": e.dtype, "shape": list(e.shape),
+            "data_offsets": [offset, offset + e.nbytes],
+        }
+        offset += e.nbytes
+    header["__metadata__"] = {"format": "pt"}
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    raw += b" " * ((-len(raw)) % 8)
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".partial")
+    with weights.open("rb") as src, tmp.open("wb") as dst:
+        dst.write(struct.pack("<Q", len(raw)))
+        dst.write(raw)
+        for e in sorted(want, key=lambda x: x.name):
+            src.seek(e.begin)
+            left = e.nbytes
+            while left:
+                block = src.read(min(_COPY, left))
+                if not block:
+                    raise SyncError(f"{weights.name} is truncated reading {e.name}")
+                dst.write(block)
+                left -= len(block)
+    tmp.replace(out)
+    return len(want)
 
 
 def _momentum_index(path: Path) -> dict[str, tuple[int, int]]:

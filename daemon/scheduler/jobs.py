@@ -25,6 +25,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import random
+import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -260,6 +261,11 @@ class Job:
 # PaLM restarted about 100 steps before a spike and skipped 200-500 batches. The
 # skip is expressed in steps here because that is the unit a worker resumes in,
 # and 200 steps of the job's own batch size is the same order of magnitude.
+# How much of the free space a job may plan to use. Not all of it: the corpus,
+# the logs and whatever else shares that filesystem are still writing, and a
+# disk that fills mid-run loses the job either way.
+DISK_HEADROOM = 0.8
+
 SPIKE_SKIP_STEPS = 200
 
 # How many times one group may rewind before the run is judged to be diverging
@@ -614,6 +620,10 @@ class JobQueue:
             )
             return job
 
+        short = self._disk_shortfall(job, plan)
+        if short:
+            return self._reject(job, short)
+
         job.plan = plan
         job.state = JobState.PLANNED
         # DiLoCo is only meaningful once there is a second group to average
@@ -738,6 +748,52 @@ class JobQueue:
             self.settle(job)
         self._persist(job, progress=True)
         return applied
+
+    @guarded
+    def _disk_shortfall(self, job: Job, plan: Plan) -> str:
+        """Why this job will not fit the orchestrator's disk, or "" if it will.
+
+        A full-weight job keeps, per outer step: one shard per stage, one sync
+        shard per stage, the global weights, the momentum at float32 whatever
+        the weights are, and a frozen resume point. That is about `2G + 4`
+        models. At three groups and a 2B model in bfloat16 it is 40 GB, which is
+        all of node-c's free space.
+
+        Checked because nothing else does. `MAX_ADAPTER_BYTES` used to be sized
+        by the orchestrator's *memory*, and now that every path streams it is
+        sized by disk - which moves the failure from an OOM to a disk-full error
+        partway through a run, after hours of GPU time. `provision` refuses a
+        worker below 12 GB free; nothing refused a job.
+
+        Zero for a LoRA job: its shards are adapters, tens of megabytes against
+        a model, so the estimate would be noise and the refusal would be wrong.
+        """
+        if job.mode != "pretrain" or self.store is None:
+            return ""
+        wb = job.profile.weight_bytes_per_param
+        if wb <= 0:
+            return ""     # a profile with no parameter size cannot be estimated
+        params = job.profile.trainable_params(
+            0, job.profile.num_layers, embedding=True, head=True
+        )
+        model = params * wb
+        # Momentum is float32 whatever the weights are: it is the buffer that
+        # has to accumulate small values, and rounding it to the weights'
+        # precision each outer step discards what it exists to accumulate.
+        need = int((2 * plan.num_groups + 3) * model + params * 4)
+        try:
+            free = shutil.disk_usage(Path(self.store.path).resolve().parent).free
+        except OSError:
+            return ""     # nothing to measure; not a reason to refuse
+        if need <= free * DISK_HEADROOM:
+            return ""
+        return (
+            f"needs about {need / 1e9:.1f} GB of orchestrator disk and only "
+            f"{free / 1e9:.1f} GB is free. A full-weight run keeps a shard and a "
+            f"sync shard per stage, the global weights, the momentum at float32 "
+            f"and a resume point - about {2 * plan.num_groups + 4} models at "
+            f"{plan.num_groups} group(s). Free space, or plan fewer groups."
+        )
 
     @guarded
     def _reject(self, job: Job, reason: str) -> Job:
@@ -1298,6 +1354,33 @@ class JobQueue:
                 f"job {job.job_id} has no {kind} checkpoint to resume from"
             )
         return frozen
+
+    @guarded
+    def sync_fetch_to(
+        self, job: Job, node_id: str, outer_step: int, out: Path
+    ) -> int | None:
+        """`sync_fetch`, written to a file. None when the step is still open.
+
+        The slice is bytes rather than arithmetic, so it needs an 8 MB buffer
+        and not the model. Falls back by returning -1 when the global weights
+        are still a database blob, which is a job that predates them being
+        files.
+        """
+        if self.store is None:
+            raise AdapterError("this orchestrator has no store; nothing can be synced")
+        state = self.store.get_sync(job.job_id)
+        if state is None or int(state["outer_step"]) <= outer_step:
+            return None
+        held = self._held_by(job, node_id)
+        if held is None:
+            raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
+        paths = self.store.sync_paths(job.job_id)
+        if paths is None:
+            return -1
+        start, end, embedding, head = held
+        return diloco.for_layers_to(
+            paths[0], out, start, end, embedding=embedding, head=head
+        )
 
     @guarded
     def resume_checkpoint_path(

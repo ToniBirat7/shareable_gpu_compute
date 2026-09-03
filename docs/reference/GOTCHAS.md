@@ -99,26 +99,36 @@ The highest-impact entries stay inline in CLAUDE.md.
 
 ## The three-machine pool is not fully connected, and the planner does not know it
 
-Measured 2026-08-25 by running a listener on each side, not by reading firewall rules. Neither
-laptop has passwordless sudo, so the rules cannot be read non-interactively anyway.
+Measured by connecting, not by reading firewall rules. Neither laptop has passwordless sudo, so
+the rules cannot be read non-interactively anyway. `refused` and `timeout` are different answers:
+refused means the host replied and nothing was listening, so **the path works**; timeout means the
+packet vanished.
+
+**2026-09-03, after opening node-a's ufw to the subnet on 47600-47620:**
 
 | dial from -> to | node-a (.123) | node-b (.22) | node-c (.233) |
 |---|---|---|---|
-| **node-a** | - | refused | **open, any port** |
-| **node-b** | **open, 47600 only** | - | **open, any port** |
-| **node-c** | blocked | blocked | - |
+| **node-a** | - | timeout | **reachable** |
+| **node-b** | **reachable, all ports** | - | **reachable** |
+| **node-c** | **reachable, all ports** | timeout | - |
 
-Three consequences:
+Before that rule, node-b reached node-a on 47600 alone and node-c reached neither. The rule is
+`ufw allow from 192.168.10.0/24 to any port 47600:47620 proto tcp`.
 
-- **node-c is the only machine every peer can dial.** The orchestrator runs there, and so do both
-  pipeline boundaries. It is the Tier 1 anchor in the administrative sense and in the transport
-  sense at once, which is what D16 says it should be.
-- **node-a's ufw opens 47600 and nothing else.** `_link_owners` puts link `j` on `base + j`, so a
-  plan that asks node-a to answer two links asks it to bind 47601, which its own firewall drops.
-  Ping answers while the port times out: conclusively a host firewall, never AP isolation,
-  because client isolation drops layer 2.
-- **The orchestrator cannot live on node-a.** Its HTTP port is unreachable from both other
-  machines. This is why the runbook puts it on the anchor.
+**Only node-b is unreachable inbound now**, and it is the one machine nobody here administers.
+
+Three things this settles:
+
+- **There is no AP isolation on this network.** node-b reached node-a on 47600 even before the
+  rule, and client isolation drops layer 2 in both directions. Every block here is a host
+  firewall. That matters because D8 chose relay-first *on the assumption* that hole-punching would
+  fail under AP isolation; on this network it would succeed, and a relayed data plane would be
+  unusable anyway - the three-stage Qwen3-4B run moved 503 MB per step per boundary.
+- **node-a's ufw was scoped to node-b's address.** `_link_owners` puts link `j` on `base + j`, so a
+  plan asking node-a to answer two links asks it to bind 47601, which the old rule dropped. The
+  range now covers it.
+- **The orchestrator still cannot live on node-a**: nothing opened port 8000, and the rule
+  deliberately covers the data plane only. The runbook keeps it on the anchor.
 
 `solve()` orders stages by measured throughput and now prefers anchors interior, but **nothing
 models reachability**. An unreachable pair is not slow, it is impossible, and the planner cannot
@@ -260,9 +270,15 @@ its own shell and kills the restart it was about to run.
 
 ## node-a and node-b can never be adjacent in a pipeline
 
-A->B is blocked outright, and B->A works only on 47600 while boundary `j` binds `base + j`. So
-B->A is unusable at any boundary past the first, and the pair has no usable direction in the
-general case. **node-c must be the middle stage**: it is the only machine every peer can dial.
+A->B is blocked outright. B->A now works on the whole 47600-47620 range rather than on 47600
+alone, so **the pair has one usable direction**: node-b must dial and node-a must answer. That is
+a constraint on which end listens, not on adjacency, and `_link_owners` already decides that from
+measured reachability.
+
+What has not changed is that **node-b cannot be dialled by anybody**. It is the one machine nobody
+here administers, so it can only ever be the end that dials out. With three nodes that still
+leaves node-c as the natural middle - it is now dialable *and* able to dial - but it is no longer
+forced there by node-a being unreachable.
 
 The planner now works this out for itself from measured links - `_order_by_link` minimises
 boundaries with no measurement in either direction, ahead of anchor placement and bandwidth, and

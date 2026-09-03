@@ -40,16 +40,22 @@ from typing import Any
 # straight to disk a chunk at a time, so what the cap protects is now disk and
 # the downstream readers, not the orchestrator's memory during the POST.
 #
-# **1 GB and not more**, and the number is the remaining in-memory reader.
-# `freeze_checkpoint` still reads one group's shards and merges them into a
-# resume file in memory - about twice the model - and node-c has 7 GB of RAM
-# behind its 12 GB card. A gigabyte shard is therefore ~2 GB of peak there,
-# which leaves room; ten would not. It also clears 135M by 3.7x and reaches a
-# ~500M model, which is where D21's pre-training band starts.
+# **4 GB**, and what sets it is now disk rather than memory. Every path that
+# once held a whole model streams: both uploads, the outer step, the seed, the
+# artefact merge, the checkpoint freeze, and the per-stage slice a worker
+# fetches. Peak on the orchestrator is a chunk, not a model.
 #
-# Raising it further means streaming `freeze_checkpoint` and the resume and sync
-# downloads too - the last readers that still hold a whole model.
-MAX_ADAPTER_BYTES = 1024 * 1024 * 1024
+# So the number is a disk budget. node-c has ~40 GB free and a job at G groups
+# holds G shards, G sync shards, the global weights, the momentum at float32,
+# and a resume point - call it 3G + 3 shard-sized files. At 4 GB and three
+# groups that is ~48 GB, which is more than node-c has, so **the cap is not the
+# only thing standing between a job and a full disk**: `provision` refuses below
+# 12 GB free and nothing yet refuses a *job* on that basis. That is the next
+# limit to hit, and it will be a disk-full error rather than an OOM.
+#
+# 4 GB reaches a ~2B model at bfloat16, which is the top of D21's pre-training
+# band. Above that the shard is no longer the unit that binds.
+MAX_ADAPTER_BYTES = 4 * 1024 * 1024 * 1024
 
 # PEFT's key convention, which is what makes the output loadable by anyone else:
 #   base_model.model.model.layers.{i}.self_attn.{target}.lora_{A,B}.weight
