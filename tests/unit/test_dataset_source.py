@@ -146,3 +146,34 @@ def test_a_dataset_id_cannot_escape_the_upload_directory(tmp_path):
 def test_a_missing_upload_says_so(tmp_path):
     with pytest.raises(DatasetError, match="no uploaded dataset"):
         list(read_lines(spec(source="file:absent.jsonl"), tmp_path))
+
+
+def test_a_config_and_revision_survive_the_round_trip():
+    """Both reach the worker inside the job's dataset blob, which crosses the
+    wire as an opaque JSON value - so unlike a job field, adding one here is one
+    edit rather than five."""
+    spec = DatasetSpec(
+        source="hf:HuggingFaceFW/fineweb-edu",
+        config="sample-10BT",
+        revision="3c452cb",
+    )
+    back = DatasetSpec.from_json(spec.as_json())
+    assert back == spec
+    assert back.config == "sample-10BT"
+    assert back.revision == "3c452cb"
+
+
+def test_a_config_on_an_uploaded_file_is_refused_rather_than_ignored():
+    """It names a Hugging Face subset. On a file it would do nothing at all,
+    which is worse than an error because the corpus still builds."""
+    with pytest.raises(DatasetError, match="uploaded file"):
+        DatasetSpec(source="file:c.jsonl", config="sample-10BT")
+    with pytest.raises(DatasetError, match="uploaded file"):
+        DatasetSpec(source="file:c.jsonl", revision="3c452cb")
+
+
+def test_a_dataset_with_no_revision_is_allowed_but_is_not_pinned():
+    """Three groups build the corpus independently, and a dataset that gains a
+    shard between two builds gives them different window counts - which makes
+    their spans overlap and leave gaps. Fine for one machine, not for three."""
+    assert DatasetSpec(source="hf:x/y").revision == ""

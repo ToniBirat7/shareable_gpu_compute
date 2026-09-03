@@ -67,6 +67,21 @@ class DatasetSpec:
     source: str
     fmt: str = "text"
     split: str = "train"
+    # The Hugging Face config (the hub calls it a subset). Nearly every corpus
+    # worth pre-training on has one - `fineweb-edu` publishes `sample-10BT`
+    # alongside 96 monthly crawls - and `load_dataset` refuses a multi-config
+    # dataset without being told which. Without this the `hf:` path reaches only
+    # the single-config datasets, which is not where a pre-training corpus is.
+    config: str = ""
+    # A commit on the hub. Three groups each build the corpus independently and
+    # every one of them must get the same windows in the same order, because a
+    # stage is handed a *span of positions* in a global order derived from the
+    # window count. A dataset that gains a shard between two of those builds
+    # gives them different counts, and the spans then overlap and leave gaps -
+    # which is the failure the Feistel order was introduced to remove, arriving
+    # by the other door. Empty means whatever the hub serves today, which is
+    # fine for one machine and not for three.
+    revision: str = ""
     # Empty means "find one of the conventional names", which is what a corpus
     # in any of the usual shapes needs. Naming it explicitly is for the corpus
     # that is not.
@@ -90,6 +105,12 @@ class DatasetSpec:
                 f"A bare path would name a file on the worker's disk, which is "
                 f"not the submitter's to read."
             )
+        if kind == "file" and (self.config or self.revision):
+            raise DatasetError(
+                f"config and revision name a Hugging Face dataset; {self.source!r} "
+                f"is an uploaded file, and setting them there would silently do "
+                f"nothing"
+            )
         if not 0.0 <= self.holdout < 1.0:
             raise DatasetError(f"holdout must be in [0, 1), got {self.holdout}")
         if self.max_documents < 1:
@@ -106,6 +127,7 @@ class DatasetSpec:
     def as_json(self) -> dict[str, Any]:
         return {
             "source": self.source, "format": self.fmt, "split": self.split,
+            "config": self.config, "revision": self.revision,
             "text_field": self.text_field, "prompt_field": self.prompt_field,
             "completion_field": self.completion_field,
             "holdout": self.holdout, "seed": self.seed,
@@ -118,6 +140,8 @@ class DatasetSpec:
             source=str(raw["source"]),
             fmt=str(raw.get("format", "text")),
             split=str(raw.get("split", "train")),
+            config=str(raw.get("config", "")),
+            revision=str(raw.get("revision", "")),
             text_field=str(raw.get("text_field", "")),
             prompt_field=str(raw.get("prompt_field", "")),
             completion_field=str(raw.get("completion_field", "")),
@@ -217,56 +241,87 @@ def read_lines(spec: DatasetSpec, uploads: Path) -> Iterator[str]:
             f"install it."
         ) from exc
 
-    stream = load_dataset(spec.name, split=spec.split, streaming=True)
+    stream = load_dataset(
+        spec.name,
+        spec.config or None,
+        split=spec.split,
+        streaming=True,
+        revision=spec.revision or None,
+    )
+    log.info(
+        "streaming dataset",
+        name=spec.name, config=spec.config or "-",
+        revision=spec.revision or "head", split=spec.split,
+    )
     for row in stream:
         yield json.dumps(row)
 
 
-def tokenise(
-    spec: DatasetSpec, tokenizer: Any, uploads: Path
-) -> tuple[list[list[int]], list[list[bool]], dict[str, int]]:
-    """Read the corpus and turn it into `(documents, masks, counts)`.
+class Documents:
+    """The corpus's documents, tokenised one at a time as they are read.
 
-    The masks say which tokens are scored, which for `instruction` is the
-    completion and not the prompt. Prompt and completion are tokenised
-    **separately and concatenated**, rather than tokenised together and split by
-    character offset: a tokeniser can merge the last character of a prompt with
-    the first of a completion into one token, and a boundary computed from
-    offsets then lands inside it. The concatenation can differ from tokenising
-    the joined string by a token at the seam, which is the correct trade - a
-    token at the seam is a rounding error, a mask off by one trains the model on
-    its own prompt.
+    This used to be `tokenise`, which returned `(documents, masks, counts)` -
+    every id in the corpus, resident, before a single one was written. That is
+    the first of the four full copies the old build path held (see
+    `daemon.data.store.Writer`), and on a 100M-token corpus it is roughly a
+    gigabyte before packing has even started.
 
-    `counts` reports read, used and skipped, so a spec that matches nothing is
-    visible instead of producing an empty corpus and a confident loss curve.
+    A generator instead. The counts are only complete once iteration is, which
+    is exactly when the caller needs them - it logs them after writing the file.
+
+    Prompt and completion are tokenised **separately and concatenated**, rather
+    than tokenised together and split by character offset: a tokeniser can merge
+    the last character of a prompt with the first of a completion into one token,
+    and a boundary computed from offsets then lands inside it. The concatenation
+    can differ from tokenising the joined string by a token at the seam, which is
+    the correct trade - a token at the seam is a rounding error, a mask off by
+    one trains the model on its own prompt.
     """
-    documents: list[list[int]] = []
-    masks: list[list[bool]] = []
-    read = skipped = 0
 
-    for record in records(read_lines(spec, uploads)):
-        if len(documents) >= spec.max_documents:
-            break
-        read += 1
-        got = parts(record, spec)
-        if got is None:
-            skipped += 1
-            continue
-        prompt, completion = got
-        prompt_ids = tokenizer(prompt, add_special_tokens=False).input_ids if prompt else []
-        completion_ids = tokenizer(completion, add_special_tokens=False).input_ids
-        if not completion_ids:
-            skipped += 1
-            continue
-        documents.append(list(prompt_ids) + list(completion_ids))
-        masks.append([False] * len(prompt_ids) + [True] * len(completion_ids))
+    def __init__(self, spec: DatasetSpec, tokenizer: Any, uploads: Path):
+        self.spec = spec
+        self._tokenizer = tokenizer
+        self._uploads = uploads
+        self.counts = {"read": 0, "used": 0, "skipped": 0}
 
-    counts = {"read": read, "used": len(documents), "skipped": skipped}
-    if not documents:
-        raise DatasetError(
-            f"{spec.source} produced no usable documents out of {read} record(s). "
-            f"Check `format` and the field names: a {spec.fmt!r} job needs "
-            f"{'a text field' if spec.fmt == 'text' else 'a prompt and a completion'}."
+    def __iter__(self) -> Iterator[tuple[list[int], list[bool]]]:
+        """`(ids, scored)` per usable document. Skips what does not fit the spec.
+
+        A corpus of a hundred thousand documents will have records that do not
+        parse or do not carry the named fields, and failing the job over one is
+        worse than dropping it. The count is reported, so a spec that matches
+        nothing is visible rather than producing an empty corpus and a confident
+        loss curve.
+        """
+        self.counts = {"read": 0, "used": 0, "skipped": 0}
+        tok = self._tokenizer
+        for record in records(read_lines(self.spec, self._uploads)):
+            if self.counts["used"] >= self.spec.max_documents:
+                break
+            self.counts["read"] += 1
+            got = parts(record, self.spec)
+            if got is None:
+                self.counts["skipped"] += 1
+                continue
+            prompt, completion = got
+            prompt_ids = tok(prompt, add_special_tokens=False).input_ids if prompt else []
+            completion_ids = tok(completion, add_special_tokens=False).input_ids
+            if not completion_ids:
+                self.counts["skipped"] += 1
+                continue
+            self.counts["used"] += 1
+            yield (
+                list(prompt_ids) + list(completion_ids),
+                [False] * len(prompt_ids) + [True] * len(completion_ids),
+            )
+        log.info("corpus read", source=self.spec.source, fmt=self.spec.fmt, **self.counts)
+
+    def empty(self) -> DatasetError:
+        """The error for a spec that matched nothing. Raised by the caller,
+        which is the only thing that knows iteration has finished."""
+        return DatasetError(
+            f"{self.spec.source} produced no usable documents out of "
+            f"{self.counts['read']} record(s). Check `format` and the field "
+            f"names: a {self.spec.fmt!r} job needs "
+            f"{'a text field' if self.spec.fmt == 'text' else 'a prompt and a completion'}."
         )
-    log.info("corpus read", source=spec.source, fmt=spec.fmt, **counts)
-    return documents, masks, counts

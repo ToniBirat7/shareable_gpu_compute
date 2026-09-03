@@ -178,3 +178,133 @@ def test_a_position_means_the_same_window_whatever_G_is(tmp_path):
         owner = next(g for g, (lo, hi) in enumerate(spans(G)) if lo <= probe < hi)
         assert permute(probe, total, seed) == fixed, f"position moved at G={G}"
         assert 0 <= owner < G          # it changes owner, never contents
+
+
+# ───────────── the corpus is the packed stream, and is built streaming ─────────────
+
+def test_the_corpus_is_exactly_the_documents_with_a_separator_between_them(tmp_path):
+    """The property the old build path claimed and did not have.
+
+    It packed into `Window` objects, which *tile* - `ids[:width]`, `ids[width:]` -
+    and then flattened them by taking `w.ids[:stride]` from each, which assumes
+    they *abut*. The mismatch discarded the last token of every window but the
+    last: one token in every `width`, silently, in every corpus ever built.
+    Windows overlap by one on read, which is where the stride belongs.
+    """
+    lines = [f"doc {i} alpha beta gamma delta epsilon zeta" for i in range(60)]
+    uploads = _corpus_file(tmp_path, lines)
+    tok = FakeTokenizer()
+    width = 9
+    path, stats = prepare(_spec(), tok, uploads, tmp_path / "cache", width)
+
+    expected: list[int] = []
+    for line in lines:
+        expected.extend(tok(line).input_ids)
+        expected.append(tok.eos_token_id)
+
+    with Corpus(path) as c:
+        assert c.count == len(expected) - (len(expected) - 1) % (width - 1)
+        for i in range(c.windows(width)):
+            base = i * (width - 1)
+            assert c.window(i, width)[0] == expected[base:base + width], f"window {i}"
+        assert stats["tokens"] == c.count
+
+
+def test_a_corpus_built_by_an_older_build_is_rebuilt_not_reused(tmp_path):
+    """The cache is named by everything that changes the bytes, and the rule for
+    turning documents into a stream is one of those things. Without this, two
+    nodes on either side of a change agree on the name and disagree on the
+    contents - and a job's groups then train on data they each believe is the
+    same."""
+    from daemon.data import prepare as module
+
+    tok = FakeTokenizer()
+    before = cache_key(_spec(), tok, 65)
+    original = module.BUILD
+    module.BUILD = original + 1
+    try:
+        assert cache_key(_spec(), tok, 65) != before
+    finally:
+        module.BUILD = original
+
+
+def test_an_instruction_corpus_keeps_its_mask_and_a_text_corpus_pays_nothing(tmp_path):
+    """Decided from the spec before a byte is read, because a streamed writer
+    cannot infer it from data it has not seen. `text` scores everything by
+    construction - `parts` puts the whole record in the completion."""
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "i.jsonl").write_text(
+        "\n".join(
+            json.dumps({"prompt": f"ask {i} one two", "completion": f"say {i} three four"})
+            for i in range(40)
+        )
+    )
+    instruct, _ = prepare(
+        DatasetSpec(source="file:i.jsonl", fmt="instruction"),
+        FakeTokenizer(), uploads, tmp_path / "c1", 9,
+    )
+    with Corpus(instruct) as c:
+        assert c.has_mask
+        assert not all(c.window(0, 9)[1]), "the prompt must not be scored"
+
+    plain, _ = prepare(
+        _spec(), FakeTokenizer(), _corpus_file(tmp_path, ["a b c d e f g h i j"] * 40),
+        tmp_path / "c2", 9,
+    )
+    with Corpus(plain) as c:
+        assert c.has_mask is False
+
+
+def test_a_corpus_that_matches_nothing_leaves_no_file_behind(tmp_path):
+    """It is refused by name, and the half-built file goes with it - otherwise
+    the next run finds a cache hit on an empty corpus."""
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "c.jsonl").write_text(json.dumps({"headline": "no text field here"}))
+    cache = tmp_path / "cache"
+    with pytest.raises(DatasetError, match="no usable documents"):
+        prepare(_spec(), FakeTokenizer(), uploads, cache, 9)
+    assert list(cache.glob("*")) == []
+
+
+def test_one_corpus_has_one_name_on_every_machine(tmp_path):
+    """The key used to hash `name_or_path`, which for a locally loaded tokeniser
+    is the directory it came from - a different string on every node. Three
+    machines therefore computed three names for one corpus, each built it, and
+    the name could not be used to check they had built the same thing. The
+    vocabulary is what decides which ids a document becomes; where it sits is
+    not."""
+
+    class Real(FakeTokenizer):
+        def __init__(self, where):
+            self.name_or_path = where
+
+        def get_vocab(self):
+            return {f"t{i}": i for i in range(1000)}
+
+    node_a = cache_key(_spec(), Real("/run/media/ext/dscp/models/smol"), 1025)
+    node_c = cache_key(_spec(), Real("/home/nworks/.dscp/models/smol"), 1025)
+    assert node_a == node_c
+
+    class Different(Real):
+        def get_vocab(self):
+            return {f"t{i}": i for i in range(999)} | {"surprise": 999}
+
+    assert cache_key(_spec(), Different("/anywhere"), 1025) != node_a
+
+
+def test_a_tokeniser_that_cannot_report_a_vocabulary_falls_back_to_its_name():
+    """Which in practice is a test double: a tokeniser with no vocabulary did not
+    tokenise anything, so there is no corpus for the key to name. The fallback
+    has to be stable, or every run rebuilds."""
+    from daemon.data.prepare import _identity
+
+    assert _identity(FakeTokenizer()) == "name:fake/tok"
+    assert _identity(FakeTokenizer()).startswith("name:")
+
+    class Vocab(FakeTokenizer):
+        def get_vocab(self):
+            return {"a": 0, "b": 1}
+
+    assert _identity(Vocab()).startswith("vocab:")

@@ -41,6 +41,13 @@ vocabulary that later grows is unreadable. Llama-3 (128,256), Qwen (151,936),
 OLMo 2 (100,278) and Gemma 3 (262,144) all need uint32; Llama-2, Mistral and
 GPT-2 fit in uint16. Getting this wrong doubles the corpus or corrupts it.
 
+## Written as it is produced, not after it is assembled
+
+The read path was the point of this module and the write path was not: `write`
+takes the finished stream as a `list[int]`, which is the representation the file
+exists to replace. `Writer` streams, and the difference is 33.9 bytes per token
+against a few megabytes flat.
+
 ## The mask is a bitmap, and usually absent
 
 Instruction tuning scores only the completion, so it needs one bit per token.
@@ -53,6 +60,7 @@ from __future__ import annotations
 
 import struct
 from array import array
+from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO
 
@@ -68,6 +76,10 @@ HEADER_BYTES = HEADER.size  # 24
 UINT16_MAX_VOCAB = 65_500
 
 FLAG_MASK = 1 << 0
+
+# Tokens buffered before a write. This, and not the corpus size, is what a
+# streamed build costs in memory.
+_FLUSH_TOKENS = 1 << 20
 
 
 class CorpusError(ValueError):
@@ -105,6 +117,136 @@ def _typecode(width: int) -> str:
     return code
 
 
+class Writer:
+    """A corpus written as it is produced, rather than after it is assembled.
+
+    `write` below needs the finished stream as a `list[int]`, which is the
+    representation this module exists to avoid. Measured on realistic ids, the
+    old build path peaked at **33.9 bytes per token** for the packing and
+    flattening - the `Window` objects, then the flat stream, then its mask - on
+    top of the 8.7 the tokenised documents cost the caller. That is **4.3 GB to
+    write** a 100M-token corpus and 0.18 bytes per token to read it back. The
+    orchestrator has 7 GB. The asymmetry, not the disk, was the ceiling on how
+    much data a run could have.
+
+    Here the ceiling is the flush buffer: `_FLUSH_TOKENS` ids, a few megabytes,
+    whatever the corpus size. Measured end to end through `prepare`, a 4M-token
+    corpus peaks at **2.4 MB**, and a 100M-token one peaks at the same 2.4 MB.
+
+    **The header is written twice.** It carries the token count, and a stream
+    does not know its count until it ends, so the file opens with a placeholder
+    and closes by seeking back and writing the truth. That is why this writes to
+    `.partial` and renames, exactly as `write` does: a file that fails between
+    the two headers claims zero tokens, and a reader would believe it.
+
+    **Whether there is a mask is decided before the first token**, not inferred
+    from whether one turned up. Inferring it would mean an instruction corpus
+    whose records all happen to have empty prompts silently loses its mask
+    column, and it would make the flag depend on data the writer has not seen
+    yet - which a streaming writer cannot do.
+    """
+
+    def __init__(self, path: Path, *, vocab_size: int, mask: bool = False):
+        self.path = path
+        self.width = width_for(vocab_size)
+        self.count = 0
+        self._code = _typecode(self.width)
+        self._buf = array(self._code)
+        self._bits = bytearray() if mask else None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._tmp = path.with_suffix(path.suffix + ".partial")
+        self._fh: BinaryIO | None = self._tmp.open("wb")
+        self._fh.write(HEADER.pack(MAGIC, VERSION, self.width, 0, 0, 0))
+
+    def add(self, tokens: Sequence[int], scored: Sequence[bool] | None = None) -> None:
+        """Append tokens, and their score bits if this corpus carries a mask."""
+        if self._fh is None:
+            raise CorpusError(f"{self.path} is already closed")
+        if scored is not None and len(scored) != len(tokens):
+            raise CorpusError(
+                f"{len(scored)} mask bits for {len(tokens)} tokens; "
+                f"they must correspond"
+            )
+        try:
+            # `array` range-checks at C speed. The alternative is a Python loop
+            # over every token in the corpus, which at 100M tokens is minutes.
+            self._buf.extend(array(self._code, tokens))
+        except (OverflowError, ValueError, TypeError) as exc:
+            limit = 1 << (8 * self.width)
+            bad = next((t for t in tokens if not 0 <= t < limit), None)
+            raise CorpusError(
+                f"token id {bad} does not fit in {self.width} bytes"
+            ) from exc
+        if self._bits is not None:
+            self._extend_bits(scored, len(tokens))
+        self.count += len(tokens)
+        if len(self._buf) >= _FLUSH_TOKENS:
+            self._flush()
+
+    def _extend_bits(self, scored: Sequence[bool] | None, n: int) -> None:
+        assert self._bits is not None
+        base = self.count
+        self._bits.extend(bytes((base + n + 7) // 8 - len(self._bits)))
+        if scored is None:
+            scored = [True] * n
+        for i, bit in enumerate(scored):
+            if bit:
+                at = base + i
+                self._bits[at >> 3] |= 1 << (at & 7)
+
+    def _flush(self) -> None:
+        assert self._fh is not None
+        if self._buf:
+            self._buf.tofile(self._fh)
+            del self._buf[:]
+
+    def close(self, *, align: int = 0) -> int:
+        """Finish the file and return the token count it holds.
+
+        `align` is a window width: the stream is truncated to the largest whole
+        number of windows, which is `pack`'s rule that a trailing partial window
+        is dropped rather than padded. Done here because the writer is the only
+        thing that knows the final count, and doing it afterwards would mean
+        rewriting the file.
+        """
+        if self._fh is None:
+            return self.count
+        self._flush()
+        keep = self.count
+        if align:
+            if align < 2:
+                raise CorpusError(f"a window needs at least 2 ids, got {align}")
+            stride = align - 1
+            keep = 0 if self.count < align else (self.count - align) // stride * stride + align
+        body = HEADER_BYTES + keep * self.width
+        self._fh.truncate(body)
+        self._fh.seek(body)
+        if self._bits is not None:
+            self._fh.write(bytes(self._bits[: (keep + 7) // 8]))
+        self._fh.seek(0)
+        flags = FLAG_MASK if self._bits is not None else 0
+        self._fh.write(HEADER.pack(MAGIC, VERSION, self.width, flags, 0, keep))
+        self._fh.close()
+        self._fh = None
+        self._tmp.replace(self.path)
+        self.count = keep
+        return keep
+
+    def abort(self) -> None:
+        """Drop the partial file. Any previous corpus at `path` is untouched."""
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
+        self._tmp.unlink(missing_ok=True)
+
+    def __enter__(self) -> Writer:
+        return self
+
+    def __exit__(self, exc: object, *rest: object) -> None:
+        if exc is not None:
+            self.abort()
+
+
 def write(
     path: Path, tokens: list[int], *, vocab_size: int, scored: list[bool] | None = None
 ) -> int:
@@ -113,38 +255,18 @@ def write(
     `tokens` is already packed and EOS-separated - this module does not know what
     a document is, which is the point. `scored` is per-token and omitted for
     pre-training, where every token is a target.
+
+    Kept for callers that already hold the whole stream - tests, and a corpus
+    small enough that it does not matter. `Writer` is the path a real corpus
+    takes.
     """
-    width = width_for(vocab_size)
-    if scored is not None and len(scored) != len(tokens):
-        raise CorpusError(
-            f"{len(scored)} mask bits for {len(tokens)} tokens; they must correspond"
-        )
-    limit = 1 << (8 * width)
-    bad = next((t for t in tokens if not 0 <= t < limit), None)
-    if bad is not None:
-        raise CorpusError(f"token id {bad} does not fit in {width} bytes")
-
-    flags = FLAG_MASK if scored is not None else 0
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Written to a temporary name and renamed, so an interrupted write leaves the
-    # previous corpus intact rather than a truncated file with a valid header.
-    tmp = path.with_suffix(path.suffix + ".partial")
-    with tmp.open("wb") as fh:
-        fh.write(HEADER.pack(MAGIC, VERSION, width, flags, 0, len(tokens)))
-        array(_typecode(width), tokens).tofile(fh)
-        if scored is not None:
-            fh.write(_pack_bits(scored))
-    tmp.replace(path)
-    return len(tokens)
-
-
-def _pack_bits(bits: list[bool]) -> bytes:
-    """One bit per token, little-endian within each byte."""
-    out = bytearray((len(bits) + 7) // 8)
-    for i, bit in enumerate(bits):
-        if bit:
-            out[i >> 3] |= 1 << (i & 7)
-    return bytes(out)
+    writer = Writer(path, vocab_size=vocab_size, mask=scored is not None)
+    try:
+        writer.add(tokens, scored)
+        return writer.close()
+    except BaseException:
+        writer.abort()
+        raise
 
 
 class Corpus:

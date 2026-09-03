@@ -9,6 +9,23 @@ per restart, and a pre-training run restarts often.
 
 This does it once and writes a file. The second run opens it.
 
+## And it writes that file streaming
+
+The first version of this module read every document, packed every window, and
+flattened the lot before opening the output - four resident copies of a corpus
+whose whole purpose was not to be resident. Building 100M tokens cost 4.3 GB and
+reading them costs 0.18 bytes per token, so the *build* was the limit on how much
+data a run could have. `Documents` yields one document and `store.Writer` buffers
+a megabyte of ids; nothing else is held.
+
+That rewrite also removed a silent loss. `pack` **tiles** - `ids[:width]`,
+`ids[width:]` - and the flattening took `w.ids[:stride]` from each window, which
+is only correct if they **abut**. One token in every `width` was discarded, in
+every corpus ever built. Windows overlap by one when they are *read*, which is
+where the stride belongs; the corpus on disk is now exactly the documents with a
+separator between them. `BUILD` is in the cache key so a corpus written by the
+old rule is rebuilt rather than reused.
+
 ## The cache key is the answer, not the question
 
 Named by a hash of everything that changes the bytes: the spec, the tokeniser's
@@ -39,9 +56,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from daemon.data.corpus import pack
-from daemon.data.source import DatasetError, DatasetSpec, tokenise
-from daemon.data.store import Corpus, write
+from daemon.data.source import DatasetError, DatasetSpec, Documents
+from daemon.data.store import Corpus, Writer
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -49,23 +65,62 @@ log = get_logger(__name__)
 # A window is `seq + 1` ids; see `Corpus.windows`.
 HOLDOUT_SPACE = 1 << 32
 
+# Bumped when the bytes this module writes change for unchanged inputs, so a
+# corpus built by an older build is rebuilt rather than reused. Version 1 built
+# the stream by flattening `pack`'s windows, which tile rather than abut, and so
+# discarded one token in every `width`. Two nodes on either side of that change
+# would agree on the cache name and disagree on window contents.
+BUILD = 2
+
 
 def cache_key(spec: DatasetSpec, tokenizer: Any, width: int) -> str:
-    """A name for the corpus these inputs produce. Stable across processes."""
-    ident = getattr(tokenizer, "name_or_path", "") or type(tokenizer).__name__
+    """A name for the corpus these inputs produce. Stable across processes.
+
+    And across **machines**, which it was not. The identity used to be
+    `name_or_path`, which for a locally loaded tokeniser is the directory it was
+    read from - `/run/media/.../models/x` on one node and `~/.dscp/models/x` on
+    another. Three nodes therefore computed three names for one corpus, so every
+    one of them built it independently, and the key could not be used to tell
+    whether they had built the same thing. A path does not change the bytes, and
+    this module's rule is that the name is a hash of everything that does.
+
+    The identity is now the vocabulary itself - `get_vocab()` is what decides
+    which ids a document becomes, so two tokenisers that agree on it produce the
+    same corpus wherever they live. Roughly 0.2 s on a 150k-token vocabulary,
+    once per run, against a model load measured in tens of seconds.
+    """
     material = json.dumps(
         {
             "spec": spec.as_json(),
-            "tokenizer": str(ident),
-            # Not just the name: a tokeniser that gains a special token keeps its
-            # name and changes its ids.
+            "tokenizer": _identity(tokenizer),
+            # Not just the vocabulary: a tokeniser that gains a special token
+            # keeps its vocabulary and changes the ids it emits.
             "vocab": int(getattr(tokenizer, "vocab_size", 0)),
             "eos": getattr(tokenizer, "eos_token_id", None),
             "width": width,
+            "build": BUILD,
         },
         sort_keys=True,
     )
     return hashlib.blake2b(material.encode(), digest_size=16).hexdigest()
+
+
+def _identity(tokenizer: Any) -> str:
+    """What this tokeniser turns text into, as a string. Not where it lives.
+
+    Falls back to the name for anything without a vocabulary to read - which is
+    a test double, since a tokeniser that cannot report its vocabulary cannot be
+    the thing that tokenised a corpus.
+    """
+    try:
+        vocab = tokenizer.get_vocab()
+    except (AttributeError, TypeError, NotImplementedError):
+        name = getattr(tokenizer, "name_or_path", "") or type(tokenizer).__name__
+        return f"name:{name}"
+    digest = hashlib.blake2b(digest_size=16)
+    for token, index in sorted(vocab.items(), key=lambda kv: kv[1]):
+        digest.update(f"{index}\x00{token}\x00".encode())
+    return f"vocab:{digest.hexdigest()}"
 
 
 def held_out(window_id: int, fraction: float, seed: int) -> bool:
@@ -117,43 +172,72 @@ def prepare(
             f"eos_token_id, so documents cannot be separated. Packing without a "
             f"separator teaches the model that documents run into each other."
         )
-    documents, masks, counts = tokenise(spec, tokenizer, uploads)
-    windows = list(pack(documents, width=width, eos=eos, masks=masks))
-    if not windows:
+
+    # Read, tokenised, packed and written in one pass, a document at a time.
+    # Nothing here holds the corpus: `Documents` yields one document, `Writer`
+    # buffers a megabyte of ids, and the windowing is arithmetic the reader does.
+    # Doing it the other way measured 33.9 bytes per token for the packing and
+    # flattening, on top of the 8.7 the tokenised documents cost: 4.3 GB for the
+    # 100M tokens a 0.5B run wants, on a machine with 7. This peaks at 2.4 MB for
+    # a 4M-token corpus and at 2.4 MB for a 100M-token one.
+    #
+    # A `text` corpus scores every token by construction - `parts` puts the whole
+    # record in the completion - so it carries no mask, and that is decidable
+    # from the spec before a byte is read. `Writer` needs it decided there.
+    masked = spec.fmt != "text"
+    docs = Documents(spec, tokenizer, uploads)
+    cache.mkdir(parents=True, exist_ok=True)
+    writer = Writer(path, vocab_size=_vocabulary(tokenizer), mask=masked)
+    try:
+        for ids, scored in docs:
+            # The separator is scored: predicting where a document ends is part
+            # of what the model is being taught.
+            writer.add(ids + [eos], (scored + [True]) if masked else None)
+        if docs.counts["used"] == 0:
+            writer.abort()
+            raise docs.empty()
+        # The trailing partial window is dropped rather than padded, which is
+        # `pack`'s rule. Padding would need an attention mask through every stage
+        # boundary to stop the model attending to it.
+        tokens = writer.close(align=width)
+    except BaseException:
+        writer.abort()
+        raise
+
+    if tokens == 0:
+        path.unlink(missing_ok=True)
         raise DatasetError(
             f"{spec.source} produced no windows of {width} ids from "
-            f"{counts['used']} documents; the corpus is smaller than one window"
+            f"{docs.counts['used']} documents; the corpus is smaller than one window"
         )
 
-    # Flattened back into a stream. `pack` already inserted the EOS separators and
-    # cut at the window boundary, so consecutive windows abut and the corpus is
-    # exactly the packed stream - which is what makes `Corpus.window` arithmetic.
-    stride = width - 1
-    tokens: list[int] = []
-    scored: list[bool] = []
-    for w in windows:
-        tokens.extend(w.ids[:stride])
-        scored.extend(x != -100 for x in w.labels[:stride])
-    tokens.extend(windows[-1].ids[stride:])
-    scored.extend(x != -100 for x in windows[-1].labels[stride:])
-
-    everything_scored = all(scored)
-    cache.mkdir(parents=True, exist_ok=True)
-    write(
-        path, tokens,
-        vocab_size=max(int(getattr(tokenizer, "vocab_size", 0)), max(tokens) + 1),
-        # Pre-training scores every token, so the bitmap is omitted entirely
-        # rather than written as all-ones.
-        scored=None if everything_scored else scored,
-    )
     with Corpus(path) as c:
         made = c.windows(width)
     log.info(
         "corpus written",
-        path=str(path), documents=counts["used"], skipped=counts["skipped"],
-        tokens=len(tokens), windows=made, masked=not everything_scored,
+        path=str(path), documents=docs.counts["used"], skipped=docs.counts["skipped"],
+        tokens=tokens, windows=made, masked=masked,
     )
     return path, {
-        "tokens": len(tokens), "windows": made,
-        "documents": counts["used"], "skipped": counts["skipped"],
+        "tokens": tokens, "windows": made,
+        "documents": docs.counts["used"], "skipped": docs.counts["skipped"],
     }
+
+
+def _vocabulary(tokenizer: Any) -> int:
+    """The largest id this tokeniser can emit, as a count.
+
+    `vocab_size` alone is not it: Llama-3 reports 128,000 and emits ids up to
+    128,255, because added special tokens are outside the base vocabulary.
+    `len(tokenizer)` includes them. The old code took `max(tokens) + 1` over the
+    finished corpus instead, which is correct and requires having the finished
+    corpus - the one thing a streamed build does not have. Both land on the same
+    dtype in every real case, because the uint16 threshold has a 36-token margin
+    for exactly this.
+    """
+    declared = int(getattr(tokenizer, "vocab_size", 0) or 0)
+    try:
+        added = len(tokenizer)
+    except TypeError:
+        added = 0
+    return max(declared, added, 1)

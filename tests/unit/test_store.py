@@ -16,6 +16,7 @@ from daemon.data.store import (
     MAGIC,
     Corpus,
     CorpusError,
+    Writer,
     width_for,
     write,
 )
@@ -194,3 +195,132 @@ def test_the_header_is_what_it_claims(tmp_path):
     magic, version, width, flags, pad, count = struct.unpack("<8sIBBHQ", raw[:24])
     assert (version, width, flags, pad, count) == (1, 2, 0, 0, 3)
     assert len(raw) == 24 + 6
+
+
+# ──────────────────── the streamed writer (100M-token builds) ────────────────────
+
+def test_a_streamed_corpus_is_byte_identical_to_a_buffered_one(tmp_path):
+    """`write` is `Writer` with the whole stream in one call, so there is one
+    implementation and every test above covers it."""
+    ids = [i % 900 for i in range(5000)]
+    buffered, streamed = tmp_path / "b.bin", tmp_path / "s.bin"
+    write(buffered, ids, vocab_size=1000)
+    with Writer(streamed, vocab_size=1000) as w:
+        for i in range(0, len(ids), 37):        # arbitrary, unaligned chunks
+            w.add(ids[i:i + 37])
+        assert w.close() == len(ids)
+    assert streamed.read_bytes() == buffered.read_bytes()
+
+
+def test_a_streamed_mask_is_byte_identical_across_chunk_boundaries(tmp_path):
+    """The bitmap is built incrementally, so a chunk that ends mid-byte is the
+    case that gets the shift wrong - and a mask off by one trains the model on
+    its own prompt."""
+    ids = list(range(300))
+    scored = [i % 5 != 0 for i in range(300)]
+    buffered, streamed = tmp_path / "b.bin", tmp_path / "s.bin"
+    write(buffered, ids, vocab_size=1000, scored=scored)
+    with Writer(streamed, vocab_size=1000, mask=True) as w:
+        for i in range(0, 300, 3):              # 3 is coprime with 8
+            w.add(ids[i:i + 3], scored[i:i + 3])
+        w.close()
+    assert streamed.read_bytes() == buffered.read_bytes()
+
+
+def test_the_count_in_the_header_is_written_after_the_body(tmp_path):
+    """A stream does not know its length until it ends. The header is a
+    placeholder first and the truth last; a file that stops between the two
+    claims zero tokens, which is why this renames rather than writes in place."""
+    path = tmp_path / "c.bin"
+    w = Writer(path, vocab_size=1000)
+    for _ in range(300):
+        w.add([1, 2, 3, 4])
+    assert not path.exists(), "nothing is visible until close"
+    assert w.close() == 1200
+    with Corpus(path) as c:
+        assert c.count == 1200
+
+
+def test_a_streamed_corpus_is_truncated_to_whole_windows(tmp_path):
+    """`align` is where the trailing partial window is dropped. Only the writer
+    knows the final count, so doing it later would mean rewriting the file."""
+    path = tmp_path / "c.bin"
+    with Writer(path, vocab_size=1000) as w:
+        w.add(list(range(100)))
+        assert w.close(align=5) == 97          # 24 windows of stride 4, plus the last id
+    with Corpus(path) as c:
+        assert c.windows(5) == 24
+        assert c.window(23, 5)[0] == [92, 93, 94, 95, 96]
+
+
+def test_a_stream_shorter_than_one_window_is_truncated_to_nothing(tmp_path):
+    """Rather than left as a corpus with a valid header and no windows, which
+    reads back as a job with no data and no error."""
+    path = tmp_path / "c.bin"
+    with Writer(path, vocab_size=1000) as w:
+        w.add([1, 2, 3])
+        assert w.close(align=8) == 0
+
+
+def test_an_abandoned_stream_leaves_the_previous_corpus_intact(tmp_path):
+    """The failure this guards is a corpus half-replaced by a build that died
+    partway - a valid header over someone else's tokens."""
+    path = tmp_path / "c.bin"
+    write(path, [1, 2, 3, 4, 5], vocab_size=100)
+    w = Writer(path, vocab_size=100)
+    w.add([7] * 4000)
+    w.abort()
+    assert not (tmp_path / "c.bin.partial").exists()
+    with Corpus(path) as c:
+        assert c.count == 5
+
+
+def test_a_token_too_wide_is_refused_mid_stream_and_names_itself(tmp_path):
+    with (
+        pytest.raises(CorpusError, match="70000 does not fit"),
+        Writer(tmp_path / "c.bin", vocab_size=1000) as w,
+    ):
+        w.add([1, 2, 3])
+        w.add([4, 70_000])
+
+
+def test_what_a_streamed_build_costs_is_the_buffer_and_not_the_corpus(tmp_path):
+    """The number this whole class exists for.
+
+    The old build path peaked at 33.9 bytes per token - `documents`, the packed
+    `Window` objects, the flattened stream and its mask, all resident - so a
+    100M-token corpus cost 4.3 GB to write and 0.18 bytes per token to read. The
+    orchestrator has 7 GB.
+
+    The invariant, not the constant: quadrupling the corpus must not meaningfully
+    change the peak. `_FLUSH_TOKENS` is lowered so the test can show that in a
+    fraction of a second rather than needing a corpus bigger than the buffer.
+    """
+    import tracemalloc
+
+    from daemon.data import store
+
+    def peak_for(n, path):
+        tracemalloc.start()
+        base = tracemalloc.get_traced_memory()[0]
+        with Writer(path, vocab_size=1000) as w:
+            for i in range(0, n, 64):
+                w.add([i % 900] * 64)
+            w.close()
+        got = tracemalloc.get_traced_memory()[1] - base
+        tracemalloc.stop()
+        return got
+
+    original = store._FLUSH_TOKENS
+    store._FLUSH_TOKENS = 4096
+    try:
+        small = peak_for(100_000, tmp_path / "s.bin")
+        large = peak_for(400_000, tmp_path / "l.bin")
+    finally:
+        store._FLUSH_TOKENS = original
+
+    assert large < small * 1.5, (
+        f"peak grew from {small} to {large} bytes for 4x the corpus; "
+        f"something is accumulating that should have been flushed"
+    )
+    assert large < 2_000_000, f"{large} bytes to write 400k tokens is not a buffer"
