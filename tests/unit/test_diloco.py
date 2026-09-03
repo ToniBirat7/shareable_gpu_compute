@@ -514,3 +514,103 @@ def test_averaging_moves_every_group_toward_the_others():
     assert abs(globally - a) < abs(b - a)
     assert abs(globally - b) < abs(b - a)
 
+
+
+# ───────────── what the redundancy note claims ─────────────
+
+
+def test_a_synced_job_is_not_told_its_groups_diverged():
+    """The note asserted "outer sync was off for this job, so the groups never
+    averaged" unconditionally. A live run that had completed nine outer steps
+    was handed exactly that with its artefact. A warning that contradicts the
+    thing it warns about teaches an operator to stop reading warnings."""
+    from daemon.scheduler.jobs import JobQueue
+
+    synced = type("J", (), {"sync_every": 20})()
+    note = JobQueue.redundancy_note(synced, 0, [1, 2])
+    assert "never averaged" not in note, note
+    assert "averaged every 20 steps" in note
+    assert "group 0 was assembled" in note
+
+    alone = type("J", (), {"sync_every": 0})()
+    unsynced = JobQueue.redundancy_note(alone, 0, [1, 2])
+    assert "never averaged" in unsynced
+    assert "Set sync_every" in unsynced
+
+    # Nothing to say when nothing was redundant.
+    assert JobQueue.redundancy_note(synced, 0, []) == ""
+
+
+# ───────────── the streamed outer step ─────────────
+
+
+def _write(path, blob):
+    path.write_bytes(blob)
+    return path
+
+
+def test_the_streamed_outer_step_is_the_in_memory_one(tmp_path):
+    """Two implementations of this arithmetic would differ subtly, and the
+    symptom would be a run converging slightly worse - which nobody would
+    attribute to a serialisation change. Both call `_advance`, and this asserts
+    the I/O around it agrees to the byte.
+
+    Run over three outer steps, because the momentum buffer is the part that
+    carries state between them and a per-chunk index is exactly what could get
+    it wrong.
+    """
+    from daemon.models.diloco import apply, apply_to
+
+    groups = {g: [shard(range(4), 1.0 + g)] for g in range(3)}
+    outer = seed({g: [b] for g, b in ((g, v[0]) for g, v in groups.items())})
+
+    mem_weights, mem_momentum = outer, b""
+    disk_weights = _write(tmp_path / "global.safetensors", outer)
+    disk_momentum = None
+
+    for step in range(3):
+        moved = {g: [shard(range(4), 1.0 + g + step * 0.1)] for g in range(3)}
+        update, mem_momentum = apply(mem_weights, mem_momentum, moved)
+        mem_weights = update.blob
+
+        paths = {
+            g: [_write(tmp_path / f"g{g}-s{step}.safetensors", b[0])]
+            for g, b in moved.items()
+        }
+        out_w = tmp_path / f"out-{step}.safetensors"
+        out_m = tmp_path / f"out-{step}.mom"
+        tensors, drift = apply_to(
+            disk_weights, disk_momentum, paths, out_w, out_m)
+
+        assert tensors == update.tensors
+        assert drift == pytest.approx(update.drift, rel=1e-12, abs=1e-12)
+        assert values_of(out_w.read_bytes()) == values_of(mem_weights), step
+        assert out_m.read_bytes() == mem_momentum, f"momentum diverged at {step}"
+        disk_weights, disk_momentum = out_w, out_m
+
+
+def test_a_chunk_boundary_inside_a_tensor_changes_nothing(tmp_path, monkeypatch):
+    """The chunk is taken *inside* a tensor, which is what bounds memory by
+    something other than the largest parameter - a 135M embedding is 56.6 MB and
+    its working copies come to 679 MB at three groups. So the boundary has to
+    fall in arbitrary places and mean nothing."""
+    from daemon.models import diloco as d
+
+    groups = {g: [shard(range(4), 1.0 + g)] for g in range(3)}
+    outer = _write(tmp_path / "g.safetensors", seed(groups))
+    paths = {
+        g: [_write(tmp_path / f"g{g}.safetensors", b[0])] for g, b in groups.items()
+    }
+
+    monkeypatch.setattr(d, "CHUNK_ELEMS", 1 << 20)
+    whole = tmp_path / "whole.safetensors"
+    d.apply_to(outer, None, paths, whole, tmp_path / "whole.mom")
+
+    # One value at a time: every tensor here is two values, so this splits
+    # every one of them.
+    monkeypatch.setattr(d, "CHUNK_ELEMS", 1)
+    split = tmp_path / "split.safetensors"
+    d.apply_to(outer, None, paths, split, tmp_path / "split.mom")
+
+    assert split.read_bytes() == whole.read_bytes()
+    assert (tmp_path / "split.mom").read_bytes() == (tmp_path / "whole.mom").read_bytes()

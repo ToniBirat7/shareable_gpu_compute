@@ -215,6 +215,58 @@ def test_averaging_happens_with_the_orchestrator_lock_released(running, monkeypa
     assert q.sync_step(job) == 2
 
 
+def test_the_barrier_streams_when_the_shards_are_on_disk(running, monkeypatch):
+    """The whole point of the shards being files. `diloco.apply` parses every
+    group's model, the previous global weights and the momentum at once -
+    measured at 9.1x the model, so 2.4 GB at 135M and about 18 GB at 1-2B, on an
+    orchestrator with 7 GB.
+
+    Asserted as which function ran, because the memory itself is not observable
+    from a test: `apply` must not be reached once there are files to stream.
+    """
+    from daemon.models import diloco as diloco_mod
+
+    _d, q, job, _reg, _everyone, store = running
+    took: list[str] = []
+    real_mem, real_disk = diloco_mod.apply, diloco_mod.apply_to
+    monkeypatch.setattr(diloco_mod, "apply",
+                        lambda *a, **k: (took.append("memory"), real_mem(*a, **k))[1])
+    monkeypatch.setattr(diloco_mod, "apply_to",
+                        lambda *a, **k: (took.append("disk"), real_disk(*a, **k))[1])
+
+    # The fixture seeded outer step 0 with in-memory blobs, so put this step's
+    # shards where a real upload puts them. The last one goes through
+    # `accept_sync`, which is what closes the step.
+    def stage_span(group_id, node):
+        return next(
+            (s.layer_start, s.layer_end)
+            for g in job.plan.groups if g.group_id == group_id
+            for s in g.stages if s.node_id == node
+        )
+
+    arriving = [(g, n) for g, nodes in q.groups(job).items() for n in nodes]
+    for group_id, node in arriving:
+        blob = adapter_bytes(range(*stage_span(group_id, node)))
+        where = store.scratch(job.job_id, f"sync-{node}.safetensors")
+        assert where is not None
+        where.write_bytes(blob)
+        if (group_id, node) == arriving[-1]:
+            accept_sync(q, job, node, b"", 1, at=2.0,
+                        path=str(where), size=len(blob))
+        else:
+            store.put_adapter(
+                job.job_id, node, tensors=0, rank=0, alpha=0, targets="",
+                at=2.0, step=1, kind="sync", path=str(where), size=len(blob),
+            )
+
+    assert took == ["disk"], took
+    assert q.sync_step(job) == 2
+    # And the result is on disk, not in the row.
+    row = next(iter(store._db.execute(
+        "SELECT weights, weights_path FROM sync WHERE job_id = ?", (job.job_id,))))
+    assert row["weights"] == b"" and row["weights_path"]
+
+
 def group_nodes(q, job):
     return {g: set(n) for g, n in q.groups(job).items()}
 

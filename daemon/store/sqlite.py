@@ -217,8 +217,17 @@ CREATE TABLE IF NOT EXISTS sync (
     -- How many outer steps have been applied. A stage waits for this to pass
     -- the step it uploaded for.
     outer_step INTEGER NOT NULL DEFAULT 0,
+    -- Empty since the bytes moved to disk, and kept NOT NULL because a row
+    -- written before that still holds them here.
     weights    BLOB NOT NULL,
     momentum   BLOB NOT NULL,
+    -- Where they actually are. One outer step of a 33.4M run is 67 MB of
+    -- weights and 134 MB of float32 momentum, and `INSERT OR REPLACE` grows the
+    -- file rather than reusing the pages: the database reached 200 MB in three
+    -- outer steps of a model this size. At D21's 1-2B it is gigabytes per step,
+    -- in one row.
+    weights_path  TEXT NOT NULL DEFAULT '',
+    momentum_path TEXT NOT NULL DEFAULT '',
     -- RMS of the last pseudo-gradient: how far the groups had drifted apart.
     drift      REAL NOT NULL DEFAULT 0,
     -- Which groups were in the last step, as JSON. A group that missed the
@@ -396,6 +405,8 @@ class Store:
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("adapters", "path", "TEXT NOT NULL DEFAULT ''"),
+        ("sync", "weights_path", "TEXT NOT NULL DEFAULT ''"),
+        ("sync", "momentum_path", "TEXT NOT NULL DEFAULT ''"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
     )
 
@@ -734,11 +745,15 @@ class Store:
             "outer step stored", job_id=job_id, outer_step=outer_step,
             groups=groups, drift=round(drift, 6), bytes=len(weights),
         )
+        w_path = self._write_blob(job_id, "global-weights.safetensors", weights)
+        m_path = self._write_blob(job_id, "global-momentum.bin", momentum)
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO sync (job_id, outer_step, weights, momentum, "
-                "drift, groups, at) VALUES (?,?,?,?,?,?,?)",
-                (job_id, outer_step, weights, momentum, drift,
+                "weights_path, momentum_path, drift, groups, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (job_id, outer_step, b"" if w_path else weights,
+                 b"" if m_path else momentum, w_path, m_path, drift,
                  json.dumps(sorted(groups)), at),
             )
             self._db.commit()
@@ -751,10 +766,117 @@ class Store:
         if row is None:
             return None
         got = dict(row)
-        got["weights"] = bytes(row["weights"])
-        got["momentum"] = bytes(row["momentum"])
+        got["weights"] = self._read_blob(row, "weights")
+        got["momentum"] = self._read_blob(row, "momentum")
         got["groups"] = json.loads(row["groups"])
         return got
+
+    def put_sync_paths(
+        self, job_id: str, *, outer_step: int, weights: Path, momentum: Path,
+        drift: float, groups: list[int], at: float,
+    ) -> None:
+        """Record global weights the caller has already written to disk.
+
+        The streamed outer step produces files; handing them back as bytes only
+        to write them again is the copy this whole path exists to remove. They
+        are renamed onto the canonical names rather than pointed at in place,
+        so the next step reads a stable path and a crash between the two renames
+        leaves the previous step's weights whole.
+        """
+        directory = self._blob_dir(job_id)
+        if directory is None:
+            # An in-memory store has nowhere of its own; keep the bytes.
+            self.put_sync(
+                job_id, outer_step=outer_step, weights=weights.read_bytes(),
+                momentum=momentum.read_bytes(), drift=drift, groups=groups, at=at,
+            )
+            return
+        directory.mkdir(parents=True, exist_ok=True)
+        w_dest = directory / "global-weights.safetensors"
+        m_dest = directory / "global-momentum.bin"
+        weights.replace(w_dest)
+        momentum.replace(m_dest)
+        log.info(
+            "outer step stored", job_id=job_id, outer_step=outer_step,
+            groups=groups, drift=round(drift, 6),
+            bytes=w_dest.stat().st_size, streamed=True,
+        )
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO sync (job_id, outer_step, weights, momentum, "
+                "weights_path, momentum_path, drift, groups, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (job_id, outer_step, b"", b"", str(w_dest), str(m_dest), drift,
+                 json.dumps(sorted(groups)), at),
+            )
+            self._db.commit()
+
+    def sync_paths(self, job_id: str) -> tuple[Path, Path] | None:
+        """Where this job's global weights and momentum are, if on disk."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT weights_path, momentum_path FROM sync WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+        if row is None or not row["weights_path"]:
+            return None
+        return Path(row["weights_path"]), Path(row["momentum_path"])
+
+    def scratch(self, job_id: str, name: str) -> Path | None:
+        """A path beside this job's blobs for a caller to write into."""
+        directory = self._blob_dir(job_id)
+        if directory is None:
+            return None
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / name
+
+    def _blob_dir(self, job_id: str) -> Path | None:
+        """Where this job's large blobs live, or None for an in-memory store.
+
+        Beside the database, like the uploaded shards and the corpus, so one
+        path configures all of them. `:memory:` is a store that is deliberately
+        keeping nothing, and a temp directory would outlive it.
+        """
+        if self.path == ":memory:":
+            return None
+        return Path(self.path).resolve().parent / "shards" / job_id
+
+    def _write_blob(self, job_id: str, name: str, data: bytes) -> str:
+        """Put `data` beside the database and return its path, or "" if there is
+        nowhere to put it.
+
+        Written to a temporary name and renamed, so a reader never sees a
+        half-written model - the failure would be a safetensors header declaring
+        offsets the body does not reach, which is not an obvious parse error.
+        """
+        directory = self._blob_dir(job_id)
+        if directory is None:
+            return ""
+        directory.mkdir(parents=True, exist_ok=True)
+        dest = directory / name
+        tmp = dest.with_suffix(dest.suffix + ".partial")
+        tmp.write_bytes(data)
+        tmp.replace(dest)
+        return str(dest)
+
+    @staticmethod
+    def _read_blob(row: Any, field: str) -> bytes:
+        """The bytes for `field`, from disk when the row points there.
+
+        The column list is bound first because `in` on a `sqlite3.Row` searches
+        its *values*, not its keys - the tempting `f"{field}_path" in row` asks a
+        different question and answers it wrongly.
+        """
+        columns = row.keys()
+        path = row[f"{field}_path"] if f"{field}_path" in columns else ""
+        if path:
+            try:
+                return Path(path).read_bytes()
+            except OSError as exc:
+                log.warning("sync blob missing on disk", field=field,
+                            path=path, why=str(exc))
+                return b""
+        return bytes(row[field])
 
     def clear_sync(self, job_id: str) -> None:
         with self._lock:

@@ -67,11 +67,14 @@ it is.
 
 from __future__ import annotations
 
+import json
 import struct
 from array import array
 from dataclasses import dataclass
+from pathlib import Path
 
 from daemon.models.adapter import AdapterError, Tensor, read, write
+from daemon.models.merger import read_header
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -110,6 +113,10 @@ OUTER_GRADIENT = 0.3
 # guessed at: a dtype misread as another is not an error, it is different
 # numbers.
 SUPPORTED_DTYPES = ("BF16", "F32")
+
+# Bytes per stored value, for seeking to one parameter's slice of a shard
+# without reading the tensors around it.
+_WIDTH = {"BF16": 2, "F32": 4}
 
 
 class SyncError(AdapterError):
@@ -269,6 +276,27 @@ def average(shards: dict[int, list[bytes]]) -> dict[str, Tensor]:
     return out
 
 
+def _advance(
+    theta: array[float], local: array[float], m: array[float]
+) -> tuple[array[float], float]:
+    """One Nesterov outer step over a run of values. Mutates `m` in place.
+
+    Extracted so the streaming path and the in-memory one share it exactly.
+    Two implementations of this arithmetic would differ subtly and the symptom
+    would be a run that converges slightly worse, which nothing would attribute
+    to a serialisation change.
+    """
+    updated = array("f", bytes(4 * len(theta)))
+    squares = 0.0
+    for i in range(len(theta)):
+        pseudo = theta[i] - local[i]
+        squares += pseudo * pseudo
+        mi = OUTER_MOMENTUM * m[i] + pseudo
+        m[i] = mi
+        updated[i] = theta[i] - (OUTER_NESTEROV * mi + OUTER_GRADIENT * pseudo)
+    return updated, squares
+
+
 def outer_step(
     outer: dict[str, Tensor],
     momentum: dict[str, array[float]],
@@ -308,13 +336,8 @@ def outer_step(
         else:
             m = array("f", prior)
 
-        updated = array("f", bytes(4 * len(theta)))
-        for i in range(len(theta)):
-            pseudo = theta[i] - local[i]
-            squares += pseudo * pseudo
-            mi = OUTER_MOMENTUM * m[i] + pseudo
-            m[i] = mi
-            updated[i] = theta[i] - (OUTER_NESTEROV * mi + OUTER_GRADIENT * pseudo)
+        updated, sq = _advance(theta, local, m)
+        squares += sq
         count += len(theta)
 
         if not _finite(updated):
@@ -360,6 +383,216 @@ def apply(
         drift=drift,
     )
     return update, _write_momentum(new_momentum)
+
+
+# How many float32 values are held at once, per buffer. Peak memory for a
+# streamed outer step is about `(G + 3) * 4 * CHUNK_ELEMS` - roughly 25 MB at
+# three groups - **whatever the model is**, because the chunk is taken inside a
+# tensor rather than at its boundary.
+#
+# Per-*tensor* streaming is the tempting simplification and it is not enough:
+# SmolLM2-135M's embedding is 56.6 MB in bf16, so the working copies come to
+# 679 MB at G=3, and a 1-2B model's is several gigabytes on an orchestrator with
+# 7 GB of RAM. The embedding is always the largest tensor and always the one
+# that breaks it.
+CHUNK_ELEMS = 1 << 20
+
+
+@dataclass(frozen=True)
+class _Where:
+    """Where one parameter's bytes are, without having read them."""
+
+    path: Path
+    begin: int
+    dtype: str
+    shape: tuple[int, ...]
+    count: int
+
+
+def _index_shards(paths: list[Path]) -> dict[str, _Where]:
+    """One group's parameters, located across the stage shards that hold them.
+
+    A group contributes each parameter exactly once, for the reason `average`
+    gives: two stages claiming one tensor means the layer ranges overlap and one
+    set of weights would silently win.
+    """
+    out: dict[str, _Where] = {}
+    for path in sorted(paths):
+        for e in read_header(path)[0]:
+            if e.name in out:
+                raise SyncError(
+                    f"{e.name} came from two stages of one group; one set of "
+                    "weights would silently win"
+                )
+            width = _WIDTH.get(e.dtype)
+            if width is None:
+                raise SyncError(
+                    f"{e.name} is {e.dtype}; only {', '.join(SUPPORTED_DTYPES)} "
+                    "can be averaged"
+                )
+            out[e.name] = _Where(
+                path=path, begin=e.begin, dtype=e.dtype,
+                shape=tuple(e.shape), count=e.nbytes // width,
+            )
+    return out
+
+
+def _read_chunk(where: _Where, start: int, n: int) -> array[float]:
+    """`n` values of one parameter, from `start`, widened to float32."""
+    width = _WIDTH[where.dtype]
+    with where.path.open("rb") as fh:
+        fh.seek(where.begin + start * width)
+        raw = fh.read(n * width)
+    if len(raw) != n * width:
+        raise SyncError(f"{where.path.name} is truncated reading {where.begin}")
+    return to_floats(raw, where.dtype)
+
+
+def apply_to(
+    outer_path: Path,
+    momentum_path: Path | None,
+    shards: dict[int, list[Path]],
+    out_weights: Path,
+    out_momentum: Path,
+) -> tuple[int, float]:
+    """One outer step, streamed. Returns `(tensors, drift)`.
+
+    The same arithmetic as `apply` - both call `_advance` - over files rather
+    than blobs. `apply` parses every group's whole model, the previous global
+    weights and the momentum buffer into memory at once, which is four or five
+    copies of the model: fine for a LoRA adapter of a few megabytes, and at
+    D21's 1-2B it is tens of gigabytes on a machine with seven.
+
+    Written to temporary names and renamed, so an interrupted step leaves the
+    previous global weights in place rather than a short file with a valid
+    header - which would load as a model and be a different one.
+    """
+    if not shards:
+        raise SyncError("no groups to average")
+
+    groups = {g: _index_shards(paths) for g, paths in sorted(shards.items())}
+    names = sorted(next(iter(groups.values())))
+    for g, idx in groups.items():
+        if sorted(idx) != names:
+            missing = sorted(set(names) ^ set(idx))
+            raise SyncError(
+                f"group {g} does not carry the same parameters as the others "
+                f"({_first(missing)}); averaging it would drag those toward the "
+                "rest by (G-1)/G, which is not an average of anything"
+            )
+
+    outer = _index_shards([outer_path])
+    if sorted(outer) != names:
+        raise SyncError(
+            "the groups' parameters do not match the global weights; a job whose "
+            "adapter targets changed mid-run cannot be synced"
+        )
+    # An empty file is "no momentum yet", which is what the first outer step
+    # after a `seed` leaves behind - `apply` says the same with
+    # `if momentum_blob else {}`. Reading it as a record stream fails on the
+    # magic, which would make the second outer step of every run an error.
+    prior = (
+        _momentum_index(momentum_path)
+        if momentum_path is not None
+        and momentum_path.exists()
+        and momentum_path.stat().st_size
+        else {}
+    )
+
+    header, offset = {}, 0
+    for name in names:
+        w = outer[name]
+        header[name] = {
+            "dtype": w.dtype, "shape": list(w.shape),
+            "data_offsets": [offset, offset + w.count * _WIDTH[w.dtype]],
+        }
+        offset += w.count * _WIDTH[w.dtype]
+    header["__metadata__"] = {"format": "pt"}
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    raw += b" " * ((-len(raw)) % 8)
+
+    squares, count = 0.0, 0
+    out_weights.parent.mkdir(parents=True, exist_ok=True)
+    w_tmp = out_weights.with_suffix(out_weights.suffix + ".partial")
+    m_tmp = out_momentum.with_suffix(out_momentum.suffix + ".partial")
+    with w_tmp.open("wb") as wf, m_tmp.open("wb") as mf:
+        wf.write(struct.pack("<Q", len(raw)))
+        wf.write(raw)
+        mf.write(_MOMENTUM_MAGIC)
+        mf.write(struct.pack("<I", len(names)))
+        for name in names:
+            w = outer[name]
+            enc = name.encode("utf-8")
+            mf.write(struct.pack("<HI", len(enc), w.count))
+            mf.write(enc)
+            have = prior.get(name)
+            for start in range(0, w.count, CHUNK_ELEMS):
+                n = min(CHUNK_ELEMS, w.count - start)
+                theta = _read_chunk(w, start, n)
+                local = array("f", bytes(4 * n))
+                for idx in groups.values():
+                    part = _read_chunk(idx[name], start, n)
+                    for i in range(n):
+                        local[i] += part[i]
+                for i in range(n):
+                    local[i] /= len(groups)
+                # A momentum buffer whose length disagrees is one from a
+                # different model; starting it at zero is what `outer_step`
+                # does and is right for a parameter that has just appeared.
+                m = (
+                    _read_momentum_chunk(momentum_path, have, start, n)
+                    if have is not None and have[1] == w.count
+                    else array("f", bytes(4 * n))
+                )
+                updated, sq = _advance(theta, local, m)
+                squares += sq
+                count += n
+                if not _finite(updated):
+                    raise SyncError(
+                        f"{name}: the outer step produced a non-finite value. One "
+                        "group diverged, and applying this would spread that to "
+                        "every group."
+                    )
+                wf.write(from_floats(updated, w.dtype))
+                mf.write(m.tobytes())
+    w_tmp.replace(out_weights)
+    m_tmp.replace(out_momentum)
+    return len(names), (squares / count) ** 0.5 if count else 0.0
+
+
+def _momentum_index(path: Path) -> dict[str, tuple[int, int]]:
+    """`name -> (byte offset of its float data, element count)`.
+
+    The stored format is a run of records, so this is a scan of the headers
+    only: it reads the names and skips the payloads rather than materialising a
+    float per parameter, which for a 135M model is 538 MB of the thing this
+    exists to avoid holding.
+    """
+    out: dict[str, tuple[int, int]] = {}
+    with path.open("rb") as fh:
+        if fh.read(len(_MOMENTUM_MAGIC)) != _MOMENTUM_MAGIC:
+            raise SyncError("stored momentum has the wrong magic; it is not ours")
+        (n,) = struct.unpack("<I", fh.read(4))
+        for _ in range(n):
+            name_len, values = struct.unpack("<HI", fh.read(6))
+            name = fh.read(name_len).decode("utf-8")
+            out[name] = (fh.tell(), values)
+            fh.seek(4 * values, 1)
+    return out
+
+
+def _read_momentum_chunk(
+    path: Path | None, where: tuple[int, int], start: int, n: int
+) -> array[float]:
+    assert path is not None
+    with path.open("rb") as fh:
+        fh.seek(where[0] + 4 * start)
+        raw = fh.read(4 * n)
+    if len(raw) != 4 * n:
+        raise SyncError("stored momentum is truncated")
+    buf = array("f")
+    buf.frombytes(raw)
+    return buf
 
 
 def seed(shards: dict[int, list[bytes]]) -> bytes:

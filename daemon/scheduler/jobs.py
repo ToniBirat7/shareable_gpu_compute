@@ -1835,11 +1835,38 @@ class JobQueue:
         if self.store is None:
             return {}
         blobs = self.store.adapter_shards(job.job_id, kind="sync")
-        steps = {
-            r["node_id"]: r["step"]
+        return {
+            n: b for n, b in blobs.items()
+            if self._sync_steps(job).get(n) == outer_step
+        }
+
+    @guarded
+    def _sync_steps(self, job: Job) -> dict[str, int]:
+        """Which outer step each stage's standing upload is for."""
+        if self.store is None:
+            return {}
+        return {
+            str(r["node_id"]): int(r["step"])
             for r in self.store.adapter_meta(job.job_id, kind="sync")
         }
-        return {n: b for n, b in blobs.items() if steps.get(n) == outer_step}
+
+    @guarded
+    def sync_arrival_paths(self, job: Job, outer_step: int) -> dict[str, Path]:
+        """Where each stage's upload for `outer_step` is, for the ones on disk.
+
+        The streamed outer step needs files rather than bytes. A stage whose
+        shard predates the move to disk is absent here, and the caller falls
+        back to the in-memory step for that job rather than failing - an old
+        job's sync is still that job's sync.
+        """
+        if self.store is None:
+            return {}
+        steps = self._sync_steps(job)
+        return {
+            n: Path(p)
+            for n, p in self.store.adapter_paths(job.job_id, kind="sync").items()
+            if steps.get(n) == outer_step
+        }
 
     @guarded
     def _sync_inputs(
@@ -1889,11 +1916,37 @@ class JobQueue:
     ) -> dict[str, Any]:
         """Store the averaged weights and say what closed. Cheap, and locked."""
         assert self.store is not None
-        by_group = self.groups(job)
         self.store.put_sync(
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
         )
+        return self._outer_step_closed(job, outer_step, drift, complete, late)
+
+    @guarded
+    def _commit_outer_step_from_files(
+        self, job: Job, outer_step: int, now: float, *,
+        weights: Path, momentum: Path, drift: float,
+        complete: dict[int, list[bytes]], late: dict[int, list[str]],
+    ) -> dict[str, Any]:
+        """The same commit for a step the streamed path already wrote to disk.
+
+        Handing those files back as bytes only to write them again is the copy
+        the streaming exists to remove.
+        """
+        assert self.store is not None
+        self.store.put_sync_paths(
+            job.job_id, outer_step=outer_step + 1, weights=weights,
+            momentum=momentum, drift=drift, groups=sorted(complete), at=now,
+        )
+        return self._outer_step_closed(job, outer_step, drift, complete, late)
+
+    @guarded
+    def _outer_step_closed(
+        self, job: Job, outer_step: int, drift: float,
+        complete: dict[int, list[bytes]], late: dict[int, list[str]],
+    ) -> dict[str, Any]:
+        """What to report once the step is stored, however it got there."""
+        by_group = self.groups(job)
         dropped = sorted(set(by_group) - set(complete))
         audit().info(
             "outer sync applied",
@@ -1996,17 +2049,36 @@ class JobQueue:
 
     @staticmethod
     def redundancy_note(job: Job, chosen: int, redundant: list[int]) -> str:
-        """What to tell a person about the groups whose work was not used."""
+        """What to tell a person about the groups whose work was not used.
+
+        Two different situations wear the same shape, and the message used to
+        assert the worse one unconditionally. A run that synced was told "outer
+        sync was off for this job, so the groups never averaged" while its own
+        record showed nine completed outer steps - a warning that contradicts
+        the thing it is warning about teaches an operator to ignore warnings.
+        """
         if not redundant:
             return ""
+        others = ", ".join(str(g) for g in redundant)
+        head = (
+            f"ran across {len(redundant) + 1} data-parallel groups; group "
+            f"{chosen} was assembled into the adapter and group(s) {others} "
+            f"were not."
+        )
+        if job.sync_every > 0:
+            # Averaged every `sync_every` steps, so every group holds the same
+            # weights at each outer boundary and one of them is the artefact.
+            # Nothing was wasted: that is what the extra groups were for.
+            return (
+                f"{head} They averaged every {job.sync_every} steps, so each one "
+                f"holds what all of them learned and any of them would do."
+            )
         return (
-            f"ran across {len(redundant) + 1} data-parallel groups; group {chosen} "
-            f"was assembled into the adapter and group(s) "
-            f"{', '.join(str(g) for g in redundant)} were not. Outer sync was off "
-            f"for this job, so the groups never averaged and their adapters "
-            f"diverged - and because each group trains its own slice of the "
-            f"corpus, what the others learned is gone rather than duplicated. "
-            f"Set sync_every to turn the extra groups into data parallelism."
+            f"{head} Outer sync was off for this job, so the groups never "
+            f"averaged and their adapters diverged - and because each group "
+            f"trains its own slice of the corpus, what the others learned is "
+            f"gone rather than duplicated. Set sync_every to turn the extra "
+            f"groups into data parallelism."
         )
 
     @guarded
@@ -2303,7 +2375,12 @@ def accept_sync(
     if answer is not None:
         return answer
 
-    # No lock held from here to `_commit_outer_step`.
+    # No lock held from here to the commit. Everything below is the expensive
+    # half: reading three models, averaging them, and writing one back.
+    streamed = _stream_outer_step(queue, job, outer_step, complete, now, late)
+    if streamed is not None:
+        return streamed
+
     if prior is None:
         weights, momentum, drift = diloco.seed(complete), b"", 0.0
     else:
@@ -2312,6 +2389,58 @@ def accept_sync(
 
     return queue._commit_outer_step(
         job, outer_step, now, weights=weights, momentum=momentum, drift=drift,
+        complete=complete, late=late,
+    )
+
+
+def _stream_outer_step(
+    queue: JobQueue, job: Job, outer_step: int,
+    complete: dict[int, list[bytes]], now: float, late: dict[int, list[str]],
+) -> dict[str, Any] | None:
+    """The outer step over files, or None when this job cannot take that path.
+
+    `diloco.apply` parses every group's whole model, the previous global weights
+    and the momentum buffer at once. Measured with `tracemalloc`: **9.1x the
+    model** - so 2.4 GB for SmolLM2-135M and about 18 GB at D21's 1-2B, on an
+    orchestrator with 7 GB of RAM. `apply_to` holds a chunk of each instead, and
+    a 2M-value tensor at a 0.26M chunk peaked at 9.3 MB.
+
+    Returns None - and the caller falls back - for a job whose shards are still
+    database blobs, for the first outer step of a run (which is `seed`, not an
+    update, and is one pass over the shards rather than five), and for a store
+    with nowhere to write. An old job's sync is still that job's sync.
+    """
+    if queue.store is None:
+        return None
+    paths = queue.sync_arrival_paths(job, outer_step)
+    wanted = {n for nodes in queue.groups(job).values() for n in nodes}
+    if not wanted or not wanted.issubset(paths):
+        return None
+    prior_paths = queue.store.sync_paths(job.job_id)
+    if prior_paths is None:
+        return None
+    out_w = queue.store.scratch(job.job_id, "global-weights.next.safetensors")
+    out_m = queue.store.scratch(job.job_id, "global-momentum.next.bin")
+    if out_w is None or out_m is None:
+        return None
+
+    by_group = {
+        g: [paths[n] for n in nodes]
+        for g, nodes in queue.groups(job).items()
+        if g in complete
+    }
+    try:
+        _, drift = diloco.apply_to(
+            prior_paths[0], prior_paths[1], by_group, out_w, out_m
+        )
+    except FileNotFoundError:
+        # A shard the row still points at is gone. Falling back reads what the
+        # store can still give, and says so rather than failing the barrier.
+        log.warning("a sync shard named on disk is missing; averaging in memory",
+                    job_id=job.job_id, outer_step=outer_step)
+        return None
+    return queue._commit_outer_step_from_files(
+        job, outer_step, now, weights=out_w, momentum=out_m, drift=drift,
         complete=complete, late=late,
     )
 

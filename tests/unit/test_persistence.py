@@ -204,6 +204,45 @@ def test_a_job_written_before_the_workload_column_restores_as_lora(tmp_path):
     assert restored.optimizer == "adamw"
 
 
+def test_the_global_weights_do_not_live_in_the_database(tmp_path):
+    """One outer step of a 33.4M run is 67 MB of weights and 134 MB of float32
+    momentum, and `INSERT OR REPLACE` grows the file rather than reusing its
+    pages: the database reached 200 MB in three outer steps of a model that
+    small. At D21's 1-2B it is gigabytes per step, in a single row."""
+    store = Store(tmp_path / "o.db")
+    weights, momentum = b"W" * 200_000, b"M" * 400_000
+    store.put_sync(
+        "j1", outer_step=1, weights=weights, momentum=momentum,
+        drift=0.5, groups=[0, 1], at=1.0,
+    )
+
+    got = store.get_sync("j1")
+    assert got is not None
+    assert got["weights"] == weights and got["momentum"] == momentum
+    assert got["drift"] == 0.5 and got["groups"] == [0, 1]
+
+    # The row is a pointer and the bytes are beside the database.
+    row = next(iter(store._db.execute("SELECT * FROM sync WHERE job_id = 'j1'")))
+    assert row["weights"] == b"" and row["momentum"] == b""
+    assert Path(row["weights_path"]).read_bytes() == weights
+    assert (tmp_path / "o.db").stat().st_size < 200_000
+    store.close()
+
+
+def test_an_in_memory_store_still_keeps_the_global_weights(tmp_path):
+    """`:memory:` is a store deliberately keeping nothing, so there is nowhere
+    beside it to write. The blob stays in the row, which is what every test that
+    builds one expects."""
+    store = Store(":memory:")
+    store.put_sync("j1", outer_step=1, weights=b"W" * 32, momentum=b"M" * 16,
+                   drift=0.0, groups=[0], at=1.0)
+    got = store.get_sync("j1")
+    assert got is not None and got["weights"] == b"W" * 32
+    row = next(iter(store._db.execute("SELECT * FROM sync WHERE job_id = 'j1'")))
+    assert row["weights_path"] == "" and row["weights"] == b"W" * 32
+    store.close()
+
+
 def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):
     """`CREATE TABLE IF NOT EXISTS` does nothing to a table that already exists.
 

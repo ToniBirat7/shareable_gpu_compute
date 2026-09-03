@@ -32,10 +32,24 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-# A merged adapter for an 8B model at rank 8 is about 20 MB. The cap is set well
-# above that and well below anything that could exhaust memory, because these
-# arrive over HTTP from machines the orchestrator does not control.
-MAX_ADAPTER_BYTES = 256 * 1024 * 1024
+# A merged adapter for an 8B model at rank 8 is about 20 MB, which is what this
+# was sized for. A **full-weight** shard is not: SmolLM2-135M at bfloat16 is
+# 269 MB, so D21's own first workload missed the old 268 MB cap by one megabyte.
+#
+# Raised because the upload no longer buffers. `_stream_to_file` writes the body
+# straight to disk a chunk at a time, so what the cap protects is now disk and
+# the downstream readers, not the orchestrator's memory during the POST.
+#
+# **1 GB and not more**, and the number is the remaining in-memory reader.
+# `freeze_checkpoint` still reads one group's shards and merges them into a
+# resume file in memory - about twice the model - and node-c has 7 GB of RAM
+# behind its 12 GB card. A gigabyte shard is therefore ~2 GB of peak there,
+# which leaves room; ten would not. It also clears 135M by 3.7x and reaches a
+# ~500M model, which is where D21's pre-training band starts.
+#
+# Raising it further means streaming `freeze_checkpoint` and the resume and sync
+# downloads too - the last readers that still hold a whole model.
+MAX_ADAPTER_BYTES = 1024 * 1024 * 1024
 
 # PEFT's key convention, which is what makes the output loadable by anyone else:
 #   base_model.model.model.layers.{i}.self_attn.{target}.lora_{A,B}.weight
