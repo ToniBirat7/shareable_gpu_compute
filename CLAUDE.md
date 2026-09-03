@@ -141,6 +141,25 @@ field needs the same.
   2.25 GB, 29% under. Harmless there, not at 1-2B.
 - `save_weights` writes float32 whatever the run trains in, which doubles a bf16 checkpoint.
 
+## What a live multi-group run cost, and what now guards it
+
+- **`diloco.apply` must never run under the shared lock.** 13.7 s measured for a 33.4M model
+  across three groups, linear in parameters. Heartbeats are metronome-regular, so the phi-accrual
+  detector reads a 14 s stall as every machine dying at once; recovery then re-plans against an
+  empty registry and rejects a healthy job. `accept_sync` is a **module-level function** for this
+  reason - every `JobQueue` method takes the lock, so the expensive half cannot live on the class.
+- **A `Default` impl is as dangerous as `#[serde(default)]`.** `Reply` derived it, giving
+  `restart_at: 0` where the "not rewound" sentinel is `-1`, and `flush` returns that default on
+  any failed progress POST. One dropped report rewound a run to step 0.
+- **`_positional` is exhaustive on purpose.** Every parameter outside a decoder block belongs to
+  one end - embedding side if named like one, head side otherwise. The old positive-match list
+  silently dropped `model.norm`, which then loaded from the artefact at its `1.0` init.
+  `test_a_from_scratch_artefact_holds_every_parameter` asserts the written set equals
+  `named_parameters()`, so a new architecture is covered without anyone remembering.
+- **A pre-training stage resumes through `load_weights`, not `load_adapter`.** The resume was
+  gated on `not pretrain`, so recovery, rollback and replacement each rebuilt the model untrained
+  while reporting from `--start-step`.
+
 ## Live-hardware facts no test can hold
 
 - **node-b's driver reports `sw_thermal_slowdown: Active` at 55 C and 13 W idle**, flickering in

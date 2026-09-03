@@ -401,16 +401,31 @@ def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
 
 
 def _positional(path: str) -> tuple[bool, bool]:
-    """Whether a parameter path names the embedding or the output head.
+    """Which end of the model owns this parameter: `(embedding_side, head_side)`.
 
     One predicate, used by both `unfreeze_stage` and `save_weights`. They have to
     agree: a tensor trained by one and not written by the other is lost at the
     end of the run, and a tensor written without being trained is a random
     initialisation presented as an artefact.
+
+    **Exhaustive by construction.** Every parameter outside a decoder block
+    belongs to exactly one end - the embedding side if it is named like one, the
+    head side otherwise. It used to match `lm_head`/`output` positively and
+    return "neither" for anything else, which silently dropped `model.norm`: the
+    final RMSNorm was never unfrozen, never written, and loaded from the merged
+    artefact as its untouched `1.0` initialisation. Found by loading a finished
+    run and reading `load_state_dict`'s missing keys, because nothing else says
+    so - a model with an untrained final norm loads perfectly and generates.
+
+    A sweep-to-the-tail rule cannot drop a tensor an architecture adds. The worst
+    it can do is put an embedding-adjacent one at the wrong end, which the merge
+    still assembles completely; the old rule lost it.
     """
     if ".layers." in path:
         return False, False
-    return ("embed" in path or "wte" in path), ("lm_head" in path or "output" in path)
+    if "embed" in path or "wte" in path:
+        return True, False
+    return False, True
 
 
 def unfreeze_stage(
@@ -1699,11 +1714,31 @@ def train(args, device: torch.device) -> int:
     if args.recompute == "mlp":
         n = recompute_mlp(layers, args.layer_start, args.layer_end)
         note(f"recomputing the MLP of {n} block(s); attention stays resident")
-    # Resume, if this run is picking up after a machine went away. Before the
-    # optimiser exists, so it never sees the pre-resume parameters.
-    if args.adapter_in and not pretrain:
-        n = load_adapter(model, Path(args.adapter_in))
-        note(f"resumed {n} adapter tensors from {args.adapter_in}")
+    # Resume, if this run is picking up after a machine went away, a group was
+    # rolled back, or a stage was replaced. Before the optimiser exists, so it
+    # never sees the pre-resume parameters.
+    #
+    # **A full-weight run resumes too.** This used to be `and not pretrain`,
+    # which silently threw the checkpoint away: `--init random` then rebuilt the
+    # architecture untrained and the stage carried on reporting from
+    # `--start-step`, so a recovery or a rollback restarted the run from scratch
+    # while every number said it had resumed. Caught on a live three-group run
+    # where one group discarded 99 steps and began again from a random
+    # initialisation - and it had trained fine, the restart was spurious.
+    if args.adapter_in:
+        if pretrain:
+            n = load_weights(model, Path(args.adapter_in))
+            note(f"resumed {n} full-weight tensors from {args.adapter_in}")
+            if not n:
+                raise SystemExit(
+                    f"{args.adapter_in} held nothing this stage owns. Resuming a "
+                    f"pre-training run from a checkpoint with no matching "
+                    f"parameter names would train from the random initialisation "
+                    f"while reporting from step {args.start_step}."
+                )
+        else:
+            n = load_adapter(model, Path(args.adapter_in))
+            note(f"resumed {n} adapter tensors from {args.adapter_in}")
     opt = build_optimizer(trainable, args)
     # Only the last stage computes a loss, so only it can see a spike. The other
     # stages learn about it the same way anyone else does: from the orchestrator.

@@ -87,12 +87,32 @@ struct HeartbeatBody<'a> {
 /// The only channel to a stage that is training: its supervisor is blocked
 /// reading the trainer's stdout and asks for nothing, so anything the
 /// orchestrator needs to tell it has to come back along the reports.
-#[derive(Default, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct Reply {
     pub state: String,
-    /// The step this stage's group must restart from, or -1. Set after a
-    /// loss-spike rollback (D21).
+    /// The step this stage's group must restart from, or `NO_RESTART`. Set
+    /// after a loss-spike rollback (D21).
     pub restart_at: i64,
+}
+
+/// "This group was not rewound." Not zero: zero is a real step, and the whole
+/// run is exactly what rewinding to it throws away.
+pub const NO_RESTART: i64 = -1;
+
+impl Default for Reply {
+    /// Hand-written, and the reason is a bug this cost a live run.
+    ///
+    /// `#[derive(Default)]` gives `restart_at: 0`, and the consumer asks
+    /// `restart_at >= 0`. `flush` returns this default whenever a progress POST
+    /// fails - which is a transient network error, the most ordinary thing on
+    /// this pool - so one failed report told the supervisor to rewind to step 0.
+    /// It did: node-b threw away 99 steps mid-run and started again from a
+    /// random initialisation, while the orchestrator had recorded no spike at
+    /// all. The parse path was already right (`unwrap_or(-1)`); only the
+    /// absence of a reply was wrong.
+    fn default() -> Self {
+        Self { state: String::new(), restart_at: NO_RESTART }
+    }
 }
 
 /// One end of a connection to an adjacent stage.

@@ -29,6 +29,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daemon.accounting.commit import (
@@ -41,6 +42,7 @@ from daemon.accounting.credits import CreditEntry, meter
 from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
+from daemon.models.merger import merge_to
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
@@ -1315,6 +1317,55 @@ class JobQueue:
         )
         return blob, warnings
 
+    @guarded
+    def merged_adapter_to(self, job: Job, out: Path) -> list[str]:
+        """Write the finished artefact to `out`. Peak memory is one 8 MB buffer.
+
+        The streaming twin of `merged_adapter`, and the one an HTTP download
+        should use: that returns `bytes`, so a full-weight artefact is a whole
+        model resident on an orchestrator that has 7 GB of RAM and the shards
+        already read into it besides.
+
+        `merger.merge_to` refuses the same two things `merge` does - a layer
+        claimed twice, and a layer claimed by nobody - because both produce a
+        file that loads perfectly and is a different model. It needs the shards
+        as paths, so a job whose shards predate them falls back to the in-memory
+        merge rather than failing: an old artefact is still somebody's artefact.
+        """
+        if self.store is None:
+            raise AdapterError("this orchestrator has no store; nothing was kept")
+        paths = {
+            n: Path(p) for n, p in self.store.adapter_paths(job.job_id).items()
+        }
+        by_group = self.groups(job)
+        if len(by_group) > 1:
+            shards = self.store.adapter_shards(job.job_id)
+            if not shards:
+                raise AdapterError("no stage has uploaded its adapter yet")
+            chosen, redundant = self.assemble_from(job, shards)
+            wanted = set(by_group[chosen])
+        else:
+            chosen, redundant, wanted = None, [], set(job.progress.stages)
+
+        missing_paths = wanted - set(paths)
+        if missing_paths:
+            raise _NotOnDisk(sorted(missing_paths))
+
+        entries, warnings = merge_to(
+            {n: p for n, p in paths.items() if n in wanted}, out,
+            job.profile.num_layers,
+        )
+        del entries
+        if chosen is not None:
+            warnings.append(self.redundancy_note(job, chosen, redundant))
+            audit().info(
+                "adapter assembled from one group",
+                job_id=job.job_id, group=chosen, redundant_groups=redundant,
+                stages_used=by_group[chosen],
+                stages_redundant=[n for g in redundant for n in by_group[g]],
+            )
+        return warnings
+
     # ───────────── spot-checked arithmetic (#33, D14) ─────────────
     #
     # D14 meters *verified* work. What `corroborated_steps` checks is whether a
@@ -2200,6 +2251,19 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
     """
     with registry.lock:
         return _assignments_for_plan(job, registry)
+
+
+class _NotOnDisk(Exception):
+    """Some shard of this job is still a database blob, not a file.
+
+    Not an error the caller reports: it means the streaming merge cannot be used
+    for this job and the in-memory one has to be, which is what every job
+    written before shards moved to disk needs.
+    """
+
+    def __init__(self, nodes: list[str]):
+        super().__init__(", ".join(nodes))
+        self.nodes = nodes
 
 
 def accept_sync(

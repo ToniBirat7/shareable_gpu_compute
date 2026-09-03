@@ -28,21 +28,32 @@ import json
 import os
 import sqlite3
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from daemon.accounting.commit import CommitError, Evidence
 from daemon.api import auth
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
+from daemon.models.merger import MergeError
 from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.jobs import Job, JobQueue, JobState, Link, accept_sync
+from daemon.scheduler.jobs import (
+    Job,
+    JobQueue,
+    JobState,
+    Link,
+    _NotOnDisk,
+    accept_sync,
+)
 from daemon.scheduler.topology import TIER_LAB, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import get_logger
@@ -979,17 +990,39 @@ def download_adapter(job_id: str, request: Request) -> Response:
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
-    try:
-        blob, warnings = _jobs.merged_adapter(job)
-    except AdapterError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     headers = {
         "content-disposition": 'attachment; filename="adapter_model.safetensors"',
         "x-dscp-job": job_id,
     }
+    # Merged into a fresh file per request and deleted once it has been sent.
+    # Not cached: the shards are the durable thing, and a stored copy could
+    # disagree with them after a re-upload. Not held in memory either - a
+    # full-weight artefact is a whole model, on an orchestrator with 7 GB.
+    out = _shard_dir(job_id) / f"merged-{uuid.uuid4().hex[:8]}.safetensors"
+    try:
+        warnings = _jobs.merged_adapter_to(job, out)
+    except MergeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except _NotOnDisk:
+        # Every shard of this job predates the move to files, so there is
+        # nothing to stream from. The in-memory merge is what it was built with.
+        try:
+            blob, warnings = _jobs.merged_adapter(job)
+        except AdapterError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if warnings:
+            headers["x-dscp-warnings"] = "; ".join(w for w in warnings if w)
+        return Response(
+            content=blob, media_type="application/octet-stream", headers=headers
+        )
+    except AdapterError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if warnings:
-        headers["x-dscp-warnings"] = "; ".join(warnings)
-    return Response(content=blob, media_type="application/octet-stream", headers=headers)
+        headers["x-dscp-warnings"] = "; ".join(w for w in warnings if w)
+    return FileResponse(
+        out, media_type="application/octet-stream", headers=headers,
+        background=BackgroundTask(lambda: out.unlink(missing_ok=True)),
+    )
 
 
 # ─────────────────────────── outer sync (#31) ───────────────────────────

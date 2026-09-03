@@ -398,9 +398,11 @@ def for_layers(
         for t in tensors:
             if t.layer is not None:
                 continue
-            is_head = "lm_head" in t.name or "output" in t.name
+            # Mirrors the trainer's `_positional`, and exhaustively for the same
+            # reason: a tensor matched by neither end is one no stage takes back
+            # from the average, so it drifts away from the weights around it.
             is_embed = "embed" in t.name or "wte" in t.name
-            if (is_embed and embedding) or (is_head and head):
+            if is_embed if embedding else (head and not is_embed):
                 mine.append(t)
     if not mine:
         raise SyncError(f"the global weights hold nothing for layers [{start}, {end})")

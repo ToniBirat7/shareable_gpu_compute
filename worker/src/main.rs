@@ -1827,7 +1827,7 @@ fn spawn_reporter(
                 // Stopping is the whole action: the agent loop then asks for an
                 // assignment, which carries the rewound resume step and the
                 // windows to skip. Nothing here decides either.
-                if reply.restart_at >= 0 && !stopping {
+                if reply.restart_at > client::NO_RESTART && !stopping {
                     stopping = true;
                     stop_trainer(
                         pid, &job_id, &gone,
@@ -1987,6 +1987,27 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_that_never_arrived_does_not_rewind_the_run() {
+        // `#[derive(Default)]` gave `restart_at: 0`, and the reporter asks
+        // whether it is a real step. `flush` returns the default on any failed
+        // progress POST - a transient network error, the most ordinary thing on
+        // this pool - so one dropped report told the supervisor to rewind to
+        // step 0. Live, node-b threw away 99 steps mid-run and started again
+        // from a random initialisation, with no spike recorded anywhere.
+        let absent = client::Reply::default();
+        assert_eq!(absent.restart_at, client::NO_RESTART);
+        assert!(
+            !(absent.restart_at > client::NO_RESTART),
+            "an absent reply must not look like a rollback to step 0"
+        );
+
+        // Zero is a real rewind target and must still be honoured when the
+        // orchestrator actually sends it.
+        let rewound = client::Reply { state: String::new(), restart_at: 0 };
+        assert!(rewound.restart_at > client::NO_RESTART);
+    }
 
     #[test]
     fn a_full_batch_goes_at_once() {

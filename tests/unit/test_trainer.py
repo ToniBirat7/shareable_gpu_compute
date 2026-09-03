@@ -1460,6 +1460,88 @@ def test_a_shard_is_written_at_the_dtype_the_run_trains_in(tmp_path, model):
     assert sum(e.nbytes for e in narrow) * 2 == sum(e.nbytes for e in wide)
 
 
+def test_a_from_scratch_artefact_holds_every_parameter(tmp_path):
+    """The invariant that matters, and the one nothing checked.
+
+    A merged full-weight artefact must contain the whole model. `model.norm` -
+    the final RMSNorm - was matched by neither the embedding nor the head
+    predicate, so it was never unfrozen and never written; the merged file then
+    loaded it as its untouched `1.0` initialisation. Nothing says so: the model
+    loads, generates, and is quietly missing a trained tensor.
+
+    Asserted against the model's own parameter list rather than a hand-written
+    set of names, so an architecture that adds a tensor is covered without
+    anybody remembering to add it here.
+    """
+    from daemon.models.merger import read_header
+
+    class WithNorm(Tiny):
+        def __init__(self):
+            super().__init__()
+            # What every real decoder has and the fixture did not: a parameter
+            # outside every block that belongs to neither the embedding nor the
+            # head by name.
+            self.norm = nn.Parameter(torch.ones(8))
+
+    m = WithNorm()
+    trainable = trainer.unfreeze_stage(
+        m, m.layers, 0, 4, embedding=True, head=True)
+    assert any(p is m.norm for p in trainable), "the final norm was never trained"
+
+    out = tmp_path / "whole.safetensors"
+    trainer.save_weights(
+        m, m.layers,
+        _pretrain_args(tmp_path, layer_start=0, layer_end=4,
+                       holds_embedding=True, holds_head=True),
+        out)
+    written = {e.name for e in read_header(out)[0]}
+    expected = {n for n, _ in m.named_parameters(recurse=True)}
+    assert written == expected, f"missing {sorted(expected - written)}"
+
+
+def test_a_full_weight_run_resumes_from_its_checkpoint(tmp_path, monkeypatch):
+    """It used to skip the checkpoint entirely: the resume was gated on
+    `not pretrain`, so `--init random` rebuilt the architecture untrained and
+    the stage carried on reporting from `--start-step`. A recovery or a rollback
+    restarted the run from scratch while every number said it had resumed.
+
+    Live, one group of a three-group run discarded 99 steps and began again from
+    a random initialisation - and the restart itself was spurious.
+    """
+    saved = Tiny()
+    for prm in saved.parameters():
+        with torch.no_grad():
+            prm.fill_(0.25)
+    trainer.unfreeze_stage(saved, saved.layers, 0, 4)
+    ckpt = tmp_path / "resume.safetensors"
+    trainer.save_weights(
+        saved, saved.layers,
+        _pretrain_args(tmp_path, layer_start=0, layer_end=4), ckpt)
+
+    fresh = Tiny()
+    assert not torch.allclose(
+        fresh.layers[0].self_attn.q_proj.weight,
+        saved.layers[0].self_attn.q_proj.weight,
+    ), "the fixture must start somewhere else or this proves nothing"
+
+    n = trainer.load_weights(fresh, ckpt)
+    assert n, "nothing was loaded"
+    assert torch.allclose(
+        fresh.layers[0].self_attn.q_proj.weight,
+        saved.layers[0].self_attn.q_proj.weight,
+    )
+
+
+def test_a_pretrain_resume_from_an_unusable_checkpoint_is_refused(tmp_path):
+    """Loading nothing is the failure this exists to make visible: the run would
+    train from the random initialisation and report from `--start-step`."""
+    from safetensors.torch import save_file
+
+    other = tmp_path / "wrong.safetensors"
+    save_file({"something.else.entirely": torch.zeros(2, 2)}, str(other))
+    assert trainer.load_weights(Tiny(), other) == 0
+
+
 def test_stage_shards_merge_back_into_one_model(tmp_path, model):
     """End to end: two stages write disjoint shards and the merger accepts them.
     A hole or an overlap would be refused, so this passing is the real check."""
