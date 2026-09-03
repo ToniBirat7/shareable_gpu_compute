@@ -176,6 +176,14 @@ disables all of it.** That happened: `upload_sync` was missed for an hour, every
 the in-memory route, and the only symptom was the orchestrator at 4.45 GB of RSS until
 phi-accrual declared the whole pool dead. The fallback logs which shards are not files now.
 
+**`adapter_shards()` returns models. Call it only where models are used.** Four callers wanted
+*facts* about the shards - who has arrived, which groups are complete, what step they are for -
+and got every byte. The worst was `sync_open`, the stall-clock check: it asked "is anyone waiting
+at the barrier?" by loading three 269 MB shards, and the dispatcher asks that **every tick**. On
+the live 135M run that was 807 MB allocated and discarded every ten seconds for a boolean, and it
+rejected a healthy job at outer step 2 while the averaging beside it was streaming correctly.
+Ask `adapter_meta` (names, steps, sizes) unless the weights themselves are the answer.
+
 **Test these through the endpoint.** The unit test for streamed averaging pre-wrote its shards via
 `store.put_adapter(path=...)` and passed while every real upload buffered. A test that constructs
 the state it wants to observe proves nothing about the path that normally produces it.

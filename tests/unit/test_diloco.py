@@ -589,6 +589,26 @@ def test_the_streamed_outer_step_is_the_in_memory_one(tmp_path):
         disk_weights, disk_momentum = out_w, out_m
 
 
+def test_the_streamed_seed_is_the_in_memory_one(tmp_path):
+    """The first outer step of a run. `seed` builds every group's model as
+    float32 arrays and the mean besides - on the live 135M run it took node-c
+    from 1.1 GB to 4.0 GB of resident memory, and that is the *cheap* half of an
+    outer step. It was the last path still doing so."""
+    from daemon.models.diloco import seed_to
+
+    groups = {g: [shard(range(4), 1.0 + g)] for g in range(3)}
+    want = seed(groups)
+
+    paths = {
+        g: [_write(tmp_path / f"g{g}.safetensors", b[0])] for g, b in groups.items()
+    }
+    out = tmp_path / "seeded.safetensors"
+    tensors = seed_to(paths, out)
+
+    assert tensors == len(values_of(want))
+    assert values_of(out.read_bytes()) == values_of(want)
+
+
 def test_a_chunk_boundary_inside_a_tensor_changes_nothing(tmp_path, monkeypatch):
     """The chunk is taken *inside* a tensor, which is what bounds memory by
     something other than the largest parameter - a 135M embedding is 56.6 MB and

@@ -560,6 +560,64 @@ def apply_to(
     return len(names), (squares / count) ** 0.5 if count else 0.0
 
 
+def seed_to(shards: dict[int, list[Path]], out: Path) -> int:
+    """The starting global weights, streamed. Returns the tensor count.
+
+    The mean of the groups rather than group 0's copy, for the reason `seed`
+    gives: they are near identical at the first sync but only *near*, having
+    already trained H steps, and picking one would make an arbitrary choice
+    load-bearing on the first step of every run.
+
+    Streamed for the reason `apply_to` is. `average` builds every group's whole
+    model as float32 arrays and the mean besides - on the live 135M run the
+    first outer step took node-c from 1.1 GB to 4.0 GB of resident memory, and
+    that is the *cheap* half of a step. At D21's 1-2B it is the whole machine.
+    """
+    if not shards:
+        raise SyncError("no groups to average")
+    groups = {g: _index_shards(paths) for g, paths in sorted(shards.items())}
+    names = sorted(next(iter(groups.values())))
+    for g, idx in groups.items():
+        if sorted(idx) != names:
+            raise SyncError(
+                f"group {g} does not carry the same parameters as the others "
+                f"({_first(sorted(set(names) ^ set(idx)))})"
+            )
+
+    first = groups[min(groups)]
+    header, offset = {}, 0
+    for name in names:
+        w = first[name]
+        header[name] = {
+            "dtype": w.dtype, "shape": list(w.shape),
+            "data_offsets": [offset, offset + w.count * _WIDTH[w.dtype]],
+        }
+        offset += w.count * _WIDTH[w.dtype]
+    header["__metadata__"] = {"format": "pt"}
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    raw += b" " * ((-len(raw)) % 8)
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".partial")
+    with tmp.open("wb") as fh:
+        fh.write(struct.pack("<Q", len(raw)))
+        fh.write(raw)
+        for name in names:
+            w = first[name]
+            for start in range(0, w.count, CHUNK_ELEMS):
+                n = min(CHUNK_ELEMS, w.count - start)
+                acc = array("f", bytes(4 * n))
+                for idx in groups.values():
+                    part = _read_chunk(idx[name], start, n)
+                    for i in range(n):
+                        acc[i] += part[i]
+                for i in range(n):
+                    acc[i] /= len(groups)
+                fh.write(from_floats(acc, w.dtype))
+    tmp.replace(out)
+    return len(names)
+
+
 def _momentum_index(path: Path) -> dict[str, tuple[int, int]]:
     """`name -> (byte offset of its float data, element count)`.
 

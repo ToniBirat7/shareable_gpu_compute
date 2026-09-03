@@ -1901,9 +1901,14 @@ class JobQueue:
         # Somebody has arrived and somebody has not. Nobody arrived means the
         # groups are still training toward the boundary, which the ordinary
         # stall clock is the right judge of.
-        return bool(self._sync_arrivals(job, step)) and bool(
-            self.sync_waiting_for(job, step)
-        )
+        #
+        # **Counted, never read.** This used to go through `_sync_arrivals`,
+        # which loads every shard's bytes - so asking "is anyone waiting?" read
+        # three 269 MB files on the live 135M run, and the dispatcher asks it
+        # every tick. That is 807 MB allocated and discarded every ten seconds,
+        # for a boolean.
+        arrived = {n for n, at in self._sync_steps(job).items() if at == step}
+        return bool(arrived) and bool(self.sync_waiting_for(job, step))
 
     @guarded
     def sync_waiting_for(self, job: Job, outer_step: int) -> dict[int, list[str]]:
@@ -1922,6 +1927,21 @@ class JobQueue:
             if late:
                 out[group_id] = late
         return out
+
+    @guarded
+    def sync_state(self, job: Job) -> dict[str, Any] | None:
+        """The stored global weights, read into memory. Only the fallback wants
+        this - the streamed path takes paths."""
+        return self.store.get_sync(job.job_id) if self.store else None
+
+    @guarded
+    def sync_arrivals(self, job: Job, outer_step: int) -> dict[str, bytes]:
+        """Uploads standing at exactly `outer_step`, as bytes.
+
+        **Reads a model per stage.** Call it only where the bytes are actually
+        used, which since the outer step began streaming is the fallback alone.
+        """
+        return self._sync_arrivals(job, outer_step)
 
     @guarded
     def _sync_arrivals(self, job: Job, outer_step: int) -> dict[str, bytes]:
@@ -1965,7 +1985,7 @@ class JobQueue:
     @guarded
     def _sync_inputs(
         self, job: Job, outer_step: int, now: float
-    ) -> tuple[dict[str, Any] | None, dict[int, list[bytes]], dict[int, list[str]], Any]:
+    ) -> tuple[dict[str, Any] | None, dict[int, list[str]], dict[int, list[str]], Any]:
         """Everything the DiLoCo update needs, gathered under the lock.
 
         Returns `(answer, complete, late, prior)`. A non-None `answer` means
@@ -1974,14 +1994,18 @@ class JobQueue:
         why that is not a style preference.
         """
         assert self.store is not None
-        have = self._sync_arrivals(job, outer_step)
+        # Which stages have arrived, by name. The bytes are read only if the
+        # in-memory fallback actually needs them: `complete` is used for group
+        # ids and stage counts, and the streamed path takes its inputs from
+        # paths - so loading three models to decide whether a step can close
+        # was pure waste, repeated on every upload.
+        here = {n for n, at in self._sync_steps(job).items() if at == outer_step}
         by_group = self.groups(job)
-        complete = {
-            g: [have[n] for n in nodes]
-            for g, nodes in by_group.items()
-            if nodes and all(n in have for n in nodes)
+        ready = {
+            g: nodes for g, nodes in by_group.items()
+            if nodes and all(n in here for n in nodes)
         }
-        late = {g: [n for n in nodes if n not in have] for g, nodes in by_group.items()}
+        late = {g: [n for n in nodes if n not in here] for g, nodes in by_group.items()}
         late = {g: n for g, n in late.items() if n}
 
         if late and not self._sync_deadline_passed(job, outer_step, now):
@@ -1989,7 +2013,7 @@ class JobQueue:
                 "accepted": True, "outer_step": outer_step, "closed": False,
                 "waiting_for": late,
             }, {}, late, None
-        if not complete:
+        if not ready:
             # Every group is incomplete and the deadline has gone. Nothing can be
             # averaged, so the step stays open rather than being closed on
             # nothing: a "sync" over zero groups would advance the counter and
@@ -2000,13 +2024,13 @@ class JobQueue:
                 "waiting_for": late,
             }, {}, late, None
 
-        return None, complete, late, self.store.get_sync(job.job_id)
+        return None, ready, late, None
 
     @guarded
     def _commit_outer_step(
         self, job: Job, outer_step: int, now: float, *,
         weights: bytes, momentum: bytes, drift: float,
-        complete: dict[int, list[bytes]], late: dict[int, list[str]],
+        complete: dict[int, list[Any]], late: dict[int, list[str]],
     ) -> dict[str, Any]:
         """Store the averaged weights and say what closed. Cheap, and locked."""
         assert self.store is not None
@@ -2020,7 +2044,7 @@ class JobQueue:
     def _commit_outer_step_from_files(
         self, job: Job, outer_step: int, now: float, *,
         weights: Path, momentum: Path, drift: float,
-        complete: dict[int, list[bytes]], late: dict[int, list[str]],
+        complete: dict[int, list[Any]], late: dict[int, list[str]],
     ) -> dict[str, Any]:
         """The same commit for a step the streamed path already wrote to disk.
 
@@ -2037,7 +2061,7 @@ class JobQueue:
     @guarded
     def _outer_step_closed(
         self, job: Job, outer_step: int, drift: float,
-        complete: dict[int, list[bytes]], late: dict[int, list[str]],
+        complete: dict[int, list[Any]], late: dict[int, list[str]],
     ) -> dict[str, Any]:
         """What to report once the step is stored, however it got there."""
         by_group = self.groups(job)
@@ -2465,16 +2489,23 @@ def accept_sync(
     if answer is not None:
         return answer
     now = at if at is not None else time.time()
-    answer, complete, late, prior = queue._sync_inputs(job, outer_step, now)
+    answer, ready, late, _ = queue._sync_inputs(job, outer_step, now)
     if answer is not None:
         return answer
 
     # No lock held from here to the commit. Everything below is the expensive
     # half: reading three models, averaging them, and writing one back.
-    streamed = _stream_outer_step(queue, job, outer_step, complete, now, late)
+    streamed = _stream_outer_step(queue, job, outer_step, ready, now, late)
     if streamed is not None:
         return streamed
 
+    # Only now are the bytes needed. Reading them to *decide* whether the step
+    # could close meant every upload - and every dispatcher tick, through
+    # `sync_open` - loaded three models: 807 MB allocated and discarded on the
+    # live 135M run, every ten seconds, for a boolean.
+    have = queue.sync_arrivals(job, outer_step)
+    complete = {g: [have[n] for n in nodes] for g, nodes in ready.items()}
+    prior = queue.sync_state(job)
     if prior is None:
         weights, momentum, drift = diloco.seed(complete), b"", 0.0
     else:
@@ -2489,7 +2520,7 @@ def accept_sync(
 
 def _stream_outer_step(
     queue: JobQueue, job: Job, outer_step: int,
-    complete: dict[int, list[bytes]], now: float, late: dict[int, list[str]],
+    ready: dict[int, list[str]], now: float, late: dict[int, list[str]],
 ) -> dict[str, Any] | None:
     """The outer step over files, or None when this job cannot take that path.
 
@@ -2521,13 +2552,6 @@ def _stream_outer_step(
             on_disk=sorted(paths), expected=sorted(wanted),
         )
         return None
-    prior_paths = queue.store.sync_paths(job.job_id)
-    if prior_paths is None:
-        log.warning(
-            "outer step is averaging in memory: the global weights are not a file",
-            job_id=job.job_id, outer_step=outer_step,
-        )
-        return None
     out_w = queue.store.scratch(job.job_id, "global-weights.next.safetensors")
     out_m = queue.store.scratch(job.job_id, "global-momentum.next.bin")
     if out_w is None or out_m is None:
@@ -2536,12 +2560,22 @@ def _stream_outer_step(
     by_group = {
         g: [paths[n] for n in nodes]
         for g, nodes in queue.groups(job).items()
-        if g in complete
+        if g in ready
     }
+    prior_paths = queue.store.sync_paths(job.job_id)
     try:
-        _, drift = diloco.apply_to(
-            prior_paths[0], prior_paths[1], by_group, out_w, out_m
-        )
+        if prior_paths is None:
+            # The first outer step of a run: there is nothing to update against,
+            # so this is the plain mean. Streamed all the same - `seed` builds
+            # every group's model as float32 arrays, which took node-c from
+            # 1.1 GB to 4.0 GB of resident memory on the live 135M run.
+            diloco.seed_to(by_group, out_w)
+            out_m.write_bytes(b"")
+            drift = 0.0
+        else:
+            _, drift = diloco.apply_to(
+                prior_paths[0], prior_paths[1], by_group, out_w, out_m
+            )
     except FileNotFoundError:
         # A shard the row still points at is gone. Falling back reads what the
         # store can still give, and says so rather than failing the barrier.
@@ -2550,7 +2584,7 @@ def _stream_outer_step(
         return None
     return queue._commit_outer_step_from_files(
         job, outer_step, now, weights=out_w, momentum=out_m, drift=drift,
-        complete=complete, late=late,
+        complete=ready, late=late,
     )
 
 
