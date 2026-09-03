@@ -115,6 +115,12 @@ class ModelProfile:
     # that much of the time. Neither is free - see `profiler.RECOMPUTE_MLP_KEPT`.
     recompute_bytes_per_token: int = 0
     recompute_mlp_bytes_per_token: int = 0
+    # Bytes one stored parameter occupies. Needed because a full-weight run pays
+    # for gradients and optimiser state, and those scale with *parameters* while
+    # everything else here is already in bytes. Zero means "not modelled" - the
+    # convention the activation fields above use - and the training term is then
+    # zero, which is exactly right for every LoRA plan.
+    weight_bytes_per_param: float = 0.0
 
     def per_token(self, recompute: bool | str) -> int:
         """Stored activation per token per layer, under a recompute mode."""
@@ -140,6 +146,30 @@ class ModelProfile:
     def activation_bytes(self, seq_len: int, batch: int = 1, dtype_bytes: int = 2) -> int:
         """Bytes crossing one stage boundary in one direction."""
         return seq_len * batch * self.hidden_size * dtype_bytes
+
+    def params_between(self, start: int, end: int) -> int:
+        """Parameters held by the blocks in `[start, end)`."""
+        if self.weight_bytes_per_param <= 0:
+            return 0
+        return int(sum(self.per_layer_bytes[start:end]) / self.weight_bytes_per_param)
+
+    def trainable_params(self, start: int, end: int, *, embedding: bool, head: bool) -> int:
+        """Parameters a full-weight stage owns, and therefore trains.
+
+        Its own blocks, plus whichever end of the model the plan says it owns.
+        A tied head *is* the embedding, so it is counted once and charged to the
+        stage holding the embedding: `named_parameters` de-duplicates shared
+        tensors, so the stage at the other end neither trains nor writes it.
+        """
+        if self.weight_bytes_per_param <= 0:
+            return 0
+        n = self.params_between(start, end)
+        wb = self.weight_bytes_per_param
+        if embedding:
+            n += int(self.embedding_bytes / wb)
+        if head and not self.tie_word_embeddings:
+            n += int(self.lm_head_bytes / wb)
+        return n
 
 
 @dataclass(frozen=True)
@@ -207,9 +237,47 @@ class TopologyError(ValueError):
     """Raised when no valid assignment exists. Never guess a plan."""
 
 
-def _min_stages(model: ModelProfile, peers: list[Peer]) -> int:
+def training_bytes_per_param(
+    mode: str, optimizer: str, weight_bytes: float
+) -> float:
+    """What one *trainable* parameter costs beyond the weight already charged.
+
+    A gradient the size of the parameter, plus Adam's two moments. `adamw8bit`
+    holds those blockwise-quantised at one byte each; plain AdamW keeps them in
+    the parameter's own dtype, because `torch.optim.AdamW` allocates its state
+    with `zeros_like` and this trainer never builds fp32 master weights. The
+    docstring on `build_optimizer` quotes 12 bytes for mixed-precision AdamW,
+    which is what a run with fp32 master weights costs and not what this one
+    does - measuring beat reasoning here.
+
+    Zero under `lora`, which is why the planner needed no such term until now:
+    D2 freezes the base, so the only gradients and moments in the run belong to
+    the adapters and those are a fraction of a percent of the weights.
+
+    **The weight itself is not counted.** `per_layer_bytes` already charges it,
+    and adding it again over-sizes a bf16 stage by a third.
+    """
+    if mode != "pretrain":
+        return 0.0
+    moments = 2.0 if optimizer == "adamw8bit" else 2.0 * weight_bytes
+    return weight_bytes + moments
+
+
+def _min_stages(
+    model: ModelProfile, peers: list[Peer], train_per_param: float = 0.0
+) -> int:
     """Fewest stages such that the model can fit across the best `p` peers."""
-    total_gb = model.total_bytes() / 1e9
+    total = model.total_bytes()
+    if train_per_param > 0:
+        # Depth is chosen from what the whole model costs, so a full-weight run
+        # that needs more stages than its weights alone suggest has to say so
+        # here. Otherwise the search starts too shallow and every arrangement it
+        # tries is refused for a reason that reads like a pool that is too small.
+        total += int(
+            model.trainable_params(0, model.num_layers, embedding=True, head=True)
+            * train_per_param
+        )
+    total_gb = total / 1e9
     by_cap = sorted(peers, key=lambda p: p.usable_gb, reverse=True)
     running = 0.0
     for i, p in enumerate(by_cap, start=1):
@@ -258,6 +326,7 @@ def _assign_layers(
     microbatches: int = 1,
     recompute: bool | str = False,
     loss_chunk: int = 0,
+    train_per_param: float = 0.0,
 ) -> tuple[Stage, ...]:
     """Memory-weighted layer assignment across one group's stages.
 
@@ -276,7 +345,16 @@ def _assign_layers(
     last = len(members) - 1
     per_token = model.per_token(recompute)
     capacity = [
-        max(p.usable_gb - _fixed_bytes(model, i, last, tokens, loss_chunk) / 1e9, 0.0)
+        max(
+            p.usable_gb
+            - _fixed_bytes(model, i, last, tokens, loss_chunk) / 1e9
+            - (
+                model.trainable_params(
+                    0, 0, embedding=(i == 0), head=(i == last)
+                ) * train_per_param / 1e9
+            ),
+            0.0,
+        )
         for i, p in enumerate(members)
     ]
     total_cap = sum(capacity)
@@ -366,6 +444,18 @@ def _assign_layers(
         # factor of P.
         in_flight = min(microbatches, last - idx + 1)
         need += count * per_token * tokens * in_flight
+        # Gradients and optimiser state, for a stage that trains its own weights
+        # rather than adapters over a frozen base. Zero under LoRA. Measured on
+        # the live 135M run: the planner said 1.60 GB against 2.25 GB actually
+        # used, 29% under, and this is the term that was missing. Harmless at
+        # 135M on a 6 GB card; at D21's 1-2B it is the difference between a plan
+        # that fits and one that OOMs on somebody else's machine.
+        if train_per_param > 0:
+            need += int(
+                model.trainable_params(
+                    lo, hi, embedding=holds_embed, head=holds_head
+                ) * train_per_param
+            )
         if need / 1e9 > peer.usable_gb:
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
@@ -537,6 +627,7 @@ def _build_groups(
     microbatches: int,
     recompute: bool | str,
     loss_chunk: int = 0,
+    train_per_param: float = 0.0,
 ) -> tuple[list[Group], int, list[str]]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
@@ -590,7 +681,7 @@ def _build_groups(
                 ordered.insert(0, sub)
         stages = _assign_layers(
             model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches,
-            recompute, loss_chunk,
+            recompute, loss_chunk, train_per_param,
         )
         hops = [
             links.get((a.node_id, b.node_id), 0.0)
@@ -615,6 +706,8 @@ def solve(
     recompute: bool | str = False,
     loss_chunk: int = 0,
     tier1_only: bool = False,
+    mode: str = "lora",
+    optimizer: str = "adamw",
 ) -> Plan:
     """Produce a G x P assignment, or raise. Never returns a guessed plan.
 
@@ -632,6 +725,13 @@ def solve(
     """
     if not peers:
         raise TopologyError("no peers offered")
+
+    # What a trained parameter costs beyond its weight. Derived once here rather
+    # than at each use, because a plan sized against one number and assigned
+    # against another is the failure this whole module exists to avoid.
+    train_per_param = training_bytes_per_param(
+        mode, optimizer, model.weight_bytes_per_param
+    )
 
     warnings: list[str] = []
     if tier1_only:
@@ -656,7 +756,7 @@ def solve(
 
     # The fewest stages that fit, and no more. See PREFERRED_STAGES_MAX above
     # for why there is no floor.
-    p_min = _min_stages(model, peers)
+    p_min = _min_stages(model, peers, train_per_param)
     if p_min > len(peers):
         raise TopologyError(
             f"{model.name} needs {p_min} stages but only "
@@ -681,6 +781,7 @@ def solve(
                 microbatches=microbatches,
                 recompute=recompute,
                 loss_chunk=loss_chunk,
+                train_per_param=train_per_param,
                 submitter_id=submitter_id,
                 pinned_first_k=pinned_first_k,
             )

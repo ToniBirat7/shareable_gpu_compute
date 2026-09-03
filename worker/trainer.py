@@ -480,6 +480,14 @@ def save_weights(model: Any, layers: Any, args: Any, out: Path) -> tuple[int, in
     is the first and last. Every stage has them resident, so writing them
     everywhere would put one tensor in several shards and the merge would have no
     way to know which copy was trained.
+
+    Written at the dtype the run trains in, which is what `save_adapter` has
+    always done. Casting bf16 up to float32 adds no information - bf16 *is* the
+    top 16 bits of a float32, so the widening writes zeros into the low mantissa
+    - and it doubled every shard, every checkpoint upload and every DiLoCo sync
+    payload over Wi-Fi. `daemon/models/diloco.py` supports BF16 and F32 alike and
+    carries its momentum in float32 whatever the weights are, which is the buffer
+    that actually has to accumulate small values.
     """
     from safetensors.torch import save_file
 
@@ -494,13 +502,13 @@ def save_weights(model: Any, layers: Any, args: Any, out: Path) -> tuple[int, in
         if id(mod) not in blocks:
             continue
         for name, prm in mod.named_parameters(recurse=True):
-            keep[f"{path}.{name}"] = prm.detach().to("cpu", torch.float32).contiguous()
+            keep[f"{path}.{name}"] = prm.detach().cpu().contiguous()
 
     if getattr(args, "holds_embedding", False) or getattr(args, "holds_head", False):
         for path, prm in model.named_parameters(recurse=True):
             embed, head = _positional(path)
             if (embed and args.holds_embedding) or (head and args.holds_head):
-                keep[path] = prm.detach().to("cpu", torch.float32).contiguous()
+                keep[path] = prm.detach().cpu().contiguous()
 
     out.parent.mkdir(parents=True, exist_ok=True)
     save_file(keep, str(out), metadata={

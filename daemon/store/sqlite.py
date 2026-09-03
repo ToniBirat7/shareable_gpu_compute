@@ -264,6 +264,11 @@ def profile_to_json(p: ModelProfile) -> str:
         "lm_head_bytes": p.lm_head_bytes,
         "tie_word_embeddings": p.tie_word_embeddings,
         "moe_layer_indices": sorted(p.moe_layer_indices),
+        # Persisted, unlike the activation coefficients above, because a job
+        # re-planned after a restart must size its gradients and optimiser
+        # state the same way it did the first time. Dropping it would silently
+        # restore the under-count the term was added to fix.
+        "weight_bytes_per_param": p.weight_bytes_per_param,
     })
 
 
@@ -278,6 +283,9 @@ def profile_from_json(s: str) -> ModelProfile:
         lm_head_bytes=d["lm_head_bytes"],
         tie_word_embeddings=d["tie_word_embeddings"],
         moe_layer_indices=frozenset(d["moe_layer_indices"]),
+        # `.get`: a profile written before the column existed has none, and 0.0
+        # is the "not modelled" value the field already means.
+        weight_bytes_per_param=float(d.get("weight_bytes_per_param") or 0.0),
     )
 
 

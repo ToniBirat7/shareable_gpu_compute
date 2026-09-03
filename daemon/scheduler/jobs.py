@@ -507,6 +507,14 @@ class JobQueue:
                 recompute=job.recompute,
                 loss_chunk=job.loss_chunk,
                 tier1_only=job.tier1_only,
+                # D21. A full-weight stage pays for gradients and
+                # optimiser state; a LoRA stage does not. Passed at
+                # every call site rather than three of them, because
+                # `batch` reached three and the shrunken-pool fallback
+                # went on sizing against weights alone - the 42%
+                # undercount, on the one branch least able to absorb it.
+                mode=job.mode,
+                optimizer=job.optimizer,
             )
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}")
@@ -548,6 +556,14 @@ class JobQueue:
                 recompute=job.recompute,
                 loss_chunk=job.loss_chunk,
                 tier1_only=job.tier1_only,
+                # D21. A full-weight stage pays for gradients and
+                # optimiser state; a LoRA stage does not. Passed at
+                # every call site rather than three of them, because
+                # `batch` reached three and the shrunken-pool fallback
+                # went on sizing against weights alone - the 42%
+                # undercount, on the one branch least able to absorb it.
+                mode=job.mode,
+                optimizer=job.optimizer,
             )
         except TopologyError as exc:
             # Admission proved Tier 1 alone worked *when it ran*, so a failure
@@ -573,6 +589,14 @@ class JobQueue:
                 recompute=job.recompute,
                 loss_chunk=job.loss_chunk,
                 tier1_only=job.tier1_only,
+                # D21. A full-weight stage pays for gradients and
+                # optimiser state; a LoRA stage does not. Passed at
+                # every call site rather than three of them, because
+                # `batch` reached three and the shrunken-pool fallback
+                # went on sizing against weights alone - the 42%
+                # undercount, on the one branch least able to absorb it.
+                mode=job.mode,
+                optimizer=job.optimizer,
                 )
             except TopologyError as anchor_exc:
                 return self._reject(job, f"nothing left that can hold this job: {anchor_exc}")
@@ -1588,6 +1612,14 @@ class JobQueue:
                 recompute=job.recompute,
                 loss_chunk=job.loss_chunk,
                 tier1_only=job.tier1_only,
+                # D21. A full-weight stage pays for gradients and
+                # optimiser state; a LoRA stage does not. Passed at
+                # every call site rather than three of them, because
+                # `batch` reached three and the shrunken-pool fallback
+                # went on sizing against weights alone - the 42%
+                # undercount, on the one branch least able to absorb it.
+                mode=job.mode,
+                optimizer=job.optimizer,
             )
         except TopologyError as exc:
             return False, f"no replacement group fits: {exc}"

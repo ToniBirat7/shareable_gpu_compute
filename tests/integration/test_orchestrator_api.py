@@ -328,9 +328,13 @@ async def test_the_workload_reaches_the_worker_that_has_to_run_it(client):
     for n in ids:
         await enrol(client, n, 1)
     await mesh(client, ids)
+    # A model small enough to pre-train on this pool. Not `SPLIT_NAME`: since
+    # the planner learned to charge for gradients and optimiser state, an 8B
+    # full-weight run does not fit four 8 GB cards - which is the term working,
+    # not the test breaking.
     r = await client.post("/api/v1/jobs", json={
-        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
-        "dtype": "bfloat16", "mode": "pretrain", "init": "random",
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "mode": "pretrain", "init": "random",
         "optimizer": "adamw8bit",
     })
     assert r.status_code == 200, r.json()

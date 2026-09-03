@@ -1430,6 +1430,36 @@ def test_the_owning_stage_writes_the_embedding_and_head(tmp_path, model):
     assert any("lm_head" in n for n in names), names
 
 
+def test_a_shard_is_written_at_the_dtype_the_run_trains_in(tmp_path, model):
+    """Casting bf16 up to float32 adds no information - bf16 *is* the top 16
+    bits of a float32, so the widening writes zeros into the low mantissa - and
+    it doubled every shard, every checkpoint upload and every DiLoCo sync
+    payload. `save_adapter` never did it; `save_weights` did."""
+    from daemon.models.merger import read_header
+
+    half = Tiny().to(torch.bfloat16)
+    trainer.unfreeze_stage(half, half.layers, 0, 4)
+    out = tmp_path / "bf16.safetensors"
+    trainer.save_weights(
+        half, half.layers, _pretrain_args(tmp_path, layer_start=0, layer_end=4), out)
+    narrow = read_header(out)[0]
+    assert {e.dtype for e in narrow} == {"BF16"}
+
+    full = Tiny()
+    trainer.unfreeze_stage(full, full.layers, 0, 4)
+    wide_path = tmp_path / "fp32.safetensors"
+    trainer.save_weights(
+        full, full.layers, _pretrain_args(tmp_path, layer_start=0, layer_end=4), wide_path)
+    wide = read_header(wide_path)[0]
+    assert {e.dtype for e in wide} == {"F32"}
+
+    # The point of the change, in the only quantity that scales: tensor bytes.
+    # File size does not halve on a fixture this small because the safetensors
+    # JSON header is a fixed cost either way - on a real 135M shard it is a few
+    # kilobytes against 269 MB.
+    assert sum(e.nbytes for e in narrow) * 2 == sum(e.nbytes for e in wide)
+
+
 def test_stage_shards_merge_back_into_one_model(tmp_path, model):
     """End to end: two stages write disjoint shards and the merger accepts them.
     A hole or an overlap would be refused, so this passing is the real check."""

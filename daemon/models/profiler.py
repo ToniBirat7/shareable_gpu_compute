@@ -432,6 +432,12 @@ def profile_config(
         logit_bytes_per_token=logit_per_token,
         recompute_bytes_per_token=recompute_per_token,
         recompute_mlp_bytes_per_token=recompute_mlp_per_token,
+        # What one stored parameter costs, so the planner can charge a
+        # full-weight run for gradients and optimiser state. The embedding is
+        # charged at the compute precision above, which differs from this under
+        # quantisation - and does not, here, because `--mode pretrain` refuses a
+        # quantised base: a quantised weight has no gradient to take.
+        weight_bytes_per_param=float(wb),
     )
 
 

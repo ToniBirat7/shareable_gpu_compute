@@ -14,6 +14,7 @@ from daemon.scheduler.topology import (
     Peer,
     TopologyError,
     solve,
+    training_bytes_per_param,
 )
 
 GB = 1_000_000_000
@@ -442,3 +443,106 @@ def test_an_unmeasured_pool_orders_exactly_as_it_did_before():
     model = uniform_model(9, 2.0)
 
     assert solve(peers, {}, model).groups[0].stages[1].node_id == "anchor"
+
+
+# ───────────────── full-weight sizing (D21) ─────────────────
+
+
+def test_a_lora_plan_charges_nothing_for_training():
+    """The term has to be invisible to every job that existed before it.
+
+    D2 freezes the base, so the only gradients and moments in a LoRA run belong
+    to the adapters - a fraction of a percent of the weights, and already inside
+    the fitted activation coefficients.
+    """
+    assert training_bytes_per_param("lora", "adamw", 2.0) == 0.0
+    assert training_bytes_per_param("lora", "adamw8bit", 2.0) == 0.0
+
+    peers, model = pool(4, vram=6.0), uniform_model(8, 1.0)
+    links = fast_links(peers)
+    before = solve(peers, links, model).groups[0].stages[0].bytes_required
+    after = solve(peers, links, model, mode="lora").groups[0].stages[0].bytes_required
+    assert before == after
+
+
+def test_a_full_weight_stage_pays_for_gradients_and_moments():
+    """A gradient the size of the parameter, plus Adam's two moments.
+
+    **Not the weight itself** - `per_layer_bytes` already charges that, and
+    counting it twice over-sizes a bf16 stage by a third.
+    """
+    assert training_bytes_per_param("pretrain", "adamw8bit", 2.0) == 4.0
+    assert training_bytes_per_param("pretrain", "adamw", 2.0) == 6.0
+    assert training_bytes_per_param("pretrain", "adamw", 4.0) == 12.0
+
+
+def test_eight_bit_moments_are_what_make_a_stage_fit():
+    """The whole reason `adamw8bit` is refused rather than downgraded: it is the
+    difference between a plan the pool can hold and one it cannot."""
+    peers = pool(2, vram=6.0)
+    links = fast_links(peers)
+    # 3.2 GB of weights at 2 bytes a parameter is 1.6e9 parameters. 8-bit
+    # moments add 4 bytes each for 9.6 GB in total, which two 6 GB cards hold
+    # (10.6 GB usable after headroom); plain AdamW adds 6, for 12.8 GB.
+    model = uniform_model(4, 0.8, weight_bytes_per_param=2.0)
+
+    cheap = solve(peers, links, model, mode="pretrain", optimizer="adamw8bit")
+    charged = sum(s.bytes_required for s in cheap.groups[0].stages)
+    assert charged > 2.5 * model.total_bytes(), charged
+
+    with pytest.raises(TopologyError):
+        solve(peers, links, model, mode="pretrain", optimizer="adamw")
+
+
+def test_a_profile_with_no_parameter_size_charges_nothing():
+    """`weight_bytes_per_param` is zero on a hand-built profile, which is the
+    same "not modelled" convention the activation fields use. A term that
+    guessed instead would put every test fixture on a different plan."""
+    peers = pool(4, vram=6.0)
+    links = fast_links(peers)
+    model = uniform_model(8, 1.0)
+    assert model.weight_bytes_per_param == 0.0
+    assert model.trainable_params(0, 8, embedding=True, head=True) == 0
+    plain = solve(peers, links, model)
+    trained = solve(peers, links, model, mode="pretrain")
+    assert plain.groups[0].stages[0].bytes_required == \
+        trained.groups[0].stages[0].bytes_required
+
+
+def test_a_tied_head_is_charged_once():
+    """A tied head *is* the embedding. `named_parameters` de-duplicates shared
+    tensors, so the stage at the other end neither trains nor writes it, and
+    charging both would size two machines for one tensor."""
+    model = uniform_model(
+        4, 1.0, weight_bytes_per_param=2.0,
+        embedding_bytes=200 * 1_000_000, lm_head_bytes=0,
+        tie_word_embeddings=True,
+    )
+    one = model.trainable_params(0, 4, embedding=True, head=True)
+    just_blocks = model.params_between(0, 4)
+    assert one == just_blocks + 100_000_000
+
+    untied = uniform_model(
+        4, 1.0, weight_bytes_per_param=2.0,
+        embedding_bytes=200 * 1_000_000, lm_head_bytes=200 * 1_000_000,
+        tie_word_embeddings=False,
+    )
+    assert untied.trainable_params(0, 4, embedding=True, head=True) == \
+        just_blocks + 200_000_000
+
+
+def test_the_depth_search_starts_from_what_training_costs():
+    """`_min_stages` picks the shallowest pipeline the *weights* fit in. A
+    full-weight run needs more, and a search that started too shallow would
+    refuse every arrangement it tried with a message about a pool that is too
+    small."""
+    peers = pool(4, vram=6.0)
+    links = fast_links(peers)
+    # 4 GB of weights fits one card; the same run with gradients and 8-bit
+    # moments is 12 GB and needs two.
+    model = uniform_model(8, 0.5, weight_bytes_per_param=2.0)
+
+    lora = solve(peers, links, model)
+    full = solve(peers, links, model, mode="pretrain", optimizer="adamw8bit")
+    assert lora.stages_per_group == 1
+    assert full.stages_per_group > lora.stages_per_group
