@@ -1057,20 +1057,31 @@ async def upload_sync(
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if outer_step < 0:
         raise HTTPException(status_code=422, detail="outer_step cannot be negative")
+    # Streamed to disk, exactly as the adapter upload is, and it matters more
+    # here: a sync shard is the same size and *three arrive at once*, and the
+    # streamed outer step can only be used if there are files to stream. Leaving
+    # this on `_read_capped` put the bytes in SQLite, and `_stream_outer_step`
+    # then found no paths and fell back to averaging in memory - the 9.1x-the-
+    # model path the streaming exists to replace, entered silently.
+    dest = _shard_dir(job_id) / f"sync-{node_id}.safetensors"
     try:
-        blob = await _read_capped(request, MAX_ADAPTER_BYTES)
+        size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
         raise HTTPException(
             status_code=413,
             detail=f"over the {MAX_ADAPTER_BYTES} byte limit; stopped reading at {exc.read}",
         ) from exc
-    if not blob:
+    if not size:
+        with contextlib.suppress(OSError):
+            dest.unlink()
         raise HTTPException(status_code=422, detail="empty body")
     try:
-        result = accept_sync(_jobs, job, node_id, blob, outer_step)
+        result = accept_sync(
+            _jobs, job, node_id, b"", outer_step, path=str(dest), size=size
+        )
     except AdapterError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"job_id": job_id, "node_id": node_id, "bytes": len(blob), **result}
+    return {"job_id": job_id, "node_id": node_id, "bytes": size, **result}
 
 
 @router.get("/jobs/{job_id}/sync/{outer_step}")
@@ -1131,6 +1142,20 @@ def download_resume(
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    # Streamed from disk when it is there. A full-weight resume file is the
+    # whole model, and `Response(content=...)` holds all of it while the socket
+    # drains - on an orchestrator that has already merged it once.
+    on_disk = _jobs.resume_checkpoint_path(job, kind)
+    if on_disk is not None and on_disk[0].exists():
+        return FileResponse(
+            on_disk[0],
+            media_type="application/octet-stream",
+            headers={
+                "content-disposition":
+                    f'attachment; filename="resume.{kind}.safetensors"',
+                "x-dscp-step": str(on_disk[1]),
+            },
+        )
     try:
         blob, step = _jobs.resume_checkpoint(job, kind)
     except AdapterError as exc:

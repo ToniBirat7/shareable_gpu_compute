@@ -42,7 +42,7 @@ from daemon.accounting.credits import CreditEntry, meter
 from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
-from daemon.models.merger import merge_to
+from daemon.models.merger import MergeError, merge_to
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
@@ -1143,6 +1143,10 @@ class JobQueue:
         step = self.checkpoint_step(job)
         if step < 0 or self.store is None:
             return -1
+        when = at if at is not None else time.time()
+        streamed = self._freeze_streaming(job, step, when)
+        if streamed is not None:
+            return streamed
         shards = self.store.adapter_shards(job.job_id)
         try:
             # One group's, for the same reason the artefact is: the groups
@@ -1156,7 +1160,6 @@ class JobQueue:
             # Incomplete or overlapping. Not a checkpoint, and pretending it is
             # would resume some layers from a point they never reached.
             return -1
-        when = at if at is not None else time.time()
         self.store.put_resume(job.job_id, blob, step, when)
 
         # Adam's moments, best effort. A job whose stages have not all uploaded
@@ -1176,6 +1179,73 @@ class JobQueue:
                 )
             else:
                 self.store.put_resume(job.job_id, merged, step, when, kind="optimizer")
+        return step
+
+    @guarded
+    def _freeze_streaming(self, job: Job, step: int, when: float) -> int | None:
+        """Freeze the resume point from files, or None when that is not possible.
+
+        `merge` reads one group's shards into memory and builds the merged file
+        there too - about twice the model. That fires on **every recovery**,
+        which is exactly when the pool is already under strain: the orchestrator
+        was measured at 4.45 GB of RSS on a 7.7 GB machine doing the equivalent
+        for the outer sync.
+
+        Returns None for a job whose shards are still database blobs, or for a
+        store with nowhere to write, and the caller does it the old way. The
+        optimiser moments follow the same rule and stay best-effort: a job whose
+        stages never uploaded them still freezes a usable checkpoint, because
+        refusing the whole freeze over the optional half turns a recoverable job
+        into a failed one to protect a head start.
+        """
+        assert self.store is not None
+        out = self.store.scratch(job.job_id, "resume.safetensors")
+        if out is None:
+            return None
+        paths = {n: Path(p) for n, p in self.store.adapter_paths(job.job_id).items()}
+        by_group = self.groups(job)
+        if len(by_group) > 1:
+            shards = self.store.adapter_shards(job.job_id)
+            if not shards:
+                return None
+            chosen, _ = self.assemble_from(job, shards)
+            wanted = set(by_group[chosen])
+        else:
+            wanted = set(job.progress.stages)
+        if not wanted or not wanted.issubset(paths):
+            return None
+
+        try:
+            merge_to({n: paths[n] for n in wanted}, out, job.profile.num_layers)
+        except (MergeError, OSError) as exc:
+            # Incomplete or overlapping. Not a checkpoint, and pretending it is
+            # would resume some layers from a point they never reached.
+            log.warning("cannot freeze a checkpoint", job_id=job.job_id, why=str(exc))
+            return -1
+        self.store.put_resume(job.job_id, b"", step, when, path=str(out))
+
+        moment_paths = {
+            n: Path(p)
+            for n, p in self.store.adapter_paths(job.job_id, "optimizer").items()
+        }
+        if wanted.issubset(moment_paths):
+            m_out = self.store.scratch(job.job_id, "resume.optim.safetensors")
+            if m_out is not None:
+                try:
+                    merge_to(
+                        {n: moment_paths[n] for n in wanted}, m_out,
+                        job.profile.num_layers,
+                    )
+                except (MergeError, OSError) as exc:
+                    log.warning(
+                        "optimiser state incomplete; resuming with fresh moments",
+                        job_id=job.job_id, why=str(exc),
+                    )
+                else:
+                    self.store.put_resume(
+                        job.job_id, b"", step, when, kind="optimizer",
+                        path=str(m_out),
+                    )
         return step
 
     @guarded
@@ -1227,6 +1297,30 @@ class JobQueue:
             raise AdapterError(
                 f"job {job.job_id} has no {kind} checkpoint to resume from"
             )
+        return frozen
+
+    @guarded
+    def resume_checkpoint_path(
+        self, job: Job, kind: str = "adapter"
+    ) -> tuple[Path, int] | None:
+        """The same answer as `resume_checkpoint`, as a file, or None.
+
+        Same precedence: the global weights when the last outer sync is newer
+        than the frozen point, because a group replaced on its own has to load
+        what the others went on training from. None means there is no file to
+        stream and the caller reads bytes - an old job's checkpoint is still
+        that job's checkpoint.
+        """
+        if self.store is None:
+            return None
+        frozen = self.store.resume_path(job.job_id, kind)
+        if kind == "adapter" and job.sync_every > 0:
+            paths = self.store.sync_paths(job.job_id)
+            state = self.store.get_sync(job.job_id) if paths else None
+            if paths is not None and state is not None and int(state["outer_step"]) > 0:
+                at = int(state["outer_step"]) * job.sync_every
+                if frozen is None or at >= frozen[1]:
+                    return paths[0], at
         return frozen
 
     @guarded
@@ -2415,9 +2509,24 @@ def _stream_outer_step(
     paths = queue.sync_arrival_paths(job, outer_step)
     wanted = {n for nodes in queue.groups(job).values() for n in nodes}
     if not wanted or not wanted.issubset(paths):
+        # Loud, because a silent fallback is how this hid. `upload_sync` was
+        # left buffering into SQLite for an hour after `upload_adapter` was
+        # converted, so no arrival had a path, every step took the in-memory
+        # route, and the only symptom was an orchestrator at 4.45 GB of RSS on
+        # a 7.7 GB machine. The slow path is legitimate for an old job; taking
+        # it for a new one is a bug and should say so.
+        log.warning(
+            "outer step is averaging in memory: not every shard is a file",
+            job_id=job.job_id, outer_step=outer_step,
+            on_disk=sorted(paths), expected=sorted(wanted),
+        )
         return None
     prior_paths = queue.store.sync_paths(job.job_id)
     if prior_paths is None:
+        log.warning(
+            "outer step is averaging in memory: the global weights are not a file",
+            job_id=job.job_id, outer_step=outer_step,
+        )
         return None
     out_w = queue.store.scratch(job.job_id, "global-weights.next.safetensors")
     out_m = queue.store.scratch(job.job_id, "global-momentum.next.bin")

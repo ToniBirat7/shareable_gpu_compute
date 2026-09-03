@@ -160,6 +160,29 @@ field needs the same.
   gated on `not pretrain`, so recovery, rollback and replacement each rebuilt the model untrained
   while reporting from `--start-step`.
 
+## Where a whole model may not be held (the streaming rule)
+
+The orchestrator is node-c: **7 GB of RAM behind a 12 GB card**. Every path that once held a
+whole model now streams, and each was found by a live run rather than by a test:
+
+- both uploads stream to disk (`_stream_to_file`), and the row keeps a path
+- `diloco.apply_to` chunks **inside** a tensor - per-tensor is not enough, 135M's embedding alone
+  is 679 MB of working copies at G=3. `apply` measures **9.1x the model**.
+- global weights, momentum and the frozen resume point are files, not SQLite rows
+- `merger.merge_to` for the artefact and the checkpoint freeze; `FileResponse` for both downloads
+
+**`_stream_outer_step` locates its inputs by path, so an ingress left un-streamed silently
+disables all of it.** That happened: `upload_sync` was missed for an hour, every outer step took
+the in-memory route, and the only symptom was the orchestrator at 4.45 GB of RSS until
+phi-accrual declared the whole pool dead. The fallback logs which shards are not files now.
+
+**Test these through the endpoint.** The unit test for streamed averaging pre-wrote its shards via
+`store.put_adapter(path=...)` and passed while every real upload buffered. A test that constructs
+the state it wants to observe proves nothing about the path that normally produces it.
+
+`MAX_ADAPTER_BYTES` is 1 GB, sized by what is left: `download_sync` still slices the global
+weights in memory, which is one model.
+
 ## Live-hardware facts no test can hold
 
 - **node-b's driver reports `sw_thermal_slowdown: Active` at 55 C and 13 W idle**, flickering in

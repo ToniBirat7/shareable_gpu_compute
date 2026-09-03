@@ -526,3 +526,82 @@ async def test_the_global_weights_survive_an_orchestrator_restart(tmp_path):
     assert got["drift"] == 0.5
     assert got["momentum"] == b"DSCPMOM1x"
     again.close()
+
+
+# ───────────── the shards a sync upload leaves behind ─────────────
+
+
+async def test_a_sync_upload_lands_on_disk_not_in_the_database(client, tmp_path):
+    """Through the endpoint, because that is where the gap was.
+
+    `upload_adapter` was converted to stream to disk and `upload_sync` was not,
+    and the unit test for the streamed outer step pre-wrote its shards through
+    the store - so it passed while every real upload still put a whole model in
+    SQLite. `_stream_outer_step` then found no paths and fell back to averaging
+    in memory, silently, which is the 9.1x-the-model path the streaming exists
+    to replace. A 135M run's sync shard is 269 MB and three arrive at once.
+    """
+    from daemon.api.orchestrator import get_queue
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    if len(groups) < 2:
+        pytest.skip("this pool planned one group; there is no sync to upload")
+    node, layers = next(iter(groups.values()))[0]
+
+    r = await upload(client, job["job_id"], node, 0, 1.0, layers)
+    assert r.status_code == 200, r.text
+    assert r.json()["bytes"] > 0
+
+    store = get_queue().store
+    assert store is not None
+    row = next(iter(store._db.execute(
+        "SELECT blob, path FROM adapters WHERE job_id = ? AND node_id = ? "
+        "AND kind = 'sync'", (job["job_id"], node))))
+    assert row["path"], "the sync shard was not written to disk"
+    assert row["blob"] == b"", "the sync shard is still in the database"
+    assert Path(row["path"]).stat().st_size == r.json()["bytes"]
+
+
+async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp_path):
+    """`freeze_checkpoint` merged one group's shards into a resume file in
+    memory - about twice the model - and that fires on **every recovery**, when
+    the pool is already strained. Asserted through the endpoints for the reason
+    the sync-upload version is: a test that writes the state it wants to observe
+    says nothing about the path that normally produces it."""
+    from daemon.api.orchestrator import get_queue
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    if len(groups) < 2:
+        pytest.skip("this pool planned one group")
+
+    q = get_queue()
+    live = q.get(job["job_id"])
+    assert live is not None
+    for node, layers in [s for g in groups.values() for s in g]:
+        q.record_progress(live, node, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 20, "loss": 1.5},
+        ])
+        r = await client.post(
+            f"/api/v1/jobs/{job['job_id']}/adapter",
+            params={"node_id": node, "step": 20},
+            content=weights(layers, 1.0),
+        )
+        assert r.status_code == 200, r.text
+
+    assert q.freeze_checkpoint(live, at=5.0) == 20
+    store = q.store
+    assert store is not None
+    row = next(iter(store._db.execute(
+        "SELECT blob, path FROM resume WHERE job_id = ? AND kind = 'adapter'",
+        (job["job_id"],))))
+    assert row["path"], "the resume point was not written to disk"
+    assert row["blob"] == b"", "the resume point is still in the database"
+
+    # And the worker gets it without the orchestrator holding it.
+    got = await client.get(f"/api/v1/jobs/{job['job_id']}/resume")
+    assert got.status_code == 200
+    assert got.headers["x-dscp-step"] == "20"
+    assert len(got.content) == Path(row["path"]).stat().st_size

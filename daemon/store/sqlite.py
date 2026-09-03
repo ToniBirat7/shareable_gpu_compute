@@ -193,7 +193,10 @@ CREATE TABLE IF NOT EXISTS adapters (
 -- arise.
 CREATE TABLE IF NOT EXISTS resume (
     job_id TEXT NOT NULL,
+    -- Empty since the bytes moved to disk; kept NOT NULL for the rows that
+    -- predate that. A resume file is the whole model for a full-weight job.
     blob   BLOB NOT NULL,
+    path   TEXT NOT NULL DEFAULT '',
     step   INTEGER NOT NULL,
     -- `adapter` or `optimizer`, as in `adapters`. A resume needs both: the
     -- weights say where the run got to, the moments say how fast it was moving.
@@ -408,6 +411,7 @@ class Store:
         ("sync", "weights_path", "TEXT NOT NULL DEFAULT ''"),
         ("sync", "momentum_path", "TEXT NOT NULL DEFAULT ''"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
+        ("resume", "path", "TEXT NOT NULL DEFAULT ''"),
     )
 
     def _migrate(self) -> list[str]:
@@ -706,27 +710,47 @@ class Store:
         return [dict(r) for r in rows]
 
     def put_resume(
-        self, job_id: str, blob: bytes, step: int, at: float, kind: str = "adapter"
+        self, job_id: str, blob: bytes, step: int, at: float, kind: str = "adapter",
+        path: str = "",
     ) -> None:
+        """Freeze the point this job resumes from, as bytes or as a file.
+
+        `path` is what `freeze_checkpoint` passes once it has streamed the merge:
+        a resume file for a full-weight job is the whole model, and putting it in
+        a row costs it twice - once to build and once on every read.
+        """
         log.info("resume point frozen", job_id=job_id, step=step,
-                 bytes=len(blob), kind=kind)
+                 bytes=len(blob) if blob else -1, kind=kind, on_disk=bool(path))
         with self._lock:
             self._db.execute(
-                "INSERT OR REPLACE INTO resume (job_id, blob, step, kind, at) "
-                "VALUES (?,?,?,?,?)",
-                (job_id, blob, step, kind, at),
+                "INSERT OR REPLACE INTO resume (job_id, blob, path, step, kind, at) "
+                "VALUES (?,?,?,?,?,?)",
+                (job_id, b"" if path else blob, path, step, kind, at),
             )
             self._db.commit()
+
+    def resume_path(self, job_id: str, kind: str = "adapter") -> tuple[Path, int] | None:
+        """Where the frozen checkpoint is, when it is a file."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT path, step FROM resume WHERE job_id = ? AND kind = ?",
+                (job_id, kind),
+            ).fetchone()
+        if row is None or not row["path"]:
+            return None
+        return Path(row["path"]), int(row["step"])
 
     def get_resume(
         self, job_id: str, kind: str = "adapter"
     ) -> tuple[bytes, int] | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT blob, step FROM resume WHERE job_id = ? AND kind = ?",
+                "SELECT blob, path, step FROM resume WHERE job_id = ? AND kind = ?",
                 (job_id, kind),
             ).fetchone()
-        return (bytes(row["blob"]), int(row["step"])) if row else None
+        if row is None:
+            return None
+        return self._read_blob(row, "blob", "path"), int(row["step"])
 
     # ───────────────────────── outer sync (#31) ─────────────────────────
 
@@ -860,7 +884,7 @@ class Store:
         return str(dest)
 
     @staticmethod
-    def _read_blob(row: Any, field: str) -> bytes:
+    def _read_blob(row: Any, field: str, path_field: str = "") -> bytes:
         """The bytes for `field`, from disk when the row points there.
 
         The column list is bound first because `in` on a `sqlite3.Row` searches
@@ -868,7 +892,12 @@ class Store:
         different question and answers it wrongly.
         """
         columns = row.keys()
-        path = row[f"{field}_path"] if f"{field}_path" in columns else ""
+        # `resume` names its column `path`; `sync` has one per blob, so they are
+        # `weights_path` and `momentum_path`. Named explicitly rather than
+        # derived, because deriving it silently returned the empty blob for the
+        # table whose column did not match the pattern.
+        key = path_field or f"{field}_path"
+        path = row[key] if key in columns else ""
         if path:
             try:
                 return Path(path).read_bytes()
