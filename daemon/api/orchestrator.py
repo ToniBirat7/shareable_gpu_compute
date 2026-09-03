@@ -42,7 +42,7 @@ from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_confi
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.jobs import Job, JobQueue, JobState, Link
+from daemon.scheduler.jobs import Job, JobQueue, JobState, Link, accept_sync
 from daemon.scheduler.topology import TIER_LAB, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import get_logger
@@ -830,6 +830,54 @@ class _TooLarge(Exception):
         self.read = read
 
 
+def _shard_dir(job_id: str) -> Path:
+    """Where a job's uploaded shards live: beside the store, like a corpus.
+
+    **Not in the database.** SQLite holds a BLOB in memory to hand it back, so a
+    full-weight shard was paid for twice - once buffering the upload and again
+    on every read - and five aborted jobs left 1.65 GB in a file the
+    orchestrator opens on startup. The bytes here are never interpreted by
+    SQLite; the row is a pointer and a size.
+    """
+    if _store is None or _store.path == ":memory:":
+        base = Path(tempfile.gettempdir()) / "dscp-shards"
+    else:
+        base = Path(_store.path).resolve().parent / "shards"
+    return base / job_id
+
+
+async def _stream_to_file(request: Request, dest: Path, limit: int) -> int:
+    """Write a request body to `dest`, refusing as soon as it passes `limit`.
+
+    The same shape as the corpus upload, and for the same reason: the cap has to
+    apply *while* reading. `_read_capped` accumulates a `list[bytes]` and joins
+    it, so a 500 MB shard was 500 MB of orchestrator memory before anything
+    looked at it - on a machine with 7 GB, with three groups uploading at once.
+
+    Renamed into place only once it is whole, so a merge can never read a
+    half-written shard. A truncated safetensors file does not fail to parse in
+    any obvious way: the header declares offsets the body does not reach.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    claimed = request.headers.get("content-length")
+    if claimed is not None and claimed.isdigit() and int(claimed) > limit:
+        raise _TooLarge(int(claimed))
+    size = 0
+    fd, temp = tempfile.mkstemp(dir=dest.parent, suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > limit:
+                    raise _TooLarge(size)
+                handle.write(chunk)
+        os.replace(temp, dest)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+    return size
+
+
 async def _read_capped(request: Request, limit: int) -> bytes:
     """Read a request body, refusing as soon as it passes `limit`.
 
@@ -881,19 +929,25 @@ async def upload_adapter(
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    # Streamed straight to disk. A full-weight shard is hundreds of megabytes and
+    # three groups upload at once, so buffering it here was the orchestrator's
+    # memory ceiling on a machine with 7 GB of RAM.
+    dest = _shard_dir(job_id) / f"{kind}-{node_id}.safetensors"
     try:
-        blob = await _read_capped(request, MAX_ADAPTER_BYTES)
+        size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
         raise HTTPException(
             status_code=413,
             detail=f"over the {MAX_ADAPTER_BYTES} byte limit; stopped reading at {exc.read}",
         ) from exc
-    if not blob:
+    if not size:
+        with contextlib.suppress(OSError):
+            dest.unlink()
         raise HTTPException(status_code=422, detail="empty body")
     try:
         _jobs.record_adapter(
-            job, node_id, blob, rank=rank, alpha=alpha, targets=targets, step=step,
-            kind=kind,
+            job, node_id, rank=rank, alpha=alpha, targets=targets, step=step,
+            kind=kind, path=str(dest), size=size,
         )
     except KeyError as exc:
         raise HTTPException(
@@ -906,7 +960,7 @@ async def upload_adapter(
 
     status = _jobs.adapter_status(job)
     return {
-        "job_id": job_id, "node_id": node_id, "bytes": len(blob),
+        "job_id": job_id, "node_id": node_id, "bytes": size,
         "complete": status["complete"], "missing": status["missing"],
     }
 
@@ -980,7 +1034,7 @@ async def upload_sync(
     if not blob:
         raise HTTPException(status_code=422, detail="empty body")
     try:
-        result = _jobs.sync_upload(job, node_id, blob, outer_step)
+        result = accept_sync(_jobs, job, node_id, blob, outer_step)
     except AdapterError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"job_id": job_id, "node_id": node_id, "bytes": len(blob), **result}

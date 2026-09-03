@@ -880,11 +880,12 @@ class JobQueue:
 
     @guarded
     def record_adapter(
-        self, job: Job, node_id: str, blob: bytes, *,
+        self, job: Job, node_id: str, blob: bytes = b"", *,
         rank: int, alpha: int, targets: str, step: int = -1,
         at: float | None = None, kind: str = "adapter",
+        path: str = "", size: int = -1,
     ) -> None:
-        """Take one stage's LoRA weights.
+        """Take one stage's weights, as bytes or as a file already on disk.
 
         Checked against the plan, like a progress report: a node that holds no
         stage of this job has no adapter for it to have trained.
@@ -899,6 +900,7 @@ class JobQueue:
             job.job_id, node_id, blob,
             tensors=0, rank=rank, alpha=alpha, targets=targets, step=step,
             at=at if at is not None else time.time(), kind=kind,
+            path=path, size=size,
         )
 
     @guarded
@@ -1691,12 +1693,15 @@ class JobQueue:
     # The arithmetic is in `daemon/models/diloco.py`, without torch.
 
     @guarded
-    def sync_upload(
+    def _sync_store(
         self, job: Job, node_id: str, blob: bytes, outer_step: int,
-        at: float | None = None,
-    ) -> dict[str, Any]:
-        """Take one stage's weights for outer step `n`, and close the step if
-        that was the last one needed.
+        at: float | None = None, path: str = "", size: int = -1,
+    ) -> dict[str, Any] | None:
+        """Take one stage's weights for outer step `n`. Cheap, and under the lock.
+
+        Returns an answer when there is nothing more to do, or `None` when the
+        caller should try to close the step - which is expensive and must not
+        happen here. See `accept_sync`.
 
         Stored with `kind='sync'` and the outer step in `step`, so a stage that
         uploads twice for the same step replaces itself rather than appearing
@@ -1723,9 +1728,9 @@ class JobQueue:
         now = at if at is not None else time.time()
         self.store.put_adapter(
             job.job_id, node_id, blob, tensors=0, rank=0, alpha=0, targets="",
-            at=now, step=outer_step, kind="sync",
+            at=now, step=outer_step, kind="sync", path=path, size=size,
         )
-        return self._close_outer_step(job, outer_step, now)
+        return None
 
     @guarded
     def sync_step(self, job: Job) -> int:
@@ -1786,10 +1791,16 @@ class JobQueue:
         return {n: b for n, b in blobs.items() if steps.get(n) == outer_step}
 
     @guarded
-    def _close_outer_step(
+    def _sync_inputs(
         self, job: Job, outer_step: int, now: float
-    ) -> dict[str, Any]:
-        """Apply the DiLoCo update if every group has arrived, or say who is late."""
+    ) -> tuple[dict[str, Any] | None, dict[int, list[bytes]], dict[int, list[str]], Any]:
+        """Everything the DiLoCo update needs, gathered under the lock.
+
+        Returns `(answer, complete, late, prior)`. A non-None `answer` means
+        there is nothing to average and it is the reply. Otherwise the caller
+        does the arithmetic **with the lock released** - see `accept_sync` for
+        why that is not a style preference.
+        """
         assert self.store is not None
         have = self._sync_arrivals(job, outer_step)
         by_group = self.groups(job)
@@ -1805,7 +1816,7 @@ class JobQueue:
             return {
                 "accepted": True, "outer_step": outer_step, "closed": False,
                 "waiting_for": late,
-            }
+            }, {}, late, None
         if not complete:
             # Every group is incomplete and the deadline has gone. Nothing can be
             # averaged, so the step stays open rather than being closed on
@@ -1815,18 +1826,19 @@ class JobQueue:
             return {
                 "accepted": True, "outer_step": outer_step, "closed": False,
                 "waiting_for": late,
-            }
+            }, {}, late, None
 
-        state = self.store.get_sync(job.job_id)
-        if state is None:
-            weights, momentum = diloco.seed(complete), b""
-            drift = 0.0
-        else:
-            update, momentum = diloco.apply(
-                state["weights"], state["momentum"], complete
-            )
-            weights, drift = update.blob, update.drift
+        return None, complete, late, self.store.get_sync(job.job_id)
 
+    @guarded
+    def _commit_outer_step(
+        self, job: Job, outer_step: int, now: float, *,
+        weights: bytes, momentum: bytes, drift: float,
+        complete: dict[int, list[bytes]], late: dict[int, list[str]],
+    ) -> dict[str, Any]:
+        """Store the averaged weights and say what closed. Cheap, and locked."""
+        assert self.store is not None
+        by_group = self.groups(job)
         self.store.put_sync(
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
@@ -2188,6 +2200,56 @@ def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]
     """
     with registry.lock:
         return _assignments_for_plan(job, registry)
+
+
+def accept_sync(
+    queue: JobQueue, job: Job, node_id: str, blob: bytes, outer_step: int,
+    at: float | None = None, path: str = "", size: int = -1,
+) -> dict[str, Any]:
+    """Take one stage's weights for an outer step, and close the step if it can.
+
+    **A module-level function, and that is the whole point.** Every method on
+    `JobQueue` holds one shared RLock, which is what `test_every_public_method_
+    of_the_shared_state_takes_the_lock` exists to enforce - and averaging is far
+    too slow to hold it through. Measured on a 33.4M-parameter model, three
+    groups, bf16: **13.7 seconds** of pure-Python arithmetic. It is linear in
+    parameters, so 135M is about a minute and 1B is several.
+
+    While that lock is held nothing else moves: no heartbeat, no progress
+    report, no assignment poll, no dispatcher tick. On the live three-GPU run
+    the fourth outer step took long enough that every worker's heartbeat timed
+    out, the registry saw three stale machines, recovery re-planned, and the
+    re-plan asked for dispatchable peers in the window when there were none. A
+    healthy job with three stages training at step 59 was rejected by its own
+    coordinator, and the heartbeats were back to 200 OK a second later.
+
+    So the shard is stored under the lock, the arithmetic runs with it released,
+    and the result is committed under it again. Both locked halves are O(1) in
+    the model size.
+
+    Two uploads can race into the averaging and both compute it. That is wasted
+    work and not a wrong answer: they read the same inputs, `diloco.apply` is a
+    pure function of them, and `put_sync` writes one row either way.
+    """
+    answer = queue._sync_store(job, node_id, blob, outer_step, at, path, size)
+    if answer is not None:
+        return answer
+    now = at if at is not None else time.time()
+    answer, complete, late, prior = queue._sync_inputs(job, outer_step, now)
+    if answer is not None:
+        return answer
+
+    # No lock held from here to `_commit_outer_step`.
+    if prior is None:
+        weights, momentum, drift = diloco.seed(complete), b"", 0.0
+    else:
+        update, momentum = diloco.apply(prior["weights"], prior["momentum"], complete)
+        weights, drift = update.blob, update.drift
+
+    return queue._commit_outer_step(
+        job, outer_step, now, weights=weights, momentum=momentum, drift=drift,
+        complete=complete, late=late,
+    )
 
 
 def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]:

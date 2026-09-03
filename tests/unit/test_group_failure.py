@@ -24,7 +24,12 @@ import pytest
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
-from daemon.scheduler.jobs import DEFAULT_SYNC_EVERY, JobQueue, JobState
+from daemon.scheduler.jobs import (
+    DEFAULT_SYNC_EVERY,
+    JobQueue,
+    JobState,
+    accept_sync,
+)
 from daemon.scheduler.topology import ModelProfile
 from daemon.store.sqlite import Store
 
@@ -139,9 +144,75 @@ def running(tmp_path):
                 for g in job.plan.groups if g.group_id == group_id
                 for s in g.stages if s.node_id == node
             )
-            q.sync_upload(job, node, adapter_bytes(range(*span)), 0, at=1.0)
+            accept_sync(q, job, node, adapter_bytes(range(*span)), 0, at=1.0)
     assert q.sync_step(job) == 1, "the fixture needs one completed outer step"
     return Dispatcher(reg, q), q, job, reg, everyone, store
+
+
+def test_averaging_happens_with_the_orchestrator_lock_released(running, monkeypatch):
+    """The barrier must not freeze the pool while it does its arithmetic.
+
+    Every method on `JobQueue` holds one shared RLock. Averaging is far too slow
+    to hold it through: 13.7 s measured on a 33.4M-parameter model across three
+    groups in bf16, and it is linear in parameters - about a minute at 135M,
+    several at 1B. Nothing else moves meanwhile: no heartbeat, no progress
+    report, no assignment poll, no dispatcher tick.
+
+    On the live three-GPU run the fourth outer step held it long enough that
+    every worker's heartbeat timed out, the phi-accrual detector marked all
+    three unhealthy at once, recovery re-planned, and the re-plan found no
+    dispatchable peers. A job whose three stages were training at step 59 was
+    rejected by its own coordinator, and the heartbeats were 200 OK a second
+    later.
+
+    Asserted as a shape rather than a duration: another thread can take the lock
+    at the moment the arithmetic runs. `acquire(blocking=False)` on the calling
+    thread cannot answer this - an RLock is reentrant - so the probe is a thread.
+    """
+    import threading
+
+    from daemon.models import diloco as diloco_mod
+
+    _d, q, job, _reg, _everyone, _store = running
+    free_during: list[bool] = []
+    real = diloco_mod.apply
+
+    def probe(*args, **kwargs):
+        box: list[bool] = []
+
+        def take() -> None:
+            # Acquired and released in the same thread: an RLock belongs to
+            # whoever took it, and releasing from another raises.
+            got = q.lock.acquire(timeout=0.5)
+            box.append(got)
+            if got:
+                q.lock.release()
+
+        t = threading.Thread(target=take)
+        t.start()
+        t.join()
+        free_during.append(bool(box and box[0]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(diloco_mod, "apply", probe)
+
+    # The second outer step: the first was seeded by the fixture, so this one
+    # goes through `apply` rather than `seed`.
+    for group_id, nodes in q.groups(job).items():
+        for node in nodes:
+            span = next(
+                (s.layer_start, s.layer_end)
+                for g in job.plan.groups if g.group_id == group_id
+                for s in g.stages if s.node_id == node
+            )
+            accept_sync(q, job, node, adapter_bytes(range(*span)), 1, at=2.0)
+
+    assert free_during, "the outer step never closed, so nothing was measured"
+    assert all(free_during), (
+        "the orchestrator lock was held while averaging; every heartbeat, "
+        "progress report and assignment poll blocks behind it"
+    )
+    assert q.sync_step(job) == 2
 
 
 def group_nodes(q, job):

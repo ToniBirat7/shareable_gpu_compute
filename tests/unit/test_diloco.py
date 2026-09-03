@@ -513,3 +513,4 @@ def test_averaging_moves_every_group_toward_the_others():
     globally = next(iter(values_of(start).values()))[0]
     assert abs(globally - a) < abs(b - a)
     assert abs(globally - b) < abs(b - a)
+

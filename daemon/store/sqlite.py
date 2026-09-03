@@ -157,7 +157,14 @@ CREATE TABLE IF NOT EXISTS credits (
 CREATE TABLE IF NOT EXISTS adapters (
     job_id    TEXT NOT NULL,
     node_id   TEXT NOT NULL,
+    -- Empty for every shard written since the bytes moved to disk. Kept, and
+    -- kept NOT NULL, because a row written before that still holds its shard
+    -- here and must go on being readable - `_migrate` only ever adds columns.
     blob      BLOB NOT NULL,
+    -- Where the shard actually is. A full-weight shard is hundreds of megabytes
+    -- and SQLite materialises a BLOB in memory to hand it back, so the bytes
+    -- were paid for on every read as well as on arrival.
+    path      TEXT NOT NULL DEFAULT '',
     tensors   INTEGER NOT NULL DEFAULT 0,
     bytes     INTEGER NOT NULL DEFAULT 0,
     rank      INTEGER NOT NULL DEFAULT 0,
@@ -388,6 +395,7 @@ class Store:
         ("jobs", "corpus_seed", "INTEGER NOT NULL DEFAULT 0"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
+        ("adapters", "path", "TEXT NOT NULL DEFAULT ''"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
     )
 
@@ -609,31 +617,72 @@ class Store:
     # ───────────────────────── adapters ─────────────────────────
 
     def put_adapter(
-        self, job_id: str, node_id: str, blob: bytes, *,
+        self, job_id: str, node_id: str, blob: bytes = b"", *,
         tensors: int, rank: int, alpha: int, targets: str, at: float, step: int = -1,
-        kind: str = "adapter",
+        kind: str = "adapter", path: str = "", size: int = -1,
     ) -> None:
+        """Record one stage's shard. Pass `path` for one already on disk.
+
+        `blob` remains for a caller that genuinely has the bytes - the tests, and
+        anything small. The upload endpoints stream to a file and pass `path`,
+        so nothing the size of a model ever enters the database.
+        """
+        n = size if size >= 0 else len(blob)
         log.info(
             "shard stored", job_id=job_id, node_id=node_id, kind=kind,
-            bytes=len(blob), tensors=tensors, rank=rank, step=step,
+            bytes=n, tensors=tensors, rank=rank, step=step, on_disk=bool(path),
         )
         with self._lock:
             self._db.execute(
-                "INSERT OR REPLACE INTO adapters (job_id, node_id, blob, tensors, "
+                "INSERT OR REPLACE INTO adapters (job_id, node_id, blob, path, tensors, "
                 "bytes, rank, alpha, targets, step, kind, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (job_id, node_id, blob, tensors, len(blob), rank, alpha, targets,
-                 step, kind, at),
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (job_id, node_id, b"" if path else blob, path, tensors, n, rank,
+                 alpha, targets, step, kind, at),
             )
             self._db.commit()
 
-    def adapter_shards(self, job_id: str, kind: str = "adapter") -> dict[str, bytes]:
+    def adapter_paths(self, job_id: str, kind: str = "adapter") -> dict[str, str]:
+        """Where each stage's shard is, for the shards that are on disk."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT node_id, blob FROM adapters WHERE job_id = ? AND kind = ?",
+                "SELECT node_id, path FROM adapters WHERE job_id = ? AND kind = ? "
+                "AND path != ''",
                 (job_id, kind),
             ).fetchall()
-        return {r["node_id"]: bytes(r["blob"]) for r in rows}
+        return {r["node_id"]: r["path"] for r in rows}
+
+    def adapter_shards(self, job_id: str, kind: str = "adapter") -> dict[str, bytes]:
+        """The shard bytes, read from wherever they are.
+
+        Still returns bytes: the merge and the DiLoCo average both parse whole
+        files today, so handing them paths would only move the same allocation.
+        What this does buy is that the database is no longer the place the bytes
+        live, which is what made it grow to 1.65 GB over five aborted jobs and
+        what made every read a second copy.
+        """
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT node_id, blob, path FROM adapters WHERE job_id = ? AND kind = ?",
+                (job_id, kind),
+            ).fetchall()
+        out: dict[str, bytes] = {}
+        for r in rows:
+            if r["path"]:
+                try:
+                    out[r["node_id"]] = Path(r["path"]).read_bytes()
+                except OSError as exc:
+                    # The row says a shard is there and it is not. Skipping it
+                    # rather than raising keeps the other stages' work usable,
+                    # and `merge` refuses a set with a hole in it anyway - with
+                    # a message about the missing layers, which is the useful one.
+                    log.warning(
+                        "shard missing on disk", job_id=job_id,
+                        node_id=r["node_id"], path=r["path"], why=str(exc),
+                    )
+                continue
+            out[r["node_id"]] = bytes(r["blob"])
+        return out
 
     def adapter_meta(self, job_id: str, kind: str = "adapter") -> list[dict[str, Any]]:
         """Everything about the shards except the bytes, which are large."""
