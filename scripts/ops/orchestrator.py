@@ -87,6 +87,18 @@ def create_app(db_path: str | None = DEFAULT_DB) -> FastAPI:
     return app
 
 
+# How long an idle keep-alive connection is held open, in seconds.
+#
+# uvicorn's own default, written down rather than inherited, because a worker's
+# HTTP client has to keep its connection pool *below* this number and something
+# has to state it. reqwest holds a pooled connection for 90 s by default, so
+# every request made more than KEEPALIVE_S after the previous one was handed a
+# socket this server had already closed and failed as "error sending request for
+# url" - which reads like a dead network on a network that is idle and fine.
+# `worker/src/client.rs`'s POOL_IDLE_TIMEOUT is checked against this value by a
+# test there, so raising it here cannot silently break the pairing.
+KEEPALIVE_S = 5
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--host", default="127.0.0.1")
@@ -102,7 +114,10 @@ def main() -> int:
     configure(level=args.log_level, fmt=args.log_format, file=args.log_file)
     print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
     print(f"  jobs and credits: {args.db}", flush=True)
-    uvicorn.run(create_app(args.db), host=args.host, port=args.port, log_level="info")
+    uvicorn.run(
+        create_app(args.db), host=args.host, port=args.port, log_level="info",
+        timeout_keep_alive=KEEPALIVE_S,
+    )
     return 0
 
 

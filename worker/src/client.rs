@@ -452,10 +452,33 @@ pub struct Client {
     http: reqwest::blocking::Client,
 }
 
+/// How long a pooled connection may sit idle before this client drops it.
+///
+/// **Must stay below the orchestrator's keep-alive.** uvicorn closes an idle
+/// keep-alive connection after `timeout_keep_alive` seconds; reqwest's default
+/// is to keep one for **90**. So every request made more than that many seconds
+/// after the last one was handed a socket the server had already closed, and
+/// reqwest reported it as `error sending request for url` - a message that reads
+/// like the network is down when the network is idle and fine.
+///
+/// Measured against the live orchestrator from node-a, one connection, varying
+/// the idle gap: 0 s -> 200, 3 s -> 200, **8 s -> RemoteDisconnected**, and the
+/// next request on a fresh connection -> 200. The assignment poll interval is
+/// longer than the keep-alive, so it failed essentially every time.
+///
+/// It only became fatal with more than one group: a missed poll is a missed
+/// heartbeat, phi-accrual calls the machine dead, recovery re-plans, and
+/// `recovery found nothing left that can hold the job` rejects a job whose
+/// stages are all healthy and training. Four multi-group runs died this way,
+/// each with the surviving group holding at the barrier.
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+
 impl Client {
     pub fn new(base: &str, node_id: &str, tier: u8, data_port: u16) -> Result<Self, String> {
         let http = reqwest::blocking::Client::builder()
             .timeout(HTTP_TIMEOUT)
+            // Below the orchestrator's keep-alive, or every slow request fails.
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .build()
             .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
         Ok(Self {
@@ -888,5 +911,36 @@ impl Client {
                 Err(e) => warn!("  heartbeat: {e}"),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::POOL_IDLE_TIMEOUT;
+
+    #[test]
+    fn the_connection_pool_lets_go_before_the_orchestrator_does() {
+        // Read from the orchestrator rather than restated here: the whole bug
+        // was that the two numbers lived in different languages and neither
+        // mentioned the other, so reqwest's 90 s default sat opposite uvicorn's
+        // 5 s and every request slower than five seconds - which is every
+        // assignment poll - was handed an already-closed socket.
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../scripts/ops/orchestrator.py"),
+        )
+        .expect("orchestrator.py");
+        let keepalive: u64 = src
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("KEEPALIVE_S = "))
+            .and_then(|v| v.trim().parse().ok())
+            .expect("orchestrator.py no longer states KEEPALIVE_S");
+        assert!(
+            POOL_IDLE_TIMEOUT.as_secs() < keepalive,
+            "a pooled connection held for {}s outlives the orchestrator's {}s \
+             keep-alive; every request slower than that is handed a closed socket",
+            POOL_IDLE_TIMEOUT.as_secs(),
+            keepalive,
+        );
     }
 }

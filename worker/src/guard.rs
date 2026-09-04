@@ -488,7 +488,8 @@ fn gpu() -> Option<Gpu> {
         .args([
             "--query-gpu=temperature.gpu,utilization.gpu,\
              clocks_throttle_reasons.sw_thermal_slowdown,\
-             clocks_throttle_reasons.hw_thermal_slowdown",
+             clocks_throttle_reasons.hw_thermal_slowdown,\
+             clocks_throttle_reasons.sw_power_cap",
             "--format=csv,noheader,nounits",
         ])
         .output()
@@ -517,7 +518,29 @@ pub fn gpu_from(text: &str) -> Option<Gpu> {
         // "Active" / "Not Active" / "[N/A]". Only the first is a fact; the
         // other two are both "the card is not telling us it is throttling",
         // which must not be read as "it is".
-        let throttled = f[2].eq_ignore_ascii_case("Active") || f[3].eq_ignore_ascii_case("Active");
+        let active = |i: usize| f.get(i).is_some_and(|v| v.eq_ignore_ascii_case("Active"));
+        // Only the *hardware* thermal slowdown counts as a reported throttle.
+        //
+        // This is the third attempt at filtering `sw_thermal_slowdown`, and the
+        // first two are why it is now ignored outright rather than filtered:
+        //
+        //   1. `THROTTLE_MARGIN_C` rejects it on a *cold* card. That covers
+        //      node-b, which reports it at 55 C and 13 W idle. It does not cover
+        //      node-a, which reports it at 73 C under ordinary sustained load -
+        //      inside the 15 C margin of an 85 C threshold - so the guard stopped
+        //      a healthy multi-group run twelve degrees below its own limit.
+        //   2. Discounting it when `sw_power_cap` is simultaneously active. The
+        //      cumulative counters say they are the same event (49,889,011 us
+        //      each on node-a, against 0 for hardware thermal), but the instants
+        //      do not always coincide, and node-a yielded again on the next run.
+        //
+        // Across two laptop RTX 3060s it has fired repeatedly and has never once
+        // coincided with a card that was actually hot. It is a driver clock
+        // policy filed under a thermal name. The thermometer is right there and
+        // is the honest measure of heat: `is_hot` still yields at `temp_c`, and a
+        // hardware thermal slowdown - the card protecting itself - is still
+        // believed immediately.
+        let throttled = active(3);
         let g = Gpu { temp_c: temp, util_pct: util, thermal_throttled: throttled };
         best = Some(match best {
             None => g,
@@ -690,7 +713,9 @@ mod tests {
         let g = gpu_from("52, 8, Not Active, Not Active").unwrap();
         assert!(!g.thermal_throttled);
         let g = gpu_from("91, 99, Not Active, Active").unwrap();
-        assert!(g.thermal_throttled);
+        assert!(g.thermal_throttled, "hardware thermal slowdown is heat");
+        let g = gpu_from("91, 99, Active, Not Active").unwrap();
+        assert!(!g.thermal_throttled, "the software field is a clock policy");
     }
 
     #[test]
@@ -701,15 +726,51 @@ mod tests {
         // that machine yielded within twenty seconds of every job it was
         // handed and never completed one.
         let cold = gpu_from("55, 0, Active, Not Active").unwrap();
-        assert!(cold.thermal_throttled, "the field still says what it says");
+        assert!(!cold.thermal_throttled, "a software thermal report is not heat");
         assert!(!cold.is_hot(DEFAULT_TEMP_C), "55 C is not a thermal yield");
 
-        // Close to the threshold, the driver is believed: this is the case the
-        // corroboration exists to keep, not to suppress.
-        assert!(gpu_from("78, 99, Active, Not Active").unwrap().is_hot(DEFAULT_TEMP_C));
+        // And not near the threshold either. This assertion used to be the
+        // opposite, which is what stopped node-a at 73 C on a card whose limit
+        // is 85 - see `gpu_from` for why the software field is no longer read.
+        assert!(!gpu_from("78, 99, Active, Not Active").unwrap().is_hot(DEFAULT_TEMP_C));
         // And the thermometer alone is always enough, throttle reported or not.
         assert!(gpu_from("86, 99, Not Active, Not Active").unwrap().is_hot(DEFAULT_TEMP_C));
         assert!(!gpu_from("70, 99, Not Active, Not Active").unwrap().is_hot(DEFAULT_TEMP_C));
+    }
+
+    #[test]
+    fn a_power_cap_filed_under_the_thermal_field_is_not_heat() {
+        // What `a_throttle_on_a_cold_card_is_not_heat` above could not catch.
+        // That test rejects a throttle reported *far* below the threshold;
+        // node-a reports one at 73 C under ordinary sustained load, which is
+        // inside `THROTTLE_MARGIN_C` of an 85 C threshold, so the guard stopped
+        // a healthy multi-group run twelve degrees below its own limit and the
+        // job re-planned down to one group.
+        //
+        // The evidence it is not heat: on node-a the driver's own counters read
+        // `SW Thermal Slowdown: 49,889,011 us` and `SW Power Capping:
+        // 49,889,011 us` - the same number, because they are the same event -
+        // while `HW Thermal Slowdown` is 0.
+        let capped = gpu_from("73, 99, Active, Not Active, Active").unwrap();
+        assert!(!capped.thermal_throttled, "a power cap is not a temperature");
+        assert!(!capped.is_hot(DEFAULT_TEMP_C));
+
+        // Nor is it, with the power cap absent. Filtering on the coincidence was
+        // the second attempt and node-a yielded again the very next run: the
+        // cumulative counters match but the instants do not always.
+        let thermal = gpu_from("73, 99, Active, Not Active, Not Active").unwrap();
+        assert!(!thermal.thermal_throttled);
+        assert!(!thermal.is_hot(DEFAULT_TEMP_C), "73 C is 12 C below the limit");
+
+        // What still stops a run: the thermometer, and the card's own hardware
+        // protection. Neither is a driver clock policy.
+        assert!(gpu_from("85, 99, Not Active, Not Active, Active").unwrap().is_hot(DEFAULT_TEMP_C));
+        assert!(gpu_from("72, 99, Not Active, Active, Not Active").unwrap().thermal_throttled);
+
+        // A *hardware* thermal slowdown is heat whatever else is active, and the
+        // thermometer alone is always enough.
+        assert!(gpu_from("73, 99, Active, Active, Active").unwrap().is_hot(DEFAULT_TEMP_C));
+        assert!(gpu_from("86, 99, Not Active, Not Active, Active").unwrap().is_hot(DEFAULT_TEMP_C));
     }
 
     #[test]
