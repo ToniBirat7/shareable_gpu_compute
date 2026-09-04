@@ -325,6 +325,28 @@ class Dispatcher:
             return
 
         gone = sorted(set(job.progress.stages) & self._seen_live - live)
+        # Not while an outer step is open. The same reasoning the stall clock
+        # already uses: during a barrier the orchestrator is deliberately busy -
+        # it is streaming a shard per group in and a slice per stage back out,
+        # 2.9 GB at 360M across two groups - and a heartbeat it was too busy to
+        # service is not evidence that the machine sending it died.
+        #
+        # Measured: both groups reached step 149, the step closed correctly
+        # (outer 1, drift 0), and node-a was dropped *during the averaging*. It
+        # came back for its averaged slice and got `409 node-a is not a stage of
+        # job ...`, because by then the re-plan had removed it. The sync had
+        # worked; the pool tore itself down afterwards.
+        #
+        # A machine that really did die during a barrier is still caught, by the
+        # stall clock below - which allows `start_within_s` while a barrier is
+        # open, the same budget the trainer's own `--sync-timeout` uses before it
+        # gives up and trains on.
+        if gone and self.queue.sync_open(job):
+            log.info(
+                "not condemning a machine while the outer step is open",
+                job_id=job.job_id, quiet=gone,
+            )
+            gone = []
         if gone:
             why = f"{', '.join(gone)} stopped answering"
             if self._recover_groups(job, t, report, why, set(gone)):

@@ -1169,6 +1169,16 @@ fn agent() -> Result<(), String> {
             // On the edge, not on the next 30 s beat. A yield is only worth
             // more than a silent departure if it arrives before the departure.
             move |v| {
+                // Say which signal, and say it here. The verdict used to reach
+                // the orchestrator over the heartbeat and be logged nowhere, so
+                // a machine that yielded read as `yielded` on the dashboard and
+                // as nothing at all in its own log - and a job dropped for it
+                // was unattributable after the fact. Cost an afternoon.
+                if v.yielded {
+                    warn!("  guard yielded: {}", v.reason);
+                } else {
+                    println!("  guard released: back in the pool");
+                }
                 if let Err(e) = announcer.heartbeat(Some(v)) {
                     warn!("  could not report the yield: {e}");
                 }

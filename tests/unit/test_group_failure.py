@@ -487,3 +487,45 @@ def test_the_global_weights_are_what_a_recovering_group_is_given(running):
     blob, step = q.resume_checkpoint(job, "adapter")
     assert step == q.sync_step(job) * job.sync_every
     assert blob == bytes(store.get_sync(job.job_id)["weights"])
+
+
+def test_a_machine_is_not_condemned_while_the_outer_step_is_open(running, monkeypatch):
+    """The last way a healthy two-group run tore itself down.
+
+    Both groups reached step 149, the barrier closed correctly - outer step 1,
+    drift 0, which is right for a first step that seeds from the mean - and
+    node-a was dropped *during the averaging*. It came back for its averaged
+    slice and got `409 node-a is not a stage of job ...`, because the re-plan had
+    already removed it. The sync had worked; the pool tore itself down after it.
+
+    During a barrier the orchestrator is deliberately busy - a shard per group in
+    and a slice per stage back out, 2.9 GB at 360M across two groups - so a
+    heartbeat it was too busy to service is not evidence the sender died. The
+    stall clock already reasons this way about silence; this is the same rule for
+    liveness. A machine that really did die is still caught by that stall clock,
+    which allows the full `start_within_s` while a barrier is open.
+    """
+    d, q, job, reg, ids, _ = running
+    before = group_nodes(q, job)
+    lost = sorted(before[sorted(before)[0]])[0]
+
+    # The machine stops heartbeating, so the detector drops it from the pool.
+    reg.drop(lost)
+
+    monkeypatch.setattr(type(q), "sync_open", lambda self, job: True)
+    report = d.tick(now=400.0)
+    assert job.job_id not in [j for j, _ in report.recovered], (
+        "a machine was condemned while the outer step was open"
+    )
+    assert group_nodes(q, job) == before, "the plan changed mid-barrier"
+
+    # And the gate is specific to the barrier: with no step open, the same
+    # missing machine is acted on as before. `_seen_live` is restored because
+    # the tick above consumed it - only a machine this dispatcher has watched
+    # answer can be said to have stopped answering.
+    monkeypatch.setattr(type(q), "sync_open", lambda self, job: False)
+    d._seen_live |= set(job.progress.stages)
+    report = d.tick(now=410.0)
+    assert job.job_id in [j for j, _ in report.recovered], (
+        "a genuinely absent machine must still be caught"
+    )
