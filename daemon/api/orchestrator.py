@@ -279,6 +279,17 @@ class SubmitBody(BaseModel):
     # loaded a model, and the answer is the same either way.
     init: Literal["pretrained", "random"] = "pretrained"
     optimizer: Literal["adamw", "adamw8bit"] = "adamw"
+    # Steps between DiLoCo outer syncs. Zero means "let the planner decide", which
+    # is `DEFAULT_SYNC_EVERY` once there is a second group to average against.
+    #
+    # Submittable because 20 is only right for a small model. An outer step moves
+    # one shard per group each way, so at 360M in bfloat16 and two groups it is
+    # 2.9 GB, and a 2000-step run at 20 costs **290 GB** over the wire against 43
+    # minutes of compute - network-bound by a factor of four. DiLoCo's whole claim
+    # is that the sync is rare; the reference work uses hundreds of steps, not
+    # twenty. Left at 20 by default because that is right for the models the
+    # default was measured on, and wrong silently is what this field prevents.
+    sync_every: int = Field(0, ge=0)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -642,6 +653,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         mode=body.mode,
         init=body.init,
         optimizer=body.optimizer,
+        sync_every=body.sync_every,
     )
     try:
         _jobs.plan(job)

@@ -53,6 +53,11 @@ and says which to read for which question. Not duplicated here so the two cannot
 - **A new directory under `$DSCP_HOME/runtime/` starting with `.` is invisible to the worker.**
   That is deliberate - `provision` stages at `.staging-<pid>` and `.staging-` sorts before `py312` -
   so a runtime placed by hand must not be dot-prefixed.
+- **A job's `model_name` is used verbatim as a path** under `models/`. Submitting
+  `HuggingFaceTB/SmolLM2-360M` makes the worker look in `models/HuggingFaceTB/SmolLM2-360M`;
+  the directories are named by basename. Submit `SmolLM2-360M`.
+- `worker/.cargo/config.toml` hardcodes `target-dir` to node-a's external drive. When that drive
+  is absent, nothing cargo does works until `CARGO_TARGET_DIR` is exported - `verify.sh` included.
 - CI was removed Aug 2026. Verification is local only.
 - `ruff format --check` fails under ruff >= 0.16: code was formatted with 0.4.4 (pinned in
   `.pre-commit-config.yaml`) while `pyproject.toml` leaves `ruff>=0.4.4` unpinned.
@@ -79,6 +84,24 @@ going from `G=2` to `G=3`; `order`, `shard` and `split_holdout` are superseded a
 
 Held-out windows are chosen by **window id**, not contents, so every group evaluates on the same
 ones. A content hash also cannot split a repeated document, and repetition is what a corpus has.
+
+## Building a corpus (D21 step 1)
+
+`prepare()` writes the corpus **streaming** - measured 2.4 MB peak for 4M tokens and 2.4 MB for
+100M, against the 33.9 bytes/token the old build path held. It runs on the worker, so the build
+cost was the ceiling on how much data a run could have, not the disk.
+
+`cache_key` hashes the tokeniser's **`get_vocab()`**, not its `name_or_path`. That is what makes
+the name portable: **build a corpus once with `scripts/ops/ingest.py` and copy the `.bin` into
+another node's `datasets/corpora/`, and it is a cache hit there.** Neither GPU node has the
+`datasets` package, so that copy is how a streamed Hugging Face corpus reaches them at all.
+`BUILD` is in the key; bump it when the bytes change for unchanged inputs.
+
+A corpus is keyed by `seq_len + 1`, so one built for `seq_len: 1024` is not reused at 2048.
+
+`pack` **tiles** (`ids[:width]`, `ids[width:]`); windows overlap by one only when they are *read*.
+Flattening pack's output with `[:stride]` discarded one token in every `width`, which is what
+`BUILD = 2` marks.
 
 ## Full-weight training (D21 step 2)
 `--mode pretrain` trains the stage's own blocks instead of adapters over a frozen base;

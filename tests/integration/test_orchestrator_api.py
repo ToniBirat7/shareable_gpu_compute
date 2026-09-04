@@ -396,6 +396,26 @@ async def test_the_outer_sync_interval_reaches_the_worker(client):
     assert a["sync_every"] > 0
 
 
+async def test_a_submitted_sync_interval_is_used_instead_of_the_default(client):
+    """The default is 20, and 20 is only right for a small model. An outer step
+    moves one shard per group each way, so at 360M in bfloat16 across two groups
+    it is 2.9 GB - a 2000-step run costs 290 GB over the wire against 43 minutes
+    of compute. DiLoCo's claim is that the sync is rare; twenty steps is not
+    rare. `JobQueue.submit` has always taken this and the API never passed it,
+    so the barrier was fixed at a number nobody could change."""
+    ids = [f"sy{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    body = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "sync_every": 200,
+    })).json()
+    assert len(body["plan"]["assignments"]) > 1, body["plan"]
+    a = (await client.get("/api/v1/workers/sy0/assignment")).json()
+    assert a["sync_every"] == 200, "the planner overwrote what the job asked for"
+
+
 async def test_an_ordinary_job_still_says_it_adapts_a_frozen_base(client):
     """The defaults are what every job did before D21, so a worker one release
     behind reads the behaviour it always had rather than nothing at all."""
