@@ -130,6 +130,17 @@ def running(tmp_path):
                 reg.record_link(a, b, 25.0)
     beat(reg, everyone, upto=420.0, start=300.0)
 
+    # A worker reports the VRAM free *while it trains*, so a machine holding a
+    # stage of this job reports what is left over. Leaving every peer at its idle
+    # figure makes a re-plan look as though the pool has room it does not have,
+    # and it hid the opposite bug in production: re-planning a running job asked
+    # whether it would fit alongside itself and was told no.
+    held = {s.node_id: s.bytes_required for g in job.plan.groups for s in g.stages}
+    for node, taken in held.items():
+        report = reg.report(node)
+        assert report is not None
+        reg.heartbeat(node, vram_free_gb=report.vram_free_gb - taken / 1e9, at=420.0)
+
     # Every stage reports and then contributes to outer step 0, so the job is
     # RUNNING and there are global weights to recover onto.
     for node in list(job.progress.stages):

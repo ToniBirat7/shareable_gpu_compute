@@ -203,6 +203,17 @@ def running(spare: int = 1, checkpoint_at: int | None = 40, now: float = 300.0):
     q = JobQueue(reg, Store())
     job = q.plan(q.submit("m", model()), now=now)
     nodes = sorted(job.progress.stages)
+    # A worker reports the VRAM that is free *while it trains*, so a machine
+    # holding a stage of this job reports what is left over. The fixture used to
+    # leave every peer at its idle 8 GB whatever it was running, which made a
+    # re-plan look as though the pool had room it did not have - and hid the
+    # opposite bug in production, where re-planning a running job asked whether
+    # it would fit alongside itself and was told no.
+    held = {s.node_id: s.bytes_required for g in job.plan.groups for s in g.stages}
+    for n in nodes:
+        report = reg.report(n)
+        assert report is not None
+        reg.heartbeat(n, vram_free_gb=report.vram_free_gb - held[n] / GB, at=now)
     for n in nodes:
         q.record_progress(job, n, [{"event": "step", "step": 10}], at=now)
     if checkpoint_at is not None:
@@ -593,3 +604,80 @@ def test_a_loop_that_is_not_getting_round_is_wedged_and_a_stopped_one_is_not():
     finally:
         d.stop()
     assert d.is_wedged() is False
+
+
+def test_a_running_job_is_replanned_against_the_memory_it_is_itself_using():
+    """Recovery used to be impossible on the machines already running the job.
+
+    `vram_free_gb` is what a worker reports *while it trains*, so a machine
+    holding a stage offers what is left over. Re-planning against that asks
+    whether the job would fit alongside itself. On the live pool the answer was
+    `stage 1 on node-a needs 2.27 GB but only 1.80 GB is usable` - on the machine
+    that was at that moment running stage 1 - so a healthy two-group run was
+    rejected instead of re-planned, and the node it had cut then got 409 on every
+    sync fetch while both stages went on training.
+
+    The re-plan tears the current stages down, so that memory really is released.
+    The credit comes from the plan's own `bytes_required`: the planner gives back
+    exactly what it charged.
+    """
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    holding = [n for n in nodes if n != nodes[0]]
+    # Each survivor is down to what a machine running a 7.2 GB stage has left.
+    for n in holding:
+        report = reg.report(n)
+        assert report is not None
+        assert report.vram_free_gb < 1.0, "the fixture is not modelling the load"
+
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+
+    assert job.state is JobState.PLANNED, job.reason
+    placed = {s.node_id for g in job.plan.groups for s in g.stages}
+    assert placed & set(holding), (
+        "recovery refused every machine that was already running the job"
+    )
+
+
+def test_a_machine_that_yielded_is_given_its_hysteresis_before_being_called_dead():
+    """D18 working is not a failure.
+
+    A yielded worker is not `dispatchable`, so it fell out of the live set and
+    was condemned on the very next tick - an emergency re-plan for a machine that
+    had deliberately stepped aside and would come back on its own. Its guard has
+    to see the signal clear for `RELEASE_HOLD` (60 s) before releasing, so
+    condemning it inside that window races the thing it is waiting for.
+
+    Bounded, though: a guard that never clears has to end the job eventually, and
+    the ordinary stall clock cannot - it is reset by whichever groups are still
+    reporting, so on a G>1 job it never fires while one group runs.
+    """
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    d.tick(now=330.0)                      # everyone answering; they count as seen
+    beat(reg, ids, upto=900.0, start=300.0)
+
+    # The other stages keep training, which is the whole point: one machine
+    # stepping aside must not stop the job. Without this the *stall* clock fires
+    # instead, correctly, and the yield gate is never reached.
+    def keep_reporting(at: float, step: int) -> None:
+        for n in nodes[1:]:
+            q.record_progress(job, n, [{"event": "step", "step": step}], at=at)
+
+    keep_reporting(880.0, 50)
+    reg.set_yielded(nodes[0], True, reason="thermal")
+
+    d.tick(now=900.0)
+    assert job.state is JobState.RUNNING, f"condemned mid-yield: {job.reason}"
+    assert job.restarts == 0
+
+    # Still yielded once the grace is spent, and now it is treated as gone -
+    # the stall clock cannot do this for us, because the surviving stages are
+    # still reporting and keep resetting it.
+    later = 900.0 + d.yield_grace_s + 30.0
+    beat(reg, ids, upto=later + 30.0, start=900.0)
+    keep_reporting(later - 5.0, 60)
+    reg.set_yielded(nodes[0], True, reason="thermal")
+    d.tick(now=later)
+    assert job.restarts > 0 or job.state is not JobState.RUNNING, (
+        "a machine yielded past its grace must be acted on"
+    )

@@ -68,6 +68,20 @@ log = get_logger(__name__)
 # roughly sixty missed reports: far past a Wi-Fi spike, far short of impatience.
 STALL_AFTER_S = 120.0
 
+# How long a machine may sit yielded before the dispatcher treats it as gone.
+#
+# A yield is D18 working, not a failure: the worker stepped aside and will come
+# back on its own. Its `RELEASE_HOLD` is 60 s, and the guard has to see the
+# signal clear for that whole time before releasing, so anything shorter than 60
+# here would condemn a machine that is already on its way back. Twice that gives
+# one full clear-and-release cycle plus room for the heartbeat that reports it.
+#
+# Bounded rather than unbounded, because a guard that never clears - a laptop
+# that stays hot, a card another process took - has to end the job eventually,
+# and the ordinary stall clock cannot: it is reset by whichever groups are still
+# reporting, so on a G>1 job it never fires while one group runs.
+YIELD_GRACE_S = 120.0
+
 # A worker that fetched an assignment and has said nothing since is loading
 # weights. Spike 6 measured a cold `import torch` plus CUDA context at about
 # 55 s from a slow disk, and a larger model is more, so this is generous on
@@ -149,6 +163,7 @@ class Dispatcher:
         *,
         interval_s: float = INTERVAL_S,
         stall_after_s: float = STALL_AFTER_S,
+        yield_grace_s: float = YIELD_GRACE_S,
         start_within_s: float = START_WITHIN_S,
         max_restarts: int = MAX_RESTARTS,
     ):
@@ -161,12 +176,15 @@ class Dispatcher:
         self.lock = registry.lock
         self.interval_s = interval_s
         self.stall_after_s = stall_after_s
+        self.yield_grace_s = yield_grace_s
         self.start_within_s = start_within_s
         self.max_restarts = max_restarts
         # Machines this dispatcher has actually watched answer. A restored job
         # names stages that were alive under the previous process, and absence
         # from a registry that has never seen anyone is not evidence they died.
         self._seen_live: set[str] = set()
+        # node_id -> when it was first seen yielded, cleared when it comes back.
+        self._yielded_since: dict[str, float] = {}
         # What the detector last said about each machine, so a change of opinion
         # is logged once instead of on every pass. D13's middle state exists to
         # be acted on, and until now nothing recorded that it had ever fired.
@@ -218,6 +236,23 @@ class Dispatcher:
         self._note_health(t)
         live = {p.node_id for p in self.registry.dispatchable_peers(t)}
         self._seen_live |= live
+        # A machine that stepped aside under D18 has not died, and the detector
+        # reports that distinctly. Held separately so `_tend_running` can give it
+        # its grace instead of condemning it on the next tick.
+        yielded = {
+            v.report.node_id
+            for v in self.registry.snapshot(t)
+            if v.health is NodeHealth.YIELDED
+        }
+        for node in yielded:
+            self._yielded_since.setdefault(node, t)
+        for node in list(self._yielded_since):
+            if node not in yielded:
+                del self._yielded_since[node]
+        excused = {
+            node for node in yielded
+            if t - self._yielded_since[node] <= self.yield_grace_s
+        }
 
         for job in self.queue.all():
             if job.state in (JobState.REJECTED, JobState.DONE, JobState.FAILED):
@@ -235,7 +270,7 @@ class Dispatcher:
                 continue
 
             if job.state is JobState.RUNNING:
-                self._tend_running(job, live, t, report)
+                self._tend_running(job, live, t, report, excused)
 
         self.ticks += 1
         self.last_tick_at = time.monotonic()
@@ -301,7 +336,8 @@ class Dispatcher:
             report.failed.append((job.job_id, job.reason))
 
     def _tend_running(
-        self, job: Job, live: set[str], t: float, report: DispatchReport
+        self, job: Job, live: set[str], t: float, report: DispatchReport,
+        excused: set[str] | None = None,
     ) -> None:
         # Ask the detector about this job's own machines first. D13 exists to
         # answer "is this node gone", and waiting two minutes for a report that
@@ -355,7 +391,9 @@ class Dispatcher:
                 self._fail(job, report, why)
             return
 
-        gone = sorted(set(job.progress.stages) & self._seen_live - live)
+        gone = sorted(
+            (set(job.progress.stages) & self._seen_live - live) - (excused or set())
+        )
         # Not while an outer step is open. The same reasoning the stall clock
         # already uses: during a barrier the orchestrator is deliberately busy -
         # it is streaming a shard per group in and a slice per stage back out,

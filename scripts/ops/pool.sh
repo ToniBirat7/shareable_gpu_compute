@@ -15,11 +15,23 @@ ANCHOR_HOST=nworks-second
 ANCHOR_ADDR=192.168.10.233
 ORCH="http://$ANCHOR_ADDR:8000"
 
-# name:ssh-host:home:tier
+# name:ssh-host:home:tier:extra-env
+#
+# `extra-env` is per-machine because the guards are about the machine, not the
+# job. node-a is a laptop RTX 3060: on a full-weight run it settles at 85 C
+# drawing 104 W, which is `DEFAULT_TEMP_C` exactly, so D18 yields and the group
+# is dropped mid-run. 89 leaves the card 4 C of working headroom and still stops
+# it well short of the ~93 C at which the hardware protects itself. Its power
+# limit cannot be capped instead - `nvidia-smi -pl` needs root, and the part runs
+# on Dynamic Boost above its own 80 W default anyway.
+#
+# Set here rather than typed at each launch, because a thermal setting that has
+# to be remembered is one that will be forgotten, and forgetting it looks like a
+# machine dying halfway through every multi-group run.
 POOL=(
-  "node-a:-:/run/media/tonibirat/TOSHIBA_EXT/dscp:1"
-  "node-b:biraj-vm-main:\$HOME/dscp:1"
-  "node-c:$ANCHOR_HOST:\$HOME/.dscp:1"
+  "node-a:-:/run/media/tonibirat/TOSHIBA_EXT/dscp:1:DSCP_GUARD_TEMP_C=89"
+  "node-b:biraj-vm-main:\$HOME/dscp:1:"
+  "node-c:$ANCHOR_HOST:\$HOME/.dscp:1:"
 )
 # All three are Tier 1 here, which is a test-bed stand-in for three lab
 # machines. D16 sizes a job against Tier 1 alone, so with one anchor no job
@@ -27,7 +39,7 @@ POOL=(
 
 agents_down() {
   for entry in "${POOL[@]}"; do
-    IFS=: read -r _ host _ _ <<< "$entry"
+    IFS=: read -r _ host _ _ _ <<< "$entry"
     if [ "$host" = "-" ]; then
       pgrep -x dscp-worker | xargs -r kill 2>/dev/null || true
     else
@@ -59,9 +71,9 @@ up)
   echo
   agents_down; sleep 1
   for entry in "${POOL[@]}"; do
-    IFS=: read -r name host home tier <<< "$entry"
-    echo "==> agent $name (tier $tier)"
-    env="DSCP_ORCHESTRATOR=$ORCH DSCP_NODE_ID=$name DSCP_TIER=$tier"
+    IFS=: read -r name host home tier extra <<< "$entry"
+    echo "==> agent $name (tier $tier)${extra:+ [$extra]}"
+    env="DSCP_ORCHESTRATOR=$ORCH DSCP_NODE_ID=$name DSCP_TIER=$tier $extra"
     if [ "$host" = "-" ]; then
       h=$(eval echo "$home")
       env="DSCP_HOME=$h $env DSCP_TRAINER=$h/repo/worker/trainer.py"

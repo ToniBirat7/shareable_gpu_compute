@@ -49,6 +49,7 @@ from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
     TIER_LAB,
     ModelProfile,
+    Peer,
     Plan,
     Stage,
     TopologyError,
@@ -273,6 +274,49 @@ SPIKE_SKIP_STEPS = 200
 # team watching; an unattended pool needs a number, and repeatedly rewinding to
 # the same step is the signature of a problem a rollback cannot fix.
 MAX_ROLLBACKS = 5
+
+
+# Stage states in which the trainer has the model on the card. `assigned` has
+# not started, `done` and `error` have let go.
+HOLDING_STATES = frozenset({"ready", "connected", "running"})
+
+
+def credit_own_footprint(job: Job, peers: list[Peer]) -> list[Peer]:
+    """Give a machine back the VRAM this job is already using on it.
+
+    `vram_free_gb` is what a worker reports *while it trains*, so a machine
+    holding 3 GB of this very job offers what is left. Re-planning against that
+    asks whether the job would fit alongside itself, and the answer is no: on the
+    live pool, recovery of a healthy two-group run was refused with
+    `stage 1 on node-a needs 2.27 GB but only 1.80 GB is usable` - on the machine
+    that was at that moment running stage 1. **Recovery of a running job could
+    never succeed on the machines already running it**, so every attempt ended in
+    a rejection rather than a re-plan, and the node that had been cut then got
+    409 on every sync fetch while both stages went on training.
+
+    Credited from the plan's own `bytes_required` rather than from anything the
+    worker reports: it is the number the solver itself produced for that stage,
+    so the arithmetic is closed - the planner gives back exactly what it charged.
+
+    Only for stages that actually hold the card. A stage still `assigned` has not
+    loaded anything, and crediting it would invent VRAM that was never taken.
+    """
+    if job.plan is None:
+        return peers
+    held: dict[str, int] = {}
+    for group in job.plan.groups:
+        for stage in group.stages:
+            sp = job.progress.stages.get(stage.node_id)
+            if sp is not None and sp.state in HOLDING_STATES:
+                held[stage.node_id] = held.get(stage.node_id, 0) + stage.bytes_required
+    if not held:
+        return peers
+    return [
+        dataclasses.replace(p, vram_free_gb=p.vram_free_gb + held[p.node_id] / 1e9)
+        if p.node_id in held
+        else p
+        for p in peers
+    ]
 
 
 class JobQueue:
@@ -548,7 +592,7 @@ class JobQueue:
         if job.state is JobState.REJECTED:
             return job
 
-        peers = self.registry.dispatchable_peers(now)
+        peers = credit_own_footprint(job, self.registry.dispatchable_peers(now))
         if avoid:
             peers = [p for p in peers if p.node_id not in avoid]
         try:
@@ -582,7 +626,7 @@ class JobQueue:
             # turns a pool that got smaller into a 500.
             try:
                 fallback = solve(
-                    self.registry.tier1_peers(now),
+                    credit_own_footprint(job, self.registry.tier1_peers(now)),
                     self.registry.links(),
                     job.profile,
                     seq_len=job.seq_len,
@@ -1830,7 +1874,7 @@ class JobQueue:
             for node in (s.node_id for s in g.stages)
         }
         candidates = [
-            p for p in self.registry.dispatchable_peers(now)
+            p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
             if p.node_id not in elsewhere and p.node_id not in avoid
         ]
         if not candidates:
