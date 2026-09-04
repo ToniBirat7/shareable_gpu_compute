@@ -227,19 +227,15 @@ weights in memory, which is one model.
 
 ## Measured, unfixed (2026-09-04)
 
-- **A re-plan of a running job sizes against VRAM that excludes the job's own footprint.**
-  `stage 1 on node-a needs 2.27 GB but only 1.80 GB is usable`, on the machine training that very
-  job. So recovery of a healthy running job can never succeed on the machines already running it,
-  and every attempt ends in a rejection rather than a re-plan.
 - **The planner over-estimates a full-weight stage by 60%**: `needs 5.14 GB but only 5.09 GB is
   usable` against a measured 3.222 GB. It misses by 50 MB and plans a 2-stage pipeline, which has
   one group and therefore no DiLoCo. At 360M on this pool **batch 3 plans G=2 x P=1, batch 4 does
-  not.**
+  not**, and nothing says why.
 - A plan deeper than `p_min` blames "pinning 0 layers to the submitter" even when nothing is
   pinned; the real reason is in `last_error` and is discarded.
-- **D18's 85 C default and full-weight training conflict on a laptop.** node-a's 3060 reaches
-  85 C at 104 W and 97-100% util on a 362M run with no throttle reported. The guard is right;
-  `DSCP_GUARD_TEMP_C` is the dial.
+- **The orchestrator is unreachable for 1-2 minutes during every outer step.** Nothing breaks -
+  the stall clock and the liveness check both allow the whole exchange now - but that is why those
+  allowances exist, and it will get worse with more groups.
 
 ## Two numbers in different languages (the 2026-09-04 shape)
 

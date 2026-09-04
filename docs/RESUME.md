@@ -6,30 +6,34 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## One sentence
 
-**A 362M model trained from scratch on 127M tokens of real text, and two data-parallel groups
-completed a DiLoCo outer step at that size** - and getting the second of those to happen cost six
-defects, every one of which fired only with more than one machine and a model big enough for the
-orchestrator to be busy.
+**A 362M model trained from scratch on 127M tokens of real text across two data-parallel groups,
+with three DiLoCo outer steps and no restarts** - and getting there cost nine defects, every one
+of which needed more than one machine and a model big enough for the orchestrator to have real
+work to do.
 
 ## What ran
 
-**Single group, 600 steps, completed.** Job `17709bc742f8`, SmolLM2-360M, `--mode pretrain --init
-random --dtype bfloat16 --optimizer adamw8bit`, seq 1024, batch 3 x 4 micro-batches, on node-c.
+Job `7d4b12ab66ee`, SmolLM2-360M, `--mode pretrain --init random --dtype bfloat16 --optimizer
+adamw8bit`, seq 1024, batch 3 x 4 micro-batches, `recompute block`, 600 steps, `sync_every` 150.
+Two groups of one stage: node-c and node-a. **Finished `done` with `restarts: 0`.**
 
-    600 steps in 16.0 min, peak 3002 MB VRAM, 1.0 s/step
-    train      10.939 -> 5.968   (min 5.719)
-    held-out    6.745 -> 6.271 -> 6.040 -> 5.971,  monotonic
+    node-c  g0  3002 MB  10.3 min   train 10.939 -> 5.915   held-out 6.7921 -> 5.9159
+    node-a  g1  2952 MB  48.6 min   train 10.959 -> 5.912   held-out 6.7577 -> 5.9203
 
-`ln(49152) = 10.80`, so step 0 is a genuine random initialisation. This is the first run on a
-corpus large enough for the loss curve to mean anything.
+`ln(49152) = 10.80`, so step 0 is a genuine random initialisation.
 
-**Two groups, first outer step, completed.** node-c and node-a both reached step 149 of a
-`sync_every` of 150, the barrier closed (`outer_step: 1`, `drift: 0.0000`, which is correct for a
-first step that seeds from the mean), both fetched their averaged slices, and both resumed - node-a
-149 -> 239, node-c on to the next barrier at 299.
+**The two held-out losses land within 0.0044 of each other**, across disjoint corpus spans. That
+gap is the outer sync, measured: the groups see different data and would otherwise drift apart.
+The drift the orchestrator reports says the same thing from the other side -
+**0.0000, then 0.0077, then 0.0045** - zero on the first step by construction, because it seeds
+from the mean and has nothing to compare against, then falling as the groups converge.
 
-The job is still marked `rejected` when that happens, for a reason that is now well understood and
-is written up under "What is still wrong" below. The training and the averaging are not what fails.
+node-a takes 4.7x as long per step as node-c, and the barrier is what that costs: node-c spends
+most of the run parked at a boundary waiting. A pool of unequal machines pays for its slowest
+group, which is the trade D17 accepts on purpose.
+
+**The model is still not the result.** 127M tokens against the ~7.2B a 362M model wants is 57x
+short of Chinchilla. The stack is the result.
 
 ## The corpus
 
@@ -64,19 +68,18 @@ the state.**
 
 ## What is still wrong
 
-- **A re-plan of a running job sizes against free VRAM that excludes the job's own footprint.**
-  `nothing left that can hold this job: stage 1 on node-a needs 2.27 GB but only 1.80 GB is usable`
-  - node-a was *training*, holding 3 GB, and reported what was left. So recovery of a healthy
-  running job can never succeed on the machines already running it, and every attempt ends in a
-  rejection rather than a re-plan.
 - **The planner over-estimates a full-weight stage by 60%**: `needs 5.14 GB but only 5.09 GB is
-  usable` against a measured 3.222 GB for that exact stage. It misses by 50 MB and plans a two-stage
-  pipeline instead, which has one group and therefore no DiLoCo at all. At 360M on this pool
-  **batch 3 plans G=2 x P=1 and batch 4 does not.**
-- **D18's thermal default and full-weight training are in conflict on a laptop.** node-a's RTX 3060
-  reaches **85 C at 104 W and 97-100% utilisation** under this workload, with no throttle reported.
-  `DEFAULT_TEMP_C` is 85. The guard was right; the workload is simply hotter than the default
-  assumes. `DSCP_GUARD_TEMP_C` is the operator's dial.
+  usable` against a measured 3.222 GB for that exact stage. It misses by 50 MB and plans a
+  two-stage pipeline instead, which has one group and therefore no DiLoCo at all. At 360M on this
+  pool **batch 3 plans G=2 x P=1 and batch 4 does not**, and nothing says why.
+- A plan deeper than `p_min` blames "pinning 0 layers to the submitter" even when nothing is
+  pinned. The real reason is in `last_error` and is discarded.
+- **The orchestrator is unreachable for one to two minutes during each outer step.** Every worker
+  sees `error sending request` and the dashboard stops answering. Nothing now *breaks* because of
+  it - the stall clock and the liveness check both allow the whole exchange - but it is the reason
+  those allowances have to exist, and it will get worse with more groups. node-c is the
+  orchestrator, a worker holding 3 GB on its card, and the machine doing the averaging, on 7.7 GB
+  of RAM.
 
 ## Verify with one command
 

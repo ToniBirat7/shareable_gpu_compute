@@ -11,15 +11,18 @@ section below records what was chosen and what it costs.
 > tested, not that it had ever executed. Nine of those eighteen defects were in code this file
 > already called closed.
 > **2026-09-04.** The second D21 claim - *several groups*, at a size where the orchestrator has
-> real work to do - now holds: two data-parallel groups completed a DiLoCo outer step on a 362M
-> model, on 127M tokens of FineWeb-Edu, and both resumed from the averaged weights. Six more
-> defects to get there, and the shape has changed: last time it was a field crossing no boundary,
-> this time it was **two numbers in different languages, neither of which mentioned the other** -
-> reqwest pooling a connection for 90 s against uvicorn's 5 s keep-alive, and `get_sync` reading
-> 1.45 GB of weights to answer questions about `outer_step`. Both are in `docs/RESUME.md` with the
-> measurements. **Three known defects remain open and are named there**; the one that matters most
-> is that a re-plan of a running job sizes against VRAM that excludes the job's own footprint, so
-> recovery of a healthy job can never succeed on the machines already running it.
+> real work to do - now holds end to end: **two data-parallel groups trained a 362M model from
+> scratch on 127M tokens of FineWeb-Edu through three DiLoCo outer steps and finished with zero
+> restarts**, their held-out losses 0.0044 apart across disjoint corpus spans. Nine defects to get
+> there, and the shape changed again: last time a field crossed no boundary, this time **two
+> numbers lived in different languages and neither mentioned the other** (reqwest pooling a
+> connection for 90 s against uvicorn's 5 s keep-alive), and **a component asked a question by
+> reading the answer** (`get_sync` loading 1.45 GB of weights to report `outer_step`).
+>
+> The recurring one is worth naming: **four separate paths treated a machine as dead because the
+> orchestrator was busy.** A yield, a barrier, the averaging after it, and the slice download each
+> had to be taught that deliberate silence is not death. See `docs/RESUME.md`; three defects
+> remain open and are named there.
 
 The issue tracker is the authority on individual work; this says **why the milestones are in this
 order** and **what cannot start until someone decides something.**
