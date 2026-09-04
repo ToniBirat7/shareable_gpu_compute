@@ -108,6 +108,37 @@ class DispatchReport:
         )
 
 
+def _at_a_sync_boundary(job: Job) -> bool:
+    """Is any stage parked at an outer-sync boundary, mid-exchange?
+
+    `sync_open` covers the *barrier* - somebody has arrived and somebody has
+    not - and goes false the instant the last group arrives. That is one moment
+    too early: what follows is the averaging and then a slice served to every
+    stage, which is the busiest the orchestrator gets and, on a machine that is
+    also a worker, the most likely to be late with a heartbeat.
+
+    Measured: both groups reached step 149 of a `sync_every` of 150, the step
+    closed correctly, and node-a was dropped **while fetching its averaged
+    slice** - it asked and was told `409 node-a is not a stage of job ...`. The
+    re-plan that removed it then failed outright, because the only machine left
+    was mid-training and reported 1.80 GB free against the 2.21 GB the model
+    needs, so the job was rejected with both its stages alive and one of them
+    holding a completed outer step.
+
+    A stage that has just finished interval `k` sits at step `k * sync_every - 1`
+    until it has the averaged weights, so that is the whole window and it closes
+    by itself the moment the stage reports again. Read off the plan's own
+    progress, so it costs no lock and no store read - the thing `sync_open` had
+    to be rewritten for.
+    """
+    if job.sync_every <= 0:
+        return False
+    return any(
+        sp.step > 0 and (sp.step + 1) % job.sync_every == 0
+        for sp in job.progress.stages.values()
+    )
+
+
 class Dispatcher:
     """One pass is `tick()`. `start()` runs it forever on a thread."""
 
@@ -341,7 +372,7 @@ class Dispatcher:
         # stall clock below - which allows `start_within_s` while a barrier is
         # open, the same budget the trainer's own `--sync-timeout` uses before it
         # gives up and trains on.
-        if gone and self.queue.sync_open(job):
+        if gone and (self.queue.sync_open(job) or _at_a_sync_boundary(job)):
             log.info(
                 "not condemning a machine while the outer step is open",
                 job_id=job.job_id, quiet=gone,

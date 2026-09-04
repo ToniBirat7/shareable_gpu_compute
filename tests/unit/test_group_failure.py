@@ -519,13 +519,27 @@ def test_a_machine_is_not_condemned_while_the_outer_step_is_open(running, monkey
     )
     assert group_nodes(q, job) == before, "the plan changed mid-barrier"
 
-    # And the gate is specific to the barrier: with no step open, the same
-    # missing machine is acted on as before. `_seen_live` is restored because
-    # the tick above consumed it - only a machine this dispatcher has watched
-    # answer can be said to have stopped answering.
+    # The barrier closes the instant the last group arrives, and what follows -
+    # averaging, then a slice served to every stage - is busier still. A stage
+    # that has just finished an interval sits at `k * sync_every - 1` until it
+    # has the averaged weights, and that whole window is protected too.
     monkeypatch.setattr(type(q), "sync_open", lambda self, job: False)
+    for sp in job.progress.stages.values():
+        sp.step = job.sync_every - 1
     d._seen_live |= set(job.progress.stages)
     report = d.tick(now=410.0)
+    assert job.job_id not in [j for j, _ in report.recovered], (
+        "a machine was condemned while it was fetching its averaged slice"
+    )
+
+    # And the gate is specific to the exchange: once the stages report past the
+    # boundary, the same missing machine is acted on as before. `_seen_live` is
+    # restored because each tick above consumed it - only a machine this
+    # dispatcher has watched answer can be said to have stopped answering.
+    for sp in job.progress.stages.values():
+        sp.step = job.sync_every + 5
+    d._seen_live |= set(job.progress.stages)
+    report = d.tick(now=420.0)
     assert job.job_id in [j for j, _ in report.recovered], (
         "a genuinely absent machine must still be caught"
     )
