@@ -10,6 +10,7 @@ import pytest
 
 from daemon.scheduler.topology import (
     PREFERRED_STAGES_MAX,
+    TIER_LAB,
     ModelProfile,
     Peer,
     TopologyError,
@@ -546,3 +547,32 @@ def test_the_depth_search_starts_from_what_training_costs():
     full = solve(peers, links, model, mode="pretrain", optimizer="adamw8bit")
     assert lora.stages_per_group == 1
     assert full.stages_per_group > lora.stages_per_group
+
+
+def test_a_deeper_plan_says_what_actually_refused_the_shallower_one():
+    """It used to blame pinning unconditionally - "because pinning 0 layers to
+    the submitter does not fit any shallower arrangement" - which is not a
+    sentence about anything, and it sent an operator looking at a feature that
+    was not in use while the real answer was 50 MB of per-card memory.
+
+    That 50 MB decides the topology: one more stage per group is one fewer
+    group, and below two groups there is no outer sync at all. On the live pool
+    it was the whole difference between `batch: 3` and `batch: 4` at 360M.
+    """
+    model = uniform_model(layers=8, layer_gb=1.8, name="wide")
+
+    peers = [
+        Peer(node_id=f"n{i}", tier=TIER_LAB, vram_free_gb=6.0, tflops=10.0)
+        for i in range(4)
+    ]
+    links = {(a.node_id, b.node_id): 25.0 for a in peers for b in peers if a is not b}
+
+    plan = solve(peers, links, model, seq_len=256)
+    deeper = [w for w in plan.warnings if "rather than the" in w]
+    if not deeper:
+        pytest.skip("this pool fitted the model at p_min; nothing to explain")
+
+    why = deeper[0]
+    assert "pinning 0 layers" not in why, "still blaming a feature nobody used"
+    assert "usable" in why or "GB" in why, f"no measurement in the reason: {why}"
+    assert "no outer sync" in why, "the consequence of being deeper is not stated"

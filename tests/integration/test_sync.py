@@ -691,3 +691,75 @@ async def test_polling_an_open_barrier_never_reads_the_weights(client, tmp_path)
             store.get_sync(job_id)
     finally:
         type(store)._read_blob = original
+
+
+async def test_the_event_loop_answers_while_the_outer_step_is_averaging(client, tmp_path):
+    """`accept_sync` is module-level so the averaging runs outside the shared
+    lock. That keeps the *lock* free, and nothing kept the **event loop** free:
+    `upload_sync` is `async def` and called it directly, so for the one to two
+    minutes it takes to average two 724 MB shards and write a slice per stage,
+    uvicorn served nothing at all.
+
+    Every worker saw `error sending request`, the dashboard stopped answering,
+    and the phi-accrual detector dropped machines that were perfectly healthy -
+    on one run the re-plan came back `no peers offered`, having lost the entire
+    pool including the orchestrator's own machine. Four separate timeouts were
+    widened to tolerate a freeze that did not need to exist.
+
+    Asserted by making the averaging *slow* and requiring an unrelated request to
+    complete during it, which is the property that was missing. Timing alone
+    would be a flaky way to say the same thing; this fails outright on the old
+    code, because the second request cannot start until the first returns.
+    """
+    import asyncio
+    import time
+
+    from daemon.api import orchestrator as api
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    if len(groups) < 2:
+        pytest.skip("this pool planned one group; there is no averaging to do")
+    node, layers = next(iter(groups.values()))[0]
+
+    BLOCK_S = 4.0
+    started = asyncio.Event()
+    release = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    real = api.accept_sync
+
+    def slow(*a, **kw):
+        loop.call_soon_threadsafe(started.set)
+        # Blocking, as the real averaging is. On the event loop this stops
+        # everything; on a worker thread it stops only this request.
+        deadline = time.monotonic() + BLOCK_S
+        while not release.is_set() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return real(*a, **kw)
+
+    api.accept_sync = slow
+    try:
+        upload_task = asyncio.create_task(upload(client, job["job_id"], node, 0, 1.0, layers))
+        began = time.monotonic()
+        await asyncio.wait_for(started.wait(), timeout=BLOCK_S * 2)
+
+        # The averaging is in flight and holding its thread. An unrelated request
+        # must be served *now*, not once the averaging has finished.
+        health = await asyncio.wait_for(client.get("/health"), timeout=BLOCK_S * 2)
+        assert health.status_code == 200
+        served_after = time.monotonic() - began
+
+        # The margin is the assertion. On a worker thread this is milliseconds;
+        # on the event loop nothing can run until the block ends, so it is
+        # BLOCK_S. Half of BLOCK_S is far outside the noise either way, and the
+        # old code fails here rather than merely being slow.
+        assert served_after < BLOCK_S / 2, (
+            f"/health waited {served_after:.2f}s for the averaging to finish; "
+            f"the event loop is blocked"
+        )
+
+        release.set()
+        assert (await asyncio.wait_for(upload_task, timeout=BLOCK_S * 4)).status_code == 200
+    finally:
+        api.accept_sync = real
+        release.set()

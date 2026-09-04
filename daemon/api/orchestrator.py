@@ -22,6 +22,7 @@ machine is present when nothing has heard from it since before the restart.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -1099,8 +1100,22 @@ async def upload_sync(
             dest.unlink()
         raise HTTPException(status_code=422, detail="empty body")
     try:
-        result = accept_sync(
-            _jobs, job, node_id, b"", outer_step, path=str(dest), size=size
+        # On a worker thread, because this is where the outer step happens.
+        # `accept_sync` is module-level so the averaging runs outside the shared
+        # lock; that keeps the *lock* free, and nothing kept the **event loop**
+        # free. Averaging two 724 MB shards and writing a slice per stage takes
+        # one to two minutes, and for all of it uvicorn served nothing: every
+        # worker saw `error sending request`, the dashboard stopped answering,
+        # and the detector dropped machines that were fine. Four separate
+        # timeouts had to be widened to tolerate a freeze that did not need to
+        # exist.
+        #
+        # `download_sync` needs no such thing: it is a plain `def`, so FastAPI
+        # already runs it in a threadpool. Only the `async def` handlers can
+        # block the loop, and this is the one that does real work in one.
+        result = await asyncio.to_thread(
+            accept_sync,
+            _jobs, job, node_id, b"", outer_step, path=str(dest), size=size,
         )
     except AdapterError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

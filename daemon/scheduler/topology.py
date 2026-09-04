@@ -790,10 +790,29 @@ def solve(
             continue
         warnings.extend(group_notes)
         if stages_per_group > p_min:
+            # Say what actually refused the shallower arrangement, which is
+            # sitting in `last_error` and used to be discarded. The old wording
+            # blamed pinning unconditionally - "because pinning 0 layers to the
+            # submitter does not fit any shallower arrangement" - which is not a
+            # sentence about anything, and it sent an operator looking at a
+            # feature that was not in use while the real answer was 50 MB of
+            # per-card memory.
+            #
+            # That 50 MB matters more than it sounds: a job that needs one extra
+            # stage gets one *fewer group*, and below two groups there is no
+            # outer sync at all. The difference between `batch: 3` and
+            # `batch: 4` on this pool is the difference between DiLoCo running
+            # and not, so the reason has to be legible from the plan.
+            because = (
+                f"pinning {pinned_first_k} layers to the submitter leaves no "
+                f"shallower arrangement that fits"
+                if pinned_first_k > 0
+                else f"no shallower arrangement fits: {last_error}"
+            )
             warnings.append(
                 f"{stages_per_group} stages rather than the {p_min} the model "
-                f"needs, because pinning {pinned_first_k} layers to the "
-                f"submitter does not fit any shallower arrangement"
+                f"needs, because {because}. Fewer stages per group means more "
+                f"groups, and below two groups there is no outer sync"
             )
         if stages_per_group > PREFERRED_STAGES_MAX:
             warnings.append(

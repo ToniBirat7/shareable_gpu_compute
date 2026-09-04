@@ -65,6 +65,20 @@ if TYPE_CHECKING:  # a store is optional, and importing it here would not be
 log = get_logger(__name__)
 
 
+def _tightest(plan: Plan) -> dict[str, Any]:
+    """The stage with the least room left, and how much that is.
+
+    Reported at plan time because it is the number that decided the topology and
+    the only one an operator can act on: lowering `batch` frees activation memory
+    on every stage, and freeing enough turns a pipeline back into another group.
+    """
+    stages = [(s.bytes_required, s.node_id) for g in plan.groups for s in g.stages]
+    if not stages:
+        return {}
+    need, node = max(stages)
+    return {"tightest_stage": node, "tightest_stage_gb": round(need / 1e9, 3)}
+
+
 def _plan_nodes(plan: Plan) -> list[str]:
     return [st.node_id for g in plan.groups for st in g.stages]
 
@@ -695,6 +709,14 @@ class JobQueue:
             layers=_plan_layers(plan),
             unmeasured_links=plan.has_unmeasured_links,
             warnings=len(warnings),
+            # How close the tightest stage came to not fitting. This is what
+            # decides the shape: a stage that needs one more byte than its card
+            # has forces another stage per group, which is one fewer group, and
+            # below two groups there is no outer sync. On this pool the whole
+            # difference between `batch: 3` and `batch: 4` at 360M was 50 MB on
+            # one card - two groups with DiLoCo, or one pipeline without it -
+            # and nothing anywhere said so.
+            **_tightest(plan),
         )
         return job
 
