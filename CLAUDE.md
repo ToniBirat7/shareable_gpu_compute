@@ -225,6 +225,20 @@ weights in memory, which is one model.
 - node-b has no `bitsandbytes` unless installed by hand; `--optimizer adamw8bit` refuses rather
   than downgrading, which is the design working.
 
+## Measured, unfixed (2026-09-04)
+
+- **The orchestrator grows 50 MB -> ~1.8 GB during an outer sync** and node-c, which is
+  orchestrator *and* worker on 7.7 GB, then swaps. The stall times out every worker's poll,
+  phi-accrual calls them dead, and a job whose stages are all healthy is rejected. Ingress is
+  not the cause: three 724 MB posts moved a fresh orchestrator 50,428 -> 51,100 KB. It is the
+  outer-sync path, and 2 GB of it is anonymous heap, not torch's mappings.
+- **The planner over-estimates a full-weight stage by 60%**: `needs 5.14 GB but only 5.09 GB is
+  usable` against a measured 3.222 GB for that stage. So a model that fits one card is planned
+  as a 2-stage pipeline, which has one group and therefore no DiLoCo. At 360M on this pool
+  **batch 3 plans G=2 x P=1 and batch 4 does not.**
+- A plan deeper than `p_min` blames "pinning 0 layers to the submitter" even when nothing is
+  pinned; the real reason is in `last_error` and is discarded.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;
