@@ -782,7 +782,43 @@ class Store:
             )
             self._db.commit()
 
+    def sync_meta(self, job_id: str) -> dict[str, Any] | None:
+        """The outer step and its shape. **Reads no weights.**
+
+        `get_sync` below reads both blobs unconditionally, and once the bytes
+        moved to disk that means `Path.read_bytes()` on the global weights *and*
+        the float32 momentum - at 360M in bfloat16, 1.45 GB per call. Six of its
+        nine callers wanted `outer_step` and nothing else, and one of those is
+        `sync_status`, which answers `GET /jobs/{id}`. So a dashboard poll read
+        two models into the orchestrator's memory to report three numbers, on
+        the 7 GB machine, while a run was training.
+
+        That is the same mistake `adapter_shards` made and the same fix: ask for
+        facts about the state, not for the state. `get_sync` is now for the two
+        callers that genuinely need the bytes - both of them the in-memory
+        fallback for a job whose weights predate being files.
+
+        Columns are named rather than `SELECT *` so adding a blob column cannot
+        quietly put it back.
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT job_id, outer_step, drift, groups, at, "
+                "weights_path, momentum_path FROM sync WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        got = dict(row)
+        got["groups"] = json.loads(row["groups"])
+        return got
+
     def get_sync(self, job_id: str) -> dict[str, Any] | None:
+        """Everything about the outer step, **including both blobs in memory**.
+
+        Call it only where the weights themselves are the answer. Everywhere
+        else wants `sync_meta`.
+        """
         with self._lock:
             row = self._db.execute(
                 "SELECT * FROM sync WHERE job_id = ?", (job_id,)

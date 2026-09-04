@@ -1175,7 +1175,7 @@ class JobQueue:
         # early on, since `checkpoint_every` is 20 steps and so is the sync
         # interval, and the sync writes first.
         if job.sync_every > 0:
-            state = self.store.get_sync(job.job_id)
+            state = self.store.sync_meta(job.job_id)
             if state is not None and int(state["outer_step"]) > 0:
                 best = max(best, int(state["outer_step"]) * job.sync_every)
         return best
@@ -1343,11 +1343,17 @@ class JobQueue:
         # not be: the outer step replaces the weights, so Adam's moments are
         # cleared after every sync anyway.
         if kind == "adapter" and job.sync_every > 0 and self.store is not None:
-            state = self.store.get_sync(job.job_id)
-            if state is not None and int(state["outer_step"]) > 0:
-                at = int(state["outer_step"]) * job.sync_every
+            # Decide from the metadata, then read the weights only if this
+            # branch is the answer. It used to read them to find out whether it
+            # wanted them, which on a job with a frozen point newer than the
+            # last sync is a whole model loaded and discarded.
+            meta = self.store.sync_meta(job.job_id)
+            if meta is not None and int(meta["outer_step"]) > 0:
+                at = int(meta["outer_step"]) * job.sync_every
                 if frozen is None or at >= frozen[1]:
-                    return bytes(state["weights"]), at
+                    state = self.store.get_sync(job.job_id)
+                    if state is not None:
+                        return bytes(state["weights"]), at
 
         if frozen is None:
             raise AdapterError(
@@ -1368,7 +1374,7 @@ class JobQueue:
         """
         if self.store is None:
             raise AdapterError("this orchestrator has no store; nothing can be synced")
-        state = self.store.get_sync(job.job_id)
+        state = self.store.sync_meta(job.job_id)
         if state is None or int(state["outer_step"]) <= outer_step:
             return None
         held = self._held_by(job, node_id)
@@ -1399,7 +1405,7 @@ class JobQueue:
         frozen = self.store.resume_path(job.job_id, kind)
         if kind == "adapter" and job.sync_every > 0:
             paths = self.store.sync_paths(job.job_id)
-            state = self.store.get_sync(job.job_id) if paths else None
+            state = self.store.sync_meta(job.job_id) if paths else None
             if paths is not None and state is not None and int(state["outer_step"]) > 0:
                 at = int(state["outer_step"]) * job.sync_every
                 if frozen is None or at >= frozen[1]:
@@ -1663,7 +1669,7 @@ class JobQueue:
             return -1
         best = -1
         if job.sync_every > 0:
-            state = self.store.get_sync(job.job_id)
+            state = self.store.sync_meta(job.job_id)
             if state is not None and int(state["outer_step"]) > 0:
                 at = int(state["outer_step"]) * job.sync_every
                 if at <= step:
@@ -1965,7 +1971,7 @@ class JobQueue:
         """How many outer steps this job has completed."""
         if self.store is None:
             return 0
-        got = self.store.get_sync(job.job_id)
+        got = self.store.sync_meta(job.job_id)
         return int(got["outer_step"]) if got else 0
 
     @guarded
@@ -2194,12 +2200,17 @@ class JobQueue:
         """
         if self.store is None:
             raise AdapterError("this orchestrator has no store; nothing can be synced")
-        state = self.store.get_sync(job.job_id)
-        if state is None or int(state["outer_step"]) <= outer_step:
+        # The readiness check first, and from the metadata: a stage polling a
+        # step that is still open must not read a model to be told "not yet".
+        meta = self.store.sync_meta(job.job_id)
+        if meta is None or int(meta["outer_step"]) <= outer_step:
             return None
         held = self._held_by(job, node_id)
         if held is None:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
+        state = self.store.get_sync(job.job_id)
+        if state is None:
+            return None
         start, end, embedding, head = held
         return diloco.for_layers(
             state["weights"], start, end, embedding=embedding, head=head
@@ -2237,7 +2248,12 @@ class JobQueue:
         """What the dashboard and `/jobs/{id}` show about outer sync."""
         if job.sync_every <= 0 or self.store is None:
             return {"enabled": False}
-        state = self.store.get_sync(job.job_id)
+        # `sync_meta`, not `get_sync`. This answers `GET /jobs/{id}`, so a
+        # dashboard poll used to read the global weights *and* the float32
+        # momentum off disk - 1.45 GB at 360M - to report three numbers, on the
+        # 7 GB orchestrator, while a job was training. Same mistake
+        # `adapter_shards` made: ask for facts about the state, not the state.
+        state = self.store.sync_meta(job.job_id)
         step = int(state["outer_step"]) if state else 0
         return {
             "enabled": True,

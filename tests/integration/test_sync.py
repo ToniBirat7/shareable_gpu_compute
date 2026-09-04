@@ -605,3 +605,89 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
     assert got.status_code == 200
     assert got.headers["x-dscp-step"] == "20"
     assert len(got.content) == Path(row["path"]).stat().st_size
+
+
+async def test_polling_an_open_barrier_never_reads_the_weights(client, tmp_path):
+    """The number this exists for: 50 MB -> 1.8 GB.
+
+    `get_sync` reads both blobs unconditionally, and once the bytes moved to disk
+    that is `Path.read_bytes()` on the global weights *and* the float32 momentum -
+    1.45 GB at 360M. Six of its nine callers wanted `outer_step` and nothing else,
+    and one of them answers `GET /jobs/{id}`. `download_sync` then made it worse:
+    `sync_fetch_to` returns None for "the step is still open", and the code fell
+    through to `sync_fetch`, which read the weights to discover it had nothing to
+    return - once per poll, and a waiting trainer polls throughout.
+
+    On the live pool the orchestrator reached 1.8 GB with swap at 1,681 MB on a
+    7.7 GB machine that was also running a trainer. It then stalled for seconds,
+    every worker's poll timed out, phi-accrual called them dead, and four
+    multi-group runs were rejected with every stage healthy and training.
+
+    Asserted by making a blob read fail loudly rather than by measuring memory:
+    a size assertion passes just as well when the read is merely *fast*.
+    """
+    from daemon.api.orchestrator import get_queue
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    if len(groups) < 2:
+        pytest.skip("this pool planned one group; there is no barrier to wait at")
+    job_id = job["job_id"]
+
+    # One whole group arrives, so the step is open on the others.
+    order = sorted(groups)
+    for node_a, layers_a in groups[order[0]]:
+        assert (await upload(client, job_id, node_a, 0, 1.0, layers_a)).status_code == 200
+    node, _ = groups[order[0]][0]
+
+    store = get_queue().store
+    assert store is not None
+    reads: list[str] = []
+
+    def _refuse(row, field, path_field=""):
+        reads.append(field)
+        raise AssertionError(f"read the {field} blob on a path that only needs facts")
+
+    # Re-wrapped as a staticmethod on the way back: reading it off the class
+    # resolves the descriptor, so restoring the bare function would rebind it as
+    # an instance method and hand `self` to every later caller in the session.
+    original = staticmethod(type(store)._read_blob)
+    type(store)._read_blob = staticmethod(_refuse)
+    try:
+        # The dashboard's view of the job.
+        r = await client.get(f"/api/v1/jobs/{job_id}")
+        assert r.status_code == 200, r.text
+        assert r.json()["sync"]["enabled"] is True
+
+        # And the waiting stage's own poll, which is the hot one.
+        r = await client.get(
+            f"/api/v1/jobs/{job_id}/sync/0", params={"node_id": node}
+        )
+        assert r.status_code == 202, r.text
+        body = r.json()
+        assert body["ready"] is False
+        assert body["waiting_for"], "202 has to say who it is waiting for"
+    finally:
+        type(store)._read_blob = original
+
+    assert reads == [], f"blobs read while the barrier was open: {reads}"
+
+    # Close the step, so there is a stored row to read, and check the hook has
+    # teeth: `get_sync` must still reach the blobs. Otherwise the assertion
+    # above would pass just as well if nothing ever read anything.
+    last = None
+    for g in order[1:]:
+        for node_b, layers_b in groups[g]:
+            last = await upload(client, job_id, node_b, 0, 3.0, layers_b)
+    assert last is not None and last.json()["closed"] is True, "the step did not close"
+
+    meta = store.sync_meta(job_id)
+    assert meta is not None and int(meta["outer_step"]) == 1
+    assert "weights" not in meta, "sync_meta must not carry the blobs"
+
+    type(store)._read_blob = staticmethod(_refuse)
+    try:
+        with pytest.raises(AssertionError, match="only needs facts"):
+            store.get_sync(job_id)
+    finally:
+        type(store)._read_blob = original

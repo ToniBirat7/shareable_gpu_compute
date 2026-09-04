@@ -1143,24 +1143,47 @@ def download_sync(
             background=BackgroundTask(lambda: slice_path.unlink(missing_ok=True)),
         )
 
+    # `sync_fetch_to` says None for "the step is still open" and -1 for "this
+    # job's weights are still a database blob". They are different answers and
+    # only the second is a reason to try the in-memory path.
+    #
+    # Falling through on None meant that every poll of an open barrier - which
+    # is the normal state for as long as the slowest group takes, and the
+    # trainer polls throughout - went on to `sync_fetch`, which reads the global
+    # weights to work out that it has nothing to return. On the 7 GB
+    # orchestrator, during a live 360M run, that is a model read and discarded
+    # per poll while the machine is already swapping.
+    if streamed is None:
+        return _sync_pending(job, job_id, outer_step)
+
     try:
         blob = _jobs.sync_fetch(job, node_id, outer_step)
     except AdapterError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if blob is None:
-        waiting = _jobs.sync_waiting_for(job, outer_step)
-        return Response(
-            content=json.dumps({
-                "job_id": job_id, "outer_step": outer_step, "ready": False,
-                "waiting_for": {str(g): n for g, n in waiting.items()},
-            }),
-            status_code=202,
-            media_type="application/json",
-        )
+        return _sync_pending(job, job_id, outer_step)
     return Response(
         content=blob,
         media_type="application/octet-stream",
         headers={"x-dscp-job": job_id, "x-dscp-outer-step": str(outer_step + 1)},
+    )
+
+
+def _sync_pending(job: Job, job_id: str, outer_step: int) -> Response:
+    """202: the barrier is open, and who it is waiting for.
+
+    Not a 404, which would say the job or the stage is wrong and send a worker
+    looking in the wrong place, and not an empty 200, which would let it carry
+    on with its own diverged weights believing it had synced.
+    """
+    waiting = _jobs.sync_waiting_for(job, outer_step)
+    return Response(
+        content=json.dumps({
+            "job_id": job_id, "outer_step": outer_step, "ready": False,
+            "waiting_for": {str(g): n for g, n in waiting.items()},
+        }),
+        status_code=202,
+        media_type="application/json",
     )
 
 
