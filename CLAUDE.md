@@ -227,17 +227,30 @@ weights in memory, which is one model.
 
 ## Measured, unfixed (2026-09-04)
 
-- **The orchestrator grows 50 MB -> ~1.8 GB during an outer sync** and node-c, which is
-  orchestrator *and* worker on 7.7 GB, then swaps. The stall times out every worker's poll,
-  phi-accrual calls them dead, and a job whose stages are all healthy is rejected. Ingress is
-  not the cause: three 724 MB posts moved a fresh orchestrator 50,428 -> 51,100 KB. It is the
-  outer-sync path, and 2 GB of it is anonymous heap, not torch's mappings.
+- **A re-plan of a running job sizes against VRAM that excludes the job's own footprint.**
+  `stage 1 on node-a needs 2.27 GB but only 1.80 GB is usable`, on the machine training that very
+  job. So recovery of a healthy running job can never succeed on the machines already running it,
+  and every attempt ends in a rejection rather than a re-plan.
 - **The planner over-estimates a full-weight stage by 60%**: `needs 5.14 GB but only 5.09 GB is
-  usable` against a measured 3.222 GB for that stage. So a model that fits one card is planned
-  as a 2-stage pipeline, which has one group and therefore no DiLoCo. At 360M on this pool
-  **batch 3 plans G=2 x P=1 and batch 4 does not.**
+  usable` against a measured 3.222 GB. It misses by 50 MB and plans a 2-stage pipeline, which has
+  one group and therefore no DiLoCo. At 360M on this pool **batch 3 plans G=2 x P=1, batch 4 does
+  not.**
 - A plan deeper than `p_min` blames "pinning 0 layers to the submitter" even when nothing is
   pinned; the real reason is in `last_error` and is discarded.
+- **D18's 85 C default and full-weight training conflict on a laptop.** node-a's 3060 reaches
+  85 C at 104 W and 97-100% util on a 362M run with no throttle reported. The guard is right;
+  `DSCP_GUARD_TEMP_C` is the dial.
+
+## Two numbers in different languages (the 2026-09-04 shape)
+
+- **`POOL_IDLE_TIMEOUT` must stay below `KEEPALIVE_S`.** uvicorn closes an idle connection at 5 s,
+  reqwest pooled it for 90, so every request slower than 5 s got a closed socket and reported
+  `error sending request for url`. A Rust test reads `KEEPALIVE_S` out of `orchestrator.py`.
+- **`sync_meta`, never `get_sync`, to ask about the outer step.** `get_sync` reads both blobs -
+  1.45 GB at 360M - and six of nine callers wanted `outer_step`. `download_sync` must return 202
+  on `None` (step open) and only fall through to `sync_fetch` on `-1` (legacy blob).
+- **Do not condemn a machine while an outer step is in flight.** `sync_open` covers the barrier;
+  `_at_a_sync_boundary` covers the averaging and the fetch after it closes.
 
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is

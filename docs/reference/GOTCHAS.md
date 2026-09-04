@@ -186,6 +186,90 @@ weights themselves are the answer.
 `MAX_ADAPTER_BYTES` is 1 GB, and the number is what is left rather than a round figure:
 `download_sync` still slices the global weights in memory, which is one model.
 
+## The worker's connection pool must let go before the orchestrator does
+
+`uvicorn.run` closes an idle keep-alive connection after `timeout_keep_alive`, which defaults to
+**5 s**. reqwest keeps a pooled connection for **90 s**. So every request made more than five
+seconds after the previous one was handed a socket the server had already closed, and reqwest
+reported it as `error sending request for url` - a message that reads like a dead network on a
+network that is idle and fine.
+
+Measured against the live orchestrator from node-a, one connection, varying the idle gap:
+
+    0 s idle  -> 200
+    3 s idle  -> 200
+    8 s idle  -> RemoteDisconnected
+    next req  -> 200        (a fresh connection)
+
+The assignment poll interval is longer than the keep-alive, so it failed essentially every time. It
+only became fatal above one group: a missed poll is a missed heartbeat, phi-accrual calls the
+machine dead, recovery re-plans, and a job whose stages are all healthy is rejected.
+
+`KEEPALIVE_S` is stated in `scripts/ops/orchestrator.py` rather than inherited, and
+`worker/src/client.rs` reads it in a test and asserts `POOL_IDLE_TIMEOUT` is smaller. **Raising
+either one alone breaks the pairing**, which is why the test reads one from the other.
+
+## Asking about the outer step must not read the outer step
+
+`Store.get_sync` reads both blobs unconditionally, and since the bytes moved to disk that means
+`Path.read_bytes()` on the global weights **and** the float32 momentum - 1.45 GB on a 360M run. Six
+of its nine callers wanted `outer_step` and nothing else, and one of those answers `GET /jobs/{id}`,
+so a dashboard poll read two models to report three numbers.
+
+`download_sync` compounded it. `sync_fetch_to` returns `None` for "the step is still open" and `-1`
+for "this job's weights are still a database blob"; the code fell through on both, so every poll of
+an open barrier went on to `sync_fetch` and read the global weights to discover it had nothing to
+return. An open barrier is the normal state for as long as the slowest group takes.
+
+Measured: the orchestrator went from **50,428 KB to 1,813,268 KB** with swap at 1,681 MB, on a
+7.7 GB machine that was also running a trainer. It then stalled for seconds, every worker's poll
+timed out, and four consecutive two-group runs were rejected with every stage healthy.
+
+**Use `sync_meta`.** `get_sync` is for the two callers that genuinely want the bytes. This is the
+same rule as the streaming rule above and the same mistake `adapter_shards` made: ask for facts
+about the state, not for the state.
+
+## A machine is not dead because the orchestrator was busy averaging
+
+Two windows, and the second one is easy to miss.
+
+`sync_open` covers the barrier - somebody has arrived and somebody has not - and the stall clock
+already knows not to condemn a job for silence while it is true. But `sync_open` goes false the
+instant the *last* group arrives, and what follows is the averaging and then a slice served to every
+stage: the busiest the orchestrator ever is.
+
+Measured: both groups reached step 149 of a `sync_every` of 150, the step closed correctly, and
+node-a was dropped **while fetching its averaged slice**. It asked and was told
+`409 node-a is not a stage of job ...`, because the re-plan had already removed it.
+
+A stage that has just finished interval `k` sits at step `k * sync_every - 1` until it has the
+averaged weights, so `_at_a_sync_boundary` covers that whole window and closes by itself when the
+stage reports again. A machine that really did die is still caught by the stall clock.
+
+## A re-plan of a running job cannot see the memory that job is using
+
+`nothing left that can hold this job: stage 1 on node-a needs 2.27 GB but only 1.80 GB is usable` -
+on a machine that was at that moment training that job, holding 3 GB of it. `vram_free_gb` is what
+the worker reports while it trains, so the job's own footprint counts as unavailable, and **recovery
+of a healthy running job can never succeed on the machines already running it.** Every attempt ends
+in a rejection rather than a re-plan. Open.
+
+## A laptop GPU cannot sustain full-weight training under D18's default
+
+node-a's RTX 3060 Laptop reaches **85 C at 104 W and 97-100% utilisation** on a 362M full-weight
+run, with no throttle reported by the driver. `DEFAULT_TEMP_C` is 85, so the guard fires - correctly.
+D18's default and D21's pre-training workload are simply in conflict on a laptop, and
+`DSCP_GUARD_TEMP_C` is the operator's dial.
+
+Separately, **`sw_thermal_slowdown` is not a temperature** and is no longer read. It fired at 55 C
+on node-b and at 73 C on node-a; its cumulative counter matches `SW Power Capping` exactly
+(49,889,011 us each) while `HW Thermal Slowdown` sits at 0. It is a driver clock policy filed under
+a thermal name. The thermometer and the hardware thermal slowdown are what stop a run now.
+
+A yield also **says which signal fired**, in the worker's own log. It used to travel to the
+orchestrator over the heartbeat and be logged nowhere, so a machine that yielded read as `yielded`
+on the dashboard and as nothing at all locally.
+
 ## A stage waiting at the outer sync is not a stalled job
 
 The barrier is the longest a healthy stage is ever deliberately idle - the trainer allows it

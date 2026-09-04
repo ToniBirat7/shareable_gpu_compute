@@ -10,6 +10,17 @@ section below records what was chosen and what it costs.
 > **What that says about this file:** a milestone marked closed here means the code was written and
 > tested, not that it had ever executed. Nine of those eighteen defects were in code this file
 > already called closed.
+> **2026-09-04.** The second D21 claim - *several groups*, at a size where the orchestrator has
+> real work to do - now holds: two data-parallel groups completed a DiLoCo outer step on a 362M
+> model, on 127M tokens of FineWeb-Edu, and both resumed from the averaged weights. Six more
+> defects to get there, and the shape has changed: last time it was a field crossing no boundary,
+> this time it was **two numbers in different languages, neither of which mentioned the other** -
+> reqwest pooling a connection for 90 s against uvicorn's 5 s keep-alive, and `get_sync` reading
+> 1.45 GB of weights to answer questions about `outer_step`. Both are in `docs/RESUME.md` with the
+> measurements. **Three known defects remain open and are named there**; the one that matters most
+> is that a re-plan of a running job sizes against VRAM that excludes the job's own footprint, so
+> recovery of a healthy job can never succeed on the machines already running it.
+
 The issue tracker is the authority on individual work; this says **why the milestones are in this
 order** and **what cannot start until someone decides something.**
 
