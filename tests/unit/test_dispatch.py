@@ -681,3 +681,36 @@ def test_a_machine_that_yielded_is_given_its_hysteresis_before_being_called_dead
     assert job.restarts > 0 or job.state is not JobState.RUNNING, (
         "a machine yielded past its grace must be acted on"
     )
+
+
+def test_the_stall_clock_allows_the_whole_sync_exchange_not_just_the_barrier():
+    """`sync_open` goes false when the last group arrives, and the averaging and
+    the per-stage download come after that. Both stages then sit silent at
+    `k * sync_every - 1` while the orchestrator does the most expensive thing it
+    ever does, which on a machine that is also a worker is exactly when it is
+    least able to answer.
+
+    Measured: both stages parked at step 299 of a `sync_every` of 150 for four
+    minutes, the 120 s stall clock fired, and the re-plan came back `no peers
+    offered` - the orchestrator had been too busy to service anyone's heartbeat,
+    including its own machine's, so the detector had dropped the entire pool.
+    """
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    job.sync_every = 150
+    d.tick(now=330.0)
+    beat(reg, ids, upto=900.0, start=300.0)
+
+    # Everyone reports the last step of an interval and then goes quiet, which is
+    # what waiting for the averaged weights looks like from here.
+    for n in nodes:
+        q.record_progress(job, n, [{"event": "step", "step": 299}], at=400.0)
+
+    d.tick(now=400.0 + d.stall_after_s + 30.0)
+    assert job.state is JobState.RUNNING, f"stalled out mid-exchange: {job.reason}"
+    assert job.restarts == 0
+
+    # And the wider budget is still a budget: past `start_within_s` it fires.
+    d.tick(now=400.0 + d.start_within_s + 30.0)
+    assert job.state is not JobState.RUNNING or job.restarts > 0, (
+        "an exchange that never finishes must still be caught"
+    )

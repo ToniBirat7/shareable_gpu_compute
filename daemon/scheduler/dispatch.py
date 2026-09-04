@@ -449,7 +449,15 @@ class Dispatcher:
         # stall clock condemns the job first. The first outer sync that ever
         # actually ran on this pool was failed this way, with all three groups
         # healthy and holding at step 19.
-        waiting = self.queue.sync_open(job)
+        # The same window the liveness check uses, and for the same reason: the
+        # barrier closing is one moment too early. What follows it - averaging,
+        # then a slice served to every stage - is silent from the job's point of
+        # view and is the busiest the orchestrator gets. Measured: both stages
+        # parked at step 299 of a `sync_every` of 150 for four minutes while the
+        # exchange ran, the 120 s stall clock fired, and the re-plan found `no
+        # peers offered` because the orchestrator had been too busy to service
+        # anyone's heartbeat - including its own machine's.
+        waiting = self.queue.sync_open(job) or _at_a_sync_boundary(job)
         budget = self.start_within_s if (starting or waiting) else self.stall_after_s
         if t - last <= budget:
             return
