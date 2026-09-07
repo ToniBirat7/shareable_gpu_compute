@@ -3,7 +3,7 @@
 Start here. Every document in this project, what it answers, and the order it makes sense in.
 
 One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
-the other document is stale and should be fixed. Twenty-one decisions are locked there, each with
+the other document is stale and should be fixed. Twenty-two decisions are locked there, each with
 what it rejected and why.
 
 ## Read this first, depending on what you need
@@ -34,7 +34,7 @@ graph TD
     FEAS["research/FEASIBILITY<br/>what is physically possible"]
     PRIOR["research/PRIOR_ART<br/>what others solved"]
     RES["research/RESEARCH_FINDINGS<br/>engines, topology math"]
-    DEC["DECISIONS<br/>20 locked, the authority"]
+    DEC["DECISIONS<br/>22 locked, the authority"]
     ARCH["design/ARCHITECTURE<br/>the specification"]
     MODEL["design/MODEL_SUPPORT"]
     NET["design/NETWORKING"]
@@ -82,7 +82,7 @@ revision.** That is the point of running them before building.
 
 | Document | Answers |
 |---|---|
-| [`DECISIONS.md`](DECISIONS.md) | The 20 locked decisions, what each rejected, and which spike revised it |
+| [`DECISIONS.md`](DECISIONS.md) | The 22 locked decisions, what each rejected, and which spike revised it |
 | [`ROADMAP.md`](ROADMAP.md) | The five milestones in dependency order, and the four decisions blocking them |
 
 ### `design/` - what we are building

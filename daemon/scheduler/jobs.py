@@ -39,7 +39,13 @@ from daemon.accounting.commit import (
     Verdict,
     check_against,
 )
-from daemon.accounting.credits import CreditEntry, meter
+from daemon.accounting.credits import (
+    INSUFFICIENT_CREDIT,
+    MAX_OVERDRAFT_CREDITS,
+    CreditEntry,
+    estimate_credits,
+    meter,
+)
 from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
@@ -341,9 +347,16 @@ class JobQueue:
     deliberately ephemeral run.
     """
 
-    def __init__(self, registry: WorkerRegistry, store: Store | None = None):
+    def __init__(
+        self, registry: WorkerRegistry, store: Store | None = None,
+        max_overdraft: float = MAX_OVERDRAFT_CREDITS,
+    ):
         self.registry = registry
         self.store = store
+        # D22's floor. A constructor argument rather than a settings lookup so
+        # this module keeps no dependency on `daemon.config` - the API passes the
+        # department's figure, and a test can set it without touching env.
+        self.max_overdraft = max_overdraft
         # The registry's, not a second one. A dispatcher pass reads liveness and
         # writes a plan, and two locks would make that two atomic halves adding
         # up to nothing. See `daemon/utils/locking.py`.
@@ -561,7 +574,7 @@ class JobQueue:
         if not anchors:
             return self._reject(job, "no Tier 1 machine is online to anchor the job")
         try:
-            solve(
+            anchored = solve(
                 anchors,
                 self.registry.links(),
                 job.profile,
@@ -584,6 +597,25 @@ class JobQueue:
             )
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}")
+
+        # D22. What it will cost, against what the submitter has.
+        #
+        # Here rather than at the API, because this is the only place a plan
+        # exists before the job runs - the estimate needs the stages, and the
+        # stages are what `solve` just produced. An anonymous job is unmetered
+        # and exempt: `meter` debits nobody without a `submitter_id`, so there is
+        # no balance for a guard to check and refusing one would block the smoke
+        # tests and lab infrastructure that run without an identity.
+        if job.submitter_id:
+            owed = estimate_credits(job, anchored)
+            have = self.balance_of(job.submitter_id)
+            floor = -abs(self.max_overdraft)
+            if have - owed < floor:
+                return self._reject(job, (
+                    f"{INSUFFICIENT_CREDIT}: {job.submitter_id} holds "
+                    f"{have:.3f} and this job costs about {owed:.3f}, which is "
+                    f"past the {floor:.3f} overdraft floor"
+                ))
         job.state = JobState.ADMITTED
         job.reason = f"anchored on {len(anchors)} Tier 1 machine(s)"
         self._persist(job)
@@ -2386,6 +2418,17 @@ class JobQueue:
         if job_id is None:
             return list(self._credits)
         return [e for e in self._credits if e.job_id == job_id]
+
+    @guarded
+    def balance_of(self, node_id: str) -> float:
+        """One node's net credit. Zero for a node nobody has paid or charged.
+
+        Zero rather than an error, because a submitter's first job is submitted
+        before they have any entries at all, and refusing an unknown identity
+        would make the overdraft floor unreachable by exactly the people it
+        exists for.
+        """
+        return sum(e.credits for e in self._credits if e.node_id == node_id)
 
     @guarded
     def balances(self) -> list[dict[str, Any]]:

@@ -39,6 +39,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from daemon.accounting.commit import CommitError, Evidence
+from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
 from daemon.api import auth
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
@@ -72,7 +73,9 @@ _jobs = JobQueue(_registry)
 _dispatcher = Dispatcher(_registry, _jobs)
 
 
-def reset_state(db_path: str | None = None) -> None:
+def reset_state(
+    db_path: str | None = None, max_overdraft: float = MAX_OVERDRAFT_CREDITS,
+) -> None:
     """Rebuild every piece of orchestrator state.
 
     With a path, jobs and credits are restored from it; without one, everything
@@ -87,7 +90,7 @@ def reset_state(db_path: str | None = None) -> None:
     # Every token was minted for workers this orchestrator no longer knows.
     auth.reset()
     _store = Store(db_path) if db_path else None
-    _jobs = JobQueue(_registry, _store)
+    _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
 
 
@@ -662,6 +665,14 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     if job.state is JobState.REJECTED:
+        # 402 when the pool *could* run it and the submitter cannot pay for it,
+        # 409 when the pool could not run it at all. Different problems with
+        # different remedies: one is answered by earning or being granted credit,
+        # the other by waiting for machines. The prefix is a constant both sides
+        # import - a status code keyed off a prose string only one of them owns
+        # is the drift this project keeps paying for.
+        if job.reason.startswith(INSUFFICIENT_CREDIT):
+            raise HTTPException(status_code=402, detail={"job": _job_json(job)})
         # 409: the request is valid, the pool cannot honour it right now.
         raise HTTPException(status_code=409, detail={"job": _job_json(job)})
     return _job_json(job)

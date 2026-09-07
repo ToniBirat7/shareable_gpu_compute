@@ -668,6 +668,60 @@ actually pre-trained is 135M, and the largest it has fine-tuned is 4B.
 
 ---
 
+## D22. A bounded overdraft, not a prepay and not an honour system
+
+**Decided 2026-09-07.** Admission estimates what a job will cost its submitter and refuses it when
+that would take them past a fixed overdraft floor.
+Anonymous jobs are unmetered and therefore unguarded.
+
+D14 settled how credit accrues and how it is verified.
+It says nothing about spending, and nothing ever declined a job:
+the ledger has always debited the submitter exactly what it credited the pool, and always admitted
+them anyway.
+The wallet was a ledger.
+
+**Why an overdraft rather than a prepay.**
+Strict prepay - refuse any job the submitter cannot already cover - leaves a new student unable to
+run anything until an instructor grants them credit or they serve GPU time first.
+That is a different act from submitting, and making the department's primary use case wait on an
+administrative step is how a pool goes unused.
+The floor exists so that a first job needs no grant.
+
+**Why the floor is 50 credits and not 10.**
+The number has to be worth something measured, and this pool has the measurements.
+A 1000-step run of a 362M model across two groups costs **46.4 credits**;
+the 600-step run before it cost 27.8; a 2000-step three-group run would cost 139.2.
+A floor of 10 would refuse every real job this project has ever run - strict prepay wearing an
+overdraft's name.
+Fifty buys one complete small pre-training run, or several exploratory ones, before a student has
+earned anything.
+
+**The estimate is the meter's own arithmetic**, evaluated against the plan instead of against
+reported progress: `6 x params x tokens`, summed over every stage of every group.
+Deriving it any other way lets a job be admitted as affordable and settle as unaffordable.
+Two factors are easy to omit and both are large.
+A step is `batch x seq_len x microbatches` tokens, not `batch x seq_len` - the trainer reports
+12,288 on a run with `batch 3`, `seq 1024`, `microbatches 4`.
+And the submitter pays every stage of every group, because G groups do G times the work in the same
+number of steps.
+Together they understate a 1000-step two-group run **sevenfold**: 6.7 credits against 46.4.
+
+**402, not 409.**
+409 says the pool could not run this job; 402 says it could and the submitter cannot pay for it.
+The remedies differ - wait for machines, against earn or be granted credit - and a client that
+cannot tell them apart will retry the one that can never succeed.
+
+**Queue preference by balance is explicitly not part of this.**
+It was proposed and is deferred, because D16 refuses a job it cannot place rather than queueing it:
+there is no waiting queue to order.
+It becomes a real question only if a queueing policy is ever decided, and building it now would be
+ordering an empty set.
+
+**What this does not do.** It does not price a job before planning - the estimate needs the stages,
+so the guard lives in `admit` where a plan first exists.
+It does not charge for a job that is refused, cancelled before it runs, or planned and never
+started: `meter` bills finished work, which is D14 and is unchanged.
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.

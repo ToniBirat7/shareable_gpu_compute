@@ -1488,3 +1488,40 @@ async def test_a_job_with_no_dataset_still_runs_the_smoke_corpus(client):
     node = r.json()["progress"]["stages"][0]["node_id"]
     a = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
     assert a["dataset"] is None
+
+
+async def test_a_submitter_past_the_overdraft_floor_gets_402_not_409(client):
+    """D22. Two refusals with different remedies must not share a status code.
+
+    409 says the pool could not run this job; 402 says it could and the
+    submitter cannot pay for it. One is answered by waiting for machines, the
+    other by earning or being granted credit, and a client that cannot tell them
+    apart will retry the one that will never succeed.
+
+    The prefix that decides it is a constant both sides import, because a status
+    code keyed off a prose string only one of them owns is exactly the drift
+    that put a 90 s connection pool against a 5 s keep-alive.
+    """
+    from daemon.api.orchestrator import reset_state
+
+    # A floor of zero: any priced job is past it, and nothing else about the
+    # pool changes.
+    reset_state(max_overdraft=0.0)
+    ids = [f"of{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+
+    body = {
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "submitter_id": "broke",
+    }
+    r = await client.post("/api/v1/jobs", json=body)
+    assert r.status_code == 402, r.text
+    job = r.json()["detail"]["job"]
+    assert "insufficient credit" in job["reason"]
+
+    # And the same pool takes the same job from a submitter it is not charging.
+    anon = dict(body)
+    anon.pop("submitter_id")
+    assert (await client.post("/api/v1/jobs", json=anon)).status_code == 200

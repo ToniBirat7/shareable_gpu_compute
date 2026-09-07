@@ -13,9 +13,13 @@ not be confused in the data.
 
 from __future__ import annotations
 
+import dataclasses
+
 from daemon.accounting.credits import (
     FLOPS_PER_CREDIT,
     FLOPS_PER_PARAM_PER_TOKEN,
+    INSUFFICIENT_CREDIT,
+    MAX_OVERDRAFT_CREDITS,
     corroborated_steps,
     meter,
     stage_params,
@@ -283,3 +287,96 @@ def test_the_two_ways_of_asking_for_a_balance_agree(tmp_path):
         assert mem["microbatches"] == sql["microbatches"], node
         assert mem["balance"] == round(float(sql["balance"]), 6), node
         assert mem["verified_credits"] == round(float(sql["verified_credits"]), 6), node
+
+
+# ───────────────── D22: the overdraft floor ─────────────────
+
+
+def test_the_estimate_is_the_same_arithmetic_the_meter_charges():
+    """An estimate derived any other way drifts from the bill, and then a job
+    admitted as affordable settles as unaffordable.
+
+    Two factors are easy to leave out of `6ND` and both are large. A step is
+    `batch x seq_len x microbatches` tokens, not `batch x seq_len` - the trainer
+    reports 12,288 on a run with `batch 3`, `seq 1024`, `microbatches 4`. And the
+    submitter pays every stage of *every group*, because G groups do G times the
+    work in the same number of steps. Together they understated a live 1000-step
+    run sevenfold: 6.7 credits against the 46.4 the meter charged.
+    """
+    from daemon.accounting.credits import estimate_credits
+
+    reg = pool()
+    q = JobQueue(reg)
+    job = q.plan(
+        q.submit("m", model(), submitter_id="lab0",
+                 steps=24, batch=2, seq_len=512, microbatches=2),
+        now=300.0,
+    )
+    assert job.plan is not None
+    predicted = estimate_credits(job, job.plan)
+
+    # The trainer's `tokens_per_step` is the product of the three, which is what
+    # makes the estimate and the bill the same arithmetic on the same run.
+    for n in [s.node_id for s in job.progress.stages.values()]:
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": job.microbatches,
+             "tokens_per_step": job.batch * job.seq_len * job.microbatches},
+            {"event": "done", "steps": job.steps},
+        ], at=300.0)
+
+    spent = [e for e in q.credit_entries(job.job_id) if e.kind == "spent"]
+    assert spent, "the job debited nobody"
+    assert predicted == -spent[0].credits
+
+
+def test_micro_batches_and_groups_both_multiply_the_bill():
+    """The two the proposed formula omitted, asserted separately so a
+    regression says which one came back."""
+    from daemon.accounting.credits import estimate_credits
+
+    _, job, _ = run()
+    assert job.plan is not None
+    job.steps, job.batch, job.seq_len, job.microbatches = 100, 2, 512, 1
+    base = estimate_credits(job, job.plan)
+
+    job.microbatches = 4
+    assert estimate_credits(job, job.plan) == base * 4
+
+    job.microbatches = 1
+    if len(job.plan.groups) > 1:
+        narrower = dataclasses.replace(job.plan, groups=job.plan.groups[:1])
+        assert estimate_credits(job, job.plan) > estimate_credits(job, narrower)
+
+
+def test_a_submitter_past_the_overdraft_floor_is_refused():
+    """The wallet's whole point. Credits were metered, recorded, restored and
+    displayed, and nothing ever declined a job - the ledger sums to zero with a
+    submitter, so the debit was always recorded and never enforced."""
+    reg = pool()
+    q = JobQueue(reg, max_overdraft=1.0)
+    job = q.plan(q.submit("m", model(), submitter_id="broke"), now=300.0)
+    assert job.state is JobState.REJECTED
+    assert INSUFFICIENT_CREDIT in job.reason
+    assert "overdraft floor" in job.reason
+
+
+def test_the_floor_is_an_overdraft_not_a_prepay():
+    """A new submitter has no entries at all and must still be able to run
+    something. Strict prepay is the option that leaves a student unable to run
+    anything until somebody grants them credit; the floor exists so the first
+    job does not need a grant."""
+    reg = pool()
+    q = JobQueue(reg, max_overdraft=MAX_OVERDRAFT_CREDITS)
+    assert q.balance_of("newcomer") == 0.0
+    job = q.plan(q.submit("m", model(), submitter_id="newcomer"), now=300.0)
+    assert job.state is JobState.PLANNED, job.reason
+
+
+def test_an_anonymous_job_is_unmetered_and_so_unguarded():
+    """`meter` debits nobody without a `submitter_id`, so there is no balance to
+    check. Refusing one would block the smoke tests and lab infrastructure that
+    run without an identity, for a debt that is never incurred."""
+    reg = pool()
+    q = JobQueue(reg, max_overdraft=0.0)
+    job = q.plan(q.submit("m", model(), submitter_id=None), now=300.0)
+    assert job.state is JobState.PLANNED, job.reason

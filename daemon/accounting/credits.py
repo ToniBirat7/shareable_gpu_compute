@@ -46,6 +46,7 @@ from daemon.utils.logging import audit
 
 if TYPE_CHECKING:
     from daemon.scheduler.jobs import Job
+    from daemon.scheduler.topology import Plan
 
 # Forward is 2 FLOPs per parameter per token (a multiply and an add), backward is
 # about twice the forward. The standard 6ND estimate for dense transformer
@@ -92,6 +93,57 @@ def stage_params(job: Job, layer_start: int, layer_end: int) -> float:
     per_param = DTYPE_BYTES.get(job.dtype, 2)
     layers = sum(job.profile.per_layer_bytes[layer_start:layer_end])
     return layers / per_param
+
+
+# The prefix `admit` puts on a refusal for credit, and the only thing the API
+# matches to answer 402 rather than 200-with-a-rejection. One constant, read by
+# both sides, because a status code keyed off a prose string that only one of
+# them owns is the drift this project keeps paying for.
+INSUFFICIENT_CREDIT = "insufficient credit"
+
+# D22. How far a submitter may go into debt before admission refuses them.
+#
+# 50 rather than a round small number, because the floor has to be worth
+# something measured. A 1000-step run of a 362M model across two groups costs
+# **46.4 credits** by the arithmetic above, and the 600-step run before it cost
+# 27.8. A floor of 10 would refuse every real job this pool has run - which is
+# strict prepay wearing an overdraft's name, and strict prepay is the option
+# that leaves a new student unable to run anything until somebody grants them
+# credit. 50 buys one complete small pre-training run, or several exploratory
+# ones, before they have earned a thing.
+MAX_OVERDRAFT_CREDITS = 50.0
+
+
+def estimate_credits(job: Job, plan: Plan) -> float:
+    """What this job will cost its submitter, in the meter's own arithmetic.
+
+    Deliberately the same expression `meter` charges - `6 x params x tokens`,
+    summed over every stage of every group - evaluated against the plan instead
+    of against reported progress. An estimate derived some other way would drift
+    from the bill, and then a job admitted as affordable would settle as
+    unaffordable.
+
+    Two factors are easy to leave out and both are large:
+
+    **Micro-batches.** A step is `batch x seq_len x microbatches` tokens, not
+    `batch x seq_len`. The trainer reports `tokens_per_step` and it is the
+    product of all three - measured 12,288 on a run with `batch 3`, `seq 1024`,
+    `microbatches 4`.
+
+    **Groups.** The submitter pays every stage of every group, because `G` groups
+    of one stage do `G` times the work in the same number of steps. Estimating
+    one group's cost understates a two-group job by half.
+
+    Together they understated a live 1000-step run by **7x**: 6.7 credits against
+    the 46.4 the meter charged.
+    """
+    tokens_per_step = job.batch * job.seq_len * job.microbatches
+    params = sum(
+        stage_params(job, s.layer_start, s.layer_end)
+        for g in plan.groups for s in g.stages
+    )
+    flops = FLOPS_PER_PARAM_PER_TOKEN * params * job.steps * tokens_per_step
+    return flops / FLOPS_PER_CREDIT
 
 
 def corroborated_steps(job: Job) -> dict[str, tuple[int, bool]]:
