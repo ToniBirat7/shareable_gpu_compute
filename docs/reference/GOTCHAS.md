@@ -254,6 +254,36 @@ the worker reports while it trains, so the job's own footprint counts as unavail
 of a healthy running job can never succeed on the machines already running it.** Every attempt ends
 in a rejection rather than a re-plan. Open.
 
+## A worker whose home is on removable storage dies with the bus
+
+node-a's `DSCP_HOME` was on an external USB drive. Twice in four days it dropped off the bus and
+came back under a **different device node** - `sda` to `sdb` - which the automounter re-mounted at
+the same path while every open file handle became invalid.
+
+The second time it happened mid-run, 35 minutes into a 1000-step two-group job:
+
+    16:35:28  Buffer I/O error on dev sda1, logical block 579914752
+    16:35:28  exFAT-fs (sda1): error, failed to access to FAT (entry 0x0022a2a3)
+
+It took the trainer **and the supervisor**, because both binaries and the whole Python runtime live
+under `DSCP_HOME`. The agent left no message: it did not fail, it ceased. From the orchestrator the
+symptom was a stage frozen at one step number while its peer waited at a barrier.
+
+**The recovery was correct and worth recording**, because it is the trade the sync-window gates
+make. The gates held the job through the exchange, then the stall clock condemned a machine that
+had genuinely died, and the job restarted **from step 399 - the last outer sync, not from zero** -
+and trained on with the surviving group. A widened timeout that still catches a real death is the
+whole claim, and this tested it on hardware rather than on a fixture.
+
+Everything a run or a build depends on is now on the NVMe partition. Cold `import torch` went from
+**53.7 s to 5.3 s** in the move, which is the same finding from the other side: that drive was
+never fast either.
+
+**The path contains a space** (`New Volume`), which broke one thing immediately: `pool.sh` passed
+its launch environment as a string to `env $env`, relying on word splitting to separate the
+assignments, and the split fell inside the path. It builds an array now. Anything else that
+interpolates `DSCP_HOME` unquoted has the same bug.
+
 ## A laptop GPU cannot sustain full-weight training under D18's default
 
 node-a's RTX 3060 Laptop reaches **85 C at 104 W and 97-100% utilisation** on a 362M full-weight

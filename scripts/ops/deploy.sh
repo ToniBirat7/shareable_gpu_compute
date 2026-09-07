@@ -15,7 +15,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 # name:ssh-host:DSCP_HOME   ("-" as host means this machine)
 POOL=(
-  "node-a:-:/run/media/tonibirat/TOSHIBA_EXT/dscp"
+  "node-a:-:/run/media/tonibirat/New Volume/dscp"
   "node-b:biraj-vm-main:\$HOME/dscp"
   "node-c:nworks-second:\$HOME/.dscp"
 )

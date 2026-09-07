@@ -56,8 +56,12 @@ and says which to read for which question. Not duplicated here so the two cannot
 - **A job's `model_name` is used verbatim as a path** under `models/`. Submitting
   `HuggingFaceTB/SmolLM2-360M` makes the worker look in `models/HuggingFaceTB/SmolLM2-360M`;
   the directories are named by basename. Submit `SmolLM2-360M`.
-- `worker/.cargo/config.toml` hardcodes `target-dir` to node-a's external drive. When that drive
-  is absent, nothing cargo does works until `CARGO_TARGET_DIR` is exported - `verify.sh` included.
+- **node-a's `DSCP_HOME` and the cargo `target-dir` are on the NVMe data partition**, not the
+  external USB drive. That drive disconnected twice in four days and came back under a different
+  device node, taking every open handle with it - and with them the trainer *and* its supervisor,
+  mid-run, silently. Nothing a run or a build depends on lives there now. The partition is mounted
+  at `New Volume`, so **the path contains a space**: `pool.sh` builds its launch env as an array
+  because `env $env` word-splits.
 - CI was removed Aug 2026. Verification is local only.
 - `ruff format --check` fails under ruff >= 0.16: code was formatted with 0.4.4 (pinned in
   `.pre-commit-config.yaml`) while `pyproject.toml` leaves `ruff>=0.4.4` unpinned.

@@ -29,7 +29,7 @@ ORCH="http://$ANCHOR_ADDR:8000"
 # to be remembered is one that will be forgotten, and forgetting it looks like a
 # machine dying halfway through every multi-group run.
 POOL=(
-  "node-a:-:/run/media/tonibirat/TOSHIBA_EXT/dscp:1:DSCP_GUARD_TEMP_C=89"
+  "node-a:-:/run/media/tonibirat/New Volume/dscp:1:DSCP_GUARD_TEMP_C=89"
   "node-b:biraj-vm-main:\$HOME/dscp:1:"
   "node-c:$ANCHOR_HOST:\$HOME/.dscp:1:"
 )
@@ -76,9 +76,20 @@ up)
     env="DSCP_ORCHESTRATOR=$ORCH DSCP_NODE_ID=$name DSCP_TIER=$tier $extra"
     if [ "$host" = "-" ]; then
       h=$(eval echo "$home")
-      env="DSCP_HOME=$h $env DSCP_TRAINER=$h/repo/worker/trainer.py"
-      # shellcheck disable=SC2086
-      env $env setsid nohup "$h/bin/dscp-worker" agent > "$h/logs/agent.log" 2>&1 < /dev/null &
+      # An array, not a string. `env $env` relies on word splitting to separate
+      # the assignments, which also splits a path containing a space - and
+      # node-a's home is now on a partition mounted at "New Volume". The whole
+      # launch became `env DSCP_HOME=/run/media/tonibirat/New` followed by a
+      # command called `Volume/dscp`.
+      local_env=(
+        "DSCP_HOME=$h"
+        "DSCP_ORCHESTRATOR=$ORCH" "DSCP_NODE_ID=$name" "DSCP_TIER=$tier"
+        "DSCP_TRAINER=$h/repo/worker/trainer.py"
+      )
+      [ -n "$extra" ] && local_env+=("$extra")
+      mkdir -p "$h/logs"
+      env "${local_env[@]}" setsid nohup "$h/bin/dscp-worker" agent \
+        > "$h/logs/agent.log" 2>&1 < /dev/null &
     else
       ssh -n "$host" "h=\$(eval echo $home); mkdir -p \$h/logs; \
         DSCP_HOME=\$h $env DSCP_TRAINER=\$h/repo/worker/trainer.py \

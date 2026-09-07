@@ -1,5 +1,10 @@
-# Build artifacts live on the external HDD to keep the system disk free.
-# CARGO_HOME is set by scripts/ops/worker-env.sh (config.toml cannot set it:
-# cargo reads its config from CARGO_HOME, so it is resolved before this file).
+# Build artifacts live on the data partition to keep the system disk free - `/`
+# is at 95% here. CARGO_HOME is set by scripts/ops/worker-env.sh (config.toml
+# cannot set it: cargo reads its config from CARGO_HOME, so it is resolved
+# before this file).
+#
+# This was the external USB drive until 2026-09-07. When that drive was absent -
+# and it disconnected twice in four days - nothing cargo did worked, `verify.sh`
+# included, which had to be worked around with CARGO_TARGET_DIR each time.
 [build]
-target-dir = "/run/media/tonibirat/TOSHIBA_EXT/dscp/target"
+target-dir = "/run/media/tonibirat/New Volume/dscp/target"

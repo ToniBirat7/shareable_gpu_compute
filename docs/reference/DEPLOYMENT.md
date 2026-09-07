@@ -403,7 +403,7 @@ Verified 2026-08-25 up to the point of node-b's weights. The reachability matrix
 [`GOTCHAS.md`](GOTCHAS.md) is what decides the layout: **node-c is the only machine every peer
 can dial**, so it hosts the orchestrator and both pipeline boundaries.
 
-    node-a  Tier 2  volunteer   DSCP_HOME=/run/media/tonibirat/TOSHIBA_EXT/dscp
+    node-a  Tier 2  volunteer   DSCP_HOME=/run/media/tonibirat/New Volume/dscp
     node-b  Tier 2  volunteer   DSCP_HOME=~/dscp
     node-c  Tier 1  anchor      DSCP_HOME=~/.dscp
 
