@@ -286,6 +286,43 @@ Acceptance: start a run on two machines, attach a third mid-run, watch `G` go 2 
 restart, and confirm the corpus spans re-slice with no window served twice or skipped.
 This is the single highest-value item and it is already a locked decision.
 
+**It is not one change, and the acceptance criterion is why.** Two measurements, taken before
+writing any of it:
+
+*A mid-run `G` change double-trains a third of the corpus.* A stage computes its span once, at
+process start, as `lo = total * gid // groups`. Admit a third group believing `G=3` while two
+groups still believe `G=2`, and against the real 124,267-window corpus the spans are
+`[0, 62133)`, `[62133, 124267)` and `[82844, 124267)` - **41,423 windows trained by two groups,
+33.3% of the corpus.** Re-slicing everyone to `G=3` restores an exact cover, and moves every
+group's span underneath it: `g0` shrinks from `[0, 62133)` to `[0, 41422)`, so windows it has
+already consumed now belong to `g1`, whose own position is derived from a step count inside a
+span that just moved. The Feistel order guarantees a clean re-slice *when every group agrees on
+`G`*, and mid-run they do not.
+
+*The whole run's batches are built at process start.* `need = args.steps * args.microbatches`,
+materialised as tensors before step 0. A group's data assignment therefore cannot change without
+restarting its trainer - and a trainer does not restart at an outer-sync boundary today, which is
+the entire point of the boundary.
+
+So Phase 1 is really three things, and the first two are what `CLAUDE.md` already lists as
+outstanding under "consumed-position tracking by ID range":
+
+1. **A lease ledger.** The orchestrator owns the global order and issues each group a *range* of
+   positions for the coming interval, rather than every group deriving a span from `G`. Coverage
+   becomes a property the orchestrator can state and test: issued at most once per epoch,
+   completed plus outstanding plus unissued equals the whole range. Join, leave, return and speed
+   differences are then one mechanism rather than four - a fast group simply asks for more, and a
+   departed group's outstanding lease is reclaimed on expiry.
+2. **A lazy batch stream in the trainer**, so a span can be replaced at a boundary without a
+   restart. This also removes the up-front materialisation, which at 1000 steps is 98 MB of
+   int64 tensors built before the first step and grows linearly with run length.
+3. **Admission itself**, which becomes small once the first two exist: a joining group asks for a
+   lease like everybody else.
+
+The lease size that fits the current process model is one sync interval -
+`sync_every x microbatches x batch` windows - renewed at each outer step, which is exactly when
+membership is allowed to change.
+
 **Phase 2 - shrink without restarting.**
 A departure excuses a group from the current outer step and drops it after `N` misses, instead of
 re-planning the job.
