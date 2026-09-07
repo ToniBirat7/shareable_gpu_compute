@@ -63,3 +63,6 @@ dashboard/tsconfig.tsbuildinfo
 # playwright scratch. Not *.png: docs may want diagrams.
 .playwright-mcp/
 /jobs.png
+
+# Machine-local symlinks to the operator's global skills, not project content.
+.claude/skills/
