@@ -46,6 +46,7 @@ from daemon.accounting.credits import (
     estimate_credits,
     meter,
 )
+from daemon.data.leases import Lease, LeaseError, Ledger
 from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
@@ -293,6 +294,10 @@ class Job:
     # than started again or abandoned.
     restarts: int = 0
     resume_step: int = -1
+    # D25's ledger, as JSON. Persisted for the reason `restarts` is: a ledger
+    # that forgets re-issues `[0, ...)` after a restart and retrains the corpus
+    # from the beginning.
+    ledger: str = ""
 
     @property
     def started(self) -> bool:
@@ -397,6 +402,13 @@ class JobQueue:
         # which positions a rollback retired, and a job that restarts from a
         # checkpoint rebuilds it from `group_skip`, which is persisted.
         self._schedules: dict[str, Schedule] = {}
+        # Who is training which positions (D25). One per job, created on the
+        # first `corpus` event for the same reason `_schedules` is, and
+        # persisted alongside the job for a reason `_schedules` does not have:
+        # a ledger that forgets re-issues `[0, ...)` to the first asker after a
+        # restart and retrains the corpus from the beginning, which is worse
+        # than the derivation from `G` it replaces.
+        self._ledgers: dict[str, Ledger] = {}
         # Held in memory as well as in the store, so the credit surface works
         # identically with and without persistence. The store is for surviving a
         # restart, not for being the only copy.
@@ -475,6 +487,7 @@ class JobQueue:
                 # allowance and a resume point that means "from zero".
                 restarts=int(row.get("restarts") or 0),
                 resume_step=int(row["resume_step"]) if row.get("resume_step") is not None else -1,
+                ledger=str(row.get("ledger") or ""),
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -1012,7 +1025,24 @@ class JobQueue:
                     # sending activations to.
                     if job.handed_out_at is None:
                         job.handed_out_at = time.monotonic() if at is None else at
-                    return a
+                    # D25. The span is the orchestrator's answer, not the
+                    # trainer's: a stage deriving `lo`/`hi` from `groups` is
+                    # exact only while every group agrees on `groups`, which
+                    # stops being true the moment one joins. Attached here
+                    # rather than inside `assignments_for_plan` because issuing
+                    # a lease is a write, and that function is called wherever
+                    # somebody wants to know the shape of a plan.
+                    lease = self.lease_for(job, a.group_id, a.node_id)
+                    if lease is None:
+                        return a
+                    # `replace` and not assignment: `Assignment` is frozen, and
+                    # deliberately - it is what one worker was told to run, and
+                    # a value somebody can edit after the fact is a plan two
+                    # machines can disagree about.
+                    return dataclasses.replace(
+                        a, span_start=lease.start, span_end=lease.end,
+                        span_epoch=lease.epoch,
+                    )
         return None
 
     @guarded
@@ -1322,6 +1352,114 @@ class JobQueue:
             return
         job.corpus_windows = windows
         job.corpus_seed = int(event.get("seed", 0) or 0)
+
+    @guarded
+    def interval_windows(self, job: Job) -> int:
+        """How many positions a group is leased at a time.
+
+        One outer-sync interval, because that is exactly when membership is
+        allowed to change (D17) and therefore the only moment a span can be
+        replaced without restarting a trainer. A job with no outer sync has no
+        such moment, so it leases the whole run at once and behaves as it always
+        did.
+
+        Generous by a factor, because a stage reads more positions than it
+        trains on: held-out windows are stepped over, and a lease sized to the
+        exact arithmetic would run short by whatever fraction the dataset holds
+        out.
+        """
+        per_step = max(1, job.microbatches * job.batch)
+        steps = job.sync_every if job.sync_every > 0 else job.steps
+        return max(per_step, int(per_step * max(1, steps) * 1.25))
+
+    @guarded
+    def ledger_for(self, job: Job) -> Ledger | None:
+        """This job's ledger, or None while the corpus size is still unknown.
+
+        None is the ordinary state until a stage-0 worker reports its `corpus`
+        event: the window count depends on the tokeniser and only a worker has
+        one. Every caller treats it as "no lease yet", and a trainer with no
+        lease derives its span from `groups` exactly as it always did.
+        """
+        if job.corpus_windows <= 0:
+            return None
+        led = self._ledgers.get(job.job_id)
+        if led is None:
+            if job.ledger:
+                try:
+                    led = Ledger.from_json(json.loads(job.ledger))
+                except (KeyError, ValueError, TypeError) as exc:
+                    log.error(
+                        "stored ledger could not be read; starting a new one",
+                        job_id=job.job_id, why=f"{type(exc).__name__}: {exc}",
+                    )
+                    led = None
+            if led is None:
+                led = Ledger(total=job.corpus_windows)
+            self._ledgers[job.job_id] = led
+        return led
+
+    @guarded
+    def lease_for(
+        self, job: Job, group_id: int, node_id: str, at: float | None = None
+    ) -> Lease | None:
+        """This group's current range of positions, issuing one if it has none.
+
+        Idempotent on purpose: every stage of a group asks, and they must all be
+        told the same span. `Ledger.issue` refuses a second live lease per
+        group, so the check has to be here rather than being left to fail.
+        """
+        led = self.ledger_for(job)
+        if led is None:
+            return None
+        held = [x for x in led.outstanding.values() if x.group_id == group_id]
+        if held:
+            return held[0]
+        try:
+            lease = led.issue(
+                job.job_id, group_id, node_id, self.interval_windows(job),
+                time.time() if at is None else at,
+            )
+        except LeaseError as exc:
+            log.error(
+                "could not lease corpus positions",
+                job_id=job.job_id, group_id=group_id, why=str(exc),
+            )
+            return None
+        self._save_ledger(job, led)
+        log.info(
+            "corpus positions leased",
+            job_id=job.job_id, group_id=group_id, node_id=node_id,
+            span=[lease.start, lease.end], epoch=lease.epoch,
+            of=led.total, issued=led.issued_positions(),
+        )
+        return lease
+
+    @guarded
+    def release_lease(self, job: Job, group_id: int) -> list[Lease]:
+        """Give a departing group's positions back, whole.
+
+        Whole because tracking progress inside a lease needs the holder to
+        report it, and the holder is the thing that stopped reporting. Duplicate
+        over gap, which is D25's trade.
+        """
+        led = self.ledger_for(job)
+        if led is None:
+            return []
+        released = led.release_group(group_id)
+        if released:
+            self._save_ledger(job, led)
+            log.info(
+                "corpus positions returned",
+                job_id=job.job_id, group_id=group_id,
+                spans=[[x.start, x.end] for x in released],
+            )
+        return released
+
+    @guarded
+    def _save_ledger(self, job: Job, led: Ledger) -> None:
+        job.ledger = json.dumps(led.as_json())
+        self._persist(job)
 
     @guarded
     def checkpoint_step(self, job: Job) -> int:
@@ -2614,6 +2752,15 @@ class Assignment:
     # means start from scratch.
     resume_step: int = -1
     skip_steps: int = 0
+    # D25. The half-open range of positions in the global order this group is
+    # leased for the coming interval, and which epoch's permutation they are
+    # positions in. `-1` means no lease, which is what a job whose corpus size
+    # nobody has reported yet gets: the trainer then derives its span from
+    # `groups` exactly as it always did. That fallback is why turning this on
+    # cannot break a running job.
+    span_start: int = -1
+    span_end: int = -1
+    span_epoch: int = 0
 
 
 def _port_of(reports: list[WorkerReport | None], j: int, idx: int) -> int:

@@ -1552,6 +1552,19 @@ fn launch_trainer(
             .arg("--groups").arg(a.groups.to_string())
             .arg("--eval-every").arg(a.eval_every.to_string())
             .arg("--eval-batches").arg(a.eval_batches.to_string());
+        // D25. Passed only when the orchestrator actually leased a span. Not
+        // sending it is what keeps a worker one release ahead of an
+        // orchestrator that has never heard of leases behaving as it always
+        // did: the trainer then derives the span from `--groups`.
+        if a.span_end > a.span_start && a.span_start >= 0 {
+            println!(
+                "  leased corpus positions [{}, {}) of epoch {}",
+                a.span_start, a.span_end, a.span_epoch,
+            );
+            cmd.arg("--span-start").arg(a.span_start.to_string())
+                .arg("--span-end").arg(a.span_end.to_string())
+                .arg("--span-epoch").arg(a.span_epoch.to_string());
+        }
     }
     // DiLoCo (#31). Outside the dataset block on purpose: the smoke corpus is
     // three sentences and syncing over it proves nothing, but the flag has to

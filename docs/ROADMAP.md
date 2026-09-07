@@ -231,12 +231,27 @@ plan currently assumes.
 
 *Phase 1. The lease ledger landed on 2026-09-07 and is wired to nothing.*
 
-- [ ] Give `JobQueue` a per-job `Ledger`, seeded from the `corpus` event's window count. The
+- [x] Give `JobQueue` a per-job `Ledger`, seeded from the `corpus` event's window count. The
       orchestrator has no other source for the total: it depends on the tokeniser and the window
-      width, and only the worker has both.
-- [ ] Issue a lease of `sync_every x microbatches x batch` positions at assignment and at every
-      outer-sync boundary. Carry `span_start`, `span_end` and `epoch` in the assignment reply.
-- [ ] Release a departing group's lease; reclaim on timeout; persist the ledger.
+      width, and only the worker has both - so a job has **no** ledger until a stage-0 worker
+      reports, and a trainer with no lease derives its span from `groups` exactly as it always did.
+      That fallback is what makes turning this on unable to break a running job.
+- [x] Issue a lease at assignment and carry `span_start`, `span_end` and `span_epoch` in the
+      assignment reply. Sized to one outer-sync interval, because that is exactly when membership
+      is allowed to change (D17) and therefore the only moment a span can be replaced without
+      restarting a trainer; a job with no outer sync has no such moment and leases the whole run.
+      Generous by 25%, because a stage reads more positions than it trains on: held-out windows are
+      stepped over, and a lease sized to the exact arithmetic runs short by whatever the dataset
+      holds out.
+- [x] Persist the ledger. One that forgets re-issues `[0, ...)` to the first asker after a restart
+      and retrains the corpus from the beginning - worse than the derivation from `G` it replaces,
+      which at least had the virtue of being stable across a restart.
+- [x] `release_lease` gives a departing group's positions back, whole. **Its dispatcher caller is
+      Sprint D**: today nothing drops a group without replacing it, and a replacement keeps its
+      span because it resumes from the same checkpoint.
+- [ ] Renew the lease at each outer-sync boundary, and reclaim on timeout. The lazy stream makes
+      both possible and the trainer does not ask yet: a group that outruns its lease wraps inside
+      it, which is what the derivation did too.
 - [x] **A lazy batch stream in the trainer.** `need = args.steps * args.microbatches` materialised
       the whole run's batches before step 0, and it was why a span could not change without
       restarting the trainer. Measured for a 1000-step run at 4 micro-batches of 3 windows of 1025

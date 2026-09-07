@@ -273,3 +273,177 @@ def test_coverage_survives_an_arbitrary_storm_of_joins_and_departures():
     assert len(led.outstanding) == len(
         {x.group_id for x in led.outstanding.values()}
     ), "a group ended up holding two leases"
+
+
+# ───────────────────────── surviving a restart ─────────────────────────
+
+
+def test_a_ledger_comes_back_exactly_as_it_went_away():
+    """An orchestrator restart that forgot the ledger would re-issue `[0, ...)`
+    to the first asker and retrain the corpus from the beginning. The old
+    derivation from `G` at least had the virtue of being stable across a
+    restart; a ledger that forgets is worse than the thing it replaced."""
+    led = ledger(total=1000)
+    take(led, 0, 300, at=5.0)
+    take(led, 1, 300, at=6.0)
+    led.release_group(0)
+    take(led, 2, 100, at=7.0)
+
+    back = Ledger.from_json(led.as_json())
+
+    assert back.total == led.total
+    assert back.cursor == led.cursor
+    assert back.epoch == led.epoch
+    assert back.free == led.free
+    assert back.outstanding == led.outstanding
+    assert back.issued_positions() == led.issued_positions()
+    # And it goes on issuing exactly what the original would have, rather than
+    # starting over: the remainder of group 0's reclaimed range, not position 0.
+    restored, original = take(back, 3, 100), take(led, 4, 100)
+    assert (restored.start, restored.end) == (original.start, original.end)
+    assert restored.start != 0, "the reclaimed range was re-issued from its start"
+
+
+def test_a_restored_ledger_keeps_issuing_from_the_free_list_first():
+    led = ledger(total=1000)
+    take(led, 0, 200)
+    take(led, 1, 200)
+    led.release_group(0)
+
+    back = Ledger.from_json(led.as_json())
+    assert take(back, 5, 200).start == 0, "the reclaimed range was forgotten"
+    assert take(back, 6, 200).start == 400, "the cursor was forgotten"
+
+
+# ───────────────────── the queue owns the answer ─────────────────────
+
+
+def _queue_with_corpus(windows: int = 1000):
+    """A planned two-group job whose corpus size has been reported."""
+    from daemon.node.workers import WorkerRegistry, WorkerReport
+    from daemon.scheduler.jobs import JobQueue
+    from daemon.scheduler.topology import ModelProfile
+
+    GB = 1_000_000_000
+    reg = WorkerRegistry()
+    ids = [f"lab{i}" for i in range(4)]
+    for i, node in enumerate(ids):
+        reg.register(
+            WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
+                         host=f"192.168.10.{10 + i}"),
+            at=0.0,
+        )
+    t = 0.0
+    while t < 300.0:
+        t += 30.0
+        for node in ids:
+            reg.heartbeat(node, at=t)
+    for a in ids:
+        for b in ids:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+
+    profile = ModelProfile(
+        name="m", hidden_size=2048,
+        per_layer_bytes=tuple([int(0.4 * GB)] * 8),
+        per_layer_kv_bytes=tuple([0] * 8),
+        embedding_bytes=0, lm_head_bytes=0,
+    )
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", profile, steps=100, microbatches=2, batch=2), now=300.0)
+    q.note_corpus(job, {"event": "corpus", "windows": windows, "seed": 7})
+    return q, job, reg
+
+
+def test_a_job_has_no_ledger_until_a_worker_says_how_big_the_corpus_is():
+    """The window count depends on the tokeniser, which lives in the runtime.
+    Until a stage-0 worker reports it there is nothing to lease, and a trainer
+    with no lease derives its span from `groups` exactly as it always did -
+    which is what makes turning this on unable to break a running job."""
+    from daemon.scheduler.topology import ModelProfile
+
+    q, job, _ = _queue_with_corpus()
+    fresh = ModelProfile(
+        name="m", hidden_size=8, per_layer_bytes=(1,), per_layer_kv_bytes=(0,),
+        embedding_bytes=0, lm_head_bytes=0,
+    )
+    unknown = q.submit("m", fresh)
+    assert q.ledger_for(unknown) is None
+    assert q.lease_for(unknown, 0, "lab0") is None
+
+    assert q.ledger_for(job) is not None
+
+
+def test_every_stage_of_a_group_is_told_the_same_span():
+    """They must be: two stages of one group reading different windows compute a
+    forward pass over one batch and a backward over another."""
+    q, job, _ = _queue_with_corpus()
+    first = q.lease_for(job, 0, "lab0")
+    again = q.lease_for(job, 0, "lab1")
+
+    assert first is not None
+    assert (again.start, again.end, again.epoch) == (first.start, first.end, first.epoch)
+
+
+def test_two_groups_are_leased_ranges_that_do_not_overlap():
+    q, job, _ = _queue_with_corpus()
+    a = q.lease_for(job, 0, "lab0")
+    b = q.lease_for(job, 1, "lab2")
+
+    assert a is not None and b is not None
+    assert a.end <= b.start or b.end <= a.start
+    assert (a.epoch, a.start) != (b.epoch, b.start)
+
+
+def test_a_lease_covers_an_interval_and_not_the_whole_run():
+    """One outer-sync interval, because that is exactly when membership is
+    allowed to change and therefore the only moment a span can be replaced
+    without restarting a trainer."""
+    q, job, _ = _queue_with_corpus(windows=100_000)
+    job.sync_every = 10
+    lease = q.lease_for(job, 0, "lab0")
+
+    assert lease is not None
+    # 10 steps x 2 micro-batches x 2 windows, with room for the held-out ones a
+    # stage steps over.
+    assert 40 <= lease.size <= 60
+
+
+def test_a_job_with_no_outer_sync_leases_the_whole_run_at_once():
+    """No barrier means no moment at which a span could be replaced, so there is
+    nothing to renew and splitting it would only add bookkeeping."""
+    q, job, _ = _queue_with_corpus(windows=100_000)
+    job.sync_every = 0
+    lease = q.lease_for(job, 0, "lab0")
+
+    assert lease is not None
+    assert lease.size >= job.steps * job.microbatches * job.batch
+
+
+def test_a_departing_group_gives_its_positions_back():
+    q, job, _ = _queue_with_corpus()
+    first = q.lease_for(job, 0, "lab0")
+    assert first is not None
+
+    assert [x.start for x in q.release_lease(job, 0)] == [first.start]
+    # And the next asker is given them, rather than the cursor moving on.
+    again = q.lease_for(job, 2, "lab3")
+    assert again is not None and again.start == first.start
+
+
+def test_the_ledger_survives_an_orchestrator_restart():
+    """A ledger that forgets re-issues `[0, ...)` to the first asker and
+    retrains the corpus from the beginning, which is worse than the derivation
+    from `G` it replaces."""
+    q, job, _ = _queue_with_corpus()
+    q.lease_for(job, 0, "lab0")
+    second = q.lease_for(job, 1, "lab2")
+    assert second is not None
+    assert job.ledger, "the ledger was never written to the job"
+
+    # What `_restore` hands back: the job, with its ledger, and no memory.
+    q._ledgers.clear()
+    third = q.lease_for(job, 2, "lab3")
+
+    assert third is not None
+    assert third.start == second.end, "the cursor came back at zero"

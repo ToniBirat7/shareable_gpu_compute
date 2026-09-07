@@ -488,6 +488,53 @@ async def test_the_outer_sync_interval_reaches_the_worker(client):
     assert a["sync_every"] > 0
 
 
+async def test_the_leased_span_reaches_the_assignment_reply(client):
+    """D25, and the five-boundary rule.
+
+    `mode`, `init`, `optimizer` and `sync_every` each sat on the Job and on the
+    trainer's command line and on nothing between, so no job could pre-train and
+    DiLoCo had never once run while the orchestrator reported an outer schedule
+    throughout. A span that does not cross the assignment JSON fails the same
+    way and looks the same: the Rust struct's `#[serde(default)]` supplies -1,
+    the trainer derives from `groups`, and everything reports success.
+
+    Two groups get spans that do not overlap, which is the property the whole
+    ledger exists for.
+    """
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "steps": 40,
+    })).json()
+    assert len(job["plan"]["assignments"]) > 1, job["plan"]
+
+    # Nothing is leased until a worker says how big the corpus is: the count
+    # depends on the tokeniser and only a worker has one.
+    first = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert first["span_start"] == -1 and first["span_end"] == -1
+
+    await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
+        "node_id": "lab0",
+        "events": [{"event": "corpus", "windows": 5000, "seed": 7}],
+    })
+
+    spans = {}
+    for stage in (s for g in job["plan"]["assignments"] for s in g["stages"]):
+        a = (await client.get(f"/api/v1/workers/{stage['node_id']}/assignment")).json()
+        if a.get("assigned"):
+            spans[a["group_id"]] = (a["span_start"], a["span_end"], a["span_epoch"])
+
+    assert len(spans) > 1, spans
+    for lo, hi, _ in spans.values():
+        assert 0 <= lo < hi <= 5000, spans
+    ordered = sorted(spans.values())
+    for (_, end, _), (start, _, _) in zip(ordered, ordered[1:], strict=False):
+        assert end <= start, f"two groups were leased overlapping positions: {spans}"
+
+
 async def test_a_submitted_sync_interval_is_used_instead_of_the_default(client):
     """The default is 20, and 20 is only right for a small model. An outer step
     moves one shard per group each way, so at 360M in bfloat16 across two groups

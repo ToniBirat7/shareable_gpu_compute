@@ -1123,10 +1123,25 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     # This stage's span: a contiguous slice of the *global* order. Contiguous
     # rather than strided because the order is already a permutation - striding a
     # shuffled sequence buys nothing and reintroduces the dependence on `G`.
+    #
+    # **Leased if the orchestrator said so, derived if it did not** (D25). The
+    # derivation is exact only while every group agrees on `groups`, which stops
+    # being true the moment one joins mid-run: measured against the real 124,267
+    # window corpus, admitting a third group while two still believe `G=2`
+    # trains 41,423 windows twice. The orchestrator owns the answer now, and the
+    # derivation stays as the fallback for a job whose corpus size nobody has
+    # reported yet - which is every job's first stage, since the count comes
+    # from this function.
     groups = max(1, int(args.groups))
     gid = min(max(0, int(args.group_id)), groups - 1)
-    lo = total * gid // groups
-    hi = total * (gid + 1) // groups
+    leased = int(getattr(args, "span_end", -1)) > int(getattr(args, "span_start", -1)) >= 0
+    if leased:
+        lo, hi = int(args.span_start), min(int(args.span_end), total)
+        base_epoch = int(getattr(args, "span_epoch", 0) or 0)
+    else:
+        lo = total * gid // groups
+        hi = total * (gid + 1) // groups
+        base_epoch = 0
     width_of_span = hi - lo
     if width_of_span <= 0:
         raise SystemExit(
@@ -1151,8 +1166,12 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
         over the same windows is in a different order rather than the same one.
         """
         step = offset + k
-        epoch, within = divmod(step, width_of_span)
-        wid = permute(lo + within, total, spec.seed, epoch)
+        wraps, within = divmod(step, width_of_span)
+        # The lease names an epoch, and wrapping past the end of the span
+        # advances it: a second pass over the same positions has to be a
+        # different permutation, or a group that outruns its lease retrains the
+        # same windows in the same order rather than seeing new ones.
+        wid = permute(lo + within, total, spec.seed, base_epoch + wraps)
         ids, mask = corpus.window(wid, width)
         labels = ids if mask is None else [
             t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
@@ -1181,14 +1200,17 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
             held.append(Window(ids=tuple(ids), labels=tuple(labels)))
 
     note(f"corpus: {stats['windows']} windows in {path.name} "
-         f"({width_of_span} for group {gid}/{groups}, positions [{lo}, {hi}))"
+         f"({width_of_span} "
+         + (f"leased to group {gid}" if leased else f"for group {gid}/{groups}")
+         + f", positions [{lo}, {hi}) of epoch {base_epoch})"
          + (f", resuming at position {offset % width_of_span}" if offset else ""))
     emit(event="corpus", job_id=args.job_id, stage=args.stage_idx,
          source=spec.source, format=spec.fmt,
          documents=stats.get("documents", -1), skipped=stats.get("skipped", -1),
          windows=stats["windows"], tokens=stats["tokens"],
          train_windows=width_of_span, holdout_windows=len(held),
-         span=[lo, hi], seed=spec.seed, resume_offset=offset, corpus=path.name)
+         span=[lo, hi], span_epoch=base_epoch, leased=leased,
+         seed=spec.seed, resume_offset=offset, corpus=path.name)
     return packed, held
 
 
@@ -2359,6 +2381,12 @@ def main() -> int:
     ap.add_argument("--group-id", type=int, default=0,
                     help="this stage's data-parallel group, which decides its shard")
     ap.add_argument("--groups", type=int, default=1)
+    # D25. The half-open range of positions in the global order this group is
+    # leased, and which epoch's permutation they are positions in. Absent means
+    # no lease, and the span is derived from `--groups` as it always was.
+    ap.add_argument("--span-start", type=int, default=-1, metavar="POS")
+    ap.add_argument("--span-end", type=int, default=-1, metavar="POS")
+    ap.add_argument("--span-epoch", type=int, default=0, metavar="N")
     # ── the verifier (#33, D14) ──
     ap.add_argument("--verify-node", default="", metavar="NODE",
                     help="recompute one micro-batch and report what it came to, "

@@ -503,6 +503,14 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         # skipped the batches around the spike, having found the same batches
         # from an earlier checkpoint did not spike.
         "skip_steps": a.skip_steps,
+        # D25. The positions this group is leased, and which epoch's permutation
+        # they are positions in. -1 means no lease and the trainer derives its
+        # span from `groups`, which is what every job does until a stage-0
+        # worker has reported the corpus size - the count depends on the
+        # tokeniser and only a worker has one.
+        "span_start": a.span_start,
+        "span_end": a.span_end,
+        "span_epoch": a.span_epoch,
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,

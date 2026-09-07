@@ -205,3 +205,31 @@ class Ledger:
             ],
             "issued_positions": self.issued_positions(),
         }
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any]) -> Ledger:
+        """Read one back. The inverse of `as_json`, and it has to exist.
+
+        Without it an orchestrator restart hands every group a fresh ledger,
+        which re-issues `[0, ...)` to the first asker and retrains the corpus
+        from the beginning. The old derivation from `G` at least had the virtue
+        of being stable across a restart; a ledger that forgets is worse than
+        the thing it replaced.
+        """
+        led = cls(total=int(raw["total"]))
+        led.cursor = int(raw.get("cursor", 0))
+        led.epoch = int(raw.get("epoch", 0))
+        led.free = [
+            (int(f["epoch"]), int(f["start"]), int(f["end"]))
+            for f in raw.get("free", [])
+        ]
+        led.free.sort()
+        for entry in raw.get("outstanding", []):
+            lease = Lease(
+                job_id=str(entry["job_id"]), group_id=int(entry["group_id"]),
+                node_id=str(entry["node_id"]), epoch=int(entry["epoch"]),
+                start=int(entry["start"]), end=int(entry["end"]),
+                issued_at=float(entry["issued_at"]),
+            )
+            led.outstanding[(lease.epoch, lease.start)] = lease
+        return led

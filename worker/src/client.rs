@@ -247,6 +247,25 @@ pub struct Assignment {
     /// simply does not skip - which is a worse run, not a broken one.
     #[serde(default)]
     pub skip_steps: i64,
+    /// D25. The half-open range of positions in the global order this group is
+    /// leased for the coming interval, and which epoch's permutation they are
+    /// positions in.
+    ///
+    /// `-1` means no lease, which is what a job whose corpus size nobody has
+    /// reported yet gets - and that is every job's first stage, since the count
+    /// comes from the worker. The trainer then derives its span from `groups`
+    /// exactly as it always did, so an orchestrator that does not set these and
+    /// a worker that does not read them behave identically to before.
+    #[serde(default = "no_span")]
+    pub span_start: i64,
+    #[serde(default = "no_span")]
+    pub span_end: i64,
+    #[serde(default)]
+    pub span_epoch: i64,
+}
+
+fn no_span() -> i64 {
+    -1
 }
 
 fn no_resume() -> i64 {
