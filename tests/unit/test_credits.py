@@ -200,3 +200,86 @@ def test_balances_report_verified_credit_separately():
     q, job, nodes = run()
     rows = {r["node_id"]: r for r in q.balances()}
     assert rows[nodes[2]]["balance"] == rows[nodes[2]]["verified_credits"]
+
+
+# ───────────────── the ledger across a restart (#5) ─────────────────
+
+
+def _settled_run(store, steps: int = 24):
+    """One job, worked on and settled, against a real store."""
+    q = JobQueue(pool(), store)
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    for n in [s.node_id for s in job.progress.stages.values()]:
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 2, "tokens_per_step": 1024},
+            {"event": "done", "steps": steps},
+        ], at=300.0)
+    q.settle(job)
+    return q, job
+
+
+def test_the_ledger_survives_an_orchestrator_restart(tmp_path):
+    """A wallet nobody can restart is a receipt, not a wallet.
+
+    Entries reach the store as they are settled, and `_restore` reads them back -
+    but every reader goes through `JobQueue.balances()`, which sums
+    `self._credits` in memory. If the restore ever stopped populating that list
+    the endpoints would report an empty pool with a full `credits` table behind
+    them, and the first sign would be a node saying it had not been paid.
+    """
+    from daemon.store.sqlite import Store
+
+    db = tmp_path / "o.db"
+    before, job = _settled_run(Store(db))
+    assert before.balances(), "the fixture settled nothing"
+
+    # A new process against the same file.
+    after = JobQueue(pool(), Store(db))
+    assert after.balances() == before.balances()
+    assert len(after.credit_entries()) == len(before.credit_entries())
+
+
+def test_a_restart_does_not_pay_a_finished_job_twice(tmp_path):
+    """`settled` is not persisted as a column - it is derived on restore from
+    whether the job has entries against it. Losing that derivation pays every
+    finished job again on every restart, which is the one arithmetic error in a
+    ledger that compounds."""
+    from daemon.store.sqlite import Store
+
+    db = tmp_path / "o.db"
+    before, job = _settled_run(Store(db))
+    paid = before.balances()
+
+    after = JobQueue(pool(), Store(db))
+    restored = after.get(job.job_id)
+    assert restored is not None and restored.settled, "the job came back unsettled"
+
+    assert after.settle(restored) == [], "settlement ran a second time"
+    assert after.balances() == paid
+
+
+def test_the_two_ways_of_asking_for_a_balance_agree(tmp_path):
+    """`Store.balances()` sums the table in SQL; `JobQueue.balances()` sums the
+    same entries in Python, and every caller uses the second. Two
+    implementations of one number with nothing comparing them is the shape this
+    project keeps finding at the wrong moment - the pool's own reachability
+    matrix and the connection pool against uvicorn's keep-alive were both this.
+
+    They are allowed to differ in rounding, and in nothing else.
+    """
+    from daemon.store.sqlite import Store
+
+    db = tmp_path / "o.db"
+    q, _ = _settled_run(Store(db))
+
+    in_memory = {r["node_id"]: r for r in q.balances()}
+    assert q.store is not None
+    in_sql = {r["node_id"]: r for r in q.store.balances()}
+
+    assert set(in_memory) == set(in_sql), "the two disagree about who was paid"
+    for node, mem in in_memory.items():
+        sql = in_sql[node]
+        assert mem["entries"] == sql["entries"], node
+        assert mem["microbatches"] == sql["microbatches"], node
+        assert mem["balance"] == round(float(sql["balance"]), 6), node
+        assert mem["verified_credits"] == round(float(sql["verified_credits"]), 6), node
