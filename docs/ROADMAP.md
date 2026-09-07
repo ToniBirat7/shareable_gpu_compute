@@ -237,9 +237,20 @@ plan currently assumes.
 - [ ] Issue a lease of `sync_every x microbatches x batch` positions at assignment and at every
       outer-sync boundary. Carry `span_start`, `span_end` and `epoch` in the assignment reply.
 - [ ] Release a departing group's lease; reclaim on timeout; persist the ledger.
-- [ ] **A lazy batch stream in the trainer.** `need = args.steps * args.microbatches` materialises
-      the whole run's batches before step 0 - 98 MB of int64 at 1000 steps, growing linearly with
-      run length - and it is why a span cannot change without restarting the trainer.
+- [x] **A lazy batch stream in the trainer.** `need = args.steps * args.microbatches` materialised
+      the whole run's batches before step 0, and it was why a span could not change without
+      restarting the trainer. Measured for a 1000-step run at 4 micro-batches of 3 windows of 1025
+      ids: **199 MB against 3.84 MB, 52x, and nothing built before the first step.** The 98 MB
+      this file used to claim was the arithmetic for packed int64; a `Window` is tuples of Python
+      ints, so the real cost was twice the estimate.
+
+      Forward-only, deliberately: which windows a batch holds depends on how many held-out ones
+      were skipped before it, so answering for an arbitrary index means scanning from the start,
+      and rebuilding quietly would hand back a *different* batch under the same index. A short tail
+      stays readable because reading a batch and then looking at it again is the natural thing to
+      write. Reading past the plan raises `IndexError` rather than `SystemExit`, because the
+      sequence protocol is what ends a `for` loop over it - without that, iterating a stream which
+      wraps its span forever iterates forever, which hung the suite for twelve minutes.
 - [ ] Admission: a joining group asks for a lease like everybody else, and `G` goes up at a
       boundary.
 

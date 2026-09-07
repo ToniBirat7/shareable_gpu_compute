@@ -666,6 +666,85 @@ def _corpus_args(tmp_path, **kw):
     return type("Args", (), base)()
 
 
+def _stream(tmp_path, monkeypatch, *, count, batch=2, docs=80):
+    import json as _json
+
+    (tmp_path / "c.jsonl").write_text(
+        "\n".join(_json.dumps({"text": f"doc {i} " * 40}) for i in range(docs)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+    packed, _ = trainer.training_batches(
+        _corpus_args(tmp_path), tmp_path, count=count, batch=batch, seq=16
+    )
+    return packed
+
+
+def test_a_run_builds_no_batches_before_its_first_step(tmp_path, monkeypatch):
+    """The whole point. `need = args.steps * args.microbatches` used to be
+    materialised before step 0: at 1000 steps, 4 micro-batches and `batch` 3
+    that is 98 MB of int64 built before the first forward pass, growing linearly
+    with run length, so the longest runs paid the most for the thing they needed
+    least.
+
+    The memory is the smaller half. It also fixed this stage's span at process
+    start, so giving a group different windows meant restarting its trainer -
+    and an outer-sync boundary, where D17 admits a new group, is the one moment
+    a trainer must not restart.
+    """
+    packed = _stream(tmp_path, monkeypatch, count=100_000)
+
+    assert len(packed) == 100_000, "the plan is still the plan"
+    assert packed._produced == 0, "a batch was built before anything asked for one"
+
+    packed[0]
+    assert packed._produced == 1, "asking for one batch built more than one"
+
+
+def test_the_stream_reads_forward_and_says_so_rather_than_rebuilding(
+    tmp_path, monkeypatch
+):
+    """Which windows a batch holds depends on how many held-out ones were
+    skipped before it, so answering for an arbitrary index means scanning from
+    the start. Rebuilding quietly would hand back a *different* batch under the
+    same index, which is the failure worth refusing."""
+    packed = _stream(tmp_path, monkeypatch, count=64)
+
+    for i in range(40):
+        packed[i]
+    # A short tail stays readable, because reading a batch and then looking at
+    # it again is the natural thing to write.
+    assert packed[39] is not None
+
+    with pytest.raises(SystemExit, match="no longer held"):
+        packed[0]
+
+
+def test_reading_past_the_plan_ends_a_loop_rather_than_running_forever(
+    tmp_path, monkeypatch
+):
+    """`IndexError` and not `SystemExit`, because Python's sequence protocol is
+    what ends a `for` over this object. Without it, anything that iterates a
+    stream which wraps its span forever iterates forever - which hung the test
+    suite for twelve minutes."""
+    packed = _stream(tmp_path, monkeypatch, count=3)
+
+    assert len([b for b in packed]) == 3
+    with pytest.raises(IndexError):
+        packed[3]
+
+
+def test_the_stream_refuses_to_be_sliced(tmp_path, monkeypatch):
+    """A slice of a stream built one batch at a time is a whole-run allocation
+    wearing a small syntax."""
+    packed = _stream(tmp_path, monkeypatch, count=8)
+
+    with pytest.raises(TypeError, match="cannot be sliced"):
+        packed[0:4]
+
+
 def test_a_resumed_stage_does_not_retrain_what_it_already_saw(tmp_path, monkeypatch):
     """The whole point of baking the offset into the batches. A stage recovered
     at step 4 must continue the stream, not restart it."""
@@ -686,8 +765,10 @@ def test_a_resumed_stage_does_not_retrain_what_it_already_saw(tmp_path, monkeypa
         tmp_path, count=4, batch=2, seq=16,
     )
     # Resuming at step 4 with 1 microbatch of 2 skips 8 windows = 4 batches.
-    assert [[w.ids for w in b] for b in resumed] == [
-        [w.ids for w in b] for b in whole[4:8]
+    # Read in order: the stream builds one batch at a time and cannot be sliced,
+    # which is what lets a span be replaced at a boundary without a restart.
+    assert [[w.ids for w in resumed[i]] for i in range(4)] == [
+        [w.ids for w in whole[i]] for i in range(4, 8)
     ]
 
 

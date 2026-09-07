@@ -1159,21 +1159,7 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
         ]
         return Window(ids=tuple(ids), labels=tuple(labels)), wid
 
-    # Held-out windows are skipped rather than trained on.
-    packed: list[list[Any]] = []
-    k = 0
-    guard = count * batch * 4 + width_of_span
-    while len(packed) < count and k < guard:
-        row: list[Any] = []
-        while len(row) < batch and k < guard:
-            win, wid = window_at(k)
-            k += 1
-            if held_out(wid, spec.holdout, spec.seed):
-                continue
-            row.append(win)
-        if len(row) < batch:
-            break
-        packed.append(row)
+    packed = Batches(window_at, count, batch, held_out, spec, width_of_span)
 
     # The held-out set is scanned over window *ids*, not taken out of the
     # training stream. Taking it from the stream starves it: a run that wants
@@ -1204,6 +1190,152 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
          train_windows=width_of_span, holdout_windows=len(held),
          span=[lo, hi], seed=spec.seed, resume_offset=offset, corpus=path.name)
     return packed, held
+
+
+class _LazyTensors:
+    """`Batches`, converted to tensors as they are asked for.
+
+    A thin thing on purpose. `Batches` is about which windows a stage trains on
+    and this is about when they become tensors, and keeping them apart is what
+    lets the smoke corpus - which is already a list of tensor pairs - go through
+    the same loop with no branch.
+    """
+
+    def __init__(self, batches: Any):
+        self._batches = batches
+
+    def __len__(self) -> int:
+        return len(self._batches)
+
+    def __getitem__(self, index: int) -> Any:
+        return _to_tensors(self._batches[index])
+
+
+class Batches:
+    """This stage's micro-batches, built one at a time.
+
+    `training_batches` used to materialise the whole run before step 0:
+    `need = args.steps * args.microbatches` rows of `batch` windows of `seq + 1`
+    ids. Measured for a 1000-step run at 4 micro-batches of 3 windows of 1025
+    ids: **199 MB held before the first forward pass, against 3.84 MB now** -
+    52x, and it grew linearly with run length, so the longest runs paid the most
+    for the thing they needed least. (The 98 MB this used to claim was the
+    arithmetic for packed int64; a `Window` is tuples of Python ints, so the
+    real cost was twice the estimate.)
+
+    The memory is the smaller half. The real cost was that it fixed this
+    stage's **span** at process start: the windows a group trains on were
+    decided once, so giving a group different windows meant restarting its
+    trainer - and an outer-sync boundary, which is exactly where D17 admits a
+    new data-parallel group, is the one moment a trainer must not restart. A
+    lazy stream is what makes a lease renewable (D25).
+
+    **Sequential, deliberately.** Held-out windows are skipped rather than
+    trained on, so which windows batch `i` holds depends on how many were
+    skipped before it, and answering that for an arbitrary `i` means scanning
+    from the start anyway. Both callers read in order - the loop asks for
+    `step * microbatches + k` with both ascending, and a verifier asks for the
+    first few of a stream it starts at the challenged step - so the cursor only
+    ever goes forward. Asking for a batch already passed raises rather than
+    quietly rebuilding a different one.
+    """
+
+    def __init__(
+        self, window_at: Any, count: int, batch: int, held_out: Any, spec: Any,
+        width_of_span: int,
+    ):
+        self._window_at = window_at
+        self._count = count
+        self._batch = batch
+        self._held_out = held_out
+        self._spec = spec
+        # How far into this stage's window stream the cursor has read, which is
+        # not the same as how many batches it has produced: the difference is
+        # the held-out windows it stepped over.
+        self._read = 0
+        self._produced = 0
+        # The batches already built, kept only as far back as one step's worth.
+        # A stream that refused every backward look would be correct and
+        # unusable: reading a batch and then looking at it again is the natural
+        # thing to write, and the loop itself re-reads the micro-batches of the
+        # step it is on. Bounded so this stays a stream: the whole point is not
+        # to hold the run.
+        self._recent: dict[int, list[Any]] = {}
+        self._keep = max(2, batch, count if count <= 8 else 8)
+        # Enough to step over a plausible held-out fraction and no more. A
+        # stream that cannot fill one batch inside this is looking at a corpus
+        # that is almost entirely held out, and saying so beats scanning it.
+        self._guard = max(4 * batch, 4 * batch + width_of_span // max(1, count))
+
+    def __len__(self) -> int:
+        """How many were asked for, not how many exist yet.
+
+        The callers use this to bound an index, which is a question about the
+        plan rather than about what has been built.
+        """
+        return self._count
+
+    def _next(self) -> list[Any]:
+        row: list[Any] = []
+        scanned = 0
+        while len(row) < self._batch and scanned < self._guard:
+            win, wid = self._window_at(self._read)
+            self._read += 1
+            scanned += 1
+            if self._held_out(wid, self._spec.holdout, self._spec.seed):
+                continue
+            row.append(win)
+        if len(row) < self._batch:
+            raise SystemExit(
+                f"could not fill a batch of {self._batch} in {self._guard} windows; "
+                "the corpus is too small or almost all of it is held out"
+            )
+        self._recent[self._produced] = row
+        self._recent.pop(self._produced - self._keep, None)
+        self._produced += 1
+        return row
+
+    def __getitem__(self, index: int) -> Any:
+        # `IndexError` and not `SystemExit`, because Python's sequence protocol
+        # is what ends a `for` loop over this object: without it, anything that
+        # iterates a stream which wraps its span forever iterates forever. That
+        # is not hypothetical - it hung the test suite for twelve minutes.
+        if isinstance(index, slice):
+            raise TypeError(
+                "this stream is built one batch at a time and cannot be sliced; "
+                "read it in order"
+            )
+        if index < 0 or index >= self._count:
+            raise IndexError(
+                f"micro-batch {index} is outside the {self._count} this stream "
+                "was asked for"
+            )
+        if index in self._recent:
+            return self._recent[index]
+        if index < self._produced:
+            raise SystemExit(
+                f"micro-batch {index} was built {self._produced - index} batches "
+                "ago and is no longer held; this stream reads forward"
+            )
+        row: list[Any] = []
+        while self._produced <= index:
+            row = self._next()
+        return row
+
+    def first_windows(self, want: int) -> list[Any]:
+        """Windows from the start of the span, without moving the cursor.
+
+        Only for the case where a dataset names no held-out fraction and
+        something still wants to evaluate. It scores training data, which
+        measures memorisation rather than convergence, and the caller says so.
+        """
+        out: list[Any] = []
+        k = 0
+        while len(out) < want and k < want * 4:
+            win, _ = self._window_at(k)
+            k += 1
+            out.append(win)
+        return out
 
 
 def fixed_batches(model_dir: Path, count: int, batch: int, seq: int):
@@ -1677,7 +1809,7 @@ def verify(args: Any, device: torch.device) -> int:
         packed, _ = training_batches(
             args, model_dir, args.microbatches, args.batch, args.seq
         )
-        micro = [_to_tensors(b) for b in packed]
+        micro = _LazyTensors(packed)
         want = args.microbatch
     else:
         # The three-sentence smoke corpus ignores any offset, so the whole
@@ -1868,7 +2000,10 @@ def train(args, device: torch.device) -> int:
             packed, holdout = training_batches(
                 args, model_dir, need, args.batch, args.seq
             )
-            micro = [_to_tensors(b) for b in packed]
+            # Converted per batch, as the loop asks for them, rather than all of
+            # them here: materialising the tensors is the other half of what
+            # used to be built before step 0.
+            micro = _LazyTensors(packed)
             if not holdout and args.eval_every:
                 # Every stage reads `--eval-every` and will run the pass whatever
                 # this stage found, so refusing here would block the pipeline
@@ -1877,7 +2012,7 @@ def train(args, device: torch.device) -> int:
                 note("no held-out windows: evaluation will score training data, "
                      "which cannot tell overfitting from convergence. Raise "
                      "`holdout` on the dataset spec.")
-                holdout = [w for b in packed for w in b]
+                holdout = packed.first_windows(EVAL_WINDOWS)
         else:
             micro = fixed_batches(model_dir, need, args.batch, args.seq)
 
