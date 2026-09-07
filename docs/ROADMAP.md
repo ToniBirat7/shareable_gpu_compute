@@ -187,14 +187,38 @@ start one worker in the morning, and watch the run continue from its last outer 
 
 *Phase 2's producers, and the beginning of Phase 0.*
 
-- [ ] A `detach` message on the way out, with a reason: `shutdown`, `yield`, `battery`, `operator`.
-      An explicit signal beats twenty seconds of phi-accrual inference.
-- [ ] A signal handler on the Rust supervisor. There is none today: `systemctl stop`, a lid, a
-      power cut and a crash are one event to the orchestrator.
-- [ ] Linux logind `PrepareForSleep`, then Windows `WM_POWERBROADCAST`.
-- [ ] Battery below 10% as a D18 yield. The guard exists; the signal is not wired to it.
-- [ ] A `sessions` table, written on attach and on detach, keyed by `node_id` for now.
-- [ ] Per-group throughput in the progress stream, and the duty cycle on the dashboard.
+- [x] A `detach` message on the way out, with a reason. An explicit signal beats twenty seconds of
+      phi-accrual inference. `POST /workers/{id}/detach`, idempotent, three-second timeout because
+      it runs while the machine is on its way down.
+- [x] A signal handler on the Rust supervisor. There was none: SIGTERM took the default
+      disposition, so the process died without unwinding, the `Drop` that stops the trainer never
+      ran, and the card was left held by an orphan. The handler sets a flag and nothing else; the
+      progress thread stops the trainer, which is what unblocks the agent loop to say goodbye.
+- [x] A `sessions` table, written on attach and on detach, keyed by `node_id` for now.
+      Also closed when the detector condemns a machine and reopened when it comes back, because a
+      lid closing announces nothing and a session left open reads as attendance that never
+      happened.
+- [x] The duty cycle on the dashboard, measured rather than assumed. `GET /sessions` computes
+      hours per machine per day over a week, and the board says which of the two numbers it is
+      showing: a figure presented as measured when it was assumed is worse than no figure.
+- [ ] Per-group throughput in the progress stream. Deferred: the stage already reports `ms`, so
+      this is a presentation question rather than a measurement one, and Phase 4 is what needs it.
+
+**Not built, with the reason.** *Linux logind `PrepareForSleep`, and Windows
+`WM_POWERBROADCAST`.* Both need a D-Bus or Win32 event loop in a supervisor that is deliberately
+blocking, and both mostly duplicate what SIGTERM already covers: systemd sends SIGTERM to user
+services before suspend, and a lid closing on a laptop that is training is already D18's battery
+or lid case. The gap they would close is a suspend that does *not* signal us, and nothing has
+measured how often that happens. Revisit when a session log shows departures with no goodbye that
+were not crashes - which is a question the `sessions` table can now answer.
+
+**Not built: a 10% battery threshold.** D18's guard already yields on *any* discharge, which is
+stronger, and a machine that has opted out with `DSCP_GUARD_BATTERY=0` has said it means it. A
+second threshold under an opt-out is a setting that overrides a setting.
+
+**Verified on hardware.** SIGTERM to the worker at 22:36:19.3; the pool was empty at 22:36:21.4.
+**Two seconds against the ~150 it took the detector**, and the session closed with
+`end_reason: shutdown`.
 
 **Acceptance:** close a laptop lid mid-run and see `end_reason: shutdown` in `sessions` within a
 second, rather than a phi-accrual condemnation twenty seconds later. And, after a week: a measured

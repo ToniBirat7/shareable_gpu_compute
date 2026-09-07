@@ -146,6 +146,20 @@ And **there is no manifest**: the layout is implicit in safetensors headers, fil
 SQLite columns, which is enough for `merger.py` to reassemble a plan it already knows and not
 enough for a device to be given a role the checkpoint has never seen.
 
+### 3.4b The duty cycle was an assumption
+
+*Closed 2026-09-07.* Every arithmetic claim in this document rests on "about five hours a day",
+which was an estimate somebody made once. A `sessions` table now records when each machine was
+attached and why it stopped being, `GET /sessions` turns that into hours per machine per day over
+a week, and the board says which of the two numbers it is showing.
+
+Three ways it could have lied, each closed deliberately: a worker re-registers after every job, so
+an already-open session is closed as `rejoined` rather than accumulating one per job; a machine
+that vanishes without a goodbye has its session closed when the detector condemns it and reopened
+when it returns; and an orchestrator that stops mid-afternoon leaves sessions with no end, which
+are sealed at the next start-up rather than running to the present forever and reporting a duty
+cycle of 100%.
+
 ### 3.5 A device has no durable identity
 
 `node_id` comes from `DSCP_NODE_ID`, an environment variable the operator sets.
@@ -221,6 +235,16 @@ to zero and the resume point to -1. Overnight is exactly when an orchestrator re
 `yielded: true` heartbeat, which means "pausing, expect me back". There is no shutdown hook, no
 signal handler on the supervisor, and no logind or power-broadcast integration, so closing a lid,
 `systemctl stop`, a power cut and a crash are all the same event to the orchestrator: silence.
+
+**Fixed 2026-09-07.** The supervisor listens for SIGTERM and SIGINT and says goodbye through
+`POST /workers/{id}/detach`. Measured on node-a: the pool was empty **two seconds** after the
+signal, against roughly 150 for the detector to reach the same conclusion. Before this SIGTERM
+took its default disposition, so the process died without unwinding and even the `Drop` that stops
+the trainer never ran, leaving the card held by an orphan.
+
+A power cut and a crash are still silence, and always will be. What changed is that the two
+departures a student actually performs - closing the lid, stopping the service - are now
+announced.
 
 ---
 

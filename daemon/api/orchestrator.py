@@ -29,6 +29,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Literal
@@ -59,7 +60,7 @@ from daemon.scheduler.jobs import (
 )
 from daemon.scheduler.topology import TIER_LAB, TopologyError
 from daemon.store.sqlite import Store
-from daemon.utils.logging import get_logger
+from daemon.utils.logging import audit, get_logger
 
 log = get_logger(__name__)
 
@@ -321,6 +322,15 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _registry.register(report)
+    # A session opens here because this is the only moment a machine says "I am
+    # here" rather than "I am still here". An already-open session for the same
+    # node is closed as `rejoined`: a worker re-registers after every job, and
+    # without that a laptop would accumulate one open session per job and count
+    # a single afternoon several times over.
+    if _store is not None:
+        _store.open_session(
+            report.node_id, time.time(), tier=report.tier, gpu_name=report.gpu_name,
+        )
     return {
         # The credential for every other route, bound to this node. Minted here
         # rather than stored, so there is no table to keep, restore or expire.
@@ -504,14 +514,109 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
     }
 
 
+class DetachBody(BaseModel):
+    node_id: str
+    # Free text, displayed and never branched on, for the same reason
+    # `yield_reason` is: a worker one release ahead must be able to name a
+    # reason this orchestrator has not heard of rather than be refused for it.
+    reason: str = Field(default="shutdown", max_length=120)
+
+
+@router.post("/workers/{node_id}/detach")
+def detach_worker(node_id: str, body: DetachBody, request: Request) -> dict[str, Any]:
+    """"I am going." The message that was missing (D23).
+
+    Until this existed the only departure signal was D18's `yielded: true`,
+    which means "pausing, expect me back". Closing a laptop, `systemctl stop`, a
+    power cut and a crash were one event to the orchestrator: silence, aged by
+    the failure detector, which takes a couple of missed heartbeats and then a
+    stall clock to act on. An explicit goodbye is a second, and it is the
+    difference between a job hibernating at five o'clock and hibernating at five
+    past.
+
+    Idempotent, and never an error to detach twice: a machine saying goodbye
+    once too often is the good failure mode.
+    """
+    auth.verify_worker(request, node_id)
+    if body.node_id != node_id:
+        raise HTTPException(status_code=400, detail="node_id in path and body differ")
+    _registry.drop(node_id)
+    closed = 0
+    if _store is not None:
+        closed = _store.close_session(node_id, time.time(), body.reason or "detached")
+    audit().info(
+        "worker detached", node_id=node_id, reason=body.reason, sessions_closed=closed,
+    )
+    log.info("worker detached", node_id=node_id, reason=body.reason)
+    return {"node_id": node_id, "detached": True, "sessions_closed": closed}
+
+
 @router.delete("/workers/{node_id}")
 def drop_worker(node_id: str, request: Request) -> dict[str, Any]:
     auth.require_operator(request)
     _registry.drop(node_id)
+    if _store is not None:
+        _store.close_session(node_id, time.time(), "evicted")
     # And its credentials with it. Dropping a node that keeps a working token
     # is an eviction it can undo by carrying on as if nothing happened.
     auth.revoke(node_id)
     return {"node_id": node_id, "dropped": True}
+
+
+# ───────────────────────── attendance ─────────────────────────
+
+# How far back the duty cycle looks by default.
+#
+# A week, because the thing being measured is a timetable: a pool attended hard
+# on Tuesdays and not at all on Fridays has a weekly shape and a daily average
+# is the only honest summary of it. Shorter windows read yesterday as the
+# future.
+DUTY_WINDOW_S = 7 * 24 * 3600.0
+
+
+@router.get("/sessions")
+def list_sessions(
+    node_id: str | None = None, window_h: float = 168.0, limit: int = 200,
+) -> dict[str, Any]:
+    """When machines were attached, and what that works out to per day.
+
+    **The number this exists for is `hours_per_day`.** Every arithmetic claim in
+    `design/ELASTIC_PARTICIPATION.md` rests on a duty cycle of about five hours,
+    which was an estimate somebody made once: a 21% duty cycle stretches a
+    three-day model to fifteen calendar days, and at two hours a day it is
+    thirty-six. Until this endpoint the honest thing the dashboard could do was
+    label the five as an assumption on screen.
+
+    `attended` is null rather than 0.0 when nothing has been recorded yet. A
+    pool with no sessions has an unknown duty cycle, not a duty cycle of zero,
+    and a caller that cannot tell those apart will draw a chart of a pool that
+    never turns up.
+    """
+    if _store is None:
+        return {"sessions": [], "attended": None, "window_h": window_h}
+    now = time.time()
+    window = max(3600.0, min(float(window_h) * 3600.0, 365 * 24 * 3600.0))
+    attached = _store.attached_seconds(now - window, now)
+    days = window / 86400.0
+    per_node = {
+        node: round(seconds / 86400.0 / days * 24.0, 3)
+        for node, seconds in sorted(attached.items())
+    }
+    return {
+        "sessions": _store.sessions(node_id, limit=max(1, min(limit, 1000))),
+        "window_h": round(window / 3600.0, 2),
+        # Per machine, not per pool: "how long is a machine here on a given day"
+        # is what sizes a run, and summing across machines would answer a
+        # different question with the same word.
+        "attended": (
+            {
+                "hours_per_day": round(sum(per_node.values()) / len(per_node), 3),
+                "machines": len(per_node),
+                "by_node": per_node,
+            }
+            if per_node else None
+        ),
+    }
 
 
 # ───────────────────────── jobs ─────────────────────────

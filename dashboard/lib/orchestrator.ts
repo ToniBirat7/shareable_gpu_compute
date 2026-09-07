@@ -176,6 +176,25 @@ export interface CreditEntry {
   at: number;
 }
 
+/** When machines were attached, and what that works out to per day.
+ *
+ *  `attended` is null when nothing has been recorded yet, which is not the same
+ *  as zero: a pool with no sessions has an unknown duty cycle, and a caller
+ *  that cannot tell those apart draws a chart of a pool that never turns up. */
+export interface Attendance {
+  sessions: {
+    session_id: string;
+    node_id: string;
+    tier: number;
+    gpu_name: string;
+    started_at: number;
+    ended_at: number | null;
+    end_reason: string;
+  }[];
+  window_h: number;
+  attended: { hours_per_day: number; machines: number; by_node: Record<string, number> } | null;
+}
+
 export interface DispatcherStatus {
   running: boolean;
   interval_s: number;

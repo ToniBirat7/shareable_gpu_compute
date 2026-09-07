@@ -27,6 +27,7 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -274,6 +275,40 @@ CREATE INDEX IF NOT EXISTS commitments_by_job ON commitments (job_id);
 
 CREATE INDEX IF NOT EXISTS credits_by_node ON credits (node_id);
 CREATE INDEX IF NOT EXISTS credits_by_job ON credits (job_id);
+
+-- When each machine was attached, and why it stopped being.
+--
+-- **Workers are not persisted and sessions are.** A worker row is a claim that
+-- a machine is present, which is the one thing a database cannot check on its
+-- behalf, and one heartbeat re-establishes it. A session is a claim about the
+-- past, which is exactly what a database is for.
+--
+-- This is the table that turns "about five hours a day" from an assumption into
+-- a measurement. Every arithmetic claim in `design/ELASTIC_PARTICIPATION.md`
+-- rests on a duty cycle nothing measures, and until this existed the honest
+-- thing the dashboard could do was label the number as an assumption on screen.
+--
+-- Keyed by `node_id` for now, which is an operator-set label rather than an
+-- identity (D24 makes the keypair the identity and this table gains a
+-- `device_id` then). That is enough to measure attendance and not enough to
+-- attribute it to a person, which is the right order to build them in.
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    node_id    TEXT NOT NULL,
+    tier       INTEGER NOT NULL DEFAULT 2,
+    gpu_name   TEXT NOT NULL DEFAULT '',
+    started_at REAL NOT NULL,
+    -- NULL while attached. A session left open by a crashed orchestrator is
+    -- closed on the next restart rather than counted forever: see `_seal_open`.
+    ended_at   REAL,
+    -- `detached` (it said so), `evicted` (an operator), `timed_out` (the
+    -- detector), `restart` (we lost track over an orchestrator restart), or
+    -- `rejoined` (it registered again while a session was still open).
+    end_reason TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS sessions_by_node ON sessions (node_id, started_at);
+CREATE INDEX IF NOT EXISTS sessions_open ON sessions (ended_at);
 """
 
 
@@ -384,7 +419,15 @@ class Store:
             self._db.executescript(SCHEMA)
             added = self._migrate()
             self._db.commit()
-        log.info("store opened", path=self.path, columns_added=added)
+        # Before anything reads them. A session left open by an orchestrator
+        # that stopped mid-afternoon would otherwise run to the present forever
+        # and report a duty cycle of 100%, which is the one number this table
+        # exists to get right.
+        sealed = self.seal_open_sessions(time.time())
+        log.info(
+            "store opened", path=self.path, columns_added=added,
+            sessions_sealed=sealed,
+        )
 
     # Columns added after a database may already exist in the wild. `CREATE
     # TABLE IF NOT EXISTS` does nothing to a table that is already there, so a
@@ -605,6 +648,108 @@ class Store:
         ]
 
     # ───────────────────────── credits ─────────────────────────
+
+    # ───────────────────────── sessions ─────────────────────────
+
+    def open_session(
+        self, node_id: str, at: float, *, tier: int = 2, gpu_name: str = "",
+    ) -> str:
+        """A machine attached. Returns the session id.
+
+        An already-open session for this node is closed as `rejoined` first. A
+        worker re-registers after every job and after any orchestrator restart
+        it notices, so without that a laptop would accumulate an open session
+        per job and the attendance figure would count one afternoon several
+        times over.
+        """
+        session_id = uuid.uuid4().hex[:16]
+        with self._lock:
+            self._db.execute(
+                "UPDATE sessions SET ended_at = ?, end_reason = 'rejoined' "
+                "WHERE node_id = ? AND ended_at IS NULL",
+                (at, node_id),
+            )
+            self._db.execute(
+                "INSERT INTO sessions (session_id, node_id, tier, gpu_name, started_at) "
+                "VALUES (?,?,?,?,?)",
+                (session_id, node_id, tier, gpu_name, at),
+            )
+            self._db.commit()
+        return session_id
+
+    def close_session(self, node_id: str, at: float, reason: str) -> int:
+        """This machine is gone. Returns how many sessions that closed.
+
+        Zero is ordinary and not an error: a node the detector condemns twice,
+        or one evicted after it already said goodbye, has nothing left to close.
+        """
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE sessions SET ended_at = ?, end_reason = ? "
+                "WHERE node_id = ? AND ended_at IS NULL",
+                (at, reason, node_id),
+            )
+            self._db.commit()
+            return cur.rowcount
+
+    def seal_open_sessions(self, at: float) -> int:
+        """Close everything left open, at start-up. Returns how many.
+
+        An orchestrator that stops mid-afternoon leaves a session per attached
+        machine with no end. Left alone they would run to the present forever
+        and report a duty cycle of 100%, which is the one number this table
+        exists to get right. Closed at start-up rather than at the crash,
+        because the crash is not a moment anything gets to write in.
+
+        The end time is now, not the last heartbeat: the machines may well have
+        gone on training through the restart, which `JobQueue._restore` says in
+        as many words, so ending the session at the restart understates
+        attendance rather than inventing it.
+        """
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE sessions SET ended_at = ?, end_reason = 'restart' "
+                "WHERE ended_at IS NULL",
+                (at,),
+            )
+            self._db.commit()
+            return cur.rowcount
+
+    def sessions(self, node_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        """Newest first. One node's, or the pool's."""
+        sql = "SELECT * FROM sessions"
+        args: tuple[Any, ...] = ()
+        if node_id:
+            sql += " WHERE node_id = ?"
+            args = (node_id,)
+        sql += " ORDER BY started_at DESC LIMIT ?"
+        with self._lock:
+            rows = self._db.execute(sql, (*args, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def attached_seconds(self, since: float, until: float) -> dict[str, float]:
+        """How long each machine was attached inside a window.
+
+        Clamped to the window at both ends, so a session that started last week
+        contributes only the part of it that falls inside. An open session
+        counts to `until`, which is the present: a machine that is attached now
+        is attached now.
+        """
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT node_id, started_at, ended_at FROM sessions "
+                "WHERE started_at < ? AND (ended_at IS NULL OR ended_at > ?)",
+                (until, since),
+            ).fetchall()
+        out: dict[str, float] = {}
+        for row in rows:
+            start = max(float(row["started_at"]), since)
+            end = min(
+                until if row["ended_at"] is None else float(row["ended_at"]), until
+            )
+            if end > start:
+                out[row["node_id"]] = out.get(row["node_id"], 0.0) + (end - start)
+        return out
 
     def add_credit_entry(self, entry: Any) -> None:
         with self._lock:

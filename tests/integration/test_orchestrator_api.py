@@ -218,6 +218,76 @@ async def test_a_job_is_planned_across_the_lab_machines(client):
     assert plan["slowest_boundary_seconds"] is not None
 
 
+async def test_a_worker_that_says_goodbye_leaves_the_pool_at_once(client):
+    """D23. Until this existed the only departure signal was D18's
+    `yielded: true`, which means "pausing, expect me back", so a closing laptop,
+    `systemctl stop`, a power cut and a crash were one event: silence, aged by
+    the detector. An explicit goodbye is the difference between a job
+    hibernating at five o'clock and hibernating at five past."""
+    await enrol(client, "lab0", 1, vram=8.0)
+    assert (await client.get("/api/v1/workers")).json()["count"] == 1
+
+    r = await client.post(
+        "/api/v1/workers/lab0/detach",
+        json={"node_id": "lab0", "reason": "shutdown"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["detached"] is True
+    assert (await client.get("/api/v1/workers")).json()["count"] == 0
+
+
+async def test_saying_goodbye_twice_is_not_an_error(client):
+    """A machine saying goodbye once too often is the good failure mode."""
+    await enrol(client, "lab0", 1, vram=8.0)
+    for _ in range(2):
+        r = await client.post(
+            "/api/v1/workers/lab0/detach", json={"node_id": "lab0", "reason": "shutdown"}
+        )
+        assert r.status_code == 200, r.text
+
+
+async def test_a_detach_for_somebody_else_is_refused(client):
+    await enrol(client, "lab0", 1, vram=8.0)
+    r = await client.post(
+        "/api/v1/workers/lab0/detach", json={"node_id": "lab1", "reason": "shutdown"}
+    )
+    assert r.status_code == 400
+
+
+async def test_attendance_is_unknown_rather_than_zero_before_anyone_attends(
+    client, tmp_path
+):
+    """A pool with no sessions has an unknown duty cycle, not a duty cycle of
+    zero, and a caller that cannot tell those apart draws a chart of a pool that
+    never turns up."""
+    from daemon.api.orchestrator import reset_state
+
+    # The rest of this suite runs storeless, and attendance is the one thing
+    # that is only true if it is written down.
+    reset_state(str(tmp_path / "s.db"))
+    body = (await client.get("/api/v1/sessions")).json()
+    assert body["attended"] is None
+    assert body["sessions"] == []
+
+
+async def test_a_session_is_recorded_from_attaching_to_leaving(client, tmp_path):
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "s.db"))
+    await enrol(client, "lab0", 1, vram=8.0)
+    await client.post(
+        "/api/v1/workers/lab0/detach", json={"node_id": "lab0", "reason": "battery"}
+    )
+
+    body = (await client.get("/api/v1/sessions")).json()
+    assert [s["node_id"] for s in body["sessions"]] == ["lab0"]
+    assert body["sessions"][0]["end_reason"] == "battery"
+    assert body["sessions"][0]["ended_at"] is not None
+    # It attended for a moment, which is a real number and not None.
+    assert body["attended"]["machines"] == 1
+    assert body["attended"]["hours_per_day"] >= 0.0
+
+
 async def test_a_job_says_how_long_it_is_meant_to_be(client):
     """`stages[].steps` carries the same number and only once a trainer has
     reported it, so a planned job could not say how far it had to go. Anything

@@ -3,7 +3,9 @@
 import useSWR from "swr";
 import { Page, Card, Empty } from "@/components/ui";
 import { RunBoard, ASSUMED_HOURS_PER_DAY } from "@/components/runs";
-import { V1, fetcher, poolable, type Fleet, type Job } from "@/lib/orchestrator";
+import {
+  V1, fetcher, poolable, type Attendance, type Fleet, type Job,
+} from "@/lib/orchestrator";
 
 /** The public board.
  *
@@ -19,6 +21,11 @@ export default function Runs() {
   });
   const jobs = data?.jobs;
   const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 5000 });
+  // Attendance changes on the scale of a timetable, not a tick.
+  const { data: attendance } = useSWR<Attendance>(`${V1}/sessions?limit=1`, fetcher, {
+    refreshInterval: 120000,
+  });
+  const perDay = attendance?.attended?.hours_per_day ?? null;
 
   const live = (jobs ?? []).filter((j) => j.state === "running").length;
   const resting = (jobs ?? []).filter((j) => j.state === "hibernating").length;
@@ -84,15 +91,23 @@ export default function Runs() {
           />
         </Card>
       ) : (
-        <RunBoard jobs={jobs} fleet={fleet} />
+        <RunBoard jobs={jobs} fleet={fleet} hoursPerDay={perDay} />
       )}
 
       <p className="mt-6 max-w-2xl text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
-        Time left is shown as hours of pool time, and as days at an assumed{" "}
-        {ASSUMED_HOURS_PER_DAY} hours of attendance a day. The assumption is stated
-        because it is one: nothing measures real attendance yet, and a run that is
-        attended for two hours a day takes more than twice as long as one attended for
-        five.
+        Time left is shown as hours of pool time, and as days at{" "}
+        {perDay ? (
+          <>
+            the <strong className="font-medium text-[var(--ink-2)]">measured</strong>{" "}
+            {perDay.toFixed(1)} hours a machine is attached per day, over the last week
+            across {attendance?.attended?.machines} machine(s)
+          </>
+        ) : (
+          <>an assumed {ASSUMED_HOURS_PER_DAY} hours of attendance a day</>
+        )}
+        . Which of the two it is matters: a run attended for two hours a day takes more
+        than twice as long as one attended for five, and a number presented as measured
+        when it was assumed is worse than no number.
       </p>
     </Page>
   );

@@ -452,6 +452,14 @@ pub struct Client {
     http: reqwest::blocking::Client,
 }
 
+/// How long to wait for the orchestrator to acknowledge a goodbye.
+///
+/// Short, because this runs while the machine is on its way down and the whole
+/// point is to be quick. A goodbye nobody hears costs the pool a couple of
+/// minutes of detector patience; a shutdown that hangs waiting to say it costs
+/// a student their laptop closing.
+pub const DETACH_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// How long a pooled connection may sit idle before this client drops it.
 ///
 /// **Must stay below the orchestrator's keep-alive.** uvicorn closes an idle
@@ -580,6 +588,38 @@ impl Client {
         }
         if !resp.status().is_success() {
             return Err(format!("heartbeat rejected with {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    /// "I am going." The message that was missing (D23).
+    ///
+    /// Until this existed the only departure signal was D18's `yielded: true`,
+    /// which means "pausing, expect me back". Closing a lid, `systemctl stop`,
+    /// a power cut and a crash were one event to the orchestrator: silence,
+    /// aged by the failure detector, which takes a couple of missed heartbeats
+    /// and then a stall clock to act on. Saying so takes one request, and it is
+    /// the difference between a job hibernating at five o'clock and hibernating
+    /// at five past.
+    ///
+    /// A short timeout because this runs while the machine is on its way down.
+    /// A goodbye nobody hears costs the pool a couple of minutes of detector
+    /// patience; a shutdown that hangs waiting to say it costs the student
+    /// their laptop closing.
+    pub fn detach(&self, reason: &str) -> Result<(), String> {
+        #[derive(serde::Serialize)]
+        struct Body<'a> {
+            node_id: &'a str,
+            reason: &'a str,
+        }
+        let resp = self
+            .authed(self.http.post(self.url(&format!("/workers/{}/detach", self.node_id))))
+            .timeout(DETACH_TIMEOUT)
+            .json(&Body { node_id: &self.node_id, reason })
+            .send()
+            .map_err(|e| format!("detach failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("detach rejected with {}", resp.status()));
         }
         Ok(())
     }

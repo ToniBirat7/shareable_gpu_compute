@@ -55,6 +55,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Any
 
 from daemon.node.workers import WorkerRegistry
 from daemon.scheduler.failure import NodeHealth
@@ -455,8 +456,43 @@ class Dispatcher:
                 quiet_for_s=round(view.seconds_since_heartbeat, 1),
                 tier=view.report.tier,
             )
+            self._note_session(view, was, t)
         for node_id in self._health.keys() - seen:
             del self._health[node_id]
+
+    def _note_session(self, view: Any, was: NodeHealth | None, t: float) -> None:
+        """Keep the attendance record honest across a departure nobody announced.
+
+        A worker that says goodbye closes its own session, and that is the
+        common case worth having. This is the other one: a lid closing, a power
+        cut, a Wi-Fi drop. Left alone the session stays open and runs to the
+        present forever, and the duty cycle - the one number this whole table
+        exists to measure - reads 100% for a pool that went home at five.
+
+        Closed at `draining` and not at `suspect`, because suspect is D13
+        saying "possibly", and a machine that comes back from it never left.
+        Reopened on the way back for the same reason it is closed here: a node
+        that recovers without re-registering would otherwise be attached and
+        unrecorded, and the error would be in the other direction.
+        """
+        store = getattr(self.queue, "store", None)
+        if store is None:
+            return
+        node_id = view.report.node_id
+        gone = (NodeHealth.DRAINING, NodeHealth.UNKNOWN)
+        try:
+            if view.health in gone and was not in gone:
+                store.close_session(node_id, time.time(), "timed_out")
+            elif view.health is NodeHealth.HEALTHY and was in gone:
+                store.open_session(
+                    node_id, time.time(),
+                    tier=view.report.tier, gpu_name=view.report.gpu_name,
+                )
+        except Exception as exc:  # noqa: BLE001 - attendance is not worth a tick
+            log.warning(
+                "could not record the session change",
+                node_id=node_id, why=f"{type(exc).__name__}: {exc}",
+            )
 
     def _tend_planned(
         self, job: Job, live: set[str], t: float, report: DispatchReport

@@ -26,6 +26,15 @@ hickory-resolver = "0.25"
 # Only to drive that one lookup. hickory is async and this supervisor is not, so
 # a single-threaded runtime is spun up for the resolve and dropped again.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+# The one dependency the shutdown path needs, and the smallest thing that does
+# the job safely. A handler may only touch async-signal-safe state, so this
+# registers a flag and nothing else; the work happens back in the main loop.
+# Rejected: `libc::signal` directly (unsafe, and the safety rules are exactly
+# what is easy to get wrong here) and tokio's `signal` feature (this supervisor
+# is blocking on purpose - the comment on `reqwest` above says why - and a
+# runtime spun up to wait for SIGTERM is a second concurrency model for one
+# flag).
+signal-hook = { version = "0.3", default-features = false }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.10"
 hex = "0.4"

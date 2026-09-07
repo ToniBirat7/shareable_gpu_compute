@@ -7,12 +7,14 @@ import {
   ago, compact, nodeColor, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 
-/** The planning assumption, stated once and labelled everywhere it is used.
+/** What to assume when nothing has been measured yet.
  *
- *  Everything about how long a run will take in *calendar* time depends on how
- *  many hours a day the pool is actually attended, and nothing measures that
- *  yet - a `sessions` table is what will. Until then this is an assumption on
- *  screen rather than a number in someone's head, and the copy says so. */
+ *  Everything about how long a run takes in *calendar* time depends on how many
+ *  hours a day the pool is actually attended. `GET /sessions` measures it now;
+ *  this is the fallback for a pool that has not been watched long enough to
+ *  say, and the copy on screen says which of the two a reader is looking at.
+ *  A number presented as measured when it was assumed is worse than no number.
+ */
 export const ASSUMED_HOURS_PER_DAY = 5;
 
 // ───────────────────────── what a run is doing, in English ─────────────────────────
@@ -64,13 +66,16 @@ export interface RunMetrics {
   msPerStep: number;
   /** Hours of *pool time* left, which is not the same as hours of clock. */
   computeHoursLeft: number | null;
-  /** The same figure as days, at the stated attendance assumption. */
+  /** The same figure as days, at whatever attendance the pool actually has. */
   calendarDaysLeft: number | null;
+  /** The attendance used, in hours a day, and whether anything measured it. */
+  hoursPerDay: number;
+  measured: boolean;
   syncEvery: number | null;
   outerStep: number | null;
 }
 
-export function metrics(job: Job): RunMetrics {
+export function metrics(job: Job, hoursPerDay?: number | null): RunMetrics {
   const stages = job.progress.stages;
   // The job's own target first. `stages[].steps` is the same number reported
   // back by a trainer, and it is null until one has started - so relying on it
@@ -91,14 +96,20 @@ export function metrics(job: Job): RunMetrics {
   const left = Math.max(0, target - done);
   const computeHoursLeft = msPerStep > 0 && target > 0 ? (left * msPerStep) / 3_600_000 : null;
 
+  // A measured attendance if there is one, and the assumption otherwise. Zero
+  // is not usable either way: a pool that has been watched and never attended
+  // divides by nothing and returns infinity.
+  const perDay = hoursPerDay && hoursPerDay > 0 ? hoursPerDay : ASSUMED_HOURS_PER_DAY;
+
   return {
     done,
     target,
     fraction: target > 0 ? Math.min(1, done / target) : 0,
     msPerStep,
     computeHoursLeft,
-    calendarDaysLeft:
-      computeHoursLeft === null ? null : computeHoursLeft / ASSUMED_HOURS_PER_DAY,
+    calendarDaysLeft: computeHoursLeft === null ? null : computeHoursLeft / perDay,
+    hoursPerDay: perDay,
+    measured: !!(hoursPerDay && hoursPerDay > 0),
     syncEvery: job.sync?.enabled ? (job.sync.every ?? null) : null,
     outerStep: job.sync?.outer_step ?? null,
   };
@@ -225,8 +236,10 @@ function Figure({ value, unit, label }: { value: ReactNode; unit?: string; label
   );
 }
 
-export function RunCard({ job, fleet, delay = 0 }: { job: Job; fleet?: Fleet; delay?: number }) {
-  const m = metrics(job);
+export function RunCard({
+  job, fleet, hoursPerDay, delay = 0,
+}: { job: Job; fleet?: Fleet; hoursPerDay?: number | null; delay?: number }) {
+  const m = metrics(job, hoursPerDay);
   const s = runState(job);
   const here = (job.progress.stages ?? []).filter((st) =>
     (fleet?.workers ?? []).some((w) => w.node_id === st.node_id && w.dispatchable),
@@ -275,7 +288,9 @@ export function RunCard({ job, fleet, delay = 0 }: { job: Job; fleet?: Fleet; de
   );
 }
 
-export function RunBoard({ jobs, fleet }: { jobs: Job[]; fleet?: Fleet }) {
+export function RunBoard({
+  jobs, fleet, hoursPerDay,
+}: { jobs: Job[]; fleet?: Fleet; hoursPerDay?: number | null }) {
   // Live first, then resting, then everything that has ended. Somebody opening
   // this wants to know what is happening, not what happened in July.
   const rank = (j: Job) =>
@@ -288,7 +303,10 @@ export function RunBoard({ jobs, fleet }: { jobs: Job[]; fleet?: Fleet }) {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       {sorted.map((j, i) => (
-        <RunCard key={j.job_id} job={j} fleet={fleet} delay={i * 40} />
+        <RunCard
+          key={j.job_id} job={j} fleet={fleet}
+          hoursPerDay={hoursPerDay} delay={i * 40}
+        />
       ))}
     </div>
   );

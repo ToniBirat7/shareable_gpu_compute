@@ -9,7 +9,7 @@ import { Card, Chip, Empty, Page, Row } from "@/components/ui";
 import {
   ASSUMED_HOURS_PER_DAY, Figure, Presence, RunRule, metrics, runState,
 } from "@/components/runs";
-import { V1, fetcher, type Fleet, type Job } from "@/lib/orchestrator";
+import { V1, fetcher, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
 
 /** One run, for somebody who is contributing to it or thinking about it.
  *
@@ -22,6 +22,9 @@ export default function Run() {
     refreshInterval: 3000,
   });
   const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 5000 });
+  const { data: attendance } = useSWR<Attendance>(`${V1}/sessions?limit=1`, fetcher, {
+    refreshInterval: 120000,
+  });
 
   if (error) {
     return (
@@ -44,7 +47,7 @@ export default function Run() {
     );
   }
 
-  const m = metrics(job);
+  const m = metrics(job, attendance?.attended?.hours_per_day);
   const s = runState(job);
   const hours = m.computeHoursLeft;
   const days = m.calendarDaysLeft;
@@ -81,7 +84,11 @@ export default function Run() {
             unit={hours === null ? undefined : hours < 1 ? "min" : "hours"}
           />
           <Figure
-            label={`Days, at ${ASSUMED_HOURS_PER_DAY} h/day`}
+            label={
+              m.measured
+                ? `Days, at ${m.hoursPerDay.toFixed(1)} h/day measured`
+                : `Days, at ${ASSUMED_HOURS_PER_DAY} h/day assumed`
+            }
             value={days === null ? "-" : days < 1 ? "<1" : days.toFixed(1)}
             unit={days === null ? undefined : "days"}
           />

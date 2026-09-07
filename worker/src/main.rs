@@ -33,6 +33,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1118,6 +1119,42 @@ fn run() -> Result<(), String> {
 
 /// Join an orchestrator and stay joined.
 ///
+/// Set by SIGTERM or SIGINT, read everywhere that can act on it.
+///
+/// A handler may only touch async-signal-safe state, so it sets this and
+/// nothing else. Everything that matters - stopping the trainer, saying
+/// goodbye - happens back on a normal thread, which is also the only place it
+/// is safe to make an HTTP request from.
+static SHUTDOWN: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+fn shutdown_flag() -> &'static Arc<AtomicBool> {
+    SHUTDOWN.get_or_init(|| Arc::new(AtomicBool::new(false)))
+}
+
+/// Whether this machine has been asked to stop.
+pub fn shutting_down() -> bool {
+    shutdown_flag().load(Ordering::Relaxed)
+}
+
+/// Listen for the two signals that mean "stop", so the pool hears about it.
+///
+/// D23. Before this the supervisor had no handler at all, so `systemctl stop`,
+/// a closing lid, a power cut and a crash were one event to the orchestrator:
+/// silence. The default disposition for SIGTERM terminates the process without
+/// unwinding, so even the `Drop` that kills the trainer did not run - the card
+/// was left held by an orphan.
+///
+/// Failing to register is a warning and not an error. A worker that cannot
+/// listen for a signal still works; it just departs the old way, which is the
+/// way every worker departed until now.
+fn watch_for_shutdown() {
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        if let Err(e) = signal_hook::flag::register(signal, Arc::clone(shutdown_flag())) {
+            warn!("  could not listen for signal {signal}: {e}");
+        }
+    }
+}
+
 /// Registers, heartbeats on a background thread, then polls for an assignment
 /// and launches the trainer against it. Polling rather than being pushed to: a
 /// worker knows when it is ready to ask, and the orchestrator does not have to
@@ -1147,6 +1184,7 @@ fn agent() -> Result<(), String> {
     println!("  vram free        : {:.2} GB of {:.2}", facts.vram_free_gb, facts.vram_total_gb);
     println!("  reachable at     : {}", client::local_address_towards(&base));
 
+    watch_for_shutdown();
     let c = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
     c.register()?;
     println!("  registered");
@@ -1190,6 +1228,21 @@ fn agent() -> Result<(), String> {
     }
 
     loop {
+        // Asked to stop. Say so before going, because the alternative is the
+        // orchestrator inferring it from silence - two missed heartbeats and a
+        // stall clock, against one request. This is checked at the top rather
+        // than only around the poll so it also catches the moment a trainer
+        // this machine just stopped hands control back.
+        if shutting_down() {
+            println!("\n  shutting down; telling the orchestrator");
+            match poller.detach("shutdown") {
+                Ok(()) => println!("  detached"),
+                // Not an error worth exiting differently for. The pool finds
+                // out the slow way, which is how it always found out.
+                Err(e) => warn!("  could not say goodbye: {e}"),
+            }
+            return Ok(());
+        }
         // Stepped aside. Not polling at all is the point: the orchestrator has
         // been told, and asking for work we would immediately abandon would
         // churn a plan for nothing.
@@ -1842,6 +1895,15 @@ fn spawn_reporter(
                     return;
                 }
             }
+            // The machine is going down. This thread is the only one that can
+            // act on it while a trainer is running: the agent loop is blocked
+            // reading the trainer's stdout, and stopping the trainer is what
+            // unblocks it. Checked before the flush, so a shutdown does not
+            // wait on a reply that may not come.
+            if shutting_down() && !stopping {
+                stopping = true;
+                stop_trainer(pid, &job_id, &gone, "the machine is shutting down");
+            }
             if should_flush(batch.len(), sent_at.elapsed()) {
                 let reply = flush(&c, &job_id, &mut batch);
                 // The reply is where a cancel arrives: nothing is pushed to a
@@ -2186,5 +2248,40 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// D23. Before this the supervisor had no handler at all, so SIGTERM took
+    /// the default disposition: the process died without unwinding, the `Drop`
+    /// that stops the trainer never ran, and the card was left held by an
+    /// orphan while the orchestrator learned of the departure from silence.
+    ///
+    /// The handler may only touch async-signal-safe state, so all it does is
+    /// set this flag. That it *only* sets a flag is the property worth pinning:
+    /// anything else in a handler is a hang or a crash waiting for the one
+    /// moment nobody is watching.
+    #[test]
+    fn a_term_signal_is_noticed_rather_than_killing_the_supervisor_outright() {
+        assert!(!super::shutting_down(), "the flag starts clear");
+        super::watch_for_shutdown();
+        assert!(!super::shutting_down(), "registering must not set it");
+
+        signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+        // Delivery is not instantaneous, and a test that assumed it was would
+        // fail once a fortnight on a loaded machine.
+        for _ in 0..200 {
+            if super::shutting_down() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("SIGTERM was raised and the supervisor did not notice");
+    }
+
+    /// Registering twice is what a restarted agent loop would do, and it must
+    /// not replace the handler with one that does nothing.
+    #[test]
+    fn listening_twice_is_harmless() {
+        super::watch_for_shutdown();
+        super::watch_for_shutdown();
     }
 }
