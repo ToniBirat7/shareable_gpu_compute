@@ -249,6 +249,12 @@ weights in memory, which is one model.
 - **`sync_meta`, never `get_sync`, to ask about the outer step.** `get_sync` reads both blobs -
   1.45 GB at 360M - and six of nine callers wanted `outer_step`. `download_sync` must return 202
   on `None` (step open) and only fall through to `sync_fetch` on `-1` (legacy blob).
+- **Optimiser state is keyed by canonical parameter path and is optimiser-agnostic.** It used to
+  walk `named_modules()` for `LoRALinear` and look for `exp_avg`/`exp_avg_sq`, so a `pretrain`
+  stage wrote nothing and `adamw8bit` wrote nothing in either mode, silently. Tensors keep their
+  own dtype on load: casting to the parameter's dtype destroys a quantised buffer. A pre-training
+  stage now uploads real bytes for this - 724 MB at 362M with `adamw8bit`, and past
+  `MAX_ADAPTER_BYTES` with plain `adamw` on bf16.
 - **`_reject` settles before it clears the plan.** `meter` reads each stage's layer range out of
   `job.plan` and returns nothing without one, so settling after that line pays nobody and looks
   exactly like settling correctly. Recovery is the caller that matters: a job whose pool went away

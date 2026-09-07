@@ -128,7 +128,15 @@ them reported as an error:
   `optimizer_tensors=0` in an event. Nothing treats zero as wrong.
 
 So optimiser state survives a resume in exactly one configuration: `torch.optim.AdamW` over LoRA
-adapters. **The 1000-step run that recovered from a real hardware death at step 399 and which this
+adapters.
+
+**Fixed 2026-09-07.** `save_optimizer` now enumerates trainable parameters by canonical name and
+writes whatever the optimiser keeps against each of them, at its own dtype - so a quantised buffer
+stays quantised rather than being widened on the way out and requantised on the way back in. It
+knows nothing about `exp_avg`, which is the point: the previous version knew about exactly one
+optimiser. An empty save is now distinguished from an impossible one, and the impossible one
+raises. The keying by parameter path is also half of §5.4: state addressed by position in a
+parameter list cannot be reloaded onto a different stage split. **The 1000-step run that recovered from a real hardware death at step 399 and which this
 project recorded as a success resumed with a fresh optimiser**, and nothing said so.
 
 Two smaller items in the same place. **RNG state is not saved**; every process calls

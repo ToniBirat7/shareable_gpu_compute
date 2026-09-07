@@ -914,7 +914,10 @@ def test_adam_moments_round_trip_through_a_checkpoint(model, tmp_path):
 
     out = tmp_path / "adapter.optim.safetensors"
     count, size = trainer.save_optimizer(model, opt, out)
-    assert count == 2 * len(trainable), "not every stepped parameter was saved"
+    # Two moments and a step count for each parameter. The step is counted
+    # because it is state: Adam's bias correction depends on it, and restoring
+    # the moments without it corrects by the wrong amount.
+    assert count == 3 * len(trainable), "not every piece of state was saved"
     assert size > 0
 
     fresh = Tiny()
@@ -978,6 +981,117 @@ def test_a_layer_the_checkpoint_never_trained_starts_at_zero_rather_than_failing
     loaded = trainer.load_optimizer(wider, wide_opt, out)
 
     assert 0 < loaded < len(wide_params)      # only what the file had, and no error
+
+
+def test_a_pre_training_stage_saves_its_optimiser_state(tmp_path):
+    """The defect, reproduced.
+
+    `save_optimizer` walked `named_modules()` and skipped anything that was not
+    a `LoRALinear`. A pre-training stage has none - `unfreeze_stage` unfreezes
+    raw block, embedding and head parameters - so it matched nothing, wrote
+    nothing, and reported `optimizer_tensors=0` with no error. That is D21's
+    first workload and it is what ran on this pool: the 1000-step run recorded
+    as a successful recovery from a hardware death resumed with a fresh
+    optimiser, and nothing said so.
+    """
+    model = Tiny()
+    trainable = trainer.unfreeze_stage(model, model.layers, 0, 2)
+    assert trainable, "the fixture must actually unfreeze something"
+    assert not any(isinstance(m, trainer.LoRALinear) for m in model.modules())
+
+    opt = torch.optim.AdamW(trainable, lr=1e-3)
+    opt.zero_grad()
+    x = torch.randn(2, 8)
+    # Through the leaves, because `Block` has no forward of its own: what
+    # matters here is that the raw weights get gradients, not how.
+    sum(
+        layer.self_attn.q_proj(x).sum() + layer.mlp.down_proj(x).sum()
+        for layer in model.layers[0:2]
+    ).backward()
+    opt.step()
+
+    out = tmp_path / "w.optim.safetensors"
+    count, size = trainer.save_optimizer(model, opt, out)
+    assert count > 0, "a pre-training stage wrote no optimiser state at all"
+    assert size > 0
+
+    fresh = Tiny()
+    fresh_trainable = trainer.unfreeze_stage(fresh, fresh.layers, 0, 2)
+    fresh_opt = torch.optim.AdamW(fresh_trainable, lr=1e-3)
+    # Only the parameters that took a gradient have state. The rest were
+    # unfrozen and unused by this one backward pass, and starting those at zero
+    # is correct rather than missing.
+    stepped = [param for param in trainable if param in opt.state]
+    assert 0 < len(stepped) < len(trainable)
+    assert trainer.load_optimizer(fresh, fresh_opt, out) == len(stepped)
+
+    name = next(
+        n for n, p in model.named_parameters() if p.requires_grad and p in opt.state
+    )
+    mine = dict(model.named_parameters())[name]
+    theirs = dict(fresh.named_parameters())[name]
+    assert torch.equal(
+        fresh_opt.state[theirs]["exp_avg"], opt.state[mine]["exp_avg"]
+    )
+    assert float(fresh_opt.state[theirs]["step"]) == 1.0
+
+
+def test_state_this_saver_has_never_heard_of_is_carried_anyway(tmp_path):
+    """bitsandbytes keeps quantised `state1`/`state2` with a per-block `absmax`
+    and a `qmap` codebook, and the previous version looked for exactly `exp_avg`
+    and `exp_avg_sq`. So `--optimizer adamw8bit` - D21's default for anything
+    large, and refused rather than downgraded - wrote nothing, in either mode.
+
+    bitsandbytes is not installed here, so the shape of its state is what is
+    exercised rather than the library: unfamiliar names, an unfamiliar dtype,
+    and a scalar beside them.
+    """
+    model = Tiny()
+    trainable = trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    opt = torch.optim.AdamW(trainable, lr=1e-3)
+    opt.zero_grad()
+    model.layers[0].self_attn.q_proj(torch.randn(2, 8)).sum().backward()
+    opt.step()
+    # Replace the state with something that looks like an 8-bit optimiser's.
+    for param in trainable:
+        opt.state[param] = {
+            "state1": torch.randint(0, 255, (4, 8), dtype=torch.uint8),
+            "absmax1": torch.rand(2),
+            "qmap1": torch.rand(256),
+            "step": 7,
+        }
+
+    out = tmp_path / "q.optim.safetensors"
+    assert trainer.save_optimizer(model, opt, out)[0] > 0
+
+    fresh = Tiny()
+    fresh_trainable = trainer.apply_lora(fresh.layers, range(0, 1), rank=4, alpha=8)
+    fresh_opt = torch.optim.AdamW(fresh_trainable, lr=1e-3)
+    trainer.load_optimizer(fresh, fresh_opt, out)
+
+    got = fresh_opt.state[fresh_trainable[0]]
+    assert got["state1"].dtype == torch.uint8, (
+        "a quantised buffer was widened, which requantises on load and drifts"
+    )
+    assert torch.equal(got["state1"], opt.state[trainable[0]]["state1"])
+    assert got["step"] == 7 and not isinstance(got["step"], torch.Tensor)
+
+
+def test_state_that_cannot_be_written_is_an_error_rather_than_a_silent_zero(tmp_path):
+    """The shape of the defect this replaces. Writing nothing and returning a
+    number nobody reads is how a run loses its optimiser without a line in a
+    log."""
+    model = Tiny()
+    trainable = trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    opt = torch.optim.AdamW(trainable, lr=1e-3)
+    opt.zero_grad()
+    model.layers[0].self_attn.q_proj(torch.randn(2, 8)).sum().backward()
+    opt.step()
+    for param in trainable:
+        opt.state[param] = {"something": object()}
+
+    with pytest.raises(trainer.OptimizerStateError, match="none of it could be written"):
+        trainer.save_optimizer(model, opt, tmp_path / "x.optim.safetensors")
 
 
 def test_an_optimiser_that_has_never_stepped_writes_nothing():

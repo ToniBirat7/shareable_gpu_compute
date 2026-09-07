@@ -117,7 +117,7 @@ and two of the things in Sprint A are defects rather than features.
       drops rather than sending RST answers with a timeout, which is indistinguishable from a cable
       falling out, and would have suppressed condemnation permanently on exactly the network this
       is written for.
-- [ ] **Defect: no optimiser state is saved for a pre-training job, or for `adamw8bit` in any
+- [x] **Defect: no optimiser state is saved for a pre-training job, or for `adamw8bit` in any
       mode.** `save_optimizer` skips every module that is not a `LoRALinear` and then looks for
       exactly `exp_avg`/`exp_avg_sq`. Under `--mode pretrain` there are no `LoRALinear` modules, so
       it writes nothing; bitsandbytes keeps quantised `state1`/`state2` with an `absmax` and a
@@ -125,11 +125,20 @@ and two of the things in Sprint A are defects rather than features.
       **This is in Sprint A rather than Sprint E because a nightly hibernate that resets Adam every
       morning is worse than not hibernating**, and because the 1000-step run this project recorded
       as a successful recovery resumed with a fresh optimiser and nothing said so.
-- [ ] Make an empty optimiser save an error rather than a number nobody reads.
+- [x] Make an empty optimiser save an error rather than a number nobody reads. It distinguishes
+      the two cases: an optimiser that has never stepped writes nothing and says so, and an
+      optimiser with state that could not be represented raises.
 - [x] Unit tests for each transition, and a dispatcher test that ticks a job through a simulated
       nineteen hours with an empty registry and asserts it is still `HIBERNATING`.
 
-**Still open in this sprint:** the optimiser-state defect above, and the acceptance run.
+**Still open in this sprint:** the acceptance run on real hardware.
+
+**What the optimiser fix costs, stated because it is not free.** A pre-training stage now writes and
+uploads optimiser state it previously did not. At 362M that is about **724 MB with `adamw8bit`**
+(two 1-byte buffers per parameter) and **1.45 GB with plain `adamw` on bf16 weights** - which is past
+`MAX_ADAPTER_BYTES`, so that combination uploads nothing, warns, and resumes with a fresh optimiser
+exactly as before. It is one more reason `adamw8bit` is D21's default for anything large, and it
+roughly doubles what a checkpointing run leaves in `~/.dscp/data/shards/`.
 
 **Acceptance, on real hardware:** start a two-group run, kill every worker, leave it overnight,
 start one worker in the morning, and watch the run continue from its last outer step, with

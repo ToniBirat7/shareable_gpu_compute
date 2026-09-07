@@ -210,8 +210,44 @@ def apply_lora(
     return trainable
 
 
+class OptimizerStateError(RuntimeError):
+    """The optimiser had state and none of it could be written down."""
+
+
+def _optimizer_entries(model: Any, opt: Any) -> list[tuple[str, dict]]:
+    """This stage's optimiser state, keyed by canonical parameter path.
+
+    By **parameter name**, not by module type and not by index. Three things
+    follow from that and each of them was a defect:
+
+    - It covers `--mode pretrain`. The previous version walked
+      `named_modules()` and skipped anything that was not a `LoRALinear`, and a
+      pre-training stage has none: `unfreeze_stage` unfreezes raw block,
+      embedding and head parameters. So it matched nothing, wrote nothing, and
+      reported `optimizer_tensors=0` with no error. **The 1000-step run this
+      project recorded as a successful recovery from a hardware death resumed
+      with a fresh optimiser.**
+    - An index into *this* process's parameter list means nothing after a
+      re-plan, because the machine holding layer 20 is a different one. A path
+      is the same everywhere, which is also what lets a checkpoint written at
+      one stage split be read at another.
+    - It is optimiser-agnostic. See `save_optimizer`.
+    """
+    state = opt.state_dict()["state"]
+    params = [p for group in opt.param_groups for p in group["params"]]
+    by_id = {id(p): i for i, p in enumerate(params)}
+    out: list[tuple[str, dict]] = []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        entry = state.get(by_id.get(id(param), -1))
+        if entry:
+            out.append((name, entry))
+    return out
+
+
 def save_optimizer(model: Any, opt: Any, out: Path) -> tuple[int, int]:
-    """Adam's moments, keyed the way the adapter tensors are.
+    """Whatever this optimiser keeps per parameter, written down as it is.
 
     A **separate file**, never mixed into the adapter. The adapter is the
     artefact - PEFT's key convention is what makes it loadable by anyone who was
@@ -219,52 +255,60 @@ def save_optimizer(model: Any, opt: Any, out: Path) -> tuple[int, int]:
     recognise would either be rejected or, worse, carried into what a student
     downloads.
 
-    Keyed by module path rather than by parameter index, for the reason the
-    adapter is: after a re-plan the machine holding layer 20 is a different one,
-    and an index into *this* run's parameter list means nothing to it. A path
-    does.
+    **Nothing here knows what an optimiser state looks like**, and that is the
+    point. The previous version looked for exactly `exp_avg` and `exp_avg_sq`,
+    which is `torch.optim.AdamW` and nothing else; bitsandbytes keeps quantised
+    `state1`/`state2` with a per-block `absmax` and a `qmap` codebook, so
+    `--optimizer adamw8bit` - D21's default for anything large, and refused
+    rather than downgraded - wrote **nothing**, in either mode, silently. Every
+    tensor in the entry is saved at its own dtype, so an 8-bit buffer stays 8
+    bits rather than being widened on the way out and requantised on the way
+    back in, which accumulates drift across a week of nightly resumes.
 
-    Without this every recovery restarted Adam at zero, which is measurable:
-    `docs/reference/ORCHESTRATOR.md` recorded loss 1.941 against 1.899 three
-    steps after a resume. Over 24 steps that is noise; over a real run it is a
-    spike at every restart, and recovery is meant to be routine.
+    Scalars - Adam's `step`, which its bias correction depends on - go in the
+    metadata, with a note of whether they were tensors, because restoring the
+    moments without the step corrects by the wrong amount and undoes most of the
+    point.
+
+    Returns `(0, 0)` when the optimiser has never stepped, which is a real state
+    and not a failure. It **raises** when there is state and none of it could be
+    represented: that is the shape of the defect this replaces, and silence
+    about it cost a run's optimiser without a single line in a log.
     """
     from safetensors.torch import save_file
 
-    state = opt.state_dict()["state"]
-    params = [p for group in opt.param_groups for p in group["params"]]
-    by_id = {id(p): i for i, p in enumerate(params)}
-
+    entries = _optimizer_entries(model, opt)
     tensors: dict[str, torch.Tensor] = {}
-    steps: dict[str, float] = {}
-    for path, mod in model.named_modules():
-        if not isinstance(mod, LoRALinear):
-            continue
-        for suffix, param in (("lora_A", mod.lora_a), ("lora_B", mod.lora_b)):
-            entry = state.get(by_id.get(id(param), -1))
-            if not entry:
-                continue        # this parameter has not been stepped yet
-            key = f"base_model.model.{path}.{suffix}.weight"
-            for moment in ("exp_avg", "exp_avg_sq"):
-                if moment in entry:
-                    tensors[f"{key}.{moment}"] = entry[moment].detach().cpu().contiguous()
-            # Adam's bias correction depends on how many steps this parameter has
-            # taken. Restoring the moments without it corrects by the wrong
-            # amount and undoes most of the point.
-            if "step" in entry:
-                steps[key] = float(entry["step"])
+    scalars: dict[str, list] = {}
+    for name, entry in entries:
+        for field, value in entry.items():
+            key = f"{name}|{field}"
+            if isinstance(value, torch.Tensor):
+                if value.ndim == 0:
+                    scalars[key] = [float(value), True]
+                else:
+                    tensors[key] = value.detach().cpu().contiguous()
+            elif isinstance(value, (int, float, bool)):
+                scalars[key] = [float(value), False]
+            # Anything else is not state this can carry, and is left out rather
+            # than guessed at. The check below is what stops that being silent.
 
-    if not tensors:
+    if not entries:
         return 0, 0
+    if not tensors and not scalars:
+        raise OptimizerStateError(
+            f"{type(opt).__name__} has state for {len(entries)} parameter(s) and "
+            "none of it could be written; a resume would restart the optimiser"
+        )
     out.parent.mkdir(parents=True, exist_ok=True)
     save_file(tensors, str(out), metadata={
-        "format": "pt", "kind": "optimizer", "steps": json.dumps(steps),
+        "format": "pt", "kind": "optimizer", "scalars": json.dumps(scalars),
     })
-    return len(tensors), out.stat().st_size
+    return len(tensors) + len(scalars), out.stat().st_size
 
 
 def load_optimizer(model: Any, opt: Any, path: Path) -> int:
-    """Restore whatever of this stage's moments the file carries.
+    """Restore whatever of this stage's state the file carries. Returns params.
 
     Missing keys are not an error, for the same reason they are not when loading
     an adapter: a replacement machine may hold layers nothing has trained yet,
@@ -274,32 +318,35 @@ def load_optimizer(model: Any, opt: Any, path: Path) -> int:
     it directly rather than through `load_state_dict` - which would need the
     whole state to be present and correctly indexed for *this* process's
     parameter list, which is exactly what a re-plan invalidates.
+
+    Tensors move device but **keep their dtype**. Casting them to the
+    parameter's dtype is right for Adam's moments and destroys a quantised
+    buffer, and the whole reason for `adamw8bit` is that the buffer is quantised.
     """
     from safetensors import safe_open
 
-    params = [p for group in opt.param_groups for p in group["params"]]
-    by_id = {id(p): p for p in params}
-
+    by_name = {
+        name: param for name, param in model.named_parameters() if param.requires_grad
+    }
+    touched: set[str] = set()
     with safe_open(str(path), framework="pt", device="cpu") as f:
-        keys = set(f.keys())
-        steps = json.loads(f.metadata().get("steps", "{}"))
-        loaded = 0
-        for mod_path, mod in model.named_modules():
-            if not isinstance(mod, LoRALinear):
+        for key in f.keys():
+            name, _, field = key.rpartition("|")
+            param = by_name.get(name)
+            if param is None or not field:
                 continue
-            for suffix, param in (("lora_A", mod.lora_a), ("lora_B", mod.lora_b)):
-                key = f"base_model.model.{mod_path}.{suffix}.weight"
-                if f"{key}.exp_avg" not in keys or id(param) not in by_id:
-                    continue
-                entry = opt.state[param]
-                for moment in ("exp_avg", "exp_avg_sq"):
-                    if f"{key}.{moment}" in keys:
-                        entry[moment] = f.get_tensor(f"{key}.{moment}").to(
-                            param.device, param.dtype
-                        )
-                entry["step"] = torch.tensor(steps.get(key, 0.0))
-                loaded += 1
-    return loaded
+            opt.state[param][field] = f.get_tensor(key).to(param.device)
+            touched.add(name)
+        for key, (value, was_tensor) in json.loads(
+            f.metadata().get("scalars", "{}")
+        ).items():
+            name, _, field = key.rpartition("|")
+            param = by_name.get(name)
+            if param is None or not field:
+                continue
+            opt.state[param][field] = torch.tensor(value) if was_tensor else value
+            touched.add(name)
+    return len(touched)
 
 
 def load_adapter(model: Any, path: Path) -> int:
@@ -1292,15 +1339,24 @@ def _write_adapter(
         # crash between the two leaves an adapter with no moments - which
         # resumes correctly, just without the head start - rather than moments
         # with no weights, which resumes nothing.
-        moments = opt_count = opt_bytes = 0
+        # In its own guard, so a failure here costs the moments and not the
+        # shard. They are different outcomes: without the shard there is nothing
+        # to resume from at all, and without the moments a resume is merely
+        # worse. Reported rather than swallowed, because writing nothing and
+        # saying nothing is exactly the defect this replaces.
+        moments = opt_bytes = 0
+        opt_error = ""
         if opt is not None:
-            opt_count, opt_bytes = save_optimizer(model, opt, _optimizer_path(args))
-            moments = opt_count
+            try:
+                moments, opt_bytes = save_optimizer(model, opt, _optimizer_path(args))
+            except Exception as exc:  # noqa: BLE001 - the weights are already safe
+                opt_error = f"{type(exc).__name__}: {exc}"
         emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
              path=str(args.adapter_out), tensors=count, bytes=size,
              rank=args.lora_rank, alpha=args.lora_alpha, targets=args.lora_target_names,
              layers=[args.layer_start, args.layer_end],
              optimizer_tensors=moments, optimizer_bytes=opt_bytes,
+             optimizer_error=opt_error,
              step=step, checkpoint=checkpoint)
     except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
         emit(event="adapter_failed", job_id=args.job_id, stage=args.stage_idx,
