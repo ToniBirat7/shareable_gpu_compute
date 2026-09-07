@@ -249,6 +249,18 @@ plan currently assumes.
 - [x] `release_lease` gives a departing group's positions back, whole. **Its dispatcher caller is
       Sprint D**: today nothing drops a group without replacing it, and a replacement keeps its
       span because it resumes from the same checkpoint.
+**Verified on hardware, and it exposed a limit worth naming.** A 135M run against a 347-window
+corpus: the *first* assignment carried `span_start: -1` and the trainer derived its span from
+`groups`, correctly, because the corpus size had not been reported yet - it comes from the worker,
+and the worker is the thing being assigned. After a restart the re-assignment carried
+`leased corpus positions [0, 347) of epoch 0` and the trainer reported `leased: true`.
+
+So today **a lease only reaches a trainer on a re-assignment**: a recovery, a wake, a group
+replacement. Those are where a changing pool actually needs it, and a first run has nothing to
+disagree about yet. Worth fixing anyway, and cheaply: the corpus cache key is a pure function of
+its inputs, so the window count for a dataset a previous job already built is knowable before
+anyone is assigned. Until then the fallback is doing its job, which is the point of having one.
+
 - [ ] Renew the lease at each outer-sync boundary, and reclaim on timeout. The lazy stream makes
       both possible and the trainer does not ask yet: a group that outruns its lease wraps inside
       it, which is what the derivation did too.
