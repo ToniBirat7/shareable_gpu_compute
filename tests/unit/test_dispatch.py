@@ -195,8 +195,20 @@ def shard(layers) -> bytes:
     ])
 
 
-def running(spare: int = 1, checkpoint_at: int | None = 40, now: float = 300.0):
-    """A running job, optionally with a checkpoint and a spare machine."""
+def running(
+    spare: int = 1, checkpoint_at: int | None = 40, now: float = 300.0,
+    tokens_per_step: int = 0,
+):
+    """A running job, optionally with a checkpoint and a spare machine.
+
+    `tokens_per_step` makes the run *meterable*: D14 pays for
+    `steps x tokens_per_step`, so a stage that never reported a `ready` event
+    earns nothing however far it got. Default 0, which is what every test here
+    did before, so nothing that does not ask for it changes. It is sent before
+    the steps because that is the order a trainer sends them, and because a
+    `ready` arriving after a `step` puts the stage back into `ready`, which the
+    dispatcher correctly reads as still loading its model.
+    """
     from daemon.store.sqlite import Store
 
     reg, ids = pool(n=4 + spare, upto=now)
@@ -215,6 +227,11 @@ def running(spare: int = 1, checkpoint_at: int | None = 40, now: float = 300.0):
         assert report is not None
         reg.heartbeat(n, vram_free_gb=report.vram_free_gb - held[n] / GB, at=now)
     for n in nodes:
+        if tokens_per_step:
+            q.record_progress(job, n, [{
+                "event": "ready", "microbatches": 2,
+                "tokens_per_step": tokens_per_step,
+            }], at=now)
         q.record_progress(job, n, [{"event": "step", "step": 10}], at=now)
     if checkpoint_at is not None:
         spans = {s.node_id: range(s.layer_start, s.layer_end)
@@ -325,6 +342,41 @@ def test_with_nowhere_else_to_put_the_work_the_job_ends():
     assert job.state is JobState.REJECTED
     assert "nothing left" in job.reason
     assert job.restarts == 0
+
+
+def test_a_job_rejected_by_recovery_still_pays_for_what_it_did():
+    """The only terminal state that did not settle.
+
+    `mark_failed` settles and `cancel` settles, because D14 meters completed
+    micro-batches rather than outcomes. `_reject` did not, and recovery is one
+    of its three callers: a run that trained for hours and then lost the room it
+    was running in paid its contributors nothing, permanently, while the same
+    run failing any other way paid them correctly.
+    """
+    d, q, job, reg, ids, nodes = running(
+        spare=0, checkpoint_at=40, tokens_per_step=1024,
+    )
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+
+    assert job.state is JobState.REJECTED
+    assert job.settled
+    earned = [e for e in q.credit_entries(job.job_id) if e.credits > 0]
+    assert earned, "ten steps of verified work on four machines paid nobody"
+
+
+def test_the_dispatcher_reports_a_job_it_rejected_rather_than_going_quiet():
+    """`_recover` returns True for "handled", which is what stops the job also
+    being failed. It also meant the report went back empty while the job went
+    terminal underneath it, so `GET /dispatcher` said the pass did nothing."""
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    report = d.tick(now=900.0)
+
+    assert job.state is JobState.REJECTED
+    assert report.acted, "a pass that ended a job reported that it did nothing"
+    assert [j for j, _ in report.failed] == [job.job_id]
+    assert "nothing left" in dict(report.failed)[job.job_id]
 
 
 def test_restarts_are_bounded():

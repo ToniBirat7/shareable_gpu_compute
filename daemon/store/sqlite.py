@@ -90,6 +90,16 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- on the tokeniser and only a worker can report it.
     corpus_windows  INTEGER NOT NULL DEFAULT 0,
     corpus_seed     INTEGER NOT NULL DEFAULT 0,
+    -- Recovery state (D13), and it has to be here rather than in memory for the
+    -- same reason the DiLoCo momentum is. `restarts` is the budget a job has
+    -- already spent against `MAX_RESTARTS`; unpersisted, an orchestrator
+    -- restart hands a flaky job a fresh one, forever. `resume_step` is the
+    -- checkpoint a recovering job was told to resume from; unpersisted, it
+    -- returns as -1, which reads as "start from the beginning". A multi-day run
+    -- makes both likely: an orchestrator restart overnight is exactly the case
+    -- these exist for.
+    restarts        INTEGER NOT NULL DEFAULT 0,
+    resume_step     INTEGER NOT NULL DEFAULT -1,
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -405,6 +415,8 @@ class Store:
         ("jobs", "group_spiked_at", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "corpus_windows", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "corpus_seed", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "restarts", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "resume_step", "INTEGER NOT NULL DEFAULT -1"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("adapters", "path", "TEXT NOT NULL DEFAULT ''"),
@@ -466,9 +478,10 @@ class Store:
                                   mode, init, optimizer, sync_every,
                                   group_resume, group_restarts,
                                   group_skip, group_rollbacks, group_spiked_at,
-                                  corpus_windows, corpus_seed, state,
+                                  corpus_windows, corpus_seed,
+                                  restarts, resume_step, state,
                                   reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -479,6 +492,8 @@ class Store:
                     group_spiked_at=excluded.group_spiked_at,
                     corpus_windows=excluded.corpus_windows,
                     corpus_seed=excluded.corpus_seed,
+                    restarts=excluded.restarts,
+                    resume_step=excluded.resume_step,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -495,6 +510,7 @@ class Store:
                     json.dumps({str(k): v for k, v in job.group_rollbacks.items()}),
                     json.dumps({str(k): v for k, v in job.group_spiked_at.items()}),
                     job.corpus_windows, job.corpus_seed,
+                    job.restarts, job.resume_step,
                     str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,

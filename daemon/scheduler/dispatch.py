@@ -661,6 +661,15 @@ class Dispatcher:
                 job_id=job.job_id, state=replanned.state.value,
                 reason=replanned.reason, why=why,
             )
+            # Recorded, not only logged. `True` here means "handled", which
+            # stops `_tend_running` from also failing the job - and it used to
+            # mean the report went back empty, so `GET /dispatcher` said nothing
+            # had happened while the job went terminal underneath it. This
+            # project has now found four separate places where the system's
+            # account of itself was wrong; this was the fifth.
+            report.failed.append(
+                (job.job_id, replanned.reason or f"rejected after {why}")
+            )
             return True
         after = set(job.progress.stages)
         if after == before:

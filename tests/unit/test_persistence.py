@@ -291,6 +291,27 @@ def test_a_lora_job_is_not_judged_on_disk(tmp_path, monkeypatch):
     assert job.state is JobState.PLANNED, job.reason
 
 
+def test_the_restart_budget_and_the_resume_point_survive_a_restart(db):
+    """Neither had a column, so both came back at their dataclass defaults.
+
+    `restarts` at 0 hands a job that has already burned its budget a fresh one,
+    every time the orchestrator restarts. `resume_step` at -1 reads as "start
+    from the beginning". A run that spans days makes both likely: an
+    orchestrator restart overnight is exactly the case they exist for.
+    """
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    job.restarts = 2
+    job.resume_step = 137
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 11}])
+    store.close()
+
+    restored = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
+    assert restored is not None
+    assert restored.restarts == 2, "the restart budget came back spent from zero"
+    assert restored.resume_step == 137, "the resume point came back as 'from zero'"
+
+
 def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):
     """`CREATE TABLE IF NOT EXISTS` does nothing to a table that already exists.
 
@@ -327,5 +348,7 @@ def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):
 
     assert row["steps"] == 24
     assert row["microbatches"] == 1
+    assert row["restarts"] == 0
+    assert row["resume_step"] == -1
     assert row["job_id"] == "j1"      # the existing row survived
     store.close()

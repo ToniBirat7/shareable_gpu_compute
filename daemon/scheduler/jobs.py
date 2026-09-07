@@ -440,6 +440,12 @@ class JobQueue:
                 },
                 corpus_windows=int(row.get("corpus_windows") or 0),
                 corpus_seed=int(row.get("corpus_seed") or 0),
+                # Restored rather than reset. `restarts` is a budget already
+                # spent and `resume_step` is where the run got to; defaulting
+                # them silently gives a restarted orchestrator a fresh restart
+                # allowance and a resume point that means "from zero".
+                restarts=int(row.get("restarts") or 0),
+                resume_step=int(row["resume_step"]) if row.get("resume_step") is not None else -1,
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -895,10 +901,26 @@ class JobQueue:
 
     @guarded
     def _reject(self, job: Job, reason: str) -> Job:
+        """Terminal, and it settles, for the same reason `mark_failed` does.
+
+        Most rejections happen in `admit` or `plan` before a job has run, and
+        for those this pays nothing because there is nothing metered to pay for.
+        The one that matters is the third caller: **recovery**. A job whose pool
+        went away is re-planned, `solve()` raises `no peers offered`, and it
+        lands here having trained for hours. Without this it is the only
+        terminal state that does not settle, so an entire afternoon of verified
+        work goes unpaid while the same run failing any other way pays
+        correctly. D14 meters completed micro-batches, not outcomes.
+        """
         job.state = JobState.REJECTED
         job.reason = reason
+        # Settled *before* the plan is dropped. `meter` reads each stage's layer
+        # range out of the plan to know what that node computed, and returns an
+        # empty list for a job that has none - so settling after this line pays
+        # nobody and looks exactly like settling correctly.
+        self.settle(job)
         job.plan = None
-        self._persist(job)
+        self._persist(job, progress=True)
         log.warning("job rejected", job_id=job.job_id, reason=reason)
         return job
 
