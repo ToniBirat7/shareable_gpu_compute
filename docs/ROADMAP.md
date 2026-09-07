@@ -24,6 +24,23 @@ section below records what was chosen and what it costs.
 > had to be taught that deliberate silence is not death. See `docs/RESUME.md`; three defects
 > remain open and are named there.
 
+> **2026-09-07. A requirement arrived that reorders everything below.**
+> The pool is meant to be 10-20 student groups, present perhaps five hours a day, joining and
+> leaving at will, on a run that spans days. That is a 21% duty cycle, which stretches a
+> three-day model into roughly **fifteen calendar days** and makes departure the common case
+> rather than the exception - measured here, **five of the last six multi-group runs ended
+> because a machine stopped answering**, and exactly one ended by finishing its steps.
+>
+> DSCP survives a departure by **restarting** the job from the last outer sync. That is correct,
+> it was proven on real hardware this week, and it is not elasticity. **D17 already decided that
+> joining workers are admitted as a new group at an outer-sync boundary, and nothing implements
+> it** - no code path increases `num_groups` on a running job. So a pool that grows cannot use
+> the machines it gained.
+>
+> `design/ELASTIC_PARTICIPATION.md` is the research: what the gap is, what torchft, prime,
+> HALoS and HeLoCo do about it, and a seven-phase breakdown. Six questions in it need answering
+> before any of it is locked into `DECISIONS.md`.
+
 The issue tracker is the authority on individual work; this says **why the milestones are in this
 order** and **what cannot start until someone decides something.**
 

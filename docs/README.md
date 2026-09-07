@@ -83,6 +83,7 @@ revision.** That is the point of running them before building.
 | Document | Answers |
 |---|---|
 | [`DECISIONS.md`](DECISIONS.md) | The 22 locked decisions, what each rejected, and which spike revised it |
+| [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
 | [`ROADMAP.md`](ROADMAP.md) | The five milestones in dependency order, and the four decisions blocking them |
 
 ### `design/` - what we are building
