@@ -51,6 +51,7 @@ loop shapes what a poll will find rather than sending anything anywhere.
 
 from __future__ import annotations
 
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -92,6 +93,37 @@ START_WITHIN_S = 600.0
 # a node that was merely slow.
 INTERVAL_S = 10.0
 
+# How close together departures have to be before they are one departure.
+#
+# D23. Machines fail independently, so the chance of K of them failing inside a
+# minute is the product of K small numbers and is negligible for K above one or
+# two. People, on the other hand, leave together, because a class ends. So a
+# majority of a job's machines going quiet inside this window is evidence about
+# the room rather than about the hardware, and the two want opposite remedies:
+# a crash wants re-planning onto whoever is left, an evacuation wants waiting.
+#
+# Sixty seconds is a compromise between the physics and the heartbeat interval:
+# a worker heartbeats every 30 s and the detector needs a couple of misses, so
+# anything much shorter cannot observe two machines leaving together at all.
+EVACUATION_WINDOW_S = 60.0
+
+# How long a job waits in `DRAINING` before it gives up on the room emptying.
+#
+# Draining is a guess, and this is what it costs to be wrong. If the machines
+# that left are really gone and the survivors are really staying, waiting this
+# long delays an ordinary recovery by that much and nothing else - the survivors
+# keep training throughout. The same budget as `START_WITHIN_S` on purpose: it
+# is already this project's answer to "how long is a silence still innocent".
+EVACUATION_PATIENCE_S = 600.0
+
+# How long the orchestrator trusts its own answer about its own network.
+#
+# The probe is cheap but it is not free, and the question it answers does not
+# change fast. Long enough that a pool of jobs all condemning at once costs one
+# probe, short enough that a link coming back is noticed within a couple of
+# passes.
+CANARY_TTL_S = 30.0
+
 # How many times a job may be recovered before it is allowed to fail.
 #
 # Bounded because a pool that keeps losing machines is telling you something,
@@ -113,12 +145,21 @@ class DispatchReport:
     # apart from `recovered`: nothing broke, and a run that conflated the two
     # would report a healthy pool as failing hardware.
     rolled_back: list[tuple[str, str]] = field(default_factory=list)
+    # D23. Jobs put to sleep because the room emptied, and jobs woken because it
+    # filled again. Kept apart from `failed` and `recovered` for the reason the
+    # states exist at all: neither is a fault, and a pool that reported a
+    # perfectly ordinary five o'clock as three failures would teach whoever
+    # reads it to stop believing the report.
+    hibernated: list[tuple[str, str]] = field(default_factory=list)
+    woke: list[tuple[str, str]] = field(default_factory=list)
+    draining: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def acted(self) -> bool:
         return bool(
             self.planned or self.replanned or self.recovered
             or self.failed or self.rolled_back
+            or self.hibernated or self.woke or self.draining
         )
 
 
@@ -153,6 +194,70 @@ def _at_a_sync_boundary(job: Job) -> bool:
     )
 
 
+def default_gateway() -> str | None:
+    """This machine's default route, or None if it has none or cannot say.
+
+    Linux only, by reading `/proc/net/route`, because that is what the pool runs
+    on and because a subprocess per probe is not something to put in a loop that
+    fires every ten seconds. Returning None disables the canary rather than
+    failing it: an orchestrator that cannot find its gateway must not decide on
+    that basis that the network is down.
+    """
+    try:
+        with open("/proc/net/route") as fh:
+            next(fh)                                  # header
+            for line in fh:
+                parts = line.split()
+                if len(parts) > 2 and parts[1] == "00000000":
+                    raw = int(parts[2], 16)
+                    return ".".join(
+                        str((raw >> shift) & 0xFF) for shift in (0, 8, 16, 24)
+                    )
+    except (OSError, ValueError, StopIteration):
+        return None
+    return None
+
+
+def network_is_up(addr: str | None) -> bool:
+    """Does this machine still have a usable route to its own gateway?
+
+    D23's canary. Four separate paths in this project have mistaken "the
+    orchestrator was busy" for "the machine is dead". Losing the local link is
+    the same error with a worse blast radius: every heartbeat stops arriving at
+    once, and the orchestrator concludes that every machine in the department
+    died in the same second.
+
+    **This proves absence, never presence.** A UDP `connect` sends no packet; it
+    only asks the kernel to install a route, and it fails immediately when the
+    interface is down or there is no route to the gateway. So a False here is
+    hard evidence that this machine cannot talk to anyone, and a True means only
+    that nothing is obviously wrong locally. That asymmetry is deliberate and it
+    is what makes the check safe to put in front of every condemnation: it can
+    stop the orchestrator acting on a silence it caused, and it can never
+    manufacture a reason to keep a dead job alive.
+
+    Rejected: a TCP connect to the gateway. It is the stronger test and it fails
+    on the commonest campus configuration - a gateway that silently drops rather
+    than sending RST answers a probe with a timeout, which is indistinguishable
+    here from a cable falling out. That would have suppressed condemnation
+    permanently on exactly the network this is written for. It also costs a
+    timeout per probe, where this costs nothing.
+
+    With no address, this answers True. A canary that cannot see is not evidence
+    of a fire.
+    """
+    if not addr:
+        return True
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect((addr, 9))            # discard; no packet leaves the host
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
 class Dispatcher:
     """One pass is `tick()`. `start()` runs it forever on a thread."""
 
@@ -166,6 +271,7 @@ class Dispatcher:
         yield_grace_s: float = YIELD_GRACE_S,
         start_within_s: float = START_WITHIN_S,
         max_restarts: int = MAX_RESTARTS,
+        gateway: str | None = None,
     ):
         self.registry = registry
         self.queue = queue
@@ -179,12 +285,29 @@ class Dispatcher:
         self.yield_grace_s = yield_grace_s
         self.start_within_s = start_within_s
         self.max_restarts = max_restarts
+        # The address the canary probes, resolved once. A machine with no
+        # default route gets None, which disables the check: an orchestrator
+        # that cannot find its gateway must not conclude from that that the
+        # network is down.
+        self.gateway = gateway if gateway is not None else default_gateway()
         # Machines this dispatcher has actually watched answer. A restored job
         # names stages that were alive under the previous process, and absence
         # from a registry that has never seen anyone is not evidence they died.
         self._seen_live: set[str] = set()
         # node_id -> when it was first seen yielded, cleared when it comes back.
         self._yielded_since: dict[str, float] = {}
+        # node_id -> when it stopped being dispatchable, cleared when it returns.
+        # This is what makes an evacuation observable: without it, "half the
+        # room went quiet at once" and "half the room went quiet over an hour"
+        # look identical on the tick that notices.
+        self._quiet_since: dict[str, float] = {}
+        # job_id -> when a majority of its machines were first seen to have gone.
+        # Kept after `DRAINING` gives up, so a job that waited out its patience
+        # and went back to ordinary recovery does not immediately decide it is
+        # being evacuated again. Cleared when the quiet majority ends.
+        self._evacuating: dict[str, float] = {}
+        # The last answer about the orchestrator's own network, and when.
+        self._canary: tuple[float, bool] | None = None
         # What the detector last said about each machine, so a change of opinion
         # is logged once instead of on every pass. D13's middle state exists to
         # be acted on, and until now nothing recorded that it had ever fired.
@@ -199,6 +322,10 @@ class Dispatcher:
         self.last_report = DispatchReport()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def check_network(self) -> bool:
+        """Overridable seam. A test cannot be made to lose its own network."""
+        return network_is_up(self.gateway)
 
     def is_running(self) -> bool:
         """Whether the background loop is up. Not the same as having work."""
@@ -253,6 +380,14 @@ class Dispatcher:
             node for node in yielded
             if t - self._yielded_since[node] <= self.yield_grace_s
         }
+        # When each machine stopped being dispatchable. Without this, "half the
+        # room went quiet at once" and "half the room went quiet over an hour"
+        # are the same observation on the tick that notices, and only the first
+        # of them is a class ending.
+        for node in self._seen_live - live:
+            self._quiet_since.setdefault(node, t)
+        for node in live:
+            self._quiet_since.pop(node, None)
 
         for job in self.queue.all():
             if job.state in (JobState.REJECTED, JobState.DONE, JobState.FAILED):
@@ -269,6 +404,17 @@ class Dispatcher:
                 self._tend_planned(job, live, t, report)
                 continue
 
+            if job.state is JobState.HIBERNATING:
+                # The only state with no clock in it. Nothing here can fail a
+                # job, spend a restart, or condemn a machine; the one question
+                # is whether the pool can hold it again yet.
+                self._tend_hibernating(job, live, t, report)
+                continue
+
+            if job.state is JobState.DRAINING:
+                self._tend_draining(job, live, t, report, excused)
+                continue
+
             if job.state is JobState.RUNNING:
                 self._tend_running(job, live, t, report, excused)
 
@@ -283,6 +429,9 @@ class Dispatcher:
                 recovered=[j for j, _ in report.recovered],
                 rolled_back=[j for j, _ in report.rolled_back],
                 failed=[j for j, _ in report.failed],
+                hibernated=[j for j, _ in report.hibernated],
+                woke=[j for j, _ in report.woke],
+                draining=[j for j, _ in report.draining],
                 live=len(live),
             )
         return report
@@ -318,7 +467,15 @@ class Dispatcher:
         if job.handed_out_at is not None:
             # Binding. Nobody may move it now; the only question left is whether
             # whoever took it is ever going to say anything.
-            if t - job.handed_out_at > self.start_within_s:
+            if t - job.handed_out_at > self.start_within_s and self._network_ok(t):
+                if not live:
+                    # Nothing is answering anywhere. A plan nobody picked up
+                    # because there is nobody is a job waiting for morning, not
+                    # a job that failed to start (D23).
+                    self._hibernate(
+                        job, t, report, "no machine in the pool is answering",
+                    )
+                    return
                 self._fail(
                     job, report,
                     f"no stage reported within {self.start_within_s:.0f}s of being assigned",
@@ -417,6 +574,15 @@ class Dispatcher:
             )
             gone = []
         if gone:
+            # Two questions before anybody is condemned, and this is the first
+            # moment either is worth asking. Is the orchestrator itself off the
+            # network, and is this a machine that died or a room that emptied?
+            # (D23) Both are placed here rather than at the top of the pass so
+            # a pool with nothing wrong never probes and never guesses.
+            if not self._network_ok(t):
+                return
+            if self._room(job, live, t, report, excused or set()):
+                return
             why = f"{', '.join(gone)} stopped answering"
             if self._recover_groups(job, t, report, why, set(gone)):
                 return
@@ -462,6 +628,11 @@ class Dispatcher:
         if t - last <= budget:
             return
 
+        if not self._network_ok(t):
+            return
+        if self._room(job, live, t, report, excused or set()):
+            return
+
         # Every machine is still answering, so this is a trainer that died
         # without taking its supervisor with it. Same remedy, different cause,
         # and the reason says which so an operator is not sent to check a
@@ -479,6 +650,224 @@ class Dispatcher:
         # whole-job path is the honest remedy.
         if not self._recover(job, t, report, why):
             self._fail(job, report, why)
+
+    # ───────────────────────── D23: the room, not the machines ─────────────────────────
+
+    def _network_ok(self, t: float) -> bool:
+        """Does the orchestrator still have a network? Cached, and asked lazily.
+
+        Only the condemnation paths ask, so a pool with nothing wrong never
+        probes at all. When something does look wrong, every job in the pass
+        shares one answer.
+        """
+        if self._canary is not None and t - self._canary[0] <= CANARY_TTL_S:
+            return self._canary[1]
+        ok = self.check_network()
+        self._canary = (t, ok)
+        if not ok:
+            log.error(
+                "the orchestrator cannot reach its own gateway; condemning nobody",
+                gateway=self.gateway,
+            )
+        return ok
+
+    def _left_together(self, quiet: set[str], t: float) -> bool:
+        """Did these machines go quiet at about the same moment?
+
+        The whole distinction between an evacuation and a run of bad luck. A
+        machine this dispatcher never watched go quiet cannot be part of the
+        answer, so an unknown mark makes this False rather than assuming.
+        """
+        marks = [self._quiet_since.get(node) for node in quiet]
+        if not marks or any(m is None for m in marks):
+            return False
+        known = [m for m in marks if m is not None]
+        return max(known) - min(known) <= EVACUATION_WINDOW_S
+
+    def _room(
+        self, job: Job, live: set[str], t: float, report: DispatchReport,
+        excused: set[str],
+    ) -> bool:
+        """Is this a machine that died, or a room that emptied? Returns whether
+        it acted.
+
+        Runs before every condemnation path, because the remedies are opposite:
+        a fault wants re-planning onto whoever is left, and an evacuation wants
+        waiting. Getting it wrong in one direction delays a recovery by a few
+        minutes; getting it wrong in the other ends a run that had nothing wrong
+        with it, at five o'clock, every day.
+        """
+        participants = set(job.progress.stages)
+        if not participants:
+            return False
+        # An outer step is the orchestrator being deliberately busy, and during
+        # one every machine can look gone. The same guard the condemnation paths
+        # already carry, for the same measured reason.
+        if self.queue.sync_open(job) or _at_a_sync_boundary(job):
+            return False
+
+        here = participants & (live | excused)
+        if here:
+            quiet = (participants & self._seen_live) - here
+            if len(quiet) * 2 > len(participants) and self._left_together(quiet, t):
+                return self._start_draining(job, quiet, t, report)
+            self._evacuating.pop(job.job_id, None)
+            return False
+
+        # Nobody at all is dispatchable, anywhere. Whatever is wrong, it is not
+        # this job: there is no pool, so no job could run and none should die
+        # for it. This is also the state an orchestrator restarted at three in
+        # the morning finds itself in, and before this it failed every restored
+        # job about ten seconds after boot.
+        if not live and not excused:
+            return self._hibernate(
+                job, t, report, "no machine in the pool is answering",
+            )
+        # This job's own machines are gone but others are present. That is an
+        # ordinary loss with somewhere to put the work, and `_recover` handles
+        # it - unless they left together, in which case the ones still here are
+        # probably leaving too and spending a restart now wastes it.
+        quiet = participants & self._seen_live
+        if quiet and self._left_together(quiet, t):
+            return self._start_draining(job, quiet, t, report)
+        return False
+
+    def _start_draining(
+        self, job: Job, quiet: set[str], t: float, report: DispatchReport
+    ) -> bool:
+        """Hold. More than half of this job's machines went at once.
+
+        Returns False once the wait has gone on longer than it is worth, which
+        hands the job back to the ordinary paths in the same pass. The mark is
+        kept after that so a job which waited out its patience does not decide
+        on the very next tick that it is being evacuated all over again.
+        """
+        began = self._evacuating.setdefault(job.job_id, t)
+        if t - began > EVACUATION_PATIENCE_S:
+            if job.state is JobState.DRAINING:
+                job.state = JobState.RUNNING
+                self.queue._persist(job)          # noqa: SLF001 - same package
+            return False
+        if job.state is JobState.DRAINING:
+            return True                            # already holding
+        job.state = JobState.DRAINING
+        job.reason = (
+            f"{len(quiet)} of {len(job.progress.stages)} machines went quiet "
+            f"within {EVACUATION_WINDOW_S:.0f}s of each other, which is a room "
+            f"emptying rather than that many machines failing; waiting"
+        )
+        self.queue._persist(job, progress=True)    # noqa: SLF001 - same package
+        report.draining.append((job.job_id, job.reason))
+        log.warning(
+            "job draining: the room is emptying",
+            job_id=job.job_id, quiet=sorted(quiet),
+            of=len(job.progress.stages), patience_s=EVACUATION_PATIENCE_S,
+        )
+        return True
+
+    def _tend_draining(
+        self, job: Job, live: set[str], t: float, report: DispatchReport,
+        excused: set[str] | None = None,
+    ) -> None:
+        """Waiting to see whether the rest of the room goes too."""
+        participants = set(job.progress.stages)
+        here = participants & (live | (excused or set()))
+        if not here:
+            self._hibernate(job, t, report, "the last machine left while draining")
+            return
+
+        quiet = (participants & self._seen_live) - here
+        if len(quiet) * 2 <= len(participants):
+            # Enough came back that this is not an evacuation after all.
+            job.state = JobState.RUNNING
+            job.reason = "enough machines came back; still training"
+            job.last_report_at = t
+            self._evacuating.pop(job.job_id, None)
+            self.queue._persist(job)               # noqa: SLF001 - same package
+            log.info("job no longer draining", job_id=job.job_id, here=sorted(here))
+            return
+
+        began = self._evacuating.get(job.job_id, t)
+        if t - began > EVACUATION_PATIENCE_S:
+            # The survivors are staying. Treat the loss as ordinary after all,
+            # in this same pass, so nothing waits another interval for it.
+            log.warning(
+                "waited out the drain; treating the loss as an ordinary failure",
+                job_id=job.job_id, waited_s=round(t - began, 1),
+            )
+            job.state = JobState.RUNNING
+            self.queue._persist(job)               # noqa: SLF001 - same package
+            self._tend_running(job, live, t, report, excused)
+
+    def _hibernate(
+        self, job: Job, t: float, report: DispatchReport, why: str
+    ) -> bool:
+        """Put the job down for the night. Always returns True.
+
+        The checkpoint is frozen here rather than on waking, for the same reason
+        `_recover` freezes before it re-plans: once the job is planned onto a
+        different set of machines the shards belong to a stage set that no
+        longer exists, and there is nothing left to assemble a resume point out
+        of. Freezing now is also the honest meaning of the state - the run is
+        put away, not merely paused.
+
+        Nothing here spends a restart. Losing the room is not a fault of the
+        job's, and a run that hibernates every night for a fortnight would
+        otherwise exhaust a budget of three on its second evening.
+        """
+        step = self.queue.freeze_checkpoint(job, at=t)
+        if step >= 0:
+            job.resume_step = step
+        job.state = JobState.HIBERNATING
+        job.reason = (
+            f"{why}; hibernating at step {step}" if step >= 0
+            else f"{why}; hibernating with nothing checkpointed yet"
+        )
+        # Both clocks off. A monotonic reading kept across a night would fire
+        # every timer in the dispatcher the moment the job woke.
+        job.handed_out_at = None
+        job.last_report_at = None
+        self._evacuating.pop(job.job_id, None)
+        self.queue._persist(job, progress=True)    # noqa: SLF001 - same package
+        report.hibernated.append((job.job_id, job.reason))
+        log.warning(
+            "job hibernating", job_id=job.job_id, why=why,
+            resume_step=job.resume_step, restarts=job.restarts,
+        )
+        return True
+
+    def _tend_hibernating(
+        self, job: Job, live: set[str], t: float, report: DispatchReport
+    ) -> None:
+        """Wake it if the pool can hold it. Nothing in here runs a clock."""
+        if not live:
+            return
+        before = set(job.progress.stages)
+        # Soft: at eight in the morning one laptop is on and the job wants five.
+        # "Not yet" must not be recorded as "never", which is what a rejection
+        # would mean - and a rejection settles the job, so a night's work would
+        # be paid out and closed because somebody arrived early.
+        replanned = self.queue.plan(job, now=t, soft=True)
+        if replanned.state is not JobState.PLANNED:
+            job.state = JobState.HIBERNATING
+            return
+        after = set(job.progress.stages)
+        if after != before:
+            # Safe only because `_hibernate` froze the resume point before this
+            # could ever run. These shards belong to last night's arrangement.
+            self.queue.clear_shards(job)
+        job.handed_out_at = None
+        job.last_report_at = None
+        job.reason = (
+            f"woke on {len(after)} machine(s) and resumes from step "
+            f"{job.resume_step}"
+        )
+        self.queue._persist(job, progress=True)    # noqa: SLF001 - same package
+        report.woke.append((job.job_id, job.reason))
+        log.warning(
+            "job woke", job_id=job.job_id, resume_step=job.resume_step,
+            nodes=sorted(after), was=sorted(before), restarts=job.restarts,
+        )
 
     def _roll_back_spikes(
         self, job: Job, t: float, report: DispatchReport

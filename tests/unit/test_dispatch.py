@@ -134,11 +134,30 @@ def test_a_plan_a_worker_has_already_fetched_is_left_alone():
 
 
 def test_a_worker_that_took_a_job_and_never_started_it_fails_the_job():
+    """The machines are answering throughout, which is what makes this the
+    worker's fault rather than the room's. Without the heartbeats the pool is
+    empty by the time the budget expires, and an empty pool is a different
+    thing entirely (D23) - see the hibernation test below."""
     d, q, job, reg, ids = planned()
     q.assignment_for(ids[0], reg, at=300.0)
-    d.tick(now=300.0 + d.start_within_s + 1)
+    at = 300.0 + d.start_within_s + 1
+    beat(reg, ids, upto=at, start=300.0)
+    d.tick(now=at)
     assert job.state is JobState.FAILED
     assert "never" in job.reason or "no stage reported" in job.reason
+
+
+def test_a_plan_nobody_could_pick_up_because_nobody_is_there_waits_instead(
+):
+    """D23. The same elapsed time, and the opposite answer, because the pool is
+    empty rather than unresponsive. Failing here is what used to end every job
+    submitted late in the afternoon."""
+    d, q, job, reg, ids = planned()
+    q.assignment_for(ids[0], reg, at=300.0)
+    # No further heartbeats: everyone went home.
+    d.tick(now=300.0 + d.start_within_s + 1)
+    assert job.state is JobState.HIBERNATING
+    assert job.restarts == 0
 
 
 # ───────────────────────── noticing a run that died ─────────────────────────
@@ -146,12 +165,19 @@ def test_a_worker_that_took_a_job_and_never_started_it_fails_the_job():
 
 def test_a_running_job_that_goes_quiet_is_failed_and_says_which_stage():
     """Not recovered. D13 puts recovery on warm standbys with shards already
-    paged in, and there are none, so saying so beats showing `running` forever."""
+    paged in, and there are none, so saying so beats showing `running` forever.
+
+    The heartbeats run to the tick, which is the whole point: every machine is
+    answering and the stages are not, so this is a run that died rather than a
+    room that emptied.
+    """
     d, q, job, reg, ids = planned()
     nodes = [s.node_id for s in job.progress.stages.values()]
     q.record_progress(job, nodes[0], [{"event": "step", "step": 0}], at=300.0)
     assert job.state is JobState.RUNNING
-    report = d.tick(now=300.0 + d.stall_after_s + 1)
+    at = 300.0 + d.stall_after_s + 1
+    beat(reg, ids, upto=at, start=300.0)
+    report = d.tick(now=at)
     assert job.state is JobState.FAILED
     assert report.failed[0][0] == job.job_id
     assert nodes[1] in job.reason
@@ -766,3 +792,292 @@ def test_the_stall_clock_allows_the_whole_sync_exchange_not_just_the_barrier():
     assert job.state is not JobState.RUNNING or job.restarts > 0, (
         "an exchange that never finishes must still be caught"
     )
+
+
+# ───────────────────── D23: an empty pool is a state ─────────────────────
+#
+# The requirement is ten to twenty student machines present about five hours a
+# day. That is not only churn: it is that for the other nineteen hours there is
+# nobody, every day, and the run has to still be there in the morning. Before
+# these, the longest clock governing a running job was ten minutes.
+
+
+def evening(spare: int = 0, checkpoint_at: int | None = 40):
+    """A job that has been running, watched by a dispatcher, and then abandoned.
+
+    The first tick is what makes the difference between "these machines went
+    away" and "this dispatcher has never seen anybody": absence is only evidence
+    about a machine it has watched answer.
+    """
+    d, q, job, reg, ids, nodes = running(spare=spare, checkpoint_at=checkpoint_at)
+    d.tick(now=300.0)
+    return d, q, job, reg, ids, nodes
+
+
+def test_the_room_emptying_puts_the_job_to_sleep_rather_than_ending_it():
+    d, q, job, reg, ids, nodes = evening()
+
+    report = d.tick(now=300.0 + d.stall_after_s + 1)
+
+    assert job.state is JobState.HIBERNATING
+    assert not report.failed, "an empty pool is not a failure"
+    assert [j for j, _ in report.hibernated] == [job.job_id]
+    assert "no machine in the pool is answering" in job.reason
+
+
+def test_hibernating_spends_no_restart_and_settles_nothing():
+    """A run that sleeps every night for a fortnight would otherwise exhaust a
+    budget of three on its second evening, and a settled job is a closed one."""
+    d, q, job, reg, ids, nodes = evening()
+    d.tick(now=300.0 + d.stall_after_s + 1)
+
+    assert job.state is JobState.HIBERNATING
+    assert job.restarts == 0
+    assert not job.settled, "a sleeping job has not finished and must not be paid out"
+    assert not q.credit_entries(job.job_id)
+
+
+def test_the_resume_point_is_frozen_before_the_job_sleeps():
+    """The shards belong to tonight's stage set. Freezing on waking would be too
+    late: the re-plan replaces the stages first, and there would be nothing left
+    to assemble a resume point out of."""
+    d, q, job, reg, ids, nodes = evening(checkpoint_at=40)
+    d.tick(now=300.0 + d.stall_after_s + 1)
+
+    assert job.resume_step == 40
+    assert "hibernating at step 40" in job.reason
+
+
+def test_a_job_sleeps_through_a_night_without_any_clock_firing():
+    """Nineteen hours of ticks, which is what a Tuesday looks like."""
+    d, q, job, reg, ids, nodes = evening()
+    t = 300.0 + d.stall_after_s + 1
+    d.tick(now=t)
+    assert job.state is JobState.HIBERNATING
+
+    for _ in range(int(19 * 3600 / d.interval_s)):
+        t += d.interval_s
+        report = d.tick(now=t)
+        assert not report.failed, f"a clock fired after {t - 300.0:.0f}s asleep"
+
+    assert job.state is JobState.HIBERNATING
+    assert job.restarts == 0
+    assert job.last_report_at is None, "a stall clock was left running overnight"
+    assert job.handed_out_at is None
+
+
+def test_morning_wakes_the_job_where_it_left_off():
+    d, q, job, reg, ids, nodes = evening()
+    night = 300.0 + d.stall_after_s + 1
+    d.tick(now=night)
+    assert job.state is JobState.HIBERNATING
+
+    morning = night + 19 * 3600
+    beat(reg, ids, upto=morning, start=morning - 300.0)
+    report = d.tick(now=morning)
+
+    assert job.state is JobState.PLANNED
+    assert job.resume_step == 40, "it must not start the night's work again"
+    assert job.restarts == 0, "waking is not a recovery"
+    assert [j for j, _ in report.woke] == [job.job_id]
+
+
+def test_one_laptop_arriving_early_puts_the_job_back_to_sleep():
+    """Not enough to hold it is a fact about eight in the morning, not a verdict
+    on the job. Rejecting would settle it and make it terminal, so a night's
+    work would be closed out because somebody arrived early."""
+    d, q, job, reg, ids, nodes = evening()
+    night = 300.0 + d.stall_after_s + 1
+    d.tick(now=night)
+
+    morning = night + 19 * 3600
+    beat(reg, [ids[0]], upto=morning, start=morning - 300.0)
+    report = d.tick(now=morning)
+
+    assert job.state is JobState.HIBERNATING
+    assert not report.woke
+    assert not job.settled
+    assert not q.credit_entries(job.job_id)
+
+
+def test_a_restored_job_can_sleep_and_wake_across_an_orchestrator_restart(tmp_path):
+    from daemon.store.sqlite import Store
+
+    db = str(tmp_path / "orch.db")
+    reg, ids = pool(n=4, upto=300.0)
+    q = JobQueue(reg, Store(db))
+    job = q.plan(q.submit("m", model()), now=300.0)
+    for n in sorted(job.progress.stages):
+        q.record_progress(job, n, [{"event": "step", "step": 10}], at=300.0)
+    d = Dispatcher(reg, q)
+    d.tick(now=300.0)
+    d.tick(now=300.0 + d.stall_after_s + 1)
+    assert job.state is JobState.HIBERNATING
+    q.store.close()
+
+    back = JobQueue(WorkerRegistry(), Store(db))
+    restored = back.get(job.job_id)
+    assert restored is not None
+    assert restored.state is JobState.HIBERNATING
+    assert restored.restarts == 0
+    assert restored.last_report_at is None, "a restored sleeper must not be judged"
+
+
+# ───────────────────── D23: a room emptying, not N crashes ─────────────────────
+
+
+def test_a_majority_leaving_at_once_is_an_evacuation_and_nothing_is_spent():
+    """Machines fail independently, so three failing inside a minute is the
+    product of three small numbers. People leave together, because a class ends,
+    and the two want opposite remedies."""
+    d, q, job, reg, ids, nodes = evening(spare=2)
+    staying, leaving = nodes[0], nodes[1:]
+    at = 400.0
+    beat(reg, [staying, *ids[len(nodes):]], upto=at, start=300.0)
+    q.record_progress(job, staying, [{"event": "step", "step": 50}], at=at)
+
+    report = d.tick(now=at)
+
+    assert job.state is JobState.DRAINING
+    assert job.restarts == 0, "a restart spent on a room that is emptying is wasted"
+    assert not report.recovered and not report.failed
+    assert [j for j, _ in report.draining] == [job.job_id]
+    assert str(len(leaving)) in job.reason
+
+
+def test_one_machine_leaving_is_not_an_evacuation():
+    """Half is not a majority, and one laptop closing is the ordinary case D13
+    was built for. Draining here would delay every real recovery by ten
+    minutes."""
+    d, q, job, reg, ids, nodes = evening(spare=2)
+    at = 400.0
+    beat(reg, [n for n in ids if n != nodes[0]], upto=at, start=300.0)
+    for n in nodes[1:]:
+        q.record_progress(job, n, [{"event": "step", "step": 50}], at=at)
+
+    report = d.tick(now=at)
+
+    assert job.state is not JobState.DRAINING
+    assert report.recovered, "an ordinary loss must still be recovered"
+
+
+def test_a_draining_job_that_fills_up_again_goes_back_to_training():
+    d, q, job, reg, ids, nodes = evening(spare=2)
+    at = 400.0
+    beat(reg, [nodes[0], *ids[len(nodes):]], upto=at, start=300.0)
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 50}], at=at)
+    d.tick(now=at)
+    assert job.state is JobState.DRAINING
+
+    back = at + 60.0
+    beat(reg, ids, upto=back, start=at)
+    d.tick(now=back)
+
+    assert job.state is JobState.RUNNING
+    assert "came back" in job.reason
+    assert job.restarts == 0
+
+
+def test_a_draining_job_whose_last_machine_leaves_sleeps():
+    d, q, job, reg, ids, nodes = evening(spare=2)
+    at = 400.0
+    beat(reg, [nodes[0], *ids[len(nodes):]], upto=at, start=300.0)
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 50}], at=at)
+    d.tick(now=at)
+    assert job.state is JobState.DRAINING
+
+    d.tick(now=at + 400.0)
+
+    assert job.state is JobState.HIBERNATING
+    assert job.restarts == 0
+
+
+def test_a_drain_that_goes_on_too_long_becomes_an_ordinary_recovery():
+    """Draining is a guess. This is what it costs to be wrong: the survivors
+    keep training throughout, and an ordinary recovery is delayed by the wait
+    and by nothing else."""
+    from daemon.scheduler.dispatch import EVACUATION_PATIENCE_S
+
+    d, q, job, reg, ids, nodes = evening(spare=2)
+    at = 400.0
+    alive = [nodes[0], *ids[len(nodes):]]
+    beat(reg, alive, upto=at, start=300.0)
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 50}], at=at)
+    d.tick(now=at)
+    assert job.state is JobState.DRAINING
+
+    later = at + EVACUATION_PATIENCE_S + 1
+    beat(reg, alive, upto=later, start=at)
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 60}], at=later)
+    report = d.tick(now=later)
+
+    assert job.state is not JobState.DRAINING
+    assert report.recovered or report.failed, "the wait has to end in a decision"
+
+
+# ───────────────────── D23: the orchestrator's own network ─────────────────────
+
+
+def test_nobody_is_condemned_while_the_orchestrator_is_off_the_network():
+    """The same silence, and the orchestrator is the one causing it. Four
+    separate paths here have already read "the orchestrator was busy" as "the
+    machine is dead"; this is that error with the whole pool as its blast
+    radius."""
+    d, q, job, reg, ids, nodes = evening()
+    d.check_network = lambda: False        # type: ignore[method-assign]
+
+    report = d.tick(now=300.0 + d.stall_after_s + 1)
+
+    assert job.state is JobState.RUNNING, "it decided something on its own outage"
+    assert not report.failed and not report.hibernated
+    assert job.restarts == 0
+
+
+def test_the_canary_is_asked_once_and_only_when_something_looks_wrong():
+    d, q, job, reg, ids, nodes = evening()
+    asked = []
+    d.check_network = lambda: (asked.append(1), True)[1]  # type: ignore[method-assign]
+
+    beat(reg, ids, upto=400.0, start=300.0)
+    for n in nodes:
+        q.record_progress(job, n, [{"event": "step", "step": 50}], at=400.0)
+    d.tick(now=400.0)
+    assert asked == [], "a pool with nothing wrong probed its own network"
+
+    d.tick(now=400.0 + d.stall_after_s + 1)
+    d.tick(now=400.0 + d.stall_after_s + 2)
+    assert len(asked) == 1, "the answer is cached; one probe serves the pass"
+
+
+def test_the_canary_proves_absence_and_never_presence(monkeypatch):
+    """It answers False only when the kernel says there is no route, and it must
+    never raise: an exception here would take down the pass it guards.
+
+    A real routing failure cannot be arranged portably - inside a container
+    almost every address routes through the bridge - so the failure is injected
+    at the one place it can come from.
+    """
+    from daemon.scheduler import dispatch
+
+    # No address means no opinion. A canary that cannot see is not a fire.
+    assert dispatch.network_is_up(None) is True
+    # A machine with a route says so, without sending anything.
+    assert dispatch.network_is_up("192.0.2.1") is True
+
+    class NoRoute:
+        def __init__(self, *a, **k): pass
+        def connect(self, _): raise OSError(101, "Network is unreachable")
+        def close(self): pass
+
+    monkeypatch.setattr(dispatch.socket, "socket", NoRoute)
+    assert dispatch.network_is_up("192.0.2.1") is False
+
+
+def test_the_default_gateway_is_read_rather_than_shelled_out_for():
+    """A subprocess per probe is not something to put in a loop that fires every
+    ten seconds, and a machine with no default route disables the check rather
+    than failing it."""
+    from daemon.scheduler.dispatch import default_gateway
+
+    found = default_gateway()
+    assert found is None or found.count(".") == 3

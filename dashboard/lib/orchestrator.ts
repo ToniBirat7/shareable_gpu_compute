@@ -188,7 +188,13 @@ export interface DispatcherStatus {
     replanned: string[];
     recovered: { job_id: string; reason: string }[];
     failed: { job_id: string; reason: string }[];
+    // D23. Neither a recovery nor a failure: a room emptying, and filling.
+    hibernated?: { job_id: string; reason: string }[];
+    woke?: { job_id: string; reason: string }[];
+    draining?: { job_id: string; reason: string }[];
   };
+  evacuation_window_s?: number;
+  gateway?: string | null;
 }
 
 // ───────────────────────── presentation ─────────────────────────

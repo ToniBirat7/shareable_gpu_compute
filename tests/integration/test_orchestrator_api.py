@@ -757,6 +757,9 @@ async def test_the_dispatcher_reports_what_it_is_doing(client):
     assert body["ticks"] == 0
     assert body["last"] == {
         "planned": [], "replanned": [], "recovered": [], "failed": [],
+        # D23. Reported apart from the two above, because a room emptying at
+        # five o'clock is neither a recovery nor a failure.
+        "hibernated": [], "woke": [], "draining": [],
     }
     await client.post("/api/v1/dispatcher/tick")
     assert (await client.get("/api/v1/dispatcher")).json()["ticks"] == 1

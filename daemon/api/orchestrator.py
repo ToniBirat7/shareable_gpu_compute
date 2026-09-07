@@ -47,7 +47,7 @@ from daemon.models.diloco import SyncError
 from daemon.models.merger import MergeError
 from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
 from daemon.node.workers import WorkerRegistry, WorkerReport
-from daemon.scheduler.dispatch import Dispatcher
+from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
     Job,
@@ -851,7 +851,17 @@ def dispatcher_status() -> dict[str, Any]:
             "replanned": r.replanned,
             "recovered": [{"job_id": j, "reason": why} for j, why in r.recovered],
             "failed": [{"job_id": j, "reason": why} for j, why in r.failed],
+            # D23, and reported apart from the two above for the reason the
+            # states exist: a room emptying at five o'clock is neither a
+            # recovery nor a failure, and a status page that called it three
+            # failures every evening would teach whoever reads it to stop
+            # believing the page.
+            "hibernated": [{"job_id": j, "reason": why} for j, why in r.hibernated],
+            "woke": [{"job_id": j, "reason": why} for j, why in r.woke],
+            "draining": [{"job_id": j, "reason": why} for j, why in r.draining],
         },
+        "evacuation_window_s": EVACUATION_WINDOW_S,
+        "gateway": _dispatcher.gateway,
     }
 
 

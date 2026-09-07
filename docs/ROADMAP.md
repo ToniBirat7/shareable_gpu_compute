@@ -92,25 +92,31 @@ and two of the things in Sprint A are defects rather than features.
 
 *Phase 2, plus two defects found while tracing it. The single highest-value work in the project.*
 
-- [ ] **Defect: a job rejected by recovery is never settled.** `_reject` does not call `settle()`;
+- [x] **Defect: a job rejected by recovery is never settled.** `_reject` does not call `settle()`;
       `mark_failed` and `cancel` both do. A run that completes 400 steps and then loses the room
       pays its contributors nothing, permanently. D14 correctness, fixable on its own merits.
-- [ ] **Defect: that rejection is silent.** `_recover` returns `True` after a failed re-plan, so
+- [x] **Defect: that rejection is silent.** `_recover` returns `True` after a failed re-plan, so
       nothing reaches `report.recovered` or `report.failed` and `GET /dispatcher` says nothing
       happened while the job's state changed underneath it.
-- [ ] **Defect: `Job.restarts` and `Job.resume_step` are not persisted.** No columns exist, so an
+- [x] **Defect: `Job.restarts` and `Job.resume_step` are not persisted.** No columns exist, so an
       orchestrator restart resets the restart budget to zero and the resume point to -1. Overnight
       is when an orchestrator restart is most likely.
-- [ ] Add `DRAINING` and `HIBERNATING` to `JobState`, and to the sqlite migration.
-- [ ] **Suspend every failure clock in `HIBERNATING`**: stall, start-within, phi-driven
+- [x] Add `DRAINING` and `HIBERNATING` to `JobState`. No migration was needed: the state is
+      stored as a string and `JobState(row["state"])` accepts the new values.
+- [x] **Suspend every failure clock in `HIBERNATING`**: stall, start-within, phi-driven
       condemnation, and `restarts`. A job may sit there for weeks.
-- [ ] `HIBERNATING -> PLANNED` when a device attaches and `plan()` can solve. Entering it from
+- [x] `HIBERNATING -> PLANNED` when a device attaches and `plan()` can solve. Entering it from
       hibernation is normal, not recovery: it must not burn a restart.
-- [ ] The correlated-departure detector: more than half the live stages, across groups, inside
+- [x] The correlated-departure detector: more than half the live stages, across groups, inside
       sixty seconds is an evacuation, not N crashes.
-- [ ] **The orchestrator network canary.** Probe the gateway before condemning anybody. This
+- [x] **The orchestrator network canary.** Probe the gateway before condemning anybody. This
       codebase has mistaken "I am the one who is disconnected" for "they are all dead" in four
-      separate places.
+      separate places. **It proves absence, never presence**: a UDP `connect` sends no packet and
+      fails only when there is no route, so a `False` is hard evidence and a `True` means only that
+      nothing is obviously wrong locally. A TCP probe was tried first and rejected - a gateway that
+      drops rather than sending RST answers with a timeout, which is indistinguishable from a cable
+      falling out, and would have suppressed condemnation permanently on exactly the network this
+      is written for.
 - [ ] **Defect: no optimiser state is saved for a pre-training job, or for `adamw8bit` in any
       mode.** `save_optimizer` skips every module that is not a `LoRALinear` and then looks for
       exactly `exp_avg`/`exp_avg_sq`. Under `--mode pretrain` there are no `LoRALinear` modules, so
@@ -120,8 +126,10 @@ and two of the things in Sprint A are defects rather than features.
       morning is worse than not hibernating**, and because the 1000-step run this project recorded
       as a successful recovery resumed with a fresh optimiser and nothing said so.
 - [ ] Make an empty optimiser save an error rather than a number nobody reads.
-- [ ] Unit tests for each transition, and a dispatcher test that ticks a job through a simulated
+- [x] Unit tests for each transition, and a dispatcher test that ticks a job through a simulated
       nineteen hours with an empty registry and asserts it is still `HIBERNATING`.
+
+**Still open in this sprint:** the optimiser-state defect above, and the acceptance run.
 
 **Acceptance, on real hardware:** start a two-group run, kill every worker, leave it overnight,
 start one worker in the morning, and watch the run continue from its last outer step, with

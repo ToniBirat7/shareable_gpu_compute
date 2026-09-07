@@ -108,6 +108,26 @@ class JobState(StrEnum):
     # deciding a job ought to have started. Nothing dispatches, so a plan that
     # no one picks up stays PLANNED, which is the truth about it.
     RUNNING = "running"
+    # D23. An empty pool is a state, not a failure.
+    #
+    # The requirement is ten to twenty student machines present about five hours
+    # a day, which is not only "people come and go": it is that for the other
+    # nineteen hours there is nobody, every day, and the run has to still be
+    # there in the morning. Every clock that governs a running job tops out at
+    # ten minutes, so before these existed the room emptying at five o'clock
+    # ended the job before six.
+    #
+    # `DRAINING` is the room emptying and not yet empty: more than half the
+    # participants went quiet at once, which is an evacuation rather than that
+    # many simultaneous crashes, and the right thing to do about an evacuation
+    # is to wait rather than to spend restarts re-planning onto machines that
+    # are also leaving.
+    #
+    # `HIBERNATING` is empty. Every failure clock is suspended in it and the
+    # restart budget is untouched, so a job may sit there for nineteen hours or
+    # three weeks and lose nothing but time.
+    DRAINING = "draining"
+    HIBERNATING = "hibernating"
     DONE = "done"
     FAILED = "failed"
     # Asked to stop, rather than having stopped on its own. Terminal, and it
@@ -120,6 +140,15 @@ class JobState(StrEnum):
 # handed out again. Without this a worker that polls after its trainer exits is
 # told to run the same stage forever.
 TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED, JobState.CANCELLED)
+
+# A job in one of these is somebody's work in progress: it has been placed, it
+# may be reported on, and it must not be treated as finished merely because
+# nothing is happening on it right now. `HIBERNATING` is the whole reason this
+# is spelled out rather than inferred from `not in TERMINAL`: a hibernating job
+# looks idle from every angle and is not.
+LIVE = (
+    JobState.PLANNED, JobState.RUNNING, JobState.DRAINING, JobState.HIBERNATING,
+)
 
 # How long an outer step waits for the slowest group before closing without it.
 #
@@ -630,7 +659,8 @@ class JobQueue:
 
     @guarded
     def plan(
-        self, job: Job, now: float | None = None, avoid: set[str] | None = None
+        self, job: Job, now: float | None = None, avoid: set[str] | None = None,
+        soft: bool = False,
     ) -> Job:
         """Plan against everyone dispatchable, which is where Tier 2 helps.
 
@@ -638,6 +668,16 @@ class JobQueue:
         this job again - a stage whose trainer just died on them. The machine is
         healthy, which is exactly why the registry still offers it and why a
         re-plan would otherwise put the job straight back where it broke.
+
+        `soft` makes "cannot be placed" a fact about *now* rather than a verdict
+        on the job. Every other caller is asking a question whose answer is
+        final: a submission that will not fit is refused, and a recovery that
+        finds nothing left has run out of pool. Waking a hibernating job is the
+        one caller for which it is neither - at eight in the morning one laptop
+        is on and the job wants five - so the reason is recorded and the state
+        left alone, and it is asked again on the next tick. Rejecting there
+        would settle the job and make it terminal, which is a night's work
+        thrown away because somebody arrived early.
         """
         if job.state is JobState.QUEUED:
             self.admit(job, now)
@@ -703,7 +743,9 @@ class JobQueue:
                 optimizer=job.optimizer,
                 )
             except TopologyError as anchor_exc:
-                return self._reject(job, f"nothing left that can hold this job: {anchor_exc}")
+                return self._refuse(
+                    job, f"nothing left that can hold this job: {anchor_exc}", soft
+                )
             job.state = JobState.PLANNED
             job.plan = fallback
             job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
@@ -718,7 +760,7 @@ class JobQueue:
 
         short = self._disk_shortfall(job, plan)
         if short:
-            return self._reject(job, short)
+            return self._refuse(job, short, soft)
 
         job.plan = plan
         job.state = JobState.PLANNED
@@ -843,7 +885,13 @@ class JobQueue:
                 "job done", job_id=job.job_id,
                 steps=_steps_done(job), restarts=job.restarts,
             )
-        elif job.progress.started:
+        elif job.progress.started and job.state is not JobState.DRAINING:
+            # Draining is the one state a report does not overrule. It is a
+            # statement about the room - more than half of this job's machines
+            # left at once - and a survivor still stepping is not evidence
+            # against it. Without this the state would last until the next
+            # progress POST, which is milliseconds, and the dispatcher would
+            # re-decide it on every tick for as long as the exodus lasted.
             job.state = JobState.RUNNING
             if was is not JobState.RUNNING:
                 log.info("job running", job_id=job.job_id, first_report_from=node_id)
@@ -898,6 +946,19 @@ class JobQueue:
             f"and a resume point - about {2 * plan.num_groups + 4} models at "
             f"{plan.num_groups} group(s). Free space, or plan fewer groups."
         )
+
+    @guarded
+    def _refuse(self, job: Job, reason: str, soft: bool) -> Job:
+        """Reject, unless the caller said this answer is only about right now."""
+        if not soft:
+            return self._reject(job, reason)
+        # Only when it changes. A job asleep for nineteen hours is asked this
+        # every ten seconds, and writing the same sentence to the store 6,840
+        # times a night is noise in the audit trail as well as on the disk.
+        if job.reason != reason:
+            job.reason = reason
+            self._persist(job)
+        return job
 
     @guarded
     def _reject(self, job: Job, reason: str) -> Job:
