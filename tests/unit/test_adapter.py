@@ -216,3 +216,58 @@ def test_a_full_weight_key_carries_its_layer():
     ):
         got = Tensor(name=name, dtype="F32", shape=(1,), data=b"").layer
         assert got == want, f"{name} -> {got}"
+
+
+def test_a_merge_carries_the_optimiser_scalars_and_nothing_else():
+    """Found on hardware, as a crash. The merged resume copy had no
+    `__metadata__` at all, so a recovery restored Adam's moments and corrected
+    them for a history of zero steps - the moments without the step count, which
+    is most of the point thrown away silently.
+
+    The union is right only because the scalars are keyed by parameter and the
+    shards hold disjoint parameters. An adapter's own metadata is not merged:
+    `base_model` from two shards is one value or a contradiction.
+    """
+    import json
+
+    from daemon.models.adapter import Tensor, merge, read, write
+
+    def shard(layer: int, scalars: dict) -> bytes:
+        return write(
+            [Tensor(
+                name=f"base_model.model.model.layers.{layer}.self_attn.q_proj.lora_A.weight",
+                dtype="F32", shape=(2, 2), data=b"\x01" * 16,
+            )],
+            {"format": "pt", "base_model": f"whoever-{layer}",
+             "scalars": json.dumps(scalars)},
+        )
+
+    blob, warnings = merge(
+        {
+            "a": shard(0, {"model.layers.0.q|step": [7.0, False]}),
+            "b": shard(1, {"model.layers.1.q|step": [9.0, False]}),
+        },
+        num_layers=2,
+    )
+    _, metadata = read(blob)
+    assert json.loads(metadata["scalars"]) == {
+        "model.layers.0.q|step": [7.0, False],
+        "model.layers.1.q|step": [9.0, False],
+    }
+    assert "base_model" not in metadata, "a contradiction was merged into a value"
+    assert not warnings
+
+
+def test_a_merge_of_shards_with_no_metadata_writes_none():
+    """The ordinary adapter case. A `__metadata__` of empty objects would be
+    noise in every artefact a student downloads."""
+    from daemon.models.adapter import Tensor, merge, read, write
+
+    def shard(layer: int) -> bytes:
+        return write([Tensor(
+            name=f"base_model.model.model.layers.{layer}.self_attn.q_proj.lora_A.weight",
+            dtype="F32", shape=(2, 2), data=b"\x01" * 16,
+        )])
+
+    blob, _ = merge({"a": shard(0)}, num_layers=1)
+    assert read(blob)[1] == {}

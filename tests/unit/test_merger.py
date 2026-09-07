@@ -281,3 +281,62 @@ def test_a_full_weight_merge_still_says_when_its_ends_are_missing(tmp_path):
     })
     _, warnings = plan({"node-a": shard}, 2)
     assert any("no embedding" in w for w in warnings), warnings
+
+
+def test_the_streaming_merge_carries_the_optimiser_scalars_too(tmp_path):
+    """Which merge runs is decided by size: a 360M checkpoint takes the
+    streaming path and a 135M one does not. Fixing only the in-memory merge left
+    the optimiser's step counts surviving on small models and vanishing on large
+    ones, which is worse than losing them everywhere - it fails where nothing is
+    watching.
+
+    Found on hardware. The resumed trainer loaded every moment and then died in
+    bitsandbytes on `state["step"] += 1`.
+    """
+    import json
+
+    from daemon.models.adapter import Tensor, write
+    from daemon.models.merger import merge_to, read_header
+
+    def shard(path, layer, scalars):
+        path.write_bytes(write(
+            [Tensor(name=f"model.layers.{layer}.self_attn.q_proj.weight",
+                    dtype="F32", shape=(2, 2), data=b"\x02" * 16)],
+            {"format": "pt", "scalars": json.dumps(scalars)},
+        ))
+        return path
+
+    shards = {
+        "a": shard(tmp_path / "a.safetensors", 0, {"model.layers.0.q|step": [3.0, False]}),
+        "b": shard(tmp_path / "b.safetensors", 1, {"model.layers.1.q|step": [4.0, False]}),
+    }
+    out = tmp_path / "merged.safetensors"
+    merge_to(shards, out, num_layers=2)
+
+    _, metadata = read_header(out)
+    assert json.loads(metadata["scalars"]) == {
+        "model.layers.0.q|step": [3.0, False],
+        "model.layers.1.q|step": [4.0, False],
+    }
+
+
+def test_a_caller_that_names_its_own_metadata_still_wins(tmp_path):
+    """The artefact path sets PEFT's keys and those are what make an adapter
+    loadable by anyone who was not us."""
+    import json
+
+    from daemon.models.adapter import Tensor, write
+    from daemon.models.merger import merge_to, read_header
+
+    src = tmp_path / "a.safetensors"
+    src.write_bytes(write(
+        [Tensor(name="model.layers.0.self_attn.q_proj.weight",
+                dtype="F32", shape=(2, 2), data=b"\x02" * 16)],
+        {"scalars": json.dumps({"x|step": [1.0, False]})},
+    ))
+    out = tmp_path / "m.safetensors"
+    merge_to({"a": src}, out, num_layers=1, metadata={"format": "pt", "scalars": "{}"})
+
+    _, metadata = read_header(out)
+    assert metadata["scalars"] == "{}", "the caller's own value was overwritten"
+    assert metadata["format"] == "pt"

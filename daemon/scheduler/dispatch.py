@@ -464,6 +464,24 @@ class Dispatcher:
         assigned = {a.node_id for a in assignments_for_plan(job, self.registry)}
         missing = assigned - live
 
+        # A stage can report an error before it reports a step, and until now
+        # nothing looked: `record_progress` leaves an errored job alone while a
+        # checkpoint exists, deliberately, and the dispatcher only reads errors
+        # on a job it thinks is running. So the job sat `planned` with a dead
+        # stage forever. Reachable before D23 and easy to reach after it, since
+        # waking puts a job back into exactly this state.
+        broken = sorted(
+            s.node_id for s in job.progress.stages.values() if s.state == "error"
+        )
+        if broken:
+            first = next(
+                (s.error for s in job.progress.stages.values() if s.state == "error"), ""
+            )
+            why = f"{', '.join(broken)} reported an error before starting: {first}"
+            if not self._recover(job, t, report, why, avoid=set(broken)):
+                self._fail(job, report, why)
+            return
+
         if job.handed_out_at is not None:
             # Binding. Nobody may move it now; the only question left is whether
             # whoever took it is ever going to say anything.
@@ -483,6 +501,14 @@ class Dispatcher:
             return
 
         if not missing:
+            return
+        if not live:
+            # A re-plan against an empty pool can only reject the job, and it
+            # did: found on hardware, a job submitted while the one machine was
+            # between heartbeats went from `planned` to `rejected` in forty
+            # seconds. The same D23 mistake as the running path, one branch
+            # over - the pool's absence is not a verdict on the job.
+            self._hibernate(job, t, report, "no machine in the pool is answering")
             return
         # Nothing has been fetched, so the plan is still just an intention and
         # replacing it costs nothing.

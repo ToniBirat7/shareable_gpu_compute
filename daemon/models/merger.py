@@ -41,6 +41,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from daemon.models.adapter import MERGED_METADATA
+
 # Bytes moved per read/write while copying a shard's body. Large enough that the
 # syscall overhead disappears against multi-gigabyte shards, small enough to be
 # irrelevant next to anything else the orchestrator holds.
@@ -210,9 +212,31 @@ def merge_to(
     """
     ordered, warnings = plan(shards, num_layers)
 
+    # The same union the in-memory merge does, and it has to be here too because
+    # which one runs is decided by size: a 360M checkpoint takes this path and a
+    # 135M one does not. Fixing only the other left the optimiser's step counts
+    # surviving on small models and vanishing on large ones, which is worse than
+    # losing them everywhere - it fails where nothing is watching.
+    #
+    # Found on hardware: the resumed trainer loaded every moment and then died
+    # in bitsandbytes on `state["step"] += 1`.
+    carried: dict[str, dict[str, Any]] = {key: {} for key in MERGED_METADATA}
+    for node_id, path in sorted(shards.items()):
+        _, shard_metadata = read_header(path)
+        for key in MERGED_METADATA:
+            if key in shard_metadata:
+                try:
+                    carried[key].update(json.loads(shard_metadata[key]))
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    warnings.append(f"{node_id}: {key} metadata is not an object")
+
     header: dict[str, Any] = {}
-    if metadata:
-        header["__metadata__"] = {str(k): str(v) for k, v in metadata.items()}
+    # The caller's own metadata wins: the artefact path sets PEFT's keys and
+    # those are what make it loadable by anyone else.
+    merged_metadata = {k: json.dumps(v) for k, v in carried.items() if v}
+    merged_metadata.update({str(k): str(v) for k, v in (metadata or {}).items()})
+    if merged_metadata:
+        header["__metadata__"] = merged_metadata
     offset = 0
     for e in ordered:
         header[e.name] = {

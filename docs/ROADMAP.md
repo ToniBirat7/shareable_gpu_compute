@@ -131,7 +131,44 @@ and two of the things in Sprint A are defects rather than features.
 - [x] Unit tests for each transition, and a dispatcher test that ticks a job through a simulated
       nineteen hours with an empty registry and asserts it is still `HIBERNATING`.
 
-**Still open in this sprint:** the acceptance run on real hardware.
+**Acceptance run: passed on node-a, 2026-09-07.** A 360M from-scratch job with `adamw8bit`, run
+to step 85, worker killed with `SIGTERM` at step 85. The job stayed `running` through its grace,
+went `hibernating` at its checkpoint of step 99 with `restarts: 0`, and sat there. The worker was
+restarted; the job woke, re-planned, and **resumed at step 108, continuing to 294**, with
+`restarts` still 0 throughout - waking is not a recovery. The supervisor's own account of it:
+
+    resuming from step 99 (723674880 bytes)
+    optimiser state restored (735972128 bytes)
+    resumed 290 full-weight tensors from ...-resume.safetensors
+    resumed Adam moments for 290 adapter tensors from ...-resume.optim.safetensors
+
+**736 MB of 8-bit optimiser state restored, against nothing at all before today.** The nineteen
+hours themselves are covered by the unit test that ticks an empty registry through them; what the
+hardware adds is that every transition is real and that the resume actually resumes.
+
+**Three round-trip defects that only the hardware found**, each invisible to the unit tests and
+each fixed:
+- `safetensors` returns `None` for a file with no `__metadata__`, and the orchestrator's merged
+  resume copy is exactly that. The loader crashed.
+- The merge dropped the optimiser's scalars, so the moments came back without their step count.
+  Fixed in both merges, and it had to be both: **which one runs is decided by size**, so fixing
+  only the in-memory one left the step counts surviving on small models and vanishing on large
+  ones, which fails where nothing is watching.
+- The step count was written as a float. bitsandbytes' kernel declares `int step` and refuses a
+  float outright, on the first optimiser step after a resume. `torch.optim.AdamW` accepts either,
+  which is why every unit test passed.
+
+**Two more found while running it, both fixed:** a job whose pool vanished before anyone fetched
+its plan was re-planned against an empty pool, which can only reject it - `planned` to `rejected`
+in forty seconds. And a stage that reported an error while `planned` was acted on by nothing,
+because `record_progress` leaves an errored job alone while a checkpoint exists and the dispatcher
+only read errors on a job it thought was running.
+
+**Measured, unfixed: a resumed run overshoots its step target.** The trainer runs `args.steps`
+iterations starting from `--start-step`, so a 200-step job resumed at 99 trains to 299. Across a
+fortnight of nightly resumes that is a different run from the one that was asked for, and the
+cosine schedule floors out past its own horizon. It is not new and it is not D23's, but D23 makes
+it happen every night instead of once a run.
 
 **What the optimiser fix costs, stated because it is not free.** A pre-training stage now writes and
 uploads optimiser state it previously did not. At 362M that is about **724 MB with `adamw8bit`**

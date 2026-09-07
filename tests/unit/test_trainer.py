@@ -1075,6 +1075,83 @@ def test_state_this_saver_has_never_heard_of_is_carried_anyway(tmp_path):
     )
     assert torch.equal(got["state1"], opt.state[trainable[0]]["state1"])
     assert got["step"] == 7 and not isinstance(got["step"], torch.Tensor)
+    # An int, not a float. bitsandbytes' kernel declares `int step` and refuses
+    # a float outright, on the first optimiser step after a resume. torch's
+    # AdamW accepts either, which is why a live run found this and no test did.
+    assert isinstance(got["step"], int), "the step count came back as a float"
+
+
+def test_state_is_read_from_the_optimiser_and_not_from_its_state_dict(tmp_path):
+    """The bitsandbytes shape, which cost a live run its optimiser twice.
+
+    Measured on node-a with bitsandbytes 0.50.1: `opt.state[p]` holds `state1`
+    and `state2` as uint8 tensors with their codebooks and block maxima, while
+    `state_dict()["state"][i]` holds only `{"step": ...,
+    "__bnb_optimizer_quant_state__": {...}}` - every buffer packed into one
+    opaque dict. A saver reading the state dict captured the step and nothing
+    else, wrote 17 KB for a 135M stage, and reported success.
+
+    The first attempt at this test mutated `opt.state` on a real `AdamW`, whose
+    `state_dict()` is built from `opt.state`, so the two agreed and it passed
+    while the real thing failed. This one makes them disagree on purpose.
+    """
+    model = Tiny()
+    trainable = trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+
+    class Hidden:
+        """Shaped like bitsandbytes: the buffers are not in the state dict."""
+
+        def __init__(self, params):
+            self.param_groups = [{"params": list(params)}]
+            self.state = {
+                p: {
+                    "step": 5,
+                    "state1": torch.randint(0, 255, p.shape, dtype=torch.uint8),
+                    "qmap1": torch.rand(256),
+                }
+                for p in params
+            }
+
+        def state_dict(self):
+            return {"state": {
+                i: {"step": 5, "__bnb_optimizer_quant_state__": {}}
+                for i, _ in enumerate(self.param_groups[0]["params"])
+            }}
+
+    opt = Hidden(trainable)
+    out = tmp_path / "b.optim.safetensors"
+    count, size = trainer.save_optimizer(model, opt, out)
+    assert count > 2 * len(trainable), "only the step was captured, as before"
+
+    fresh = Tiny()
+    fresh_trainable = trainer.apply_lora(fresh.layers, range(0, 1), rank=4, alpha=8)
+    fresh_opt = Hidden(fresh_trainable)
+    for entry in fresh_opt.state.values():
+        entry.clear()
+    trainer.load_optimizer(fresh, fresh_opt, out)
+    got = fresh_opt.state[fresh_trainable[0]]
+    assert got["state1"].dtype == torch.uint8
+    assert torch.equal(got["state1"], opt.state[trainable[0]]["state1"])
+
+
+def test_a_step_count_with_no_moments_is_not_a_resume(tmp_path):
+    """What the bitsandbytes defect actually looked like on disk: 272
+    parameters, 272 scalars, zero tensors, and a success."""
+    model = Tiny()
+    trainable = trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+
+    class StepOnly:
+        def __init__(self, params):
+            self.param_groups = [{"params": list(params)}]
+            self.state = {p: {"step": 9} for p in params}
+
+        def state_dict(self):
+            return {"state": {}}
+
+    with pytest.raises(trainer.OptimizerStateError, match="scalar"):
+        trainer.save_optimizer(
+            model, StepOnly(trainable), tmp_path / "s.optim.safetensors"
+        )
 
 
 def test_state_that_cannot_be_written_is_an_error_rather_than_a_silent_zero(tmp_path):

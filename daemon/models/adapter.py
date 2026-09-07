@@ -154,6 +154,20 @@ def write(tensors: list[Tensor], metadata: dict[str, str] | None = None) -> byte
     return len(raw).to_bytes(8, "little") + raw + b"".join(t.data for t in tensors)
 
 
+# Metadata keys that survive a merge, by being unioned across the shards.
+#
+# Only the optimiser's scalars, and only because they are keyed by parameter
+# while the shards hold disjoint parameters, so a union is exactly right. An
+# adapter's own metadata is deliberately not merged: `base_model` from two
+# shards is one value or a contradiction, never a union.
+#
+# Without this the merged resume copy carried the moments and not the step
+# counts, so every recovery restored Adam's moments and corrected them for a
+# history of zero steps. Found on hardware, where it first showed up as a
+# crash: the merged file had no `__metadata__` at all.
+MERGED_METADATA = ("scalars",)
+
+
 def merge(shards: dict[str, bytes], num_layers: int) -> tuple[bytes, list[str]]:
     """Put the stage shards back together in layer order.
 
@@ -172,8 +186,15 @@ def merge(shards: dict[str, bytes], num_layers: int) -> tuple[bytes, list[str]]:
     collected: list[tuple[int, str, Tensor]] = []
     warnings: list[str] = []
 
+    carried: dict[str, dict[str, Any]] = {key: {} for key in MERGED_METADATA}
     for node_id, blob in sorted(shards.items()):
-        tensors, _ = read(blob)
+        tensors, metadata = read(blob)
+        for key in MERGED_METADATA:
+            if key in metadata:
+                try:
+                    carried[key].update(json.loads(metadata[key]))
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    warnings.append(f"{node_id}: {key} metadata is not an object")
         layers = {t.layer for t in tensors if t.layer is not None}
         for layer in sorted(layers):
             if layer in seen:
@@ -197,7 +218,8 @@ def merge(shards: dict[str, bytes], num_layers: int) -> tuple[bytes, list[str]]:
     # Layer order, then name, so the same set of shards always produces the same
     # bytes. A reproducible artefact is worth the sort.
     collected.sort(key=lambda x: (x[0], x[1]))
-    return write([t for _, _, t in collected]), warnings
+    kept = {key: json.dumps(value) for key, value in carried.items() if value}
+    return write([t for _, _, t in collected], kept or None), warnings
 
 
 def _summarise(values: list[int]) -> str:

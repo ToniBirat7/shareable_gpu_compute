@@ -232,15 +232,24 @@ def _optimizer_entries(model: Any, opt: Any) -> list[tuple[str, dict]]:
       is the same everywhere, which is also what lets a checkpoint written at
       one stage split be read at another.
     - It is optimiser-agnostic. See `save_optimizer`.
+
+    **Read from `opt.state`, never from `opt.state_dict()`.** They are not the
+    same thing for the optimiser this project actually uses. Measured on node-a
+    with bitsandbytes 0.50.1: `opt.state[p]` holds `state1` and `state2` as
+    uint8 tensors with their `qmap` codebooks and `absmax` blocks, while
+    `state_dict()["state"][i]` holds `{"step": 3,
+    "__bnb_optimizer_quant_state__": {...}}` - the buffers packed into one
+    opaque dict that means nothing to anything but bitsandbytes' own loader. A
+    saver reading the state dict therefore captured the step and nothing else,
+    wrote a 17 KB file for a 135M stage, and reported success.
     """
-    state = opt.state_dict()["state"]
-    params = [p for group in opt.param_groups for p in group["params"]]
-    by_id = {id(p): i for i, p in enumerate(params)}
     out: list[tuple[str, dict]] = []
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
-        entry = state.get(by_id.get(id(param), -1))
+        # `.get`, because `opt.state` is a defaultdict: indexing a parameter
+        # that has never stepped would create an empty entry for it.
+        entry = opt.state.get(param)
         if entry:
             out.append((name, entry))
     return out
@@ -268,7 +277,8 @@ def save_optimizer(model: Any, opt: Any, out: Path) -> tuple[int, int]:
     Scalars - Adam's `step`, which its bias correction depends on - go in the
     metadata, with a note of whether they were tensors, because restoring the
     moments without the step corrects by the wrong amount and undoes most of the
-    point.
+    point. They keep their own Python type: JSON distinguishes `161` from
+    `161.0` and bitsandbytes' kernel declares `int step` and refuses the second.
 
     Returns `(0, 0)` when the optimiser has never stepped, which is a real state
     and not a failure. It **raises** when there is state and none of it could be
@@ -285,20 +295,31 @@ def save_optimizer(model: Any, opt: Any, out: Path) -> tuple[int, int]:
             key = f"{name}|{field}"
             if isinstance(value, torch.Tensor):
                 if value.ndim == 0:
-                    scalars[key] = [float(value), True]
+                    scalars[key] = [value.item(), True]
                 else:
                     tensors[key] = value.detach().cpu().contiguous()
             elif isinstance(value, (int, float, bool)):
-                scalars[key] = [float(value), False]
+                # Not `float(value)`. JSON keeps an int an int, and the type is
+                # load-bearing: bitsandbytes' kernel declares `int step` and
+                # refuses a float outright - `Expected a value of type 'int' for
+                # argument 'step' but instead found type 'float'`, on the first
+                # optimiser step after a resume. torch's AdamW accepts either,
+                # which is why no test caught it and a live run did.
+                scalars[key] = [value, False]
             # Anything else is not state this can carry, and is left out rather
             # than guessed at. The check below is what stops that being silent.
 
     if not entries:
         return 0, 0
-    if not tensors and not scalars:
+    if not tensors:
+        # Scalars alone are not a resume. Adam's step count without its moments
+        # restores the bias correction for a history that is gone, and this is
+        # exactly the shape the bitsandbytes defect took: 272 parameters, 272
+        # scalars, zero tensors, 17 KB, and no error.
         raise OptimizerStateError(
             f"{type(opt).__name__} has state for {len(entries)} parameter(s) and "
-            "none of it could be written; a resume would restart the optimiser"
+            f"none of it could be written as a tensor ({len(scalars)} scalar(s) "
+            "only); a resume would restart the optimiser"
         )
     out.parent.mkdir(parents=True, exist_ok=True)
     save_file(tensors, str(out), metadata={
@@ -337,9 +358,12 @@ def load_optimizer(model: Any, opt: Any, path: Path) -> int:
                 continue
             opt.state[param][field] = f.get_tensor(key).to(param.device)
             touched.add(name)
-        for key, (value, was_tensor) in json.loads(
-            f.metadata().get("scalars", "{}")
-        ).items():
+        # `or {}`: safetensors returns None for a file with no `__metadata__`,
+        # and the orchestrator's merged resume copy is exactly that. Crashing
+        # here would cost the whole resume to save the step counts, which is the
+        # wrong way round - the moments are the expensive half.
+        scalars = json.loads((f.metadata() or {}).get("scalars", "{}"))
+        for key, (value, was_tensor) in scalars.items():
             name, _, field = key.rpartition("|")
             param = by_name.get(name)
             if param is None or not field:

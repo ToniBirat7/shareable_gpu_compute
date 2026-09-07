@@ -926,6 +926,47 @@ def test_a_restored_job_can_sleep_and_wake_across_an_orchestrator_restart(tmp_pa
 # ───────────────────── D23: a room emptying, not N crashes ─────────────────────
 
 
+def test_a_stage_that_dies_before_it_starts_is_not_left_planned_forever():
+    """`record_progress` leaves an errored job alone while a checkpoint exists,
+    and the dispatcher only read errors on a job it thought was running, so a
+    job sat `planned` with a dead stage and nothing ever looked. Waking a
+    hibernating job puts it back into exactly this state, which is how it was
+    found."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    d.tick(now=300.0)
+    job.state = JobState.PLANNED                       # as a wake leaves it
+    q.record_progress(job, nodes[0], [
+        {"event": "error", "error": "CUDA out of memory"},
+    ], at=310.0)
+    assert job.state is JobState.PLANNED, "the fixture must reproduce the state"
+
+    beat(reg, ids, upto=320.0, start=300.0)
+    report = d.tick(now=320.0)
+
+    # A successful recovery ends in `planned` again, on different machines. What
+    # must not happen is the pass going by with nothing recorded and the dead
+    # stage still holding the job.
+    assert [j for j, _ in report.recovered] == [job.job_id]
+    assert job.restarts == 1
+    assert "before starting" in job.reason
+    assert nodes[0] not in job.progress.stages, "it was handed back to the dead machine"
+
+
+def test_a_plan_whose_pool_vanished_before_anyone_fetched_it_waits():
+    """Found on hardware. A job submitted while the one machine was between
+    heartbeats was re-planned against an empty pool, which can only reject it,
+    and it went from `planned` to `rejected` in forty seconds. The same D23
+    mistake as the running path, one branch over."""
+    d, q, job, reg, ids = planned()
+    assert job.state is JobState.PLANNED
+
+    d.tick(now=300.0 + 200.0)          # everyone quiet; nobody ever fetched
+
+    assert job.state is JobState.HIBERNATING
+    assert job.state is not JobState.REJECTED
+    assert not job.settled
+
+
 def test_a_majority_leaving_at_once_is_an_evacuation_and_nothing_is_spent():
     """Machines fail independently, so three failing inside a minute is the
     product of three small numbers. People leave together, because a class ends,

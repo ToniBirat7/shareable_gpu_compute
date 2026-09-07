@@ -249,6 +249,17 @@ weights in memory, which is one model.
 - **`sync_meta`, never `get_sync`, to ask about the outer step.** `get_sync` reads both blobs -
   1.45 GB at 360M - and six of nine callers wanted `outer_step`. `download_sync` must return 202
   on `None` (step open) and only fall through to `sync_fetch` on `-1` (legacy blob).
+- **Read optimiser state from `opt.state`, never from `opt.state_dict()`.** For bitsandbytes they
+  are different: `opt.state[p]` holds `state1`/`state2`/`qmap`/`absmax` as tensors, while
+  `state_dict()` packs them into one opaque `__bnb_optimizer_quant_state__`. Reading the state dict
+  captured the step and nothing else, wrote 17 KB for a 135M stage, and reported success.
+- **Which merge runs is decided by size.** `adapter.merge` is in memory, `merger.merge_to` streams,
+  and a 360M checkpoint takes the second. Anything a merge has to carry - `MERGED_METADATA`, the
+  optimiser's scalars - has to be added to both, or it survives on small models and vanishes on
+  large ones, which fails where nothing is watching.
+- **A scalar's Python type is load-bearing.** bitsandbytes' kernel declares `int step` and refuses
+  a float; `torch.optim.AdamW` accepts either, so every unit test passed while a live resume died
+  on its first optimiser step.
 - **Optimiser state is keyed by canonical parameter path and is optimiser-agnostic.** It used to
   walk `named_modules()` for `LoRALinear` and look for `exp_avg`/`exp_avg_sq`, so a `pretrain`
   stage wrote nothing and `adamw8bit` wrote nothing in either mode, silently. Tensors keep their
