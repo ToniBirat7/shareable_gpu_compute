@@ -36,6 +36,15 @@ A design that treats departure as a fault will spend its life in recovery.
 Somebody who leaves on day 2 and comes back on day 4 brings a GPU that the pool would otherwise
 not have. They should rejoin the run in progress, not wait for the next one.
 
+**The nineteen-hour window is bigger than the five-hour one, and this document originally missed
+it.** Added 2026-09-07 after an outside review made the point (`research/EXTERNAL_REVIEW_2026-09-07.md`).
+A 21% duty cycle is not only "people come and go". It is that **for nineteen hours a day the pool
+is empty**, every day, and the run has to still be there in the morning.
+Everything else in this document is about the five hours. None of it matters if the job does not
+survive the other nineteen, and today it does not survive them by a wide margin: the longest
+timer that governs a running job is **600 seconds**, and the ordinary path fires in under two
+minutes. See §3.9.
+
 ---
 
 ## 2. Where DSCP is, measured
@@ -93,11 +102,41 @@ Every group waits for the slowest.
 Measured 4.7x spread on two similar laptops; a lab with mixed hardware will be worse.
 Idle GPU time here is not a rounding error - on the 1000-step run it was most of node-c's day.
 
-### 3.4 Checkpoints are shaped like the topology that wrote them
+### 3.4 Checkpoints are shaped like the topology that wrote them, and they are not complete
 
 A shard is a layer range belonging to a specific stage of a specific plan.
-A returning device can only be useful if it can be given *any* role, which means the checkpoint
-has to be independent of the arrangement that produced it.
+The layer split is a metadata string inside the file; the authoritative assignment lives in the
+job's `plan`, which is rebuilt fresh on every dispatch. A returning device can only be useful if it
+can be given *any* role, which means the checkpoint has to be independent of the arrangement that
+produced it, and today it is not.
+
+**Traced 2026-09-07, and the state is worse than "shaped wrongly": most of it is not saved at all.**
+
+`save_optimizer` walks `model.named_modules()` and skips anything that is not a `LoRALinear`, then
+looks for exactly `exp_avg` and `exp_avg_sq` in the optimiser state. Three consequences, none of
+them reported as an error:
+
+- **Under `--mode pretrain` there are no `LoRALinear` modules at all.** `unfreeze_stage` unfreezes
+  raw block, embedding and head parameters. So the loop matches nothing, `tensors` is empty,
+  `save_optimizer` returns `(0, 0)` before writing, and **no optimiser state is ever written for a
+  pre-training job.** That is D21's first workload, and it is what ran on this pool this week.
+- **`--optimizer adamw8bit` writes nothing either, in either mode.** bitsandbytes does not keep
+  `exp_avg`/`exp_avg_sq`; it keeps quantised `state1`/`state2` with a per-block `absmax` and a
+  `qmap` codebook. Nothing in the trainer mentions any of those names. `adamw8bit` is D21's default
+  for anything large, because it is the difference between a 2B run fitting the pool and not.
+- **The failure is silent.** `_write_adapter` calls `save_optimizer` unconditionally and reports
+  `optimizer_tensors=0` in an event. Nothing treats zero as wrong.
+
+So optimiser state survives a resume in exactly one configuration: `torch.optim.AdamW` over LoRA
+adapters. **The 1000-step run that recovered from a real hardware death at step 399 and which this
+project recorded as a success resumed with a fresh optimiser**, and nothing said so.
+
+Two smaller items in the same place. **RNG state is not saved**; every process calls
+`torch.manual_seed(1234)` at start. That is harmless at the default `--lora-dropout 0.0`, where
+nothing consumes the global stream, and it stops being harmless the moment dropout is non-zero.
+And **there is no manifest**: the layout is implicit in safetensors headers, filenames and a few
+SQLite columns, which is enough for `merger.py` to reassemble a plan it already knows and not
+enough for a device to be given a role the checkpoint has never seen.
 
 ### 3.5 A device has no durable identity
 
@@ -112,9 +151,68 @@ The dashboard shows jobs, a fleet and a ledger.
 There is no notion of a person, a session, a history, or joining a group.
 The credit ledger is per `node_id` and knows nothing about who owns it.
 
-### 3.7 Coordination traffic scales with the number of groups
+### 3.7 The learning-rate schedule assumes it knows when the run ends
+
+`lr_schedule` is linear warmup then cosine decay over `args.steps`, evaluated at the absolute step -
+deliberately stateless so a resumed process needs no scheduler state, which is a good design.
+It needs `steps` to be true. Under this requirement the length of a run is not knowable when it
+starts: the pool's throughput is a function of who turns up, and a run that has to stop early stops
+somewhere on a decay curve computed for an ending that never arrived.
+
+Warmup-Stable-Decay is the published answer and it is a small change: warm up, hold at the peak for
+as long as the run lasts, and decay only in the final stretch once someone decides where the end is.
+Every checkpoint taken during the stable phase is then a usable starting point rather than a point
+on a curve that assumed a different total.
+
+### 3.8 Coordination traffic scales with the number of groups
 
 29 GB per 1000-step run at twenty groups, and the orchestrator is one machine.
+
+### 3.9 A job cannot idle, and the way it dies loses money
+
+Traced through the code on 2026-09-07, because "it will probably fail" is not a specification.
+
+**No timer anywhere waits longer than ten minutes.** `STALL_AFTER_S` is 120 s, `YIELD_GRACE_S` is
+120 s, `START_WITHIN_S` is 600 s, the dispatcher ticks every 10 s, and the phi-accrual detector
+puts a node past its `suspect` threshold of 3.0 within a few missed 30 s heartbeats.
+There is **no job-level pause, hibernate, suspend or freeze**: every one of those clocks runs
+unconditionally on every tick, for every non-terminal job, however long the pool has been empty.
+
+**What actually happens when the room empties.** `_tend_running` computes `gone` as every stage
+that was live and is not now, and calls recovery:
+
+- `_recover_groups` needs a healthy surviving group. There is none, so it returns `False`.
+- `_recover` freezes a checkpoint. **With no checkpoint** (`step < 0`) it returns `False`, the job
+  is failed, and `mark_failed` settles it. That is the correct ending, and it costs the whole run.
+- **With a checkpoint**, it sets the job back to `ADMITTED` and re-plans. `solve()` raises
+  `TopologyError("no peers offered")` on both the normal and the Tier 1 only attempt, and `plan()`
+  rejects the job.
+
+That last branch is where two real defects live, and neither is about elasticity:
+
+1. **A job rejected by recovery is never settled.** `_reject` sets the state and persists; it does
+   not call `settle()`. `mark_failed` and `cancel` both do. So a run that completed 400 steps and
+   then lost the room pays its contributors **nothing**, permanently, while a run that failed the
+   other way pays them correctly. That is a D14 correctness defect and it is worth fixing on its
+   own merits.
+2. **The rejection is silent.** `_recover` returns `True` after the failed re-plan, so
+   `_tend_running` does not call `_fail`, nothing is appended to `report.recovered` or
+   `report.failed`, and `GET /dispatcher` reports that nothing happened while the job's state
+   changed underneath it. This is the same shape as the four paths that read "the orchestrator was
+   busy" as "the machine is dead": the system's own account of itself is wrong.
+
+**And `REJECTED` is terminal.** `tick()` skips it on the first line, forever. When the students come
+back at 10 the next morning, nothing looks at the job again. Resuming it requires a human to notice
+and resubmit by hand.
+
+**Two things a running job needs are not persisted at all.** `Job.restarts` and `Job.resume_step`
+have no columns in the `jobs` table, so an orchestrator restart silently resets the restart budget
+to zero and the resume point to -1. Overnight is exactly when an orchestrator restart is likely.
+
+**The worker says nothing on the way out.** The only departure signal that exists is D18's
+`yielded: true` heartbeat, which means "pausing, expect me back". There is no shutdown hook, no
+signal handler on the supervisor, and no logind or power-broadcast integration, so closing a lid,
+`systemctl stop`, a power cut and a crash are all the same event to the orchestrator: silence.
 
 ---
 
@@ -216,7 +314,44 @@ What is missing is the person, and the binding from person to machine to session
 
 ## 5. Proposed architecture
 
-Five changes, in dependency order. Each is separable and each is testable on the three-machine pool.
+Six changes, in dependency order. Each is separable and each is testable on the three-machine pool.
+
+### 5.0 A job may sleep (added 2026-09-07, and it comes first)
+
+An empty pool is a **state**, not a failure. Two new job states and one rule:
+
+```
+RUNNING  --- the last stage detaches, or all of them go silent --->  DRAINING
+DRAINING --- in-flight microbatches finish, state committed     --->  HIBERNATING
+HIBERNATING --- a device attaches and the plan can be solved    --->  PLANNED -> RUNNING
+```
+
+- **`DRAINING`** is the graceful path: stage 0 stops issuing new microbatches, the ones in flight
+  finish, the optimiser steps, the lease ledger takes back what was not completed, and the
+  checkpoint is written. It is entered from an explicit departure signal, or from the correlated
+  departure detector below, or from a configured end-of-day window.
+- **`HIBERNATING`** is the state a job sits in with zero participants. **Every failure clock is
+  suspended in it**: no stall timer, no start-within timer, no phi-driven condemnation, and
+  `restarts` is not incremented. A job may sit here for nineteen hours or three weeks.
+- **Resuming** re-solves the topology against whoever is present, which is `plan()` unchanged.
+  The only new thing is that entering it from `HIBERNATING` is normal rather than a recovery.
+
+**The one rule that makes it safe:** *a job is only allowed to fail for a reason that is about the
+job.* Losing every machine is a statement about the room, not about the run. Today the two are the
+same code path, which is why an empty room produces a terminal state.
+
+**Telling a mass departure from a mass failure.** The external review's heuristic is cheap and
+right: the probability of K independent machines crashing inside sixty seconds is negligible, so a
+correlated disappearance across groups is an evacuation and an uncorrelated one is a fault. Add to
+it the check this project has learned to make four separate times: **before condemning anyone, ask
+whether the orchestrator still has a network.** One gateway probe distinguishes "they all left"
+from "I am the one who is disconnected", and this codebase has mistaken the second for the first in
+four different places already.
+
+**What a departure signal costs.** Almost nothing, and it removes the guessing: a `POST` on the way
+out saying "detaching, planned" beats twenty seconds of phi-accrual inference. The worker already
+has the yield path to hang it on. Linux logind's `PrepareForSleep`, Windows' `WM_POWERBROADCAST`
+and a battery threshold are the three producers worth wiring, in that order.
 
 ### 5.1 Membership becomes a per-step quorum (the keystone)
 
@@ -323,64 +458,73 @@ The lease size that fits the current process model is one sync interval -
 `sync_every x microbatches x batch` windows - renewed at each outer step, which is exactly when
 membership is allowed to change.
 
-**Phase 2 - shrink without restarting.**
+**Phase 2 - survive an empty pool.** *(added 2026-09-07, and it is worth more than Phase 1)*
+`DRAINING` and `HIBERNATING`, clocks that stop, correlated-departure detection, and a departure
+signal from the worker instead of inferred silence. See §3.9 and §5.0.
+Acceptance: kill every worker, leave it overnight, start one in the morning, and the run continues
+from its last outer step with `restarts: 0` and every credit settled.
+
+**Phase 3 - shrink without restarting.**
 A departure excuses a group from the current outer step and drops it after `N` misses, instead of
 re-planning the job.
 Acceptance: kill a worker mid-interval; the run continues, `G` drops by one, and no surviving
 stage restarts.
 
-**Phase 3 - per-group `sync_every` from measured speed.**
+**Phase 4 - per-group `sync_every` from measured speed.**
 Acceptance: on the 4.7x-spread pool, the fast group's idle time at the barrier falls below 10% of
 wall clock.
 
-**Phase 4 - self-describing checkpoints.**
-Acceptance: a shard set written at `G=3, P=1` loads at `G=2, P=2`.
+**Phase 5 - checkpoints that are complete and describe themselves.**
+Not only the manifest: §3.4 found that a pre-training job saves **no** optimiser state at all, and
+that `adamw8bit` saves none in either mode, silently. WSD replaces cosine here too, because a run
+under this requirement does not know its own length.
+Acceptance: a shard set written at `G=3, P=1` loads at `G=2, P=2`, and a resume writes back every
+tensor it read. Not bit-exactness: Spike 8 measured CPU against CUDA diverging 144x more than CPU
+against CPU, and a resumed run lands on different hardware by design.
 
-**Phase 5 - staleness-corrected late merges.**
+**Phase 6 - staleness-corrected late merges.**
+**Gated on a measurement**, not on a design: every part of it except the hard cutoff is a function
+of the outer momentum, and D6 measured this project's outer momentum at 0. See D27 and O1.
 Acceptance: a group that returns two outer steps late is merged without raising held-out loss
 against a control run.
 
-**Phase 6 - the participant service.**
-Accounts, devices, sessions, history, join and leave from a UI.
+**Phase 7 - the participant service.**
+Devices, sessions, history, pairing, and the portal. Specified in `PARTICIPANT_SERVICE.md`.
 
-**Phase 7 - bandwidth.**
+**Phase 8 - bandwidth.**
 int8 pseudo-gradients on the existing streaming path; measure the 4x and re-measure the
-orchestrator's exchange window.
+orchestrator's exchange window. Load-bearing rather than optional: the adapter is 200 MB at `r=16`
+all-linear on a 32B base, and this campus measures 9.8-26.6 MB/s.
+
+**Build order is not phase order**, and the sprints that sequence them - with the three defects
+found while tracing Phase 2 - are in [`../ROADMAP.md`](../ROADMAP.md). It is written there and not
+here so the two cannot drift.
 
 ---
 
-## 7. What this does not settle, and needs a decision
+## 7. What this does not settle
 
-These change the design materially and are not mine to choose.
+**Six were open when this was written. Five are now decided** (2026-09-07), and the sixth is the
+one that is a preference rather than a measurement. The register of what is locked, what is open,
+and what experiment settles each is [`../research/RESEARCH_REGISTER.md`](../research/RESEARCH_REGISTER.md).
 
-1. **What a device fingerprint is made of.**
-   A hash of GPU UUID plus machine-id survives a reinstall of our software but not an OS reinstall;
-   a hash including the MAC changes on a new network card. Stronger binding is more brittle.
-   And the fingerprint must not become a way to identify a student across contexts they did not
-   consent to.
+| | question | now |
+|---|---|---|
+| 1 | What a device fingerprint is made of | **D24.** The Ed25519 key is the identity; the fingerprint is metadata bound to it. Which components are stable in practice is still to be measured (O5) |
+| 2 | Whether a person is a first-class entity | **D24.** Devices only, no accounts, no SSO. The schema is shaped so a person is additive |
+| 3 | How much staleness is allowed to count | **D27** in shape: merge inside a bound, re-seed beyond it. The bound itself is open and gated on O1 |
+| 4 | Whether the coordinator stays a single machine | **D26.** Yes, for now, with the measurement that would end it named: O2 |
+| 5 | Whether SQLite remains the store | **D26.** Yes. The proposed relational schema is adopted as tables, not as a second datastore |
+| 6 | What "at any cost" means for correctness | **Still open.** O6 |
 
-2. **Whether a person is a first-class entity, and where accounts come from.**
-   University SSO, or our own accounts? SSO gives real identity and a support burden; our own gives
-   control and a password reset problem.
+On the sixth, plainly: asynchronous merging trades convergence for utilisation, and there is a real
+setting where a run that never stops converges worse than one that stops often. That is a
+preference, not a measurement, and the project should state it before an algorithm states it by
+accident.
 
-3. **How much staleness is allowed to count.**
-   A group that returns after two days holds weights from two days ago. There is a point past which
-   its pseudo-gradient is noise. Is a returning device re-seeded from current weights - simpler,
-   discards their local work - or merged with correction?
-
-4. **Whether the coordinator stays a single machine.**
-   Everything above assumes one orchestrator. It is currently a 7 GB laptop that is also a worker,
-   and it went unreachable for one to two minutes during every outer step until this week. Twenty
-   groups is a different load.
-
-5. **Whether SQLite remains the store.**
-   It is right for one orchestrator. Accounts, sessions and history for twenty groups across
-   months is a different shape, and the answer depends on question 4.
-
-6. **What "no matter at what cost" means for correctness.**
-   Asynchronous merging trades convergence for utilisation. There is a real setting where a run
-   that never stops converges worse than one that stops often. The project should say which it
-   prefers before the algorithm chooses for it.
+**Two questions this document did not have, opened by the review:** whether D17's pipeline
+immutability should be revised (O7), and whether the morning rehydration needs anything more than
+HTTP (O9).
 
 ---
 

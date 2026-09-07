@@ -1,0 +1,180 @@
+# The research register: what is settled, what is open, and what would settle it
+
+A locked question is one nobody may re-open without new evidence.
+An open question is one that blocks a design and has an experiment attached.
+The point of writing both down is that this project has twice built something twice because a
+question felt open when it was not, and once built the wrong thing because a question felt closed
+when it was not.
+
+Written 2026-09-07, from `design/ELASTIC_PARTICIPATION.md` and
+`research/EXTERNAL_REVIEW_2026-09-07.md`.
+
+`DECISIONS.md` is the authority for anything locked. This file says **why it is locked and what
+would unlock it**, which a decision record deliberately does not.
+
+---
+
+## 1. Locked. Do not re-litigate without the named evidence
+
+| # | Question | Answer, and what locked it | Would re-open if |
+|---|---|---|---|
+| L1 | How big a model can this pool train? | Pre-train 1-2B, LoRA at 7-40B. D21, from arithmetic in `SCALE_DIRECTION.md`: 30-40B pre-training is 285 years on three machines | the pool reaches hundreds of GPUs |
+| L2 | How do groups exchange work? | DiLoCo between data-parallel groups, activations only within a group. D6, validated by Spike 4 | a lower-communication method measures better on real data |
+| L3 | How deep may a pipeline be? | 4-6 stages per group, not 10. D6 revised by Spike 1: campus Wi-Fi is 67-213 Mbps, so a boundary hop stops hiding behind compute | a wired lab segment is measured and is genuinely 1 Gbps |
+| L4 | How does a run grow? | By adding data-parallel groups at an outer-sync boundary, never by resharding a pipeline. D17 | see O7, which is exactly this |
+| L5 | How is a departure detected? | Phi-accrual, thresholds 3.0 and 8.0, recovery optimised over detection. D13 | never on speed grounds: D13's own argument is that detection is not the bottleneck |
+| L6 | What does a credit measure? | Verified work, `6 x params x tokens`. D14, calibrated by Spike 8 | a cheaper verification than recomputation is proven |
+| L7 | May a job be admitted that the submitter cannot pay for? | Yes, to a bounded overdraft of 50 credits. D22, sized against measured run costs | the pool gets contributors who are not also submitters |
+| L8 | Where does the corpus order come from? | A keyed Feistel permutation of `(count, seed, epoch)`, taking no group count. D21 step 1 | it will not: taking no group count is what makes elasticity possible |
+| L9 | Which LoRA targets? | All linear layers, discovered by module type. Roadmap Decision 4, from QLoRA's own conclusion | a measurement on our workload contradicts QLoRA |
+| L10 | One orchestrator or several? | One, with SQLite. Answered 2026-09-07 | see O8 |
+| L11 | Accounts, or devices? | Devices only for now, no accounts and no SSO | two students share a laptop, or the department asks for per-person reporting |
+| L12 | What happens to a very late update? | Merge inside a staleness bound, re-seed beyond it. Answered 2026-09-07 | see O3, which is the bound itself |
+
+---
+
+## 2. Open, and blocking. Each has an experiment
+
+Ordered by what they block.
+
+### O1. Is outer momentum worth anything on real pre-training data?
+
+**Blocks:** the whole staleness design (§5.3 of `ELASTIC_PARTICIPATION.md`), because cosine gating,
+directional projection and momentum-guided initialisation are all functions of `m_t`, and
+`mu = 0` makes `m_t` the zero vector and the cosine undefined.
+
+**What we know.** D6 measured `mu = 0.9` consistently worse than plain averaging, monotone in the
+momentum, at every sync interval and run length tried, including 400 outer steps. **On one
+synthetic, data-limited problem.** D6 itself names the likely mechanism - groups converging to
+different optima so the pseudo-gradient is dominated by disagreement - and says it should not apply
+to pre-training on effectively unlimited data.
+
+**The experiment.** The 362M FineWeb-Edu run, two groups, `sync_every 50`, held-out loss, at
+`mu in {0.0, 0.5, 0.9}`. Three runs of roughly an hour on the existing pool. This is the cheapest
+high-value measurement outstanding anywhere in the project.
+
+**Either answer is useful.** If momentum helps here, the staleness design is buildable as designed.
+If it does not, the direction test has to be taken against the mean of recent pseudo-gradients
+instead, and §5.3 is rewritten before it is built rather than after.
+
+### O2. What does an outer step cost at ten groups?
+
+**Blocks:** every claim about the pool scaling past three machines.
+
+**What we know.** Two groups at 362M: the orchestrator is **unreachable for one to two minutes per
+outer step**, on a 7 GB machine that is also a worker. The exchange is a full model per group per
+direction; int8 pseudo-gradients would cut it 4x on a path that already streams.
+
+**The experiment.** Synthetic: N simulated groups uploading and downloading real-sized shards
+against the real endpoint, measuring the closed window and the orchestrator's RSS. No GPUs needed,
+so it can run today.
+
+### O3. How stale is too stale?
+
+**Blocks:** the numbers in the staleness policy, which is locked in shape (L12) and unlocked in
+value.
+
+**What we know.** The external review proposes `s_max = 4` outer steps with damping
+`w(s) = (1+s)^-0.8`. Those are plausible and they are somebody else's numbers on somebody else's
+workload. At `sync_every 50` and 2 s/step, four outer steps is under six minutes, which would
+re-seed almost every overnight return - so the bound has to be expressed in something other than
+outer steps, or the answer is that an overnight return is always a re-seed.
+
+**The experiment.** Train a control. Detach a group for `k` outer steps, merge it back with and
+without correction, compare held-out loss against the control at `k in {1, 2, 4, 8, 16}`.
+Depends on O1 for the correction to be defined.
+
+### O4. Does a returning device's inner optimiser state survive?
+
+**Blocks:** the resume path for a device that comes back on day 4.
+
+**What we know.** The external review says zero the inner AdamW moments whenever new outer weights
+arrive. As stated that is every sync, which discards the state that took `sync_every` steps to
+build and is not what DiLoCo does. Scoped to re-seeding it is clearly right. Between those two lies
+the actual question.
+
+**The experiment.** Same harness as O3, varying only whether the moments are kept.
+
+### O5. What is a device fingerprint made of, in practice?
+
+**Blocks:** enrolment, and therefore all of the participant service.
+
+**Design settled** in `design/PARTICIPANT_SERVICE.md`: the Ed25519 key is the identity, the
+fingerprint is metadata. **Open**: which components are readable without root on each platform, how
+often each changes in practice, and what a student is told about it. The privacy question is not a
+footnote: this is a stable cross-context identifier for a personal machine.
+
+**The experiment.** Compute the candidate block on all three nodes, then again after a reboot, a
+driver update and a dock change. Cheap, and it is the only way to know which fields are stable.
+
+### O6. Does the department want utilisation or convergence?
+
+**Blocks:** nothing yet, and it decides the default the moment asynchrony exists.
+
+Asynchronous merging trades convergence for utilisation, and there is a real setting where a run
+that never stops converges worse than one that stops often. This is a preference, not a
+measurement, and the project should state it before an algorithm states it by accident.
+
+---
+
+## 3. Newly opened by the 2026-09-07 review
+
+### O7. Should D17's pipeline immutability be revised?
+
+D17 locks pipeline groups for the life of a run. The external review makes a serious case for
+hot-patching a departed interior stage into its neighbours from a host-RAM shadow cache, at
+`62-125 ms` over PCIe rather than minutes over Wi-Fi.
+
+**Three things have to be true before this is even considered**, and one of them is measurable
+today: it assumes **frozen** weights, so it covers LoRA and not `--mode pretrain`; it assumes a
+machine can hold its neighbours' layers in pinned host RAM, and node-c is **7 GB of RAM behind a
+12 GB card** and is also the orchestrator; and it is a revision to a locked decision, which needs
+D17's own reasoning answered rather than bypassed.
+
+**The measurement that gates it:** peak host RAM on a Tier 1 machine during a real LoRA run at
+32B-class stage sizes, against what a `+/- delta` layer cache would need.
+
+### O8. When does one orchestrator stop being enough?
+
+L10 locked it for now, deliberately, and O2 is the measurement that will eventually unlock it. The
+threshold to watch is the closed window during an outer step: when it exceeds the grace the
+dispatcher can allow, the coordinator has to change shape, and no amount of tuning postpones that.
+
+### O9. Is HTTP enough for the morning rehydration?
+
+Twenty devices attaching within minutes and pulling the current checkpoint:
+
+| | from one orchestrator at 26.6 MB/s |
+|---|---|
+| LoRA adapter, r=16 all-linear on a 32B base (200 MB) | 2.5 min |
+| pre-training weights, 1B bf16 (2 GB) | 25 min |
+| pre-training weights, 2B bf16 (4 GB) | 50 min |
+
+So it is a non-problem for one workload and a sixth of a session for the other. The question is
+not "BitTorrent or not"; it is **whether Tier 1 lab machines seeding over plain HTTP range
+requests is enough**, which is #34's mirror with one more consumer. Measure that before building a
+swarm.
+
+### O10. What is the real duty cycle, and what is the departure distribution?
+
+Every arithmetic claim in this design rests on "five hours a day" and "people leave at random". A
+`sessions` table makes both of them measurements instead of assumptions, and the distribution of
+session lengths is also the input to survival-aware placement (putting the machines most likely to
+vanish where their vanishing costs least).
+
+**This is why Phase 0 is instrumentation and comes first.** Nothing after it can be evaluated
+without it.
+
+---
+
+## 4. Closed by the 2026-09-07 review
+
+Recorded so they are not researched again.
+
+| Question | Closed how |
+|---|---|
+| Is the campus link fast enough to ignore bandwidth? | No. Spike 1: 9.8-26.6 MB/s measured, not the 125 MB/s an outside estimate assumed. Adapter exchange is 7.5-20.4 s per group per direction, not 0.24 s |
+| Is a LoRA adapter small enough to ignore? | No. All-linear at `r=16` on a 32B base is 100.1 M parameters, 200 MB in bf16, not 30 MB |
+| Should a resumed run be bit-exact against an uninterrupted one? | No, and it cannot be. Spike 8 measured CPU against CUDA diverging 144x more than CPU against CPU; a resumed run lands on different hardware by design. Test state completeness exactly, and loss within the calibrated tolerance |
+| Should the fingerprint be the identity? | No. The key is the identity; anything a worker computes, a worker can forge |
+| Does the front end need a second backend language? | Not for a measured reason. The orchestrator's unreachability was the averaging holding the event loop, and that is fixed |

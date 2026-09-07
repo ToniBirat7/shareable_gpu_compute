@@ -722,6 +722,173 @@ so the guard lives in `admit` where a plan first exists.
 It does not charge for a job that is refused, cancelled before it runs, or planned and never
 started: `meter` bills finished work, which is D14 and is unchanged.
 
+## D23. An empty pool is a state, not a failure
+
+**Decided 2026-09-07.** A job whose participants have all left enters `HIBERNATING`, where every
+failure clock is suspended, and leaves it when somebody attaches. Losing every machine is a
+statement about the room, not about the run.
+
+The requirement is 10-20 student machines present roughly five hours a day. That is a 21% duty
+cycle, and the arithmetic everyone reaches for is that a three-day model takes fifteen calendar
+days. The consequence nobody reached for is the other 79%: **for nineteen hours a day the pool is
+empty**, every day, and the run has to still be there in the morning.
+
+**What happens today, traced rather than assumed.** The longest timer governing a running job is
+`START_WITHIN_S` at 600 s; `STALL_AFTER_S` and `YIELD_GRACE_S` are 120 s; the dispatcher ticks every
+10 s; phi-accrual crosses `suspect` within a few missed 30 s heartbeats. Nothing pauses any of them.
+With zero live nodes, `_recover_groups` finds no healthy group, `_recover` re-plans, `solve()`
+raises `no peers offered`, and the job is **rejected**. `_reject` does not settle, so the
+contributors are never paid for the work they did; `_recover` returns `True`, so the dispatcher
+reports that nothing happened; and `REJECTED` is terminal, so when the students come back at 10 the
+next morning nothing looks at the job again.
+
+**Two new states.** `DRAINING` is the graceful path: stop issuing microbatches, finish the ones in
+flight, step the optimiser, return unfinished leases, write the checkpoint. `HIBERNATING` is the
+resting state, with the stall clock, the start-within clock, phi-driven condemnation and the restart
+counter all suspended. Resuming re-solves the topology against whoever is present, which is `plan()`
+unchanged; the only new thing is that arriving there from hibernation is normal rather than
+recovery, so it must not burn a restart.
+
+**Distinguishing an evacuation from a fault.** The probability of K independent machines crashing
+inside sixty seconds is negligible, so a correlated disappearance across groups is an evacuation.
+And before condemning anybody, the orchestrator probes its own gateway: this codebase has mistaken
+"I am the one who is disconnected" for "they are all dead" in four separate places, and one ping
+distinguishes them.
+
+**Rejected: a long fixed timeout.** Ten minutes becomes twenty becomes an hour, and none of them is
+nineteen hours; a job that must survive an arbitrary absence needs a state, not a bigger number.
+**Rejected: failing the job and resubmitting in the morning.** It loses the plan, the leases and the
+credit settlement, and it makes a person the recovery mechanism.
+
+**Cost accepted.** A job that is genuinely abandoned now sits in `HIBERNATING` forever rather than
+failing. An operator has to cancel it, and the dashboard has to make an abandoned job obvious.
+
+---
+
+## D24. Device identity is a keypair; the hardware fingerprint is metadata
+
+**Decided 2026-09-07.** A device generates an Ed25519 keypair on first run, keeps the private half
+in the OS keystore, and **is** its public key. The hardware fingerprint is recorded beside the key
+as metadata. `node_id` becomes a display label.
+
+Scope, decided with it: **devices only.** No accounts, no SSO, no `User` table, for now.
+
+**Why the key rather than the fingerprint.** A fingerprint is a claim a machine makes about itself,
+and anything a worker computes, a worker can fabricate. A private key in the OS keystore is the only
+part of the scheme that the identified thing cannot forge. Everything durable - credits, sessions,
+history - therefore hangs off the key, and a laptop that changes its GPU still holds the thing that
+proves who it is.
+
+**Rejected: a fuzzy component match promoting a partial fingerprint match to the same record.** It
+was proposed as drift tolerance and it is a way to inherit somebody else's credit balance by
+matching three attributes out of five. With the key primary it is also unnecessary, so it survives
+only as a hint to an operator that two records are probably one laptop.
+
+**Rejected for now: university SSO.** Real identity and a real support burden, and it answers a
+question - who is this person - that device-only scope does not ask yet. The schema is shaped so a
+`people` table and a nullable owner is additive.
+
+**The fingerprint excludes MAC addresses** (a dock or a new card changes them, and several platforms
+randomise them per network) and is stored hashed. It is a stable cross-context identifier for a
+student's personal machine, so what it records is told to the student in the enrolment UI, in plain
+text, before they click.
+
+**Pairing is a short code.** The worker prints `GPU-7X2K`, the student types it into the portal, and
+the device is bound to that browser. Single-use, short-lived, rate-limited, and carrying no
+authority of its own. It is what turns device identity from an operator concept into something a
+student does in ten seconds.
+
+---
+
+## D25. The corpus is leased, never derived from the group count
+
+**Decided 2026-09-07.** The orchestrator owns the global order and issues each group a half-open
+**range of positions** for the coming interval. A stage no longer computes its own share.
+
+D21 made the corpus order a pure function of `(window count, seed, epoch)` that takes no group
+count, precisely so that `G` could change. The derivation on the other side undid it:
+`lo = total * gid // groups` is exact only while every group agrees on `groups`. Measured against
+the real 124,267-window corpus, admitting a third group while two still believe `G=2` gives spans
+`[0, 62133)`, `[62133, 124267)` and `[82844, 124267)` - **41,423 windows trained twice, 33.3% of the
+corpus.** Re-slicing everyone restores an exact cover and moves every group's span underneath it,
+and a group's position is derived from its step count inside that span.
+
+A lease makes coverage a property the orchestrator can state and test: issued at most once per
+epoch, and completed plus outstanding plus unissued equals the whole range. It also collapses four
+problems into one mechanism. Join: ask for a lease. Leave: the lease expires and returns. Return:
+ask for a lease. Twice as fast: ask twice as often.
+
+**A reclaimed range goes back whole, so some of it is trained twice.** Tracking progress inside a
+lease requires the holder to report it, and the holder is the thing that stopped reporting.
+Re-training a few hundred windows is a rounding error against a corpus; a hole is silent and
+permanent. **Duplicate over gap, deliberately.**
+
+`daemon/data/leases.py` and its fifteen tests landed 2026-09-07, wired to nothing. The trainer still
+derives `lo`/`hi` from `--groups`, and the whole run's batches are still materialised at process
+start, which is why a span cannot change without restarting the trainer.
+
+---
+
+## D26. One coordinator, SQLite, and no second backend language
+
+**Decided 2026-09-07.** The orchestrator stays a single Python process over SQLite. The participant
+service is more tables and more routes in it, not a new service beside it.
+
+D9 already decided the orchestrator stays Python. This extends it to the things a participant
+service invites: a separate real-time gateway, and a separate database with its own ORM.
+
+**Rejected: a Rust gateway for real-time updates.** It was proposed to keep concurrent dashboards
+from starving the Python GIL. The measured problem was different and is fixed: the orchestrator went
+unreachable for one to two minutes per outer step because the averaging held the event loop, and
+`asyncio.to_thread` solved it. A third language is a permanent cost against a load nobody has
+measured. Server-sent events from FastAPI is the same feature at none of the price.
+
+**Rejected: a relational service database with an ORM.** SQLite in WAL mode serves a department, and
+the store already survives an orchestrator restart mid-job. The shape of the proposed schema is
+right and is adopted - `devices`, `sessions`, `jobs`, `credit_entries` - and it is adopted as
+tables, not as a second datastore.
+
+**Revisit if:** the closed window during an outer step exceeds what the dispatcher can allow. That
+is the measurement that ends single-coordinator, and no amount of tuning postpones it. It is O2 in
+`research/RESEARCH_REGISTER.md`.
+
+---
+
+## D27. A late contribution is merged inside a staleness bound and re-seeded beyond it
+
+**Decided 2026-09-07, in shape. The numbers are open.**
+
+A group that returns with a pseudo-gradient computed against old weights is not automatically
+discarded and not automatically merged. Inside a bound its contribution is damped by staleness and
+merged; past the bound the group is re-seeded from current weights and its local work is discarded.
+
+**Why not simply merge everything.** An update computed two days ago points somewhere the loss
+surface no longer is. Past some staleness it is noise with a plausible norm, which is worse than
+nothing because it is indistinguishable from signal.
+
+**Why not simply discard everything late.** That is the current behaviour by another name, and it
+throws away exactly the contribution the requirement exists to capture: the person who trained for
+five hours on Tuesday and reconnected on Thursday.
+
+**What is not decided, and must not be guessed.** The bound itself, the damping exponent, and
+whether a direction test against the outer momentum is part of it. All three are functions of the
+outer momentum vector, and **D6 measured this project's outer momentum at 0** - on one synthetic,
+data-limited problem, which D6 itself flags as the wrong regime for the conclusion. At `mu = 0` the
+momentum buffer is the zero vector and a cosine test against it is undefined rather than merely
+uninformative.
+
+So the first piece of work under this decision is a **measurement, not an implementation**:
+outer momentum at `mu in {0, 0.5, 0.9}` on the real 362M FineWeb-Edu run. See O1 and O3 in
+`research/RESEARCH_REGISTER.md`. Building the staleness machinery before that measurement means
+building it against a vector that may be identically zero.
+
+**One correction to the published recipes, recorded so it is not reintroduced.** Zeroing a worker's
+inner optimiser moments belongs to **re-seeding**, not to every outer sync. Zeroing them on an
+ordinary sync discards the state that took `sync_every` steps to build, which is not what DiLoCo
+does.
+
+---
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.

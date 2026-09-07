@@ -41,6 +41,250 @@ section below records what was chosen and what it costs.
 > HALoS and HeLoCo do about it, and a seven-phase breakdown. Six questions in it need answering
 > before any of it is locked into `DECISIONS.md`.
 
+> **2026-09-07, later the same day.** An outside architecture review of the same requirement
+> (adjudicated in `research/EXTERNAL_REVIEW_2026-09-07.md`) found the thing our own research had
+> missed: the requirement is not only churn, it is **hibernation**. Five hours a day of
+> participation means **nineteen hours a day of an empty pool**, every day. Traced through the
+> code, a running job survives that for **at most ten minutes**, and the way it dies loses the
+> contributors' credits. The plan below is reordered around that.
+
+## v2.0 - a department runs it for a week
+
+The milestones above are about a pool that runs. This one is about a pool that runs **while
+nobody is watching it**, across days, with people arriving and leaving.
+
+Design: `design/ELASTIC_PARTICIPATION.md`. Adjudication of the outside review:
+`research/EXTERNAL_REVIEW_2026-09-07.md`. Open questions and the experiment that settles each:
+`research/RESEARCH_REGISTER.md`. The participant-facing half: `design/PARTICIPANT_SERVICE.md`.
+
+### The one acceptance test for the whole milestone
+
+**A job submitted on Monday morning is still training on Friday afternoon**, having been through
+four nights of an empty pool and an arbitrary number of arrivals and departures, with no human
+intervention and no restart of the run. Every phase below is a piece of that sentence.
+
+### The phases, and what each is for
+
+Named identically here and in `design/ELASTIC_PARTICIPATION.md` so the two cannot drift. That
+document says *why* each is shaped as it is; this one says what is in it and in what order it is
+built.
+
+| phase | what it delivers | state |
+|---|---|---|
+| 0 | Instrumentation: sessions, per-group throughput, the real duty cycle | not started |
+| 1 | Grow a running job: admit a group at an outer-sync boundary (D17) | **in flight** - the lease ledger has landed, unwired |
+| 2 | Survive an empty pool: `DRAINING`, `HIBERNATING`, and clocks that stop | not started |
+| 3 | Shrink without restarting: a departure excuses a group, it does not re-plan the job | not started |
+| 4 | Per-group `sync_every` from measured speed | not started |
+| 5 | Checkpoints that are complete and describe themselves | not started |
+| 6 | Staleness-corrected late merges | **blocked on O1** |
+| 7 | The participant service: identity, sessions, history, the portal | not started |
+| 8 | Bandwidth: int8 pseudo-gradients, morning rehydration | not started |
+
+### The order they are actually built in
+
+Phase order is not build order. Hibernation is worth more than elastic membership and costs less,
+and two of the things in Sprint A are defects rather than features.
+
+---
+
+#### Sprint A - a job may sleep, and a dying job pays its debts
+
+*Phase 2, plus two defects found while tracing it. The single highest-value work in the project.*
+
+- [ ] **Defect: a job rejected by recovery is never settled.** `_reject` does not call `settle()`;
+      `mark_failed` and `cancel` both do. A run that completes 400 steps and then loses the room
+      pays its contributors nothing, permanently. D14 correctness, fixable on its own merits.
+- [ ] **Defect: that rejection is silent.** `_recover` returns `True` after a failed re-plan, so
+      nothing reaches `report.recovered` or `report.failed` and `GET /dispatcher` says nothing
+      happened while the job's state changed underneath it.
+- [ ] **Defect: `Job.restarts` and `Job.resume_step` are not persisted.** No columns exist, so an
+      orchestrator restart resets the restart budget to zero and the resume point to -1. Overnight
+      is when an orchestrator restart is most likely.
+- [ ] Add `DRAINING` and `HIBERNATING` to `JobState`, and to the sqlite migration.
+- [ ] **Suspend every failure clock in `HIBERNATING`**: stall, start-within, phi-driven
+      condemnation, and `restarts`. A job may sit there for weeks.
+- [ ] `HIBERNATING -> PLANNED` when a device attaches and `plan()` can solve. Entering it from
+      hibernation is normal, not recovery: it must not burn a restart.
+- [ ] The correlated-departure detector: more than half the live stages, across groups, inside
+      sixty seconds is an evacuation, not N crashes.
+- [ ] **The orchestrator network canary.** Probe the gateway before condemning anybody. This
+      codebase has mistaken "I am the one who is disconnected" for "they are all dead" in four
+      separate places.
+- [ ] **Defect: no optimiser state is saved for a pre-training job, or for `adamw8bit` in any
+      mode.** `save_optimizer` skips every module that is not a `LoRALinear` and then looks for
+      exactly `exp_avg`/`exp_avg_sq`. Under `--mode pretrain` there are no `LoRALinear` modules, so
+      it writes nothing; bitsandbytes keeps quantised `state1`/`state2` with an `absmax` and a
+      `qmap`, so it writes nothing there either. It reports `optimizer_tensors=0` and no error.
+      **This is in Sprint A rather than Sprint E because a nightly hibernate that resets Adam every
+      morning is worse than not hibernating**, and because the 1000-step run this project recorded
+      as a successful recovery resumed with a fresh optimiser and nothing said so.
+- [ ] Make an empty optimiser save an error rather than a number nobody reads.
+- [ ] Unit tests for each transition, and a dispatcher test that ticks a job through a simulated
+      nineteen hours with an empty registry and asserts it is still `HIBERNATING`.
+
+**Acceptance, on real hardware:** start a two-group run, kill every worker, leave it overnight,
+start one worker in the morning, and watch the run continue from its last outer step, with
+`restarts: 0`, every credit settled, and the optimiser moments it had at 17:00.
+
+---
+
+#### Sprint B - the pool says goodbye instead of vanishing
+
+*Phase 2's producers, and the beginning of Phase 0.*
+
+- [ ] A `detach` message on the way out, with a reason: `shutdown`, `yield`, `battery`, `operator`.
+      An explicit signal beats twenty seconds of phi-accrual inference.
+- [ ] A signal handler on the Rust supervisor. There is none today: `systemctl stop`, a lid, a
+      power cut and a crash are one event to the orchestrator.
+- [ ] Linux logind `PrepareForSleep`, then Windows `WM_POWERBROADCAST`.
+- [ ] Battery below 10% as a D18 yield. The guard exists; the signal is not wired to it.
+- [ ] A `sessions` table, written on attach and on detach, keyed by `node_id` for now.
+- [ ] Per-group throughput in the progress stream, and the duty cycle on the dashboard.
+
+**Acceptance:** close a laptop lid mid-run and see `end_reason: shutdown` in `sessions` within a
+second, rather than a phi-accrual condemnation twenty seconds later. And, after a week: a measured
+duty cycle and session-length distribution, which is O10 and which every arithmetic claim in this
+plan currently assumes.
+
+---
+
+#### Sprint C - finish growing a running job
+
+*Phase 1. The lease ledger landed on 2026-09-07 and is wired to nothing.*
+
+- [ ] Give `JobQueue` a per-job `Ledger`, seeded from the `corpus` event's window count. The
+      orchestrator has no other source for the total: it depends on the tokeniser and the window
+      width, and only the worker has both.
+- [ ] Issue a lease of `sync_every x microbatches x batch` positions at assignment and at every
+      outer-sync boundary. Carry `span_start`, `span_end` and `epoch` in the assignment reply.
+- [ ] Release a departing group's lease; reclaim on timeout; persist the ledger.
+- [ ] **A lazy batch stream in the trainer.** `need = args.steps * args.microbatches` materialises
+      the whole run's batches before step 0 - 98 MB of int64 at 1000 steps, growing linearly with
+      run length - and it is why a span cannot change without restarting the trainer.
+- [ ] Admission: a joining group asks for a lease like everybody else, and `G` goes up at a
+      boundary.
+
+**Acceptance:** start a run on two machines, attach a third mid-run, watch `G` go 2 to 3 with no
+restart, and confirm from the ledger that no window was served twice or skipped.
+
+---
+
+#### Sprint D - shrink without restarting
+
+*Phase 3.*
+
+- [ ] A departure excuses a group from the current outer step rather than re-planning the job.
+- [ ] Drop a group only after it misses `N` consecutive outer steps.
+- [ ] Its outstanding lease returns to the ledger and is re-issued before the cursor advances.
+
+**Acceptance:** kill one worker of three mid-interval. The run continues, `G` drops to 2, and no
+surviving stage restarts.
+
+---
+
+#### Sprint E - a checkpoint that is complete, and that outlives its topology
+
+*Phase 5. Expanded after the outside review named a gap we had not.*
+
+- [ ] Persist the bitsandbytes state **quantised** - `state1`, `state2`, per-block `absmax`, the
+      `qmap` codebook, `step` - rather than dequantising to fp32 and requantising on load, which
+      accumulates drift across a week of nightly resumes. (Sprint A makes it save at all; this makes
+      it save without degrading.)
+- [ ] Key optimiser state by **canonical parameter path**, not by position in a parameter list. A
+      checkpoint addressed by position cannot be reloaded onto a different stage split, which is
+      exactly what a device returning to a different role needs.
+- [ ] **Warmup-Stable-Decay instead of cosine.** `lr_schedule` decays over `args.steps`, and under
+      this requirement the length of a run is not knowable when it starts. WSD holds at the peak for
+      as long as the run lasts and decays only once somebody decides where the end is, which makes
+      every checkpoint in the stable phase a usable starting point.
+- [ ] Persist RNG state: torch CPU, CUDA Philox offset, Python, NumPy.
+- [ ] A manifest beside the shards: tensor names, global shapes, dtype, the byte range each shard
+      holds, the step, and the plan that wrote it.
+- [ ] Resharding load: any arrangement reconstructible from any other.
+
+**Acceptance:** a shard set written at `G=3, P=1` loads at `G=2, P=2`, and a resume writes back
+every tensor it read. **Not** bit-exactness against an uninterrupted run: Spike 8 measured CPU
+against CUDA diverging 144x more than CPU against CPU, and a resumed run lands on different
+hardware by design. State completeness is exact; loss is within D14's calibrated tolerance.
+
+---
+
+#### Sprint F - the participant service, back half
+
+*Phase 7. `design/PARTICIPANT_SERVICE.md` is the spec.*
+
+- [ ] Ed25519 keypair on the device, private half in the OS keystore. **The key is the identity**;
+      the hardware fingerprint is metadata bound to it, because anything a worker computes, a
+      worker can forge.
+- [ ] The canonical fingerprint block, and O5's stability measurement across a reboot, a driver
+      update and a dock change.
+- [ ] Challenge-response resume, so a laptop waking on a different subnet is still itself.
+- [ ] The pairing code (`GPU-7X2K`): the thing that makes device identity usable by a student.
+- [ ] `devices`, `sessions`, `session_jobs`, `pairings`; `device_id` on `credit_entries`.
+- [ ] The ten new routes, all additive. `GET /workers` does not change shape.
+- [ ] `GET /events`, server-sent, replacing polling for live state.
+
+---
+
+#### Sprint G - the portal
+
+*Phase 7, front half. The existing operator console stays exactly as it is.*
+
+- [ ] `/join`: install, pair, and the consent text about what the fingerprint records.
+- [ ] `/me` and `/me/devices/[id]`: live state, the session timeline, lifetime totals.
+- [ ] `/runs` and `/runs/[jobId]`: public, identity-free, projector-ready. Progress in steps **and**
+      in calendar days at the measured duty cycle.
+- [ ] Hibernation rendered as a state, not as a failure: *"Hibernating since 17:04. 4,180 steps
+      done, 12,000 to go. Resumes when a machine attaches."*
+- [ ] Accessibility to the same bar as the rest: both palettes contrast-checked, keyboard complete,
+      no meaning carried by colour alone, readable at 320 px.
+
+---
+
+#### Sprint H - the experiments, then the algorithm
+
+*Phase 6, and it is gated.*
+
+- [ ] **O1 first**: outer momentum at `mu in {0, 0.5, 0.9}` on the real 362M FineWeb-Edu run.
+      D6 measured 0.9 worse than plain averaging **on one synthetic, data-limited problem** and set
+      the default to 0. The entire staleness design is a function of the outer momentum vector, and
+      at `mu = 0` the cosine test is undefined rather than merely uninformative.
+- [ ] **O2**: what an outer step costs at ten groups, simulated against the real endpoint.
+- [ ] Then, and only then: the hard staleness cutoff, the damping, and the direction test - built
+      against whatever O1 says the momentum is worth.
+- [ ] Inner-moment policy on re-seed (O4), scoped to re-seeding and never to an ordinary sync.
+
+---
+
+#### Sprint I - speed and bandwidth
+
+*Phases 4 and 8.*
+
+- [ ] Per-group `sync_every` from measured throughput, so a 4.7x-spread pool stops running at the
+      slowest machine's pace.
+- [ ] int8 pseudo-gradients on the existing streaming path. Not a nicety: the adapter is 200 MB at
+      `r=16` all-linear on a 32B base, and this campus measures 9.8-26.6 MB/s.
+- [ ] Morning rehydration (O9): measure Tier 1 seeding over plain HTTP range requests before
+      building anything that looks like a swarm.
+
+---
+
+### Deliberately not in this milestone
+
+Each was proposed, considered, and deferred with a reason. Recorded so they are not re-proposed.
+
+| | why not |
+|---|---|
+| Elastic pipeline re-slicing (hot-patching a dead interior stage) | Revises D17; assumes frozen weights so it covers one of two workloads; and assumes host RAM that node-c does not have. O7 |
+| A 64-byte `TensorFrame` wire protocol | `!QBI` with a CRC works and measured 33.3% better than JSON. The bottleneck is the outer sync, not the boundary |
+| A Rust SSE gateway beside the daemon | A third language for a load nobody has measured. The orchestrator's unreachability was the averaging holding the event loop, and that is fixed |
+| Prisma and a relational service database | Contradicts one coordinator and SQLite, which is a decision taken |
+| Accounts and SSO | Out of the chosen scope. The schema is shaped so a person is additive |
+| A BitTorrent checkpoint swarm | O9: unnecessary for LoRA at 2.5 minutes, and unmeasured against plain HTTP for pre-training |
+
+---
+
 The issue tracker is the authority on individual work; this says **why the milestones are in this
 order** and **what cannot start until someone decides something.**
 

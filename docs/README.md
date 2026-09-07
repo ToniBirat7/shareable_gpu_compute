@@ -3,7 +3,7 @@
 Start here. Every document in this project, what it answers, and the order it makes sense in.
 
 One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
-the other document is stale and should be fixed. Twenty-two decisions are locked there, each with
+the other document is stale and should be fixed. Twenty-seven decisions are locked there, each with
 what it rejected and why.
 
 ## Read this first, depending on what you need
@@ -34,7 +34,7 @@ graph TD
     FEAS["research/FEASIBILITY<br/>what is physically possible"]
     PRIOR["research/PRIOR_ART<br/>what others solved"]
     RES["research/RESEARCH_FINDINGS<br/>engines, topology math"]
-    DEC["DECISIONS<br/>22 locked, the authority"]
+    DEC["DECISIONS<br/>27 locked, the authority"]
     ARCH["design/ARCHITECTURE<br/>the specification"]
     MODEL["design/MODEL_SUPPORT"]
     NET["design/NETWORKING"]
@@ -82,7 +82,7 @@ revision.** That is the point of running them before building.
 
 | Document | Answers |
 |---|---|
-| [`DECISIONS.md`](DECISIONS.md) | The 22 locked decisions, what each rejected, and which spike revised it |
+| [`DECISIONS.md`](DECISIONS.md) | The 27 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
 | [`ROADMAP.md`](ROADMAP.md) | The five milestones in dependency order, and the four decisions blocking them |
 
@@ -97,6 +97,7 @@ revision.** That is the point of running them before building.
 | [`DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md) | Packaging, signing, one-click install, honest installer size |
 | [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |
 | [`ORCHESTRATOR.md`](design/ORCHESTRATOR.md) | Worker heartbeats, phi-accrual health, job admission and planning |
+| [`PARTICIPANT_SERVICE.md`](design/PARTICIPANT_SERVICE.md) | Device identity, sessions, history, and the web application a student actually uses |
 
 ### `research/` - why the decisions are what they are
 
@@ -106,6 +107,8 @@ revision.** That is the point of running them before building.
 | [`RESEARCH_FINDINGS.md`](research/RESEARCH_FINDINGS.md) | Engine survey, topology maths, training bounds |
 | [`PRIOR_ART.md`](research/PRIOR_ART.md) | What to take from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
 | [`SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) | Why D21 sizes the two workloads where it does: the memory, compute, churn and data-plane arithmetic behind pre-training at 1-2B and LoRA at 7-40B |
+| [`EXTERNAL_REVIEW_2026-09-07.md`](research/EXTERNAL_REVIEW_2026-09-07.md) | An outside architecture review of the same churn requirement, adjudicated claim by claim against our own measurements |
+| [`RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) | Which research questions are locked and what would unlock them, which are open and what experiment settles each |
 
 ### `spikes/` - what we actually measured
 
