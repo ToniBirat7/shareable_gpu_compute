@@ -275,6 +275,31 @@ imply it did. `/runs/[jobId]` says: *"Hibernating since 17:04. 4,180 steps done,
 Resumes when a machine attaches."* That single sentence is most of the reassurance the whole
 feature exists to provide.
 
+### What is built (2026-09-07)
+
+`/runs` and `/runs/[jobId]` exist. They need no identity and no new endpoint, so they were
+buildable ahead of everything else in this document, and they are the half of the surface that
+makes somebody want to join.
+
+The motif is the **run rule**: the whole run drawn end to end, filled to where it has got, with a
+hairline tick at every outer sync and a warm notch where it picked itself up after losing a
+machine. It is deliberately not a progress bar. A progress bar says "nearly there"; this says
+"here is the whole distance, here is where we are, and here is every time the pool changed
+underneath it", which is the honest shape of a run on this pool.
+
+Two things were found by building it rather than by specifying it:
+
+- **The API could not say how long a run is meant to be.** `stages[].steps` carries the number and
+  only once a trainer has reported it, so a planned job had no denominator and the rule drew itself
+  full. `steps` is now on the job payload.
+- **The shell was unusable below about 700 px**, where the operator rail took half the viewport.
+  The console assumed a lab monitor; this surface is opened on a phone in a corridor. The rail is
+  now a desktop column with a strip for narrow screens.
+
+Deferred until the identity work lands, because they cannot be built honestly before it: the
+session timeline (there are no sessions yet), the attendance figure (nothing measures it, so the
+five-hours-a-day assumption is labelled as one on screen), and everything under `/me` and `/join`.
+
 ### Technical choices
 
 Keep: Next.js 14 App Router, React 18, Tailwind 3 with tokens in CSS custom properties, SWR,

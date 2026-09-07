@@ -249,6 +249,13 @@ weights in memory, which is one model.
 - **`sync_meta`, never `get_sync`, to ask about the outer step.** `get_sync` reads both blobs -
   1.45 GB at 360M - and six of nine callers wanted `outer_step`. `download_sync` must return 202
   on `None` (step open) and only fall through to `sync_fetch` on `-1` (legacy blob).
+- **`_reject` settles before it clears the plan.** `meter` reads each stage's layer range out of
+  `job.plan` and returns nothing without one, so settling after that line pays nobody and looks
+  exactly like settling correctly. Recovery is the caller that matters: a job whose pool went away
+  has usually trained for hours, and `_reject` was the only terminal transition that did not pay.
+- **A job's step target is `job.steps` on the payload, not `stages[].steps`.** The latter is null
+  until a trainer reports it, so anything drawing progress against it shows a full bar on a job
+  that has not started.
 - **Do not condemn a machine while an outer step is in flight.** `sync_open` covers the barrier;
   `_at_a_sync_boundary` covers the averaging and the fetch after it closes.
 

@@ -1,0 +1,157 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import useSWR from "swr";
+import { ArrowLeft } from "lucide-react";
+import { LossChart } from "@/components/charts";
+import { Card, Chip, Empty, Page, Row } from "@/components/ui";
+import {
+  ASSUMED_HOURS_PER_DAY, Figure, Presence, RunRule, metrics, runState,
+} from "@/components/runs";
+import { V1, fetcher, type Fleet, type Job } from "@/lib/orchestrator";
+
+/** One run, for somebody who is contributing to it or thinking about it.
+ *
+ *  The operator console answers "is the plan sound and is the pool healthy".
+ *  This answers three different questions: what is being trained, how far it
+ *  has got, and who is carrying it right now. */
+export default function Run() {
+  const { jobId } = useParams<{ jobId: string }>();
+  const { data: job, error } = useSWR<Job>(`${V1}/jobs/${jobId}`, fetcher, {
+    refreshInterval: 3000,
+  });
+  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 5000 });
+
+  if (error) {
+    return (
+      <Page eyebrow="Run" title="Not found">
+        <Card>
+          <Empty
+            title="No run with that id"
+            body="It may have been removed, or the orchestrator may be off."
+            hint={<Link href="/runs" className="focusable">Back to the board</Link>}
+          />
+        </Card>
+      </Page>
+    );
+  }
+  if (!job) {
+    return (
+      <Page eyebrow="Run" title="Reading">
+        <Card><Empty title="One moment" body="Fetching this run." /></Card>
+      </Page>
+    );
+  }
+
+  const m = metrics(job);
+  const s = runState(job);
+  const hours = m.computeHoursLeft;
+  const days = m.calendarDaysLeft;
+
+  return (
+    <Page
+      eyebrow={
+        <Link
+          href="/runs"
+          className="focusable inline-flex items-center gap-1 hover:text-[var(--ink-2)]"
+        >
+          <ArrowLeft size={11} aria-hidden /> Board
+        </Link>
+      }
+      title={job.model_name}
+      lede={s.says}
+      actions={
+        <>
+          {job.mode === "pretrain" && <Chip>from scratch</Chip>}
+          <Chip tone={s.tone}>{s.label}</Chip>
+        </>
+      }
+    >
+      <Card className="mb-4" bodyClass="p-5" rack>
+        <div className="grid gap-6 sm:grid-cols-3">
+          <Figure
+            label="Steps done"
+            value={m.target > 0 ? `${Math.round(m.fraction * 100)}` : "-"}
+            unit={m.target > 0 ? `% of ${m.target}` : undefined}
+          />
+          <Figure
+            label="Pool time left"
+            value={hours === null ? "-" : hours < 1 ? `${Math.round(hours * 60)}` : hours.toFixed(1)}
+            unit={hours === null ? undefined : hours < 1 ? "min" : "hours"}
+          />
+          <Figure
+            label={`Days, at ${ASSUMED_HOURS_PER_DAY} h/day`}
+            value={days === null ? "-" : days < 1 ? "<1" : days.toFixed(1)}
+            unit={days === null ? undefined : "days"}
+          />
+        </div>
+
+        <div className="mt-6">
+          <RunRule job={job} m={m} />
+          <div className="num mt-2 flex flex-wrap justify-between gap-x-5 gap-y-1 text-[11px] text-[var(--ink-3)]">
+            <span>step {m.done} of {m.target || "?"}</span>
+            {m.syncEvery && (
+              <span>
+                every tick is one sync of {m.syncEvery} steps
+                {m.outerStep !== null ? `, ${m.outerStep} so far` : ""}
+              </span>
+            )}
+            {job.restarts > 0 && (
+              <span className="text-[var(--hot)]">
+                carried on after losing a machine{job.restarts > 1 ? `, ${job.restarts} times` : ""}
+              </span>
+            )}
+          </div>
+        </div>
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        <Card
+          title="Loss"
+          note="Training against held out. The two only mean something next to each other."
+        >
+          {Object.keys(job.progress.losses ?? {}).length === 0 ? (
+            <Empty title="No curve yet" body="It appears once a stage reports its first loss." />
+          ) : (
+            <LossChart losses={job.progress.losses} evalLosses={job.progress.eval_losses} />
+          )}
+        </Card>
+
+        <div className="grid gap-4">
+          <Card
+            title="Who is carrying it"
+            note="Lit means here now. The rest contributed and went home."
+          >
+            <Presence job={job} fleet={fleet} />
+          </Card>
+
+          <Card title="The run">
+            <Row label="Model" value={job.model_name} />
+            <Row label="Layers" value={job.layers} />
+            {job.plan && (
+              <Row
+                label="Groups x stages"
+                value={`${job.plan.groups} x ${job.plan.stages_per_group}`}
+              />
+            )}
+            {job.dtype && <Row label="Precision" value={job.dtype} />}
+            {job.optimizer && <Row label="Optimiser" value={job.optimizer} />}
+            <Row
+              label="Sync"
+              value={m.syncEvery ? `every ${m.syncEvery} steps` : "off"}
+            />
+            <Row label="Interruptions" value={job.restarts} tone={job.restarts ? "hot" : "ink"} />
+          </Card>
+        </div>
+      </div>
+
+      <p className="mt-6 max-w-2xl text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+        Every tick on the rule is a moment when the machines stopped, averaged what
+        they had each learned, and carried on. That is what lets people join and leave
+        without the run starting over, and it is why a run measures itself in steps
+        rather than in hours on a clock.
+      </p>
+    </Page>
+  );
+}

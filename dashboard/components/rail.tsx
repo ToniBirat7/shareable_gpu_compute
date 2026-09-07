@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import useSWR from "swr";
-import { Coins, Cpu, LayoutGrid, Layers } from "lucide-react";
+import { Coins, Cpu, LayoutGrid, Layers, Radio } from "lucide-react";
 import { V1, fetcher, poolable, type DispatcherStatus, type Fleet } from "@/lib/orchestrator";
 
 const NAV = [
@@ -11,7 +11,45 @@ const NAV = [
   { href: "/fleet", label: "Fleet", icon: Cpu, hint: "who is online" },
   { href: "/jobs", label: "Jobs", icon: Layers, hint: "submit, plan, watch" },
   { href: "/ledger", label: "Ledger", icon: Coins, hint: "who is owed what" },
+  // The public half. Everything above it is an operator's view of the pool;
+  // this is what a contributor sees, and it needs nothing to sign into.
+  { href: "/runs", label: "Runs", icon: Radio, hint: "the public board" },
 ];
+
+/** The same destinations, as a strip, for a screen too narrow for the column.
+ *
+ *  The console assumed a lab monitor and was unusable below about 700px, where
+ *  the rail took half the viewport. The public board is explicitly a thing
+ *  somebody opens on a phone in a corridor, so the shell has to work there. */
+export function RailStrip() {
+  const path = usePathname();
+  return (
+    <nav
+      aria-label="Sections"
+      className="flex gap-1 overflow-x-auto border-b border-[var(--line)] bg-[var(--surface)] px-3 py-2 md:hidden"
+    >
+      {NAV.map(({ href, label, icon: Icon }) => {
+        const active = href === "/" ? path === "/" : path.startsWith(href);
+        return (
+          <Link
+            key={href}
+            href={href}
+            aria-current={active ? "page" : undefined}
+            className={`focusable flex shrink-0 items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 text-[12px] transition-colors ${
+              active
+                ? "bg-[var(--surface-3)] text-[var(--ink)]"
+                : "text-[var(--ink-3)] hover:text-[var(--ink-2)]"
+            }`}
+          >
+            <Icon size={14} strokeWidth={active ? 2.2 : 1.8} aria-hidden
+                  className={active ? "text-[var(--signal)]" : ""} />
+            {label}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
 
 export function Rail() {
   const path = usePathname();
@@ -24,7 +62,7 @@ export function Rail() {
   const online = !error && !!fleet;
 
   return (
-    <nav className="sticky top-0 z-40 flex h-screen w-[186px] shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)]">
+    <nav className="sticky top-0 z-40 hidden h-screen w-[186px] shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)] md:flex">
       <Link href="/" className="focusable flex items-center gap-2.5 border-b border-[var(--line)] px-3.5 py-3">
         {/* The mark is the motif: a whole cut into pieces held by different
             machines, which is the one idea the entire system is about. */}

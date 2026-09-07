@@ -1,0 +1,99 @@
+"use client";
+
+import useSWR from "swr";
+import { Page, Card, Empty } from "@/components/ui";
+import { RunBoard, ASSUMED_HOURS_PER_DAY } from "@/components/runs";
+import { V1, fetcher, poolable, type Fleet, type Job } from "@/lib/orchestrator";
+
+/** The public board.
+ *
+ *  No identity, nothing to sign into, nothing that can be changed from here.
+ *  It is the page that goes on a projector in a lab and the page somebody is
+ *  sent before they decide whether to plug their laptop in, and both of those
+ *  jobs are done by showing the work honestly rather than by selling it.
+ */
+export default function Runs() {
+  // The list endpoint wraps its rows: `{ count, jobs }`, not a bare array.
+  const { data, error } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
+    refreshInterval: 4000,
+  });
+  const jobs = data?.jobs;
+  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 5000 });
+
+  const live = (jobs ?? []).filter((j) => j.state === "running").length;
+  const resting = (jobs ?? []).filter((j) => j.state === "hibernating").length;
+  const pooled = poolable(fleet?.workers ?? []);
+
+  return (
+    <Page
+      eyebrow="Public board"
+      title="What the department is training"
+      lede={
+        <>
+          Models too big for any one machine here, trained on the machines that happen
+          to be switched on. Anyone can add a laptop and anyone can take one away, so a
+          run measures its progress in steps rather than in hours, and picks up where it
+          left off.
+        </>
+      }
+    >
+      <div className="mb-5 grid gap-3 sm:grid-cols-3">
+        <Card bodyClass="p-4" rack delay={0}>
+          <div className="overline">Training now</div>
+          <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--signal)]">
+            {live}
+          </div>
+        </Card>
+        <Card bodyClass="p-4" rack delay={40}>
+          <div className="overline">Resting</div>
+          <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--ink-2)]">
+            {resting}
+          </div>
+          <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
+            waiting for somebody to attach
+          </div>
+        </Card>
+        <Card bodyClass="p-4" rack delay={80}>
+          <div className="overline">Pooled memory</div>
+          <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--ink)]">
+            {pooled.toFixed(1)}
+            <span className="ml-1 text-[12px] font-medium text-[var(--ink-muted)]">GB</span>
+          </div>
+          <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
+            {fleet ? `across ${fleet.dispatchable} machine(s)` : "-"}
+          </div>
+        </Card>
+      </div>
+
+      {error ? (
+        <Card>
+          <Empty
+            title="The orchestrator is not answering"
+            body="The board reads from one machine in the department. If it is off, or you are not on the campus network, there is nothing to show."
+          />
+        </Card>
+      ) : !jobs ? (
+        <Card>
+          <Empty title="Reading the board" body="One moment." />
+        </Card>
+      ) : jobs.length === 0 ? (
+        <Card>
+          <Empty
+            title="Nothing is running"
+            body="No run has been submitted to this pool yet. When one is, it appears here and stays here until it finishes, however many days that takes."
+          />
+        </Card>
+      ) : (
+        <RunBoard jobs={jobs} fleet={fleet} />
+      )}
+
+      <p className="mt-6 max-w-2xl text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+        Time left is shown as hours of pool time, and as days at an assumed{" "}
+        {ASSUMED_HOURS_PER_DAY} hours of attendance a day. The assumption is stated
+        because it is one: nothing measures real attendance yet, and a run that is
+        attended for two hours a day takes more than twice as long as one attended for
+        five.
+      </p>
+    </Page>
+  );
+}

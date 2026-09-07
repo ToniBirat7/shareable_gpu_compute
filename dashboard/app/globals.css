@@ -283,3 +283,109 @@ body {
     transition-duration: .01ms !important;
   }
 }
+
+/* ============================================================================
+   the run rule - the public board's motif
+
+   The console draws a model as a range of layers cut into pieces. A run is the
+   other axis of the same picture: a range of *steps*, crossed slowly, by a
+   group of machines that is not the same group from one hour to the next.
+
+   So the rule is a whole run drawn end to end. What is done is filled; every
+   outer sync is a hairline tick, so the DiLoCo rhythm is visible rather than
+   inferred from a number; a restart is a notch, because a run that was
+   interrupted and carried on is the thing this project is actually about, and
+   hiding it would make the honest case look like the easy one.
+
+   Deliberately not a progress bar. A progress bar says "nearly there". This
+   says "here is the whole distance, here is where we are, and here is every
+   time the pool changed underneath it".
+   ========================================================================= */
+
+.rule {
+  position: relative;
+  height: 26px;
+  border-radius: 3px;
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .18);
+  overflow: hidden;
+}
+.rule-fill {
+  position: absolute; inset: 0 auto 0 0;
+  background: linear-gradient(90deg, var(--signal-soft), var(--signal));
+  opacity: .85;
+  transition: width 900ms var(--ease-out-quint);
+}
+/* Sync boundaries. Drawn over the fill and the track alike, because the rhythm
+   is a property of the run, not of the part of it that has happened. */
+.rule-tick {
+  position: absolute; top: 0; bottom: 0; width: 1px;
+  background: var(--ink);
+  opacity: .16;
+}
+/* A restart. Full height and warm: it is not an error, and it is not nothing. */
+.rule-notch {
+  position: absolute; top: 0; bottom: 0; width: 2px;
+  background: var(--hot);
+  opacity: .9;
+}
+.rule-head {
+  position: absolute; top: -2px; bottom: -2px; width: 2px;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--bg);
+  transition: left 900ms var(--ease-out-quint);
+}
+
+/* ============================================================================
+   presence - who is in the room
+
+   One cell per machine that has ever contributed to this run, in that machine's
+   own colour, which is the same colour it has on every other page. Lit means
+   here now; a flat outline means it contributed and has gone home.
+
+   The empty case is the one that matters and is easy to get wrong: a run with
+   nobody attached is *resting*, not broken, so the row goes quiet rather than
+   red. Nineteen hours out of twenty-four look like this.
+   ========================================================================= */
+
+.presence { display: flex; flex-wrap: wrap; gap: 4px; }
+.presence-cell {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--radius-tile);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  padding: 7px 9px;
+  transition: border-color 200ms, background 200ms;
+}
+.presence-cell[data-here="true"] {
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+}
+/* The machine's own colour, as a stripe rather than a fill, so eight of them
+   side by side stay readable and none of them shouts. */
+.presence-cell::before {
+  content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--cell-color, var(--line-strong));
+  opacity: .35;
+}
+.presence-cell[data-here="true"]::before { opacity: 1; }
+
+/* ============================================================================
+   the board's type
+
+   The console is dense because one person reads it a foot from a lab monitor.
+   This surface is read across a room or on a phone in a corridor, so the one
+   number that matters on each block is set much larger and everything else
+   gets out of its way.
+   ========================================================================= */
+
+.headline {
+  font-family: var(--font-data), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -.03em;
+  line-height: .95;
+  font-size: clamp(34px, 7vw, 54px);
+}

@@ -539,6 +539,12 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "layers": job.profile.num_layers,
         "restarts": job.restarts,
         "resume_step": job.resume_step,
+        # How long the run is meant to be. `stages[].steps` carries the same
+        # number, but only once a trainer has reported it, so a job that has
+        # been planned and not yet started could not say how far it had to go -
+        # and a progress display with no denominator either shows nothing or
+        # shows a full bar, which is worse.
+        "steps": job.steps,
         # Visible because it changes who can hold the job. A submitter who asked
         # for private data and sees `tier1_only: false` is looking at a bug.
         "dataset_privacy": job.dataset_privacy,

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, Space_Grotesk } from "next/font/google";
 import "./globals.css";
-import { Rail } from "@/components/rail";
+import { Rail, RailStrip } from "@/components/rail";
 import { ThemeScript, ThemeToggle } from "@/components/theme";
 
 /* IBM Plex Mono carries the interface and every figure on it. A monospaced UI
@@ -48,13 +48,17 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <div className="flex min-h-screen">
           <Rail />
           <div className="flex min-w-0 flex-1 flex-col">
-            <header className="sticky top-0 z-30 flex h-11 items-center justify-between gap-4 border-b border-[var(--line)] bg-[var(--bg)]/85 px-6 backdrop-blur-xl">
+            <header className="sticky top-0 z-30 flex h-11 items-center justify-between gap-4 border-b border-[var(--line)] bg-[var(--bg)]/85 px-4 backdrop-blur-xl lg:px-6">
               <span className="overline truncate">
-                Decentralized Shareable Compute Protocol &middot; LoRA fine-tuning across lab
-                machines and student laptops
+                <span className="md:hidden">DSCP &middot; shared compute</span>
+                <span className="hidden md:inline">
+                  Decentralized Shareable Compute Protocol &middot; LoRA fine-tuning across lab
+                  machines and student laptops
+                </span>
               </span>
               <ThemeToggle />
             </header>
+            <RailStrip />
             <main className="min-w-0 flex-1">{children}</main>
           </div>
         </div>

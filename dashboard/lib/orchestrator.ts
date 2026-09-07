@@ -120,12 +120,20 @@ export interface Job {
   init?: "pretrained" | "random";
   optimizer?: "adamw" | "adamw8bit";
   dtype?: string;
+  // `draining` and `hibernating` are D23: an empty pool is a state, not a
+  // failure. They are in this union because the decision is locked and the
+  // contract is settled, so the surface renders them correctly the day the
+  // orchestrator starts sending them rather than falling through to "queued".
   state:
     | "queued" | "admitted" | "planned" | "rejected"
-    | "running" | "done" | "failed" | "cancelled";
+    | "running" | "draining" | "hibernating"
+    | "done" | "failed" | "cancelled";
   reason: string;
   warnings: string[];
   layers: number;
+  /** How long the run is meant to be. Absent from an orchestrator older than
+   *  this field, which is why every reader treats 0 as "not known yet". */
+  steps?: number;
   restarts: number;
   resume_step: number;
   progress: {
@@ -210,6 +218,11 @@ export function jobTone(state: Job["state"]): Tone {
   // Warn, not crit: nothing went wrong, somebody asked it to stop.
   if (state === "cancelled") return "warn";
   if (state === "running") return "signal";
+  if (state === "draining") return "warn";
+  // Neutral on purpose (D23). A run with nobody attached is resting, which is
+  // what nineteen hours out of every twenty-four look like, and colouring it as
+  // a fault teaches everyone the wrong thing about the pool.
+  if (state === "hibernating") return "neutral";
   if (state === "done") return "good";
   return "neutral";
 }

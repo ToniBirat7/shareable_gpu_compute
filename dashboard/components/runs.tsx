@@ -1,0 +1,297 @@
+"use client";
+
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { Chip } from "@/components/ui";
+import {
+  ago, compact, nodeColor, type Fleet, type Job, type Worker,
+} from "@/lib/orchestrator";
+
+/** The planning assumption, stated once and labelled everywhere it is used.
+ *
+ *  Everything about how long a run will take in *calendar* time depends on how
+ *  many hours a day the pool is actually attended, and nothing measures that
+ *  yet - a `sessions` table is what will. Until then this is an assumption on
+ *  screen rather than a number in someone's head, and the copy says so. */
+export const ASSUMED_HOURS_PER_DAY = 5;
+
+// ───────────────────────── what a run is doing, in English ─────────────────────────
+
+type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
+
+/** A state, said the way a participant would say it.
+ *
+ *  `RUNNING` and `HIBERNATING` are equally normal here, and that is the whole
+ *  point: nineteen hours out of twenty-four the pool is empty, and a surface
+ *  that renders that as a failure teaches everyone the wrong thing about it. */
+export function runState(job: Job): { tone: Tone; label: string; says: string } {
+  switch (job.state) {
+    case "running":
+      return { tone: "signal", label: "Training", says: "Machines are attached and stepping." };
+    case "hibernating":
+      return {
+        tone: "neutral", label: "Resting",
+        says: "Nobody is attached. The run is holding its place and will carry on when a machine joins.",
+      };
+    case "draining":
+      return {
+        tone: "warn", label: "Winding down",
+        says: "Finishing the batches already in flight, then saving.",
+      };
+    case "done":
+      return { tone: "good", label: "Finished", says: "Every step is done." };
+    case "failed":
+      return { tone: "crit", label: "Stopped", says: job.reason || "The run ended early." };
+    case "rejected":
+      return { tone: "crit", label: "Not placed", says: job.reason || "There was nowhere to run it." };
+    case "cancelled":
+      return { tone: "warn", label: "Cancelled", says: "Somebody asked it to stop." };
+    case "planned":
+      return { tone: "neutral", label: "Waiting to start", says: "Placed on machines that have not reported yet." };
+    default:
+      return { tone: "neutral", label: "Queued", says: "Waiting to be placed." };
+  }
+}
+
+// ───────────────────────── the arithmetic, in one place ─────────────────────────
+
+export interface RunMetrics {
+  /** The step every stage has reached. The slowest one is the run's position. */
+  done: number;
+  target: number;
+  fraction: number;
+  /** Milliseconds a step costs, averaged over the stages reporting one. */
+  msPerStep: number;
+  /** Hours of *pool time* left, which is not the same as hours of clock. */
+  computeHoursLeft: number | null;
+  /** The same figure as days, at the stated attendance assumption. */
+  calendarDaysLeft: number | null;
+  syncEvery: number | null;
+  outerStep: number | null;
+}
+
+export function metrics(job: Job): RunMetrics {
+  const stages = job.progress.stages;
+  // The job's own target first. `stages[].steps` is the same number reported
+  // back by a trainer, and it is null until one has started - so relying on it
+  // alone leaves a planned job with no denominator, and a rule with no
+  // denominator draws itself full.
+  const target = Math.max(job.steps ?? 0, 0, ...stages.map((s) => s.steps ?? 0));
+  // The minimum, not the maximum. A group that has raced ahead has not moved
+  // the run: the run is where its slowest participant is, and reporting the
+  // leader would show a job as nearly finished while a third of it is not.
+  const done = stages.length ? Math.min(...stages.map((s) => s.step)) : 0;
+  // The slowest, not the average. Groups meet at a barrier, so the run advances
+  // at the pace of whoever is behind - measured on this pool, node-a took 2.8 s
+  // a step against node-c's 1.0, and averaging those would promise a finish
+  // time nothing can meet.
+  const timed = stages.filter((s) => s.ms > 0);
+  const msPerStep = timed.length ? Math.max(...timed.map((s) => s.ms)) : 0;
+
+  const left = Math.max(0, target - done);
+  const computeHoursLeft = msPerStep > 0 && target > 0 ? (left * msPerStep) / 3_600_000 : null;
+
+  return {
+    done,
+    target,
+    fraction: target > 0 ? Math.min(1, done / target) : 0,
+    msPerStep,
+    computeHoursLeft,
+    calendarDaysLeft:
+      computeHoursLeft === null ? null : computeHoursLeft / ASSUMED_HOURS_PER_DAY,
+    syncEvery: job.sync?.enabled ? (job.sync.every ?? null) : null,
+    outerStep: job.sync?.outer_step ?? null,
+  };
+}
+
+// ───────────────────────── the rule ─────────────────────────
+
+/** The whole run, end to end.
+ *
+ *  Ticks are outer syncs, so the DiLoCo rhythm is on screen rather than in a
+ *  number. The notch is where the run picked itself up after losing a machine.
+ *  Both are drawn across the unfinished part as well: the rhythm belongs to the
+ *  run, not to the part of it that has already happened. */
+export function RunRule({ job, m }: { job: Job; m: RunMetrics }) {
+  const pct = (n: number) => `${Math.max(0, Math.min(100, (n / (m.target || 1)) * 100))}%`;
+
+  // A tick per outer sync, unless there would be so many that the rule reads as
+  // a solid block - at which point they are noise and are better left out.
+  const ticks: number[] = [];
+  if (m.syncEvery && m.target > 0 && m.target / m.syncEvery <= 120) {
+    for (let s = m.syncEvery; s < m.target; s += m.syncEvery) ticks.push(s);
+  }
+
+  const label =
+    m.target > 0
+      ? `${m.done} of ${m.target} steps` +
+        (ticks.length ? `, syncing every ${m.syncEvery}` : "") +
+        (job.restarts
+          ? `, resumed at step ${job.resume_step} after ${job.restarts} ` +
+            `interruption${job.restarts === 1 ? "" : "s"}`
+          : "")
+      : "not started";
+
+  return (
+    <div className="rule" role="img" aria-label={label}>
+      <div className="rule-fill" style={{ width: pct(m.done) }} />
+      {ticks.map((s) => (
+        <span key={s} className="rule-tick" style={{ left: pct(s) }} />
+      ))}
+      {job.restarts > 0 && job.resume_step >= 0 && (
+        <span
+          className="rule-notch"
+          style={{ left: pct(job.resume_step) }}
+          title={`resumed here after ${job.restarts} interruption(s)`}
+        />
+      )}
+      {m.done > 0 && m.done < m.target && (
+        <span className="rule-head" style={{ left: pct(m.done) }} />
+      )}
+    </div>
+  );
+}
+
+// ───────────────────────── who is in the room ─────────────────────────
+
+export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
+  const byId = new Map((fleet?.workers ?? []).map((w) => [w.node_id, w]));
+  // Everyone the plan expects, plus anyone who has reported - a machine that
+  // contributed and was then replaced still contributed, and dropping it from
+  // the picture is how a run's history quietly becomes only its present.
+  const ids = Array.from(
+    new Set([
+      ...(job.plan?.assignments ?? []).flatMap((g) => g.stages.map((s) => s.node_id)),
+      ...job.progress.stages.map((s) => s.node_id),
+    ]),
+  ).sort();
+
+  if (ids.length === 0) {
+    return (
+      <p className="text-[12.5px] text-[var(--ink-muted)]">
+        Nobody has attached to this run yet.
+      </p>
+    );
+  }
+
+  return (
+    <ul className="presence">
+      {ids.map((id) => {
+        const w: Worker | undefined = byId.get(id);
+        const here = !!w && w.dispatchable;
+        const stage = job.progress.stages.find((s) => s.node_id === id);
+        return (
+          <li
+            key={id}
+            className="presence-cell flex-1 basis-[148px]"
+            data-here={here}
+            style={{ ["--cell-color" as string]: nodeColor(id) }}
+          >
+            <div className="num truncate pl-2 text-[12px] text-[var(--ink)]">{id}</div>
+            <div className="mt-0.5 pl-2 text-[10.5px] leading-tight text-[var(--ink-muted)]">
+              {here
+                ? stage
+                  ? `step ${stage.step}`
+                  : "attached"
+                : w && w.health === "yielded"
+                  // Present, and standing aside: the machine is being used by
+                  // its owner (D18). Saying "away" of a laptop sitting right
+                  // there is the wrong word for the commonest reason a student
+                  // machine stops, and it reads as a fault instead of as the
+                  // guard doing its job.
+                  ? `paused: ${w.yield_reason || "in use"}`
+                  : w
+                    ? `away, seen ${ago(w.seconds_since_heartbeat)}`
+                    : "away"}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+// ───────────────────────── the board ─────────────────────────
+
+function Figure({ value, unit, label }: { value: ReactNode; unit?: string; label: string }) {
+  return (
+    <div>
+      <div className="overline">{label}</div>
+      <div className="mt-1.5 flex items-baseline gap-1.5">
+        <span className="headline text-[var(--ink)]">{value}</span>
+        {unit && <span className="text-[12px] text-[var(--ink-muted)]">{unit}</span>}
+      </div>
+    </div>
+  );
+}
+
+export function RunCard({ job, fleet, delay = 0 }: { job: Job; fleet?: Fleet; delay?: number }) {
+  const m = metrics(job);
+  const s = runState(job);
+  const here = (job.progress.stages ?? []).filter((st) =>
+    (fleet?.workers ?? []).some((w) => w.node_id === st.node_id && w.dispatchable),
+  ).length;
+
+  return (
+    <article className="card rack rise p-5" style={{ animationDelay: `${delay}ms` }}>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          {/* A heading, because a board of runs is a list of sections and
+              somebody navigating by heading should be able to move between
+              them rather than find one h1 and nothing else. */}
+          <h2>
+            <Link
+              href={`/runs/${job.job_id}`}
+              className="focusable display block truncate text-[24px] text-[var(--ink)] hover:text-[var(--signal)]"
+            >
+              {job.model_name}
+            </Link>
+          </h2>
+          <div className="num mt-1 text-[11px] text-[var(--ink-muted)]">{job.job_id}</div>
+        </div>
+        <div className="flex items-center gap-2">
+          {job.mode === "pretrain" && <Chip>from scratch</Chip>}
+          <Chip tone={s.tone}>{s.label}</Chip>
+        </div>
+      </div>
+
+      <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-2)]">{s.says}</p>
+
+      <div className="mt-4">
+        <RunRule job={job} m={m} />
+        <div className="num mt-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-[11px] text-[var(--ink-3)]">
+          <span>
+            {m.target > 0 ? `${m.done} / ${m.target} steps` : "not started"}
+            {m.syncEvery ? ` · sync every ${m.syncEvery}` : ""}
+          </span>
+          <span>
+            {here > 0
+              ? `${here} machine${here === 1 ? "" : "s"} here now`
+              : "nobody here now"}
+          </span>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function RunBoard({ jobs, fleet }: { jobs: Job[]; fleet?: Fleet }) {
+  // Live first, then resting, then everything that has ended. Somebody opening
+  // this wants to know what is happening, not what happened in July.
+  const rank = (j: Job) =>
+    j.state === "running" ? 0
+      : j.state === "hibernating" || j.state === "draining" ? 1
+        : j.state === "planned" || j.state === "queued" || j.state === "admitted" ? 2
+          : 3;
+  const sorted = [...jobs].sort((a, b) => rank(a) - rank(b));
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      {sorted.map((j, i) => (
+        <RunCard key={j.job_id} job={j} fleet={fleet} delay={i * 40} />
+      ))}
+    </div>
+  );
+}
+
+export { Figure };

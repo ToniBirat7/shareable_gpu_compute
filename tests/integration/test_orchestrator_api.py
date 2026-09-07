@@ -218,6 +218,28 @@ async def test_a_job_is_planned_across_the_lab_machines(client):
     assert plan["slowest_boundary_seconds"] is not None
 
 
+async def test_a_job_says_how_long_it_is_meant_to_be(client):
+    """`stages[].steps` carries the same number and only once a trainer has
+    reported it, so a planned job could not say how far it had to go. Anything
+    drawing progress then has no denominator, and a progress display with no
+    denominator either shows nothing or shows itself full."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1, vram=8.0)
+    await mesh(client, ids)
+
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "steps": 137,
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["steps"] == 137
+    # And on the way back out, where a board reads it.
+    job_id = r.json()["job_id"]
+    assert (await client.get(f"/api/v1/jobs/{job_id}")).json()["steps"] == 137
+    assert [j["steps"] for j in (await client.get("/api/v1/jobs")).json()["jobs"]] == [137]
+
+
 async def test_a_job_with_no_lab_machine_online_is_refused(client):
     """D16: volunteers cannot anchor a job."""
     for i in range(4):

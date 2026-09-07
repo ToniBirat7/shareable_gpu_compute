@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 export function Page({
   eyebrow, title, lede, actions, children,
 }: {
-  eyebrow: string; title: ReactNode; lede?: ReactNode;
+  eyebrow: ReactNode; title: ReactNode; lede?: ReactNode;
   actions?: ReactNode; children: ReactNode;
 }) {
   return (
