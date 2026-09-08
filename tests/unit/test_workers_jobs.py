@@ -689,6 +689,32 @@ def test_a_two_group_job_can_be_recovered(tmp_path):
     assert blob and step == 7
 
 
+def test_a_frozen_checkpoint_keeps_one_group_s_moments_and_not_all_of_them(tmp_path):
+    """The weights were filtered to one group and the moments were not.
+
+    Two groups that have both trained hold shards claiming the same layers, so
+    merging all of them raises an overlap - which is caught, logged as
+    "optimiser state incomplete", and resumed from zero moments. It is not
+    incomplete. It is two groups' worth of a thing only one group's worth of
+    which is wanted, and the result is that **every multi-group job on this path
+    threw away the optimiser state Sprint A exists to keep**, while saying
+    something else had gone wrong.
+    """
+    queue, job, shard = two_group_job(tmp_path)
+    for g in (0, 1):
+        for i, layers in ((0, [0, 1]), (1, [2, 3])):
+            node = f"g{g}s{i}"
+            queue.record_adapter(job, node, shard(layers),
+                                 rank=8, alpha=16, targets="q", step=7)
+            queue.record_adapter(job, node, shard(layers), rank=8, alpha=16,
+                                 targets="q", step=7, kind="optimizer")
+
+    assert queue.freeze_checkpoint(job) == 7
+    blob, step = queue.resume_checkpoint(job, kind="optimizer")
+    assert blob, "a multi-group job froze no moments at all"
+    assert step == 7
+
+
 def test_one_group_still_needs_every_stage(tmp_path):
     """The G=1 path is unchanged: there is no other group to fall back to."""
     from daemon.models.adapter import AdapterError

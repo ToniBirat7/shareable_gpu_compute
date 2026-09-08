@@ -1697,6 +1697,7 @@ class JobQueue:
             # One group's, for the same reason the artefact is: the groups
             # diverge, and a resume file merged from all of them is refused.
             by_group = self.groups(job)
+            chosen = 0
             if len(by_group) > 1:
                 chosen, _ = self.assemble_from(job, shards)
                 shards = {n: b for n, b in shards.items() if n in set(by_group[chosen])}
@@ -1714,6 +1715,22 @@ class JobQueue:
         # whole freeze over the optional half would turn a recoverable job into
         # a failed one to protect a head start.
         moments = self.store.adapter_shards(job.job_id, "optimizer")
+        if len(by_group) > 1:
+            # The same one group as the weights, and it was not filtered.
+            # Two groups that have both trained hold moments for the same
+            # layers, so merging all of them raises an overlap - which was
+            # caught and logged as "optimiser state incomplete". It was not
+            # incomplete; it was more than one group's worth of a thing only one
+            # group's worth of which is wanted. Every multi-group job on this
+            # path therefore threw away the optimiser state Sprint A exists to
+            # keep, and said something else had gone wrong while doing it.
+            #
+            # `_freeze_streaming` had this right, which is why it survived: on a
+            # real pool the shards are files and the streamed path runs. This is
+            # the fallback for a job whose shards are still database blobs.
+            moments = {
+                n: b for n, b in moments.items() if n in set(by_group[chosen])
+            }
         if moments:
             try:
                 merged, _ = merge(moments, job.profile.num_layers)
