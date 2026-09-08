@@ -606,6 +606,27 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
     assert got.headers["x-dscp-step"] == "20"
     assert len(got.content) == Path(row["path"]).stat().st_size
 
+    # Sprint E: and a manifest beside it, saying what the file cannot say about
+    # itself. Asserted here rather than in a unit test for the same reason the
+    # rest of this is: what matters is that the *real* freeze writes one.
+    from daemon.models import manifest as mf
+    from daemon.models.merger import read_header
+
+    beside = Path(row["path"]).with_name("resume.manifest.json")
+    assert beside.exists(), "the freeze wrote no manifest"
+    said = mf.read(beside)
+    assert said["step"] == 20
+    assert said["job_id"] == job["job_id"]
+    # It describes the file that was actually written, and is checked against it.
+    entries, _ = read_header(Path(row["path"]))
+    assert mf.disagreements(said, entries) == []
+    # One group's stages, named by node - which the merged file cannot carry.
+    assert said["plan"]["stages"], "the manifest records no plan"
+    assert set(said["tensors"]), "the manifest records no tensors"
+    assert {t["from"] for t in said["tensors"].values()} <= {
+        n for g in groups.values() for n, _ in g
+    }, "provenance is a file name, not the machine that trained it"
+
 
 async def test_polling_an_open_barrier_never_reads_the_weights(client, tmp_path):
     """The number this exists for: 50 MB -> 1.8 GB.

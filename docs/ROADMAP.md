@@ -395,14 +395,40 @@ Also verified in `tests/unit/test_elastic_shrink.py`:
       **Read from this machine's own copy, never fetched**: a Philox offset belongs to the card that
       produced it, so this restores a same-machine resume - a nightly hibernate - and stays quiet
       rather than claiming a cross-machine one is continuous.
-- [ ] A manifest beside the shards: tensor names, global shapes, dtype, the byte range each shard
+- [x] A manifest beside the shards: tensor names, global shapes, dtype, the byte range each shard
       holds, the step, and the plan that wrote it.
-- [ ] Resharding load: any arrangement reconstructible from any other.
+      `daemon/models/manifest.py`, written by `_freeze_streaming` from the table `merge_to` already
+      works out on its way past - building it from anything else would be a second opinion about the
+      file that was just written.
+      It records what the safetensors headers **cannot** say: the step, the plan, and which machine
+      contributed each tensor. The tensor table duplicates the header so a reader need not open a
+      multi-gigabyte file to ask questions about it, and `disagreements()` is there so the
+      duplication is checked rather than trusted.
+      Not written on the in-memory fallback: `adapter.merge` returns bytes and warnings, no table,
+      and that path does not put the merged file on disk at all.
+- [x] Resharding load: any arrangement reconstructible from any other.
+      `manifest.owns` is the whole rule, and `covers()` answers whether a proposed split reads every
+      tensor exactly once - which turns "reconstructible" into something a test can assert rather
+      than something to hope for.
+      **`positional` now lives beside it and the trainer imports it**, so there is one copy of the
+      rule that decides which end owns `model.norm`. Two copies that drifted is how that tensor was
+      lost once already: never unfrozen, never written, loaded from the artefact at its `1.0`
+      initialisation, in a model that loads perfectly and generates.
 
 **Acceptance:** a shard set written at `G=3, P=1` loads at `G=2, P=2`, and a resume writes back
 every tensor it read. **Not** bit-exactness against an uninterrupted run: Spike 8 measured CPU
 against CUDA diverging 144x more than CPU against CPU, and a resumed run lands on different
 hardware by design. State completeness is exact; loss is within D14's calibrated tolerance.
+
+**Held in `tests/unit/test_checkpoint_resharding.py`**, which defends the two ways a split can be
+wrong and still produce a model: a tensor no stage reads is lost at the next writeback *silently*,
+because the file that results is complete for the layers it does have; a tensor two stages read
+ends up in two shards, which `merger.plan` refuses - loudly, which is the better failure.
+The day-two stages' shards are merged back and compared against the day-one tensor set, because a
+split that loads once and cannot be resharded back has not solved this.
+
+**Not yet run on hardware.** The remaining work in this sprint is an acceptance run: hibernate a
+`G=3, P=1` job overnight and wake it into a pool the planner splits `G=2, P=2`.
 
 ---
 

@@ -58,6 +58,7 @@ from daemon.models.boundary import (  # noqa: E402
     run_epilogue,
     run_layers,
 )
+from daemon.models.manifest import positional  # noqa: E402
 from daemon.net.channel import Channel  # noqa: E402
 from daemon.net.wire import harden, job_token, recv_hello, send_hello  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
@@ -480,24 +481,16 @@ def _positional(path: str) -> tuple[bool, bool]:
     end of the run, and a tensor written without being trained is a random
     initialisation presented as an artefact.
 
-    **Exhaustive by construction.** Every parameter outside a decoder block
-    belongs to exactly one end - the embedding side if it is named like one, the
-    head side otherwise. It used to match `lm_head`/`output` positively and
-    return "neither" for anything else, which silently dropped `model.norm`: the
-    final RMSNorm was never unfrozen, never written, and loaded from the merged
-    artefact as its untouched `1.0` initialisation. Found by loading a finished
-    run and reading `load_state_dict`'s missing keys, because nothing else says
-    so - a model with an untrained final norm loads perfectly and generates.
-
-    A sweep-to-the-tail rule cannot drop a tensor an architecture adds. The worst
-    it can do is put an embedding-adjacent one at the wrong end, which the merge
-    still assembles completely; the old rule lost it.
+    **The rule itself lives in `daemon/models/manifest.py`**, because the
+    orchestrator needs it too - a manifest says which stage a tensor belongs to,
+    and a second copy of this rule that drifted would put a tensor in a shard
+    nobody reads. That is not hypothetical for this predicate: it used to match
+    `lm_head`/`output` positively and return "neither" for anything else, which
+    silently dropped `model.norm`. The final RMSNorm was never unfrozen, never
+    written, and loaded from the merged artefact at its untouched `1.0`
+    initialisation - a model that loads perfectly and generates.
     """
-    if ".layers." in path:
-        return False, False
-    if "embed" in path or "wte" in path:
-        return True, False
-    return False, True
+    return positional(path)
 
 
 def unfreeze_stage(

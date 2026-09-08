@@ -48,7 +48,7 @@ from daemon.accounting.credits import (
 )
 from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Lease, LeaseError, Ledger
 from daemon.data.schedule import Schedule, Span
-from daemon.models import diloco
+from daemon.models import diloco, manifest
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.models.merger import MergeError, merge_to
 from daemon.node.workers import WorkerRegistry, WorkerReport
@@ -1670,6 +1670,51 @@ class JobQueue:
         return best
 
     @guarded
+    def _write_manifest(
+        self, job: Job, step: int, when: float, entries: Any, *,
+        chosen: int, optimizer_tensors: int = 0,
+        sources: dict[str, str] | None = None,
+    ) -> None:
+        """Say what the checkpoint just frozen actually is (Sprint E).
+
+        Best effort, and last. A manifest is an index into bytes that are
+        already safely written, so failing to write it costs a reader some
+        convenience and costs the run nothing - while raising here would turn a
+        recoverable job into a failed one over the description of the thing that
+        would have recovered it.
+        """
+        if self.store is None:
+            return
+        out = self.store.scratch(job.job_id, "resume.manifest.json")
+        if out is None:
+            return
+        by_group = self.groups(job)
+        stages = [
+            {
+                "node_id": st.node_id, "group_id": g.group_id,
+                "stage_index": i,
+                "layer_start": st.layer_start, "layer_end": st.layer_end,
+                "holds_embedding": st.holds_embedding, "holds_head": st.holds_head,
+            }
+            for g in (job.plan.groups if job.plan else ())
+            if g.group_id == chosen
+            for i, st in enumerate(g.stages)
+        ]
+        try:
+            manifest.write(out, manifest.build(
+                job_id=job.job_id, step=step, mode=job.mode,
+                num_layers=job.profile.num_layers, entries=entries,
+                groups=by_group, stages=stages,
+                optimizer=job.optimizer, optimizer_tensors=optimizer_tensors,
+                sources=sources, created_at=when,
+            ))
+        except (OSError, ValueError, TypeError) as exc:
+            log.warning(
+                "could not write the checkpoint manifest",
+                job_id=job.job_id, step=step, why=f"{type(exc).__name__}: {exc}",
+            )
+
+    @guarded
     def freeze_checkpoint(self, job: Job, at: float | None = None) -> int:
         """Turn the current shards into one resume file. Does not drop them.
 
@@ -1741,6 +1786,12 @@ class JobQueue:
                 )
             else:
                 self.store.put_resume(job.job_id, merged, step, when, kind="optimizer")
+        # No manifest on this path, deliberately. `adapter.merge` returns bytes
+        # and warnings; the table a manifest is built from is what
+        # `merger.merge_to` works out on its way past, and re-deriving it here
+        # would be a second opinion about a file this path does not even write
+        # to disk. This is the fallback for a job whose shards are still
+        # database blobs - a real pool takes the streamed route.
         return step
 
     @guarded
@@ -1778,7 +1829,9 @@ class JobQueue:
             return None
 
         try:
-            merge_to({n: paths[n] for n in wanted}, out, job.profile.num_layers)
+            entries, _ = merge_to(
+                {n: paths[n] for n in wanted}, out, job.profile.num_layers
+            )
         except (MergeError, OSError) as exc:
             # Incomplete or overlapping. Not a checkpoint, and pretending it is
             # would resume some layers from a point they never reached.
@@ -1786,6 +1839,7 @@ class JobQueue:
             return -1
         self.store.put_resume(job.job_id, b"", step, when, path=str(out))
 
+        moment_count = 0
         moment_paths = {
             n: Path(p)
             for n, p in self.store.adapter_paths(job.job_id, "optimizer").items()
@@ -1794,7 +1848,7 @@ class JobQueue:
             m_out = self.store.scratch(job.job_id, "resume.optim.safetensors")
             if m_out is not None:
                 try:
-                    merge_to(
+                    m_entries, _ = merge_to(
                         {n: moment_paths[n] for n in wanted}, m_out,
                         job.profile.num_layers,
                     )
@@ -1808,6 +1862,20 @@ class JobQueue:
                         job.job_id, b"", step, when, kind="optimizer",
                         path=str(m_out),
                     )
+                    moment_count = len(m_entries)
+        # Last, and from the table `merge_to` already worked out on its way past.
+        # Building it from anything else would be a second opinion about the
+        # file that was just written.
+        chosen = 0
+        if len(by_group) > 1:
+            chosen = next(
+                (g for g, nodes in by_group.items() if set(nodes) == wanted), 0
+            )
+        self._write_manifest(
+            job, step, when, entries, chosen=chosen,
+            optimizer_tensors=moment_count,
+            sources={paths[n].name: n for n in wanted},
+        )
         return step
 
     @guarded
