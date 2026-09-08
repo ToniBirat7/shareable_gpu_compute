@@ -38,6 +38,12 @@ signal-hook = { version = "0.3", default-features = false }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.10"
 hex = "0.4"
+# D24. The device's own keypair needs entropy the release verifier never did,
+# and blake2b so `device_id` and the hardware fingerprint are the same numbers
+# the orchestrator computes - `daemon/models/identity.py` defines both, and two
+# implementations that disagreed would be two devices for one laptop.
+getrandom = "0.2"
+blake2 = { version = "0.10", default-features = false }
 
 [profile.release]
 opt-level = "z"

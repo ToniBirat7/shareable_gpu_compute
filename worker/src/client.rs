@@ -52,6 +52,34 @@ struct RegisterBody<'a> {
     host: String,
     port: u16,
     compute_capability: String,
+    /// D24. Which enrolled device this worker is. Empty for a pool that has not
+    /// enrolled a key, which the orchestrator treats exactly as it always did -
+    /// that is what makes turning identity on unable to break a running
+    /// deployment.
+    device_id: String,
+}
+
+/// D24. A public key and what this machine says about itself.
+///
+/// The **fingerprint is hashed here rather than sent as its parts**. It is a
+/// stable cross-context identifier for somebody's personal machine, and the
+/// orchestrator has no use for the raw `machine_id` and chassis UUID that go
+/// into it - only for whether two records are probably one laptop.
+#[derive(Serialize)]
+struct EnrolBody<'a> {
+    public_key: &'a str,
+    fingerprint: &'a str,
+    node_id: &'a str,
+    tier: u8,
+    gpu_name: String,
+    vram_total_mb: u64,
+}
+
+#[derive(Deserialize)]
+pub struct Enrolled {
+    pub device_id: String,
+    #[serde(default)]
+    pub new: bool,
 }
 
 /// A batch of the trainer's own JSON lines, passed straight through.
@@ -335,13 +363,16 @@ pub struct HostFacts {
     pub vram_total_gb: f64,
     pub compute_capability: String,
     pub runtime: String,
+    /// D24. Part of the hardware fingerprint, and the one component of it that
+    /// survives a reinstall of the operating system.
+    pub gpu_uuid: String,
 }
 
 pub fn probe_host() -> HostFacts {
     let mut facts = HostFacts::default();
     if let Ok(out) = Command::new("nvidia-smi")
         .args([
-            "--query-gpu=name,memory.free,memory.total,compute_cap",
+            "--query-gpu=name,memory.free,memory.total,compute_cap,uuid",
             "--format=csv,noheader,nounits",
         ])
         .output()
@@ -358,6 +389,10 @@ pub fn probe_host() -> HostFacts {
                     // "8.6" becomes "sm_86", which is how everything else names it.
                     facts.compute_capability =
                         format!("sm_{}", f[3].replace('.', ""));
+                    // Absent on an older driver, which is the empty string
+                    // rather than a guess: a fingerprint that varied with the
+                    // driver version would identify a driver, not a laptop.
+                    facts.gpu_uuid = f.get(4).map(|s| s.to_string()).unwrap_or_default();
                 }
             }
         }
@@ -482,6 +517,9 @@ pub struct Client {
     tier: u8,
     data_port: u16,
     http: reqwest::blocking::Client,
+    /// D24. Set once the key has been enrolled, and sent with every
+    /// registration so a session belongs to this laptop rather than to a label.
+    device_id: String,
 }
 
 /// How long to wait for the orchestrator to acknowledge a goodbye.
@@ -527,7 +565,122 @@ impl Client {
             tier,
             data_port,
             http,
+            device_id: String::new(),
         })
+    }
+
+    /// D24. Present this machine's public key and take the name it hashes to.
+    ///
+    /// Called once, before the first registration. Best effort on purpose: an
+    /// orchestrator too old to have the route, or a pool that has not turned
+    /// identity on, leaves `device_id` empty and everything downstream behaves
+    /// exactly as it did - which is what makes this safe to ship to a fleet
+    /// that is already running.
+    ///
+    /// The enrolment secret, like registration, because it buys the same thing:
+    /// the right to be known.
+    pub fn enrol_device(
+        &mut self,
+        public_key: &str,
+        fingerprint: &str,
+        gpu_name: String,
+        vram_total_mb: u64,
+    ) -> Result<Enrolled, String> {
+        let body = EnrolBody {
+            public_key,
+            fingerprint,
+            node_id: &self.node_id,
+            tier: self.tier,
+            gpu_name,
+            vram_total_mb,
+        };
+        let mut rb = self.http.post(self.url("/devices/enrol")).json(&body);
+        let secret = enrolment_secret();
+        if !secret.is_empty() {
+            rb = rb.bearer_auth(secret);
+        }
+        let resp = rb.send().map_err(|e| format!("enrol failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("enrol refused with {}", resp.status()));
+        }
+        let got: Enrolled = resp
+            .json()
+            .map_err(|e| format!("enrol reply is not JSON: {e}"))?;
+        self.device_id = got.device_id.clone();
+        Ok(got)
+    }
+
+    /// D24. Prove the key this machine already holds, and take a token for it.
+    ///
+    /// **This is what makes a laptop that wakes on a different subnet still
+    /// itself.** Registration mints a token from the enrolment secret, so a
+    /// worker that restarted was a machine nobody had seen before; a signature
+    /// over a nonce says which machine, and says it without the shared secret
+    /// having to be on the laptop at all.
+    ///
+    /// Returns the `node_id` the orchestrator has on file, which may not be the
+    /// one this process was started with - the device is what is durable and
+    /// the label is not.
+    pub fn resume_device(
+        &mut self,
+        device_id: &str,
+        sign: impl FnOnce(&[u8]) -> String,
+    ) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct ChallengeBody<'a> {
+            device_id: &'a str,
+        }
+        #[derive(Deserialize)]
+        struct ChallengeReply {
+            nonce: String,
+        }
+        #[derive(Serialize)]
+        struct ResumeBody<'a> {
+            device_id: &'a str,
+            nonce: &'a str,
+            signature: &'a str,
+        }
+        #[derive(Deserialize)]
+        struct ResumeReply {
+            #[serde(default)]
+            node_id: String,
+            #[serde(default)]
+            token: String,
+        }
+
+        let ch: ChallengeReply = self
+            .http
+            .post(self.url("/devices/challenge"))
+            .json(&ChallengeBody { device_id })
+            .send()
+            .map_err(|e| format!("challenge failed: {e}"))?
+            .json()
+            .map_err(|e| format!("challenge reply is not JSON: {e}"))?;
+
+        let signature = sign(&crate::identity::resume_message(&ch.nonce, device_id));
+        let resp = self
+            .http
+            .post(self.url("/devices/resume"))
+            .json(&ResumeBody {
+                device_id,
+                nonce: &ch.nonce,
+                signature: &signature,
+            })
+            .send()
+            .map_err(|e| format!("resume failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("resume refused with {}", resp.status()));
+        }
+        let got: ResumeReply = resp
+            .json()
+            .map_err(|e| format!("resume reply is not JSON: {e}"))?;
+        if !got.token.is_empty() {
+            if let Ok(mut slot) = TOKEN.write() {
+                *slot = got.token.clone();
+            }
+        }
+        self.device_id = device_id.to_string();
+        Ok(got.node_id)
     }
 
     /// Attach whatever credential this request should carry.
@@ -565,6 +718,7 @@ impl Client {
             host: local_address_towards(&self.base),
             port: self.data_port,
             compute_capability: facts.compute_capability,
+            device_id: self.device_id.clone(),
         };
         // Deliberately not `authed`: registration is the one route the
         // enrolment secret opens, and a stale token from a previous

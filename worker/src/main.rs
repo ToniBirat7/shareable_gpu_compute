@@ -24,6 +24,7 @@ mod log;
 
 mod client;
 mod guard;
+mod identity;
 mod release;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1185,7 +1186,49 @@ fn agent() -> Result<(), String> {
     println!("  reachable at     : {}", client::local_address_towards(&base));
 
     watch_for_shutdown();
-    let c = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+    let mut c = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+
+    // D24. The key first, then registration, because the registration carries
+    // the `device_id` and a session that opens without one belongs to a label
+    // rather than to this laptop.
+    //
+    // **Best effort, and it has to be.** An orchestrator too old for the route,
+    // or a pool that has not turned identity on, leaves this empty and
+    // everything downstream behaves exactly as it did. A worker that refused to
+    // start because it could not enrol would be a worker that stops a running
+    // fleet on upgrade, which is the opposite of what device identity is for.
+    match identity::Identity::load_or_create(&home()) {
+        Ok(me) => {
+            // Resume first, enrol second. A machine that has been here before
+            // proves its key rather than presenting the pool's shared secret,
+            // which is the difference between "this laptop is back" and "some
+            // machine that knows the password has appeared". Enrolment is the
+            // fallback, and on first run it is the only path.
+            let signer = |msg: &[u8]| me.sign_hex(msg);
+            match c.resume_device(&me.device_id, signer) {
+                Ok(_) => println!("  device           : {} (resumed)", me.device_id),
+                Err(_) => {
+                    let hw = identity::probe_hardware(facts.gpu_uuid.clone());
+                    let print = identity::fingerprint(&hw);
+                    match c.enrol_device(
+                        &me.public_key_hex(),
+                        &print,
+                        facts.gpu_name.clone(),
+                        (facts.vram_total_gb * 1000.0) as u64,
+                    ) {
+                        Ok(got) => println!(
+                            "  device           : {} ({})",
+                            got.device_id,
+                            if got.new { "enrolled" } else { "known" },
+                        ),
+                        Err(why) => println!("  device           : not enrolled ({why})"),
+                    }
+                }
+            }
+        }
+        Err(why) => println!("  device           : no key ({why})"),
+    }
+
     c.register()?;
     println!("  registered");
 

@@ -464,16 +464,46 @@ duration and neither half of it can expire once the room is gone. See `reference
 
 *Phase 7. `design/PARTICIPANT_SERVICE.md` is the spec.*
 
-- [ ] Ed25519 keypair on the device, private half in the OS keystore. **The key is the identity**;
-      the hardware fingerprint is metadata bound to it, because anything a worker computes, a
-      worker can forge.
-- [ ] The canonical fingerprint block, and O5's stability measurement across a reboot, a driver
-      update and a dock change.
-- [ ] Challenge-response resume, so a laptop waking on a different subnet is still itself.
-- [ ] The pairing code (`GPU-7X2K`): the thing that makes device identity usable by a student.
-- [ ] `devices`, `sessions`, `session_jobs`, `pairings`; `device_id` on `credit_entries`.
-- [ ] The ten new routes, all additive. `GET /workers` does not change shape.
+- [x] Ed25519 keypair on the device. **The key is the identity**; the hardware fingerprint is
+      metadata bound to it, because anything a worker computes, a worker can forge.
+      `worker/src/identity.rs` generates it on first run and `daemon/models/identity.py` derives
+      `device_id = blake2b(public_key)` from it - derived, not assigned, so two orchestrators reach
+      the same answer and a device can say who it is before anybody has heard of it.
+      **The private half is a file with mode 0600, and that is not the OS keystore this asks for.**
+      A keystore means gnome-keyring, DPAPI and the macOS Keychain, three platform integrations;
+      until they exist the code says so rather than implying a protection it does not have.
+- [x] The canonical fingerprint block, written out in full on both sides.
+      Two implementations that disagreed would be two devices for one laptop, so the block *and the
+      digests* are pinned on each side - text alone is not enough, since a blake2b differing in
+      digest size would pass a text comparison and still split a laptop in two.
+      **O5's stability measurement across a reboot, a driver update and a dock change is not done**
+      and is the open half of this item.
+- [x] Challenge-response resume, so a laptop waking on a different subnet is still itself.
+      The worker resumes first and enrols second: a machine that has been here before proves its
+      key rather than presenting the pool's shared secret, which is the difference between "this
+      laptop is back" and "some machine that knows the password has appeared".
+- [x] The pairing code (`GPU-7X2K`): the thing that makes device identity usable by a student.
+      **The four characters are not the protection.** 32^4 is about a million, which is nothing to
+      a machine; single use, a five-minute TTL and the rate limit are, which makes the rate limit
+      load-bearing rather than a nicety.
+- [x] `devices`, `session_jobs`, `pairings`; `device_id` on `sessions` and on `credit_entries`.
+      Both new columns are nullable: "predates device identity" and "belongs to no device" are the
+      same fact, and an empty string would make them look like a device called "".
+      Credit is attributed from the session that was open **when the work happened**, not from
+      whatever holds that `node_id` at settlement - which can be hours later, after the machine
+      went home.
+- [x] The ten new routes, all additive. `GET /workers` does not change shape.
+      What the tests defend is mostly what a caller who does not hold the key cannot do: enrol as
+      somebody else, resume as them, replay a nonce (spent whether or not the signature checks out,
+      or single use is only single *success*), replay a signature made for another device, guess a
+      code forty times running, or have a session credited to a device they do not hold.
 - [ ] `GET /events`, server-sent, replacing polling for live state.
+
+**Not accepted on hardware yet**, and one limit is worth naming before it is: the device-to-session
+binding stops the naive claim and nothing stronger, because anyone holding the enrolment secret can
+still register under another node's label. That is the pre-existing fact that `node_id` is not a
+credential and is the whole reason this layer exists; a device that wants the strong guarantee
+proves its key at `/devices/resume`.
 
 ---
 
