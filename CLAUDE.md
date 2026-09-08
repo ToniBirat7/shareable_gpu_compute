@@ -276,6 +276,26 @@ weights in memory, which is one model.
 - **Do not condemn a machine while an outer step is in flight.** `sync_open` covers the barrier;
   `_at_a_sync_boundary` covers the averaging and the fetch after it closes.
 
+## What shrink cost, and what now guards it (2026-09-08)
+
+- **The barrier's deadline was only evaluated by an upload**, and the group that has not uploaded
+  is the one that left. An open outer step is also what forbids condemning a quiet machine, so the
+  two rules wedged each other and `G` could never drop. The symptom was not a stall: each trainer
+  hit its own 600 s `--sync-timeout` and carried on with its own weights, so **the run kept
+  stepping and had quietly stopped being data-parallel**. `close_stalled_sync` fires from
+  `download_sync` - the waiting stages are the ones that want the answer, and `Dispatcher.tick` is
+  `@guarded`, so the dispatcher can never be the one to average.
+- **Closing an outer step is a compare-and-set.** Two callers can both pass the "this can close"
+  test and both average, which `accept_sync` called harmless and was, until `_outer_step_closed`
+  gained a miss count, a lease renewal and group admission. Measured at 2m25s apart on one disk.
+  **`drift` of exactly 0.0 on a step that is not the first is the signature of a duplicate close.**
+- **Pay a machine before you delete the rows it is paid from.** `meter` reads
+  `job.progress.stages` and `job.plan`; `drop_group` and `replan_group` clear both, so a departing
+  machine was not paid zero, it was absent from the ledger. `settle_departed` is the call, and it
+  goes before the deletion.
+- **Two trainers on one machine share a corpus cache key**, so they shared `.partial` too and the
+  first rename killed the others. `.partial-<pid>`, like `provision`'s `.staging-<pid>`.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

@@ -471,3 +471,75 @@ clock resumes once every stage has connected.
 
 **Reading the difference matters**: `losses` surviving a stage-row reset is what tells you a job
 that looks like it never started actually ran to completion.
+
+---
+
+## Two rules that are each right and together wedge a run (2026-09-08)
+
+Found by Sprint D's acceptance run, not by a test, and each of these cost a live run.
+
+### A barrier nobody will arrive at never closes
+
+**The barrier's deadline was only ever evaluated by an upload.**
+The group that has not uploaded is the one that left, so after the last arrival nothing looked at
+that deadline again.
+And an *open outer step is precisely what forbids condemning a quiet machine* - the rule that
+exists because averaging takes minutes and every heartbeat stalls through it.
+
+So the step stayed open, which kept the departed machine from being condemned, which kept it from
+being excused, which kept the step open.
+Sprint D's whole excuse path was unreachable for the case it was written for.
+
+The symptom was not a stall.
+The dispatcher logged `not condemning a machine while the outer step is open` every ten seconds for
+eleven minutes, and then each surviving trainer hit its own 600 s `--sync-timeout` and reported
+`sync 2 never closed; the trainer will carry on with this group's own weights`.
+**The run kept producing steps and had silently stopped being data-parallel** - the same failure as
+`sync.enabled: true` with nothing wired, and the third time this codebase has found it.
+
+`close_stalled_sync` fires from `download_sync`, because the stages still waiting are the ones that
+want the answer and theirs is the only request arriving while nothing else happens.
+Not from the dispatcher: `Dispatcher.tick` is `@guarded`, and averaging must never run under that
+lock, which is why `accept_sync` is module level in the first place.
+
+### One boundary could be closed twice
+
+The averaging runs with no lock held, so **two callers can both pass the "this step can close" test
+and both compute it**.
+`accept_sync` documented that race as harmless and it was: same inputs, a pure function, one row
+written either way.
+
+**Sprint D made it expensive** by putting three non-idempotent things inside the commit: a group's
+consecutive-miss count, the lease renewal that completes an outgoing span and issues a fresh one,
+and the one-group-per-boundary admission.
+Measured: both survivors closed outer step 2, committing **2m25s apart** because they contended for
+one laptop disk.
+The second close carried `drift=0.0` - it averaged the shards against the weights the first had
+just written - counted one missed boundary as two, and moved both leases over forty positions
+neither group had read.
+
+The commit is a compare-and-set now, and `@guarded` is what makes it one: the check and the write
+are the same lock acquisition.
+**A `drift` of exactly `0.0` on a step that is not the first is the signature of a duplicate close.**
+
+### A machine that leaves a running job is never paid
+
+`meter` reads a stage's step count out of `job.progress.stages` and its layer range out of
+`job.plan`, and `settle` runs once, at the end.
+Both places a machine leaves a running job - `drop_group` and `replan_group` - delete both first.
+So a departing machine is not paid zero; **it is not metered at all**, and the ledger holds no
+record it was in the job.
+
+This is `_reject`'s defect at a second site, and elastic shrink turns it from rare into ordinary,
+because a departure now removes a stage instead of restarting the whole job.
+`settle_departed` pays against the rows before they go.
+
+### Two trainers on one machine race on the corpus cache
+
+The cache key is a hash of (spec, tokeniser identity, vocab, width), so two trainers building the
+same corpus agree on the file name - which is the point of the key.
+They agreed on `<key>.bin.partial` too, so the first to finish renamed it out from under the
+others, which died on `os.replace` naming a file they had been writing a moment earlier.
+Not hypothetical: a machine running several `DSCP_HOME`s against one GPU is how this pool is
+tested, and two of three stages died that way inside thirty seconds.
+`.partial-<pid>`, the same answer `provision` already uses for `.staging-<pid>`.

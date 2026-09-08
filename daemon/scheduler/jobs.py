@@ -2845,7 +2845,7 @@ class JobQueue:
             "accepted": True, "outer_step": outer_step + 1, "closed": True,
             "groups": sorted(complete),
             "dropped_groups": sorted(set(by_group) - set(complete)),
-            "drift": drift, "admitted_groups": [],
+            "drift": drift, "admitted_groups": [], "already_closed": True,
         }
 
     @guarded
@@ -3399,6 +3399,11 @@ def close_stalled_sync(
     answer = _finish_outer_step(queue, job, outer_step, now)
     if answer is None or not answer.get("closed"):
         return None
+    if answer.get("already_closed"):
+        # Somebody else's arithmetic won. Saying "closed an outer step" here
+        # would put two of these in the log for one boundary, which is the exact
+        # shape of the defect this line exists to make visible.
+        return answer
     log.warning(
         "closed an outer step over whoever arrived: its deadline passed and "
         "nothing further was uploaded",

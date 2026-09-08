@@ -327,14 +327,34 @@ project's defects. It is logged when it changes now, and that is how the clock b
 - [x] Drop a group only after it misses `N` consecutive outer steps.
 - [x] Its outstanding lease returns to the ledger and is re-issued before the cursor advances.
 
-**Acceptance:** kill one worker of three mid-interval. The run continues, `G` drops to 2, and no
-surviving stage restarts. Verified in `tests/unit/test_elastic_shrink.py`:
+**Acceptance:** kill one worker of three mid-interval.
+The run continues, `G` drops to 2, and no surviving stage restarts.
+
+**Accepted on hardware 2026-09-08**, three workers sharing one RTX 3060 through separate
+`DSCP_HOME`s, SmolLM2-135M pre-training at `sync_every: 20`.
+node-a3's supervisor was `SIGKILL`ed at step 59, mid-interval.
+The barrier closed over groups 0 and 1 at its deadline, group 2 took one miss, missed the next
+boundary too, and was dropped: `remaining_groups=2`, `restarts: 0`, both survivors at step 79 and
+still training through all of it.
+Its lease `[140, 160)` went back to `Ledger.free` and was re-issued to group 0 before the cursor
+moved, and it was paid 0.006525 credits for the 40 microbatches it had run.
+
+**Three defects had to be fixed before any of that could happen, and none were visible to a unit
+test.** They are in `docs/reference/GOTCHAS.md`; in short: a barrier nobody would arrive at never
+closed, so a group could never leave and the trainers quietly gave up on DiLoCo after 600 s; one
+boundary could be closed twice, which double-counted a group's misses and advanced the leases over
+positions nobody had read; and a machine that left a running job was never paid, because the rows
+`meter` pays from are the rows `drop_group` deletes.
+
+Also verified in `tests/unit/test_elastic_shrink.py`:
 - Mid-interval silence excuses the departed node's group via `_recover_groups` with zero restarts.
 - Outstanding lease is returned whole to `Ledger.free` immediately (D25).
 - Outer sync barrier closes immediately over ready surviving groups without waiting for excused nodes.
 - Surviving completed groups are re-issued the freed spans at sync renewal before the cursor advances.
 - Dropping after `N` consecutive misses (default `N=2` or configurable `max_missed_syncs=1`) decrements `G` cleanly.
 - Single survivor shrinking to `G=1` continues training and outer-syncing cleanly alone.
+- A barrier whose straggler is gone closes on its own, and only once however many callers race for it.
+- A dropped machine, and a replaced one, are both paid before their stage rows are deleted.
 
 ---
 
