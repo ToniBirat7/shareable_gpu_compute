@@ -1953,3 +1953,81 @@ def test_the_streaming_loader_is_skipped_for_a_from_scratch_run(monkeypatch, tmp
     monkeypatch.setattr("daemon.models.cache.touch", lambda *a, **k: None)
     trainer.load_stage(tmp_path, torch.device("cpu"), 0, 4, "bfloat16", init="random")
     assert not called, "the streaming loader read a checkpoint for a scratch run"
+
+
+# ───────────────────────── the generators ─────────────────────────
+
+
+def test_the_generators_round_trip_and_continue_the_sequence():
+    """A resume runs `manual_seed(SEED)` and starts the sequence again.
+
+    With dropout on, that re-uses the masks the run already used at step 0 -
+    worse than an arbitrary continuation, because it correlates the noise across
+    exactly the boundaries a hibernating job has most of.
+    """
+    import json as _json
+    import random as _random
+
+    torch.manual_seed(1234)
+    _random.seed(1234)
+    for _ in range(3):
+        torch.rand(4)
+        _random.random()
+
+    saved = trainer.rng_state()
+    want_torch = torch.rand(4)
+    want_python = _random.random()
+
+    # Somebody else's run, in the same process.
+    torch.manual_seed(99)
+    _random.seed(99)
+    torch.rand(64)
+    _random.random()
+
+    # Through JSON, because that is how it reaches a resume.
+    back = trainer.restore_rng(_json.loads(_json.dumps(saved)))
+    assert "torch_cpu" in back and "python" in back
+    assert torch.equal(torch.rand(4), want_torch)
+    assert _random.random() == want_python
+
+
+def test_a_cuda_state_with_nowhere_to_go_does_not_cost_the_rest():
+    """A resume onto different hardware is the ordinary case here, not the
+    exception. Refusing the whole restore over a `cuda` entry that belongs to
+    cards this machine has not got would throw away the CPU state that is
+    perfectly usable - and restoring the first n of them would be worse, because
+    a Philox offset belongs to the device that produced it."""
+    torch.manual_seed(7)
+    saved = trainer.rng_state()
+    want = torch.rand(4)
+    saved["cuda"] = ["AAAA", "BBBB", "CCCC"]     # three cards nobody here has
+
+    torch.manual_seed(99)
+    back = trainer.restore_rng(saved)
+    assert "torch_cpu" in back
+    assert "cuda" not in back
+    assert torch.equal(torch.rand(4), want)
+
+
+def test_a_checkpoint_writes_its_generators_beside_the_shard(tmp_path, model):
+    """And an ordinary save does not: the file exists to be resumed from, and
+    one write per step is a write per step for nothing."""
+    import json as _json
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(
+        adapter_out=str(tmp_path / "stage0.safetensors"),
+        job_id="j", stage_idx=0, mode="lora", model_dir="m",
+        lora_rank=4, lora_alpha=8, lora_target_names=[],
+        layer_start=0, layer_end=1,
+    )
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    trainer._write_adapter(model, args, step=20, checkpoint=True)
+    rng = tmp_path / "stage0.rng.json"
+    assert rng.exists()
+    held = _json.loads(rng.read_text())
+    assert held["torch_cpu"] and held["python"]
+
+    rng.unlink()
+    trainer._write_adapter(model, args, step=21, checkpoint=False)
+    assert not rng.exists()

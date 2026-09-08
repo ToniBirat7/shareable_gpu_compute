@@ -36,6 +36,7 @@ import contextlib
 import json
 import math
 import os
+import random
 import signal
 import socket
 import sys
@@ -1594,6 +1595,111 @@ def _optimizer_path(args: Any) -> Path:
     return out.with_name(out.stem + ".optim" + out.suffix)
 
 
+def _rng_path(args: Any) -> Path:
+    """Beside the adapter too, and deliberately not inside it.
+
+    JSON rather than safetensors: these are opaque byte blobs and one small
+    Python tuple, and a reader with no torch should still be able to see what a
+    checkpoint carries.
+    """
+    return Path(args.adapter_out).with_suffix(".rng.json")
+
+
+def rng_state() -> dict[str, Any]:
+    """Every generator this process draws from, as bytes that survive JSON.
+
+    **Not the seed - the state.** A resume runs `torch.manual_seed(SEED)` and
+    starts the sequence again from the beginning, so with dropout on, every
+    resume re-uses the masks the run already used at step 0. That is worse than
+    an arbitrary continuation: it correlates the noise across exactly the
+    boundaries a hibernating job has most of.
+
+    Today `--lora-dropout` defaults to 0 and the data order is a pure function
+    of `(count, seed, epoch)` rather than of a generator, so on a default run
+    there is little in here that moves. That is a reason to write it down while
+    it is cheap, not a reason to skip it: the cost of not having it is only ever
+    discovered by the run that needed it.
+    """
+    import base64
+
+    out: dict[str, Any] = {
+        "torch_cpu": base64.b64encode(
+            torch.get_rng_state().numpy().tobytes()
+        ).decode("ascii"),
+        "python": None,
+        "cuda": [],
+    }
+    out["python"] = json.dumps(random.getstate())
+    if torch.cuda.is_available():
+        out["cuda"] = [
+            base64.b64encode(state.numpy().tobytes()).decode("ascii")
+            for state in torch.cuda.get_rng_state_all()
+        ]
+    try:
+        import numpy as np
+    except ImportError:
+        return out
+    py_state = np.random.get_state()
+    out["numpy"] = [
+        py_state[0],
+        base64.b64encode(py_state[1].tobytes()).decode("ascii"),
+        int(py_state[2]), int(py_state[3]), float(py_state[4]),
+    ]
+    return out
+
+
+def restore_rng(state: dict[str, Any]) -> list[str]:
+    """Put every generator back. Returns which ones were restored.
+
+    Each generator is restored on its own, because they fail independently: a
+    checkpoint written on a CUDA box and resumed on a CPU one has a `cuda` entry
+    with nowhere to go, and refusing the whole restore over it would throw away
+    the CPU state that *is* usable. A resume onto different hardware is the
+    ordinary case here, not the exception.
+    """
+    import base64
+
+    done: list[str] = []
+    blob = state.get("torch_cpu")
+    if blob:
+        raw = base64.b64decode(blob)
+        torch.set_rng_state(torch.tensor(list(raw), dtype=torch.uint8))
+        done.append("torch_cpu")
+    if state.get("python"):
+        py = json.loads(state["python"])
+        # JSON has no tuples, and `random.setstate` wants one, two deep.
+        random.setstate((py[0], tuple(py[1]), py[2]))
+        done.append("python")
+    cuda = state.get("cuda") or []
+    if cuda and torch.cuda.is_available():
+        want = torch.cuda.device_count()
+        if len(cuda) == want:
+            torch.cuda.set_rng_state_all([
+                torch.tensor(list(base64.b64decode(b)), dtype=torch.uint8)
+                for b in cuda
+            ])
+            done.append("cuda")
+        else:
+            # A different number of cards is not an error and not something to
+            # paper over by restoring the first n: the Philox offsets belong to
+            # devices that are not these ones.
+            note(f"  checkpoint holds {len(cuda)} CUDA generator(s) and this "
+                 f"machine has {want}; CUDA randomness restarts from the seed")
+    got = state.get("numpy")
+    if got:
+        try:
+            import numpy as np
+        except ImportError:
+            return done
+        np.random.set_state((
+            got[0],
+            np.frombuffer(base64.b64decode(got[1]), dtype=np.uint32),
+            got[2], got[3], got[4],
+        ))
+        done.append("numpy")
+    return done
+
+
 def _write_adapter(
     model: Any, args: Any, *, step: int, checkpoint: bool, opt: Any = None
 ) -> None:
@@ -1632,12 +1738,22 @@ def _write_adapter(
                 moments, opt_bytes = save_optimizer(model, opt, _optimizer_path(args))
             except Exception as exc:  # noqa: BLE001 - the weights are already safe
                 opt_error = f"{type(exc).__name__}: {exc}"
+        # Its own guard again, and last, for the same reason the moments have
+        # one: losing the generators costs a resume its stochastic continuity
+        # and nothing else, while a raise here would cost the shard that was
+        # already written and the moments beside it.
+        rng_error = ""
+        if checkpoint:
+            try:
+                _rng_path(args).write_text(json.dumps(rng_state()))
+            except Exception as exc:  # noqa: BLE001 - the shard is already safe
+                rng_error = f"{type(exc).__name__}: {exc}"
         emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
              path=str(args.adapter_out), tensors=count, bytes=size,
              rank=args.lora_rank, alpha=args.lora_alpha, targets=args.lora_target_names,
              layers=[args.layer_start, args.layer_end],
              optimizer_tensors=moments, optimizer_bytes=opt_bytes,
-             optimizer_error=opt_error,
+             optimizer_error=opt_error, rng_error=rng_error,
              step=step, checkpoint=checkpoint)
     except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
         emit(event="adapter_failed", job_id=args.job_id, stage=args.stage_idx,
@@ -2121,6 +2237,23 @@ def train(args, device: torch.device) -> int:
         note(f"resumed Adam moments for {n} adapter tensors from {args.optimizer_in}")
     elif args.optimizer_in:
         note(f"no optimiser state at {args.optimizer_in}; Adam restarts from zero")
+
+    # The generators, from this machine's own copy beside its shard. Not fetched
+    # from the orchestrator like the moments are: a Philox offset belongs to the
+    # card that produced it, and there is nothing sound to do with one that came
+    # off a different machine. So this restores a resume **on the same machine**
+    # - which is what a nightly hibernate is - and stays quiet otherwise, rather
+    # than pretending a cross-machine resume is continuous when it cannot be.
+    if args.start_step > 0 and args.adapter_out:
+        path = _rng_path(args)
+        if path.exists():
+            try:
+                back = restore_rng(json.loads(path.read_text()))
+            except Exception as exc:  # noqa: BLE001 - a worse resume, not a failed one
+                note(f"  could not restore randomness from {path.name}: "
+                     f"{type(exc).__name__}: {exc}")
+            else:
+                note(f"  restored randomness: {', '.join(back) or 'nothing usable'}")
     lr_at = lr_schedule(
         args.lr, args.steps, args.warmup_steps, args.min_lr_ratio,
         kind=args.lr_schedule, decay_steps=args.decay_steps,
