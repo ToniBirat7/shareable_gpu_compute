@@ -362,18 +362,39 @@ Also verified in `tests/unit/test_elastic_shrink.py`:
 
 *Phase 5. Expanded after the outside review named a gap we had not.*
 
-- [ ] Persist the bitsandbytes state **quantised** - `state1`, `state2`, per-block `absmax`, the
+- [x] Persist the bitsandbytes state **quantised** - `state1`, `state2`, per-block `absmax`, the
       `qmap` codebook, `step` - rather than dequantising to fp32 and requantising on load, which
-      accumulates drift across a week of nightly resumes. (Sprint A makes it save at all; this makes
-      it save without degrading.)
-- [ ] Key optimiser state by **canonical parameter path**, not by position in a parameter list. A
+      accumulates drift across a week of nightly resumes.
+      **Delivered by Sprint A**, which had to solve it to save anything at all: `save_optimizer`
+      writes every tensor in the entry at its own dtype, so an 8-bit buffer stays 8 bits, and
+      `load_optimizer` moves it between devices without casting - casting to the parameter's dtype
+      is right for Adam's moments and destroys a quantised buffer.
+      The step is a scalar in the metadata **with its Python type kept**, because bitsandbytes'
+      kernel declares `int step` and refuses a float that `torch.optim.AdamW` accepts.
+- [x] Key optimiser state by **canonical parameter path**, not by position in a parameter list. A
       checkpoint addressed by position cannot be reloaded onto a different stage split, which is
       exactly what a device returning to a different role needs.
-- [ ] **Warmup-Stable-Decay instead of cosine.** `lr_schedule` decays over `args.steps`, and under
+      **Delivered by Sprint A.** `_optimizer_entries` keys by `model.named_parameters()` name and
+      `load_optimizer` looks up only the parameters this stage owns, ignoring the rest - which is
+      the same property that lets `load_weights` and `load_adapter` read a whole-model file at any
+      stage split. Half of the resharding load is therefore already true for the tensors; what is
+      missing is the index that says which shard holds what, and the acceptance that proves it.
+- [x] **Warmup-Stable-Decay instead of cosine.** `lr_schedule` decays over `args.steps`, and under
       this requirement the length of a run is not knowable when it starts. WSD holds at the peak for
       as long as the run lasts and decays only once somebody decides where the end is, which makes
       every checkpoint in the stable phase a usable starting point.
-- [ ] Persist RNG state: torch CPU, CUDA Philox offset, Python, NumPy.
+      **The cosine schedule was not merely arbitrary across a hibernate - it was discontinuous at
+      the resume.** `steps` is what one launch was told to run and the schedule is asked about the
+      absolute step, so a 200-step job resumed at 99 asked for `progress = 99/200` on its first step
+      back and reached the floor at step 200 with a third of the run left, flat there for all of it.
+      `wsd` is the default; `cosine` stays for a run whose length really is known. Crosses all five
+      boundaries with an integration test on the assignment reply.
+- [x] Persist RNG state: torch CPU, CUDA Philox offset, Python, NumPy.
+      Written on a checkpoint into `<stem>.rng.json` beside the shard, restored per generator so a
+      `cuda` entry with nowhere to go does not cost the CPU state that is usable.
+      **Read from this machine's own copy, never fetched**: a Philox offset belongs to the card that
+      produced it, so this restores a same-machine resume - a nightly hibernate - and stays quiet
+      rather than claiming a cross-machine one is continuous.
 - [ ] A manifest beside the shards: tensor names, global shapes, dtype, the byte range each shard
       holds, the step, and the plan that wrote it.
 - [ ] Resharding load: any arrangement reconstructible from any other.
