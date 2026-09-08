@@ -14,7 +14,7 @@ import time
 import pytest
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
-from daemon.scheduler.dispatch import Dispatcher
+from daemon.scheduler.dispatch import Dispatcher, _at_a_sync_boundary
 from daemon.scheduler.jobs import JobQueue, JobState
 from daemon.scheduler.topology import ModelProfile
 
@@ -601,7 +601,14 @@ def test_a_stage_waiting_at_the_outer_sync_is_not_a_stalled_job(monkeypatch):
 
     d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=None)
     d.tick(now=300.0)
-    beat(reg, ids, upto=700.0, start=300.0)
+    # All the way to the last tick this test makes, and that matters: it stopped
+    # at 700 and then asserted a *failure* at 901, by which point nobody was
+    # answering at all. That is an empty pool, which D23 says is a state and not
+    # a failure, so the test was passing for a reason its own docstring
+    # contradicts - the barrier shield was blocking hibernation, and the job
+    # reached `_fail` because the right path was closed rather than because a
+    # stage had died. Keep them answering, and the claim is the one it makes.
+    beat(reg, ids, upto=1000.0, start=300.0)
     for n in nodes:
         job.progress.stages[n].state = "running"
     job.last_report_at = 300.0
@@ -614,8 +621,10 @@ def test_a_stage_waiting_at_the_outer_sync_is_not_a_stalled_job(monkeypatch):
     assert job.state is JobState.RUNNING, job.reason
 
     # A stage that really did die at the barrier is still caught: the budget is
-    # the sync timeout, not forever.
+    # the sync timeout, not forever. The machines are answering throughout, so
+    # this is a dead trainer and not a room that emptied.
     assert d.tick(now=300.0 + d.start_within_s + 1).failed
+    assert "every machine is answering" in job.reason
 
 
 # ───────────────────────── what the loop leaves behind ─────────────────────
@@ -823,6 +832,57 @@ def test_the_room_emptying_puts_the_job_to_sleep_rather_than_ending_it():
     assert not report.failed, "an empty pool is not a failure"
     assert [j for j, _ in report.hibernated] == [job.job_id]
     assert "no machine in the pool is answering" in job.reason
+
+
+def test_a_room_that_empties_mid_interval_still_sleeps(monkeypatch):
+    """The shield over an open outer step had no duration, and both halves of it
+    are permanent once the room is gone.
+
+    `sync_open` stays true while a group that will never upload is outstanding,
+    and `_at_a_sync_boundary` reads a step count only a report can move. So a
+    room emptying mid-interval - which is how a room empties, since nobody waits
+    for a boundary to close a laptop - left `_room` declining on every tick until
+    the stall budget ran out, and the job was **rejected**. D23 exists to stop
+    exactly that, and the guard meant to protect a barrier was what reached the
+    opposite outcome.
+
+    Measured on hardware: three workers killed at step 59 with outer step 2
+    open, ten minutes of "not condemning a machine while the outer step is
+    open", then `every machine is answering but no stage has reported for 600s`
+    with `live=0` in the same log line, and the job rejected at step 60.
+    """
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    job.sync_every = 20
+    for n in nodes:
+        q.record_progress(job, n, [{"event": "step", "step": 19}], at=300.0)
+    assert _at_a_sync_boundary(job), "the fixture is not parked at a boundary"
+    d.tick(now=300.0)
+
+    # Everybody goes home mid-interval. Nothing reports, nothing heartbeats, and
+    # nothing is left to close the barrier either.
+    report = d.tick(now=300.0 + d.start_within_s + 1)
+
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed, "an empty pool is not a failure, open barrier or not"
+    assert job.restarts == 0
+    assert not job.settled
+
+
+def test_an_open_barrier_still_protects_a_job_that_is_merely_slow():
+    """The shield expiring must not make it useless. Inside the barrier's own
+    deadline an exchange really can be in flight - the orchestrator streams a
+    shard per group in and a slice per stage back out, 2.9 GB at 360M - and a
+    heartbeat it was too busy to service is not evidence anybody died."""
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    job.sync_every = 20
+    for n in nodes:
+        q.record_progress(job, n, [{"event": "step", "step": 19}], at=300.0)
+    d.tick(now=300.0)
+
+    # Past the ordinary stall clock, inside the barrier's budget.
+    report = d.tick(now=300.0 + d.stall_after_s + 1)
+    assert job.state is JobState.RUNNING, job.reason
+    assert not report.failed and not report.hibernated
 
 
 def test_hibernating_spends_no_restart_and_settles_nothing():

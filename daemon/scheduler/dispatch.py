@@ -59,7 +59,13 @@ from typing import Any
 
 from daemon.node.workers import WorkerRegistry
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.jobs import Job, JobQueue, JobState, assignments_for_plan
+from daemon.scheduler.jobs import (
+    SYNC_DEADLINE_S,
+    Job,
+    JobQueue,
+    JobState,
+    assignments_for_plan,
+)
 from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
 
@@ -777,8 +783,31 @@ class Dispatcher:
         # An outer step is the orchestrator being deliberately busy, and during
         # one every machine can look gone. The same guard the condemnation paths
         # already carry, for the same measured reason.
+        #
+        # **But busy has a duration, and this shield had none.** Both halves of
+        # it are permanent once the room is gone: `sync_open` stays true while a
+        # group that will never upload is outstanding, and
+        # `_at_a_sync_boundary` reads a step count that only a report can move.
+        # So a room emptying *mid-interval* - which is how a room empties, since
+        # nobody waits for a boundary to close a laptop - left `_room` declining
+        # on every tick until the stall budget ran out, and the job was
+        # **rejected**. D23 exists to stop exactly that, and the shield meant to
+        # protect a barrier was what reached the opposite outcome.
+        #
+        # Measured: three workers killed at step 59 with outer step 2 open. Ten
+        # minutes of "not condemning a machine while the outer step is open",
+        # then `every machine is answering but no stage has reported for 600s` -
+        # with `live=0` in the same log line - and the job rejected instead of
+        # hibernated.
+        #
+        # `last_report_at` is the discriminator, on the dispatcher's own
+        # monotonic clock: while anything at all has reported inside the whole
+        # barrier deadline an exchange could plausibly be in flight, and past it
+        # nothing is in flight and an empty pool is an empty pool.
         if self.queue.sync_open(job) or _at_a_sync_boundary(job):
-            return False
+            last = job.last_report_at
+            if last is None or t - last <= SYNC_DEADLINE_S:
+                return False
 
         here = participants & (live | excused)
         if here:
