@@ -2780,6 +2780,9 @@ class JobQueue:
     ) -> dict[str, Any]:
         """Store the averaged weights and say what closed. Cheap, and locked."""
         assert self.store is not None
+        settled = self._already_closed(job, outer_step, complete, drift)
+        if settled is not None:
+            return settled
         self.store.put_sync(
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
@@ -2798,11 +2801,52 @@ class JobQueue:
         the streaming exists to remove.
         """
         assert self.store is not None
+        settled = self._already_closed(job, outer_step, complete, drift)
+        if settled is not None:
+            return settled
         self.store.put_sync_paths(
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
         )
         return self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
+
+    @guarded
+    def _already_closed(
+        self, job: Job, outer_step: int, complete: dict[int, list[Any]], drift: float,
+    ) -> dict[str, Any] | None:
+        """Has somebody else closed this step while this caller was averaging?
+
+        The averaging runs with no lock held - it has to, it is minutes long -
+        so two callers can pass the "this step can close" test and both compute
+        it. `accept_sync` called that harmless, and for a long time it was: they
+        read the same inputs, `diloco.apply` is a pure function of them, and
+        `put_sync` writes one row either way.
+
+        **Sprint D made it not harmless.** `_outer_step_closed` now counts a
+        group's consecutive missed syncs, completes and re-issues leases, and
+        admits at most one group per boundary. None of those survive being run
+        twice for one boundary. Measured on hardware: two survivors both closed
+        outer step 2, committing 2m25s apart because they contended for the same
+        disk, and the second close dropped a group after one real miss and
+        advanced both leases over forty positions nobody had read.
+
+        So the commit is a compare-and-set. `@guarded` is what makes it one -
+        the check and the write are the same lock acquisition - and the loser
+        reports the step closed, which it is, without repeating the side effects.
+        """
+        if self.sync_step(job) == outer_step:
+            return None
+        by_group = self.groups(job)
+        log.info(
+            "an outer step was already closed by another caller",
+            job_id=job.job_id, outer_step=outer_step + 1,
+        )
+        return {
+            "accepted": True, "outer_step": outer_step + 1, "closed": True,
+            "groups": sorted(complete),
+            "dropped_groups": sorted(set(by_group) - set(complete)),
+            "drift": drift, "admitted_groups": [],
+        }
 
     @guarded
     def _outer_step_closed(

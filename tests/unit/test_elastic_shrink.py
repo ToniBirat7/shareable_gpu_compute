@@ -26,6 +26,7 @@ from daemon.scheduler.jobs import (
     DEFAULT_SYNC_EVERY,
     JobQueue,
     JobState,
+    _finish_outer_step,
     accept_sync,
     close_stalled_sync,
 )
@@ -419,3 +420,46 @@ def test_a_barrier_nobody_will_arrive_at_closes_on_its_own(running_three_groups)
     assert q.sync_step(job) == 1
     assert q.sync_open(job) is False       # the machine can be condemned now
     assert job.group_missed_syncs.get(2) == 1
+
+
+def test_one_boundary_is_closed_once_however_many_callers_race_for_it(
+    running_three_groups,
+):
+    """Two stages both gave up waiting and both averaged the same outer step.
+
+    The averaging runs with no lock held, so both passed the "this can close"
+    test. That used to be harmless - same inputs, same pure function, one row
+    written. Sprint D put a group's consecutive-miss count, the lease renewal
+    and group admission inside the commit, and none of those survive running
+    twice for one boundary.
+
+    On hardware the two closes landed 2m25s apart, contending for one disk. The
+    second dropped group 2 after a single real miss and moved both survivors'
+    leases over forty positions neither of them had read.
+    """
+    reg, store, q, job = running_three_groups
+    blob = adapter_bytes(range(4))
+    t0 = time.time()
+    accept_sync(q, job, "lab0", blob, 0, at=t0)
+    accept_sync(q, job, "lab1", blob, 0, at=t0 + 1.0)
+
+    led = q.ledger_for(job)
+    before = {ls.group_id: (ls.start, ls.end) for ls in led.outstanding.values()}
+
+    first = close_stalled_sync(q, job, 0, at=t0 + 400.0)
+    assert first is not None and first["closed"] is True
+    assert job.group_missed_syncs.get(2) == 1
+    after_one = {ls.group_id: (ls.start, ls.end) for ls in led.outstanding.values()}
+    assert after_one != before          # the survivors were renewed, once
+
+    # The straggler that was still averaging when the first caller committed.
+    # `_finish_outer_step` directly, and not `close_stalled_sync`, because that
+    # is where the second caller already was: it passed the "this can close"
+    # test before anybody had committed, and no later guard can un-pass it.
+    second = _finish_outer_step(q, job, 0, t0 + 401.0)
+    assert second["closed"] is True
+    assert job.group_missed_syncs.get(2) == 1, "one missed boundary, one miss"
+    assert {
+        ls.group_id: (ls.start, ls.end) for ls in led.outstanding.values()
+    } == after_one, "a second close advanced leases over positions nobody read"
+    assert q.sync_step(job) == 1
