@@ -171,7 +171,10 @@ CREATE TABLE IF NOT EXISTS credits (
     microbatches INTEGER NOT NULL DEFAULT 0,
     credits     REAL NOT NULL,
     verified    INTEGER NOT NULL DEFAULT 0,
-    at          REAL NOT NULL
+    at          REAL NOT NULL,
+    -- D24. NULL for every row written before device identity existed, and for
+    -- any written by a worker that has not enrolled a key.
+    device_id   TEXT
 );
 
 -- One stage's LoRA weights, as uploaded. Kept whole rather than unpacked: the
@@ -316,11 +319,67 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- `detached` (it said so), `evicted` (an operator), `timed_out` (the
     -- detector), `restart` (we lost track over an orchestrator restart), or
     -- `rejoined` (it registered again while a session was still open).
-    end_reason TEXT NOT NULL DEFAULT ''
+    end_reason TEXT NOT NULL DEFAULT '',
+    -- D24. NULL until the attaching worker holds a key, which is what makes a
+    -- session attributable to a laptop rather than to a label.
+    device_id  TEXT
 );
 
 CREATE INDEX IF NOT EXISTS sessions_by_node ON sessions (node_id, started_at);
 CREATE INDEX IF NOT EXISTS sessions_open ON sessions (ended_at);
+
+-- D24. The key is the identity; everything below hangs off `device_id`, which
+-- is `blake2b(public_key)` and is therefore derived rather than assigned - two
+-- orchestrators reach the same id for the same key, and a device can say who it
+-- is before anybody has heard of it.
+--
+-- `node_id` stays, as a display label. It is what an operator reads in the
+-- fleet view and it is no longer a credential.
+--
+-- **`fingerprint` authorises nothing.** It is here so an operator can see that
+-- two records are probably one laptop, and because Sybil heuristics will want
+-- it. It is a stable cross-context identifier for somebody's personal machine,
+-- so it is stored as a hash and is not in what `GET /devices` returns.
+CREATE TABLE IF NOT EXISTS devices (
+    device_id     TEXT PRIMARY KEY,
+    public_key    BLOB NOT NULL,
+    fingerprint   TEXT NOT NULL DEFAULT '',
+    node_id       TEXT NOT NULL DEFAULT '',
+    display_name  TEXT NOT NULL DEFAULT '',
+    tier          INTEGER NOT NULL DEFAULT 2,
+    gpu_name      TEXT NOT NULL DEFAULT '',
+    vram_total_mb INTEGER NOT NULL DEFAULT 0,
+    first_seen    REAL NOT NULL,
+    last_seen     REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS devices_by_node ON devices (node_id);
+CREATE INDEX IF NOT EXISTS devices_by_fingerprint ON devices (fingerprint);
+
+-- A session spans jobs and a job spans sessions, so neither owns the other and
+-- the relation is its own table. "I was here from 10 to 3" is a session; "I
+-- worked on the 30B run on Tuesday and the 7B one on Thursday" is two rows in
+-- here against two sessions.
+CREATE TABLE IF NOT EXISTS session_jobs (
+    session_id TEXT NOT NULL,
+    job_id     TEXT NOT NULL,
+    group_id   INTEGER NOT NULL DEFAULT 0,
+    joined_at  REAL NOT NULL,
+    left_at    REAL,
+    PRIMARY KEY (session_id, job_id, group_id)
+);
+
+CREATE INDEX IF NOT EXISTS session_jobs_by_job ON session_jobs (job_id);
+
+-- Short-lived, single-use, swept. A code carries no authority of its own: it
+-- associates a browser with a device that has already enrolled, and grants no
+-- ability to act as it.
+CREATE TABLE IF NOT EXISTS pairings (
+    code       TEXT PRIMARY KEY,
+    device_id  TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    claimed_at REAL
+);
 """
 
 
@@ -485,6 +544,12 @@ class Store:
         ("sync", "momentum_path", "TEXT NOT NULL DEFAULT ''"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("resume", "path", "TEXT NOT NULL DEFAULT ''"),
+        # D24: both were keyed by `node_id`, which is a label somebody typed.
+        # Nullable rather than defaulted to anything, because "this row predates
+        # device identity" and "this row belongs to no device" are the same fact
+        # and an empty string would make them look like a device called "".
+        ("sessions", "device_id", "TEXT"),
+        ("credits", "device_id", "TEXT"),
     )
 
     def _migrate(self) -> list[str]:
@@ -779,15 +844,227 @@ class Store:
                 out[row["node_id"]] = out.get(row["node_id"], 0.0) + (end - start)
         return out
 
-    def add_credit_entry(self, entry: Any) -> None:
+    # ───────────────────────── devices (D24) ─────────────────────────
+
+    def upsert_device(
+        self, device_id: str, public_key: bytes, *, fingerprint: str = "",
+        node_id: str = "", tier: int = 2, gpu_name: str = "",
+        vram_total_mb: int = 0, at: float,
+    ) -> bool:
+        """Record a device, or update what has changed about it. New if it is new.
+
+        **The public key is written once and never updated.** `device_id` is
+        derived from it, so a row whose key changed would be a row that is no
+        longer named by its own id - and an UPDATE that touched it would let a
+        second caller replace the key that authorises the first. Everything else
+        here is a fact about the machine and may change freely: a laptop that
+        gets a new GPU is the same laptop.
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT device_id FROM devices WHERE device_id = ?", (device_id,)
+            ).fetchone()
+            if row is None:
+                self._db.execute(
+                    "INSERT INTO devices (device_id, public_key, fingerprint, "
+                    "node_id, display_name, tier, gpu_name, vram_total_mb, "
+                    "first_seen, last_seen) VALUES (?,?,?,?,'',?,?,?,?,?)",
+                    (device_id, public_key, fingerprint, node_id, tier, gpu_name,
+                     vram_total_mb, at, at),
+                )
+                self._db.commit()
+                return True
+            self._db.execute(
+                "UPDATE devices SET fingerprint = ?, node_id = ?, tier = ?, "
+                "gpu_name = ?, vram_total_mb = ?, last_seen = ? WHERE device_id = ?",
+                (fingerprint, node_id, tier, gpu_name, vram_total_mb, at, device_id),
+            )
+            self._db.commit()
+            return False
+
+    def device(self, device_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM devices WHERE device_id = ?", (device_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def devices(self, limit: int = 500) -> list[dict[str, Any]]:
+        """Most recently seen first, which is the order a fleet is read in."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM devices ORDER BY last_seen DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def rename_device(self, device_id: str, display_name: str) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE devices SET display_name = ? WHERE device_id = ?",
+                (display_name, device_id),
+            )
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def bind_session(self, session_id: str, device_id: str) -> None:
+        """Attach a session to the device that opened it."""
         with self._lock:
             self._db.execute(
+                "UPDATE sessions SET device_id = ? WHERE session_id = ?",
+                (device_id, session_id),
+            )
+            self._db.commit()
+
+    def sessions_for_device(self, device_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM sessions WHERE device_id = ? "
+                "ORDER BY started_at DESC LIMIT ?", (device_id, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def open_session_for(self, device_id: str) -> dict[str, Any] | None:
+        """This device's live session, if it is attached right now."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM sessions WHERE device_id = ? AND ended_at IS NULL "
+                "ORDER BY started_at DESC LIMIT 1", (device_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def credits_for_device(self, device_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM credits WHERE device_id = ? ORDER BY at DESC",
+                (device_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ───────────────────────── a session's jobs ─────────────────────────
+
+    def join_session_job(
+        self, session_id: str, job_id: str, group_id: int, at: float
+    ) -> None:
+        """This session started working on this job. Idempotent per (session, job, group).
+
+        A stage that re-reads its assignment - which it does after every restart
+        and every wake - must not open a second row for work it never left.
+        """
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO session_jobs (session_id, job_id, group_id, joined_at) "
+                "VALUES (?,?,?,?) ON CONFLICT(session_id, job_id, group_id) DO NOTHING",
+                (session_id, job_id, group_id, at),
+            )
+            self._db.commit()
+
+    def leave_session_job(self, session_id: str, job_id: str, at: float) -> int:
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE session_jobs SET left_at = ? WHERE session_id = ? "
+                "AND job_id = ? AND left_at IS NULL", (at, session_id, job_id),
+            )
+            self._db.commit()
+            return cur.rowcount
+
+    def session_jobs(self, session_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM session_jobs WHERE session_id = ? ORDER BY joined_at",
+                (session_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def job_participants(self, job_id: str) -> list[dict[str, Any]]:
+        """Which devices are in this job now, and which were.
+
+        Joined to `sessions` rather than kept twice: a participant is a session
+        that touched the job, and the session is where attach and detach live.
+        """
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT sj.job_id, sj.group_id, sj.joined_at, sj.left_at, "
+                "       s.session_id, s.device_id, s.node_id, s.ended_at "
+                "FROM session_jobs sj JOIN sessions s USING (session_id) "
+                "WHERE sj.job_id = ? ORDER BY sj.joined_at", (job_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ───────────────────────── pairing ─────────────────────────
+
+    def put_pairing(self, code: str, device_id: str, at: float) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO pairings (code, device_id, created_at) "
+                "VALUES (?,?,?)", (code, device_id, at),
+            )
+            self._db.commit()
+
+    def claim_pairing(self, code: str, at: float, ttl: float) -> str | None:
+        """Redeem a code once. Returns the device it names, or None.
+
+        **The claim and the check are one statement.** Reading the row and then
+        marking it claimed would let two browsers that asked at the same moment
+        both be told yes, which is the whole of what single-use has to prevent.
+        The `WHERE` carries the TTL for the same reason: an expired code must
+        not be claimable by a caller that read it a moment before it expired.
+        """
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE pairings SET claimed_at = ? WHERE code = ? "
+                "AND claimed_at IS NULL AND ? - created_at <= ?",
+                (at, code, at, ttl),
+            )
+            self._db.commit()
+            if cur.rowcount == 0:
+                return None
+            row = self._db.execute(
+                "SELECT device_id FROM pairings WHERE code = ?", (code,)
+            ).fetchone()
+        return str(row["device_id"]) if row else None
+
+    def sweep_pairings(self, at: float, ttl: float) -> int:
+        """Drop codes nobody claimed. Claimed ones go too: they are spent, and a
+        spent code kept around is a row that says a device was paired without
+        saying to whom."""
+        with self._lock:
+            cur = self._db.execute(
+                "DELETE FROM pairings WHERE ? - created_at > ?", (at, ttl)
+            )
+            self._db.commit()
+            return cur.rowcount
+
+    def add_credit_entry(self, entry: Any) -> None:
+        """Write one credit entry, attributed to a device where one can be.
+
+        **The device is resolved from the session that was open when the work
+        happened**, not from whatever holds that `node_id` now. `CreditEntry`
+        has no `device_id` and does not need one: credit is earned while
+        attached, the session is the record of being attached, and a settlement
+        that runs hours after the machine went home would otherwise be attributed
+        to whoever is answering to that label by then.
+
+        NULL when no session covers it - a pool where nothing has enrolled a key,
+        or an entry for the submitter rather than a worker. That is the honest
+        answer and the column is nullable for it.
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT device_id FROM sessions WHERE node_id = ? "
+                "AND device_id IS NOT NULL AND started_at <= ? "
+                "AND (ended_at IS NULL OR ended_at >= ?) "
+                "ORDER BY started_at DESC LIMIT 1",
+                (entry.node_id, entry.at, entry.at),
+            ).fetchone()
+            self._db.execute(
                 "INSERT OR REPLACE INTO credits (entry_id, job_id, node_id, kind, "
-                "flops, microbatches, credits, verified, at) VALUES (?,?,?,?,?,?,?,?,?)",
+                "flops, microbatches, credits, verified, at, device_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry.entry_id, entry.job_id, entry.node_id, entry.kind,
                     entry.flops, entry.microbatches, entry.credits,
                     int(entry.verified), entry.at,
+                    row["device_id"] if row else None,
                 ),
             )
             self._db.commit()

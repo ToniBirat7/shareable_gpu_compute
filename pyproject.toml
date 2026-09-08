@@ -21,6 +21,11 @@ dependencies = [
     # Hardware profiling
     "gputil>=1.4.0",
     "psutil>=5.9.8",
+    # Ed25519, for device identity (D24). The worker already carries
+    # `ed25519-dalek` to verify release signatures; this is the other end of the
+    # same primitive, and a signature check on an authentication boundary is the
+    # last place to hand-roll anything.
+    "cryptography>=42.0",
 ]
 
 [project.optional-dependencies]

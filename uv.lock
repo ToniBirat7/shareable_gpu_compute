@@ -735,6 +735,7 @@ name = "dscp"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "gputil" },
     { name = "psutil" },
@@ -768,6 +769,7 @@ gpu = [
 requires-dist = [
     { name = "accelerate", marker = "extra == 'gpu'", specifier = ">=0.30.0" },
     { name = "bitsandbytes", marker = "extra == 'gpu'", specifier = ">=0.43.0" },
+    { name = "cryptography", specifier = ">=42.0" },
     { name = "datasets", marker = "extra == 'gpu'", specifier = ">=2.19.0" },
     { name = "fastapi", specifier = ">=0.111.0" },
     { name = "gputil", specifier = ">=1.4.0" },

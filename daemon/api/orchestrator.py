@@ -43,6 +43,7 @@ from daemon.accounting.commit import CommitError, Evidence
 from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
 from daemon.api import auth
 from daemon.data.source import DatasetError, DatasetSpec
+from daemon.models import identity
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError
 from daemon.models.merger import MergeError
@@ -151,6 +152,11 @@ class RegisterBody(BaseModel):
     host: str = ""
     port: int = 47600
     compute_capability: str = ""
+    # D24. Which enrolled device this worker is. Optional, and checked rather
+    # than believed: a pool with no keys leaves it empty and behaves exactly as
+    # it did, which is what makes turning identity on unable to break a running
+    # deployment.
+    device_id: str = ""
 
 
 class HeartbeatBody(BaseModel):
@@ -336,9 +342,37 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     # without that a laptop would accumulate one open session per job and count
     # a single afternoon several times over.
     if _store is not None:
-        _store.open_session(
+        session_id = _store.open_session(
             report.node_id, time.time(), tier=report.tier, gpu_name=report.gpu_name,
         )
+        # D24. A session belongs to a laptop, not to a label, and this is the
+        # moment the two are known together: the worker sends the `device_id` it
+        # enrolled, and without it the session is attributable to nobody.
+        #
+        # The claim is **checked, not believed**: a body that names a device is
+        # a body anyone can write, and a session credited to somebody else's
+        # device is credit taken from them. An unknown device, or one whose
+        # `node_id` is not this one, leaves the session unbound - which is what
+        # a pool with no enrolled keys looks like anyway.
+        #
+        # **What this check is worth, exactly**: it binds a session to a device
+        # only when the caller already registered as that device's own
+        # `node_id`, so it stops the naive claim and nothing stronger. Anyone
+        # holding the enrolment secret can still register under another node's
+        # label, which is the pre-existing fact that `node_id` is not a
+        # credential and is the whole reason this layer exists. A device that
+        # wants the strong guarantee proves its key at `/devices/resume`;
+        # tightening registration itself is a separate change to a route every
+        # deployed worker already calls.
+        if body.device_id:
+            row = _store.device(body.device_id)
+            if row is not None and str(row["node_id"] or "") == report.node_id:
+                _store.bind_session(session_id, body.device_id)
+            else:
+                log.warning(
+                    "a worker claimed a device that is not its own",
+                    node_id=report.node_id, device_id=body.device_id,
+                )
     return {
         # The credential for every other route, bound to this node. Minted here
         # rather than stored, so there is no table to keep, restore or expire.
@@ -1656,6 +1690,370 @@ def list_datasets(request: Request) -> dict[str, Any]:
         if f.is_file() and not f.name.endswith(".part")
     ]
     return {"count": len(rows), "datasets": rows}
+
+
+# ───────────────────────── devices, sessions, pairing (D24) ─────────────────────────
+#
+# `node_id` is `DSCP_NODE_ID`, an environment variable somebody typed, and until
+# these routes it was the whole of identity: two machines can claim one, one
+# machine can claim two, and every credit and every hour attached hangs off it.
+#
+# **The key is the identity and the fingerprint is metadata bound to it**, never
+# the reverse. Everything below follows from that one ordering, and it is the
+# thing to be strict about: a fingerprint is a claim a machine makes about
+# itself, and anything a worker computes a worker can fabricate.
+#
+# Additive, all of it. `GET /workers` does not change shape - the operator view
+# keeps working and the participant view is a second projection of the same
+# facts.
+
+_challenges = identity.Challenges()
+
+# The two open routes, and the only two places a stranger can spend the
+# orchestrator's time without a credential. `/pair/claim`'s limit is what stops
+# a code being guessed: 32^4 is about a million, which is nothing to a machine,
+# so the entropy is not what makes a four-character code safe - the rate limit,
+# the five-minute TTL and single use are.
+_challenge_limit = identity.RateLimit(limit=30, window_s=60.0)
+_claim_limit = identity.RateLimit(limit=10, window_s=60.0)
+
+
+def _caller(request: Request) -> str:
+    """Who to rate-limit. The peer address, and nothing a caller controls.
+
+    Deliberately not `X-Forwarded-For`: this orchestrator is reached directly on
+    a campus LAN, and honouring a header a caller writes would let one turn its
+    own limit off by varying it.
+    """
+    return request.client.host if request.client else "unknown"
+
+
+class EnrolBody(BaseModel):
+    public_key: str                     # hex, 32 bytes
+    fingerprint: str = ""
+    node_id: str = ""
+    tier: int = 2
+    gpu_name: str = ""
+    vram_total_mb: int = 0
+
+
+class ChallengeBody(BaseModel):
+    device_id: str
+
+
+class ResumeBody(BaseModel):
+    device_id: str
+    nonce: str
+    signature: str                      # hex, 64 bytes
+
+
+class ClaimBody(BaseModel):
+    code: str
+
+
+class RenameBody(BaseModel):
+    display_name: str
+
+
+def _hex(raw: str, want: int, what: str) -> bytes:
+    try:
+        got = bytes.fromhex(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"{what} is not hex") from exc
+    if len(got) != want:
+        raise HTTPException(
+            status_code=422, detail=f"{what} is {len(got)} bytes, not {want}"
+        )
+    return got
+
+
+@router.post("/devices/enrol")
+def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
+    """First contact: a public key, and what the machine says about itself.
+
+    The enrolment secret, like `/workers/register`, and for the same reason: it
+    buys the right to be known and nothing else.
+
+    **`device_id` is derived, not chosen.** A caller cannot ask to be a
+    particular device; it can only present a key, and the id is what that key
+    hashes to. Enrolling twice with the same key is the ordinary case - a worker
+    reinstalled, an orchestrator restarted - and updates what has changed rather
+    than making a second machine.
+    """
+    auth.require_enrolment(request)
+    key = _hex(body.public_key, 32, "public_key")
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    device = identity.device_id(key)
+    fresh = _store.upsert_device(
+        device, key, fingerprint=body.fingerprint, node_id=body.node_id,
+        tier=body.tier, gpu_name=body.gpu_name, vram_total_mb=body.vram_total_mb,
+        at=time.time(),
+    )
+    log.info(
+        "device enrolled" if fresh else "device seen again",
+        device_id=device, node_id=body.node_id, tier=body.tier,
+    )
+    return {
+        "device_id": device,
+        "new": fresh,
+        # Bound to the `node_id`, because every existing worker route checks
+        # that binding. The device is what is durable; the token is what the
+        # rest of the surface already understands.
+        "token": auth.mint(body.node_id) if body.node_id else "",
+    }
+
+
+@router.post("/devices/challenge")
+def device_challenge(body: ChallengeBody, request: Request) -> dict[str, Any]:
+    """A single-use nonce, for a device about to prove it still holds its key.
+
+    Open, because a device that has moved to a different network has no token to
+    present - being unable to present one is the situation this exists for. Rate
+    limited instead, and it answers the same way for a device that exists and
+    one that does not: whether a given `device_id` is enrolled is not something
+    an unauthenticated caller gets to learn by asking.
+    """
+    if not _challenge_limit.allow(_caller(request)):
+        raise HTTPException(status_code=429, detail="too many challenges; slow down")
+    got = _challenges.issue(body.device_id)
+    return {"nonce": got.nonce, "expires_in": int(identity.NONCE_TTL_S)}
+
+
+@router.post("/devices/resume")
+def device_resume(body: ResumeBody) -> dict[str, Any]:
+    """Prove the key, get a token and whatever this machine was doing.
+
+    This is what makes a laptop that wakes on a different subnet still itself.
+    Before it, a worker that restarted re-registered with the enrolment secret
+    and was issued a fresh token with nothing to tell it apart from a machine
+    nobody had ever seen.
+
+    **The nonce is spent whatever happens next.** A signature that does not
+    verify must not leave the nonce usable for a second attempt, or the single
+    use it is named for is only single-success.
+    """
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    signature = _hex(body.signature, 64, "signature")
+    spent = _challenges.take(body.nonce, body.device_id)
+    row = _store.device(body.device_id)
+    # One refusal for every way this can fail - an unknown device, a stale
+    # nonce, a nonce issued to somebody else, a signature that does not verify.
+    # Distinguishing them tells a caller which half of a guess was right.
+    if not spent or row is None or not identity.verify(
+        bytes(row["public_key"]), signature,
+        identity.resume_message(body.nonce, body.device_id),
+    ):
+        log.warning("device resume refused", device_id=body.device_id)
+        raise HTTPException(status_code=401, detail="that signature does not check out")
+
+    node_id = str(row["node_id"] or "")
+    _store.upsert_device(
+        body.device_id, bytes(row["public_key"]),
+        fingerprint=str(row["fingerprint"] or ""), node_id=node_id,
+        tier=int(row["tier"] or 2), gpu_name=str(row["gpu_name"] or ""),
+        vram_total_mb=int(row["vram_total_mb"] or 0), at=time.time(),
+    )
+    live = _store.open_session_for(body.device_id)
+    log.info("device resumed", device_id=body.device_id, node_id=node_id)
+    return {
+        "device_id": body.device_id,
+        "node_id": node_id,
+        "token": auth.mint(node_id) if node_id else "",
+        "session_id": live["session_id"] if live else None,
+    }
+
+
+@router.post("/devices/{device_id}/pair")
+def mint_pairing(device_id: str, request: Request) -> dict[str, Any]:
+    """A code the holder of this machine can type into a browser.
+
+    The worker token, because minting a code for a device is something only that
+    device may do: an open route here would let anyone mint a code for a machine
+    they do not hold and then claim it themselves.
+    """
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    row = _store.device(device_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"no device {device_id}")
+    auth.verify_worker(request, str(row["node_id"] or ""))
+    now = time.time()
+    _store.sweep_pairings(now, identity.PAIRING_TTL_S)
+    code = identity.pairing_code()
+    _store.put_pairing(code, device_id, now)
+    log.info("pairing code minted", device_id=device_id)
+    return {"code": code, "expires_in": int(identity.PAIRING_TTL_S)}
+
+
+@router.post("/pair/claim")
+def claim_pairing(body: ClaimBody, request: Request) -> dict[str, Any]:
+    """A browser redeems `GPU-7X2K`.
+
+    Open, because the browser has no credential yet - that is what it is here to
+    get. What bounds it is the rate limit, the five-minute TTL and single use,
+    not the four characters: 32^4 is about a million and a machine does not find
+    that difficult.
+
+    The code carries no authority of its own. Claiming one associates a browser
+    with a device that has **already enrolled**, and grants no ability to act as
+    it - the worker token is still the only thing that can heartbeat or upload.
+    """
+    if not _claim_limit.allow(_caller(request)):
+        raise HTTPException(status_code=429, detail="too many attempts; slow down")
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    try:
+        code = identity.normalise_code(body.code)
+    except identity.IdentityError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    device = _store.claim_pairing(code, time.time(), identity.PAIRING_TTL_S)
+    if device is None:
+        # One answer for expired, already claimed and never existed.
+        raise HTTPException(status_code=404, detail="that code is not usable")
+    log.info("pairing claimed", device_id=device)
+    return {"device_id": device}
+
+
+@router.get("/devices")
+def list_devices() -> dict[str, Any]:
+    """The fleet, keyed by the thing that is durable rather than by a label."""
+    if _store is None:
+        return {"count": 0, "devices": []}
+    rows = _store.devices()
+    return {
+        "count": len(rows),
+        "devices": [
+            identity.device_json(r, session=_store.open_session_for(r["device_id"]))
+            for r in rows
+        ],
+    }
+
+
+@router.get("/devices/{device_id}")
+def get_device(device_id: str) -> dict[str, Any]:
+    """One device: what it is, what it is doing, and what it has ever done."""
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    row = _store.device(device_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"no device {device_id}")
+    history = _store.sessions_for_device(device_id)
+    earned = [
+        e for e in _store.credits_for_device(device_id) if e["kind"] == "earned"
+    ]
+    attached = sum(
+        (s["ended_at"] or time.time()) - s["started_at"] for s in history
+    )
+    return identity.device_json(
+        row,
+        session=_store.open_session_for(device_id),
+        totals={
+            "sessions": len(history),
+            "attached_seconds": round(attached, 1),
+            "credits": round(sum(e["credits"] for e in earned), 9),
+            "verified_credits": round(
+                sum(e["credits"] for e in earned if e["verified"]), 9
+            ),
+            "jobs": len({e["job_id"] for e in earned}),
+        },
+    )
+
+
+@router.post("/devices/{device_id}/name")
+def rename_device(device_id: str, body: RenameBody, request: Request) -> dict[str, Any]:
+    """"Alice's laptop". A label for a person, and not a credential.
+
+    The operator token, because a display name is shown to everyone who can read
+    the fleet and the browser that paired holds no credential of its own yet.
+    """
+    auth.require_operator(request)
+    if _store is None or not _store.rename_device(device_id, body.display_name.strip()):
+        raise HTTPException(status_code=404, detail=f"no device {device_id}")
+    return {"device_id": device_id, "display_name": body.display_name.strip()}
+
+
+@router.get("/devices/{device_id}/sessions")
+def device_sessions(device_id: str, limit: int = 200) -> dict[str, Any]:
+    """Every time this machine was attached, and what it worked on.
+
+    The unit the requirement actually names: "I was here from 10 to 3" is a
+    session, and "I left on day 2 and came back on day 4" is two of them on one
+    device across one job.
+    """
+    if _store is None:
+        return {"device_id": device_id, "count": 0, "sessions": []}
+    rows = _store.sessions_for_device(device_id, limit=limit)
+    out = []
+    for r in rows:
+        jobs = _store.session_jobs(r["session_id"])
+        out.append({
+            **{k: r[k] for k in ("session_id", "node_id", "started_at",
+                                 "ended_at", "end_reason", "tier", "gpu_name")},
+            "seconds": round((r["ended_at"] or time.time()) - r["started_at"], 1),
+            "jobs": [
+                {"job_id": j["job_id"], "group_id": j["group_id"],
+                 "joined_at": j["joined_at"], "left_at": j["left_at"]}
+                for j in jobs
+            ],
+        })
+    return {"device_id": device_id, "count": len(out), "sessions": out}
+
+
+@router.get("/devices/{device_id}/credits")
+def device_credits(device_id: str) -> dict[str, Any]:
+    """Earned, verified and spent, by job."""
+    if _store is None:
+        return {"device_id": device_id, "count": 0, "entries": []}
+    rows = _store.credits_for_device(device_id)
+    earned = [e for e in rows if e["kind"] == "earned"]
+    return {
+        "device_id": device_id,
+        "count": len(rows),
+        "credits": round(sum(e["credits"] for e in earned), 9),
+        "verified_credits": round(
+            sum(e["credits"] for e in earned if e["verified"]), 9
+        ),
+        "microbatches": sum(e["microbatches"] for e in earned),
+        "entries": [
+            {k: e[k] for k in ("entry_id", "job_id", "kind", "credits",
+                               "microbatches", "verified", "at")}
+            for e in rows
+        ],
+    }
+
+
+@router.get("/jobs/{job_id}/participants")
+def job_participants(job_id: str) -> dict[str, Any]:
+    """Which devices are in this job now, and which were.
+
+    Both, in one answer, because "who is working on this" and "who has worked on
+    this" are the same question asked at two moments, and a job under this
+    requirement is mostly made of machines that have left.
+    """
+    if _store is None:
+        return {"job_id": job_id, "count": 0, "participants": []}
+    rows = _store.job_participants(job_id)
+    out = []
+    for r in rows:
+        device = _store.device(r["device_id"]) if r["device_id"] else None
+        out.append({
+            "device_id": r["device_id"],
+            "display_name": (device["display_name"] or device["node_id"])
+            if device else r["node_id"],
+            "node_id": r["node_id"],
+            "group_id": r["group_id"],
+            "joined_at": r["joined_at"],
+            "left_at": r["left_at"],
+            "here": r["left_at"] is None and r["ended_at"] is None,
+        })
+    return {
+        "job_id": job_id,
+        "count": len(out),
+        "here": sum(1 for r in out if r["here"]),
+        "participants": out,
+    }
 
 
 # ───────────────────────── health and metrics ─────────────────────────
