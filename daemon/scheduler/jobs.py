@@ -1363,14 +1363,22 @@ class JobQueue:
         such moment, so it leases the whole run at once and behaves as it always
         did.
 
-        Generous by a factor, because a stage reads more positions than it
-        trains on: held-out windows are stepped over, and a lease sized to the
-        exact arithmetic would run short by whatever fraction the dataset holds
-        out.
+        **Exactly what an interval consumes, never more.** This was generous by
+        25% at first, to absorb the held-out windows a stage steps over. That
+        was harmless while a lease was only ever issued, and became a silent gap
+        the moment renewal started marking the outgoing lease `complete`: the
+        surplus is positions the ledger records as trained that nobody read, and
+        a hole is the one thing this ledger exists to prevent. A duplicate costs
+        compute and shows up in a number; a hole is silent and permanent.
+
+        Running short is the safe direction. A stage that reaches the end of its
+        span wraps inside it, so held-out windows cost it a few re-read
+        positions rather than leaving anything unread - which is the same trade
+        D25 already makes on a range reclaimed from a departure.
         """
         per_step = max(1, job.microbatches * job.batch)
         steps = job.sync_every if job.sync_every > 0 else job.steps
-        return max(per_step, int(per_step * max(1, steps) * 1.25))
+        return max(per_step, per_step * max(1, steps))
 
     @guarded
     def ledger_for(self, job: Job) -> Ledger | None:
@@ -2648,12 +2656,22 @@ class JobQueue:
         # Renew leases for groups that completed this interval (D25).
         self.renew_leases_for_completed_groups(job, sorted(complete), at=now)
 
-        # Elastic group admission: admit any waiting groups at the sync boundary (D17).
+        # Elastic group admission at the sync boundary (D17).
+        #
+        # **One per boundary.** This admitted every spare machine at once, and
+        # D17 says why that is wrong in its own text: "admitting a group means a
+        # full model transfer to each of its nodes, a bandwidth burst at sync
+        # boundaries - schedule against relay capacity." Twenty spare laptops
+        # would have taken twenty full models off a 7 GB orchestrator in one
+        # moment, and this campus measures 9.8-26.6 MB/s.
+        #
+        # One at a time needs no scheduler and paces itself: a boundary comes
+        # round every `sync_every` steps, so a room filling up over a morning is
+        # absorbed over a morning. The pool still ends up using everybody, which
+        # is D16's promise, just not all in the same second.
         admitted = []
-        while True:
-            ok, why = self.try_admit_group(job, now=now)
-            if not ok:
-                break
+        ok, why = self.try_admit_group(job, now=now)
+        if ok:
             admitted.append(why)
 
         return {

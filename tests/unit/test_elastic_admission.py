@@ -302,3 +302,92 @@ def test_outer_sync_companion_lease(tmp_path):
     finally:
         trainer_mod.save_adapter = orig_save
         trainer_mod.load_adapter = orig_load
+
+
+# ───────────────── coverage, which is the point of the ledger ─────────────────
+
+
+def test_a_lease_is_no_larger_than_the_interval_that_consumes_it(running_two_groups):
+    """Renewal marks the whole outgoing lease `complete`, so a lease bigger than
+    an interval actually reads marks positions trained that nobody ever looked
+    at. That is a **gap**, and a gap is the one thing this ledger exists to
+    prevent: a duplicate costs compute and shows up in a number, a hole is
+    silent and permanent.
+
+    A lease sized at or below what an interval consumes cannot do that. The
+    trainer wraps inside its span when held-out windows push it past the end, so
+    it re-reads a little rather than leaving anything unread - which is exactly
+    the trade D25 already makes on a reclaimed range.
+    """
+    q, job, _reg, _spares, _ = running_two_groups
+    consumed = job.sync_every * job.microbatches * job.batch
+
+    assert q.interval_windows(job) <= consumed, (
+        "a lease larger than the interval is marked complete without being read"
+    )
+
+
+def test_renewing_a_lease_leaves_no_position_unread(running_two_groups):
+    """The same property from the other side, over the ledger's own arithmetic.
+
+    Everything the ledger has handed out and marked complete has to be something
+    a group actually read. `issued_positions` counts what left the cursor;
+    what an interval reads is `sync_every x microbatches x batch` per group.
+    """
+    q, job, _reg, _spares, _ = running_two_groups
+    per_group = job.sync_every * job.microbatches * job.batch
+
+    led = q.ledger_for(job)
+    outstanding = sorted(led.outstanding.values(), key=lambda x: x.start)
+    assert outstanding, "the fixture has no live leases"
+    for lease in outstanding:
+        assert lease.size <= per_group, (
+            f"group {lease.group_id} holds {lease.size} positions but reads "
+            f"{per_group} in an interval; the difference is never trained and is "
+            "marked complete anyway"
+        )
+
+
+def test_only_one_group_is_admitted_per_boundary(running_two_groups):
+    """D17 in its own words: "admitting a group means a full model transfer to
+    each of its nodes, a bandwidth burst at sync boundaries - schedule against
+    relay capacity."
+
+    This admitted every spare machine at once. Twenty spare laptops would have
+    pulled twenty full models off a 7 GB orchestrator in one moment, on a campus
+    measured at 9.8-26.6 MB/s. One at a time needs no scheduler and paces
+    itself: a boundary comes round every `sync_every` steps, so a room filling
+    up over a morning is absorbed over a morning.
+    """
+    q, job, reg, spares, _ = running_two_groups
+    # Enough spare capacity for *two* more groups, which the shared fixture does
+    # not have: its model needs two machines per group and it offers two spares,
+    # so it can only ever produce one group however the loop is written. A test
+    # that cannot tell the two behaviours apart is worse than no test.
+    extra = ["spare2", "spare3"]
+    for i, node in enumerate(extra):
+        reg.register(
+            WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
+                         host=f"192.168.10.{60 + i}"),
+            at=300.0,
+        )
+    everyone = list(job.progress.stages) + spares + extra
+    for a in everyone:
+        for b in everyone:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    beat(reg, spares + extra, upto=420.0, start=300.0)
+
+    before = len(job.plan.groups)
+    for group_id, nodes in q.groups(job).items():
+        for node in nodes:
+            span = next(
+                (s.layer_start, s.layer_end)
+                for g in job.plan.groups if g.group_id == group_id
+                for s in g.stages if s.node_id == node
+            )
+            accept_sync(q, job, node, adapter_bytes(range(*span)), 0, at=420.0)
+
+    assert len(job.plan.groups) == before + 1, (
+        "more than one group joined at a single boundary"
+    )
