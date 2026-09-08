@@ -10,6 +10,7 @@ Defends:
 from __future__ import annotations
 
 import json
+import time
 from array import array
 from unittest.mock import MagicMock
 
@@ -30,6 +31,14 @@ from daemon.store.sqlite import Store
 
 GB = 1_000_000_000
 
+# The registry runs on `time.monotonic()` and nothing converts for it, so these
+# tests drive it on that clock too. Picking one flat number for the heartbeats
+# and the leases alike is what let a live clock mismatch through: in a test the
+# two agree, and in production `accept_sync` stamps wall time while the registry
+# reads monotonic, so every node looked about fifty years old and
+# `dispatchable_peers` returned nothing.
+CLOCK = time.monotonic()
+
 
 def model(layers: int = 8, layer_gb: float = 1.2) -> ModelProfile:
     n = int(layer_gb * GB)
@@ -40,7 +49,7 @@ def model(layers: int = 8, layer_gb: float = 1.2) -> ModelProfile:
     )
 
 
-def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float = 0.0) -> None:
+def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float = CLOCK - 300.0) -> None:
     t = start
     while t < upto:
         t += 30.0
@@ -48,7 +57,7 @@ def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float = 0.0) -
             reg.heartbeat(n, at=t)
 
 
-def pool(n: int, upto: float = 300.0) -> tuple[WorkerRegistry, list[str]]:
+def pool(n: int, upto: float = CLOCK) -> tuple[WorkerRegistry, list[str]]:
     reg = WorkerRegistry()
     ids = [f"lab{i}" for i in range(n)]
     for i, node in enumerate(ids):
@@ -82,7 +91,7 @@ def running_two_groups(tmp_path):
     reg, ids = pool(4)
     store = Store(tmp_path / "test.db")
     q = JobQueue(reg, store)
-    job = q.plan(q.submit("test-job", model()), now=300.0)
+    job = q.plan(q.submit("test-job", model()), now=CLOCK)
     assert job.state is JobState.PLANNED
     assert job.plan.num_groups == 2
     assert job.sync_every == DEFAULT_SYNC_EVERY
@@ -98,20 +107,20 @@ def running_two_groups(tmp_path):
         reg.register(
             WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
                          host=f"192.168.10.{50 + i}"),
-            at=300.0,
+            at=CLOCK,
         )
     everyone = ids + spares
     for a in everyone:
         for b in everyone:
             if a != b:
                 reg.record_link(a, b, 25.0)
-    beat(reg, everyone, upto=420.0, start=300.0)
+    beat(reg, everyone, upto=CLOCK + 120.0, start=CLOCK)
 
     held = {s.node_id: s.bytes_required for g in job.plan.groups for s in g.stages}
     for node, taken in held.items():
         report = reg.report(node)
         assert report is not None
-        reg.heartbeat(node, vram_free_gb=report.vram_free_gb - taken / 1e9, at=420.0)
+        reg.heartbeat(node, vram_free_gb=report.vram_free_gb - taken / 1e9, at=CLOCK + 120.0)
 
     # Initial progress and lease for groups 0 and 1
     for node in list(job.progress.stages):
@@ -119,8 +128,8 @@ def running_two_groups(tmp_path):
             {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
             {"event": "step", "step": 20, "loss": 1.5},
         ])
-    q.lease_for(job, 0, job.plan.groups[0].stages[0].node_id, at=420.0)
-    q.lease_for(job, 1, job.plan.groups[1].stages[0].node_id, at=420.0)
+    q.lease_for(job, 0, job.plan.groups[0].stages[0].node_id, at=CLOCK + 120.0)
+    q.lease_for(job, 1, job.plan.groups[1].stages[0].node_id, at=CLOCK + 120.0)
 
     return q, job, reg, spares, store
 
@@ -133,7 +142,7 @@ def test_dynamic_group_admission_g2_to_g3(running_two_groups):
     assert job.group_resume.get(2) is None
 
     # Admit new group
-    ok, why = q.try_admit_group(job, now=420.0)
+    ok, why = q.try_admit_group(job, now=CLOCK + 120.0)
     assert ok, f"admission failed: {why}"
     assert len(job.plan.groups) == 3
     assert job.plan.groups[2].group_id == 2
@@ -151,7 +160,7 @@ def test_dynamic_group_admission_g2_to_g3(running_two_groups):
     assert g2_leases[0].end > g2_leases[0].start
 
     # Second try fails because spares are now committed
-    ok2, why2 = q.try_admit_group(job, now=420.0)
+    ok2, why2 = q.try_admit_group(job, now=CLOCK + 120.0)
     assert not ok2
     assert "spare" in why2.lower() or "fits" in why2.lower()
 
@@ -168,7 +177,7 @@ def test_outer_sync_closes_renews_leases_and_admits_waiting_group(running_two_gr
                 for g in job.plan.groups if g.group_id == group_id
                 for s in g.stages if s.node_id == node
             )
-            accept_sync(q, job, node, adapter_bytes(range(*span)), 0, at=420.0)
+            accept_sync(q, job, node, adapter_bytes(range(*span)), 0, at=CLOCK + 120.0)
 
     assert q.sync_step(job) == 1
     # Check that Group 2 was admitted during outer step closure
@@ -194,7 +203,7 @@ def test_reclaim_leases_on_timeout(running_two_groups):
     assert len(led.outstanding) == 2
 
     # Advance clock past lease timeout
-    now = 420.0 + DEFAULT_LEASE_TIMEOUT_S + 10.0
+    now = CLOCK + 120.0 + DEFAULT_LEASE_TIMEOUT_S + 10.0
     reclaimed = q.reclaim_leases(job, at=now)
     assert len(reclaimed) == 2
 
@@ -369,14 +378,14 @@ def test_only_one_group_is_admitted_per_boundary(running_two_groups):
         reg.register(
             WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
                          host=f"192.168.10.{60 + i}"),
-            at=300.0,
+            at=CLOCK,
         )
     everyone = list(job.progress.stages) + spares + extra
     for a in everyone:
         for b in everyone:
             if a != b:
                 reg.record_link(a, b, 25.0)
-    beat(reg, spares + extra, upto=420.0, start=300.0)
+    beat(reg, spares + extra, upto=CLOCK + 120.0, start=CLOCK)
 
     before = len(job.plan.groups)
     for group_id, nodes in q.groups(job).items():
@@ -386,8 +395,34 @@ def test_only_one_group_is_admitted_per_boundary(running_two_groups):
                 for g in job.plan.groups if g.group_id == group_id
                 for s in g.stages if s.node_id == node
             )
-            accept_sync(q, job, node, adapter_bytes(range(*span)), 0, at=420.0)
+            accept_sync(q, job, node, adapter_bytes(range(*span)), 0, at=CLOCK + 120.0)
 
     assert len(job.plan.groups) == before + 1, (
         "more than one group joined at a single boundary"
     )
+
+
+def test_admission_asks_the_registry_on_the_registry_s_own_clock(running_two_groups):
+    """Two clocks, and neither mentioned the other.
+
+    `accept_sync` stamps `now` with `time.time()`, because a lease is timed in
+    wall clock. The registry runs entirely on `time.monotonic()`. Passing one to
+    the other made every heartbeat look about fifty years old, phi saturated,
+    every node read as draining, and `dispatchable_peers` returned nothing - so
+    admission could never fire and reported only "no spare machines".
+
+    Every unit test passed throughout, because a test picks one number and uses
+    it for the heartbeats and the lease alike, so the two clocks agree in a test
+    and disagree everywhere else. This one makes them disagree on purpose.
+    """
+    import time as _time
+
+    q, job, _reg, _spares, _ = running_two_groups
+    before = len(job.plan.groups)
+
+    # Exactly what `accept_sync` passes: a wall-clock reading, against a registry
+    # whose heartbeats were recorded on the monotonic clock.
+    ok, why = q.try_admit_group(job, now=_time.time())
+
+    assert ok, f"admission refused on a wall-clock reading: {why}"
+    assert len(job.plan.groups) == before + 1

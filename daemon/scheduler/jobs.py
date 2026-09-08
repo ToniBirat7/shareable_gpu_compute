@@ -409,6 +409,9 @@ class JobQueue:
         # restart and retrains the corpus from the beginning, which is worse
         # than the derivation from `G` it replaces.
         self._ledgers: dict[str, Ledger] = {}
+        # Why a job took nobody on at its last boundary, so the reason is logged
+        # when it changes rather than on every outer step.
+        self._no_admission: dict[str, str] = {}
         # Held in memory as well as in the store, so the credit surface works
         # identically with and without persistence. The store is for surviving a
         # restart, not for being the only copy.
@@ -2332,8 +2335,20 @@ class JobQueue:
             for g in job.plan.groups
             for s in g.stages
         }
+        # **`None`, not `now`.** Two clocks, and neither mentions the other:
+        # `now` here is `accept_sync`'s `time.time()`, because a lease is stamped
+        # in wall time, while the registry runs entirely on `time.monotonic()`.
+        # Handing it a wall-clock reading made every heartbeat look about fifty
+        # years old, so phi saturated, every node read as draining, and
+        # `dispatchable_peers` returned nothing. Admission could never fire and
+        # said only "no spare machines".
+        #
+        # It passed every unit test, because a test picks one number - 420.0 -
+        # and uses it for the heartbeats and the lease alike, so the two clocks
+        # agree in a test and disagree everywhere else. Found on hardware with
+        # three idle machines and `G` stuck at 2.
         candidates = [
-            p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
+            p for p in credit_own_footprint(job, self.registry.dispatchable_peers())
             if p.node_id not in in_use
         ]
         if not candidates:
@@ -2673,6 +2688,19 @@ class JobQueue:
         ok, why = self.try_admit_group(job, now=now)
         if ok:
             admitted.append(why)
+        elif self._no_admission.get(job.job_id) != why:
+            # Said once, and again only when the answer changes. An admission
+            # that silently never happens is indistinguishable from one that was
+            # never wired, which is the shape of half the defects in this
+            # project's history - and it was found exactly that way: three
+            # machines idle, two boundaries closed, `G` stuck at 2, and nothing
+            # anywhere saying why.
+            self._no_admission[job.job_id] = why
+            log.info(
+                "no group admitted at this boundary",
+                job_id=job.job_id, outer_step=outer_step + 1, why=why,
+                groups=len(job.plan.groups) if job.plan else 0,
+            )
 
         return {
             "accepted": True, "outer_step": outer_step + 1, "closed": True,

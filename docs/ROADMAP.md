@@ -261,9 +261,10 @@ disagree about yet. Worth fixing anyway, and cheaply: the corpus cache key is a 
 its inputs, so the window count for a dataset a previous job already built is knowable before
 anyone is assigned. Until then the fallback is doing its job, which is the point of having one.
 
-- [x] Renew the lease at each outer-sync boundary, and reclaim on timeout. The lazy stream makes
-      both possible and the trainer does not ask yet: a group that outruns its lease wraps inside
-      it, which is what the derivation did too.
+- [x] Renew the lease at each outer-sync boundary, and reclaim on timeout. The renewal rides the
+      sync response as headers, the supervisor writes a companion file beside the weights, and the
+      trainer picks it up where it applies the average. Proved on node-a:
+      `outer sync 0: lease renewed to [40, 60) epoch 0`, in a running trainer, with no restart.
 - [x] **A lazy batch stream in the trainer.** `need = args.steps * args.microbatches` materialised
       the whole run's batches before step 0, and it was why a span could not change without
       restarting the trainer. Measured for a 1000-step run at 4 micro-batches of 3 windows of 1025
@@ -281,8 +282,40 @@ anyone is assigned. Until then the fallback is doing its job, which is the point
 - [x] Admission: a joining group asks for a lease like everybody else, and `G` goes up at a
       boundary.
 
-**Acceptance:** start a run on two machines, attach a third mid-run, watch `G` go 2 to 3 with no
-restart, and confirm from the ledger that no window was served twice or skipped.
+**Acceptance: passed on node-a, 2026-09-08.** Two groups training a 135M model from scratch at
+`sync_every 20`, a third machine started mid-run, and at the next boundary:
+
+    admitted new group to running job  group_id=2 stages=["node-a3"] total_groups=3
+      resume_step=40 lease={"group_id": 2, "start": 100, "end": 120, "epoch": 0}
+
+`G` went **2 to 3 with `restarts: 0`**, and both existing groups kept stepping through it - step 39
+before the boundary, 59 after. The newcomer's own log:
+
+    assigned af95015b34d6 layers [0:30] as stage 0 of 1
+    leased corpus positions [100, 120) of epoch 0
+    resuming from step 40 (269060552 bytes)
+    corpus: 694 windows (20 leased to group 2, positions [100, 120) of epoch 0)
+
+It resumed from **269 MB of the current global weights**, not from scratch: `resume_checkpoint_path`
+already prefers the averaged weights over any frozen checkpoint, which is exactly D17's "they
+receive current weights plus outer momentum". The ledger afterwards:
+
+    group 0: [60, 80)   group 1: [80, 100)   group 2: [100, 120)   free: []
+
+Three disjoint spans, nothing overlapping and nothing unissued.
+
+**The defect that made it impossible, and why every test missed it.** Admission reported
+`no spare machines` at every boundary with three idle machines registered and dispatchable.
+`accept_sync` stamps its `now` with `time.time()`, because a lease is timed in wall clock; the
+registry runs entirely on `time.monotonic()`. Handing one to the other made every heartbeat look
+about fifty years old, so phi saturated, every node read as draining, and `dispatchable_peers`
+returned nothing. **It passed every unit test because a test picks one number and uses it for the
+heartbeats and the lease alike** - the two clocks agree in a test and disagree everywhere else. The
+fixture runs on the monotonic clock now, and a test hands admission a wall-clock reading on purpose.
+
+That refusal was also silent: the reason was computed, returned and discarded. An admission that
+never happens is indistinguishable from one that was never wired, which is the shape of half this
+project's defects. It is logged when it changes now, and that is how the clock bug was found.
 
 ---
 
