@@ -107,6 +107,41 @@ footnote: this is a stable cross-context identifier for a personal machine.
 **The experiment.** Compute the candidate block on all three nodes, then again after a reboot, a
 driver update and a dock change. Cheap, and it is the only way to know which fields are stable.
 
+**The block is now built and shipping** (Sprint F), so the measurement is against a real
+implementation rather than a proposal. `worker/src/identity.rs::probe_hardware` reads:
+
+```
+DSCP-HWID-V1
+os:<linux|windows|macos>
+machine_id:      /etc/machine-id, then /var/lib/dbus/machine-id
+chassis_uuid:    /sys/class/dmi/id/product_uuid    (root-only on many distributions)
+gpu_uuid:        nvidia-smi --query-gpu=uuid
+cpu:             <model name from /proc/cpuinfo>/<available_parallelism>
+```
+
+**Protocol**, one digest recorded at each step, and the assertion is that it does not move:
+
+1. **Baseline** on each of node-a, node-b and node-c. Record the fingerprint *and* which components
+   came back empty - a field that is blank everywhere is a field carrying no information, and the
+   block is cheaper without it.
+2. **Reboot** node-a. `machine_id` is the field this tests: it is generated at first boot and
+   persists, but a machine cloned from an image shares one, which is the Sybil case worth knowing
+   about before it happens in a lab of identical installs.
+3. **Dock or interface change.** This should be a no-op by construction, since no MAC address is in
+   the block. Worth doing precisely because it is the thing the external review wanted to include.
+4. **Driver reload or update.** `gpu_uuid` comes off the card rather than the driver, so this is
+   the prediction being tested; a UUID that moved with the driver would make the field useless.
+
+**What to do with a component that turns out unstable**: drop it from the block rather than fuzzing
+the comparison. A fingerprint is metadata that authorises nothing, so a narrower one costs an
+operator some ability to notice that two records are one laptop - and a fuzzy match that promotes a
+partial one to the same record is how somebody inherits a stranger's credit balance (D24).
+
+**A version bump is a fleet-wide re-fingerprint.** `DSCP-HWID-V1` is inside the hashed bytes, so
+changing the field list changes every device's fingerprint at once. That is survivable exactly
+because the fingerprint is not the identity: the keys are unchanged and every device keeps its
+history.
+
 ### O6. Does the department want utilisation or convergence?
 
 **Blocks:** nothing yet, and it decides the default the moment asynchrony exists.

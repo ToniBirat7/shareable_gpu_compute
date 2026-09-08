@@ -312,6 +312,25 @@ weights in memory, which is one model.
   **Read overlap is not write overlap** - every stage holds the whole model object, so reading one
   tensor twice is normal; writing it twice is what `merger.plan` refuses.
 
+## Device identity (D24, Sprint F)
+
+- **The key is the identity; the fingerprint is metadata bound to it, never the reverse.**
+  `device_id = blake2b(public_key, 16)` is *derived*, so two orchestrators reach the same answer
+  and a device names itself before anybody has heard of it. A fingerprint is a claim a machine
+  makes about itself, and anything a worker computes a worker can forge.
+- **Two languages compute both numbers**, so `worker/src/identity.rs` and
+  `daemon/models/identity.py` are pinned against each other **on the digests, not just the block
+  text**: identical text with a different blake2b digest size passes a text comparison and still
+  gives one laptop two identities. Change one side and both tests fail, which is the point.
+- **`GPU-XXXX`'s four characters are not the protection.** 32^4 is about a million. Single use, a
+  five-minute TTL and the rate limit are, which makes `RateLimit` load-bearing rather than a nicety.
+- **A nonce is spent even when the signature is wrong**, or single use is only single *success*.
+- The private key is a 0600 file, **not** the OS keystore the design asks for, and the code says so
+  rather than implying a protection it does not have.
+- The device-to-session binding stops the naive claim and nothing stronger: anyone with the
+  enrolment secret can still register under another node's label. `/devices/resume` is the strong
+  path.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

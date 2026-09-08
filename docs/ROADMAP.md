@@ -498,6 +498,20 @@ duration and neither half of it can expire once the room is gone. See `reference
       or single use is only single *success*), replay a signature made for another device, guess a
       code forty times running, or have a session credited to a device they do not hold.
 - [ ] `GET /events`, server-sent, replacing polling for live state.
+      **Why it matters more than it looks**: the dashboard runs nine SWR pollers at 2-8 s each, so
+      twenty students watching on phones is on the order of a hundred requests a second against the
+      one coordinator - contending with the outer averaging, which is already the busiest the
+      orchestrator gets and already makes it unreachable for a minute or two per boundary.
+      **Shape**: an in-memory `EventHub` with a bounded queue per subscriber. A queue that fills is
+      a client that stopped reading, and the subscriber is dropped rather than the coordinator's
+      memory being spent on it - the same argument `auth.py` makes for not keeping a table of live
+      credentials. Starlette's `StreamingResponse`; no WebSockets and no second process (D26).
+      A `: ping` comment every 15 s, because a campus NAT and any reverse proxy will drop an idle
+      connection, and `X-Accel-Buffering: no` or nginx buffers the stream into uselessness.
+      Events: `job_progress`, `job_state`, `cluster`, `device_state`.
+      **The trap to watch for**: publishing must never run under the shared lock. `accept_sync` is
+      module-level for that reason, and a hub that fanned out inside `record_progress` while the
+      lock was held would stall every heartbeat behind the slowest reader.
 
 **Not accepted on hardware yet**, and one limit is worth naming before it is: the device-to-session
 binding stops the naive claim and nothing stronger, because anyone holding the enrolment secret can
@@ -512,11 +526,26 @@ proves its key at `/devices/resume`.
 *Phase 7, front half. The existing operator console stays exactly as it is.*
 
 - [ ] `/join`: install, pair, and the consent text about what the fingerprint records.
+      Three steps - the install command, the code the terminal prints, an input masked for
+      `GPU-XXXX` - and the consent as **plain text a student reads before they click**, not a
+      policy document nobody opens. It has to say what is recorded and what is not: the GPU model,
+      the core count and a hash of system identifiers; no MAC address, no file contents, and the
+      hash goes nowhere but this orchestrator.
+      `POST /pair/claim` on submit, `device_id` into `localStorage`, then `/me`.
 - [ ] `/me` and `/me/devices/[id]`: live state, the session timeline, lifetime totals.
+      One dominant number, and a state chip that is never colour alone: `ACTIVE`, `IDLE`,
+      `PAUSED` with the guard that fired ("on battery", "fullscreen"), `DISCONNECTED` with when.
+      The timeline is **the span bar motif, unchanged** - it already means "who holds which layers"
+      and means "which hours this device was attached" with no new component.
 - [ ] `/runs` and `/runs/[jobId]`: public, identity-free, projector-ready. Progress in steps **and**
       in calendar days at the measured duty cycle.
+      Both numbers, because they answer different questions: 4,180 of 12,000 steps is 34.8% and,
+      at the duty cycle `sessions` actually measured rather than the 21% that was assumed, some
+      number of days. The second is the one a supervisor asks about.
 - [ ] Hibernation rendered as a state, not as a failure: *"Hibernating since 17:04. 4,180 steps
       done, 12,000 to go. Resumes when a machine attaches."*
+      Amber and calm, never red. A red card for the ordinary end of a working day teaches people
+      that the thing is broken every evening.
 - [ ] Accessibility to the same bar as the rest: both palettes contrast-checked, keyboard complete,
       no meaning carried by colour alone, readable at 320 px.
 
