@@ -488,6 +488,38 @@ async def test_the_outer_sync_interval_reaches_the_worker(client):
     assert a["sync_every"] > 0
 
 
+async def test_the_learning_rate_schedule_reaches_the_assignment_reply(client):
+    """Sprint E, and the five-boundary rule again.
+
+    `SubmitBody -> Job -> sqlite -> Assignment -> the assignment JSON -> the
+    Rust struct -> the trainer's command line`. Miss the JSON and the worker
+    reads its serde default, passes `--lr-schedule wsd` to every job including
+    the one that asked for cosine, and every surface reports what was submitted.
+    """
+    ids = ["lab0", "lab1"]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16",
+    })
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["assigned"]
+    # The default is the one that survives a run of unknown length.
+    assert a["lr_schedule"] == "wsd"
+    assert a["decay_steps"] == 0
+
+    await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16",
+        "lr_schedule": "cosine", "decay_steps": 40,
+    })
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["lr_schedule"] == "cosine", "the job asked for cosine and got the default"
+    assert a["decay_steps"] == 40
+
+
 async def test_the_leased_span_reaches_the_assignment_reply(client):
     """D25, and the five-boundary rule.
 

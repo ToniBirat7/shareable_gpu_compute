@@ -538,6 +538,67 @@ def test_the_schedule_is_a_function_of_the_absolute_step():
     assert at(60) != at(20)
 
 
+def test_cosine_is_discontinuous_at_a_resume_and_wsd_is_not():
+    """Why the default schedule changed, in one comparison.
+
+    `steps` is what *one launch* was told to run; the step handed to the
+    schedule is absolute. A 200-step job resumed at step 99 therefore asks
+    cosine for `progress = 99/200` on its first step back - a learning rate two
+    thirds of the way down a curve it has not travelled - and reaches the floor
+    at step 200 with a third of the run still to go.
+
+    WSD has no horizon to disagree about.
+    """
+    fresh = trainer.lr_schedule(peak=1e-3, steps=200, warmup=0, min_ratio=0.1)
+    assert fresh(0) == pytest.approx(1e-3)
+    # The same job, resumed at 99. The trainer is told `--steps 200` again.
+    resumed = trainer.lr_schedule(peak=1e-3, steps=200, warmup=0, min_ratio=0.1)
+    assert resumed(99) < 0.6e-3                  # mid-curve, on its first step back
+    assert resumed(200) == pytest.approx(1e-4)   # the floor, with 99 steps to go
+    assert resumed(299) == pytest.approx(1e-4)   # and flat there for all of them
+
+    wsd = trainer.lr_schedule(
+        peak=1e-3, steps=200, warmup=0, min_ratio=0.1, kind="wsd"
+    )
+    assert wsd(0) == wsd(99) == wsd(200) == wsd(299) == pytest.approx(1e-3)
+
+
+def test_wsd_warms_up_then_holds_the_peak_for_as_long_as_the_run_lasts():
+    at = trainer.lr_schedule(
+        peak=1e-3, steps=100, warmup=10, min_ratio=0.1, kind="wsd"
+    )
+    assert at(0) == pytest.approx(1e-4)
+    assert at(9) == pytest.approx(1e-3)          # warmup still ends at the peak
+    rising = [at(i) for i in range(10)]
+    assert rising == sorted(rising)
+    # Every step of the stable phase is the same, which is what makes every
+    # checkpoint in it a usable place to start from.
+    assert all(at(i) == pytest.approx(1e-3) for i in range(10, 500))
+
+
+def test_wsd_decays_only_over_the_window_somebody_named():
+    at = trainer.lr_schedule(
+        peak=1e-3, steps=100, warmup=10, min_ratio=0.1, kind="wsd", decay_steps=20
+    )
+    assert at(79) == pytest.approx(1e-3)         # stable right up to the window
+    assert at(80) == pytest.approx(1e-3)         # the window opens at the peak
+    assert at(90) == pytest.approx(5.5e-4)       # linear, halfway down
+    assert at(100) == pytest.approx(1e-4)        # the floor, at the named end
+    falling = [at(i) for i in range(80, 101)]
+    assert falling == sorted(falling, reverse=True)
+
+
+def test_a_decay_window_longer_than_the_run_still_starts_at_the_peak():
+    """`--decay-steps 500` on a 100-step run is somebody's mistake, not a
+    division by zero and not a run that trains at the floor throughout."""
+    at = trainer.lr_schedule(
+        peak=1e-3, steps=100, warmup=10, min_ratio=0.1, kind="wsd", decay_steps=500
+    )
+    assert at(10) == pytest.approx(1e-3)
+    assert at(100) == pytest.approx(1e-4)
+    assert all(1e-4 <= at(i) <= 1e-3 for i in range(101))
+
+
 def test_dropout_applies_to_the_update_and_never_to_the_frozen_base(model):
     trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8, dropout=0.5)
     q = model.layers[0].self_attn.q_proj

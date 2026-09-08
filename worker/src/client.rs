@@ -237,6 +237,15 @@ pub struct Assignment {
     pub init: String,
     #[serde(default = "default_optimizer")]
     pub optimizer: String,
+    /// Sprint E. The learning-rate schedule, and the window its decay runs
+    /// over. `wsd` because cosine has to be told where the run ends and, under
+    /// D23, nothing knows: a job hibernates every night and comes back to a
+    /// different pool. `decay_steps` of 0 means the run holds at its peak, so
+    /// every checkpoint is a usable place to start from.
+    #[serde(default = "default_lr_schedule")]
+    pub lr_schedule: String,
+    #[serde(default)]
+    pub decay_steps: u32,
     /// Where to pick up, when this job is recovering from a machine that went
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]
@@ -294,6 +303,10 @@ fn default_init() -> String {
 
 fn default_optimizer() -> String {
     "adamw".to_string()
+}
+
+fn default_lr_schedule() -> String {
+    "wsd".to_string()
 }
 
 // An orchestrator too old to send these still produces a runnable job: the same

@@ -297,6 +297,12 @@ class SubmitBody(BaseModel):
     # default was measured on, and wrong silently is what this field prevents.
     sync_every: int = Field(0, ge=0)
     max_missed_syncs: int = Field(2, ge=1)
+    # Sprint E. `wsd` by default because cosine has to be told where the run
+    # ends and, under D23, nothing knows: a job hibernates nightly and resumes
+    # into whatever pool turns up. `decay_steps` is how an operator says where
+    # the end is once there is one; 0 means the run holds at its peak.
+    lr_schedule: Literal["wsd", "cosine"] = "wsd"
+    decay_steps: int = Field(0, ge=0)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -487,6 +493,13 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         # orchestrator meanwhile reported an outer schedule and a `waiting_for`
         # set, which is what made it look wired.
         "sync_every": a.sync_every,
+        # Sprint E. Here as well as on the Assignment and the worker's struct
+        # and the trainer's command line, because missing exactly this line is
+        # how `sync_every` sat on both sides of the wire while DiLoCo had never
+        # once run: the Rust struct's serde default supplies a plausible wrong
+        # answer and nothing says so.
+        "lr_schedule": a.lr_schedule,
+        "decay_steps": a.decay_steps,
         # D21. `lora` and the pretrained init are what every job did before this
         # existed, so a worker reading an older orchestrator's reply gets the
         # behaviour it always had.
@@ -781,6 +794,8 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         init=body.init,
         optimizer=body.optimizer,
         sync_every=body.sync_every,
+        lr_schedule=body.lr_schedule,
+        decay_steps=body.decay_steps,
         max_missed_syncs=body.max_missed_syncs,
     )
     try:

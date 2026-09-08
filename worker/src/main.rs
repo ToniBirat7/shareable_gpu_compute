@@ -1515,6 +1515,15 @@ fn launch_trainer(
     cmd.arg("--mode").arg(&a.mode)
         .arg("--init").arg(&a.init)
         .arg("--optimizer").arg(&a.optimizer);
+    // Sprint E. Named on the command line rather than left to the trainer's own
+    // default for the reason `--mode` is: what an operator reads off a stuck
+    // process should say what the run actually is.
+    if !a.lr_schedule.is_empty() {
+        cmd.arg("--lr-schedule").arg(&a.lr_schedule);
+    }
+    if a.decay_steps > 0 {
+        cmd.arg("--decay-steps").arg(a.decay_steps.to_string());
+    }
     // Which end of the model this stage owns. Only the owner trains and writes
     // the embedding or the head; without these the trainer defaults both to
     // false, and a from-scratch run then trains its blocks against an embedding

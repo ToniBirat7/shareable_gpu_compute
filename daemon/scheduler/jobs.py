@@ -243,6 +243,17 @@ class Job:
     # every group has to stop at the same step or the ones that did not are
     # averaged in at a different point in their schedule than the ones that did.
     sync_every: int = 0
+    # The learning-rate schedule, and how long its decay is (Sprint E).
+    #
+    # `wsd` by default, and the default is the point: cosine has to be told
+    # where the run ends, and under D23 nothing knows. `steps` is what one
+    # launch was told to run while the schedule is asked about the absolute
+    # step, so a job resumed at 99 asks cosine for `99/steps` on its first step
+    # back - a rate two thirds of the way down a curve it never travelled.
+    # WSD holds the peak until somebody names an end, which makes every
+    # checkpoint in the stable phase a usable place to start from.
+    lr_schedule: str = "wsd"
+    decay_steps: int = 0
     # Per-group recovery (#32). A group that lost a machine is replaced on its
     # own, while the other groups keep training - which is only sound because
     # the outer sync gives the replacement somewhere to rejoin from, and only
@@ -462,6 +473,8 @@ class JobQueue:
                 init=row.get("init") or "pretrained",
                 optimizer=row.get("optimizer") or "adamw",
                 sync_every=row["sync_every"],
+                lr_schedule=str(row.get("lr_schedule") or "wsd"),
+                decay_steps=int(row.get("decay_steps") or 0),
                 group_resume={
                     int(k): int(v)
                     for k, v in json.loads(row["group_resume"] or "{}").items()
@@ -591,6 +604,8 @@ class JobQueue:
         optimizer: str = "adamw",
         sync_every: int = 0,
         max_missed_syncs: int = 2,
+        lr_schedule: str = "wsd",
+        decay_steps: int = 0,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -616,6 +631,8 @@ class JobQueue:
             optimizer=optimizer,
             sync_every=sync_every,
             max_missed_syncs=max_missed_syncs,
+            lr_schedule=lr_schedule,
+            decay_steps=decay_steps,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
@@ -3182,6 +3199,11 @@ class Assignment:
     # a sharper reason: a stage syncing on different steps from its peers has
     # its group averaged in at a point in the schedule nobody chose.
     sync_every: int = 0
+    # Sprint E. On the job and not the machine, for the reason `sync_every` is:
+    # two groups on different learning rates are averaged together as though
+    # they were not.
+    lr_schedule: str = "wsd"
+    decay_steps: int = 0
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -3558,6 +3580,8 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     dataset=job.dataset,
                     eval_every=job.eval_every,
                     sync_every=job.sync_every,
+                    lr_schedule=job.lr_schedule,
+                    decay_steps=job.decay_steps,
                     eval_batches=job.eval_batches,
                     recompute=job.recompute,
                     loss_chunk=job.loss_chunk,

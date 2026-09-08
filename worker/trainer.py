@@ -1521,9 +1521,10 @@ def vram_mb(device: torch.device) -> float:
 
 
 def lr_schedule(
-    peak: float, steps: int, warmup: int, min_ratio: float
+    peak: float, steps: int, warmup: int, min_ratio: float,
+    kind: str = "cosine", decay_steps: int = 0,
 ) -> Any:
-    """Linear warmup then cosine decay, as a plain function of the step.
+    """The learning rate as a plain function of the absolute step.
 
     A function rather than a `torch.optim.lr_scheduler` because a resumed run
     starts at `--start-step` on a fresh optimiser: a stateful scheduler would
@@ -1533,21 +1534,58 @@ def lr_schedule(
     There was no schedule at all before this - `AdamW(trainable, lr=args.lr)`
     and nothing else. Against three hardcoded sentences that is invisible;
     at `lr=1e-3` on real data it is not.
+
+    **`cosine` needs to know when the run ends, and under this requirement
+    nothing does.** `steps` is what one launch was told to run, while the step
+    handed in here is absolute, so on a resume the two are not measured from the
+    same origin: a 200-step job resumed at step 99 asks for `progress` of
+    `99/200` on its first step back and reaches the floor at step 200 with a
+    third of the run still to go. The schedule is not merely arbitrary across a
+    hibernate - it is discontinuous at the resume.
+
+    **`wsd` removes the horizon instead of guessing it.** Linear warmup, then a
+    constant peak for as long as the run lasts, then - only if somebody has said
+    where the end is - a linear decay over the final `decay_steps`. With
+    `decay_steps=0` it never decays, which is the honest schedule for a job that
+    may run for one afternoon or for a fortnight: **every checkpoint in the
+    stable phase is at the same learning rate**, so a resume is not resuming
+    into a different regime from the one that wrote it.
+
+    The decay is linear rather than cosine because a cosine tail over a window
+    somebody picked is two arbitrary choices where one will do.
     """
     warmup = max(0, min(warmup, steps))
     floor = peak * min_ratio
 
-    def at(step: int) -> float:
+    def warming(step: int) -> float | None:
         if warmup and step < warmup:
             # From one step's worth rather than from zero: a first step at
             # exactly 0 is a step that did nothing.
             return peak * (step + 1) / warmup
+        return None
+
+    def cosine(step: int) -> float:
+        got = warming(step)
+        if got is not None:
+            return got
         if steps <= warmup:
             return peak
         progress = (step - warmup) / max(1, steps - warmup)
         return floor + (peak - floor) * 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
 
-    return at
+    def wsd(step: int) -> float:
+        got = warming(step)
+        if got is not None:
+            return got
+        if decay_steps <= 0:
+            return peak                     # stable, and no end has been named
+        begins = max(warmup, steps - decay_steps)
+        if step < begins:
+            return peak
+        progress = (step - begins) / max(1, steps - begins)
+        return peak + (floor - peak) * min(1.0, progress)
+
+    return wsd if kind == "wsd" else cosine
 
 
 def _optimizer_path(args: Any) -> Path:
@@ -2083,7 +2121,10 @@ def train(args, device: torch.device) -> int:
         note(f"resumed Adam moments for {n} adapter tensors from {args.optimizer_in}")
     elif args.optimizer_in:
         note(f"no optimiser state at {args.optimizer_in}; Adam restarts from zero")
-    lr_at = lr_schedule(args.lr, args.steps, args.warmup_steps, args.min_lr_ratio)
+    lr_at = lr_schedule(
+        args.lr, args.steps, args.warmup_steps, args.min_lr_ratio,
+        kind=args.lr_schedule, decay_steps=args.decay_steps,
+    )
 
     first = args.stage_idx == 0
     last = args.stage_idx == args.total_stages - 1
@@ -2396,7 +2437,16 @@ def main() -> int:
                          "instability warmup exists to damp is a full fine-tuning "
                          "problem more than an adapter one")
     ap.add_argument("--min-lr-ratio", type=float, default=0.1,
-                    help="the cosine floor, as a fraction of --lr")
+                    help="the floor a decay ends at, as a fraction of --lr")
+    ap.add_argument("--lr-schedule", choices=("wsd", "cosine"), default="wsd",
+                    help="wsd holds the peak for as long as the run lasts and "
+                         "decays only over --decay-steps, if any. cosine needs "
+                         "to know when the run ends, and a job under this "
+                         "requirement does not")
+    ap.add_argument("--decay-steps", type=int, default=0,
+                    help="the final steps of --steps over which wsd decays to "
+                         "--min-lr-ratio. 0 means never: the run has no agreed "
+                         "end yet, so every checkpoint is a usable one")
     ap.add_argument("--weight-decay", type=float, default=0.0,
                     help="AdamW decay on the adapters; the base is frozen either way")
     ap.add_argument("--max-grad-norm", type=float, default=1.0,
