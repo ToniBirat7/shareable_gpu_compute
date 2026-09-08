@@ -27,6 +27,7 @@ from daemon.scheduler.jobs import (
     JobQueue,
     JobState,
     accept_sync,
+    close_stalled_sync,
 )
 from daemon.scheduler.topology import ModelProfile
 from daemon.store.sqlite import Store
@@ -381,3 +382,40 @@ def test_a_renewed_lease_names_its_holder_after_a_missed_boundary(running_three_
     fresh = [ls for ls in led.outstanding.values() if ls.group_id == 0]
     assert len(fresh) == 1
     assert fresh[0].node_id == "lab0"
+
+
+def test_a_barrier_nobody_will_arrive_at_closes_on_its_own(running_three_groups):
+    """The deadlock the acceptance run found, and the reason `G` could not drop.
+
+    A barrier's deadline was only ever evaluated by an upload. The group that
+    has not uploaded is the one that left, so after the last arrival nothing
+    looked at that deadline again - and an open outer step is precisely what
+    forbids condemning a quiet machine, the rule that exists because averaging
+    takes minutes and heartbeats stall through it. Each rule is right. Together
+    they park the survivors forever.
+
+    On hardware: two stages sat at step 59 while the dispatcher logged "not
+    condemning a machine while the outer step is open" every ten seconds, for a
+    machine killed eleven minutes earlier.
+    """
+    reg, store, q, job = running_three_groups
+    blob = adapter_bytes(range(4))
+    t0 = time.time()
+
+    # Two of three arrive. The third is gone and will never upload.
+    assert accept_sync(q, job, "lab0", blob, 0, at=t0)["closed"] is False
+    assert accept_sync(q, job, "lab1", blob, 0, at=t0 + 1.0)["closed"] is False
+    assert q.sync_open(job) is True
+
+    # Before the deadline nothing may close: a slow group is not a gone one.
+    assert close_stalled_sync(q, job, 0, at=t0 + 60.0) is None
+    assert q.sync_step(job) == 0
+
+    # After it, the stages still waiting close the step over whoever arrived.
+    answer = close_stalled_sync(q, job, 0, at=t0 + 400.0)
+    assert answer is not None and answer["closed"] is True
+    assert answer["groups"] == [0, 1]
+    assert answer["dropped_groups"] == [2]
+    assert q.sync_step(job) == 1
+    assert q.sync_open(job) is False       # the machine can be condemned now
+    assert job.group_missed_syncs.get(2) == 1

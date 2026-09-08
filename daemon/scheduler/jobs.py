@@ -3317,7 +3317,61 @@ def accept_sync(
     answer = queue._sync_store(job, node_id, blob, outer_step, at, path, size)
     if answer is not None:
         return answer
-    now = at if at is not None else time.time()
+    return _finish_outer_step(queue, job, outer_step, at if at is not None else time.time())
+
+
+def close_stalled_sync(
+    queue: JobQueue, job: Job, outer_step: int, at: float | None = None
+) -> dict[str, Any] | None:
+    """Close an outer step whose deadline passed and whose stragglers are gone.
+
+    **The barrier's deadline was only ever evaluated by an upload**, and the
+    group that has not uploaded is the one that left. So the last arrival opened
+    a window nothing would ever look at again: the step stayed open, and an open
+    step is exactly what forbids condemning a quiet machine - the rule that
+    exists because averaging takes minutes and heartbeats stall through it. The
+    two are each right and together they wedge. Reproduced on hardware: two
+    survivors parked at step 59 while the dispatcher logged "not condemning a
+    machine while the outer step is open" every ten seconds for a machine that
+    had been killed eleven minutes earlier. `G` could never drop, because the
+    departure could never be noticed.
+
+    So the stages still waiting are the ones that close it. They poll
+    `download_sync` throughout, which is the one request that arrives while
+    nothing else is happening, and it is not under the dispatcher's lock - the
+    dispatcher tick is `@guarded`, and averaging must never run under that lock.
+
+    Returns the closing answer, or None when there was nothing to close.
+    """
+    if job.sync_every <= 0 or queue.store is None:
+        return None
+    if not queue.sync_open(job) or queue.sync_step(job) != outer_step:
+        return None
+    # `time.time()`, because an arrival is stamped in wall clock. The dispatcher
+    # runs on `time.monotonic()` and must not be the one to pass a reading here.
+    now = time.time() if at is None else at
+    if not queue._sync_deadline_passed(job, outer_step, now):
+        return None
+    answer = _finish_outer_step(queue, job, outer_step, now)
+    if answer is None or not answer.get("closed"):
+        return None
+    log.warning(
+        "closed an outer step over whoever arrived: its deadline passed and "
+        "nothing further was uploaded",
+        job_id=job.job_id, outer_step=outer_step,
+        groups=answer.get("groups"), dropped_groups=answer.get("dropped_groups"),
+    )
+    return answer
+
+
+def _finish_outer_step(
+    queue: JobQueue, job: Job, outer_step: int, now: float
+) -> dict[str, Any]:
+    """The expensive half of closing a step, with no lock held.
+
+    Shared by the upload that completes a barrier and by the poll that gives up
+    waiting for one, because they differ only in what made the step closable.
+    """
     answer, ready, late, _ = queue._sync_inputs(job, outer_step, now)
     if answer is not None:
         return answer
@@ -3367,7 +3421,14 @@ def _stream_outer_step(
     if queue.store is None:
         return None
     paths = queue.sync_arrival_paths(job, outer_step)
-    wanted = {n for nodes in queue.groups(job).values() for n in nodes}
+    # The groups being averaged, not every group the job has. A step that closes
+    # without one - which is what shrink is - would otherwise fail this test and
+    # fall back to the in-memory route, and that route measures 9.1x the model
+    # on an orchestrator with 7 GB of RAM. The check still catches the thing it
+    # was written for: a shard that arrived and was not streamed to disk.
+    wanted = {
+        n for g, nodes in queue.groups(job).items() if g in ready for n in nodes
+    }
     if not wanted or not wanted.issubset(paths):
         # Loud, because a silent fallback is how this hid. `upload_sync` was
         # left buffering into SQLite for an hour after `upload_adapter` was

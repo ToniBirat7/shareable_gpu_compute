@@ -57,6 +57,7 @@ from daemon.scheduler.jobs import (
     Link,
     _NotOnDisk,
     accept_sync,
+    close_stalled_sync,
 )
 from daemon.scheduler.topology import TIER_LAB, TopologyError
 from daemon.store.sqlite import Store
@@ -1287,6 +1288,11 @@ def download_sync(
     # Sliced on disk when the global weights are a file. `for_layers` parses
     # them to slice them, so serving one stage its share read the whole model -
     # 269 MB per fetch at 135M, with three stages fetching at once.
+    # Before asking for the result: the stages still waiting are the only thing
+    # that can close a step whose stragglers are gone. Nothing else looks at the
+    # barrier's deadline once the last upload has landed, and an open step is
+    # what forbids condemning the machine that owes it - see `close_stalled_sync`.
+    close_stalled_sync(_jobs, job, outer_step)
     slice_path = _shard_dir(job_id) / f"slice-{node_id}-{outer_step}.safetensors"
     try:
         streamed = _jobs.sync_fetch_to(job, node_id, outer_step, slice_path)
