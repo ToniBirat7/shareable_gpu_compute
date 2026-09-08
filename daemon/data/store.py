@@ -58,6 +58,7 @@ uint16 stream and is omitted entirely when every token is scored.
 
 from __future__ import annotations
 
+import os
 import struct
 from array import array
 from collections.abc import Sequence
@@ -154,7 +155,15 @@ class Writer:
         self._buf = array(self._code)
         self._bits = bytearray() if mask else None
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._tmp = path.with_suffix(path.suffix + ".partial")
+        # `.partial-<pid>`, not `.partial`. Two trainers on one machine building
+        # the same corpus is not hypothetical - it is how a machine with several
+        # `DSCP_HOME`s runs, and it is how this pool is tested. They agree on the
+        # cache key, because agreeing on it is the point, so they agreed on the
+        # temporary name too: the first to finish renamed it out from under the
+        # others, which died on `os.replace` with `FileNotFoundError` naming a
+        # file they had been writing a moment earlier. The pid suffix is the same
+        # answer `provision` already uses for `.staging-<pid>`.
+        self._tmp = path.with_suffix(path.suffix + f".partial-{os.getpid()}")
         self._fh: BinaryIO | None = self._tmp.open("wb")
         self._fh.write(HEADER.pack(MAGIC, VERSION, self.width, 0, 0, 0))
 

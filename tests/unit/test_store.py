@@ -121,7 +121,7 @@ def test_an_interrupted_write_leaves_the_previous_corpus_intact(tmp_path):
     header is the failure this avoids."""
     path = tmp_path / "c.bin"
     write(path, [1, 2, 3, 4, 5], vocab_size=100)
-    assert not (tmp_path / "c.bin.partial").exists()
+    assert not list(tmp_path.glob("c.bin.partial*"))
     with pytest.raises(CorpusError):
         write(path, [1, 2, 999_999], vocab_size=100)
     with Corpus(path) as c:
@@ -270,7 +270,7 @@ def test_an_abandoned_stream_leaves_the_previous_corpus_intact(tmp_path):
     w = Writer(path, vocab_size=100)
     w.add([7] * 4000)
     w.abort()
-    assert not (tmp_path / "c.bin.partial").exists()
+    assert not list(tmp_path.glob("c.bin.partial*"))
     with Corpus(path) as c:
         assert c.count == 5
 
@@ -324,3 +324,26 @@ def test_what_a_streamed_build_costs_is_the_buffer_and_not_the_corpus(tmp_path):
         f"something is accumulating that should have been flushed"
     )
     assert large < 2_000_000, f"{large} bytes to write 400k tokens is not a buffer"
+
+
+def test_two_writers_building_the_same_corpus_do_not_collide(tmp_path, monkeypatch):
+    """Two trainers on one machine agree on the cache key, which is the point.
+
+    They used to agree on the temporary name too, so the first to finish renamed
+    it out from under the second, which then died on `os.replace` naming a file
+    it had been writing a moment earlier. That is not hypothetical: it is what a
+    machine running several `DSCP_HOME`s does, and it is how the pool is tested.
+    """
+    path = tmp_path / "c.bin"
+    first = Writer(path, vocab_size=100)
+    monkeypatch.setattr("os.getpid", lambda: 424242)
+    second = Writer(path, vocab_size=100)
+    assert first._tmp != second._tmp
+
+    first.add([1, 2, 3, 4])
+    second.add([5, 6, 7, 8])
+    first.close()
+    second.close()      # would raise FileNotFoundError on a shared temp name
+
+    with Corpus(path) as c:
+        assert c.count == 4
