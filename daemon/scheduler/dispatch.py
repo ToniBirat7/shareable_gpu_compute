@@ -381,6 +381,13 @@ class Dispatcher:
             node for node in yielded
             if t - self._yielded_since[node] <= self.yield_grace_s
         }
+        # Stages belonging to groups excused from the active outer step (Sprint D)
+        for j in self.queue.all():
+            if j.state is JobState.RUNNING and j.excused_groups:
+                for gid in j.excused_groups:
+                    for nid, sp in j.progress.stages.items():
+                        if sp.group_id == gid:
+                            excused.add(nid)
         # When each machine stopped being dispatchable. Without this, "half the
         # room went quiet at once" and "half the room went quiet over an hour"
         # are the same observation on the tick that notices, and only the first
@@ -594,7 +601,8 @@ class Dispatcher:
             return
 
         broken = sorted(
-            s.node_id for s in job.progress.stages.values() if s.state == "error"
+            s.node_id for s in job.progress.stages.values()
+            if s.state == "error" and s.group_id not in job.excused_groups
         )
         if broken:
             first = next(
@@ -999,11 +1007,6 @@ class Dispatcher:
         if job.sync_every <= 0:
             return False
         outer = self.queue.sync_step(job)
-        if outer <= 0:
-            # Nothing has been averaged yet, so there is no global state for a
-            # replacement to start from. Early in a run this is the common case
-            # and the whole-job restart is the honest answer.
-            return False
         healthy = self.queue.healthy_groups(job, broken)
         if not healthy:
             return False
@@ -1014,49 +1017,66 @@ class Dispatcher:
         if not hurt:
             return False
 
-        # Where the replacement picks the run up: the last outer boundary, which
-        # is the step the global weights it will load correspond to.
-        resume_step = outer * job.sync_every
         replaced: list[str] = []
         refused: list[str] = []
-        for group_id in hurt:
-            attempts = job.group_restarts.get(group_id, 0)
-            if attempts >= self.max_restarts:
-                refused.append(f"group {group_id} has been replaced {attempts} times")
-                continue
-            ok, detail = self.queue.replan_group(
-                job, group_id, avoid=broken, resume_step=resume_step, now=t
-            )
-            (replaced if ok else refused).append(detail)
 
+        # If outer sync has completed at least once, try to replan onto spare machines.
+        # If outer == 0, there are no averaged global weights for a replacement to load yet,
+        # so replacement cannot rejoin mid-interval.
+        if outer > 0:
+            resume_step = outer * job.sync_every
+            for group_id in hurt:
+                attempts = job.group_restarts.get(group_id, 0)
+                if attempts >= self.max_restarts:
+                    refused.append(f"group {group_id} has been replaced {attempts} times")
+                    continue
+                ok, detail = self.queue.replan_group(
+                    job, group_id, avoid=broken, resume_step=resume_step, now=t
+                )
+                (replaced if ok else refused).append(detail)
+
+        # Sprint D (Phase 3): If any group could not be replaced (or outer == 0),
+        # excuse it from the active outer step rather than re-planning the job.
+        # Its lease is returned whole to Ledger.free immediately (D25), and surviving
+        # groups continue training with zero restarts.
+        excused_groups: list[int] = []
         if not replaced:
+            for group_id in hurt:
+                if self.queue.excuse_group(job, group_id, why=why):
+                    excused_groups.append(group_id)
+
+        if not replaced and not excused_groups:
             log.warning(
-                "no group could be replaced on its own",
+                "no group could be replaced or excused",
                 job_id=job.job_id, groups=hurt, why=why, refused=refused,
             )
             return False
 
         # The job never stopped. The healthy groups have been training
         # throughout, and their next outer step simply closes without the group
-        # that is being rebuilt - which the barrier already handles, because it
-        # closes over whoever arrived once the deadline passes.
+        # that is excused or being rebuilt.
         job.state = JobState.RUNNING
         job.last_report_at = t
-        job.reason = (
-            f"group(s) {', '.join(str(g) for g in hurt)} replaced after {why}; "
-            f"group(s) {', '.join(str(g) for g in healthy)} kept training"
-        )
+        if replaced:
+            job.reason = (
+                f"group(s) {', '.join(str(g) for g in hurt)} replaced after {why}; "
+                f"group(s) {', '.join(str(g) for g in healthy)} kept training"
+            )
+        else:
+            job.reason = (
+                f"group(s) {', '.join(str(g) for g in excused_groups)} excused after {why}; "
+                f"group(s) {', '.join(str(g) for g in healthy)} kept training"
+            )
         self.queue._persist(job, progress=True)  # noqa: SLF001 - same package
         audit().info(
-            "group replaced without stopping the job",
+            "group recovered or excused without stopping the job",
             job_id=job.job_id, groups=hurt, healthy=healthy,
-            resume_step=resume_step, outer_step=outer, why=why,
-            detail=replaced, refused=refused,
+            replaced=replaced, excused=excused_groups, why=why,
         )
         log.warning(
-            "group recovered",
+            "group recovered or excused",
             job_id=job.job_id, groups=hurt, healthy=healthy,
-            resume_step=resume_step, why=why, detail=replaced,
+            why=why, detail=replaced or [f"excused group {g}" for g in excused_groups],
         )
         report.recovered.append((job.job_id, job.reason))
         return True

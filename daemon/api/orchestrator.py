@@ -295,6 +295,7 @@ class SubmitBody(BaseModel):
     # twenty. Left at 20 by default because that is right for the models the
     # default was measured on, and wrong silently is what this field prevents.
     sync_every: int = Field(0, ge=0)
+    max_missed_syncs: int = Field(2, ge=1)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -690,6 +691,8 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # A run that quietly lost and rebuilt half its groups reads exactly like
         # an uneventful one otherwise, and the difference is what the pool spent.
         "group_restarts": {str(g): n for g, n in sorted(job.group_restarts.items())},
+        "excused_groups": sorted(job.excused_groups),
+        "group_missed_syncs": {str(g): n for g, n in sorted(job.group_missed_syncs.items())},
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
@@ -777,6 +780,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         init=body.init,
         optimizer=body.optimizer,
         sync_every=body.sync_every,
+        max_missed_syncs=body.max_missed_syncs,
     )
     try:
         _jobs.plan(job)

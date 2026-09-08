@@ -1,0 +1,295 @@
+"""Tests for elastic shrink without restarting (Sprint D / Phase 3).
+
+Defends:
+1. Mid-interval departure excuses a group from the active outer step rather than
+   re-planning the whole job or restarting surviving groups.
+2. An excused group's outstanding lease is returned whole to Ledger.free immediately (D25).
+3. Excused groups do not block the DiLoCo outer-sync barrier.
+4. Consecutive outer sync misses are tracked; a group is dropped only after N consecutive misses.
+5. Dropping a group decrements G without restarting surviving groups or disturbing their leases.
+6. Shrinking to G=1 allows the single survivor to continue training and syncing cleanly.
+"""
+
+from __future__ import annotations
+
+import time
+from array import array
+
+import pytest
+
+from daemon.data.leases import Ledger
+from daemon.models.adapter import Tensor, write
+from daemon.models.diloco import from_floats
+from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.scheduler.dispatch import Dispatcher
+from daemon.scheduler.jobs import (
+    DEFAULT_SYNC_EVERY,
+    JobQueue,
+    JobState,
+    accept_sync,
+)
+from daemon.scheduler.topology import ModelProfile
+from daemon.store.sqlite import Store
+
+GB = 1_000_000_000
+CLOCK = 300.0
+
+
+def model(layers: int = 4, layer_gb: float = 1.0) -> ModelProfile:
+    """Sized so 1 machine = 1 stage = 1 group."""
+    n = int(layer_gb * GB)
+    return ModelProfile(
+        name="test-model", hidden_size=2048,
+        per_layer_bytes=tuple([n] * layers), per_layer_kv_bytes=tuple([0] * layers),
+        embedding_bytes=0, lm_head_bytes=0,
+    )
+
+
+def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float = 0.0) -> None:
+    t = start
+    while t < upto:
+        t += 30.0
+        for n in ids:
+            reg.heartbeat(n, at=t)
+
+
+def pool(n: int, upto: float = CLOCK) -> tuple[WorkerRegistry, list[str]]:
+    reg = WorkerRegistry()
+    ids = [f"lab{i}" for i in range(n)]
+    for i, node in enumerate(ids):
+        reg.register(
+            WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
+                         host=f"192.168.10.{10 + i}"),
+            at=0.0,
+        )
+    beat(reg, ids, upto)
+    for a in ids:
+        for b in ids:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    return reg, ids
+
+
+def adapter_bytes(layers: range) -> bytes:
+    return write([
+        Tensor(
+            name=f"base_model.model.model.layers.{i}.self_attn.q_proj.lora_{ab}.weight",
+            dtype="F32", shape=(1, 2),
+            data=from_floats(array("f", [1.0, 1.0]), "F32"),
+        )
+        for i in layers for ab in ("A", "B")
+    ])
+
+
+@pytest.fixture
+def running_three_groups(tmp_path):
+    """A 3-group job on 3 nodes (G=3, P=1), with active leases and ledger."""
+    reg, ids = pool(3)
+    store = Store(tmp_path / "test.db")
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("shrink-job", model()), now=CLOCK)
+    assert job.state is JobState.PLANNED
+    assert job.plan.num_groups == 3
+    assert job.sync_every == DEFAULT_SYNC_EVERY
+
+    # Seed the ledger so leases are tracked
+    job.corpus_windows = 1000
+    job.corpus_seed = 42
+    led = Ledger(total=job.corpus_windows)
+    q._save_ledger(job, led)
+
+    # Transition to running
+    job.state = JobState.RUNNING
+    q._persist(job)
+
+    # Each group requests initial lease: [0, 40), [40, 80), [80, 120)
+    now_wall = time.time()
+    l0 = q.lease_for(job, 0, "lab0", at=now_wall)
+    l1 = q.lease_for(job, 1, "lab1", at=now_wall)
+    l2 = q.lease_for(job, 2, "lab2", at=now_wall)
+    assert l0 is not None and l1 is not None and l2 is not None
+
+    return reg, store, q, job
+
+
+def test_mid_interval_departure_excuses_group(running_three_groups):
+    """When a worker dies mid-interval with no spares, its group is excused
+    rather than re-planning the job. Surviving groups continue training."""
+    reg, store, q, job = running_three_groups
+    disp = Dispatcher(reg, q)
+
+    # Initial state: 3 groups running, 0 restarts
+    assert len(job.plan.groups) == 3
+    assert job.restarts == 0
+    assert job.excused_groups == set()
+
+    # Pass while all 3 are answering (registers them into _seen_live)
+    disp.tick(now=CLOCK)
+
+    # lab2 stops heartbeating and goes quiet; lab0 and lab1 continue heartbeating
+    beat(reg, ["lab0", "lab1"], upto=900.0, start=300.0)
+    # Surviving stages report progress so job stall clock does not fire
+    q.record_progress(job, "lab0", [{"event": "step", "step": 10}], at=900.0)
+    q.record_progress(job, "lab1", [{"event": "step", "step": 10}], at=900.0)
+
+    disp.tick(now=900.0)
+
+    # Job is still RUNNING
+    assert job.state is JobState.RUNNING
+    # Restarts did not increase
+    assert job.restarts == 0
+    # Group 2 is excused
+    assert 2 in job.excused_groups
+    # Group 2's lease returned to ledger free list (D25)
+    led = q.ledger_for(job)
+    assert led is not None
+    # Group 2 has no outstanding leases
+    assert not any(ls.group_id == 2 for ls in led.outstanding.values())
+    # Free list contains group 2's span [80, 120)
+    assert (0, 80, 120) in led.free
+
+
+def test_excused_group_does_not_block_outer_sync_barrier(running_three_groups):
+    """The outer-sync barrier closes immediately over ready groups without
+    waiting for excused groups."""
+    reg, store, q, job = running_three_groups
+
+    # Excuse group 2
+    q.excuse_group(job, 2, why="lab2 departed")
+    assert 2 in job.excused_groups
+
+    # Group 0 and Group 1 reach outer step 0 and upload
+    now_wall = time.time()
+    blob = adapter_bytes(range(4))
+    r0 = accept_sync(q, job, "lab0", blob, 0, at=now_wall)
+    # Group 0 alone is not enough (group 1 still training)
+    assert r0["accepted"] is True
+    assert r0["closed"] is False
+
+    # Group 1 finishes and uploads
+    r1 = accept_sync(q, job, "lab1", blob, 0, at=now_wall + 1.0)
+    # Step closes immediately! Did NOT wait for excused group 2
+    assert r1["accepted"] is True
+    assert r1["closed"] is True
+    assert r1["groups"] == [0, 1]
+    assert r1["dropped_groups"] == [2]
+
+
+def test_lease_reissued_from_free_to_completed_groups(running_three_groups):
+    """When an excused group's lease returns to free, the completed groups
+    are issued those positions at sync renewal before cursor advances (D25)."""
+    reg, store, q, job = running_three_groups
+
+    # Group 2 held [80, 120). Excuse group 2 -> [80, 120) goes to free
+    q.excuse_group(job, 2, why="lab2 departed")
+    led_before = q.ledger_for(job)
+    assert led_before.free == [(0, 80, 120)]
+
+    # Groups 0 and 1 sync
+    now_wall = time.time()
+    blob = adapter_bytes(range(4))
+    accept_sync(q, job, "lab0", blob, 0, at=now_wall)
+    accept_sync(q, job, "lab1", blob, 0, at=now_wall + 1.0)
+
+    # After sync, group 0 or 1 should have been issued [80, 120) from free!
+    led_after = q.ledger_for(job)
+    # free list was consumed!
+    assert (0, 80, 120) not in led_after.free
+    # Group 0's renewed lease received [80, 120)
+    g0_lease = next(ls for ls in led_after.outstanding.values() if ls.group_id == 0)
+    assert g0_lease.start == 80 and g0_lease.end == 120
+
+
+def test_drop_group_after_n_consecutive_misses(running_three_groups):
+    """A group is dropped only after it misses N consecutive outer steps (default N=2)."""
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 2
+
+    # lab2 departed the pool
+    reg.drop("lab2")
+
+    # Excuse group 2
+    q.excuse_group(job, 2, why="lab2 departed")
+
+    # Boundary 1: Groups 0 and 1 sync
+    now_wall = time.time()
+    blob = adapter_bytes(range(4))
+    accept_sync(q, job, "lab0", blob, 0, at=now_wall)
+    r1 = accept_sync(q, job, "lab1", blob, 0, at=now_wall + 1.0)
+    assert r1["closed"] is True
+
+    # After 1 miss: misses == 1 < 2, so group 2 is NOT dropped yet
+    assert job.group_missed_syncs.get(2) == 1
+    assert len(job.plan.groups) == 3
+    assert "lab2" in job.progress.stages
+
+    # Boundary 2: Groups 0 and 1 sync outer_step=1
+    accept_sync(q, job, "lab0", blob, 1, at=now_wall + 10.0)
+    r2 = accept_sync(q, job, "lab1", blob, 1, at=now_wall + 11.0)
+    assert r2["closed"] is True
+
+    # After 2 consecutive misses: misses == 2 >= max_missed_syncs -> group 2 DROPPED!
+    assert len(job.plan.groups) == 2
+    assert [g.group_id for g in job.plan.groups] == [0, 1]
+    assert "lab2" not in job.progress.stages
+    # Surviving groups had ZERO restarts throughout
+    assert job.restarts == 0
+
+
+def test_drop_group_after_1_miss_when_configured(running_three_groups):
+    """When configured with max_missed_syncs=1, the group drops at the first boundary."""
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 1
+
+    # lab2 departed the pool
+    reg.drop("lab2")
+
+    # Excuse group 2
+    q.excuse_group(job, 2, why="lab2 departed")
+
+    now_wall = time.time()
+    blob = adapter_bytes(range(4))
+    accept_sync(q, job, "lab0", blob, 0, at=now_wall)
+    r = accept_sync(q, job, "lab1", blob, 0, at=now_wall + 1.0)
+    assert r["closed"] is True
+
+    # Dropped immediately on 1st miss
+    assert len(job.plan.groups) == 2
+    assert [g.group_id for g in job.plan.groups] == [0, 1]
+    assert "lab2" not in job.progress.stages
+    assert job.restarts == 0
+
+
+def test_shrink_down_to_one_group(running_three_groups):
+    """Shrinking from G=2 to G=1 allows the single survivor to continue training."""
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 1
+
+    # lab2 and lab1 depart the pool
+    reg.drop("lab2")
+    reg.drop("lab1")
+
+    # Drop group 2
+    q.drop_group(job, 2)
+    assert len(job.plan.groups) == 2
+
+    # Now group 1 departs and is excused
+    q.excuse_group(job, 1, why="lab1 departed")
+
+    now_wall = time.time()
+    blob = adapter_bytes(range(4))
+    # Group 0 alone uploads
+    r = accept_sync(q, job, "lab0", blob, 0, at=now_wall)
+    # Barrier closes over group 0 alone!
+    assert r["closed"] is True
+    assert r["groups"] == [0]
+
+    # Group 1 had 1 miss, so it drops -> G becomes 1!
+    assert len(job.plan.groups) == 1
+    assert job.plan.groups[0].group_id == 0
+
+    # Group 0 can continue to sync outer_step=1 alone without error
+    r_next = accept_sync(q, job, "lab0", blob, 1, at=now_wall + 10.0)
+    assert r_next["closed"] is True
+    assert r_next["groups"] == [0]
+    assert job.restarts == 0

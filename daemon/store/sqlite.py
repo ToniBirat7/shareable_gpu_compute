@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- asker after a restart and retrains the corpus from the beginning, which
     -- is worse than the derivation from `G` it replaces.
     ledger          TEXT NOT NULL DEFAULT '',
+    -- Sprint D: Shrink without restarting (Phase 3).
+    group_missed_syncs TEXT NOT NULL DEFAULT '{}',
+    max_missed_syncs   INTEGER NOT NULL DEFAULT 2,
+    excused_groups     TEXT NOT NULL DEFAULT '[]',
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -467,6 +471,9 @@ class Store:
         ("jobs", "restarts", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "resume_step", "INTEGER NOT NULL DEFAULT -1"),
         ("jobs", "ledger", "TEXT NOT NULL DEFAULT ''"),
+        ("jobs", "group_missed_syncs", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "max_missed_syncs", "INTEGER NOT NULL DEFAULT 2"),
+        ("jobs", "excused_groups", "TEXT NOT NULL DEFAULT '[]'"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("adapters", "path", "TEXT NOT NULL DEFAULT ''"),
@@ -529,9 +536,10 @@ class Store:
                                   group_resume, group_restarts,
                                   group_skip, group_rollbacks, group_spiked_at,
                                   corpus_windows, corpus_seed,
-                                  restarts, resume_step, ledger, state,
-                                  reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                  restarts, resume_step, ledger,
+                                  group_missed_syncs, max_missed_syncs, excused_groups,
+                                  state, reason, warnings, profile, plan, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -545,6 +553,9 @@ class Store:
                     restarts=excluded.restarts,
                     resume_step=excluded.resume_step,
                     ledger=excluded.ledger,
+                    group_missed_syncs=excluded.group_missed_syncs,
+                    max_missed_syncs=excluded.max_missed_syncs,
+                    excused_groups=excluded.excused_groups,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -562,6 +573,9 @@ class Store:
                     json.dumps({str(k): v for k, v in job.group_spiked_at.items()}),
                     job.corpus_windows, job.corpus_seed,
                     job.restarts, job.resume_step, job.ledger,
+                    json.dumps({str(k): v for k, v in getattr(job, "group_missed_syncs", {}).items()}),
+                    int(getattr(job, "max_missed_syncs", 2)),
+                    json.dumps(sorted(getattr(job, "excused_groups", set()))),
                     str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,

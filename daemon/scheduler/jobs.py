@@ -298,6 +298,10 @@ class Job:
     # that forgets re-issues `[0, ...)` after a restart and retrains the corpus
     # from the beginning.
     ledger: str = ""
+    # Sprint D: Shrink without restarting (Phase 3).
+    group_missed_syncs: dict[int, int] = field(default_factory=dict)
+    max_missed_syncs: int = 2
+    excused_groups: set[int] = field(default_factory=set)
 
     @property
     def started(self) -> bool:
@@ -491,6 +495,15 @@ class JobQueue:
                 restarts=int(row.get("restarts") or 0),
                 resume_step=int(row["resume_step"]) if row.get("resume_step") is not None else -1,
                 ledger=str(row.get("ledger") or ""),
+                group_missed_syncs={
+                    int(k): int(v)
+                    for k, v in json.loads(row.get("group_missed_syncs") or "{}").items()
+                },
+                max_missed_syncs=int(row.get("max_missed_syncs") or 2),
+                excused_groups={
+                    int(x)
+                    for x in json.loads(row.get("excused_groups") or "[]")
+                },
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -577,6 +590,7 @@ class JobQueue:
         init: str = "pretrained",
         optimizer: str = "adamw",
         sync_every: int = 0,
+        max_missed_syncs: int = 2,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -601,6 +615,7 @@ class JobQueue:
             init=init,
             optimizer=optimizer,
             sync_every=sync_every,
+            max_missed_syncs=max_missed_syncs,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
@@ -2410,6 +2425,83 @@ class JobQueue:
         )
         return True, f"admitted group {new_gid} with {len(new_group.stages)} stages"
 
+    @guarded
+    def excuse_group(self, job: Job, group_id: int, why: str = "") -> bool:
+        """Excuse a group from the active outer step (Sprint D).
+
+        The group's outstanding lease is returned whole to Ledger.free immediately (D25),
+        and the DiLoCo sync barrier will not block waiting for it. Surviving groups
+        continue training without restarts.
+        """
+        if job.plan is None or not any(g.group_id == group_id for g in job.plan.groups):
+            return False
+        job.excused_groups.add(group_id)
+        released = self.release_lease(job, group_id)
+        self._persist(job, progress=True)
+        log.warning(
+            "group excused from outer step",
+            job_id=job.job_id, group_id=group_id, why=why,
+            released_leases=len(released),
+        )
+        audit().info(
+            "group excused",
+            job_id=job.job_id, group_id=group_id, why=why,
+            released_leases=len(released),
+        )
+        return True
+
+    @guarded
+    def drop_group(self, job: Job, group_id: int) -> bool:
+        """Drop a group permanently from the job after N consecutive missed syncs (Sprint D).
+
+        Removes the group from job.plan.groups without disturbing surviving groups.
+        G drops by 1. Zero restarts on surviving stages.
+        """
+        if job.plan is None:
+            return False
+        target = next((g for g in job.plan.groups if g.group_id == group_id), None)
+        if target is None:
+            return False
+
+        # Release any lingering lease back to the ledger (D25)
+        self.release_lease(job, group_id)
+
+        # Remove group from plan
+        remaining = tuple(g for g in job.plan.groups if g.group_id != group_id)
+        job.plan = dataclasses.replace(job.plan, groups=remaining)
+
+        # Drop its stages from progress tracking
+        dropped_nodes = [s.node_id for s in target.stages]
+        for node_id in dropped_nodes:
+            job.progress.stages.pop(node_id, None)
+
+        # Clean up per-group metadata
+        job.group_missed_syncs.pop(group_id, None)
+        job.group_resume.pop(group_id, None)
+        job.group_restarts.pop(group_id, None)
+        job.group_skip.pop(group_id, None)
+        job.group_rollbacks.pop(group_id, None)
+        job.group_spiked_at.pop(group_id, None)
+        job.excused_groups.discard(group_id)
+
+        # Drop stored shards for dropped nodes
+        self.clear_group_shards(job, set(dropped_nodes))
+
+        self._persist(job, progress=True)
+        log.warning(
+            "dropped group from job after consecutive missed syncs",
+            job_id=job.job_id, group_id=group_id,
+            remaining_groups=len(job.plan.groups),
+            dropped_nodes=dropped_nodes,
+        )
+        audit().info(
+            "group dropped",
+            job_id=job.job_id, group_id=group_id,
+            remaining_groups=len(job.plan.groups),
+            dropped_stages=dropped_nodes,
+        )
+        return True
+
     # ───────────────────────── outer sync (#31) ─────────────────────────
     #
     # D6 makes DiLoCo between data-parallel groups the load-bearing idea, and
@@ -2596,10 +2688,11 @@ class JobQueue:
         late = {g: [n for n in nodes if n not in here] for g, nodes in by_group.items()}
         late = {g: n for g, n in late.items() if n}
 
-        if late and not self._sync_deadline_passed(job, outer_step, now):
+        waiting = {g: n for g, n in late.items() if g not in job.excused_groups}
+        if waiting and not self._sync_deadline_passed(job, outer_step, now):
             return {
                 "accepted": True, "outer_step": outer_step, "closed": False,
-                "waiting_for": late,
+                "waiting_for": waiting,
             }, {}, late, None
         if not ready:
             # Every group is incomplete and the deadline has gone. Nothing can be
@@ -2668,8 +2761,24 @@ class JobQueue:
                 waiting_for=late,
             )
 
+        # Completed groups: reset consecutive misses and clear excused state
+        for gid in complete:
+            job.group_missed_syncs[gid] = 0
+            job.excused_groups.discard(gid)
+
+        # For groups that missed this boundary: ensure lease is released back to free (D25)
+        for gid in dropped:
+            job.group_missed_syncs[gid] = job.group_missed_syncs.get(gid, 0) + 1
+            self.release_lease(job, gid)
+
         # Renew leases for groups that completed this interval (D25).
+        # Any positions returned to free above are re-issued to completed groups first before cursor moves.
         self.renew_leases_for_completed_groups(job, sorted(complete), at=now)
+
+        # Drop groups that have missed N consecutive outer steps (Sprint D).
+        for gid in dropped:
+            if job.group_missed_syncs.get(gid, 0) >= job.max_missed_syncs:
+                self.drop_group(job, gid)
 
         # Elastic group admission at the sync boundary (D17).
         #

@@ -323,12 +323,18 @@ project's defects. It is logged when it changes now, and that is how the clock b
 
 *Phase 3.*
 
-- [ ] A departure excuses a group from the current outer step rather than re-planning the job.
-- [ ] Drop a group only after it misses `N` consecutive outer steps.
-- [ ] Its outstanding lease returns to the ledger and is re-issued before the cursor advances.
+- [x] A departure excuses a group from the current outer step rather than re-planning the job.
+- [x] Drop a group only after it misses `N` consecutive outer steps.
+- [x] Its outstanding lease returns to the ledger and is re-issued before the cursor advances.
 
 **Acceptance:** kill one worker of three mid-interval. The run continues, `G` drops to 2, and no
-surviving stage restarts.
+surviving stage restarts. Verified in `tests/unit/test_elastic_shrink.py`:
+- Mid-interval silence excuses the departed node's group via `_recover_groups` with zero restarts.
+- Outstanding lease is returned whole to `Ledger.free` immediately (D25).
+- Outer sync barrier closes immediately over ready surviving groups without waiting for excused nodes.
+- Surviving completed groups are re-issued the freed spans at sync renewal before the cursor advances.
+- Dropping after `N` consecutive misses (default `N=2` or configurable `max_missed_syncs=1`) decrements `G` cleanly.
+- Single survivor shrinking to `G=1` continues training and outer-syncing cleanly alone.
 
 ---
 
