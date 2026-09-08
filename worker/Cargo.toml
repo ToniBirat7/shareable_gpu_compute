@@ -1,6 +1,6 @@
 [package]
 name = "dscp-worker"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "DSCP worker: native supervisor for an embedded PyTorch training runtime"
 
