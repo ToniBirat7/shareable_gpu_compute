@@ -1567,7 +1567,11 @@ class JobQueue:
         new_leases = []
         for gid in completed_groups:
             held = [ls for ls in led.outstanding.values() if ls.group_id == gid]
-            node_id = held[0].node_id if held else ""
+            # A group that missed a boundary had its lease released, so it holds
+            # nothing to copy a holder from. Ask the plan instead: `""` reads in
+            # the ledger and in every log line as a lease nobody holds, which is
+            # the one thing a ledger exists to make impossible to believe.
+            node_id = held[0].node_id if held else self._stage_node(job, gid)
             for old_lease in held:
                 try:
                     led.complete(old_lease)
@@ -1596,6 +1600,14 @@ class JobQueue:
                 ],
             )
         return new_leases
+
+    @guarded
+    def _stage_node(self, job: Job, group_id: int) -> str:
+        """The first stage of a group, by name, or `""` if it has none left."""
+        nodes = sorted(
+            n for n, sp in job.progress.stages.items() if sp.group_id == group_id
+        )
+        return nodes[0] if nodes else ""
 
     @guarded
     def _save_ledger(self, job: Job, led: Ledger) -> None:

@@ -363,3 +363,21 @@ def test_a_replaced_machine_is_still_paid_for_what_it_ran(running_three_groups):
     }
     assert "lab2" in paid, "the replaced machine ran 20 steps and earned nothing"
     assert paid["lab2"].credits > 0
+
+
+def test_a_renewed_lease_names_its_holder_after_a_missed_boundary(running_three_groups):
+    """A group that missed a boundary holds nothing to copy a holder from.
+
+    Renewal took the node id off the outgoing lease, so a group renewing after a
+    miss was issued a lease held by `""` - a range the ledger says is spoken for
+    and no machine is named against.
+    """
+    reg, store, q, job = running_three_groups
+    q.release_lease(job, 0)
+    led = q.ledger_for(job)
+    assert not any(ls.group_id == 0 for ls in led.outstanding.values())
+
+    q.renew_leases_for_completed_groups(job, [0], at=time.time())
+    fresh = [ls for ls in led.outstanding.values() if ls.group_id == 0]
+    assert len(fresh) == 1
+    assert fresh[0].node_id == "lab0"
