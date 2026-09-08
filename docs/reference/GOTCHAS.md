@@ -543,3 +543,32 @@ others, which died on `os.replace` naming a file they had been writing a moment 
 Not hypothetical: a machine running several `DSCP_HOME`s against one GPU is how this pool is
 tested, and two of three stages died that way inside thirty seconds.
 `.partial-<pid>`, the same answer `provision` already uses for `.staging-<pid>`.
+
+### A shield with no duration wedges whatever it was not protecting
+
+`_room` - the D23 check that asks whether a machine died or a room emptied - declined to act while
+an outer step was open, for the measured reason every condemnation path carries: during a barrier
+the orchestrator is deliberately busy and a heartbeat it was too slow to service is not evidence
+anybody died.
+
+**Both halves of that shield are permanent once the room is gone.** `sync_open` stays true while a
+group that will never upload is outstanding; `_at_a_sync_boundary` reads a step count only a report
+can move. And a room does not empty at a boundary - nobody waits for one to close a laptop - so the
+ordinary way a room empties left `_room` declining on every tick until the stall budget ran out,
+and the job was **rejected**. D23 exists to stop exactly that.
+
+Measured on Sprint E's acceptance run: three workers stopped at step 59 with outer step 2 open, ten
+minutes of `not condemning a machine while the outer step is open`, then
+`every machine is answering but no stage has reported for 600s` with **`live=0` in the same log
+line**, and a rejection at step 60. The checkpoint froze correctly and the contributors were paid,
+so nothing was lost - the job that should have been asleep was simply finished.
+
+Busy has a duration. `last_report_at` is the discriminator, on the dispatcher's own monotonic
+clock. This is the same shape as Sprint D's barrier deadlock and the third time a rule that is
+correct in isolation has wedged another rule that is also correct.
+
+**A test can hide this.** `test_a_stage_waiting_at_the_outer_sync_is_not_a_stalled_job` asserted a
+failure at t=901 while heartbeating only to t=700, so it was testing an empty pool and calling it a
+dead trainer - and it passed because the shield was blocking the hibernation that should have
+happened. A test whose setup contradicts its docstring will keep passing through the fix that
+proves it wrong.

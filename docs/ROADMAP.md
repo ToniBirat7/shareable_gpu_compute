@@ -427,8 +427,36 @@ ends up in two shards, which `merger.plan` refuses - loudly, which is the better
 The day-two stages' shards are merged back and compared against the day-one tensor set, because a
 split that loads once and cannot be resharded back has not solved this.
 
-**Not yet run on hardware.** The remaining work in this sprint is an acceptance run: hibernate a
-`G=3, P=1` job overnight and wake it into a pool the planner splits `G=2, P=2`.
+**Accepted on hardware 2026-09-08.** SmolLM2-135M pre-training with `adamw8bit`, three workers
+sharing one RTX 3060 through separate `DSCP_HOME`s.
+
+Day one ran `G=3, P=1` - each machine holding all thirty layers - to step 60, and froze a
+checkpoint of **272 tensors and 272 optimiser parameters**, one group's, with a manifest that
+disagreed with its own file about nothing.
+
+Day two loaded that checkpoint at **`G=2, P=2`**: four trainers, two independent pipelines split
+`[0, 15)` and `[15, 30)`, each stage reporting `resumed 137 full-weight tensors` and
+`resumed Adam moments for 136 adapter tensors`, then training six steps as a real pipeline.
+
+- Each stage **wrote back 136 tensors**, and no tensor was written by two stages.
+- Each group **merged back to exactly 272**: nothing lost, nothing invented, no warnings.
+- Both groups reconstruct the same tensor set, and their loss series differ - which is the two
+  groups being data-parallel rather than duplicates.
+- `lr` held at `0.001` across the resume, which is WSD's stable phase. Cosine would have been at
+  its floor by step 60 of a run told `--steps 6`.
+
+**Read overlap is not write overlap, and only the second matters.** Every stage holds the whole
+model object, so each read 137 tensors - one more than it owns - while writing exactly its 136.
+Reading a value twice costs nothing; writing it twice is what `merger.plan` refuses.
+
+**What this did not test**: the planner arriving at `G=2, P=2` by itself. The day-two topology was
+constructed rather than solved, because forcing a two-stage split needs a machine that cannot hold
+the model and this pool's smallest card can. That is a planner question, and the checkpoint does
+not have an opinion about it.
+
+**And the run found a defect before it got that far**: the first attempt hibernated nothing. A room
+that empties mid-interval was **rejected**, because the shield over an open outer step has no
+duration and neither half of it can expire once the room is gone. See `reference/GOTCHAS.md`.
 
 ---
 

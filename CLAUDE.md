@@ -296,6 +296,22 @@ weights in memory, which is one model.
 - **Two trainers on one machine share a corpus cache key**, so they shared `.partial` too and the
   first rename killed the others. `.partial-<pid>`, like `provision`'s `.staging-<pid>`.
 
+## A shield needs a duration (2026-09-08, and the third of these)
+
+- **`_room` declined to act while an outer step was open, and neither half of that condition can
+  expire once the room is gone.** `sync_open` stays true for a group that will never upload;
+  `_at_a_sync_boundary` reads a step count only a report can move. A room empties *mid-interval*,
+  so the ordinary case was a job **rejected** rather than hibernated, which is the outcome D23
+  exists to prevent. `last_report_at` is the discriminator, on the dispatcher's monotonic clock.
+- The pattern, now three times: Sprint D's barrier deadlock, the double-close, and this. **A rule
+  that is correct in isolation, wedged by another rule that is also correct.** None was visible to
+  a unit test, and two of the three had a test that passed through the fix because its setup
+  contradicted its own docstring.
+- **A checkpoint outlives its topology**, verified: `G=3, P=1` at step 60 loaded at `G=2, P=2`,
+  each stage reading 137 tensors and writing its own 136, merging back to exactly 272 per group.
+  **Read overlap is not write overlap** - every stage holds the whole model object, so reading one
+  tensor twice is normal; writing it twice is what `merger.plan` refuses.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;
