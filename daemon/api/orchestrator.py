@@ -1290,11 +1290,20 @@ def download_sync(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AdapterError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    headers = {"x-dscp-job": job_id, "x-dscp-outer-step": str(outer_step + 1)}
+    gid = _jobs.group_of(job, node_id)
+    if gid is not None:
+        lease = _jobs.lease_for(job, gid, node_id)
+        if lease is not None:
+            headers["x-dscp-span-start"] = str(lease.start)
+            headers["x-dscp-span-end"] = str(lease.end)
+            headers["x-dscp-span-epoch"] = str(lease.epoch)
+
     if streamed is not None and streamed >= 0:
         return FileResponse(
             slice_path,
             media_type="application/octet-stream",
-            headers={"x-dscp-job": job_id, "x-dscp-outer-step": str(outer_step + 1)},
+            headers=headers,
             background=BackgroundTask(lambda: slice_path.unlink(missing_ok=True)),
         )
 
@@ -1320,7 +1329,7 @@ def download_sync(
     return Response(
         content=blob,
         media_type="application/octet-stream",
-        headers={"x-dscp-job": job_id, "x-dscp-outer-step": str(outer_step + 1)},
+        headers=headers,
     )
 
 

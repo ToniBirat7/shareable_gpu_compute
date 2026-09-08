@@ -46,7 +46,7 @@ from daemon.accounting.credits import (
     estimate_credits,
     meter,
 )
-from daemon.data.leases import Lease, LeaseError, Ledger
+from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Lease, LeaseError, Ledger
 from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, merge, peft_config
@@ -1457,6 +1457,77 @@ class JobQueue:
         return released
 
     @guarded
+    def reclaim_leases(
+        self, job: Job, at: float | None = None, timeout: float = DEFAULT_LEASE_TIMEOUT_S
+    ) -> list[Lease]:
+        """Take back every lease whose holder has been silent too long (D25).
+
+        Reclaimed positions are returned to the free list and will be re-issued
+        before the cursor advances, preventing gaps in corpus coverage.
+        """
+        led = self.ledger_for(job)
+        if led is None:
+            return []
+        now = at if at is not None else time.time()
+        reclaimed = led.reclaim(now, timeout=timeout)
+        if not reclaimed:
+            return []
+        self._save_ledger(job, led)
+        log.warning(
+            "reclaimed expired corpus leases",
+            job_id=job.job_id, count=len(reclaimed),
+            reclaimed=[
+                {"group": ls.group_id, "span": [ls.start, ls.end], "epoch": ls.epoch}
+                for ls in reclaimed
+            ],
+        )
+        return reclaimed
+
+    @guarded
+    def renew_leases_for_completed_groups(
+        self, job: Job, completed_groups: list[int], at: float | None = None,
+    ) -> list[Lease]:
+        """Complete expired interval leases and issue fresh contiguous spans (D25)."""
+        led = self.ledger_for(job)
+        if led is None:
+            return []
+        now = time.time() if at is None else at
+        interval = self.interval_windows(job)
+
+        new_leases = []
+        for gid in completed_groups:
+            held = [ls for ls in led.outstanding.values() if ls.group_id == gid]
+            node_id = held[0].node_id if held else ""
+            for old_lease in held:
+                try:
+                    led.complete(old_lease)
+                except LeaseError as exc:
+                    log.warning(
+                        "failed to complete lease",
+                        job_id=job.job_id, group_id=gid, why=str(exc),
+                    )
+            try:
+                lease = led.issue(job.job_id, gid, node_id, interval, at=now)
+                new_leases.append(lease)
+            except LeaseError as exc:
+                log.error(
+                    "failed to renew corpus lease",
+                    job_id=job.job_id, group_id=gid, why=str(exc),
+                )
+
+        if new_leases:
+            self._save_ledger(job, led)
+            log.info(
+                "renewed corpus leases at outer-sync boundary",
+                job_id=job.job_id, count=len(new_leases),
+                renewed=[
+                    {"group": ls.group_id, "span": [ls.start, ls.end], "epoch": ls.epoch}
+                    for ls in new_leases
+                ],
+            )
+        return new_leases
+
+    @guarded
     def _save_ledger(self, job: Job, led: Ledger) -> None:
         job.ledger = json.dumps(led.as_json())
         self._persist(job)
@@ -2230,6 +2301,92 @@ class JobQueue:
         for node in nodes:
             self.store.drop_adapter(job.job_id, node)
 
+    @guarded
+    def try_admit_group(self, job: Job, now: float | None = None) -> tuple[bool, str]:
+        """Admit a new data-parallel group to a running job at an outer-sync boundary (D17).
+
+        Zero mid-step disruption: existing groups keep training undisturbed.
+        The new group is assigned the current global weights and issued a fresh lease
+        from the Ledger.
+        """
+        if job.plan is None:
+            return False, "the job has no plan"
+        if job.state is not JobState.RUNNING:
+            return False, f"job is {job.state.value}, not running"
+        if job.sync_every <= 0:
+            return False, "job has no outer sync"
+        led = self.ledger_for(job)
+        if led is None:
+            return False, "job has no lease ledger"
+
+        in_use = {
+            s.node_id
+            for g in job.plan.groups
+            for s in g.stages
+        }
+        candidates = [
+            p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
+            if p.node_id not in in_use
+        ]
+        if not candidates:
+            return False, "no spare machines"
+
+        try:
+            one = solve(
+                candidates,
+                self.registry.links(),
+                job.profile,
+                seq_len=job.seq_len,
+                max_groups=1,
+                batch=job.batch,
+                microbatches=job.microbatches,
+                recompute=job.recompute,
+                loss_chunk=job.loss_chunk,
+                tier1_only=job.tier1_only,
+                mode=job.mode,
+                optimizer=job.optimizer,
+            )
+        except TopologyError as exc:
+            return False, f"no new group fits: {exc}"
+
+        if not one.groups:
+            return False, "the solver returned no group"
+
+        new_gid = max(g.group_id for g in job.plan.groups) + 1
+        new_group = dataclasses.replace(one.groups[0], group_id=new_gid)
+
+        job.plan = dataclasses.replace(
+            job.plan,
+            groups=tuple(list(job.plan.groups) + [new_group]),
+        )
+
+        for i, stage in enumerate(new_group.stages):
+            job.progress.track(stage.node_id, new_gid, i)
+
+        resume_step = self.sync_step(job) * job.sync_every
+        job.group_resume[new_gid] = resume_step
+
+        first_node = new_group.stages[0].node_id
+        lease = self.lease_for(job, new_gid, first_node, at=now)
+
+        self._persist(job, progress=True)
+        log.info(
+            "admitted new group to running job",
+            job_id=job.job_id, group_id=new_gid,
+            stages=[s.node_id for s in new_group.stages],
+            total_groups=len(job.plan.groups),
+            resume_step=resume_step,
+            lease=lease.as_json() if lease else None,
+        )
+        audit().info(
+            "group admitted",
+            job_id=job.job_id, group_id=new_gid,
+            num_groups=len(job.plan.groups),
+            stages=[s.node_id for s in new_group.stages],
+            resume_step=resume_step,
+        )
+        return True, f"admitted group {new_gid} with {len(new_group.stages)} stages"
+
     # ───────────────────────── outer sync (#31) ─────────────────────────
     #
     # D6 makes DiLoCo between data-parallel groups the load-bearing idea, and
@@ -2446,7 +2603,7 @@ class JobQueue:
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
         )
-        return self._outer_step_closed(job, outer_step, drift, complete, late)
+        return self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
 
     @guarded
     def _commit_outer_step_from_files(
@@ -2464,12 +2621,13 @@ class JobQueue:
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
         )
-        return self._outer_step_closed(job, outer_step, drift, complete, late)
+        return self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
 
     @guarded
     def _outer_step_closed(
         self, job: Job, outer_step: int, drift: float,
         complete: dict[int, list[Any]], late: dict[int, list[str]],
+        now: float | None = None,
     ) -> dict[str, Any]:
         """What to report once the step is stored, however it got there."""
         by_group = self.groups(job)
@@ -2486,9 +2644,22 @@ class JobQueue:
                 job_id=job.job_id, outer_step=outer_step + 1, dropped_groups=dropped,
                 waiting_for=late,
             )
+
+        # Renew leases for groups that completed this interval (D25).
+        self.renew_leases_for_completed_groups(job, sorted(complete), at=now)
+
+        # Elastic group admission: admit any waiting groups at the sync boundary (D17).
+        admitted = []
+        while True:
+            ok, why = self.try_admit_group(job, now=now)
+            if not ok:
+                break
+            admitted.append(why)
+
         return {
             "accepted": True, "outer_step": outer_step + 1, "closed": True,
             "groups": sorted(complete), "dropped_groups": dropped, "drift": drift,
+            "admitted_groups": admitted,
         }
 
     @guarded

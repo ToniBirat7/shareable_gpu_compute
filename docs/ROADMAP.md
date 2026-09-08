@@ -72,7 +72,7 @@ built.
 | phase | what it delivers | state |
 |---|---|---|
 | 0 | Instrumentation: sessions, per-group throughput, the real duty cycle | not started |
-| 1 | Grow a running job: admit a group at an outer-sync boundary (D17) | **in flight** - the lease ledger has landed, unwired |
+| 1 | Grow a running job: admit a group at an outer-sync boundary (D17) | **done** (Sprint C) |
 | 2 | Survive an empty pool: `DRAINING`, `HIBERNATING`, and clocks that stop | not started |
 | 3 | Shrink without restarting: a departure excuses a group, it does not re-plan the job | not started |
 | 4 | Per-group `sync_every` from measured speed | not started |
@@ -261,7 +261,7 @@ disagree about yet. Worth fixing anyway, and cheaply: the corpus cache key is a 
 its inputs, so the window count for a dataset a previous job already built is knowable before
 anyone is assigned. Until then the fallback is doing its job, which is the point of having one.
 
-- [ ] Renew the lease at each outer-sync boundary, and reclaim on timeout. The lazy stream makes
+- [x] Renew the lease at each outer-sync boundary, and reclaim on timeout. The lazy stream makes
       both possible and the trainer does not ask yet: a group that outruns its lease wraps inside
       it, which is what the derivation did too.
 - [x] **A lazy batch stream in the trainer.** `need = args.steps * args.microbatches` materialised
@@ -278,7 +278,7 @@ anyone is assigned. Until then the fallback is doing its job, which is the point
       write. Reading past the plan raises `IndexError` rather than `SystemExit`, because the
       sequence protocol is what ends a `for` loop over it - without that, iterating a stream which
       wraps its span forever iterates forever, which hung the suite for twelve minutes.
-- [ ] Admission: a joining group asks for a lease like everybody else, and `G` goes up at a
+- [x] Admission: a joining group asks for a lease like everybody else, and `G` goes up at a
       boundary.
 
 **Acceptance:** start a run on two machines, attach a third mid-run, watch `G` go 2 to 3 with no

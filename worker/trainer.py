@@ -1153,30 +1153,26 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     # however far the job had got, so the position cannot come from the loop - it
     # has to be baked into the batches. Without this a job recovered at step 400
     # retrains the first 400 steps' data, which is not a resume.
-    offset = args.start_step * args.microbatches * batch
-    # And past whatever a rollback retired (D21 step 3). Added to the resume
-    # offset rather than to the step counter: the run really is at `start_step`,
-    # it just must not be handed the windows that produced the spike.
-    offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
+    #
+    # When `leased` is True (D25), the lease bounds [lo, hi) are handed out for
+    # this specific interval, so position starts at 0 within the lease (+ rollback).
+    # Adding start_step would skip past the leased interval.
+    if leased:
+        offset = int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
+    else:
+        offset = args.start_step * args.microbatches * batch
+        offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
 
-    def window_at(k: int) -> Any:
-        """Window `k` of this stage's stream, counting from the resume offset.
-
-        Wrapping past the end of the span advances the epoch, so a second pass
-        over the same windows is in a different order rather than the same one.
-        """
-        step = offset + k
-        wraps, within = divmod(step, width_of_span)
-        # The lease names an epoch, and wrapping past the end of the span
-        # advances it: a second pass over the same positions has to be a
-        # different permutation, or a group that outruns its lease retrains the
-        # same windows in the same order rather than seeing new ones.
-        wid = permute(lo + within, total, spec.seed, base_epoch + wraps)
-        ids, mask = corpus.window(wid, width)
-        labels = ids if mask is None else [
-            t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
-        ]
-        return Window(ids=tuple(ids), labels=tuple(labels)), wid
+    window_at = WindowSource(
+        corpus=corpus,
+        total=total,
+        width=width,
+        seed=spec.seed,
+        lo=lo,
+        hi=hi,
+        base_epoch=base_epoch,
+        offset=offset,
+    )
 
     packed = Batches(window_at, count, batch, held_out, spec, width_of_span)
 
@@ -1214,6 +1210,63 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     return packed, held
 
 
+class WindowSource:
+    """Window stream for a stage, counting from its lease bounds and resume offset.
+
+    Wrapping past the end of the span advances the epoch, so a second pass
+    over the same windows is in a different order rather than the same one.
+    Lease bounds can be updated dynamically at outer-sync boundaries via `update_lease`
+    without restarting the process (D25).
+    """
+
+    def __init__(
+        self,
+        corpus: Any,
+        total: int,
+        width: int,
+        seed: int,
+        lo: int,
+        hi: int,
+        base_epoch: int = 0,
+        offset: int = 0,
+    ):
+        self.corpus = corpus
+        self.total = total
+        self.width = width
+        self.seed = seed
+        self.lo = lo
+        self.hi = hi
+        self.base_epoch = base_epoch
+        self.offset = offset
+        self.width_of_span = max(1, hi - lo)
+        self._read_offset = 0
+
+    def update_lease(self, start: int, end: int, epoch: int, current_read: int) -> None:
+        """Update lease bounds online at an outer-sync boundary (D25)."""
+        self.lo = start
+        self.hi = min(end, self.total)
+        self.base_epoch = epoch
+        self.width_of_span = max(1, self.hi - self.lo)
+        self.offset = 0
+        self._read_offset = current_read
+
+    def window_at_rel(self, rel_k: int) -> tuple[Any, int]:
+        from daemon.data.corpus import IGNORE_INDEX, Window
+        from daemon.data.schedule import permute
+
+        step = self.offset + rel_k
+        wraps, within = divmod(step, self.width_of_span)
+        wid = permute(self.lo + within, self.total, self.seed, self.base_epoch + wraps)
+        ids, mask = self.corpus.window(wid, self.width)
+        labels = ids if mask is None else [
+            t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
+        ]
+        return Window(ids=tuple(ids), labels=tuple(labels)), wid
+
+    def __call__(self, k: int) -> tuple[Any, int]:
+        return self.window_at_rel(k - self._read_offset)
+
+
 class _LazyTensors:
     """`Batches`, converted to tensors as they are asked for.
 
@@ -1231,6 +1284,10 @@ class _LazyTensors:
 
     def __getitem__(self, index: int) -> Any:
         return _to_tensors(self._batches[index])
+
+    def update_lease(self, start: int, end: int, epoch: int) -> None:
+        if hasattr(self._batches, "update_lease"):
+            self._batches.update_lease(start, end, epoch)
 
 
 class Batches:
@@ -1288,6 +1345,13 @@ class Batches:
         # stream that cannot fill one batch inside this is looking at a corpus
         # that is almost entirely held out, and saying so beats scanning it.
         self._guard = max(4 * batch, 4 * batch + width_of_span // max(1, count))
+
+    def update_lease(self, start: int, end: int, epoch: int) -> None:
+        """Update the underlying window source with a renewed lease (D25)."""
+        width = max(1, end - start)
+        if hasattr(self._window_at, "update_lease"):
+            self._window_at.update_lease(start, end, epoch, current_read=self._read)
+        self._guard = max(4 * self._batch, 4 * self._batch + width // max(1, self._count))
 
     def __len__(self) -> int:
         """How many were asked for, not how many exist yet.
@@ -1353,8 +1417,9 @@ class Batches:
         """
         out: list[Any] = []
         k = 0
+        get_rel = getattr(self._window_at, "window_at_rel", None)
         while len(out) < want and k < want * 4:
-            win, _ = self._window_at(k)
+            win, _ = get_rel(k) if get_rel is not None else self._window_at(k)
             k += 1
             out.append(win)
         return out
@@ -1627,7 +1692,9 @@ def _sync_paths(args: Any, outer_step: int) -> tuple[Path, Path]:
     )
 
 
-def outer_sync(args: Any, model: Any, opt: Any, outer_step: int) -> bool:
+def outer_sync(
+    args: Any, model: Any, opt: Any, outer_step: int, *, batches: Any = None,
+) -> bool:
     """Hand this group's weights to the pool and take back the average.
 
     Returns whether the sync completed. A `False` is not fatal: the group keeps
@@ -1682,6 +1749,33 @@ def outer_sync(args: Any, model: Any, opt: Any, outer_step: int) -> bool:
     opt.state.clear()
     emit(event="synced", job_id=args.job_id, stage=args.stage_idx,
          outer_step=outer_step, tensors=loaded)
+
+    # If the supervisor received a renewed lease companion JSON (D25), update
+    # the batch stream online without restarting the trainer.
+    lease_path = theirs.with_name(f"{theirs.stem}.lease.json")
+    if lease_path.exists():
+        try:
+            with open(lease_path) as f:
+                lease_data = json.load(f)
+            new_start = int(lease_data["span_start"])
+            new_end = int(lease_data["span_end"])
+            new_epoch = int(lease_data.get("span_epoch", 0))
+            if batches is not None and hasattr(batches, "update_lease"):
+                batches.update_lease(new_start, new_end, new_epoch)
+            args.span_start = new_start
+            args.span_end = new_end
+            args.span_epoch = new_epoch
+            emit(
+                event="lease_renewed", job_id=args.job_id, stage=args.stage_idx,
+                outer_step=outer_step, span=[new_start, new_end], span_epoch=new_epoch,
+            )
+            note(f"  outer sync {outer_step}: lease renewed to [{new_start}, {new_end}) epoch {new_epoch}")
+        except Exception as exc:  # noqa: BLE001
+            note(f"  outer sync {outer_step}: failed to parse companion lease: {exc}")
+        finally:
+            with contextlib.suppress(OSError):
+                lease_path.unlink()
+
     # Neither file is needed again, and an interval's worth of adapters per
     # stage adds up on a laptop D15 is trying to keep clear.
     for path in (mine, theirs):
@@ -2220,7 +2314,7 @@ def train(args, device: torch.device) -> int:
         # is the longest a stage is ever deliberately idle, and it would be a
         # poor moment to have nothing on disk.
         if _sync_due(args, step):
-            outer_sync(args, model, opt, step // args.sync_every)
+            outer_sync(args, model, opt, step // args.sync_every, batches=micro)
 
     wall = time.perf_counter() - t0
 

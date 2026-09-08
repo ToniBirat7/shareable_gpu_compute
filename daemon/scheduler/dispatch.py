@@ -586,6 +586,10 @@ class Dispatcher:
         # arithmetic has gone wrong. Checking it after the failure paths would
         # mean a job that spiked *and* lost a machine got the machine's remedy
         # and kept the divergence.
+        # Reclaim any leases that timed out while their holder was silent (D25).
+        # Gives the positions back to `free` before the cursor moves on.
+        self.queue.reclaim_leases(job, at=t)
+
         if self._roll_back_spikes(job, t, report):
             return
 

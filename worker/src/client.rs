@@ -807,10 +807,48 @@ impl Client {
                 resp.text().unwrap_or_default()
             ));
         }
+        let headers = resp.headers().clone();
+        let span_start = headers
+            .get("x-dscp-span-start")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<i64>().ok());
+        let span_end = headers
+            .get("x-dscp-span-end")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<i64>().ok());
+        let span_epoch = headers
+            .get("x-dscp-span-epoch")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+
         let blob = resp.bytes().map_err(|e| format!("sync body failed: {e}"))?;
         if let Some(dir) = into.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
         }
+
+        // If the orchestrator carried a renewed lease (D25), write it beside
+        // the weights so the trainer updates its span without restarting.
+        // Written and renamed *before* the weights file so the trainer, which
+        // polls for the weights, cannot read the weights before the lease exists.
+        if let (Some(start), Some(end)) = (span_start, span_end) {
+            if end > start && start >= 0 {
+                let epoch = span_epoch.unwrap_or(0);
+                let stem = into.file_stem().and_then(|s| s.to_str()).unwrap_or("sync");
+                let lease_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.lease.json"));
+                let lease_json = serde_json::json!({
+                    "span_start": start,
+                    "span_end": end,
+                    "span_epoch": epoch,
+                });
+                let staging_lease = into.with_extension(format!("part-lease-{}", std::process::id()));
+                if let Ok(text) = serde_json::to_string(&lease_json) {
+                    if let Ok(()) = std::fs::write(&staging_lease, text) {
+                        let _ = std::fs::rename(&staging_lease, &lease_path);
+                    }
+                }
+            }
+        }
+
         // Staged beside the target and renamed, because the trainer is polling
         // for exactly this path and would otherwise load whatever had arrived
         // so far. Same directory, so the rename is on one filesystem.
