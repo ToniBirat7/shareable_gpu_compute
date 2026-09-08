@@ -193,12 +193,19 @@ def spot_checked(
 def meter(
     job: Job, at: float,
     checks: dict[str, dict[str, int]] | None = None,
+    only: set[str] | None = None,
 ) -> list[CreditEntry]:
     """What each stage of this job earned, and what the submitter owes.
 
     Returns an empty list for a job with no plan or no reported work, rather than
     a set of zero entries: an empty ledger says nothing happened, and a ledger
     full of zeroes says something happened and was worthless.
+
+    `only` restricts the payout to named stages, for the one case where a machine
+    has to be paid before the job ends: it is leaving, and the rows this reads -
+    its stage progress and its layer range - are about to be deleted. The group
+    median is still taken over the whole group, because what the departing stage
+    claimed is corroborated by the peers it ran beside, not by itself.
     """
     if job.plan is None:
         return []
@@ -215,6 +222,8 @@ def meter(
     entries: list[CreditEntry] = []
     total_flops = 0.0
     for sp in job.progress.stages.values():
+        if only is not None and sp.node_id not in only:
+            continue
         steps, matched = agreed.get(sp.node_id, (0, False))
         if steps <= 0 or sp.tokens_per_step <= 0:
             continue

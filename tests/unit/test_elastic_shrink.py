@@ -293,3 +293,73 @@ def test_shrink_down_to_one_group(running_three_groups):
     assert r_next["closed"] is True
     assert r_next["groups"] == [0]
     assert job.restarts == 0
+
+
+def _work(q, job, nodes: list[str], upto: int, at: float) -> None:
+    """Make every stage look like it really trained, so D14 has a basis to pay."""
+    for node in nodes:
+        q.record_progress(
+            job, node,
+            [{"event": "ready", "microbatches": 1, "tokens_per_step": 1024}],
+            at=at,
+        )
+        q.record_progress(job, node, [{"event": "step", "step": upto}], at=at)
+
+
+def test_a_dropped_machine_is_still_paid_for_what_it_ran(running_three_groups):
+    """D14 meters completed work, and a group that shrank out of a job did some.
+
+    `drop_group` removes the stage rows the credit basis lives in, so by the time
+    the job settles there is nothing left to pay against - not a zero entry, no
+    entry at all. This is `_reject`'s bug at a second site: the machine trained
+    for hours and the ledger says it was never there.
+    """
+    reg, store, q, job = running_three_groups
+    job.submitter_id = "prof"
+    _work(q, job, ["lab0", "lab1", "lab2"], upto=20, at=CLOCK)
+
+    q.drop_group(job, 2)
+    assert job.plan.num_groups == 2
+    q.settle(job, at=CLOCK)
+
+    # The whole ledger for this job, not one call's return: a departing machine
+    # is paid when it departs, because that is the last moment it can be.
+    paid = {
+        e.node_id: e
+        for e in q.credit_entries(job.job_id) if e.kind == "earned"
+    }
+    assert "lab0" in paid and "lab1" in paid
+    assert "lab2" in paid, "the dropped machine ran 20 steps and earned nothing"
+    assert paid["lab2"].credits > 0
+    # And exactly once. Paying at the drop and again at settlement would be the
+    # same defect with the sign flipped.
+    assert [e.node_id for e in q.credit_entries(job.job_id)].count("lab2") == 1
+    # The ledger still sums to zero: the submitter is debited for both payouts.
+    assert sum(e.credits for e in q.credit_entries(job.job_id)) == pytest.approx(0.0)
+
+
+def test_a_replaced_machine_is_still_paid_for_what_it_ran(running_three_groups):
+    """Same site, older: `replan_group` deletes the stage rows too."""
+    reg, store, q, job = running_three_groups
+    _work(q, job, ["lab0", "lab1", "lab2"], upto=20, at=CLOCK)
+
+    # One spare, so group 2 is rebuilt onto it rather than excused.
+    reg.register(
+        WorkerReport(node_id="lab9", tier=1, vram_free_gb=8.0, tflops=12.7,
+                     host="192.168.10.99"),
+        at=0.0,
+    )
+    beat(reg, ["lab9"], upto=CLOCK)
+    for other in ["lab0", "lab1", "lab2"]:
+        reg.record_link("lab9", other, 25.0)
+        reg.record_link(other, "lab9", 25.0)
+
+    ok, why = q.replan_group(job, 2, avoid=["lab2"], resume_step=20, now=CLOCK)
+    assert ok, why
+
+    paid = {
+        e.node_id: e
+        for e in q.credit_entries(job.job_id) if e.kind == "earned"
+    }
+    assert "lab2" in paid, "the replaced machine ran 20 steps and earned nothing"
+    assert paid["lab2"].credits > 0

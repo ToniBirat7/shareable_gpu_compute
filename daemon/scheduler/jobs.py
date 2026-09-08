@@ -1163,6 +1163,50 @@ class JobQueue:
         )
         return entries
 
+    @guarded
+    def settle_departed(
+        self, job: Job, nodes: set[str], at: float | None = None
+    ) -> list[CreditEntry]:
+        """Pay machines leaving a running job, before the rows they are paid from go.
+
+        `settle` runs once, at the end, over `job.progress.stages`, and reads each
+        stage's layer range out of `job.plan`. A stage removed from either before
+        then is not paid zero - it is not metered at all, and the ledger holds no
+        record it was ever in the job.
+
+        This is `_reject`'s bug at a second site, and elastic shrink turns it from
+        rare into ordinary: a departure now removes a stage instead of restarting
+        the job, so every machine that leaves would leave unpaid. Called before
+        the deletion, because after it there is nothing left to meter.
+        """
+        if job.settled or not nodes:
+            return []
+        entries = meter(
+            job, time.time() if at is None else at,
+            checks=self.spot_check_results(job), only=set(nodes),
+        )
+        if not entries:
+            return []
+        self._credits.extend(entries)
+        if self.store is not None:
+            for e in entries:
+                self.store.add_credit_entry(e)
+        book = audit()
+        for e in entries:
+            book.info(
+                "credit settled",
+                entry_id=e.entry_id, job_id=e.job_id, node_id=e.node_id,
+                kind=e.kind, credits=e.credits, flops=e.flops,
+                microbatches=e.microbatches, verified=e.verified,
+                final_state=job.state.value, model=job.model_name,
+            )
+        book.info(
+            "departing stages settled",
+            job_id=job.job_id, nodes=sorted(nodes), entries=len(entries),
+            credits=round(sum(e.credits for e in entries), 9),
+        )
+        return entries
+
     # ───────────────────────── the artefact ─────────────────────────
 
     @guarded
@@ -2288,6 +2332,10 @@ class JobQueue:
             # again.
             return False, "the solver returned the same machines"
 
+        # Before the plan moves: `before`'s stage rows and layer ranges are the
+        # only basis D14 has for what these machines ran, and both are about to
+        # be replaced.
+        self.settle_departed(job, before, at=now)
         job.plan = dataclasses.replace(
             job.plan,
             groups=tuple(
@@ -2465,6 +2513,11 @@ class JobQueue:
 
         # Release any lingering lease back to the ledger (D25)
         self.release_lease(job, group_id)
+
+        # Pay it first. `meter` reads this group's layer ranges out of `job.plan`
+        # and its step counts out of `job.progress.stages`, and the next two
+        # statements delete both.
+        self.settle_departed(job, {s.node_id for s in target.stages})
 
         # Remove group from plan
         remaining = tuple(g for g in job.plan.groups if g.group_id != group_id)
