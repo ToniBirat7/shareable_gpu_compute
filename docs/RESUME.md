@@ -42,6 +42,20 @@ short of Chinchilla. The stack is the result.
 254 MB, cache key `318eaf495654bdcf9c54528cfbc06988`. Built in 4.2 minutes at **2.4 MB of peak
 memory**, against the 4.3 GB the old build path would have needed.
 
+**The key above is stale, and the spec is what should have been written down.** Rebuilding on
+2026-09-09 from the description in this section produced `08bfce3335cc8d4ae4d9cb784b8fe303` - a
+**byte-identical** file under a different name, checked with `cmp` - so nothing since could hit the
+recorded key and every node rebuilt. The submit body that reproduces it is:
+
+```json
+{"source": "hf:HuggingFaceFW/fineweb-edu", "config": "sample-10BT",
+ "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+ "max_documents": 120000, "holdout": 0.1}
+```
+
+at `seq_len: 1024` with SmolLM2's tokeniser. A digest identifies a corpus; only the spec reproduces
+one.
+
 It is keyed to `seq_len: 1024` and to SmolLM2's 49,152-token vocabulary. Build one with
 `scripts/ops/ingest.py` and copy the `.bin` between nodes - the cache key is a pure function of the
 corpus's inputs now, so it is a cache hit anywhere, which is what lets a node with no `datasets`

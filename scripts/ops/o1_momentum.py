@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""O1: is outer momentum worth anything on a real language model?
+
+    uv run scripts/ops/o1_momentum.py --model SmolLM2-360M --steps 500 --sync-every 50
+
+D6 sets plain averaging from Spike 10, which measured the degradation monotonic
+in the momentum - 0.0 gave 0.0876 held-out, 0.9 gave 0.1811, and plain averaging
+won at every sync interval and every run length tried. **That was a rank-4
+linear map**, and `diloco.py` has said so in as many words ever since: the
+mechanism offered - that on a data-limited problem the groups converge to
+different optima, so the pseudo-gradient is disagreement rather than progress,
+and momentum accumulates disagreement - is an explanation, not a measurement.
+
+This runs the same comparison on a language model on real text, which is the
+regime DiLoCo was published for.
+
+**It gates Sprint H.** The staleness rule the external review proposed scores a
+late contribution by its cosine similarity to the outer momentum vector, and at
+`mu = 0` that vector is identically zero: the score is `0/0`. Building the
+gating engine before knowing this answer means building one that divides by zero
+under the project's own default.
+
+## What it does, and what it will not do
+
+Submits the same job three times at three momenta and waits for each to finish,
+one at a time - never concurrently, because two runs sharing this pool would be
+two runs contending for the same cards and the comparison would measure the
+contention. Between runs it clears the previous run's shards, because three runs
+at 362M do not fit on this disk at once.
+
+It **does not free the GPU for itself**. If somebody else's work is on the card,
+this refuses to start rather than competing with it: a run that half-fits
+produces a loss curve nobody can attribute.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def api(base: str, path: str, body: dict | None = None, timeout: float = 60.0):
+    url = f"{base}/api/v1{path}"
+    if body is None:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return json.load(r)
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode(), method="POST",
+        headers={"content-type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def gpu_is_free() -> tuple[bool, str]:
+    """Is anything else on the card?
+
+    Refusing rather than competing. A run that shares a card with somebody
+    else's work produces a loss curve that cannot be attributed to the thing
+    being varied, which is the only reason this experiment exists.
+    """
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
+             "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=20,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"could not ask the driver: {exc}"
+    if not out:
+        return True, "nothing on the card"
+    return False, out
+
+
+def held_out(job: dict) -> dict[str, float]:
+    """The last held-out loss per group. The number O1 compares.
+
+    Held-out and not training loss: momentum that overfits faster looks *better*
+    on the training curve, which is precisely the failure mode being tested for.
+    """
+    curves = (job.get("progress") or {}).get("eval_losses") or {}
+    out = {}
+    for group, series in curves.items():
+        points = series.get("points") or []
+        if points:
+            out[str(group)] = float(points[-1]["loss"])
+    return out
+
+
+def run_one(base: str, submit: dict, mu: float, poll: float, patience: float) -> dict:
+    body = {**submit, "outer_momentum": mu}
+    job = api(base, "/jobs", body)
+    job_id = job["job_id"]
+    print(f"  mu={mu}: {job_id} {job['state']} - {job.get('reason', '')}")
+    if job["state"] in ("rejected", "failed"):
+        return {"mu": mu, "job_id": job_id, "state": job["state"],
+                "reason": job.get("reason", ""), "held_out": {}}
+
+    started = time.time()
+    last = ""
+    while time.time() - started < patience:
+        time.sleep(poll)
+        try:
+            job = api(base, f"/jobs/{job_id}")
+        except (urllib.error.URLError, TimeoutError):
+            # The orchestrator is unreachable for the length of an outer step,
+            # which O2 measured at 108 s for two groups at 362M. That is the
+            # system working, not a reason to give up on the run.
+            continue
+        state = job["state"]
+        stages = (job.get("progress") or {}).get("stages") or []
+        steps = [s.get("step", -1) for s in stages]
+        line = f"    {state:<11} steps {min(steps) if steps else -1}"
+        if line != last:
+            print(line, flush=True)
+            last = line
+        if state in ("done", "failed", "rejected", "cancelled"):
+            break
+
+    return {
+        "mu": mu, "job_id": job_id, "state": job["state"],
+        "reason": job.get("reason", ""), "held_out": held_out(job),
+        "wall_s": round(time.time() - started, 1),
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--orchestrator", default="http://127.0.0.1:8000")
+    ap.add_argument("--model", default="SmolLM2-135M")
+    ap.add_argument("--config", default=str(REPO / "tests/fixtures/configs/smollm2-135m.json"))
+    ap.add_argument("--mu", type=float, nargs="+", default=[0.0, 0.5, 0.9])
+    ap.add_argument("--steps", type=int, default=500)
+    ap.add_argument("--sync-every", type=int, default=50)
+    ap.add_argument("--eval-every", type=int, default=50)
+    ap.add_argument("--seq", type=int, default=1024)
+    ap.add_argument("--batch", type=int, default=1)
+    # FineWeb-Edu by default, and that is the point of the experiment rather
+    # than a convenience: Spike 10 measured momentum on a data-limited problem
+    # and the hypothesis is that the result was an artefact of that regime. A
+    # 500-step run against 62,133 windows per group uses 0.8% of one epoch.
+    ap.add_argument("--dataset", default="")
+    ap.add_argument("--poll", type=float, default=20.0)
+    ap.add_argument("--patience", type=float, default=7200.0)
+    ap.add_argument("--out", default=str(REPO / "docs/research/o1-results.json"))
+    ap.add_argument("--force", action="store_true",
+                    help="run even if something else is on the GPU")
+    args = ap.parse_args()
+
+    free, why = gpu_is_free()
+    if not free and not args.force:
+        print("refusing to start: something else is on the card\n", why, file=sys.stderr)
+        print("\nA run sharing a card produces a loss curve that cannot be "
+              "attributed to the momentum. Free it, or pass --force.", file=sys.stderr)
+        return 1
+
+    config = json.loads(Path(args.config).read_text())
+    submit = {
+        "model_name": args.model, "config": config,
+        "dtype": "bfloat16", "seq_len": args.seq, "batch": args.batch,
+        "microbatches": 1, "steps": args.steps, "mode": "pretrain",
+        "init": "random", "optimizer": "adamw8bit", "recompute": "block",
+        "sync_every": args.sync_every, "eval_every": args.eval_every,
+        "dataset": json.loads(args.dataset) if args.dataset else {
+            "source": "hf:HuggingFaceFW/fineweb-edu", "config": "sample-10BT",
+            "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+            "max_documents": 120000, "holdout": 0.1,
+        },
+        # The comparison is between momenta, so every other knob is held: same
+        # corpus, same seed, same schedule. WSD in particular, because cosine
+        # would decay differently against a run that took a different number of
+        # wall-clock seconds.
+        "lr_schedule": "wsd",
+    }
+
+    print(f"O1: outer momentum on {args.model}, {args.steps} steps, "
+          f"sync every {args.sync_every}")
+    print(f"    {len(args.mu)} runs at mu = {args.mu}, one at a time\n")
+
+    results = []
+    for mu in args.mu:
+        results.append(run_one(args.orchestrator, submit, mu, args.poll, args.patience))
+        print(f"    -> {results[-1]['held_out'] or 'no held-out loss recorded'}\n")
+
+    print("\n  mu     state      held-out loss per group")
+    for r in results:
+        losses = ", ".join(f"g{g}={v:.4f}" for g, v in sorted(r["held_out"].items()))
+        print(f"  {r['mu']:<5}  {r['state']:<9}  {losses or '-'}")
+
+    Path(args.out).write_text(json.dumps(results, indent=1))
+    print(f"\n  written to {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

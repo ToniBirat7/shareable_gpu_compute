@@ -103,6 +103,14 @@ another node's `datasets/corpora/`, and it is a cache hit there.** Neither GPU n
 
 A corpus is keyed by `seq_len + 1`, so one built for `seq_len: 1024` is not reused at 2048.
 
+**A recorded cache key is not a recoverable corpus.** `docs/RESUME.md` records the 127M-token
+FineWeb-Edu corpus as `318eaf495654bdcf9c54528cfbc06988` and does *not* record the submit body that
+produced it. Rebuilding from the spec that document describes produces
+`08bfce3335cc8d4ae4d9cb784b8fe303` - and the two files are **byte-identical**, checked with `cmp`.
+So the 254 MB on disk was a corpus no job could ever hit again, and the promise that a `.bin` copied
+between nodes is a cache hit there holds only if the *spec* travels with it.
+Record the dataset block, not the digest.
+
 `pack` **tiles** (`ids[:width]`, `ids[width:]`); windows overlap by one only when they are *read*.
 Flattening pack's output with `[:stride]` discarded one token in every `width`, which is what
 `BUILD = 2` marks.
