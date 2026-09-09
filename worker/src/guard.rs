@@ -233,6 +233,9 @@ pub struct Guard {
     cfg: Config,
     state: Mutex<State>,
     running: Mutex<Option<Running>>,
+    /// Set from the moment this worker accepts an assignment, cleared when it
+    /// is finished with it. See `committed`.
+    committed: AtomicBool,
     /// Logged once, not every two seconds: a session we cannot ask about is a
     /// standing fact about this machine, and repeating it forever in journald
     /// would bury the events that are not.
@@ -245,6 +248,7 @@ impl Guard {
             cfg,
             state: Mutex::new(State::default()),
             running: Mutex::new(None),
+            committed: AtomicBool::new(false),
             warned_blind: AtomicBool::new(false),
         }
     }
@@ -310,8 +314,35 @@ impl Guard {
         }
     }
 
+    /// This worker has taken an assignment and is not finished with it.
+    ///
+    /// **A minute passes between accepting an assignment and the trainer
+    /// existing** - provisioning, then a cold model load - and for that minute
+    /// `running` is empty while the card is being filled on our behalf. If
+    /// another DSCP worker shares the machine, its perfectly legitimate load is
+    /// what this one sees, and `ForeignGpu` fires on it.
+    ///
+    /// That is not hypothetical. Two workers on one laptop, both groups of one
+    /// job: each yielded during the other's step, the orchestrator excused the
+    /// yielded group from four of ten outer steps, and the run went on
+    /// reporting as data-parallel while half its barriers averaged one group.
+    ///
+    /// The window it opens is small and honest: between accepting a job and
+    /// having a trainer, this machine will not step aside for foreign GPU load.
+    /// The battery, thermal and fullscreen guards are unaffected, and they are
+    /// the ones D18 is actually about - a person sitting down at the machine is
+    /// detected by the primary signal, not by the card being busy.
+    pub fn commit(&self) {
+        self.committed.store(true, Ordering::Relaxed);
+    }
+
+    pub fn uncommit(&self) {
+        self.committed.store(false, Ordering::Relaxed);
+    }
+
     fn training(&self) -> bool {
-        self.running.lock().map(|s| s.is_some()).unwrap_or(false)
+        self.committed.load(Ordering::Relaxed)
+            || self.running.lock().map(|s| s.is_some()).unwrap_or(false)
     }
 
     /// Which guards are firing right now, before any debouncing.
@@ -968,6 +999,27 @@ mod tests {
         g.hold(4242, "job-1", Arc::new(AtomicBool::new(false)));
         assert!(g.training());
         g.release();
+        assert!(!g.training());
+    }
+
+    #[test]
+    fn the_load_is_ours_from_the_moment_an_assignment_is_accepted() {
+        // A minute passes between accepting a job and a trainer existing -
+        // provisioning, then a cold model load - and the card is being filled on
+        // our behalf for all of it. Reading device utilisation as foreign in
+        // that window is what made two workers on one laptop yield to each
+        // other: each excused the other's group from outer steps while the run
+        // reported as data-parallel.
+        let g = guard();
+        assert!(!g.training());
+        g.commit();
+        assert!(g.training(), "an accepted assignment is our own load");
+        // And the trainer arriving does not un-commit it, nor does the trainer
+        // exiting end it: the attempt is over when the agent says so.
+        g.hold(4242, "job-1", Arc::new(AtomicBool::new(false)));
+        g.release();
+        assert!(g.training());
+        g.uncommit();
         assert!(!g.training());
     }
 

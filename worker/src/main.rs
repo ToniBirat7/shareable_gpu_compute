@@ -1363,7 +1363,15 @@ fn agent() -> Result<(), String> {
                 // A failed job is this job's problem, not the agent's: the
                 // orchestrator has already been told by the forwarded error,
                 // and the next job is a different question.
-                match launch_trainer(&a, &base, &node_id, tier, Some(&guards)) {
+                // From here until this attempt is over, the load on this card
+                // is ours - including the minute of provisioning and cold model
+                // load before a trainer process exists. Without it a second
+                // worker on the same machine reads our own start-up as foreign
+                // GPU load and steps aside from a job it is half way into.
+                guards.commit();
+                let outcome = launch_trainer(&a, &base, &node_id, tier, Some(&guards));
+                guards.uncommit();
+                match outcome {
                     Ok(()) => println!("\n  {job} finished; waiting for the next"),
                     // A trainer this machine stopped on purpose exits on a
                     // signal, which is indistinguishable from a crash at this
