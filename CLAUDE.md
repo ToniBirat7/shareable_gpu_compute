@@ -438,6 +438,30 @@ there at 3.84:1 while passing in dark. `.focusable` is no longer opt-in: the
 ring is on every interactive element, because a class you have to remember gets
 forgotten on exactly the screens nobody tabs through.
 
+## The scan guard was sized on the lease (found by O1, 2026-09-09)
+
+- **`Batches._guard` was `4 * batch + width_of_span // count`** - windows-of-span
+  per window-requested. About 1 while a lease covered the whole run, and
+  **exactly 0 once D25 made a lease one outer-sync interval long**: 200 positions
+  against a 2000-window run floors to zero. So **every job with `sync_every` set
+  has run with `4 * batch` windows of slack**, and dies the first time that many
+  held-out windows fall together - one position in 10,000 at holdout 0.1 and
+  batch 1, against about 2,000 positions read per group per run. A coin flip
+  whether a run survives, which is why it looked intermittent. `scan_guard`
+  sizes it on the holdout, which is what it steps over, and a lease renewal no
+  longer recomputes it.
+- The message it died with named the two things that were not true: "the corpus
+  is too small or almost all of it is held out", on 124,267 windows with 256
+  held out.
+- **A `SystemExit` with a message forwards no `error` event.** So
+  `job.progress.failed` is never set, the dispatcher never recovers the group,
+  `group_resume` stays unwritten, and the assignment falls through to
+  `job.resume_step` - which is -1, and -1 means random init. One dead trainer
+  cost the whole run, silently, with its own checkpoint on disk. A stage asking
+  again mid-run resumes at **its own group's** checkpoint now, not the best
+  complete group's: another group's further-on checkpoint is weights it never
+  trained toward.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;
