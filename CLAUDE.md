@@ -373,6 +373,22 @@ weights in memory, which is one model.
   the POST that completes the barrier. Timing uploads as a block measures nothing and reports a
   closed window of 0.0 s.
 
+## The loss-spike rollback rewound forwards (found by O1, 2026-09-09)
+
+- **`checkpoint_step(job)` returns the *latest* checkpoint, and checkpoints land on their own
+  schedule**, so the newest is routinely *after* the step that spiked. `rollback_spiked_groups`
+  took it unconditionally, so a group spiking at 101 was rewound to 119 - back into the weights
+  that spiked, which it re-detected at once. The loop ran until `MAX_ROLLBACKS` was spent going
+  nowhere. It takes `before=` now.
+- **And there is nowhere earlier to go.** `put_adapter` is `INSERT OR REPLACE` keyed by
+  `(job_id, node_id, kind)`: a stage keeps exactly one checkpoint and each destroys the last. So
+  PaLM's mitigation - re-run the same batches from an *earlier* checkpoint - is only available when
+  the single surviving checkpoint happens to predate the spike. Refusing is the whole of the fix
+  without checkpoint history, and history is a separate decision with a disk cost.
+- **Every test in `test_rollback.py` stubbed `checkpoint_step` with a constant**, which is exactly
+  why a bug in *choosing* the checkpoint survived all of them. The stub honours `before` now, and
+  one test uses the real thing.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

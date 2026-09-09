@@ -1327,7 +1327,6 @@ class JobQueue:
         that spikes before its first checkpoint gets an unresolved spike and the
         dispatcher's ordinary failure path, which is the honest answer.
         """
-        checkpoint = self.checkpoint_step(job)
         done: list[dict[str, Any]] = []
         for group_id in sorted({s.group_id for s in job.progress.stages.values()}):
             handled = job.group_spiked_at.get(group_id, -1)
@@ -1345,11 +1344,25 @@ class JobQueue:
                     at_step=spikes[-1].step,
                 )
                 continue
+            # **Before the spike, and this is the whole of the mitigation.**
+            # `checkpoint_step(job)` alone returns the *latest* checkpoint, and
+            # checkpoints land on their own schedule - so the newest one is
+            # routinely *after* the step that spiked. Rewinding to it puts the
+            # group back into the weights that spiked, which it then re-detects
+            # immediately, and the loop runs until `max_rollbacks` is spent
+            # going nowhere.
+            #
+            # Measured: `group 0 rewound to step 119 after a loss spike at 101`.
+            # It rewound forwards. PaLM's rationale - that re-running the same
+            # batches from an **earlier** checkpoint does not spike - is exactly
+            # the part that stops being true.
+            checkpoint = self.checkpoint_step(job, before=spikes[-1].step)
             if checkpoint < 0:
                 log.error(
-                    "loss spike with no checkpoint to rewind to",
+                    "loss spike with no checkpoint before it to rewind to",
                     job_id=job.job_id, group=group_id, at_step=spikes[-1].step,
                     reason=spikes[-1].reason,
+                    latest=self.checkpoint_step(job),
                 )
                 continue
 
@@ -1652,8 +1665,13 @@ class JobQueue:
         self._persist(job)
 
     @guarded
-    def checkpoint_step(self, job: Job) -> int:
+    def checkpoint_step(self, job: Job, before: int | None = None) -> int:
         """The last step every stage of this job has a shard for, or -1.
+
+        `before` bounds it: the best checkpoint **at or before** that step. A
+        rollback needs that and nothing else - see `rollback_spiked_groups` -
+        because a checkpoint taken after the spike already contains the weights
+        that spiked, and rewinding to one is not a rewind.
 
         The **lowest** step across the shards, not the highest. Stages
         checkpoint independently, so at any instant one may be a step ahead;
@@ -1675,7 +1693,9 @@ class JobQueue:
         best = -1
         for nodes in self.groups(job).values():
             if nodes and all(n in have for n in nodes):
-                best = max(best, min(have[n] for n in nodes))
+                at = min(have[n] for n in nodes)
+                if before is None or at <= before:
+                    best = max(best, at)
 
         # A completed outer sync is a checkpoint too, and a better one (#31,
         # #32). The global weights are the state every group agreed on at that
@@ -1686,7 +1706,9 @@ class JobQueue:
         if job.sync_every > 0:
             state = self.store.sync_meta(job.job_id)
             if state is not None and int(state["outer_step"]) > 0:
-                best = max(best, int(state["outer_step"]) * job.sync_every)
+                at = int(state["outer_step"]) * job.sync_every
+                if before is None or at <= before:
+                    best = max(best, at)
         return best
 
     @guarded
