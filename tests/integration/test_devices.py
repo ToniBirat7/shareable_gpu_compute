@@ -13,6 +13,8 @@ they do not hold.
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -324,3 +326,63 @@ async def test_a_device_with_no_history_reports_zeroes_rather_than_nothing(clien
 async def test_an_unknown_device_is_a_404_and_not_an_empty_one(client):
     r = await client.get("/api/v1/devices/" + "00" * 16)
     assert r.status_code == 404
+
+
+# ───────────────────────── live state (F.4) ─────────────────────────
+
+
+async def test_the_event_stream_carries_what_a_real_route_did(client):
+    """Through the endpoint, not around it.
+
+    A test that publishes to the hub itself proves the hub works and says
+    nothing about whether anything is wired to it - which is exactly how
+    `sync_every` sat on both sides of the wire while DiLoCo had never run.
+    """
+    import asyncio
+
+    from daemon.api import events
+
+    hub = events.hub()
+    stream = hub.stream()
+    first = asyncio.create_task(anext(stream))    # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    assert hub.subscribers == 1
+
+    # A real registration, through the real route.
+    r = await client.post("/api/v1/workers/register", json={
+        "node_id": "lab0", "tier": 1, "vram_free_gb": 8.0, "vram_total_gb": 8.0,
+        "tflops": 12.7, "gpu_name": "RTX 3060",
+    })
+    assert r.status_code == 200
+
+    payload = await asyncio.wait_for(first, timeout=2.0)
+    kind, _, data = payload.partition("\n")
+    assert kind == "event: cluster"
+    body = json.loads(data.removeprefix("data: ").strip())
+    assert body["registered"] == 1
+    assert body["why"] == "lab0 joined"
+    assert [n["node_id"] for n in body["nodes"]] == ["lab0"]
+    await stream.aclose()
+
+
+async def test_the_stream_answers_as_an_event_stream():
+    """The headers are not decoration: `x-accel-buffering: no` is what stops a
+    reverse proxy holding a live feed until it has enough to be worth
+    forwarding, which delivers it minutes late in a batch.
+
+    **Not through the client.** An SSE body never ends, and `httpx`'s ASGI
+    transport runs the application to completion - so opening this with
+    `client.stream` hangs the suite rather than testing it, which it did once.
+    The response object is what carries the headers, so that is what is asked.
+    """
+    from daemon.api.orchestrator import stream_events
+
+    class Never:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    r = await stream_events(Never())        # type: ignore[arg-type]
+    assert r.media_type == "text/event-stream"
+    assert r.headers["cache-control"] == "no-cache"
+    assert r.headers["x-accel-buffering"] == "no"
+    assert r.headers["connection"] == "keep-alive"

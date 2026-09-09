@@ -497,7 +497,7 @@ duration and neither half of it can expire once the room is gone. See `reference
       somebody else, resume as them, replay a nonce (spent whether or not the signature checks out,
       or single use is only single *success*), replay a signature made for another device, guess a
       code forty times running, or have a session credited to a device they do not hold.
-- [ ] `GET /events`, server-sent, replacing polling for live state.
+- [x] `GET /events`, server-sent, replacing polling for live state.
       **Why it matters more than it looks**: the dashboard runs nine SWR pollers at 2-8 s each, so
       twenty students watching on phones is on the order of a hundred requests a second against the
       one coordinator - contending with the outer averaging, which is already the busiest the
@@ -508,10 +508,21 @@ duration and neither half of it can expire once the room is gone. See `reference
       credentials. Starlette's `StreamingResponse`; no WebSockets and no second process (D26).
       A `: ping` comment every 15 s, because a campus NAT and any reverse proxy will drop an idle
       connection, and `X-Accel-Buffering: no` or nginx buffers the stream into uselessness.
-      Events: `job_progress`, `job_state`, `cluster`, `device_state`.
-      **The trap to watch for**: publishing must never run under the shared lock. `accept_sync` is
-      module-level for that reason, and a hub that fanned out inside `record_progress` while the
-      lock was held would stall every heartbeat behind the slowest reader.
+      Events: `job_progress`, `job_state`, `cluster`.
+      **The trap, and it shaped the code**: publishing must never run under the shared lock.
+      `accept_sync` is module-level for that reason, and a hub that fanned out inside
+      `record_progress` while the lock was held would stall every heartbeat behind the slowest
+      reader. So every publish is at a *call site*, after the locked work returned - and
+      `Dispatcher.on_tick` exists so the loop's own publishes happen after `tick` releases it.
+      `daemon/api/events.py` knows nothing about that lock and cannot take it.
+
+      **A `device_state` event was dropped from the list.** A guard firing already arrives as a
+      `cluster` event carrying every node's health, and a second event for the same fact is two
+      sources for one thing - which is how the outer-step report and the barrier disagreed for a
+      week. The portal reads health off `cluster`.
+
+      Not yet measured against the polling it replaces: the claim that this reduces load is
+      arithmetic, not an observation, until a browser is actually on it.
 
 **Not accepted on hardware yet**, and one limit is worth naming before it is: the device-to-session
 binding stops the naive claim and nothing stronger, because anyone holding the enrolment secret can

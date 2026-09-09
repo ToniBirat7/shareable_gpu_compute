@@ -329,6 +329,11 @@ class Dispatcher:
         self.last_report = DispatchReport()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # Called with each report **after `tick` returns**, so a subscriber
+        # fan-out happens with the shared lock released. `tick` is `@guarded`;
+        # a callback invoked inside it would hold that lock across whatever the
+        # listener does, which for the event hub is every connected browser.
+        self.on_tick: Any = None
 
     def check_network(self) -> bool:
         """Overridable seam. A test cannot be made to lose its own network."""
@@ -1233,7 +1238,15 @@ class Dispatcher:
     def _run(self) -> None:
         while not self._stop.wait(self.interval_s):
             try:
-                self.tick()
+                report = self.tick()
+                if self.on_tick is not None:
+                    # Outside `tick`, and outside its lock. A listener that
+                    # raises is a listener's problem: it must not be able to end
+                    # the loop that notices machines dying.
+                    try:
+                        self.on_tick(report)
+                    except Exception:  # noqa: BLE001 - cosmetic, never fatal
+                        log.warning("a tick listener raised", exc_info=True)
             except Exception as exc:  # noqa: BLE001 - a bad tick must not end the loop
                 # One malformed job must not stop the orchestrator noticing that
                 # every other job has died. It used to go to stdout with no

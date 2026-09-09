@@ -35,13 +35,13 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from daemon.accounting.commit import CommitError, Evidence
 from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
-from daemon.api import auth
+from daemon.api import auth, events
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models import identity
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
@@ -92,6 +92,8 @@ def reset_state(
     _registry = WorkerRegistry()
     # Every token was minted for workers this orchestrator no longer knows.
     auth.reset()
+    # And every subscriber was watching a pool that no longer exists.
+    events.reset()
     _store = Store(db_path) if db_path else None
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
@@ -123,6 +125,9 @@ def start(db_path: str | None = None) -> Dispatcher:
     flaky rather than a way to test a loop. Tests call `Dispatcher.tick()`.
     """
     reset_state(db_path)
+    # Anything the loop did, told to whoever is watching - from the dispatcher's
+    # own thread, after `tick` returned and released the lock.
+    _dispatcher.on_tick = _publish_tick
     _dispatcher.start()
     log.info("orchestrator started", db=db_path or ":memory:")
     return _dispatcher
@@ -373,6 +378,7 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
                     "a worker claimed a device that is not its own",
                     node_id=report.node_id, device_id=body.device_id,
                 )
+    _publish_cluster(f"{report.node_id} joined")
     return {
         # The credential for every other route, bound to this node. Minted here
         # rather than stored, so there is no table to keep, restore or expire.
@@ -598,6 +604,7 @@ def detach_worker(node_id: str, body: DetachBody, request: Request) -> dict[str,
     if body.node_id != node_id:
         raise HTTPException(status_code=400, detail="node_id in path and body differ")
     _registry.drop(node_id)
+    _publish_cluster(f"{node_id} left")
     closed = 0
     if _store is not None:
         closed = _store.close_session(node_id, time.time(), body.reason or "detached")
@@ -915,6 +922,11 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
             "progress", job_id=job_id, node_id=body.node_id,
             applied=applied, state=job.state.value,
         )
+    # **After `record_progress` returns, and never inside it.** That method takes
+    # the one shared RLock; a fan-out held inside it would put every subscriber's
+    # queue between a heartbeat and the lock, and one phone on a stalled
+    # connection would read to the detector as the whole pool dying.
+    _publish_progress(job, body.node_id)
     return {
         "job_id": job_id,
         "node_id": body.node_id,
@@ -1690,6 +1702,118 @@ def list_datasets(request: Request) -> dict[str, Any]:
         if f.is_file() and not f.name.endswith(".part")
     ]
     return {"count": len(rows), "datasets": rows}
+
+
+# ───────────────────────── live state, pushed (F.4) ─────────────────────────
+#
+# The dashboard polls nine endpoints every few seconds. Twenty students watching
+# is about a hundred requests a second against one coordinator, contending with
+# the outer averaging that already makes it unreachable for a minute a boundary.
+#
+# **Every publish below is at a call site, after the locked work returned.**
+# Nothing publishes from inside a `@guarded` method - see `daemon/api/events.py`
+# for why that rule is the whole design.
+
+
+def _job_event(job: Job) -> dict[str, Any]:
+    """The small shape a watcher needs, and not the whole job.
+
+    `_job_json_locked` is a page's worth of plan and progress; sending it on
+    every step would make the stream more expensive than the polling it
+    replaces.
+    """
+    done = [s.step for s in job.progress.stages.values() if s.step >= 0]
+    return {
+        "job_id": job.job_id,
+        "state": job.state.value,
+        "model": job.model_name,
+        "step": max(done) if done else -1,
+        "steps": job.steps,
+        "groups": job.plan.num_groups if job.plan else 0,
+        "restarts": job.restarts,
+    }
+
+
+def _publish_progress(job: Job, node_id: str) -> None:
+    """One stage reported. The loss is the thing anybody is actually watching."""
+    stage = job.progress.stages.get(node_id)
+    series = job.progress.losses.get(stage.group_id) if stage else None
+    events.hub().publish("job_progress", {
+        **_job_event(job),
+        "node_id": node_id,
+        "group_id": stage.group_id if stage else -1,
+        "stage_step": stage.step if stage else -1,
+        # The last point of this group's curve, which is what a watcher is
+        # actually watching. None until a step reports one, and None for a
+        # non-finite loss - which crosses the wire as null on purpose (D21).
+        "loss": series.points[-1][1] if series and series.points else None,
+    })
+
+
+def _publish_state(job: Job) -> None:
+    """A transition. Rare, and the one a participant surface reacts to."""
+    events.hub().publish("job_state", {**_job_event(job), "reason": job.reason})
+
+
+def _publish_cluster(why: str) -> None:
+    """Who is in the pool. Published on the events that change it, not on a timer."""
+    peers = _registry.snapshot()
+    events.hub().publish("cluster", {
+        "why": why,
+        "registered": len(peers),
+        "dispatchable": len(_registry.dispatchable_peers()),
+        "nodes": [
+            {"node_id": v.report.node_id, "health": v.health.value,
+             "tier": v.report.tier}
+            for v in peers
+        ],
+    })
+
+
+def _publish_tick(report: Any) -> None:
+    """What the loop did, if it did anything.
+
+    A quiet tick publishes nothing. The loop runs every ten seconds whether or
+    not anything happened, and a stream that says "still nothing" six times a
+    minute is the polling this replaces, wearing a different hat.
+    """
+    if not report.acted:
+        return
+    for job_id in {
+        *report.planned, *report.replanned,
+        *(j for j, _ in report.recovered), *(j for j, _ in report.failed),
+        *(j for j, _ in report.hibernated), *(j for j, _ in report.woke),
+        *(j for j, _ in report.draining), *(j for j, _ in report.rolled_back),
+    }:
+        job = _jobs.get(job_id)
+        if job is not None:
+            _publish_state(job)
+    _publish_cluster("the dispatcher acted")
+
+
+@router.get("/events")
+async def stream_events(request: Request) -> StreamingResponse:
+    """Live state, as server-sent events.
+
+    Open, like `GET /workers` and every other read projection: this carries the
+    same facts those already publish, and gating it would mean a projector
+    screen needs a credential to show a progress bar.
+
+    The headers are not decoration. `X-Accel-Buffering: no` is what stops nginx
+    holding the stream in a buffer until it has enough to be worth forwarding,
+    which turns a live feed into a batch delivered minutes late - and the
+    keepalive comment in the body is what stops a campus NAT dropping an idle
+    connection that is working perfectly.
+    """
+    return StreamingResponse(
+        events.hub().stream(request.is_disconnected),
+        media_type="text/event-stream",
+        headers={
+            "cache-control": "no-cache",
+            "connection": "keep-alive",
+            "x-accel-buffering": "no",
+        },
+    )
 
 
 # ───────────────────────── devices, sessions, pairing (D24) ─────────────────────────
