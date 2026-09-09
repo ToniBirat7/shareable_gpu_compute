@@ -69,6 +69,42 @@ direction; int8 pseudo-gradients would cut it 4x on a path that already streams.
 against the real endpoint, measuring the closed window and the orchestrator's RSS. No GPUs needed,
 so it can run today.
 
+### Answered 2026-09-09 - and it overturns the assumption above
+
+`scripts/ops/bench_sync.py`, real shards through the real endpoint, on node-a.
+
+| groups | 90M | 362M | RSS |
+|---|---|---|---|
+| 2 | 24.3 s | **107.9 s** | 58 -> 65 MB |
+| 4 | 42.8 s | 178.5 s | 59 -> 66 MB |
+| 8 | 71.5 s | not run (disk) | 58 -> 64 MB |
+
+**108 s at two groups and 362M corroborates the field note exactly**: "unreachable for one to two
+minutes per outer step" was measured from a live run, and this reproduces it synthetically.
+
+**Growth is sublinear**, about `N^0.72`: 1.65x for twice the groups. Extrapolated, ten groups at
+362M is **roughly 344 s - close to six minutes per outer step**.
+
+**Memory is not the constraint.** RSS moves 58 -> 66 MB and does *not* grow with the pool, from two
+groups to eight. The streaming rule is doing exactly what it was written for, and the answer to
+"does this scale past three machines" is not about memory at all.
+
+**The constraint is arithmetic in pure Python, not bytes on a wire.** The averaging is 105 s of the
+108 s closer; every non-closing upload together is 3.0 s, so **I/O is 2.9% of the window**. That is
+**290 ns per float**, which is what an interpreted loop over 362M values costs and nothing more
+mysterious.
+
+**So int8 pseudo-gradients would not fix this**, and the line above saying they would "cut it 4x on
+a path that already streams" is wrong. They cut *bytes* by four; `_advance` still runs once per
+element, and the elements are what cost. Four times less to send off 2.9% of the window is a 2%
+improvement.
+
+**What would**: doing the loop somewhere other than interpreted Python. That collides directly with
+the reason there is no tensor library on the orchestrator (D26, and node-c's 7 GB), so it is a real
+decision rather than an optimisation - and it now has a number attached, which is what O2 was for.
+The cheap half is that `_advance` is one function shared by both paths, so whatever replaces it
+replaces it once.
+
 ### O3. How stale is too stale?
 
 **Blocks:** the numbers in the staleness policy, which is locked in shape (L12) and unlocked in

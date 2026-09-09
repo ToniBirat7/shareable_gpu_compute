@@ -346,6 +346,25 @@ weights in memory, which is one model.
   2.1 GB tree inside the repo while the config's own comment said there was one. It exports
   `CARGO_TARGET_DIR`, read out of the config, now. `release.sh` does `(cd worker && ...)` instead.
 
+## What an outer step actually costs (O2, measured 2026-09-09)
+
+`scripts/ops/bench_sync.py` - real shards, real endpoint, no GPU.
+
+- **362M, two groups: 107.9 s.** Which is the "unreachable for one to two minutes per outer step"
+  field note, reproduced synthetically. Four groups is 178.5 s; growth is sublinear, about
+  `N^0.72`, so **ten groups extrapolates to ~344 s**.
+- **RSS 58 -> 66 MB, and flat from two groups to eight.** Memory is not what stops this scaling;
+  the streaming rule already did its job.
+- **The averaging is 105 s of that 108 s. Every non-closing upload together is 3.0 s, so I/O is
+  2.9% of the window** - 290 ns per float, which is what an interpreted loop costs.
+- **int8 pseudo-gradients therefore do not fix it.** They cut bytes fourfold, and bytes are 2.9%.
+  What would fix it is not doing the loop in interpreted Python, which collides with the reason
+  there is no tensor library on the orchestrator. `_advance` is one function shared by both paths,
+  so whatever replaces it replaces it once.
+- **The averaging happens inside the last upload**, not after it: `accept_sync` closes the step on
+  the POST that completes the barrier. Timing uploads as a block measures nothing and reports a
+  closed window of 0.0 s.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;
