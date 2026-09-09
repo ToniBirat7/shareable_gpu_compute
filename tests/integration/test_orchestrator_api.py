@@ -459,6 +459,33 @@ async def test_a_job_says_which_workload_it_is(client):
     assert fetched["mode"] == "pretrain" and fetched["init"] == "random"
 
 
+async def test_a_job_says_what_schedule_and_what_momentum_it_is_running(client):
+    """The same argument as the workload, found the same way. O1 varies the outer
+    momentum and holds everything else, and answering "which momentum is this
+    run at" meant opening the database - `/jobs/{id}` reported the warmup, the
+    schedule and the momentum nowhere, which is how a from-scratch run trained at
+    peak learning rate from step 0 with every surface looking ordinary."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    body = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "mode": "pretrain",
+        "init": "random", "optimizer": "adamw8bit",
+        "lr_schedule": "wsd", "warmup_steps": 50,
+        "sync_every": 50, "outer_momentum": 0.9,
+    })).json()
+    assert body["lr_schedule"] == "wsd" and body["warmup_steps"] == 50
+
+    fetched = (await client.get(f"/api/v1/jobs/{body['job_id']}")).json()
+    assert fetched["warmup_steps"] == 50 and fetched["lr_schedule"] == "wsd"
+    # Not in the `sync` block: that one needs a store to read an outer step from
+    # and reports `enabled: false` without one, so asserting it there would pass
+    # by being absent on the fixture and say nothing.
+    assert fetched["outer_momentum"] == 0.9
+
+
 async def test_the_outer_sync_interval_reaches_the_worker(client):
     """#31's barrier lived on the Assignment, on the worker's own struct and on
     the trainer's command line - and never in this reply. Every worker read the

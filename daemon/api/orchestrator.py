@@ -741,6 +741,18 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "init": job.init,
         "optimizer": job.optimizer,
         "dtype": job.dtype,
+        # The same argument as `mode`, and the same defect: a from-scratch run
+        # trained at peak learning rate from step 0 for months while nothing
+        # reported the warmup it had or had not been given.
+        "lr_schedule": job.lr_schedule,
+        "warmup_steps": job.warmup_steps,
+        "decay_steps": job.decay_steps,
+        # Submitted configuration, so it is here and not in the `sync` block:
+        # `sync_status` reports `enabled: false` with no store to read the outer
+        # step from, and the momentum a job was submitted at is true whether or
+        # not it has begun averaging. O1 varies exactly this and holds the rest,
+        # and answering "which momentum is this run at" meant opening sqlite.
+        "outer_momentum": job.outer_momentum,
         "progress": job.progress.as_json(),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.
