@@ -57,6 +57,25 @@ high-value measurement outstanding anywhere in the project.
 If it does not, the direction test has to be taken against the mean of recent pseudo-gradients
 instead, and §5.3 is rewritten before it is built rather than after.
 
+### Attempted 2026-09-09, and it did not get an answer
+
+`scripts/ops/o1_momentum.py` exists and the setup is right: SmolLM2-135M from scratch, two groups
+on one RTX 3060, `sync_every 50`, `seq_len 1024`, **127M tokens of FineWeb-Edu** - 62,133 windows
+per group, so a 500-step run uses 0.8% of one epoch, which is the data-rich regime the hypothesis
+is about. Held-out loss records per group, which is the number O1 compares.
+
+**The mu = 0.0 run never finished.** It reached step 120 and then entered a rollback loop, which is
+how the loss-spike defect below was found - the rewind went *forwards*, to a checkpoint after the
+spike. Fixed, but the run had to be stopped: three momenta at 135M produce about 5.4 GB of shards
+each and this disk had 11 GB.
+
+**What is still unknown, and what it now needs.** Whether momentum helps on a language model. To
+get it: the rollback fix (landed), room for the shards, and a decision about whether a from-scratch
+135M at batch 1 spikes often enough that the comparison measures the detector rather than the
+momentum. The last is the real question - at step 100 the loss is 7.2-8.3 and moving, and two
+groups trained on disjoint data for 50 steps then averaged is a large step in weight space.
+
+
 ### O2. What does an outer step cost at ten groups?
 
 **Blocks:** every claim about the pool scaling past three machines.
