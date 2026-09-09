@@ -236,7 +236,7 @@ def test_window_source_and_batches_online_lease_update():
         base_epoch=0,
         offset=0,
     )
-    batches = Batches(ws, count=20, batch=2, held_out=lambda *_: False, spec=spec, width_of_span=100)
+    batches = Batches(ws, count=20, batch=2, held_out=lambda *_: False, spec=spec)
 
     # Read first 2 batches (4 windows) from initial lease [0, 100)
     b0 = batches[0]

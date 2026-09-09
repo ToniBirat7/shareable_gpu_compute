@@ -1054,6 +1054,46 @@ async def planned_with_store(client, tmp_path):
     return job["job_id"], spans
 
 
+async def test_a_stage_asking_again_mid_run_resumes_at_its_group_checkpoint(client, tmp_path):
+    """A trainer that dies without saying so must not restart the run.
+
+    A `SystemExit` with a message - which is how the corpus loader gives up -
+    forwards no `error` event, so `job.progress.failed` is never set and the
+    dispatcher never recovers the group. The supervisor simply polls again, and
+    the assignment fell through to `job.resume_step`, which is -1 for a job that
+    never resumed. -1 means random init: the whole run, discarded, with a
+    complete checkpoint sitting on the orchestrator's disk.
+    """
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orch.db"))
+    await lab_pool(client)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "steps": 500,
+    })).json()
+    job_id = job["job_id"]
+    node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+
+    # It got somewhere, and it checkpointed there. Both through the endpoints
+    # the trainer and its supervisor use, because a test that writes the state
+    # it wants to observe proves nothing about the path that produces it.
+    await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": node, "events": [{"event": "step", "step": 259, "loss": 6.7}],
+    })
+    r = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter",
+        params={"node_id": node, "rank": 8, "alpha": 16, "step": 259},
+        content=lora_shard(range(30)),
+    )
+    assert r.status_code == 200
+
+    # Its trainer dies. The supervisor asks again, and says nothing else.
+    again = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
+    assert again["assigned"] is True
+    assert again["resume_step"] == 259, again
+
+
 async def test_the_stages_shards_become_one_downloadable_adapter(client, tmp_path):
     job_id, spans = await planned_with_store(client, tmp_path)
     for node, layers in spans.items():

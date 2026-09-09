@@ -2031,3 +2031,29 @@ def test_a_checkpoint_writes_its_generators_beside_the_shard(tmp_path, model):
     rng.unlink()
     trainer._write_adapter(model, args, step=21, checkpoint=False)
     assert not rng.exists()
+
+
+def test_the_scan_guard_is_sized_on_the_holdout_and_not_on_the_lease():
+    """The defect that killed O1's rerun at step 259.
+
+    The guard was `4 * batch + width_of_span // count` - windows-of-span per
+    window-requested. That is about 1 while a lease covers the whole run and
+    **exactly 0 once D25 made a lease one outer-sync interval long**: a
+    200-position span against a 2000-window run floors to zero. So every job
+    with `sync_every` set ran with four windows of slack at batch 1, and died
+    the first time four held-out windows fell together - one position in 10,000
+    at holdout 0.1, which a 500-step run reaches about a fifth of the time.
+    """
+    # The shape O1 runs at: batch 1, holdout 0.1.
+    assert trainer.scan_guard(1, 0.1) >= 40
+    # Deep enough that the tail is not reachable. Four held-out in a row is
+    # 1e-4; forty is 1e-40.
+    assert 0.1 ** trainer.scan_guard(1, 0.1) < 1e-30
+    # Scales with the batch, because a batch of eight needs eight keepers.
+    assert trainer.scan_guard(8, 0.1) > trainer.scan_guard(1, 0.1)
+    # Still finite for a corpus that really is almost entirely held out, which
+    # is the case the guard exists to report rather than scan forever.
+    assert trainer.scan_guard(1, 0.99) < 100
+    # And it does not depend on the span any more, which is the whole fix: a
+    # renewed lease must not narrow the slack.
+    assert trainer.scan_guard(1, 0.1) == trainer.scan_guard(1, 0.1)

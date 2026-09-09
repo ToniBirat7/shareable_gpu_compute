@@ -1105,6 +1105,29 @@ class JobQueue:
                         and (done.state == "done" or done.step + 1 >= job.steps)
                     ):
                         continue
+                    # **And a stage whose trainer died resumes where its group
+                    # got to.** The same poll, the same silence: a trainer that
+                    # exits without an `error` event - `SystemExit` with a
+                    # message, which is how the corpus loader gives up - tells
+                    # the orchestrator nothing, so `job.progress.failed` is
+                    # never set, the dispatcher never recovers the group, and
+                    # `group_resume` stays unwritten. The assignment then falls
+                    # through to `job.resume_step`, which is -1 for a job that
+                    # never resumed, and -1 means random init.
+                    #
+                    # O1's rerun died this way at step 259 with a complete
+                    # checkpoint on disk, restarted from scratch, and looped.
+                    if a.resume_step < 0 and done is not None and done.step >= 0:
+                        at_step = self._group_checkpoint(job, a.group_id)
+                        if at_step >= 0:
+                            log.warning(
+                                "a stage is asking again mid-run; resuming it at "
+                                "its group's checkpoint rather than from scratch",
+                                job_id=job.job_id, node_id=node_id,
+                                group_id=a.group_id, reported_step=done.step,
+                                resume_step=at_step,
+                            )
+                            a = dataclasses.replace(a, resume_step=at_step)
                     # Recorded because it makes the plan binding. A worker that
                     # has fetched this is already loading weights, which takes
                     # a cold minute and reports nothing, so re-planning the job
@@ -2059,6 +2082,25 @@ class JobQueue:
                 if frozen is None or at >= frozen[1]:
                     return paths[0], at
         return frozen
+
+    @guarded
+    def _group_checkpoint(self, job: Job, group_id: int) -> int:
+        """The last step this one group has a shard for on every stage, or -1.
+
+        `checkpoint_step` answers the same question for the *best* complete
+        group, which is what a rollback and a recovery want. A stage rejoining
+        its own group wants its own group: resuming it at another group's
+        further-on checkpoint would hand it weights it never trained toward.
+        """
+        if self.store is None:
+            return -1
+        nodes = self.groups(job).get(group_id) or []
+        if not nodes:
+            return -1
+        have = {r["node_id"]: int(r["step"]) for r in self.store.adapter_meta(job.job_id)}
+        if not all(n in have for n in nodes):
+            return -1
+        return min(have[n] for n in nodes)
 
     @guarded
     def groups(self, job: Job) -> dict[int, list[str]]:

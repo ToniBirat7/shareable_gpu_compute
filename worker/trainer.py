@@ -1168,7 +1168,7 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
         offset=offset,
     )
 
-    packed = Batches(window_at, count, batch, held_out, spec, width_of_span)
+    packed = Batches(window_at, count, batch, held_out, spec)
 
     # The held-out set is scanned over window *ids*, not taken out of the
     # training stream. Taking it from the stream starves it: a run that wants
@@ -1284,6 +1284,29 @@ class _LazyTensors:
             self._batches.update_lease(start, end, epoch)
 
 
+def scan_guard(batch: int, holdout: float) -> int:
+    """How many windows a batch may scan past to step over held-out ones.
+
+    **Sized on the holdout, which is what it steps over.** The old term was
+    `4 * batch + width_of_span // count` - windows-of-span per window-requested,
+    which is about 1 while a lease covers the whole run and **exactly 0 once
+    D25 made a lease one outer-sync interval long**: 200 positions against a
+    2000-window run floors to zero. So every job with `sync_every` set has run
+    with a guard of `4 * batch` - four windows of slack at batch 1 - and dies
+    the first time four held-out windows fall together. At holdout 0.1 that is
+    one position in 10,000, which a 500-step run reaches about a fifth of the
+    time. It killed O1's rerun at step 259 with a full checkpoint on disk.
+
+    `batch / (1 - holdout)` is the expected scan to fill one batch; the rest is
+    slack deep enough that the tail is not reachable - 40 windows at holdout 0.1
+    is a probability of 1e-40. It stays finite so that a corpus which really is
+    almost entirely held out is still reported rather than scanned forever,
+    which is the reason the guard exists at all.
+    """
+    keep = max(0.05, 1.0 - min(0.95, max(0.0, float(holdout or 0.0))))
+    return max(8 * batch, int(batch / keep) + 8 * batch + 32)
+
+
 class Batches:
     """This stage's micro-batches, built one at a time.
 
@@ -1315,7 +1338,6 @@ class Batches:
 
     def __init__(
         self, window_at: Any, count: int, batch: int, held_out: Any, spec: Any,
-        width_of_span: int,
     ):
         self._window_at = window_at
         self._count = count
@@ -1338,14 +1360,17 @@ class Batches:
         # Enough to step over a plausible held-out fraction and no more. A
         # stream that cannot fill one batch inside this is looking at a corpus
         # that is almost entirely held out, and saying so beats scanning it.
-        self._guard = max(4 * batch, 4 * batch + width_of_span // max(1, count))
+        # `width_of_span` is no longer part of it; see `scan_guard`.
+        self._guard = scan_guard(batch, getattr(spec, "holdout", 0.0))
 
     def update_lease(self, start: int, end: int, epoch: int) -> None:
         """Update the underlying window source with a renewed lease (D25)."""
-        width = max(1, end - start)
         if hasattr(self._window_at, "update_lease"):
             self._window_at.update_lease(start, end, epoch, current_read=self._read)
-        self._guard = max(4 * self._batch, 4 * self._batch + width // max(1, self._count))
+        # Unchanged by a renewal: the guard is about the held-out fraction, and
+        # a new span does not change it. Recomputing it from the span width is
+        # what made a renewed lease quietly narrow the slack to nothing.
+        self._guard = scan_guard(self._batch, getattr(self._spec, "holdout", 0.0))
 
     def __len__(self) -> int:
         """How many were asked for, not how many exist yet.
