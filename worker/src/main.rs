@@ -1623,6 +1623,9 @@ fn launch_trainer(
     if a.decay_steps > 0 {
         cmd.arg("--decay-steps").arg(a.decay_steps.to_string());
     }
+    if a.warmup_steps > 0 {
+        cmd.arg("--warmup-steps").arg(a.warmup_steps.to_string());
+    }
     // Which end of the model this stage owns. Only the owner trains and writes
     // the embedding or the head; without these the trainer defaults both to
     // false, and a from-scratch run then trains its blocks against an embedding

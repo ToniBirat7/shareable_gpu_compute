@@ -319,6 +319,9 @@ class SubmitBody(BaseModel):
     # momentum never decays and the outer step integrates its own history
     # without bound.
     outer_momentum: float = Field(0.0, ge=0.0, lt=1.0)
+    # Linear warmup. Zero keeps every existing job exactly as it was; a
+    # from-scratch pre-training job wants it, and until now could not ask.
+    warmup_steps: int = Field(0, ge=0)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -545,6 +548,7 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         # answer and nothing says so.
         "lr_schedule": a.lr_schedule,
         "decay_steps": a.decay_steps,
+        "warmup_steps": a.warmup_steps,
         # D21. `lora` and the pretrained init are what every job did before this
         # existed, so a worker reading an older orchestrator's reply gets the
         # behaviour it always had.
@@ -843,6 +847,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         lr_schedule=body.lr_schedule,
         decay_steps=body.decay_steps,
         outer_momentum=body.outer_momentum,
+        warmup_steps=body.warmup_steps,
         max_missed_syncs=body.max_missed_syncs,
     )
     try:

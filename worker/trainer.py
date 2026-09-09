@@ -2557,11 +2557,13 @@ def main() -> int:
     ap.add_argument("--seq", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--warmup-steps", type=int, default=0,
-                    help="linear warmup before the cosine decay begins. Off by "
-                         "default: LoRA initialises B to zero, so step 0 is the base "
-                         "model and the early updates are small already - the "
-                         "instability warmup exists to damp is a full fine-tuning "
-                         "problem more than an adapter one")
+                    help="linear warmup before the peak. Off by default because "
+                         "LoRA initialises B to zero, so step 0 is the base model "
+                         "and the early updates are small already. **That argument "
+                         "is about adapters and does not cover --mode pretrain**: a "
+                         "random init at lr 1e-3 with Adam's moments still empty is "
+                         "exactly the instability warmup exists for, and a "
+                         "from-scratch job should set this")
     ap.add_argument("--min-lr-ratio", type=float, default=0.1,
                     help="the floor a decay ends at, as a fraction of --lr")
     ap.add_argument("--lr-schedule", choices=("wsd", "cosine"), default="wsd",

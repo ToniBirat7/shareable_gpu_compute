@@ -274,6 +274,10 @@ pub struct Assignment {
     pub lr_schedule: String,
     #[serde(default)]
     pub decay_steps: u32,
+    /// Linear warmup before the peak. Zero is what every job did before this
+    /// existed, so a worker talking to an older orchestrator is unchanged.
+    #[serde(default)]
+    pub warmup_steps: u32,
     /// Where to pick up, when this job is recovering from a machine that went
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]

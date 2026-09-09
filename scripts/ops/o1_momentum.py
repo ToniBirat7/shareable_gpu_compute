@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -132,6 +133,25 @@ def run_one(base: str, submit: dict, mu: float, poll: float, patience: float) ->
     }
 
 
+def clear_shards(shard_dir: Path, job_id: str) -> int:
+    """Drop a finished run's shards. Returns the megabytes freed.
+
+    **This is the line the docstring above promised and did not have.** Three
+    momenta at 135M is about 16 GB of shards - 269 MB per group per outer step,
+    accumulating - and the first attempt took this disk from 11 GB free to 5 GB
+    in fifteen minutes while a comment two screens up said it was being cleaned.
+
+    After the run rather than before the next one, so a crash between two runs
+    does not leave the largest thing on the disk behind.
+    """
+    target = shard_dir / job_id
+    if not target.exists():
+        return 0
+    freed = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+    shutil.rmtree(target, ignore_errors=True)
+    return int(freed / 1e6)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--orchestrator", default="http://127.0.0.1:8000")
@@ -153,6 +173,9 @@ def main() -> int:
     ap.add_argument("--out", default=str(REPO / "docs/research/o1-results.json"))
     ap.add_argument("--force", action="store_true",
                     help="run even if something else is on the GPU")
+    ap.add_argument("--shards", default="",
+                    help="the orchestrator's shard directory, cleared between runs")
+    ap.add_argument("--keep-shards", action="store_true")
     args = ap.parse_args()
 
     free, why = gpu_is_free()
@@ -186,9 +209,15 @@ def main() -> int:
     print(f"    {len(args.mu)} runs at mu = {args.mu}, one at a time\n")
 
     results = []
+    shard_dir = Path(args.shards) if args.shards else None
     for mu in args.mu:
         results.append(run_one(args.orchestrator, submit, mu, args.poll, args.patience))
-        print(f"    -> {results[-1]['held_out'] or 'no held-out loss recorded'}\n")
+        print(f"    -> {results[-1]['held_out'] or 'no held-out loss recorded'}")
+        if shard_dir and not args.keep_shards:
+            freed = clear_shards(shard_dir, results[-1]["job_id"])
+            print(f"    freed {freed} MB of shards"
+                  f"; {shutil.disk_usage(shard_dir).free / 1e9:.1f} GB left")
+        print()
 
     print("\n  mu     state      held-out loss per group")
     for r in results:

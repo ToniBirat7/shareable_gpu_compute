@@ -519,6 +519,16 @@ async def test_the_learning_rate_schedule_reaches_the_assignment_reply(client):
     assert a["lr_schedule"] == "cosine", "the job asked for cosine and got the default"
     assert a["decay_steps"] == 40
 
+    # And warmup, which existed as a trainer flag that no job could ever set.
+    await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "warmup_steps": 50,
+    })
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["warmup_steps"] == 50, (
+        "a from-scratch job asked for warmup and the trainer would run without it"
+    )
+
 
 async def test_the_leased_span_reaches_the_assignment_reply(client):
     """D25, and the five-boundary rule.

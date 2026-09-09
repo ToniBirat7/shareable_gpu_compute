@@ -255,6 +255,13 @@ class Job:
     # checkpoint in the stable phase a usable place to start from.
     lr_schedule: str = "wsd"
     decay_steps: int = 0
+    # Linear warmup before the peak. **Zero was never a decision for
+    # pre-training** - the trainer's own help says warmup is off "because LoRA
+    # initialises B to zero, so step 0 is the base model", which is an argument
+    # about adapters. D21's `--mode pretrain` from a random init at lr 1e-3 with
+    # Adam's moments still empty is exactly the case that reasoning excludes, and
+    # until now no job could turn it on because the field did not exist.
+    warmup_steps: int = 0
     # O1. The outer optimiser's momentum, per job rather than per build.
     #
     # **Three boundaries, not five.** The outer step happens entirely on the
@@ -489,6 +496,7 @@ class JobQueue:
                 sync_every=row["sync_every"],
                 lr_schedule=str(row.get("lr_schedule") or "wsd"),
                 decay_steps=int(row.get("decay_steps") or 0),
+                warmup_steps=int(row.get("warmup_steps") or 0),
                 outer_momentum=float(
                     row["outer_momentum"] if row.get("outer_momentum") is not None
                     else OUTER_MOMENTUM
@@ -624,6 +632,7 @@ class JobQueue:
         max_missed_syncs: int = 2,
         lr_schedule: str = "wsd",
         decay_steps: int = 0,
+        warmup_steps: int = 0,
         outer_momentum: float = OUTER_MOMENTUM,
         job_id: str | None = None,
     ) -> Job:
@@ -652,6 +661,7 @@ class JobQueue:
             max_missed_syncs=max_missed_syncs,
             lr_schedule=lr_schedule,
             decay_steps=decay_steps,
+            warmup_steps=warmup_steps,
             outer_momentum=outer_momentum,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
@@ -3331,6 +3341,7 @@ class Assignment:
     # they were not.
     lr_schedule: str = "wsd"
     decay_steps: int = 0
+    warmup_steps: int = 0
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -3712,6 +3723,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     sync_every=job.sync_every,
                     lr_schedule=job.lr_schedule,
                     decay_steps=job.decay_steps,
+                    warmup_steps=job.warmup_steps,
                     eval_batches=job.eval_batches,
                     recompute=job.recompute,
                     loss_chunk=job.loss_chunk,
