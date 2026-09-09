@@ -341,8 +341,10 @@ weights in memory, which is one model.
   transport runs the application to completion, so the suite hangs rather than failing. Ask the
   `StreamingResponse` for its headers instead.
 - **`cargo build --manifest-path worker/Cargo.toml` from the repo root ignores
-  `worker/.cargo/config.toml`**, so the target-dir redirect does not apply and a second ~600 MB
-  tree appears inside the repo. `release.sh` does `(cd worker && cargo build)` for that reason.
+  `worker/.cargo/config.toml`**: cargo reads that config relative to the working directory, so the
+  target-dir redirect silently does not apply. `verify.sh` did exactly this and built a second
+  2.1 GB tree inside the repo while the config's own comment said there was one. It exports
+  `CARGO_TARGET_DIR`, read out of the config, now. `release.sh` does `(cd worker && ...)` instead.
 
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is

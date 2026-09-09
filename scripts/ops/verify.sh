@@ -42,6 +42,16 @@ if [ "$FAST" -eq 0 ]; then
 fi
 
 if command -v cargo >/dev/null 2>&1; then
+  # **`CARGO_TARGET_DIR`, not `--manifest-path` alone.** `worker/.cargo/config.toml`
+  # redirects the build tree off the system disk, and cargo reads that config
+  # relative to the *working directory* - so running from the repo root with
+  # `--manifest-path` silently ignored it and built a second 2.1 GB tree inside
+  # the repo. Two trees, and the config's own comment says there is one.
+  #
+  # Read out of the config rather than repeated here, so there is one place the
+  # path is written down.
+  CARGO_TARGET_DIR=$(sed -n 's/^target-dir *= *"\(.*\)"/\1/p' worker/.cargo/config.toml)
+  export CARGO_TARGET_DIR
   stage "cargo build"   cargo build --manifest-path worker/Cargo.toml
   stage "cargo test"    cargo test --manifest-path worker/Cargo.toml
   stage "cargo clippy"  cargo clippy --manifest-path worker/Cargo.toml -- -D warnings
