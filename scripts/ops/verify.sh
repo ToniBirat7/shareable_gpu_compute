@@ -66,6 +66,11 @@ fi
 stage "install.sh"      ./tests/integration/test_install.sh
 stage "upgrade"         ./tests/integration/test_upgrade.sh
 
+# Pure text in, ratios out - no node, no browser, and fast enough that it runs
+# under --fast too. A token edited in the dark block and forgotten in the light
+# one is the failure this catches, and neither tsc nor a screenshot would.
+stage "contrast"        uv run scripts/ops/contrast.py
+
 if [ "$FAST" -eq 0 ] && [ -d dashboard/node_modules ]; then
   stage "tsc"           npx --prefix dashboard tsc --noEmit --project dashboard
 elif [ "$FAST" -eq 0 ]; then

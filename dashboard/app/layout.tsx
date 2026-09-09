@@ -45,6 +45,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <ThemeScript />
       </head>
       <body className="min-h-screen antialiased">
+        <a href="#main" className="skip">Skip to content</a>
         <div className="flex min-h-screen">
           <Rail />
           <div className="flex min-w-0 flex-1 flex-col">
@@ -59,7 +60,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <ThemeToggle />
             </header>
             <RailStrip />
-            <main className="min-w-0 flex-1">{children}</main>
+            <main id="main" tabIndex={-1} className="min-w-0 flex-1">{children}</main>
           </div>
         </div>
       </body>

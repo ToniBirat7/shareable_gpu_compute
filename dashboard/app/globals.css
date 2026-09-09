@@ -33,13 +33,25 @@
   --surface-2: #1a222b;
   --surface-3: #212b36;
   --line: #263341;
-  --line-strong: #3a4a5a;
+  --line-strong: #566e85;
 
-  /* --- ink ---------------------------------------------------------------- */
+  /* --- ink -----------------------------------------------------------------
+     **Measured, not chosen by eye.** `scripts/ops/contrast.py` parses this file,
+     resolves both themes, and computes the WCAG ratio for the pairs the
+     components actually render - so a token edited here and forgotten in the
+     light block is caught before somebody puts it on a projector.
+
+     `--ink-3` and `--ink-muted` were both below 4.5:1 and are now at 5.65 and
+     4.50 against the darkest ground they land on. The ramp is tighter than it
+     looks it should be because there is only so much room above the floor: four
+     legible weights on this ground is what fits, and a fifth would be a level
+     nothing is allowed to use. `--ink-muted` is not exempt - it draws "No
+     workers", "Cannot reach the orchestrator", job ids and the chart's axis
+     labels, which is content, not a placeholder. */
   --ink: #e6edf3;
   --ink-2: #adbac7;
-  --ink-3: #7d8b99;
-  --ink-muted: #5b6873;
+  --ink-3: #98a4b0;
+  --ink-muted: #84929e;
 
   /* --- signal: the instrument's own colour. Free capacity, live activity,
          the currently selected thing. Cold, because it reads as available. --- */
@@ -79,7 +91,11 @@
 }
 
 /* Light is authored, not inverted. The signal has to darken to stay readable on
-   a pale ground, and the sodium has to deepen or it turns into highlighter. */
+   a pale ground, and the sodium has to deepen or it turns into highlighter.
+
+   Which is exactly what the measurement found: `--hot` on `--hot-soft` was
+   3.84:1 here and passing in dark, because a hue that carries on a dark ground
+   does not carry on a pale one and the two themes cannot be checked as one. */
 :root[data-theme="light"] {
   --bg: #e8eaee;
   --bg-2: #e1e4e9;
@@ -87,19 +103,19 @@
   --surface-2: #f1f3f6;
   --surface-3: #e7eaef;
   --line: #d3d8de;
-  --line-strong: #aeb6c0;
+  --line-strong: #818e9d;
 
   --ink: #12171d;
   --ink-2: #3d464f;
-  --ink-3: #667079;
-  --ink-muted: #8b949e;
+  --ink-3: #4c555f;
+  --ink-muted: #5e6771;
 
   --signal: #0b76c4;
   --signal-hover: #095c99;
   --signal-soft: #dceefb;
   --signal-ink: #08496f;
 
-  --hot: #b4610a;  --hot-soft: #fbeadb;
+  --hot: #a35809;  --hot-soft: #fbeadb;
   --good: #12744c;  --good-soft: #dcf1e7;
   --warn: #8a6410;  --warn-soft: #f8eed6;
   --crit: #be1b45;  --crit-soft: #fbe0e7;
@@ -249,7 +265,11 @@ body {
   color: var(--ink);
   transition: border-color 160ms;
 }
-.field:focus { outline: none; border-color: var(--signal); }
+/* The border change stays - it is what says "this one" while a value is being
+   typed - but it is no longer the *only* thing, and it is no longer instead of
+   a ring. A 1px border shifting hue is colour alone at the smallest size the
+   interface has. */
+.field:focus { border-color: var(--signal); }
 .field::placeholder { color: var(--ink-muted); }
 
 .btn {
@@ -264,8 +284,36 @@ body {
 .btn-ghost:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 
-.focusable:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+/* **Every interactive element, not the ones that remembered a class.**
+   `.focusable` was opt-in, so the ring appeared on the job rows and the rail and
+   not on either button of the join page - the one screen a person reaches with
+   nothing but a keyboard and a pairing code. An accessibility class you have to
+   remember is one you forget, and the elements it was forgotten on are the ones
+   nobody tabs through while building them.
+
+   `.focusable` is kept as a no-op alias so the existing call sites still read as
+   deliberate, and so removing it from a component cannot silently remove a ring.
+   `:focus-visible` and not `:focus`, so a mouse click does not draw one. */
+a:focus-visible, button:focus-visible, input:focus-visible,
+select:focus-visible, textarea:focus-visible, summary:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible,
+.focusable:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
 .recharts-wrapper:focus, .recharts-surface:focus { outline: none; }
+
+/* Straight past the rail. Twelve links stand between the keyboard and the page
+   on every route, and skipping them is the difference between reading a job and
+   tabbing to it. Off-screen until focused, which is the only state it has. */
+.skip {
+  position: fixed; top: 8px; left: 8px; z-index: 60;
+  transform: translateY(-200%);
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-tile);
+  padding: 8px 12px; font-size: 12.5px; font-weight: 500;
+}
+.skip:focus { transform: none; }
 
 /* ============================================================================ motion */
 
