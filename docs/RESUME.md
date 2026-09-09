@@ -1,8 +1,53 @@
-# Where we stopped: 2026-09-04
+# Where we stopped: 2026-09-09
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
 Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
+
+## 2026-09-09: O1 is running, and getting it to run found four defects
+
+Sprints A-G are done and pushed; v0.6.0 is released with signed assets. O2 is answered and in
+`research/RESEARCH_REGISTER.md`: **362M across two groups is 107.9 s per outer step, of which the
+averaging is 105 s**, so int8 pseudo-gradients would not help and the interpreted loop is what
+costs.
+
+O1 - does outer momentum help on a real language model - is the last thing outstanding before
+Sprint H can be designed, because the staleness rule scores a late contribution by its cosine to
+the momentum vector and that vector is identically zero at the project's own default.
+
+**Three attempts were thrown away, and each was thrown away for a different defect.** Every one of
+them was loud in the orchestrator's log and silent in the job's own report, which is the pattern
+worth carrying forward:
+
+1. **No warmup existed.** `--warmup-steps` was on the trainer and reachable by no job, so every
+   from-scratch run this project has done trained at peak learning rate from step 0. Both spikes in
+   the first attempt were the step immediately after an outer sync. Wired through all five
+   boundaries; with `warmup_steps 50` and `microbatches 4` the run has no spikes at all.
+2. **A stage that finished was handed the run again from random init**, because a trainer that
+   completes exits exactly like one that died and `assignment_for` allowed RUNNING so the second
+   could rejoin. With `G > 1` the groups finish minutes apart by construction, so the faster one
+   restarted every time. Its held-out curve was two runs concatenated.
+3. **A second worker on the machine read as foreign GPU load**, so each yielded during the other's
+   step and four of ten barriers averaged one group. `DSCP_GUARD_GPU=0` for an experiment that owns
+   the machine; the guard is committed from assignment acceptance now.
+4. **The corpus scan guard was sized on the lease**, which D25 made one interval long, so
+   `width_of_span // count` floored to zero and **every job with `sync_every` set ran with four
+   windows of slack**. It dies the first time four held-out windows fall together - one position in
+   10,000, against 2,000 read per group per run. A coin flip whether a run survives.
+
+### How to pick it up
+
+    ./scripts/ops/o1_momentum.py --steps 500 --sync-every 50 --eval-every 50 \
+        --patience 5400 --shards "$DATA/dscp/data/shards"
+
+Two workers on node-a (`o1-a`, `o1-b` homes, both symlinking `dscp/repo`), started with
+`DSCP_GUARD_GPU=0` and `DSCP_GUARD_TEMP_C=89`, against an orchestrator run from the repo on
+`dscp/data/o1.db`. The runner writes `research/o1-results.json` **after every run**, not at the
+end, and records what makes a run comparable beside its number: closed outer steps, excused groups,
+per-group restarts. It prints `NOT COMPARABLE` when any of those is non-empty.
+
+**A held-out loss without those fields is a number that looks like a measurement.** That is the
+whole lesson of the day.
 
 ## One sentence
 
