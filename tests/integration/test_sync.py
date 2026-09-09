@@ -76,7 +76,7 @@ def weights(layers, value: float) -> bytes:
     ])
 
 
-async def planned_job(client, tmp_path, nodes: int = 8):
+async def planned_job(client, tmp_path, nodes: int = 8, extra: dict | None = None):
     """A job the planner gives more than one data-parallel group.
 
     Enough Tier 1 machines that D16 can anchor a second group: `admit` limits
@@ -96,6 +96,7 @@ async def planned_job(client, tmp_path, nodes: int = 8):
         "model_name": SPLIT_NAME,
         "config": json.loads((CONFIGS / f"{SPLIT_SLUG}.json").read_text()),
         "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
+        **(extra or {}),
     })
     return r.json()
 
@@ -784,3 +785,37 @@ async def test_the_event_loop_answers_while_the_outer_step_is_averaging(client, 
     finally:
         api.accept_sync = real
         release.set()
+
+
+async def test_a_job_carries_its_own_outer_momentum(client, tmp_path):
+    """O1's control surface, through the endpoint that actually stores it.
+
+    Three boundaries and not five: the outer step happens entirely on the
+    orchestrator, so this stops at sqlite and never reaches an assignment, the
+    Rust struct or a command line.
+    """
+    from daemon.api.orchestrator import get_queue, get_store
+
+    job = await planned_job(client, tmp_path, extra={"outer_momentum": 0.9})
+    q = get_queue()
+    live = q.get(job["job_id"])
+    assert live is not None
+    assert live.outer_momentum == 0.9
+
+    # And it survives the restart the momentum buffer exists for.
+    store = get_store()
+    assert store is not None
+    restored = next(
+        g["row"] for g in store.load_jobs() if g["row"]["job_id"] == job["job_id"]
+    )
+    assert restored["outer_momentum"] == 0.9
+
+
+async def test_the_default_is_still_plain_averaging(client, tmp_path):
+    """D6, unchanged. A knob that quietly moved the default would rewrite every
+    existing run's algorithm on upgrade."""
+    from daemon.api.orchestrator import get_queue
+
+    job = await planned_job(client, tmp_path)
+    live = get_queue().get(job["job_id"])
+    assert live is not None and live.outer_momentum == 0.0

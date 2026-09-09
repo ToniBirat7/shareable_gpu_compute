@@ -288,21 +288,32 @@ def average(shards: dict[int, list[bytes]]) -> dict[str, Tensor]:
 
 
 def _advance(
-    theta: array[float], local: array[float], m: array[float]
+    theta: array[float], local: array[float], m: array[float],
+    mu: float | None = None,
 ) -> tuple[array[float], float]:
     """One Nesterov outer step over a run of values. Mutates `m` in place.
 
     Extracted so the streaming path and the in-memory one share it exactly.
     Two implementations of this arithmetic would differ subtly and the symptom
     would be a run that converges slightly worse, which nothing would attribute
-    to a serialisation change.
+    to a serialisation change. **`mu` therefore only has to be threaded here**,
+    and there is no second copy for it to disagree with.
+
+    **`None` and not `OUTER_MOMENTUM` as the default.** A default argument is
+    evaluated once, when the function is defined, so writing the constant there
+    freezes the value at import and quietly severs it from the module attribute
+    everything else reads - including the tests that set it. The symptom would
+    be a run that ignored its own configuration and converged slightly
+    differently, which nothing would attribute to a signature change.
     """
+    if mu is None:
+        mu = OUTER_MOMENTUM
     updated = array("f", bytes(4 * len(theta)))
     squares = 0.0
     for i in range(len(theta)):
         pseudo = theta[i] - local[i]
         squares += pseudo * pseudo
-        mi = OUTER_MOMENTUM * m[i] + pseudo
+        mi = mu * m[i] + pseudo
         m[i] = mi
         updated[i] = theta[i] - (OUTER_NESTEROV * mi + OUTER_GRADIENT * pseudo)
     return updated, squares
@@ -312,6 +323,7 @@ def outer_step(
     outer: dict[str, Tensor],
     momentum: dict[str, array[float]],
     shards: dict[int, list[bytes]],
+    mu: float | None = None,
 ) -> tuple[dict[str, Tensor], dict[str, array[float]], float]:
     """One DiLoCo outer step. Returns the new outer weights, momentum and drift.
 
@@ -347,7 +359,7 @@ def outer_step(
         else:
             m = array("f", prior)
 
-        updated, sq = _advance(theta, local, m)
+        updated, sq = _advance(theta, local, m, mu)
         squares += sq
         count += len(theta)
 
@@ -370,6 +382,7 @@ def apply(
     outer_blob: bytes,
     momentum_blob: bytes,
     shards: dict[int, list[bytes]],
+    mu: float | None = None,
 ) -> tuple[Update, bytes]:
     """The whole outer step over serialised state. Returns the update and the
     new momentum blob to store beside it.
@@ -382,7 +395,7 @@ def apply(
     outer_by_name = {t.name: t for t in outer}
     momentum = _read_momentum(momentum_blob) if momentum_blob else {}
 
-    new_outer, new_momentum, drift = outer_step(outer_by_name, momentum, shards)
+    new_outer, new_momentum, drift = outer_step(outer_by_name, momentum, shards, mu)
     blob = write(
         [new_outer[name] for name in sorted(new_outer)],
         metadata={"format": "pt"},
@@ -465,6 +478,7 @@ def apply_to(
     shards: dict[int, list[Path]],
     out_weights: Path,
     out_momentum: Path,
+    mu: float | None = None,
 ) -> tuple[int, float]:
     """One outer step, streamed. Returns `(tensors, drift)`.
 
@@ -555,7 +569,7 @@ def apply_to(
                     if have is not None and have[1] == w.count
                     else array("f", bytes(4 * n))
                 )
-                updated, sq = _advance(theta, local, m)
+                updated, sq = _advance(theta, local, m, mu)
                 squares += sq
                 count += n
                 if not _finite(updated):

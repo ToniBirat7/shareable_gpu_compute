@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     sync_every INTEGER NOT NULL DEFAULT 0,
     lr_schedule TEXT NOT NULL DEFAULT 'wsd',
     decay_steps INTEGER NOT NULL DEFAULT 0,
+    outer_momentum REAL NOT NULL DEFAULT 0.0,
     -- Per-group recovery state (#32), as JSON objects keyed by group id.
     --
     -- `group_resume` is the step a recovered group restarts at, which is the
@@ -524,6 +525,7 @@ class Store:
         ("jobs", "sync_every", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "lr_schedule", "TEXT NOT NULL DEFAULT 'wsd'"),
         ("jobs", "decay_steps", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "outer_momentum", "REAL NOT NULL DEFAULT 0.0"),
         ("jobs", "group_resume", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "group_restarts", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "group_skip", "TEXT NOT NULL DEFAULT '{}'"),
@@ -602,14 +604,14 @@ class Store:
                                   dataset, eval_every, eval_batches,
                                   recompute, loss_chunk,
                                   mode, init, optimizer, sync_every,
-                                  lr_schedule, decay_steps,
+                                  lr_schedule, decay_steps, outer_momentum,
                                   group_resume, group_restarts,
                                   group_skip, group_rollbacks, group_spiked_at,
                                   corpus_windows, corpus_seed,
                                   restarts, resume_step, ledger,
                                   group_missed_syncs, max_missed_syncs, excused_groups,
                                   state, reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -636,7 +638,7 @@ class Store:
                     job.eval_every, job.eval_batches,
                     job.recompute, job.loss_chunk,
                     job.mode, job.init, job.optimizer, job.sync_every,
-                    job.lr_schedule, job.decay_steps,
+                    job.lr_schedule, job.decay_steps, job.outer_momentum,
                     json.dumps({str(k): v for k, v in job.group_resume.items()}),
                     json.dumps({str(k): v for k, v in job.group_restarts.items()}),
                     json.dumps({str(k): v for k, v in job.group_skip.items()}),

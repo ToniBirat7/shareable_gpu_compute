@@ -679,3 +679,53 @@ def test_the_streamed_slice_carries_the_ends_to_their_owner(tmp_path):
     names = set(values_of(last.read_bytes()))
     assert any("lm_head" in n for n in names)
     assert not any("embed" in n for n in names)
+
+
+# ───────────────────────── momentum, per job (O1) ─────────────────────────
+
+
+def test_the_outer_momentum_is_a_parameter_and_not_only_a_constant():
+    """O1 cannot run against a constant.
+
+    D6 sets plain averaging from Spike 10, which measured the degradation
+    monotonic in the momentum - on a rank-4 linear map. The experiment that
+    settles it on a language model needs three runs at three values, so the
+    value has to travel with the job.
+    """
+    outer = {"w": Tensor(name="w", dtype="F32", shape=(3,),
+                         data=from_floats(array("f", [1.0, 1.0, 1.0]), "F32"))}
+    shards = {0: [write([Tensor(name="w", dtype="F32", shape=(3,),
+                                data=from_floats(array("f", [0.0, 0.0, 0.0]), "F32"))])]}
+
+    # Plain averaging: the update is the groups' mean, whatever the buffer held.
+    _, plain, _ = diloco.outer_step(outer, {"w": array("f", [1.0, 1.0, 1.0])}, shards, 0.0)
+    assert list(plain["w"]) == pytest.approx([1.0, 1.0, 1.0])
+
+    # With momentum the prior buffer is carried in.
+    _, carried, _ = diloco.outer_step(outer, {"w": array("f", [1.0, 1.0, 1.0])}, shards, 0.9)
+    assert list(carried["w"]) == pytest.approx([1.9, 1.9, 1.9])
+
+
+def test_the_module_constant_stays_live_rather_than_frozen_at_import():
+    """A default argument is evaluated when the function is defined.
+
+    Writing `mu: float = OUTER_MOMENTUM` freezes the value at import and quietly
+    severs it from the attribute everything else reads. The symptom is a run
+    that ignores its own configuration and converges slightly differently, which
+    nothing would attribute to a signature change.
+    """
+    outer = {"w": Tensor(name="w", dtype="F32", shape=(1,),
+                         data=from_floats(array("f", [1.0]), "F32"))}
+    shards = {0: [write([Tensor(name="w", dtype="F32", shape=(1,),
+                                data=from_floats(array("f", [0.0]), "F32"))])]}
+    import daemon.models.diloco as mod
+
+    was = mod.OUTER_MOMENTUM
+    try:
+        mod.OUTER_MOMENTUM = 0.9
+        _, m, _ = diloco.outer_step(outer, {"w": array("f", [1.0])}, shards)
+        assert list(m["w"]) == pytest.approx([1.9]), (
+            "the module constant was captured at import and is no longer read"
+        )
+    finally:
+        mod.OUTER_MOMENTUM = was

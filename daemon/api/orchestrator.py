@@ -314,6 +314,11 @@ class SubmitBody(BaseModel):
     # the end is once there is one; 0 means the run holds at its peak.
     lr_schedule: Literal["wsd", "cosine"] = "wsd"
     decay_steps: int = Field(0, ge=0)
+    # O1. Plain averaging at 0, which is D6's default and what Spike 10
+    # measured better - on one synthetic problem. Bounded below 1: at 1 the
+    # momentum never decays and the outer step integrates its own history
+    # without bound.
+    outer_momentum: float = Field(0.0, ge=0.0, lt=1.0)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -837,6 +842,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         sync_every=body.sync_every,
         lr_schedule=body.lr_schedule,
         decay_steps=body.decay_steps,
+        outer_momentum=body.outer_momentum,
         max_missed_syncs=body.max_missed_syncs,
     )
     try:

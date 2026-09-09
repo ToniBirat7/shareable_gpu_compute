@@ -50,6 +50,7 @@ from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Lease, LeaseError, Ledge
 from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco, manifest
 from daemon.models.adapter import AdapterError, merge, peft_config
+from daemon.models.diloco import OUTER_MOMENTUM
 from daemon.models.merger import MergeError, merge_to
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.progress import JobProgress
@@ -254,6 +255,19 @@ class Job:
     # checkpoint in the stable phase a usable place to start from.
     lr_schedule: str = "wsd"
     decay_steps: int = 0
+    # O1. The outer optimiser's momentum, per job rather than per build.
+    #
+    # **Three boundaries, not five.** The outer step happens entirely on the
+    # orchestrator - a worker uploads its weights and fetches an average and
+    # never sees this - so it stops at sqlite and does not reach the assignment,
+    # the Rust struct or a command line.
+    #
+    # 0.0 is plain averaging and is D6's default, from Spike 10: on a rank-4
+    # linear map the degradation was monotonic in the momentum and plain
+    # averaging won at every sync interval tried. That is **one synthetic
+    # problem**, which is why this is a knob now: O1 is the experiment that
+    # settles it on a real language model, and it cannot run against a constant.
+    outer_momentum: float = OUTER_MOMENTUM
     # Per-group recovery (#32). A group that lost a machine is replaced on its
     # own, while the other groups keep training - which is only sound because
     # the outer sync gives the replacement somewhere to rejoin from, and only
@@ -475,6 +489,10 @@ class JobQueue:
                 sync_every=row["sync_every"],
                 lr_schedule=str(row.get("lr_schedule") or "wsd"),
                 decay_steps=int(row.get("decay_steps") or 0),
+                outer_momentum=float(
+                    row["outer_momentum"] if row.get("outer_momentum") is not None
+                    else OUTER_MOMENTUM
+                ),
                 group_resume={
                     int(k): int(v)
                     for k, v in json.loads(row["group_resume"] or "{}").items()
@@ -606,6 +624,7 @@ class JobQueue:
         max_missed_syncs: int = 2,
         lr_schedule: str = "wsd",
         decay_steps: int = 0,
+        outer_momentum: float = OUTER_MOMENTUM,
         job_id: str | None = None,
     ) -> Job:
         job = Job(
@@ -633,6 +652,7 @@ class JobQueue:
             max_missed_syncs=max_missed_syncs,
             lr_schedule=lr_schedule,
             decay_steps=decay_steps,
+            outer_momentum=outer_momentum,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
@@ -3548,7 +3568,9 @@ def _finish_outer_step(
     if prior is None:
         weights, momentum, drift = diloco.seed(complete), b"", 0.0
     else:
-        update, momentum = diloco.apply(prior["weights"], prior["momentum"], complete)
+        update, momentum = diloco.apply(
+            prior["weights"], prior["momentum"], complete, job.outer_momentum
+        )
         weights, drift = update.blob, update.drift
 
     return queue._commit_outer_step(
@@ -3620,7 +3642,8 @@ def _stream_outer_step(
             drift = 0.0
         else:
             _, drift = diloco.apply_to(
-                prior_paths[0], prior_paths[1], by_group, out_w, out_m
+                prior_paths[0], prior_paths[1], by_group, out_w, out_m,
+                job.outer_momentum,
             )
     except FileNotFoundError:
         # A shard the row still points at is gone. Falling back reads what the
