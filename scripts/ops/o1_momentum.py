@@ -126,10 +126,25 @@ def run_one(base: str, submit: dict, mu: float, poll: float, patience: float) ->
         if state in ("done", "failed", "rejected", "cancelled"):
             break
 
+    sync = job.get("sync") or {}
     return {
         "mu": mu, "job_id": job_id, "state": job["state"],
         "reason": job.get("reason", ""), "held_out": held_out(job),
         "wall_s": round(time.time() - started, 1),
+        # **Whether this run is comparable, recorded beside its number.** The
+        # first attempt at O1 was measured on a job that had excused a group
+        # from four of its ten outer steps and restarted a finished group from
+        # random init, and the only place either fact appeared was the
+        # orchestrator's log. A held-out loss from a run that averaged half the
+        # time is not the same measurement as one from a run that averaged every
+        # time, and the difference has to travel with the number.
+        "outer_steps": sync.get("outer_step"),
+        "excused_groups": job.get("excused_groups") or [],
+        "group_restarts": job.get("group_restarts") or {},
+        "restarts": job.get("restarts", 0),
+        "final_steps": sorted(
+            s.get("step", -1) for s in (job.get("progress") or {}).get("stages") or []
+        ),
     }
 
 
@@ -225,6 +240,13 @@ def main() -> int:
     for mu in args.mu:
         results.append(run_one(args.orchestrator, submit, mu, args.poll, args.patience))
         print(f"    -> {results[-1]['held_out'] or 'no held-out loss recorded'}")
+        if results[-1]["excused_groups"] or results[-1]["group_restarts"]:
+            print(f"    NOT COMPARABLE: excused {results[-1]['excused_groups']}, "
+                  f"restarts {results[-1]['group_restarts']}")
+        # Written after every run rather than at the end. Three runs is two and a
+        # half hours, and the first attempt lost all of it to a defect found in
+        # the last twenty minutes.
+        Path(args.out).write_text(json.dumps(results, indent=1))
         if shard_dir and not args.keep_shards:
             freed = clear_shards(shard_dir, results[-1]["job_id"])
             print(f"    freed {freed} MB of shards"

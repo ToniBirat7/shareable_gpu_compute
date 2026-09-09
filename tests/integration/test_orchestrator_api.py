@@ -788,6 +788,41 @@ async def test_forwarded_trainer_output_becomes_job_state(client):
     }
 
 
+async def test_a_stage_that_finished_is_not_handed_the_run_again(client):
+    """The defect O1 was measured through, twice over.
+
+    A supervisor polls for an assignment whenever its trainer exits, and a
+    trainer that finished the last step exits exactly like one that died. The
+    orchestrator allowed RUNNING so the second could rejoin, and so handed the
+    first the same job back with `resume_step` of -1 - a second complete run
+    from random init, appended to the same eval curve, under a job reporting
+    `running` and `restarts: 0`.
+
+    With more than one data-parallel group this is the normal case rather than
+    an edge: the groups finish minutes apart by construction.
+    """
+    await lab_pool(client)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", "steps": 40,
+    })).json()
+    nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
+    assert len(nodes) > 1, job["plan"]
+    first, second = nodes[0], nodes[1]
+
+    # Through the endpoint the trainer reports on, at the step it stops at:
+    # `steps` is a count and the reports are zero-based, so the last one is 39.
+    await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
+        "node_id": first,
+        "events": [{"event": "step", "step": 39, "loss": 2.1}],
+    })
+
+    assert (await client.get(f"/api/v1/workers/{first}/assignment")).json()["assigned"] is False
+    # And the one still working is untouched - the check is per stage, not a
+    # switch that turns the job off for everybody.
+    assert (await client.get(f"/api/v1/workers/{second}/assignment")).json()["assigned"] is True
+
+
 async def test_the_loss_curve_comes_back_on_the_job(client):
     job_id, nodes = await planned(client)
     last = nodes[-1]

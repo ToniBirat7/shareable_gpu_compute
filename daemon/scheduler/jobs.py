@@ -1083,6 +1083,28 @@ class JobQueue:
                 continue
             for a in assignments_for_plan(job, registry):
                 if a.node_id == node_id:
+                    # **A stage that finished the run is not a stage whose
+                    # trainer died.** Both look identical here - the supervisor
+                    # polls again either way, because its trainer exited - and
+                    # the loop above allows RUNNING so the second case can
+                    # rejoin. Without this the first case is handed the same
+                    # assignment back with `resume_step` of -1 and trains the
+                    # whole run a second time from random init.
+                    #
+                    # Which is not hypothetical and not rare: with G > 1 the
+                    # groups finish minutes apart by construction, so the faster
+                    # group restarts every time. O1's first answer was measured
+                    # on a group that had done this at step 500 and was at step
+                    # 19 of its second run when it was caught - and the job read
+                    # `running`, `restarts: 0`, with an eval curve that was two
+                    # runs concatenated.
+                    done = job.progress.stages.get(node_id)
+                    if (
+                        done is not None
+                        and job.steps > 0
+                        and (done.state == "done" or done.step + 1 >= job.steps)
+                    ):
+                        continue
                     # Recorded because it makes the plan binding. A worker that
                     # has fetched this is already loading weights, which takes
                     # a cold minute and reports nothing, so re-planning the job
