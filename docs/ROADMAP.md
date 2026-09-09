@@ -538,29 +538,42 @@ proves its key at `/devices/resume`.
 
 *Phase 7, front half. The existing operator console stays exactly as it is.*
 
-- [ ] `/join`: install, pair, and the consent text about what the fingerprint records.
+- [x] `/join`: install, pair, and the consent text about what the fingerprint records.
       Three steps - the install command, the code the terminal prints, an input masked for
       `GPU-XXXX` - and the consent as **plain text a student reads before they click**, not a
       policy document nobody opens. It has to say what is recorded and what is not: the GPU model,
       the core count and a hash of system identifiers; no MAC address, no file contents, and the
       hash goes nowhere but this orchestrator.
       `POST /pair/claim` on submit, `device_id` into `localStorage`, then `/me`.
-- [ ] `/me` and `/me/devices/[id]`: live state, the session timeline, lifetime totals.
+- [x] `/me` and `/me/devices/[id]`: live state, the session timeline, lifetime totals.
       One dominant number, and a state chip that is never colour alone: `ACTIVE`, `IDLE`,
       `PAUSED` with the guard that fired ("on battery", "fullscreen"), `DISCONNECTED` with when.
       The timeline is **the span bar motif, unchanged** - it already means "who holds which layers"
       and means "which hours this device was attached" with no new component.
-- [ ] `/runs` and `/runs/[jobId]`: public, identity-free, projector-ready. Progress in steps **and**
+- [x] `/runs` and `/runs/[jobId]`: public, identity-free, projector-ready. Progress in steps **and**
       in calendar days at the measured duty cycle.
+      Already delivered with the run board; `metrics()` carries a `measured` flag and falls back to
+      the assumption only when `sessions` has nothing to say.
       Both numbers, because they answer different questions: 4,180 of 12,000 steps is 34.8% and,
       at the duty cycle `sessions` actually measured rather than the 21% that was assumed, some
       number of days. The second is the one a supervisor asks about.
-- [ ] Hibernation rendered as a state, not as a failure: *"Hibernating since 17:04. 4,180 steps
+- [x] Hibernation rendered as a state, not as a failure: *"Hibernating since 17:04. 4,180 steps
       done, 12,000 to go. Resumes when a machine attaches."*
+      `runState` calls it **Resting**, neutral and never red - a red card for the ordinary end of a
+      working day teaches everyone the wrong thing about it.
       Amber and calm, never red. A red card for the ordinary end of a working day teaches people
       that the thing is broken every evening.
 - [ ] Accessibility to the same bar as the rest: both palettes contrast-checked, keyboard complete,
       no meaning carried by colour alone, readable at 320 px.
+      **Partly done and honestly so**: 320 px has no horizontal scroll, both palettes were looked
+      at in a browser, and every state chip carries a word as well as a colour. A measured contrast
+      audit and a keyboard pass are not done.
+
+**What looking at it in a browser found that types could not**: an install command truncated
+mid-URL inside a scroller, a placeholder that read as a filled-in value, "Last seen 0h ago" for the
+first fifty-nine minutes, and one real defect - **"Runs joined" counted runs the device had been
+*paid* for**, so a run it joined and was excused from did not appear under a label that promised
+it would.
 
 ---
 
