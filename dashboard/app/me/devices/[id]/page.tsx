@@ -1,0 +1,131 @@
+"use client";
+
+/** One machine, in full: every session and every run it was part of.
+ *
+ *  Open, and keyed only by `device_id`. Everything here is what `GET /devices`
+ *  already publishes - hardware, attendance, credit - and none of it is the
+ *  fingerprint, which the orchestrator does not put in any reply because it is a
+ *  stable cross-context identifier for somebody's personal machine.
+ */
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import useSWR from "swr";
+
+import { Timeline, deviceState } from "@/components/devices";
+import { Card, Chip, Empty, Page, Row } from "@/components/ui";
+import type { Device, DeviceSessions } from "@/lib/orchestrator";
+import { duration, fetcher, shortGpu, V1 } from "@/lib/orchestrator";
+
+export default function DeviceDetail() {
+  const params = useParams<{ id: string }>();
+  const id = params?.id;
+  const { data: device, error } = useSWR<Device>(
+    id ? `${V1}/devices/${id}` : null, fetcher, { refreshInterval: 10_000 },
+  );
+  const { data: history } = useSWR<DeviceSessions>(
+    id ? `${V1}/devices/${id}/sessions` : null, fetcher, { refreshInterval: 30_000 },
+  );
+  const now = Date.now() / 1000;
+
+  if (error) {
+    return (
+      <Page eyebrow="Machine" title="Not on record">
+        <Card>
+          <Empty
+            title="No device with that id"
+            body="It may belong to a coordinator whose database has been rebuilt."
+            hint={<Link className="btn" href="/me">Back to your machine</Link>}
+          />
+        </Card>
+      </Page>
+    );
+  }
+  if (!device) return null;
+
+  const st = deviceState(device, now);
+  const sessions = history?.sessions ?? [];
+
+  return (
+    <Page
+      eyebrow={<Link href="/me" className="hover:text-[var(--signal)]">Your machine</Link>}
+      title={device.display_name}
+      lede={st.says}
+      actions={<Chip tone={st.tone}>{st.label}</Chip>}
+    >
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+        <Card title="Hardware" delay={40}>
+          <div className="flex flex-col gap-2.5">
+            <Row label="GPU" value={shortGpu(device.gpu_name) || "unknown"} />
+            <Row
+              label="Memory"
+              value={device.vram_total_mb > 0 ? `${(device.vram_total_mb / 1000).toFixed(1)} GB` : "unknown"}
+            />
+            <Row label="Tier" value={device.tier === 1 ? "1 - lab machine" : "2 - personal"} />
+            <Row label="Label" value={device.node_id || "-"} />
+            <Row
+              label="Device"
+              value={<span className="font-mono text-[11px]">{device.device_id}</span>}
+            />
+          </div>
+        </Card>
+
+        <Card title="When it was working" note="Each bar is one day, midnight to midnight." delay={90}>
+          {sessions.length > 0 ? (
+            <Timeline sessions={sessions} now={now} days={14} />
+          ) : (
+            <Empty title="Nothing recorded yet" body="A session opens when the worker attaches." />
+          )}
+        </Card>
+      </div>
+
+      <div className="mt-5">
+        <Card
+          title="Sessions"
+          note="Newest first. A run that spans two afternoons is two sessions."
+          delay={140}
+          bodyClass="p-0"
+        >
+          {sessions.length === 0 ? (
+            <div className="p-4">
+              <Empty title="No sessions" body="Nothing has attached yet." />
+            </div>
+          ) : (
+            <ul className="divide-y divide-[var(--line)]">
+              {sessions.map((s) => (
+                <li key={s.session_id} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-3">
+                  <span className="w-[9rem] shrink-0 text-[12.5px] text-[var(--ink)]">
+                    {new Date(s.started_at * 1000).toLocaleString([], {
+                      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+                    })}
+                  </span>
+                  <span className="w-[4.5rem] shrink-0 text-[12.5px] tabular-nums text-[var(--ink-2)]">
+                    {duration(s.seconds)}
+                  </span>
+                  <span className="shrink-0">
+                    {s.ended_at === null
+                      ? <Chip tone="good">Attached</Chip>
+                      : <Chip tone="neutral">{s.end_reason || "ended"}</Chip>}
+                  </span>
+                  <span className="min-w-0 flex-1 text-[11.5px] text-[var(--ink-3)]">
+                    {s.jobs.length === 0
+                      ? "no run joined"
+                      : s.jobs.map((j) => (
+                          <Link
+                            key={j.job_id + j.group_id}
+                            href={`/runs/${j.job_id}`}
+                            className="mr-2 font-mono hover:text-[var(--signal)]"
+                          >
+                            {j.job_id.slice(0, 8)}
+                          </Link>
+                        ))}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+    </Page>
+  );
+}

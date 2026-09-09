@@ -291,3 +291,106 @@ export function ago(seconds: number): string {
   if (seconds < 5400) return `${Math.round(seconds / 60)}m ago`;
   return `${Math.round(seconds / 3600)}h ago`;
 }
+
+// ───────────────────────── a device, and what it did (D24) ─────────────────────────
+//
+// `node_id` is a label somebody typed into an environment file. `device_id` is
+// `blake2b(public_key)` and is the thing a session, a credit and an hour
+// attached actually hang off - so every participant surface is keyed by it.
+//
+// The **fingerprint is deliberately not here**. It is a stable cross-context
+// identifier for somebody's personal machine, and the orchestrator does not put
+// it in any of these replies.
+
+export interface DeviceSession {
+  session_id: string;
+  node_id: string;
+  started_at: number;
+  /** null while the machine is still attached. */
+  ended_at: number | null;
+  end_reason: string;
+  tier: number;
+  gpu_name: string;
+  seconds: number;
+  jobs: { job_id: string; group_id: number; joined_at: number; left_at: number | null }[];
+}
+
+export interface DeviceTotals {
+  sessions: number;
+  attached_seconds: number;
+  credits: number;
+  verified_credits: number;
+  jobs: number;
+}
+
+export interface Device {
+  device_id: string;
+  node_id: string;
+  /** What its holder called it, falling back to the node label. */
+  display_name: string;
+  tier: number;
+  gpu_name: string;
+  vram_total_mb: number;
+  first_seen: number;
+  last_seen: number;
+  /** The live session, or null when the machine is not attached. Null is an
+   *  answer, which is why the orchestrator sends the key either way. */
+  session?: DeviceSession | null;
+  totals?: DeviceTotals;
+}
+
+export interface DeviceList {
+  count: number;
+  devices: Device[];
+}
+
+export interface DeviceSessions {
+  device_id: string;
+  count: number;
+  sessions: DeviceSession[];
+}
+
+/** Where a paired browser remembers which device it is looking at.
+ *
+ *  `localStorage` and not a cookie: the pairing grants no authority - claiming a
+ *  code associates a browser with a device that has already enrolled and lets it
+ *  read facts that `GET /devices` publishes anyway - so there is nothing here
+ *  worth sending to the server on every request.
+ */
+export const PAIRED_KEY = "dscp.device";
+
+export function pairedDevice(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(PAIRED_KEY);
+  } catch {
+    // Private browsing, or storage turned off. Not being able to remember is a
+    // reason to ask again, not to fail.
+    return null;
+  }
+}
+
+export function rememberDevice(id: string): void {
+  try {
+    window.localStorage.setItem(PAIRED_KEY, id);
+  } catch {
+    /* the page still works, it just forgets */
+  }
+}
+
+export function forgetDevice(): void {
+  try {
+    window.localStorage.removeItem(PAIRED_KEY);
+  } catch {
+    /* nothing to do */
+  }
+}
+
+/** How long a session ran, in words a person uses about their own afternoon. */
+export function duration(seconds: number): string {
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds % 3600) / 60);
+  return m ? `${h}h ${m}m` : `${h}h`;
+}

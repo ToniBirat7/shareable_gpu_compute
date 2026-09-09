@@ -2080,7 +2080,10 @@ def get_device(device_id: str) -> dict[str, Any]:
             "verified_credits": round(
                 sum(e["credits"] for e in earned if e["verified"]), 9
             ),
-            "jobs": len({e["job_id"] for e in earned}),
+            # From the sessions, not the ledger: a run this machine joined and
+            # was not paid for is still a run it joined, and counting credit
+            # entries reports a smaller number under a label promising a larger.
+            "jobs": len(_store.jobs_for_device(device_id)),
         },
     )
 

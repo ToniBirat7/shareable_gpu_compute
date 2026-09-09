@@ -323,6 +323,30 @@ async def test_a_device_with_no_history_reports_zeroes_rather_than_nothing(clien
     assert credits["count"] == 0 and credits["credits"] == 0.0
 
 
+async def test_runs_joined_counts_what_it_joined_and_not_what_it_was_paid_for(client):
+    """A run a machine joined and was not paid for - excused, or cancelled before
+    anything settled - is still a run it joined. Counting credit entries reports
+    a smaller number under a label that promises a larger one."""
+    from daemon.api.orchestrator import get_store
+
+    _, _, got = await enrol_device(client, "lab0")
+    device = got["device_id"]
+    await client.post("/api/v1/workers/register", json={
+        "node_id": "lab0", "tier": 1, "vram_free_gb": 8.0, "vram_total_gb": 8.0,
+        "tflops": 12.7, "device_id": device,
+    })
+    store = get_store()
+    assert store is not None
+    session = store.open_session_for(device)
+    assert session is not None
+    store.join_session_job(session["session_id"], "paid-job", 0, 100.0)
+    store.join_session_job(session["session_id"], "unpaid-job", 1, 200.0)
+
+    one = (await client.get(f"/api/v1/devices/{device}")).json()
+    assert one["totals"]["jobs"] == 2, "a run it joined but was not paid for was not counted"
+    assert one["totals"]["credits"] == 0.0
+
+
 async def test_an_unknown_device_is_a_404_and_not_an_empty_one(client):
     r = await client.get("/api/v1/devices/" + "00" * 16)
     assert r.status_code == 404

@@ -932,6 +932,22 @@ class Store:
             ).fetchone()
         return dict(row) if row else None
 
+    def jobs_for_device(self, device_id: str) -> list[str]:
+        """Every run this device has worked on, however that went.
+
+        **Not derived from credit entries.** A run this machine joined and was
+        not paid for - it was excused, or the job was cancelled before anything
+        settled - is still a run it joined, and counting the ledger instead
+        would report a smaller number under a label that promises a larger one.
+        """
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT DISTINCT sj.job_id FROM session_jobs sj "
+                "JOIN sessions s USING (session_id) WHERE s.device_id = ?",
+                (device_id,),
+            ).fetchall()
+        return [str(r["job_id"]) for r in rows]
+
     def credits_for_device(self, device_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._db.execute(
