@@ -235,6 +235,24 @@ def main() -> int:
           f"sync every {args.sync_every}")
     print(f"    {len(args.mu)} runs at mu = {args.mu}, one at a time\n")
 
+    # **Merged with what is already there, not replaced.** The three momenta take
+    # an hour and a half and a day rarely has one uninterrupted; resuming with
+    # `--mu 0.5 0.9` after `mu = 0.0` finished would otherwise write a file
+    # containing only the two new runs and silently destroy the measurement it
+    # is being compared against.
+    out_path = Path(args.out)
+    kept: list[dict] = []
+    if out_path.exists():
+        try:
+            prior = json.loads(out_path.read_text())
+        except (OSError, ValueError):
+            prior = []
+        asked = {float(m) for m in args.mu}
+        kept = [r for r in prior if float(r.get("mu", -1)) not in asked]
+        if kept:
+            print(f"    keeping {len(kept)} earlier run(s) at mu = "
+                  f"{[r['mu'] for r in kept]}\n")
+
     results = []
     shard_dir = Path(args.shards) if args.shards else None
     for mu in args.mu:
@@ -246,7 +264,9 @@ def main() -> int:
         # Written after every run rather than at the end. Three runs is two and a
         # half hours, and the first attempt lost all of it to a defect found in
         # the last twenty minutes.
-        Path(args.out).write_text(json.dumps(results, indent=1))
+        out_path.write_text(json.dumps(
+            sorted(kept + results, key=lambda r: float(r.get("mu", 0))), indent=1
+        ))
         if shard_dir and not args.keep_shards:
             freed = clear_shards(shard_dir, results[-1]["job_id"])
             print(f"    freed {freed} MB of shards"
@@ -254,11 +274,10 @@ def main() -> int:
         print()
 
     print("\n  mu     state      held-out loss per group")
-    for r in results:
+    for r in sorted(kept + results, key=lambda r: float(r.get("mu", 0))):
         losses = ", ".join(f"g{g}={v:.4f}" for g, v in sorted(r["held_out"].items()))
         print(f"  {r['mu']:<5}  {r['state']:<9}  {losses or '-'}")
 
-    Path(args.out).write_text(json.dumps(results, indent=1))
     print(f"\n  written to {args.out}")
     return 0
 
