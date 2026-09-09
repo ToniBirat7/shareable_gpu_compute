@@ -213,6 +213,62 @@ struct Diagnosis {
     ok: bool,
 }
 
+/// What this machine is, and what it hashed to get there (D24, O5).
+///
+/// Prints the canonical block in full rather than only the digest. A
+/// fingerprint that moved between two runs is useless on its own - the question
+/// is always *which field* moved, and a digest cannot answer it.
+///
+/// **The key is read, never created here.** `identity` is a diagnostic, and one
+/// that minted a keypair as a side effect would give a machine an identity
+/// because somebody looked at it.
+fn show_identity() -> Result<(), String> {
+    let h = home();
+    let facts = client::probe_host();
+    let hw = identity::probe_hardware(facts.gpu_uuid.clone());
+
+    println!("=== dscp-worker identity ===");
+    println!("  home             : {}", h.display());
+    let key = identity::key_path(&h);
+    if key.exists() {
+        match identity::Identity::load_or_create(&h) {
+            Ok(me) => {
+                println!("  device_id        : {}", me.device_id);
+                println!("  public key       : {}", me.public_key_hex());
+            }
+            Err(why) => println!("  device_id        : unreadable ({why})"),
+        }
+    } else {
+        println!("  device_id        : no key yet ({} does not exist)", key.display());
+    }
+
+    println!("  fingerprint      : {}", identity::fingerprint(&hw));
+    println!("\n  canonical block, as hashed:");
+    for line in identity::hwid_block(&hw).lines() {
+        println!("    {line}");
+    }
+    // Named explicitly, because an empty field is a real answer and the point of
+    // O5 is to find out which ones are empty on which platform.
+    let empty: Vec<&str> = [
+        ("machine_id", &hw.machine_id),
+        ("chassis_uuid", &hw.chassis_uuid),
+        ("gpu_uuid", &hw.gpu_uuid),
+        ("cpu", &hw.cpu),
+    ]
+    .iter()
+    .filter(|(_, v)| v.is_empty() || v.as_str() == "/0")
+    .map(|(k, _)| *k)
+    .collect();
+    if empty.is_empty() {
+        println!("\n  every component was readable");
+    } else {
+        println!("\n  unreadable here  : {}", empty.join(", "));
+        println!("  (empty is a value, not a failure: it hashes as the empty string");
+        println!("   so the same machine reads the same before and after a fix)");
+    }
+    Ok(())
+}
+
 fn doctor() -> Diagnosis {
     println!("=== dscp-worker doctor ===");
     let h = home();
@@ -2116,6 +2172,13 @@ fn main() {
                 Err("this machine cannot run a job yet; see the verdict above".to_string())
             }
         }
+        // O5. What this machine hashes to, and each component that went into it.
+        //
+        // Its own subcommand rather than a line inside `doctor`, because the
+        // measurement is "run this, perturb the machine, run it again" and a
+        // verdict wrapped around forty lines of readiness output is one nobody
+        // can diff.
+        "identity" => show_identity(),
         "provision" => provision(),
         "run" => run(),
         "agent" => agent(),
@@ -2123,7 +2186,9 @@ fn main() {
         // Either way the signature decides whether it is applied.
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
-            eprintln!("usage: dscp-worker <doctor|provision|run|agent|upgrade [version]>");
+            eprintln!(
+                "usage: dscp-worker <doctor|identity|provision|run|agent|upgrade [version]>"
+            );
             std::process::exit(2);
         }
     };

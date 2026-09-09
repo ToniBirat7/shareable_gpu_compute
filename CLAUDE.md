@@ -330,6 +330,19 @@ weights in memory, which is one model.
 - The device-to-session binding stops the naive claim and nothing stronger: anyone with the
   enrolment secret can still register under another node's label. `/devices/resume` is the strong
   path.
+- **`dscp-worker identity`** prints the block and the digest, which is how O5 is measured. Measured
+  2026-09-09: stable across repeated runs on node-a and node-c, and **`chassis_uuid` is empty on
+  both** - `/sys/class/dmi/id/product_uuid` is root-only and the worker is not root.
+- **Publishing to the event hub never happens under the shared lock.** Every publish is at a call
+  site after the locked work returned, and `Dispatcher.on_tick` exists so the loop's own publishes
+  happen after `tick` releases it. `daemon/api/events.py` cannot take that lock and does not know
+  it exists.
+- **Do not test an SSE endpoint with `client.stream`.** The body never ends and httpx's ASGI
+  transport runs the application to completion, so the suite hangs rather than failing. Ask the
+  `StreamingResponse` for its headers instead.
+- **`cargo build --manifest-path worker/Cargo.toml` from the repo root ignores
+  `worker/.cargo/config.toml`**, so the target-dir redirect does not apply and a second ~600 MB
+  tree appears inside the repo. `release.sh` does `(cd worker && cargo build)` for that reason.
 
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is

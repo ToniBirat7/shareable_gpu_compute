@@ -142,6 +142,47 @@ changing the field list changes every device's fingerprint at once. That is surv
 because the fingerprint is not the identity: the keys are unchanged and every device keeps its
 history.
 
+### Measured 2026-09-09, partly
+
+`dscp-worker identity` prints the block and the digest, so this is a run rather than a reading of
+the source.
+
+| | node-a (laptop, RTX 3060) | node-c (VM, RTX 3060) |
+|---|---|---|
+| fingerprint | `5a64f9c06c1ed1a961f7e0e752178a8c` | `9d380112c119164d5d3ce807d9137b01` |
+| `machine_id` | readable | readable |
+| `chassis_uuid` | **empty** | **empty** |
+| `gpu_uuid` | readable | readable |
+| `cpu` | `AMD Ryzen 5 6600H .../12` | `QEMU Virtual CPU version 2.5+/4` |
+
+**`chassis_uuid` is empty on both**, exactly as the design guessed: `/sys/class/dmi/id/product_uuid`
+is root-owned `0400` on both distributions, and the worker does not run as root.
+A field that is empty everywhere carries no information and costs a line of hashing, so the case
+for dropping it is open - **and it is not clear-cut**, because a worker that later runs as a system
+service *would* read it, and dropping the field now means a second `V2` bump when that happens.
+
+**Three runs on each machine gave the same digest**, and node-c's were taken with its GPU busy at
+6.6 GB, so `gpu_uuid` does not vary with driver state under load. That is a weaker claim than the
+driver-update test and worth exactly what it is.
+
+**node-c is a VM, which is the Sybil case in miniature.** Its `machine_id` was generated when that
+image first booted; a lab of machines cloned from one image would share it, and their fingerprints
+would differ only by `gpu_uuid` and core count. That is an argument for the ordering D24 already
+takes - the key is the identity, so two clones are two devices whatever they hash to - and against
+ever promoting a fingerprint match to a device match.
+
+### Still open, and why
+
+- **Reboot, dock change, driver update.** Each needs physical access to node-a and each is
+  disruptive: a reboot ends the user's session, and a driver reload on node-c would kill the
+  `nepali-v5` process that is not ours. Run `dscp-worker identity` before and after each, and the
+  assertion is that the digest does not move.
+- **node-b** was left alone. It is somebody else's machine, and a baseline there is worth less than
+  not writing to it unasked.
+
+So O5 is **half closed**: the block is portable and stable at rest, on two machines and two very
+different CPUs. Whether it survives the three perturbations it was written for is not yet known.
+
 ### O6. Does the department want utilisation or convergence?
 
 **Blocks:** nothing yet, and it decides the default the moment asynchrony exists.

@@ -476,8 +476,10 @@ duration and neither half of it can expire once the room is gone. See `reference
       Two implementations that disagreed would be two devices for one laptop, so the block *and the
       digests* are pinned on each side - text alone is not enough, since a blake2b differing in
       digest size would pass a text comparison and still split a laptop in two.
-      **O5's stability measurement across a reboot, a driver update and a dock change is not done**
-      and is the open half of this item.
+      **Half measured, 2026-09-09** (`dscp-worker identity`, findings in `research/RESEARCH_REGISTER.md`):
+      the digest is stable across repeated runs on node-a and node-c, and `chassis_uuid` is empty on
+      both because `/sys/class/dmi/id/product_uuid` is root-only and the worker is not root.
+      The reboot, dock and driver-update steps need physical access and are still open.
 - [x] Challenge-response resume, so a laptop waking on a different subnet is still itself.
       The worker resumes first and enrols second: a machine that has been here before proves its
       key rather than presenting the pool's shared secret, which is the difference between "this
