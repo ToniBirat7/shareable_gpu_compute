@@ -76,6 +76,31 @@ momentum. The last is the real question - at step 100 the loss is 7.2-8.3 and mo
 groups trained on disjoint data for 50 steps then averaged is a large step in weight space.
 
 
+### Attempted again 2026-09-09, and it found two defects instead of an answer
+
+The stabilisation worked and was worth having on its own. `microbatches 4` and
+`warmup_steps 50` - the second of which no job could ask for until that day -
+took the run from spiking at the first outer boundary to **zero spikes past nine
+of them**, with a monotone held-out curve on both groups from 7.73 to 6.60.
+Both spikes in the first attempt were the step immediately after a sync, so the
+earlier comparison was measuring the detector.
+
+The run was still not a measurement, for two reasons that only the
+orchestrator's log knew:
+
+- **Four of ten outer steps averaged one group.** Two workers share this laptop,
+  so each read the other's training as foreign GPU load, yielded, and was
+  excused from the barrier. A momentum comparison in which 40% of the barriers
+  do not average is a comparison of something else.
+- **Group 0 finished 500 steps and was handed the job again from random init.**
+  It uploaded its step-499 checkpoint at 21:24:22 and was at step 19 of a second
+  run when this was caught. Its held-out curve was two runs concatenated.
+
+Both are fixed. What the experiment now records beside every number is what says
+whether it is comparable: the outer steps that closed, the excused groups, the
+per-group restarts. **A held-out loss without those is a number that looks like
+a measurement**, and this register would have carried one.
+
 ### O2. What does an outer step cost at ten groups?
 
 **Blocks:** every claim about the pool scaling past three machines.

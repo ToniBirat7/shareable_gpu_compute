@@ -402,6 +402,42 @@ then copy is the one you did not just build.
   why a bug in *choosing* the checkpoint survived all of them. The stub honours `before` now, and
   one test uses the real thing.
 
+## Two ways one experiment measured itself (O1's second attempt, 2026-09-09)
+
+- **A stage that finished the run is not a stage whose trainer died**, and at
+  `assignment_for` they are identical: the supervisor polls again either way,
+  because its trainer exited. RUNNING is allowed there so the second can rejoin,
+  so the first was handed the same assignment back with `resume_step` of -1 and
+  trained the whole run again from random init, into the same eval curve, under
+  a job reading `running` with `restarts: 0`. **With `G > 1` this is the normal
+  case, not an edge** - the groups finish minutes apart by construction, so the
+  faster one restarts every time.
+- **A second DSCP worker on the machine read as foreign GPU load.**
+  `ForeignGpu` fires only while `training()` is false, which was true for the
+  minute between accepting an assignment and having a trainer - provisioning and
+  a cold model load. Two workers on one laptop each yielded during the other's
+  step; the orchestrator excused the yielded group, and four of ten barriers
+  averaged one group while the run went on reporting as data-parallel. The guard
+  is committed from assignment acceptance now. For an experiment that owns the
+  machine, `DSCP_GUARD_GPU=0` is the switch.
+- **Both were invisible in the job payload and loud in the orchestrator log.**
+  `excused_groups`, `group_restarts` and the closed outer-step count are what
+  say whether a run is comparable, and a held-out loss without them is a number
+  that looks like a measurement. `o1_momentum.py` records them beside every
+  result and prints NOT COMPARABLE when either is non-empty.
+
+## The dashboard's contrast is measured (2026-09-09)
+
+`scripts/ops/contrast.py` parses `dashboard/app/globals.css`, resolves both
+themes and computes WCAG ratios for the pairs the components actually render;
+`verify.sh` runs it, including under `--fast`. **The pair list is read off the
+components, not generated** - a cross product reports combinations nothing draws
+and had the signal chip wrong (it is `--signal-ink` on `--signal-soft`, never
+`--signal`). Light is authored separately, so `--hot` on `--hot-soft` failed
+there at 3.84:1 while passing in dark. `.focusable` is no longer opt-in: the
+ring is on every interactive element, because a class you have to remember gets
+forgotten on exactly the screens nobody tabs through.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;
