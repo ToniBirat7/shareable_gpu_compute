@@ -373,6 +373,19 @@ weights in memory, which is one model.
   the POST that completes the barrier. Timing uploads as a block measures nothing and reports a
   closed window of 0.0 s.
 
+## A new job field needs the *binary* deployed, not just `daemon/` (2026-09-09)
+
+`rsync daemon/` and `cp trainer.py` are two thirds of a deploy. The workers run
+`$DSCP_HOME/bin/dscp-worker`, so a field that crosses the assignment JSON still needs the **Rust
+struct that parses it**, which means the installed binary. Symptom: `warmup_steps` reached the
+assignment reply, `--warmup-steps` never reached the command line, and the run trained at peak
+learning rate from step 0 while every surface reported the warmup it had asked for. Check the
+trainer's own argv, not the API's reply.
+
+Also: **build from inside `worker/`**. `cargo build --manifest-path worker/Cargo.toml` from the
+repo root ignores `worker/.cargo/config.toml` and writes to a different tree, so the binary you
+then copy is the one you did not just build.
+
 ## The loss-spike rollback rewound forwards (found by O1, 2026-09-09)
 
 - **`checkpoint_step(job)` returns the *latest* checkpoint, and checkpoints land on their own

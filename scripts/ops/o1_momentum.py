@@ -163,6 +163,17 @@ def main() -> int:
     ap.add_argument("--eval-every", type=int, default=50)
     ap.add_argument("--seq", type=int, default=1024)
     ap.add_argument("--batch", type=int, default=1)
+    # **Four, not one, and it is not a performance setting.** At one microbatch
+    # of 1024 tokens the gradient variance on a random init is enormous, so two
+    # groups take fifty noisy steps in nearly orthogonal directions and the
+    # average of them lands off both. Both spikes in the first attempt were the
+    # step immediately after an outer sync - group 1 at 51, group 0 at 101 - so
+    # the comparison was measuring the spike detector rather than the momentum.
+    # Micro-batches run sequentially, so this costs no VRAM.
+    ap.add_argument("--microbatches", type=int, default=4)
+    # Linear warmup. A random init at lr 1e-3 with Adam's moments still empty is
+    # what warmup is for, and no job could ask for it until today.
+    ap.add_argument("--warmup-steps", type=int, default=50)
     # FineWeb-Edu by default, and that is the point of the experiment rather
     # than a convenience: Spike 10 measured momentum on a data-limited problem
     # and the hypothesis is that the result was an artefact of that regime. A
@@ -189,7 +200,8 @@ def main() -> int:
     submit = {
         "model_name": args.model, "config": config,
         "dtype": "bfloat16", "seq_len": args.seq, "batch": args.batch,
-        "microbatches": 1, "steps": args.steps, "mode": "pretrain",
+        "microbatches": args.microbatches, "steps": args.steps, "mode": "pretrain",
+        "warmup_steps": args.warmup_steps,
         "init": "random", "optimizer": "adamw8bit", "recompute": "block",
         "sync_every": args.sync_every, "eval_every": args.eval_every,
         "dataset": json.loads(args.dataset) if args.dataset else {
