@@ -19,6 +19,7 @@ what it rejected and why.
 | Know what size model this pool can actually train | [`research/SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) |
 | Know what a cable would change | [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md) |
 | Connect machines with a cable, or see how wire + Wi-Fi works | [`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) |
+| Work on the desktop app, or see how it stays in sync with the web | [`design/DESKTOP_APP.md`](design/DESKTOP_APP.md) |
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
 | Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md), [`reference/INCIDENTS.md`](reference/INCIDENTS.md) |
 | Work on training internals | [`design/PIPELINE.md`](design/PIPELINE.md), [`spikes/SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md), [`spikes/SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) |
@@ -36,11 +37,12 @@ graph TD
     FEAS["research/FEASIBILITY<br/>what is physically possible"]
     PRIOR["research/PRIOR_ART<br/>what others solved"]
     RES["research/RESEARCH_FINDINGS<br/>engines, topology math"]
-    DEC["DECISIONS<br/>29 locked, the authority"]
+    DEC["DECISIONS<br/>31 locked, the authority"]
     ARCH["design/ARCHITECTURE<br/>the specification"]
     MODEL["design/MODEL_SUPPORT"]
     NET["design/NETWORKING"]
     HYB["design/HYBRID_NETWORK<br/>wire + Wi-Fi"]
+    DESK["design/DESKTOP_APP<br/>tray + window"]
     DIST["design/DISTRIBUTION_STRATEGY"]
     PIPE["design/PIPELINE<br/>1F1B, microbatching"]
     ORCH["design/ORCHESTRATOR<br/>heartbeats, jobs"]
@@ -62,6 +64,8 @@ graph TD
     ARCH --> MODEL
     ARCH --> NET
     NET --> HYB
+    HYB --> DESK
+    DEC --> DESK
     ARCH --> DIST
     ARCH --> PIPE
     ARCH --> ORCH
@@ -86,7 +90,7 @@ revision.** That is the point of running them before building.
 
 | Document | Answers |
 |---|---|
-| [`DECISIONS.md`](DECISIONS.md) | The 29 locked decisions, what each rejected, and which spike revised it |
+| [`DECISIONS.md`](DECISIONS.md) | The 31 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
 | [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware; plus Sprint J, wire + Wi-Fi, built and awaiting O11 on hardware |
 | [`AUDIT.md`](AUDIT.md) | **History, not status.** The 2026-08-26 gap audit and how each gap was closed; what is open now is in the roadmap |
@@ -100,6 +104,7 @@ revision.** That is the point of running them before building.
 | [`MODEL_SUPPORT.md`](design/MODEL_SUPPORT.md) | Which architectures we split, and why the rest stay single-node |
 | [`NETWORKING.md`](design/NETWORKING.md) | QUIC against TCP, AP isolation, how peers reach each other |
 | [`HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) | Wire + Wi-Fi (D28): every interface advertised, the cable dialled first with zero configuration, link probes, wired islands, the heavy path to the orchestrator, inference across stages, and what was verified |
+| [`DESKTOP_APP.md`](design/DESKTOP_APP.md) | The desktop app (D31): tray and window over the worker, the files it shares with the agent, pausing, pairing with the web, measured cost, per-platform installers |
 | [`DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md) | Packaging, signing, one-click install, honest installer size |
 | [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |
 | [`ORCHESTRATOR.md`](design/ORCHESTRATOR.md) | Worker heartbeats, phi-accrual health, job admission and planning |
@@ -156,6 +161,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | `scripts/ops/` | provisioning, node setup, release, the experiment runners (`o1_momentum.py`, `bench_sync.py`), and `netns_pair.py`, two machines and a cable on one laptop |
 | `tests/` | unit and integration; no GPU required |
 | `dashboard/` | the web UI |
+| `desktop/` | the desktop app (D31): `src/` the window, `src-tauri/` the tray and the agent it runs |
 
 ## Conventions for these documents
 

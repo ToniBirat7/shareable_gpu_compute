@@ -79,12 +79,11 @@ SmolLM2-360M from random initialisation on 127M tokens of FineWeb-Edu, as two da
 - **Staleness-corrected late merges** are designed and not built.
   They wait on experiment O1 - whether outer momentum helps on real text - because the design scores a late contribution against the momentum vector, and at the default momentum of zero that vector does not exist.
   See [`docs/research/RESEARCH_REGISTER.md`](docs/research/RESEARCH_REGISTER.md).
-- **The outer step is slow.** Averaging two groups at 362M takes 108 s in an interpreted loop, and the orchestrator answers nothing else meanwhile.
-  Bytes are 2.9% of that, so compressing pseudo-gradients would not help.
+- **The outer step holds the orchestrator.** Averaging two groups at 362M takes 9.2 s (D29; it was 108 s in an interpreted loop), and the orchestrator answers nothing else meanwhile.
 - **The largest from-scratch run is 362M.** D21's 1-2B target has not been attempted.
 - **Authentication exists and is off by default.** Set an enrolment secret and an operator token, or bind the orchestrator to loopback.
   Device identity has not yet been accepted on hardware.
-- **Linux x86_64 and Nvidia only.** No Windows or macOS build, and no Tier 2 tray client yet.
+- **Linux x86_64 and Nvidia only.** No Windows or macOS build yet. The Tier 2 tray client (`desktop/`, D31) builds and runs on Linux; its Windows and macOS installers are configured and unbuilt (O13).
 - **The planner over-estimates a full-weight stage's memory by about 60%**, so it sometimes plans a deeper pipeline than the pool needs.
 
 Honest timeline to the full goal (~100 devices, one-click install), solo and part-time:
@@ -109,7 +108,7 @@ See [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
 
 ## Design decisions
 
-Twenty-nine decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
+Thirty-one decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
 alternative rejected and why. The load-bearing ones:
 
 - **PyTorch** for training. llama.cpp cannot train - its backward pass is

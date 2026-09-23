@@ -447,6 +447,24 @@ two defects that no unit test could, because each needed a real process on each 
 And one that cost a run and no code: cargo from the repo root ignores `worker/.cargo/config.toml`
 and builds into `worker/target/`, so the harness ran the previous binary (GOTCHAS, *Wire + Wi-Fi*).
 
+## Sprint K: the raw wire and the desktop app (2026-09-23)
+
+- **The codec, not the socket, was the hop.** A bare socket round trip was 15 us and the same bytes
+  through safetensors and `Channel` were 175-270 us; a 4 MB activation took 2.2 ms to encode, as
+  long as 10 GbE takes to carry it. Kind 4 (D30) cut encoding to 42 us and raised bulk throughput 1.5-2x;
+  the cable harness's 36 losses were identical to the bit before and after.
+- **The dashboard drew a rule above every label, and nobody had seen it.** Tailwind's `overline`
+  utility (`text-decoration: overline`) matched the design system's `.overline` class. Found by
+  screenshotting the desktop app, which imports the same CSS; both configs now blocklist it.
+- **An idle desktop window cost 13.5% of a core.** The dashboard's infinite breathing dot (4-5
+  points in WebKitGTK) and a full re-render on every unchanged two-second poll. Now 3.6%.
+- **Seventeen ledger tests failed after an image rebuild, with no code change.** The lock had pinned
+  `sqlmodel` 0.0.38 for weeks; the rebuilt image was the first to install it, and it refuses the
+  naive datetime `datetime.utcnow` returned. `TaskRecord.completed_at` is now aware UTC.
+- **A Hyprland virtual output moved the user's monitors.** Creating one on node-a to screenshot the
+  app re-positioned the HDMI screen and changed a workspace; it was removed and the layout restored.
+  UI checks now render WebKitGTK offscreen (GOTCHAS, *Offscreen WebKitGTK needs compositing off*).
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

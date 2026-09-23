@@ -261,6 +261,26 @@ cd dashboard && npm install && npm run dev
 
 Reads `NEXT_PUBLIC_DAEMON_URL`, default `http://localhost:8000`.
 
+`/join?code=GPU-XXXX` claims a pairing code on arrival; the desktop app opens that link.
+
+## The desktop app (D31)
+
+For a student laptop: one package holds the app and the static worker, and the app runs the agent.
+
+```
+cd desktop && npm install
+./scripts/sidecar.sh                 # builds the static worker and stages it for bundling
+npx tauri build --bundles deb        # -> $CARGO_TARGET_DIR/release/bundle/deb/DSCP_<v>_amd64.deb
+sudo apt install ./DSCP_0.1.0_amd64.deb
+```
+
+First launch opens the window; set the coordinator in Settings and the agent starts and registers.
+Start-at-login is a switch in Settings and starts to the tray only.
+On a lab machine where the worker already runs as a service, turn off *Run the worker from this app*: the app then only watches it.
+
+The agent can be driven without the app, on any machine: `dscp-worker pause`, `dscp-worker resume`, `dscp-worker status` (all under the same `DSCP_HOME` as the agent).
+`design/DESKTOP_APP.md` has the files they share, the per-platform installers and what has been verified.
+
 ## The two-machine run
 
 The shape that has actually been measured: one anchor and one volunteer, over

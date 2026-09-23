@@ -573,6 +573,43 @@ dead trainer - and it passed because the shield was blocking the hibernation tha
 happened. A test whose setup contradicts its docstring will keep passing through the fix that
 proves it wrong.
 
+## The desktop app and the raw wire (2026-09-23)
+
+### Tailwind has an `overline` utility, and the design system has an `.overline` class
+
+Tailwind generated `text-decoration-line: overline` for every label using the design system's
+`.overline` style, drawing a rule above each one, in the dashboard as much as in the app. Both
+Tailwind configs now `blocklist` it. A new custom class named like a Tailwind utility needs the same.
+
+### The desktop imports the dashboard's components, so it must not get a second React
+
+`@dash/...` resolves into `dashboard/`, whose own `node_modules` has React. Vite's `resolve.dedupe`
+for `react`, `react-dom` and `lucide-react` is what keeps one copy; without it the shared components'
+hooks fail at runtime, not at build time.
+
+### `tauri build` and `cargo test` in `desktop/` need the worker sidecar first
+
+`bundle.externalBin` makes `tauri-build` refuse to compile without
+`src-tauri/binaries/dscp-worker-<triple>`. `desktop/scripts/sidecar.sh` builds and stages it;
+`verify.sh` runs it before the desktop stages.
+
+### An infinite CSS animation costs whole percent of a core in WebKitGTK
+
+The dashboard's breathing "live" dot, harmless in a browser tab, cost 4-5% of a core in the app's
+window. The app turns it off, and `usePoll` drops identical answers so an idle window does not
+re-render. Measure a new animation with the window open and idle before keeping it.
+
+### Offscreen WebKitGTK needs compositing off
+
+Rendering the UI in a `Gtk.OffscreenWindow` for a screenshot fails with "GDK is not able to create a
+GL context" unless `WEBKIT_DISABLE_COMPOSITING_MODE=1`. That is a screenshot problem, not the app's.
+
+### Two data-plane kinds on the wire until every stage is upgraded
+
+Tensor frames are kind 4 (raw) since D30. A new stage decodes an old stage's kind 1, but an old stage
+cannot decode kind 4 and fails on its first activation with "unknown frame kind 4". `deploy.sh`
+moving the trainer with the binary is, again, what prevents it.
+
 ## Wire + Wi-Fi (2026-09-23)
 
 ### cargo run from the repo root builds somewhere else

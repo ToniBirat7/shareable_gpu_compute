@@ -58,6 +58,19 @@ It is the first thing to run when a cable is plugged in and the pool does not se
 
 The orchestrator's dual-stack socket matters: uvicorn's `::` goes through asyncio, which sets `IPV6_V6ONLY` and refuses every IPv4 client, and `0.0.0.0` refuses the link-local address a cable reaches it by.
 
+## The data plane itself (D30)
+
+Once a path is chosen, a boundary is one TCP connection carrying `!QBI` frames (`daemon/net/wire.py`), and tensors go as **kind 4, raw**: a binary manifest of names, dtypes and shapes, then each tensor's bytes, 64-byte aligned.
+The sender's one copy is the device-to-host copy it needs anyway; the receiver reads into one buffer and hands out views.
+Measured with `scripts/ops/bench_wire.py` (two processes, loopback, node-a): a 4 MB activation encodes in 42 us instead of 2153 us, and the channel moves 1.35-2.0 GB/s instead of 0.84-1.09.
+That is above what any laptop cable carries except USB4, so on a real cable the link, not Python, is the limit - which O11 will check with the same script over the cable.
+
+An inference hop is latency, not bandwidth: one position down, one token id back.
+Its protocol cost is about 0.2 ms a round trip against 22-24 ms of compute per token in the cable harness, so it is not what a faster protocol could win back.
+What can hurt it is Wi-Fi queueing when the cable is absent, so inference links are marked DSCP AF41, which RFC 8325 maps to Wi-Fi's video queue (`wire.mark_interactive`). Training links are not marked: bulk traffic marked as video would push everyone else on the access point behind it. O12 asks whether campus access points honour the mark.
+
+QUIC, MPTCP, RDMA, kernel bypass, io_uring, NCCL and BBR were each considered and rejected; D30 says why for each.
+
 ## Measuring links
 
 The planner has consumed measured link throughput since Spike 1, and nothing outside the tests ever produced one.
@@ -119,6 +132,7 @@ Two defects surfaced on the way and are fixed: a multi-group job with no dataset
 - **Link probes while training.** Deliberately off: a probe over Wi-Fi competes with a running pipeline for the air.
 - **Peer-to-peer outer sync.** The heavy path still goes through the orchestrator (D29 says why it waits).
 - **Batched or streaming inference.** One prompt at a time per group, answers returned when complete.
+- **A link that survives its cable mid-job.** A pulled cable breaks the running job's link as any broken link does; what is verified is that the *next* job takes the other path (`netns_pair.py`). Resuming the same connection over Wi-Fi (what QUIC calls migration) would need sequence numbers and a replay buffer in `Channel`, and has not been needed yet.
 
 ## Knobs
 

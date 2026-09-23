@@ -17,6 +17,9 @@ Sprint J is built and accepted in software on two namespaced machines with a lin
 The outer step's arithmetic left interpreted Python (D29): 107.9 s to 9.2 s at 362M and two groups, bit-identical.
 What it has not had is **two real laptops and a real cable** - that is O11, and it is the next thing to do when the hardware is at hand.
 
+**Also 2026-09-23, Sprint K** (D30, D31): tensors cross the wire as raw bytes (4 MB encodes in 42 us, not 2153 us; the channel went from about 1 to 1.35-2.0 GB/s; harness losses bit-identical), and every faster protocol was measured or argued out - Python is under 1% of a generated token.
+The **desktop app** exists (`desktop/`, `design/DESKTOP_APP.md`): a Tauri tray and window over the worker, built from the dashboard's own components, shipping the static worker beside it, pausing through the guard, pairing a browser in one click, 40 MB in the tray. Linux only so far; Windows and macOS are O13.
+
 ## Done, and how each was accepted
 
 | Sprint | What it delivers | Accepted |
@@ -47,7 +50,9 @@ Plug the cable in, run `dscp-worker net` on both, start both agents, and check `
 The code needs no change for it; `docs/reference/DEPLOYMENT.md`, *Two machines and a cable*, is the procedure, firewall included.
 node-c is a VM, so wiring it needs whoever runs its host; node-b's owner has to configure its interface.
 
-**Then: Windows and macOS workers.** The networking code is portable; there is no build for either yet. Windows needs its installer to add the firewall rule for the Public profile; macOS needs a launchd daemon for Local Network Privacy, and MPS for training (D3, v2).
+**Then: Windows and macOS (O13)**, worker and desktop app together. The networking code is portable and the app's installers are configured (NSIS with the firewall rule, a macOS bundle with the Local Network string); neither system has had a build. The agent also needs a graceful stop on Windows, where there is no SIGTERM.
+
+**When on campus Wi-Fi with two laptops: O12**, whether the access point honours the AF41 mark on inference links; if not, the mark goes (D30).
 
 **To re-check wire + Wi-Fi without a second machine**: `uv run scripts/ops/netns_pair.py --scenario pipeline` (seven checks, about seven minutes on node-a's GPU) and `--scenario sync` (four checks). Build the worker from `worker/` first.
 

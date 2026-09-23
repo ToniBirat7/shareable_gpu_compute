@@ -1,0 +1,139 @@
+# Desktop app
+
+The Tier 2 client: a tray icon and a window over the worker, installed together with it, in sync with the web dashboard.
+The decision is D31 in [`../DECISIONS.md`](../DECISIONS.md).
+Built and checked on Linux on 2026-09-23 (see *What was verified*); the Windows and macOS installers are configured and have not been built.
+
+## The shape of it
+
+```
+                 the pool (orchestrator, /api/v1) - the only shared state
+                    ^                         ^
+        heartbeats, |                         | the same GETs
+        jobs, pause | worker token            | (made from Rust, not the page)
+                    |                         |
+  +-----------------+----+          +---------+-----------------------+
+  | dscp-worker agent    |  files   | DSCP desktop (Tauri)            |
+  |  - trains, yields    | <------> |  - tray: status, pause, quit    |
+  |  - status.json  -----+--------> |  - window, only while open      |
+  |  - reads: paused,    |          |    (React, the dashboard's      |
+  |    pair.request <----+--------- |     design system)              |
+  +----------------------+          +---------------------------------+
+         $DSCP_HOME                          ^ web dashboard reads the
+                                             | same /api/v1: nothing to sync
+```
+
+Three rules keep the app, the web dashboard and the worker from disagreeing:
+
+1. **Pool state lives only at the orchestrator.** The app's Pool page and the dashboard read the same routes; there is no cache to go stale.
+2. **Machine state is published by the agent**, not reconstructed by the app: `$DSCP_HOME/status.json`, written by `worker/src/status.rs` on every change and every heartbeat.
+3. **Every control goes through the agent.** The app never talks to the orchestrator as the machine. Pausing is a file the agent's guard reads; pairing is a file the agent answers.
+
+## Files in `$DSCP_HOME`
+
+| File | Written by | Read by | Meaning |
+|---|---|---|---|
+| `status.json` | agent | app, `dscp-worker status` | what the agent is doing; schema below |
+| `paused` | app, `dscp-worker pause` | agent (guard, every 2 s) | exists = the owner paused sharing |
+| `pair.request` | app | agent (every 1 s) | mint a pairing code; the agent deletes it and answers in `status.json` |
+| `desktop.json` | app | app | the app's settings: coordinator, web URL, name, memory limit, whether it runs the agent |
+| `agent.log` | agent started by the app | a person | its output, truncated on each start |
+
+`status.json`, schema 1:
+
+| Field | |
+|---|---|
+| `state` | `starting`, `idle`, `training`, `paused`, `yielded`, `offline`, `stopped`, derived from the fields below so it cannot contradict them |
+| `connected`, `last_contact` | the last heartbeat's outcome and when one last succeeded |
+| `yielded`, `yield_reason` | the guard's verdict; `paused` is the owner's |
+| `job` | model, mode, group, stage of total, layers, start time; null when idle |
+| `gpu_name`, `vram_total_gb`, `vram_free_gb` | the card, as the agent measured it at start (with `DSCP_VRAM_LIMIT_GB` applied) |
+| `interfaces` | what the agent advertises (D28) |
+| `pairing` | `{code, expires_at}` after a `pair.request` |
+| `problem` | the last thing the owner can act on, such as a refused pairing |
+| `pid`, `updated_at`, `stopped` | how the app tells a live agent from a dead one's last word: fresh means written in the last 75 s by a running process that has not said it stopped |
+
+A reader that sees a newer `schema` than it knows shows what it understands.
+
+## Pausing
+
+`paused` is `Signal::Paused` in `worker/src/guard.rs`, so it does exactly what a battery yield does: the trainer is stopped, the orchestrator is told `yielded` with reason `paused`, the agent stops polling for work, and the dashboard shows "paused by owner".
+Unlike the sensors it is not debounced and not held: it fires on the first sample and releases on the first clear one, because a person pressed it.
+It works with `DSCP_GUARD=0`, which turns off the machine's opinions about batteries and games, not its owner's say.
+Measured: pause to `paused` in the app and at the orchestrator in 1.6 s; resume to `idle` in 1.6 s.
+
+## Pairing with the web
+
+Settings, *Follow this machine on the web*: the app writes `pair.request`, the agent calls `POST /devices/{id}/pair` with its worker token, and the code appears in the app.
+*Open on the web* opens `{web}/join?code=GPU-XXXX`, and the join page claims it without retyping.
+The code grants the browser a view of this device, nothing more, exactly as when it is typed.
+
+## Who runs the agent
+
+With *Run the worker from this app* on (the default), the app starts the bundled `dscp-worker agent` at launch when no live agent is publishing, with the settings as environment (`DSCP_ORCHESTRATOR`, `DSCP_NODE_ID`, `DSCP_VRAM_LIMIT_GB`, `DSCP_ENROLMENT_SECRET`, `DSCP_TIER=2`).
+Quit in the tray, or SIGTERM to the app (a logout), sends the agent SIGTERM; the agent stops its trainer and detaches from the orchestrator.
+An agent that something else started - a lab machine's service - is watched and never started twice or stopped.
+Changing the coordinator, name, memory limit or secret restarts an agent the app started.
+
+## The window
+
+Four pages: **This machine** (state, pause, GPU memory, time shared, credits, current stage and loss, the week), **Network** (is there a cable, what each path carries, interfaces, measured links, the wired island), **Pool** (machines and jobs, from the dashboard's own routes) and **Settings**.
+The components are the dashboard's (`@dash/components/ui`, `devices`, `theme`), and the tokens are `dashboard/app/globals.css` itself, imported through Vite, so a colour changed there is changed here.
+Two departures, both for cost: the loss curve is a small SVG instead of recharts (about a megabyte), and the breathing "live" dot does not animate.
+The page never calls the network: every request is a Tauri command, and the orchestrator GETs are restricted in Rust to paths under `/api/v1`.
+
+## Cost, measured
+
+Release build on node-a (Arch, Hyprland, RTX 3060), PSS summed over the app and its children, CPU over 30-60 s idle:
+
+| | processes | memory | CPU |
+|---|---|---|---|
+| tray only, as started at login (`--hidden`) | 1 | 40 MB | 0.03% |
+| window open, idle | 6 (app, WebKit web + network, sandboxed image decoder) | 324 MB | 3.6% |
+| window closed again | 2 (app, WebKit network) | 165 MB | 0.07% |
+
+The window is created when asked for and destroyed on close, which is what ends the WebKit renderer; the network process and the libraries already loaded stay until the app exits.
+Before two fixes the open window cost 13.5% of a core: the dashboard's infinite breathing animation (about 4.5 points in WebKitGTK) and a full re-render on every two-second poll even when nothing changed. Both are gone; `usePoll` drops identical answers.
+
+Package: `DSCP_0.1.0_amd64.deb` is 5.9 MB with both binaries (app 6.7 MB, static worker 5.4 MB) and depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`.
+
+## Building
+
+```
+cd desktop && npm install
+./scripts/sidecar.sh               # the static worker, copied where Tauri bundles it from
+npx tauri build --bundles deb      # or appimage, rpm; on Windows nsis/msi, on macOS dmg
+```
+
+Developing the page without the app: `DSCP_HOME=... DSCP_ORCHESTRATOR=... npm run dev` serves it on :1420 with a dev-only bridge (`vite.config.ts`) that answers the Tauri commands from the same files, so it runs against a real agent in a browser.
+`npx tauri dev` runs the real app against that server.
+`./scripts/ops/verify.sh` type-checks the page and tests and lints the Rust side.
+
+## Per platform
+
+| | Built | What the installer does |
+|---|---|---|
+| **Linux** | yes, `.deb`; `.rpm` and AppImage configured | app and worker in `/usr/bin`, desktop entry, icons |
+| **Windows** | no | NSIS, per machine, adds an inbound firewall rule for `dscp-worker.exe` (D28: a bare cable is a Public network) in `src-tauri/windows/hooks.nsh`; start-at-login is a per-user logon entry, consistent with D20. Needs a Windows worker build first, and a graceful stop for the agent (Windows has no SIGTERM; the app currently kills it) |
+| **macOS** | no | `Info.plist` carries the Local Network usage string macOS 15 asks for before reaching a cable peer. Needs a macOS worker build; training there is MPS, v2 (D3) |
+
+## What was verified
+
+On node-a, against a real orchestrator and a real agent:
+
+- the agent publishes `status.json`; `dscp-worker pause` / `resume` / `status` work, and the orchestrator shows the yield as `paused`;
+- pairing from the app: a code minted by the agent and claimed by the web API;
+- the four pages, rendered in Chromium (Playwright) and in WebKitGTK offscreen, the engine the Linux app uses, against the live agent;
+- pause from the window reaches the orchestrator;
+- the release app starting the bundled static agent from its settings (name and memory limit applied at the orchestrator), and SIGTERM to the app stopping it, which detached, left no process, and wrote `stopped`;
+- the app attaching to an agent it did not start, and closing without stopping it;
+- the costs above.
+
+Not verified: the tray's menu by hand (it is built and updated; appindicator menus are not scriptable here), start-at-login, and anything on Windows or macOS.
+
+## Not done
+
+- Windows and macOS builds, which wait on the worker builds (O13).
+- An installer that registers the agent as a service on a Tier 1 machine from the same package; the app detects one that `install.sh` set up.
+- Notifications (a job finished, the machine was paused for a week).
+- Signing: the Linux package is unsigned; the worker inside it is the release-signed binary only when built by `release.sh`.

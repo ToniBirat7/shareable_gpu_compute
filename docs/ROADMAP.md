@@ -633,7 +633,23 @@ It does not change what size of model the pool can train.
 - [x] **Inference across stages** (`mode: "generate"`), a KV cache per stage, answers in `progress.outputs`.
 - [x] **Accepted in software**: `scripts/ops/netns_pair.py`, two namespaced machines and a link-local-only cable on node-a's GPU. Pre-train, fine-tune and inference over the cable, fallback to the LAN when it is pulled, split inference identical to one process, outer sync over the cable to an orchestrator on A. Eleven checks, all pass.
 - [ ] **O11 on hardware**: two laptops, one cable, then a 5-port switch. iperf3 and `spike1_netcheck.py` over the cable, then the same pipeline job over Wi-Fi and over the cable. This is what gives the path its numbers.
-- [ ] **Windows and macOS workers.** The networking code is portable; there is no Windows or macOS build yet, and each needs its installer to handle the firewall (Windows) or run as a launchd daemon (macOS).
+- [ ] **Windows and macOS workers.** The networking code is portable; there is no Windows or macOS build yet, and each needs its installer to handle the firewall (Windows) or run as a launchd daemon (macOS). Now O13, together with Sprint K's installers.
+
+---
+
+#### Sprint K - a fast data plane, and the desktop app
+
+*Not a v2.0 phase. Built 2026-09-23 at the user's direction, measured before it was decided.*
+Decisions: D30 (data plane) and D31 (desktop app). Design: `design/DESKTOP_APP.md`, and `design/HYBRID_NETWORK.md` for the wire.
+
+- [x] **Tensors cross the wire as raw bytes** (frame kind 4): 4 MB encodes in 42 us instead of 2153 us, bulk through the channel rises from 0.84-1.09 to 1.35-2.0 GB/s, received tensors are views of one buffer. Losses bit-identical on the cable harness, seven checks pass. D30.
+- [x] **Every other protocol measured or argued out**: QUIC, MPTCP, RDMA, AF_XDP, io_uring, NCCL/Gloo, BBR, a native extension. D30 records why; Python is not what bounds a token (under 1% of it).
+- [x] **Inference links ask Wi-Fi for its video queue** (AF41), training links never. Whether an access point honours it is O12.
+- [x] **The agent publishes its state** (`status.json`) and takes the owner's pause as a guard signal and pairing requests as a file: `dscp-worker pause` / `resume` / `status`.
+- [x] **The desktop app**: Tauri, tray plus an on-demand window built from the dashboard's own components, the static worker bundled beside it, starting and stopping the agent it owns. Linux `.deb` 5.9 MB; 40 MB and 0.03% CPU in the tray.
+- [x] **In sync with the web by construction**: the orchestrator is the only shared state, a pause shows on the dashboard as "paused by owner", and "Open on the web" pairs a browser in one click (`/join?code=`).
+- [ ] **Windows and macOS installers** (O13): NSIS with the firewall rule and a macOS bundle are configured, neither is built. They wait on the worker builds.
+- [ ] **O12**: does an access point honour AF41 under load. If not, the marking goes.
 
 ---
 
@@ -644,7 +660,7 @@ Each was proposed, considered, and deferred with a reason. Recorded so they are 
 | | why not |
 |---|---|
 | Elastic pipeline re-slicing (hot-patching a dead interior stage) | Revises D17; assumes frozen weights so it covers one of two workloads; and assumes host RAM that node-c does not have. O7 |
-| A 64-byte `TensorFrame` wire protocol | `!QBI` with a CRC works and measured 33.3% better than JSON. The bottleneck is the outer sync, not the boundary |
+| A 64-byte `TensorFrame` wire protocol | `!QBI` with a CRC works and measured 33.3% better than JSON. The bottleneck is the outer sync, not the boundary. D30 later changed what goes *inside* the frame, not the frame, after measuring the codec at 2.2 ms per 4 MB |
 | A Rust SSE gateway beside the daemon | A third language for a load nobody has measured. The orchestrator's unreachability was the averaging holding the event loop, and that is fixed |
 | Prisma and a relational service database | Contradicts one coordinator and SQLite, which is a decision taken |
 | Accounts and SSO | Out of the chosen scope. The schema is shaped so a person is additive |

@@ -929,6 +929,73 @@ Measured with O2's own benchmark on node-a: **9.2 s at two groups and 22.0 s at 
 
 ---
 
+## D30. The data plane stays TCP and Python; tensors cross it as raw bytes
+
+**Decided 2026-09-23.** Tensors are sent as frame kind 4: a fixed binary manifest of names, dtypes and shapes, then each tensor's own bytes, 64-byte aligned.
+The sender makes the one host copy it must make anyway, and the receiver reads the payload into one buffer with `recv_into` and hands out views of it.
+Safetensors (kind 1) is still decoded and no longer sent. The frame header (`!QBI`) and its CRC-32 are unchanged.
+Inference links, and only those, are marked DSCP AF41, which RFC 8325 maps to Wi-Fi's video access category.
+
+**Why, measured** (`scripts/ops/bench_wire.py`, two processes over loopback on node-a):
+
+| | before | after |
+|---|---|---|
+| encode a 4.19 MB activation | 2153 us | 42 us |
+| decode it | 77 us | 7.5 us |
+| bulk through `Channel`, 4-34 MB frames | 0.84-1.09 GB/s | 1.35-2.0 GB/s |
+| one inference hop, round trip, p50 | 235-244 us | 189-203 us |
+
+Ranges are separate runs on a laptop whose clocks move; before and after were run alternately, from the commit before and the commit after.
+A bare socket makes the same round trip in 16-19 us. What is left of the hop is torch's dispatch in the codec, about 25 us for each of the four encodes and decodes in a round trip, and the thread handoffs in `Channel`, about 50 us.
+Against a token, it does not matter: the cable harness generated at 42-45 tokens a second, 22-24 ms a token, so the whole hop is under 1% and the cable round trip beneath it is less.
+The losses of every harness job are identical to the bit before and after.
+
+**Rejected, each for a stated reason:**
+
+- **Moving the data plane to Rust or C.** The throughput is past every laptop link but USB4, and the latency is past the token by two orders. A native extension would need a wheel per platform inside the embedded runtime for a saving nobody could measure end to end. Revisit when a measured job, not a benchmark, is bound by it.
+- **QUIC.** Its gains are streams without head-of-line blocking, 0-RTT and connection migration. A boundary is one ordered stream, connections are made once a job, and migration is what D28's ordered candidates already give at job start. Userspace QUIC costs 2-3x the CPU per byte of kernel TCP, on laptops that are also training.
+- **MPTCP.** Linux-only, and subflows over a second interface need `ip mptcp endpoint` configured as root: not zero-configuration. D28 also keeps Wi-Fi free for the control plane on purpose.
+- **RDMA, RoCE, iWARP, AF_XDP, DPDK.** No laptop NIC does RDMA, and kernel bypass needs root and a supported NIC.
+- **io_uring and MSG_ZEROCOPY.** Linux-only, and they save the kernel copy; the copies that cost were in Python, and are gone.
+- **NCCL, Gloo, UCX.** NCCL has no Windows build and needs `torch.distributed` rendezvous; Gloo's TCP transport is this protocol with more machinery.
+- **BBR or another congestion control.** Setting it per socket needs it in `tcp_allowed_congestion_control`, which is `reno cubic` by default and root to change.
+- **An unthreaded `Channel` for inference.** It would save about 50 us of a 22 ms token, 0.2%.
+
+**What does matter for inference latency** is compute (about 11 ms per stage per token in eager HuggingFace) and, off the cable, Wi-Fi's queueing. AF41 is the only unprivileged lever on the second. Whether an access point honours it is O12.
+
+**Revisit if:** a USB4 or 10 GbE link measures the Python path as the limit, or O12 finds AF41 re-marked everywhere, in which case the marking is removed rather than kept as a claim.
+
+---
+
+## D31. The desktop app is a Tauri tray over the worker, and the orchestrator is the only shared state
+
+**Decided 2026-09-23.** The Tier 2 client is `desktop/`: a Tauri 2 app whose window is React, built from the dashboard's own design system and components, which are imported rather than copied.
+It ships with the static worker beside it (Tauri's `externalBin`), in one installer per platform.
+The worker agent stays the only thing that speaks to the pool as this machine.
+
+**How the three pieces stay in sync:**
+
+- **Pool state has one home, the orchestrator.** The web dashboard and the app read the same `/api/v1` routes, so neither can disagree with it. The app makes those requests from Rust, which keeps the page free of CORS and of any address it could be pointed elsewhere with.
+- **Machine state is published by the agent** to `$DSCP_HOME/status.json` (`worker/src/status.rs`), rewritten on every change and every heartbeat. No local port: a file's permissions are the access model, nothing prompts a firewall, and it is the same on all three systems.
+- **The owner's controls are files the agent watches.** `paused` is one more guard signal (`Signal::Paused`), so a pause stops the trainer, yields, reaches the orchestrator and shows on the dashboard as a battery yield does, within two seconds and without debouncing. `pair.request` asks the agent to mint a pairing code, because only the agent holds the worker token that minting needs; `/join?code=` on the web claims it in one click.
+- **An agent run as a service is watched, never started twice or stopped.** The app starts the bundled agent only when no live one is publishing, and a SIGTERM or the tray's Quit stops only the agent it started.
+
+**Light, measured** (release build on node-a, `docs/design/DESKTOP_APP.md`): 5.9 MB `.deb` with both binaries; tray only, one process, 40 MB and 0.03% CPU; window open and idle, 324 MB across WebKit's processes and 3.6% CPU; window closed again, 165 MB and 0.07%.
+The window is created when asked for and destroyed on close, which is what releases the WebKit renderer. The dashboard's infinite "breathing" animation is off in the app: in WebKitGTK it cost 4-5% of a core on a window nobody watches.
+
+**Rejected:**
+
+- **Electron.** A browser per app, around 150 MB installed and resident before any page loads.
+- **A native toolkit (Slint, egui, iced, Qt).** Lighter while open, and a second UI for the same pool that would drift from the web one; the design system exists once, in `dashboard/app/globals.css`.
+- **The web dashboard in a browser tab, served by the worker.** No tray, no start-at-login, no pause from the menu bar, and a listening port on every laptop.
+- **A local HTTP or gRPC API in the agent.** See the file argument above.
+- **Loading the remote dashboard in the webview.** Nothing works offline or before the machine is paired, and the local controls would still need a bridge.
+
+**Consistent with D20:** start-at-login is a per-user logon entry, so the agent runs in the interactive session where D18's guards can see the foreground.
+**Revisit if:** the window's WebKit cost proves a problem on 8 GB machines, in which case the tray is kept and the window becomes the web dashboard opened in the owner's browser.
+
+---
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.

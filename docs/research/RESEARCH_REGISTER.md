@@ -388,6 +388,38 @@ The ratio says a 2-stage 362M pre-train should gain several times over, because 
 If it does not gain, something the arithmetic leaves out is binding: the bubble, the CPU-side framing, or the trainer itself.
 That is worth knowing before Sprint J builds anything.
 
+**The CPU-side framing is now ruled out as that binding** (D30, 2026-09-23): a 4 MB activation encodes in 42 us and the channel moves 1.35-2.0 GB/s over loopback, above anything a laptop cable carries but USB4.
+Step 1 should also run `scripts/ops/bench_wire.py --host <peer's cable address>`, so the protocol's own hop and throughput are measured on the real link beside iperf3.
+
+### O12. Does a campus access point honour WMM priority for an inference link?
+
+Opened 2026-09-23 by D30.
+
+**Blocks:** keeping the AF41 marking on inference links. A mark nobody honours is a claim, and D30 says it is removed rather than kept as one.
+
+**What we know.** RFC 8325 maps AF41 to 802.11 user priority 4, the video access category, which waits less for the air than best effort.
+Setting it is unprivileged on Linux and macOS and verified by reading the socket option back (`tests/unit/test_wire_raw.py`). Windows drops it without a QoS policy.
+Whether the department's access points keep it, re-mark it, or bleach it to zero is unknown, and it is the whole question.
+
+**The experiment.** Two laptops on the department Wi-Fi, no cable, one 2-stage inference job each way: marked and unmarked, the same prompts, while a third machine saturates the access point with a bulk download.
+Record tokens per second and the p99 of the per-token time. On one of the laptops, `tcpdump -v` (as root, on hardware we control) shows whether the DSCP field survives the access point.
+
+**It is answered when** the p99 differs, or does not, under load.
+
+### O13. Do the worker and the desktop app build and run on Windows and macOS?
+
+Opened 2026-09-23 by D31.
+
+**Blocks:** "any device" (the direction of 2026-09-23), and Tier 2 on anything but Linux.
+
+**What we know.** The networking is portable by construction (`netdev`, `socket2`, dual-stack stdlib sockets), the app is Tauri with an NSIS installer hook for the firewall rule D28 needs and a macOS `Info.plist` with the Local Network usage string, and none of it has been compiled for either system.
+Known gaps before a build: the agent has no graceful stop on Windows (no SIGTERM; the app kills it), the embedded Python runtime's provisioning is Linux-shaped, and macOS training is MPS, which is v2 (D3).
+
+**The experiment.** A Windows 11 laptop with an NVIDIA GPU: build the worker, run `dscp-worker doctor`, `net` and `agent` against node-a's orchestrator, then install the NSIS build and check the firewall rule, the tray, pause, and a 2-stage job with node-a over a cable.
+A Mac: the app and an agent that registers and yields; no training.
+
+**It is answered when** a Windows machine completes a pipeline job with node-a over a cable, installed from the app's installer.
+
 ---
 
 ## 4. Closed by the 2026-09-07 review
