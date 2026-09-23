@@ -116,7 +116,7 @@ export interface Job {
   // D21's two workloads. `lora` adapts a frozen base; `pretrain` trains the
   // stage's own blocks, and `init: random` is what makes it from scratch.
   // Absent on a job planned before these existed, which is `lora`/`pretrained`.
-  mode?: "lora" | "pretrain";
+  mode?: "lora" | "pretrain" | "generate";
   init?: "pretrained" | "random";
   optimizer?: "adamw" | "adamw8bit";
   dtype?: string;
@@ -259,6 +259,15 @@ export function healthTone(h: Health): Tone {
   if (h === "draining" || h === "unknown") return "crit";
   return "hot";
 }
+
+/** A yield reason as a person reads it. `paused` is the owner's own switch
+ *  (D31) - the desktop app or `dscp-worker pause` - and is said as such, so it
+ *  is not mistaken for a sensor. */
+export const yieldText = (reason: string) =>
+  reason
+    .split(",")
+    .map((r) => (r === "paused" ? "paused by owner" : r))
+    .join(", ");
 
 export const gb = (n: number, d = 1) => `${n.toFixed(d)} GB`;
 

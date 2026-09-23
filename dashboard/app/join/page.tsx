@@ -16,7 +16,7 @@
  */
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { Card, Page } from "@/components/ui";
 import { rememberDevice, V1 } from "@/lib/orchestrator";
@@ -71,16 +71,14 @@ export default function Join() {
     setError("");
   };
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (code.length !== 4 || busy) return;
+  const claim = useCallback(async (body: string) => {
     setBusy(true);
     setError("");
     try {
       const r = await fetch(`${V1}/pair/claim`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code: `GPU-${code}` }),
+        body: JSON.stringify({ code: `GPU-${body}` }),
       });
       if (!r.ok) {
         // One message for expired, already claimed and never existed, because
@@ -101,7 +99,27 @@ export default function Join() {
     } finally {
       setBusy(false);
     }
+  }, [router]);
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (code.length !== 4 || busy) return;
+    void claim(code);
   };
+
+  // `/join?code=GPU-7X2K` is what the desktop app opens (D31): the person has
+  // already chosen to connect this browser by clicking there, so the code is
+  // claimed rather than left for them to retype. Read after mount, as `/me`
+  // reads localStorage, so the page renders the same on the server.
+  useEffect(() => {
+    const given = new URLSearchParams(window.location.search).get("code");
+    if (!given) return;
+    const body = given.toUpperCase().replace(/^GPU-?/, "");
+    if (body.length === 4 && body.split("").every((c) => ALPHABET.includes(c))) {
+      setCode(body);
+      void claim(body);
+    }
+  }, [claim]);
 
   return (
     <Page

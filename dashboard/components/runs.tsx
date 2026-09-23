@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Chip } from "@/components/ui";
 import {
-  ago, compact, nodeColor, type Fleet, type Job, type Worker,
+  ago, compact, nodeColor, yieldText, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 
 /** What to assume when nothing has been measured yet.
@@ -210,7 +210,9 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
                   // there is the wrong word for the commonest reason a student
                   // machine stops, and it reads as a fault instead of as the
                   // guard doing its job.
-                  ? `paused: ${w.yield_reason || "in use"}`
+                  ? w.yield_reason === "paused"
+                    ? yieldText(w.yield_reason)
+                    : `paused: ${w.yield_reason ? yieldText(w.yield_reason) : "in use"}`
                   : w
                     ? `away, seen ${ago(w.seconds_since_heartbeat)}`
                     : "away"}

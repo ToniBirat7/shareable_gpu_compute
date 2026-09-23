@@ -3,7 +3,7 @@
 import useSWR from "swr";
 import { Card, Chip, Empty, Gauge } from "@/components/ui";
 import {
-  V1, ago, fetcher, gb, healthTone, nodeColor, shortGpu, type Fleet, type Worker,
+  V1, ago, fetcher, gb, healthTone, nodeColor, shortGpu, yieldText, type Fleet, type Worker,
 } from "@/lib/orchestrator";
 
 /** One machine. Free VRAM before anything else, because that is the figure the
@@ -31,7 +31,7 @@ export function WorkerCard({ w }: { w: Worker }) {
             unplugged laptops is a scheduling fact, a rack reading "thermal"
             is somebody's afternoon. */}
         <Chip tone={healthTone(w.health)}>
-          {w.yield_reason ? `${w.health} · ${w.yield_reason}` : w.health}
+          {w.yield_reason ? `${w.health} · ${yieldText(w.yield_reason)}` : w.health}
         </Chip>
       </div>
 

@@ -8,6 +8,10 @@ import type { Config } from "tailwindcss";
  * drift, and the CSS file is the one a designer can read end to end. */
 const config: Config = {
   content: ["./app/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}"],
+  // `.overline` is the design system's label style (globals.css). Tailwind also
+  // has an `overline` utility - text-decoration: overline - and generated it for
+  // every label, drawing a rule above each one.
+  blocklist: ["overline"],
   theme: { extend: {} },
   plugins: [],
 };
