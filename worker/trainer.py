@@ -60,7 +60,7 @@ from daemon.models.boundary import (  # noqa: E402
 from daemon.models.manifest import positional  # noqa: E402
 from daemon.net import paths  # noqa: E402
 from daemon.net.channel import Channel  # noqa: E402
-from daemon.net.wire import job_token  # noqa: E402
+from daemon.net.wire import job_token, mark_interactive  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 from daemon.scheduler.spike import (  # noqa: E402
     THRESHOLD as SPIKE_THRESHOLD,
@@ -921,6 +921,7 @@ def load_stage(
 def open_link(
     listen_port: int | None, dial_spec: str | None,
     token: str = "", job_id: str = "", who: str = "", side: str = "",
+    interactive: bool = False,
 ) -> Channel | None:
     """One end of a boundary. Which end is the orchestrator's decision (D9).
 
@@ -933,6 +934,9 @@ def open_link(
     one at a time. Which one carried the link is emitted, because "the job ran
     over Wi-Fi with a cable plugged in" is the failure this list exists to stop,
     and it is invisible from the loss curve.
+
+    `interactive` marks the link for Wi-Fi's video queue (`wire.mark_interactive`):
+    inference, where a token waits on every round trip, and never training.
     """
     if listen_port is not None:
         srv = paths.listen(listen_port)
@@ -940,6 +944,8 @@ def open_link(
         conn, peer = paths.accept_peer(srv, token, who, note=note)
         emit(event="path", job_id=job_id, side=side, role="listen", peer=peer,
              link_local=peer.lower().startswith("fe80:"))
+        if interactive:
+            mark_interactive(conn)
         return Channel(conn)
     if dial_spec:
         try:
@@ -950,6 +956,8 @@ def open_link(
             raise SystemExit(f"could not reach the {side} stage: {exc}") from exc
         emit(event="path", job_id=job_id, side=side, role="dial", peer=str(via),
              via=via.label, link_local=via.link_local)
+        if interactive:
+            mark_interactive(conn)
         return Channel(conn)
     return None
 
@@ -2555,9 +2563,11 @@ def generate(args: Any, device: torch.device) -> int:
 
     token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
     up = open_link(args.upstream_listen, args.upstream_dial,
-                   token, args.job_id, f"stage{args.stage_idx}", side="upstream")
+                   token, args.job_id, f"stage{args.stage_idx}", side="upstream",
+                   interactive=True)
     down = open_link(args.downstream_listen, args.downstream_dial,
-                     token, args.job_id, f"stage{args.stage_idx}", side="downstream")
+                     token, args.job_id, f"stage{args.stage_idx}", side="downstream",
+                     interactive=True)
     if not first and up is None:
         raise SystemExit("a stage after the first needs an upstream link")
     if not last and down is None:

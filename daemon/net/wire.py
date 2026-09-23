@@ -45,6 +45,16 @@ which is the actual question.
 Torch is imported inside the tensor functions on purpose. The framing half has
 to stay importable, and testable, on a machine with no torch, which is what the
 test image is.
+
+Tensors go as **kind 4, raw** (D30), not as safetensors. Safetensors was the
+cost of a hop, measured: 175 us to move one inference token's activation
+between two threads on loopback, against 16 us for the same bytes on a bare
+socket, and 2.5 ms to encode a 4 MB training activation - as long as the bytes
+take on 10 GbE. Raw is a fixed binary manifest (names, dtypes, shapes) and then
+the tensors' own bytes, each 64-byte aligned, so the sender makes the one host
+copy it has to make anyway and the receiver makes none: the payload is read
+into one buffer with `recv_into` and every tensor is a view of it. Kind 1 is
+still decoded, so a frame from an older stage reads; it is no longer sent.
 """
 
 from __future__ import annotations
@@ -61,6 +71,7 @@ HEADER_BYTES = _HEADER.size
 
 KIND_TENSORS = 1
 KIND_JSON = 2
+KIND_RAW = 4
 
 # An activation is seq x batch x hidden x 4 bytes; even 8192 x 8 x 8192 fp32 is
 # 2 GB, far past anything a stage should send in one frame. The bound exists to
@@ -73,7 +84,7 @@ MAX_FRAME = 256 * 1024 * 1024
 _CHUNK = 1 << 20
 
 
-def _checksum(kind: int, payload: bytes) -> int:
+def _checksum(kind: int, payload: bytes | bytearray) -> int:
     """Over the kind byte as well as the payload, deliberately.
 
     A flipped kind byte is not a harmless corruption: it decides which decoder
@@ -134,8 +145,38 @@ def recv_exact(sock: socket.socket, n: int) -> bytes:
     return bytes(buf)
 
 
-def send_frame(sock: socket.socket, kind: int, payload: bytes) -> int:
-    """Send one framed message. Returns the bytes put on the wire.
+def recv_buffer(sock: socket.socket, n: int) -> bytearray:
+    """Read exactly `n` bytes into one buffer, without the copies `recv_exact` makes.
+
+    `recv_exact` grows a bytearray and then copies it into `bytes`: two copies
+    of every payload, which for a 4 MB activation is most of what a hop costs
+    once the codec is out of the way. This reads straight into the buffer the
+    decoder will hand out views of.
+    """
+    buf = bytearray(n)
+    view = memoryview(buf)
+    got = 0
+    while got < n:
+        k = sock.recv_into(view[got:], min(_CHUNK * 8, n - got))
+        if not k:
+            raise WireError(f"peer closed after {got} of {n} bytes")
+        got += k
+    return buf
+
+
+# Below this, the parts of a frame are joined and sent in one call: one syscall
+# and one TCP segment is what a latency-bound hop wants, and copying a few
+# kilobytes is cheaper than a second trip into the kernel. Above it, each part
+# goes as it is, because copying megabytes to save a syscall is the wrong trade.
+# (`sendmsg` would do both, and does not exist on Windows.)
+_JOIN_BELOW = 64 * 1024
+
+
+def send_parts(sock: socket.socket, kind: int, parts: list[Any]) -> int:
+    """Send one frame whose payload is `parts` back to back. Returns wire bytes.
+
+    The parts are any buffers - bytes, memoryviews of tensors - so a payload is
+    never assembled in memory just to be sent.
 
     `sendall` blocks once the socket buffer fills, so a payload larger than that
     buffer only completes if the peer is reading. The stage protocol guarantees
@@ -143,13 +184,29 @@ def send_frame(sock: socket.socket, kind: int, payload: bytes) -> int:
     process talking to itself over a socketpair does not, and will deadlock on
     the first activation-sized frame.
     """
-    if len(payload) > MAX_FRAME:
-        raise FrameTooLarge(len(payload), MAX_FRAME)
-    sock.sendall(_HEADER.pack(len(payload), kind, _checksum(kind, payload)) + payload)
-    return HEADER_BYTES + len(payload)
+    views = [memoryview(p).cast("B") for p in parts]
+    size = sum(v.nbytes for v in views)
+    if size > MAX_FRAME:
+        raise FrameTooLarge(size, MAX_FRAME)
+    crc = zlib.crc32(bytes([kind]))
+    for v in views:
+        crc = zlib.crc32(v, crc)
+    header = _HEADER.pack(size, kind, crc)
+    if size < _JOIN_BELOW:
+        sock.sendall(b"".join([header, *views]))
+    else:
+        sock.sendall(header)
+        for v in views:
+            sock.sendall(v)
+    return HEADER_BYTES + size
 
 
-def recv_frame(sock: socket.socket, max_frame: int = MAX_FRAME) -> tuple[int, bytes]:
+def send_frame(sock: socket.socket, kind: int, payload: bytes) -> int:
+    """Send one framed message. Returns the bytes put on the wire."""
+    return send_parts(sock, kind, [payload])
+
+
+def recv_frame(sock: socket.socket, max_frame: int = MAX_FRAME) -> tuple[int, bytearray]:
     """Receive one framed message as `(kind, payload)`.
 
     The length is checked before anything is allocated, which is the whole point
@@ -159,7 +216,7 @@ def recv_frame(sock: socket.socket, max_frame: int = MAX_FRAME) -> tuple[int, by
     size, kind, crc = _HEADER.unpack(recv_exact(sock, HEADER_BYTES))
     if size > max_frame:
         raise FrameTooLarge(size, max_frame)
-    payload = recv_exact(sock, size)
+    payload = recv_buffer(sock, size)
     got = _checksum(kind, payload)
     if got != crc:
         raise FrameCorrupt(crc, got, size)
@@ -170,20 +227,136 @@ def recv_frame(sock: socket.socket, max_frame: int = MAX_FRAME) -> tuple[int, by
 
 
 def encode_tensors(tensors: dict[str, Any]) -> bytes:
-    """Serialise named tensors to safetensors bytes."""
+    """Serialise named tensors to safetensors bytes (kind 1, no longer sent)."""
     import safetensors.torch as st
 
     return st.save({k: v.detach().contiguous().cpu() for k, v in tensors.items()})
 
 
-def decode_tensors(payload: bytes) -> dict[str, Any]:
+def decode_tensors(payload: bytes | bytearray) -> dict[str, Any]:
     import safetensors.torch as st
 
-    return st.load(payload)
+    return st.load(bytes(payload))
+
+
+# Kind 4. Little-endian throughout, because every machine DSCP runs on is.
+#
+#   u16 count
+#   count x { u8 name_len, u8 dtype, u8 ndim, name, ndim x u64 dim }
+#   then each tensor's bytes, in manifest order, each starting on a multiple of
+#   RAW_ALIGN from the start of the payload
+#
+# Aligned so a received tensor can be a *view* of the payload: reinterpreting
+# bytes as bf16 or int64 needs the offset to be a multiple of the element size,
+# and 64 is also a cache line. The dtype codes are this format's, not torch's
+# enum, so a torch upgrade cannot renumber the wire.
+RAW_ALIGN = 64
+RAW_MAX_TENSORS = 64
+RAW_MAX_NDIM = 8
+_RAW_COUNT = struct.Struct("<H")
+_RAW_ENTRY = struct.Struct("<BBB")
+_RAW_DTYPES = {
+    1: "float32", 2: "float16", 3: "bfloat16", 4: "float64",
+    5: "int64", 6: "int32", 7: "int16", 8: "int8", 9: "uint8", 10: "bool",
+}
+
+
+def encode_raw(tensors: dict[str, Any]) -> list[Any]:
+    """Named tensors as the parts of a kind-4 payload, for `send_parts`.
+
+    Exactly one host copy per tensor, and it is not optional: the frame has to
+    own its bytes before this returns, because the caller's tensor may be on the
+    GPU, may be freed by the next step, or may be written in place - and the
+    writer thread sends later. A CUDA tensor's copy is the device-to-host copy
+    itself; a CPU tensor is cloned. Nothing else is copied until the kernel.
+    """
+    import torch
+
+    if len(tensors) > RAW_MAX_TENSORS:
+        raise WireError(f"{len(tensors)} tensors in one frame, over {RAW_MAX_TENSORS}")
+    codes = {getattr(torch, name): code for code, name in _RAW_DTYPES.items()}
+    head = bytearray(_RAW_COUNT.pack(len(tensors)))
+    bodies = []
+    for name, t in tensors.items():
+        code = codes.get(t.dtype)
+        if code is None:
+            raise WireError(f"tensor {name!r} is {t.dtype}, which the wire has no code for")
+        if t.dim() > RAW_MAX_NDIM:
+            raise WireError(f"tensor {name!r} has {t.dim()} dimensions, over {RAW_MAX_NDIM}")
+        label = name.encode()
+        if len(label) > 255:
+            raise WireError(f"tensor name {name[:40]!r}... is over 255 bytes")
+        owned = t.detach().contiguous().to("cpu", copy=True)
+        head += _RAW_ENTRY.pack(len(label), code, owned.dim()) + label
+        head += struct.pack(f"<{owned.dim()}Q", *owned.shape)
+        bodies.append(owned.reshape(-1).view(torch.uint8).numpy())
+    parts: list[Any] = [bytes(head)]
+    offset = len(head)
+    for body in bodies:
+        pad = -offset % RAW_ALIGN
+        if pad:
+            parts.append(bytes(pad))
+            offset += pad
+        parts.append(memoryview(body))
+        offset += body.nbytes
+    return parts
+
+
+def decode_raw(payload: bytearray) -> dict[str, Any]:
+    """A kind-4 payload as named tensors, each a view of `payload`. No copies.
+
+    Every length is checked against the payload before it is used, because the
+    manifest is a peer's claim: a shape whose bytes run past the end is refused
+    here rather than read as whatever memory follows, and a payload with bytes
+    left over is refused too, because that is a manifest that does not describe
+    what was sent.
+    """
+    import torch
+
+    buf = payload if isinstance(payload, bytearray) else bytearray(payload)
+    try:
+        (count,) = _RAW_COUNT.unpack_from(buf, 0)
+        if count > RAW_MAX_TENSORS:
+            raise WireError(f"frame claims {count} tensors, over {RAW_MAX_TENSORS}")
+        off = _RAW_COUNT.size
+        specs = []
+        for _ in range(count):
+            n, code, ndim = _RAW_ENTRY.unpack_from(buf, off)
+            off += _RAW_ENTRY.size
+            if code not in _RAW_DTYPES or ndim > RAW_MAX_NDIM:
+                raise WireError(f"bad tensor entry: dtype code {code}, {ndim} dimensions")
+            name = bytes(buf[off:off + n]).decode()
+            off += n
+            dims = struct.unpack_from(f"<{ndim}Q", buf, off)
+            off += 8 * ndim
+            specs.append((name, getattr(torch, _RAW_DTYPES[code]), dims))
+    except (struct.error, UnicodeDecodeError) as exc:
+        raise WireError(f"malformed tensor manifest: {exc}") from exc
+
+    whole = torch.frombuffer(buf, dtype=torch.uint8) if buf else torch.empty(0, dtype=torch.uint8)
+    out: dict[str, Any] = {}
+    for name, dtype, dims in specs:
+        if name in out:
+            raise WireError(f"tensor {name!r} appears twice in one frame")
+        off += -off % RAW_ALIGN
+        count_elems = 1
+        for d in dims:
+            count_elems *= d
+        size = count_elems * dtype.itemsize
+        if off + size > len(buf):
+            raise WireError(
+                f"tensor {name!r} {list(dims)} needs {size} bytes at {off}, "
+                f"and the frame is {len(buf)}"
+            )
+        out[name] = whole[off:off + size].view(dtype).view(dims)
+        off += size
+    if off != len(buf):
+        raise WireError(f"{len(buf) - off} bytes after the last tensor")
+    return out
 
 
 def send_tensors(sock: socket.socket, tensors: dict[str, Any]) -> int:
-    return send_frame(sock, KIND_TENSORS, encode_tensors(tensors))
+    return send_parts(sock, KIND_RAW, encode_raw(tensors))
 
 
 def send_tensor(sock: socket.socket, tensor: Any, name: str = "t") -> int:
@@ -201,20 +374,29 @@ def recv_message(sock: socket.socket, max_frame: int = MAX_FRAME) -> tuple[int, 
     project, not an incidental one, and callers should not have to re-derive it.
     """
     kind, payload = recv_frame(sock, max_frame)
+    return kind, decode_payload(kind, payload), HEADER_BYTES + len(payload)
+
+
+def decode_payload(kind: int, payload: bytearray) -> Any:
+    """Whatever a frame of `kind` carries. Tensor frames of either kind give a dict."""
+    if kind == KIND_RAW:
+        return decode_raw(payload)
     if kind == KIND_TENSORS:
-        value: Any = decode_tensors(payload)
-    elif kind == KIND_JSON:
-        value = json.loads(payload.decode())
-    else:
-        raise WireError(f"unknown frame kind {kind}")
-    return kind, value, HEADER_BYTES + len(payload)
+        return decode_tensors(payload)
+    if kind == KIND_JSON:
+        return json.loads(payload.decode())
+    raise WireError(f"unknown frame kind {kind}")
+
+
+def is_tensors(kind: int) -> bool:
+    return kind in (KIND_RAW, KIND_TENSORS)
 
 
 def recv_tensor(sock: socket.socket, name: str = "t",
                 max_frame: int = MAX_FRAME) -> tuple[Any, int]:
     """Receive a single-tensor frame. Returns `(tensor, wire_bytes)`."""
     kind, value, nbytes = recv_message(sock, max_frame)
-    if kind != KIND_TENSORS:
+    if not is_tensors(kind):
         raise WireError(f"expected a tensor frame, got kind {kind}")
     if name not in value:
         raise WireError(f"frame has {sorted(value)}, not {name!r}")
@@ -350,3 +532,36 @@ def harden(sock: socket.socket) -> socket.socket:
         except OSError:
             continue
     return sock
+
+
+# DSCP AF41. RFC 8325 maps it to 802.11 user priority 4, the video access
+# category, which contends for the air with a shorter wait than best effort.
+AF41 = 34 << 2
+
+
+def mark_interactive(sock: socket.socket) -> bool:
+    """Ask a Wi-Fi hop to queue this link's packets ahead of bulk traffic.
+
+    For inference only (D30). A generated token is one small round trip per
+    stage, so on Wi-Fi its cost is queueing, not bandwidth, and WMM is the one
+    lever an unprivileged process has over queueing. Training links are left
+    alone on purpose: megabytes of activations marked as video would push every
+    other user of the access point behind them, which is the opposite of
+    borrowing a machine politely.
+
+    Best effort, and the result is only what the socket accepted: an access
+    point may re-mark or ignore it, a cable ignores it, and Windows drops it
+    without a QoS policy. Both options are set because a dual-stack socket can
+    carry either family.
+    """
+    ok = False
+    for level, name in ((socket.IPPROTO_IP, "IP_TOS"), (socket.IPPROTO_IPV6, "IPV6_TCLASS")):
+        opt = getattr(socket, name, None)
+        if opt is None:
+            continue
+        try:
+            sock.setsockopt(level, opt, AF41)
+            ok = True
+        except OSError:
+            continue
+    return ok

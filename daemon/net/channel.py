@@ -34,13 +34,14 @@ from typing import Any
 from daemon.net.wire import (
     HEADER_BYTES,
     KIND_JSON,
-    KIND_TENSORS,
+    KIND_RAW,
     MAX_FRAME,
     WireError,
-    decode_tensors,
-    encode_tensors,
+    decode_payload,
+    encode_raw,
+    is_tensors,
     recv_frame,
-    send_frame,
+    send_parts,
 )
 
 # Bounded on purpose. An unbounded outbox would let a fast stage queue every
@@ -65,8 +66,10 @@ class Channel:
     ):
         self._sock = sock
         self._max_frame = max_frame
-        self._outbox: queue.Queue[tuple[int, bytes] | None] = queue.Queue(queue_depth)
-        self._inbox: queue.Queue[tuple[int, bytes] | None] = queue.Queue(queue_depth)
+        # Outgoing frames are lists of buffers (`wire.send_parts`), so a tensor
+        # is never assembled into one payload just to be sent.
+        self._outbox: queue.Queue[tuple[int, list[Any]] | None] = queue.Queue(queue_depth)
+        self._inbox: queue.Queue[tuple[int, bytearray] | None] = queue.Queue(queue_depth)
         self._error: BaseException | None = None
         self._closed = threading.Event()
         self.bytes_sent = 0
@@ -95,9 +98,9 @@ class Channel:
                 if item is None:
                     self._outbox.task_done()
                     return
-                kind, payload = item
+                kind, parts = item
                 try:
-                    self.bytes_sent += send_frame(self._sock, kind, payload)
+                    self.bytes_sent += send_parts(self._sock, kind, parts)
                 finally:
                     # Marks the item *written*, not merely dequeued. drain()
                     # depends on the difference.
@@ -139,13 +142,13 @@ class Channel:
         seq` int64 rides in the same header as a megabyte of activation.
         """
         self._check()
-        self._put((KIND_TENSORS, encode_tensors(tensors)))
+        self._put((KIND_RAW, encode_raw(tensors)))
 
     def send_json(self, obj: Any) -> None:
         self._check()
-        self._put((KIND_JSON, json.dumps(obj).encode()))
+        self._put((KIND_JSON, [json.dumps(obj).encode()]))
 
-    def _put(self, item: tuple[int, bytes]) -> None:
+    def _put(self, item: tuple[int, list[Any]]) -> None:
         while True:
             try:
                 self._outbox.put(item, timeout=0.5)
@@ -176,11 +179,7 @@ class Channel:
                 self._check()
                 raise ChannelClosed("channel closed while waiting for a message")
             kind, payload = item
-            if kind == KIND_TENSORS:
-                return kind, decode_tensors(payload)
-            if kind == KIND_JSON:
-                return kind, json.loads(payload.decode())
-            raise WireError(f"unknown frame kind {kind}")
+            return kind, decode_payload(kind, payload)
 
     def recv_tensor(self, name: str = "t") -> Any:
         return self.recv_tensors(name)[name]
@@ -188,7 +187,7 @@ class Channel:
     def recv_tensors(self, *require: str) -> dict[str, Any]:
         """Every tensor in the next frame, checked for the names asked for."""
         kind, value = self.recv()
-        if kind != KIND_TENSORS:
+        if not is_tensors(kind):
             raise WireError(f"expected a tensor frame, got kind {kind}")
         missing = [n for n in require if n not in value]
         if missing:
