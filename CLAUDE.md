@@ -36,7 +36,8 @@ and says which to read for which question. Not duplicated here so the two cannot
 - Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
 - Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py --db data/orchestrator.db`
-- Worker release + installer: `./scripts/ops/release.sh` (static; see `docs/reference/DEPLOYMENT.md`)
+- Worker release + installer: `./scripts/ops/release.sh` (static; see `docs/reference/DEPLOYMENT.md`, *Building a release*,
+  for the two-pass order that puts the desktop `.deb` under the same signature)
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
 - Desktop: `cd desktop && npm install && ./scripts/sidecar.sh && npx tauri dev` (`npm run dev` alone = UI in a browser)
 - Wire benchmark (needs torch, so the runtime's python): `$DSCP_PY scripts/ops/bench_wire.py`
@@ -77,6 +78,8 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   at `New Volume`, so **the path contains a space**: `pool.sh` builds its launch env as an array
   because `env $env` word-splits.
 - CI was removed Aug 2026. Verification is local only.
+- **`core.filemode` is false**, so a new script's exec bit is not recorded unless you run
+  `git update-index --chmod=+x <file>`. Without it a clone cannot run `./scripts/ops/...`.
 - **Build the worker from `worker/`.** cargo finds `worker/.cargo/config.toml` from the cwd, so a
   build from the repo root lands in `worker/target/` and everything else runs the old binary.
 - `ruff format --check` fails under ruff >= 0.16: code was formatted with 0.4.4 (pinned in
