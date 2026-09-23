@@ -136,4 +136,4 @@ Not verified: the tray's menu by hand (it is built and updated; appindicator men
 - Windows and macOS builds, which wait on the worker builds (O13).
 - An installer that registers the agent as a service on a Tier 1 machine from the same package; the app detects one that `install.sh` set up.
 - Notifications (a job finished, the machine was paused for a week).
-- Signing: the Linux package is unsigned; the worker inside it is the release-signed binary only when built by `release.sh`.
+- Signing: the `.deb` has no dpkg signature. On the v0.8.0 release it is listed in the Ed25519-signed `SHA256SUMS`, and the worker inside it is byte-identical to the release binary; a local build carries whatever `sidecar.sh` last built.

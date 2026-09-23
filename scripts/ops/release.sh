@@ -121,7 +121,10 @@ cp "$BIN" "$DIST/$ASSET"
 chmod +x "$DIST/$ASSET"
 cp scripts/install.sh "$DIST/install.sh"
 
-(cd "$DIST" && sha256sum "$ASSET" install.sh > SHA256SUMS)
+# The desktop package (D31) rides the same signature when it has been built.
+# It embeds this worker, so build it after this script, copy the .deb into
+# dist/ as dscp-desktop_<v>_amd64.deb, and run this script again.
+(cd "$DIST" && sha256sum "$ASSET" install.sh $(ls dscp-desktop_* 2>/dev/null) > SHA256SUMS)
 
 # ── sign ─────────────────────────────────────────────────────────────────────
 # Only SHA256SUMS is signed. It names every asset by digest, so one signature

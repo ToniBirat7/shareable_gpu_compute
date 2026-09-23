@@ -267,6 +267,9 @@ Reads `NEXT_PUBLIC_DAEMON_URL`, default `http://localhost:8000`.
 
 For a student laptop: one package holds the app and the static worker, and the app runs the agent.
 
+The released package is `dscp-desktop_0.1.0_amd64.deb` on the v0.8.0 release, listed in its signed `SHA256SUMS` (check with `sha256sum -c --ignore-missing SHA256SUMS` after verifying the signature as `install.sh` does).
+To build it instead:
+
 ```
 cd desktop && npm install
 ./scripts/sidecar.sh                 # builds the static worker and stages it for bundling
@@ -364,8 +367,14 @@ heavy transfer that fails over the cable retries the usual way.
 
 ```
 ./scripts/ops/release.sh keygen     # once, ever
-./scripts/ops/release.sh v0.2.0
+./scripts/ops/release.sh v0.8.0
+# with the desktop app: build it now (it bundles the worker just built), then sign both
+(cd desktop && ./scripts/sidecar.sh --no-build && npx tauri build --bundles deb)
+cp "/run/media/tonibirat/New Volume/dscp/target/release/bundle/deb/DSCP_0.1.0_amd64.deb" dist/dscp-desktop_0.1.0_amd64.deb
+./scripts/ops/release.sh v0.8.0
 ```
+
+Upload every file in `dist/`.
 
 Builds static, refuses to continue if the result is dynamic, writes `dist/` with
 the binary, the installer, `SHA256SUMS` and `SHA256SUMS.sig`, and smoke-tests

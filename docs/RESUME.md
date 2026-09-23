@@ -9,7 +9,7 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 v2.0's first seven sprints are built, and five of them are accepted on real hardware.
 A job can now sleep through an empty pool, grow and shrink while it runs, and resume from a checkpoint taken at a different topology.
 Each machine holds its own key, and the dashboard has a participant portal.
-v0.7.0 of the worker is released, signed, and verified by downloading it back.
+v0.8.0 of the worker is released and signed (2026-09-23), with the Linux desktop app's `.deb` on the same release under the same signature.
 **The one thing standing between here and the next algorithm is experiment O1**, which is half measured: its answer decides how Sprint H's staleness rule is built.
 
 **Since 2026-09-23 the direction is wire + Wi-Fi** (D28, `design/HYBRID_NETWORK.md`): the cable carries what is heavy, Wi-Fi carries everything else, and nobody configures an address.
@@ -18,7 +18,11 @@ The outer step's arithmetic left interpreted Python (D29): 107.9 s to 9.2 s at 3
 What it has not had is **two real laptops and a real cable** - that is O11, and it is the next thing to do when the hardware is at hand.
 
 **Also 2026-09-23, Sprint K** (D30, D31): tensors cross the wire as raw bytes (4 MB encodes in 42 us, not 2153 us; the channel went from about 1 to 1.35-2.0 GB/s; harness losses bit-identical), and every faster protocol was measured or argued out - Python is under 1% of a generated token.
-The **desktop app** exists (`desktop/`, `design/DESKTOP_APP.md`): a Tauri tray and window over the worker, built from the dashboard's own components, shipping the static worker beside it, pausing through the guard, pairing a browser in one click, 40 MB in the tray. Linux only so far; Windows and macOS are O13.
+The **desktop app** exists (`desktop/`, `design/DESKTOP_APP.md`): a Tauri tray and window over the worker, built from the dashboard's own components, shipping the static worker beside it, pausing through the guard, pairing a browser in one click, 40 MB in the tray.
+Linux only so far; Windows and macOS are O13.
+
+**State at close of 2026-09-23**: everything committed and pushed, v0.8.0 published, no DSCP process running on node-a, and the test orchestrator, dev servers and run scratch removed.
+The cargo tree at `$DATA/dscp/target` was trimmed to the release profile, so the first debug `cargo test` or `tauri dev` tomorrow rebuilds for a few minutes.
 
 ## Done, and how each was accepted
 

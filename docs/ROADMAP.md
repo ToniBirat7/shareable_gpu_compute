@@ -648,6 +648,7 @@ Decisions: D30 (data plane) and D31 (desktop app). Design: `design/DESKTOP_APP.m
 - [x] **The agent publishes its state** (`status.json`) and takes the owner's pause as a guard signal and pairing requests as a file: `dscp-worker pause` / `resume` / `status`.
 - [x] **The desktop app**: Tauri, tray plus an on-demand window built from the dashboard's own components, the static worker bundled beside it, starting and stopping the agent it owns. Linux `.deb` 5.9 MB; 40 MB and 0.03% CPU in the tray.
 - [x] **In sync with the web by construction**: the orchestrator is the only shared state, a pause shows on the dashboard as "paused by owner", and "Open on the web" pairs a browser in one click (`/join?code=`).
+- [x] **Released as v0.8.0** (2026-09-23): the worker, and the desktop `.deb` with the same worker inside, both listed in the signed `SHA256SUMS`.
 - [ ] **Windows and macOS installers** (O13): NSIS with the firewall rule and a macOS bundle are configured, neither is built. They wait on the worker builds.
 - [ ] **O12**: does an access point honour AF41 under load. If not, the marking goes.
 

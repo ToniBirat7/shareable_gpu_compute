@@ -65,7 +65,8 @@ SmolLM2-360M from random initialisation on 127M tokens of FineWeb-Edu, as two da
 **Built:**
 
 - **The worker**: a signed, static 4.7 MB Rust binary (`provision`, `doctor`, `identity`, `agent`, `run`, `upgrade`) supervising an embedded Python trainer.
-  Released as v0.7.0 with an Ed25519-signed checksum file that both the installer and `upgrade` verify.
+  Released as v0.8.0 with an Ed25519-signed checksum file that both the installer and `upgrade` verify.
+  The same release carries the Linux desktop app (`dscp-desktop_0.1.0_amd64.deb`), listed in that signed file.
 - **Both D21 workloads**: LoRA over a frozen base, and full-weight pre-training from random init with `adamw8bit`, block recompute (gradient checkpointing), a warmup-stable-decay schedule, loss-spike rollback, and resumable optimiser and RNG state.
 - **The orchestrator**: admission and G x P planning, DiLoCo outer sync streamed to disk so the coordinator never holds a whole model, corpus leases so a group's data does not depend on how many groups exist, and phi-accrual failure detection.
 - **Elastic membership**: a group can join a running job at an outer-sync boundary, a departing machine excuses its group instead of restarting the job, and an emptied pool hibernates the job rather than failing it.

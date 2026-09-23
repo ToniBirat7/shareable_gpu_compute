@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "dscp-worker"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "blake2",
  "ed25519-dalek",
