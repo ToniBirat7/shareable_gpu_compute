@@ -17,6 +17,8 @@ Then it runs the real thing on it - the orchestrator, two `dscp-worker agent`
 processes, and their trainers on this machine's GPU - and checks, from the
 outside, what the tests can only check piecewise:
 
+`--scenario pipeline` (orchestrator on the LAN, as a department server would be):
+
 1. each worker advertises the cable's link-local address as `wired`;
 2. idle workers probe each other and the orchestrator sees one wired island;
 3. a two-stage pre-training job's stages connect over the cable (the `path`
@@ -24,13 +26,19 @@ outside, what the tests can only check piecewise:
 4. a two-stage LoRA fine-tune does the same;
 5. with the cable pulled, the next job falls back to the LAN on its own.
 
+`--scenario sync` (orchestrator on machine A, as it is with two laptops):
+
+6. B finds the orchestrator on the far end of the cable;
+7. a two-group data-parallel job's outer-sync shards travel over it, and the
+   job finishes having applied every outer step.
+
 **What it does not show is speed.** Both veths run at memory speed; shaping one
 to Wi-Fi rates needs the `sch_tbf` or `sch_netem` module, which only root can
 load. Path choice is what is under test here; throughput is O11's, on hardware.
 
 Usage (from the repo root; the worker must be built):
 
-    uv run scripts/ops/netns_pair.py [--steps 12] [--keep]
+    uv run scripts/ops/netns_pair.py [--scenario pipeline|sync] [--steps 12]
 
 Needs: user namespaces (`unshare -Ur true`), `ip`, `nsenter`, the runtime at
 `$DATA/dscp/runtime`, SmolLM2-135M in `$DATA/dscp/models`, and two worker homes
@@ -54,7 +62,7 @@ REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("DSCP_DATA", "/run/media/tonibirat/New Volume"))
 SECRET = "netns-pair-bench"
 LAN = "10.77.0"
-ORCH = f"http://{LAN}.1:8000"
+ORCH = f"http://{LAN}.1:8000"  # rebound when the orchestrator runs on A
 NODES = {"A": ("wire-a", DATA / "o1-a", f"{LAN}.2"), "B": ("wire-b", DATA / "o1-b", f"{LAN}.3")}
 
 
@@ -125,20 +133,33 @@ def build_network() -> dict[str, int]:
     return pids
 
 
-def start(pids: dict[str, int], run_dir: Path, worker_bin: Path) -> list[subprocess.Popen]:
-    procs = []
+def start(
+    procs: list[subprocess.Popen], pids: dict[str, int], run_dir: Path, worker_bin: Path,
+    host: str | None = None,
+) -> None:
+    """The orchestrator, then both workers, appended to `procs` as each starts
+    so a failure part-way leaves nothing running that the caller cannot stop.
+    `host` names the machine the orchestrator runs on; `None` puts it on the
+    LAN itself."""
+    global ORCH
     env = {**os.environ, "DSCP_ENROLMENT_SECRET": SECRET, "DSCP_LOAD_MODEL": "0"}
     orch_log = open(run_dir / "orchestrator.log", "w")  # noqa: SIM115 - lives with the process
+    where = ["nsenter", "-t", str(pids[host]), "-n"] if host else []
     procs.append(subprocess.Popen(
-        [sys.executable, str(REPO / "scripts/ops/orchestrator.py"), "--host", "0.0.0.0",
+        [*where, sys.executable, str(REPO / "scripts/ops/orchestrator.py"), "--host", "0.0.0.0",
          "--port", "8000", "--db", str(run_dir / "orchestrator.db")],
         env=env, stdout=orch_log, stderr=subprocess.STDOUT, cwd=REPO,
     ))
+    if host:
+        ORCH = f"http://{NODES[host][2]}:8000"
     wait("the orchestrator", lambda: api("/workers") is not None, 60)
     for name, (node_id, home, _) in NODES.items():
+        # A worker on the orchestrator's own machine reaches it on loopback;
+        # the other reaches it the way it would across a room, over the air.
+        base = "http://127.0.0.1:8000" if name == host else ORCH
         wenv = {
             **env,
-            "DSCP_HOME": str(home), "DSCP_NODE_ID": node_id, "DSCP_ORCHESTRATOR": ORCH,
+            "DSCP_HOME": str(home), "DSCP_NODE_ID": node_id, "DSCP_ORCHESTRATOR": base,
             "DSCP_TIER": "1", "DSCP_REPO": str(REPO), "DSCP_GUARD": "0",
             # The veth is not a physical NIC, so it is named as the cable.
             "DSCP_WIRED_IFACES": "wire0",
@@ -152,7 +173,6 @@ def start(pids: dict[str, int], run_dir: Path, worker_bin: Path) -> list[subproc
             ["nsenter", "-t", str(pids[name]), "-n", str(worker_bin), "agent"],
             env=wenv, stdout=log, stderr=subprocess.STDOUT, cwd=REPO,
         ))
-    return procs
 
 
 def paths_in(log: Path, job_id: str) -> list[dict]:
@@ -191,6 +211,7 @@ def run_job(run_dir: Path, body: dict, label: str, timeout: float) -> dict:
     result = {
         "label": label, "job_id": job_id, "state": final["state"],
         "stages_per_group": plan.get("stages_per_group"),
+        "groups": plan.get("groups"),
         "paths": found,
         "dialled_via": [p.get("via") for p in dialled],
         "over_cable": bool(dialled) and all(
@@ -205,9 +226,11 @@ def inside(args: argparse.Namespace) -> int:
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     pids = build_network()
-    procs = start(pids, run_dir, Path(args.worker))
-    summary: dict = {"run_dir": str(run_dir), "checks": {}}
+    host = "A" if args.scenario == "sync" else None
+    procs: list[subprocess.Popen] = []
+    summary: dict = {"run_dir": str(run_dir), "scenario": args.scenario, "checks": {}}
     try:
+        start(procs, pids, run_dir, Path(args.worker), host)
         ws = wait("both workers", lambda: (w := api("/workers"))["count"] == 2 and w, 90)
         eps = {w["node_id"]: w["endpoints"] for w in ws["workers"]}
         summary["endpoints"] = eps
@@ -225,53 +248,101 @@ def inside(args: argparse.Namespace) -> int:
         for x in links["links"]:
             print(f"  link {x['src']} -> {x['dst']}: {x['mb_s']} MB/s via {x['kind']} {x['via_addr']}")
 
-        # Shapes chosen so that, at the VRAM each worker offers, both jobs need
-        # two stages: a job that fits one machine has no boundary to carry.
-        def model(name: str) -> dict:
-            return {"model_name": name, "dtype": "bfloat16", "microbatches": 2,
-                    "steps": args.steps, "seq_len": 256,
-                    "config": json.loads((DATA / f"dscp/models/{name}/config.json").read_text())}
-        pretrain = {**model("SmolLM2-135M"), "batch": 2, "mode": "pretrain",
-                    "init": "random", "optimizer": "adamw"}
-        finetune = {**model("SmolLM2-360M"), "batch": 4, "mode": "lora", "recompute": "block"}
-        jobs = [
-            run_job(run_dir, pretrain, "pre-train over the cable", 900),
-            run_job(run_dir, finetune, "LoRA fine-tune over the cable", 900),
-        ]
-        summary["checks"]["pre-train dialled over the cable"] = jobs[0].get("over_cable", False)
-        summary["checks"]["fine-tune dialled over the cable"] = jobs[1].get("over_cable", False)
-
-        # Pull the cable. The heartbeat notices the interface change and
-        # registers again; the next job must find the LAN on its own.
-        ns(pids["A"], "ip", "link", "set", "wire0", "down")
-        print("  cable pulled on A; waiting for the pool to notice", flush=True)
-        wait("A to re-advertise without the cable", lambda: not any(
-            e["kind"] == "wired" for w in api("/workers")["workers"] if w["node_id"] == "wire-a"
-            for e in w["endpoints"]), 120, 5)
-        unplugged = run_job(run_dir, finetune, "fine-tune, cable pulled", 900)
-        jobs.append(unplugged)
-        summary["checks"]["fell back to the LAN when the cable was pulled"] = (
-            unplugged.get("state") == "done" and not unplugged.get("over_cable")
-            and bool(unplugged.get("dialled_via"))
-        )
-        summary["jobs"] = jobs
+        if args.scenario == "sync":
+            summary["jobs"] = [sync_over_cable(run_dir, args, summary)]
+        else:
+            pipeline_jobs(run_dir, args, summary, pids)
     finally:
         stop(procs)
         for pid in pids.values():
             os.kill(pid, signal.SIGTERM)
+        report(run_dir, summary)
+    return 0 if all(summary["checks"].values()) else 1
+
+
+def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: dict) -> None:
+    """Two-stage jobs over the cable, then over the LAN once it is pulled."""
+    # Shapes chosen so that, at the VRAM each worker offers, both jobs need
+    # two stages: a job that fits one machine has no boundary to carry.
+    def model(name: str) -> dict:
+        return {"model_name": name, "dtype": "bfloat16", "microbatches": 2,
+                "steps": args.steps, "seq_len": 256,
+                "config": json.loads((DATA / f"dscp/models/{name}/config.json").read_text())}
+    pretrain = {**model("SmolLM2-135M"), "batch": 2, "mode": "pretrain",
+                "init": "random", "optimizer": "adamw"}
+    finetune = {**model("SmolLM2-360M"), "batch": 4, "mode": "lora", "recompute": "block"}
+    jobs = [
+        run_job(run_dir, pretrain, "pre-train over the cable", 900),
+        run_job(run_dir, finetune, "LoRA fine-tune over the cable", 900),
+    ]
+    summary["checks"]["pre-train dialled over the cable"] = jobs[0].get("over_cable", False)
+    summary["checks"]["fine-tune dialled over the cable"] = jobs[1].get("over_cable", False)
+
+    # Pull the cable. The heartbeat notices the interface change and
+    # registers again; the next job must find the LAN on its own.
+    ns(pids["A"], "ip", "link", "set", "wire0", "down")
+    print("  cable pulled on A; waiting for the pool to notice", flush=True)
+    wait("A to re-advertise without the cable", lambda: not any(
+        e["kind"] == "wired" for w in api("/workers")["workers"] if w["node_id"] == "wire-a"
+        for e in w["endpoints"]), 120, 5)
+    unplugged = run_job(run_dir, finetune, "fine-tune, cable pulled", 900)
+    jobs.append(unplugged)
+    summary["checks"]["fell back to the LAN when the cable was pulled"] = (
+        unplugged.get("state") == "done" and not unplugged.get("over_cable")
+        and bool(unplugged.get("dialled_via"))
+    )
+    summary["jobs"] = jobs
+
+
+def report(run_dir: Path, summary: dict) -> None:
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     print("\n=== checks ===")
-    ok = True
     for name, passed in summary["checks"].items():
         print(f"  {'PASS' if passed else 'FAIL'}  {name}")
-        ok &= bool(passed)
     print(f"\nsummary: {run_dir / 'summary.json'}")
-    return 0 if ok else 1
+
+
+def sync_over_cable(run_dir: Path, args: argparse.Namespace, summary: dict) -> dict:
+    """Two groups, each holding the whole model, averaged every few steps.
+
+    The heavy traffic here is not activations but a model per group per outer
+    step, to the orchestrator and back. With the orchestrator on A, B's share
+    of it should cross the cable rather than the air.
+    """
+    body = {
+        "model_name": "SmolLM2-135M", "dtype": "bfloat16", "microbatches": 1,
+        "steps": args.steps, "seq_len": 256, "batch": 2, "mode": "lora",
+        "sync_every": 4,
+        "config": json.loads((DATA / "dscp/models/SmolLM2-135M/config.json").read_text()),
+    }
+    job = run_job(run_dir, body, "two groups, outer sync over the cable", 900)
+    log_b = (run_dir / "worker-B.log").read_text(errors="replace")
+    applied = log_b.count("outer sync") - log_b.count("never closed")
+    summary["checks"]["B found the orchestrator over the cable"] = (
+        "heavy transfers  : over the cable" in log_b
+    )
+    # uvicorn's access log names the client address of every request: B's
+    # outer-sync uploads should come from its cable address, not its LAN one.
+    orch = (run_dir / "orchestrator.log").read_text(errors="replace")
+    sync_lines = [ln for ln in orch.splitlines() if "/sync/" in ln and "wire-b" in ln]
+    from_cable = [ln for ln in sync_lines if "fe80:" in ln]
+    job["sync_requests_from_b"] = len(sync_lines)
+    job["of_which_over_cable"] = len(from_cable)
+    job["outer_syncs_applied_on_b"] = applied
+    print(f"    B's sync requests: {len(sync_lines)}, over the cable: {len(from_cable)};"
+          f" outer syncs applied on B: {applied}")
+    summary["checks"]["outer-sync shards crossed the cable"] = (
+        job["state"] == "done" and job.get("groups") == 2 and bool(sync_lines)
+        and len(from_cable) == len(sync_lines) and applied >= 2
+    )
+    return job
 
 
 def stop(procs: list[subprocess.Popen]) -> None:
     """Trainers first, then supervisors, then the orchestrator. Never SIGKILL a
     trainer: a trainer killed mid-CUDA can wedge the card until reboot."""
+    if not procs:
+        return
     workers = procs[1:]
     for w in workers:
         for child in _children(w.pid):
@@ -305,6 +376,7 @@ def with_signal(pid: int, sig: int) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--steps", type=int, default=12)
+    ap.add_argument("--scenario", choices=("pipeline", "sync"), default="pipeline")
     ap.add_argument("--worker", default=str(DATA / "dscp/target/debug/dscp-worker"))
     ap.add_argument("--run-dir", default=str(DATA / "dscp/tmp" / f"netns-{int(time.time())}"))
     args = ap.parse_args()
@@ -312,7 +384,8 @@ def main() -> int:
         return inside(args)
     os.environ["DSCP_NETNS_INSIDE"] = "1"
     cmd = ["unshare", "--user", "--map-root-user", "--net", sys.executable, __file__,
-           "--steps", str(args.steps), "--worker", args.worker, "--run-dir", args.run_dir]
+           "--steps", str(args.steps), "--worker", args.worker, "--run-dir", args.run_dir,
+           "--scenario", args.scenario]
     return subprocess.call(cmd)
 
 

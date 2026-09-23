@@ -477,6 +477,40 @@ def probe_targets(node_id: str, request: Request) -> dict[str, Any]:
     }
 
 
+# One per process. A worker that reaches this orchestrator over a second path
+# compares it, so a different orchestrator answering on the same wire is never
+# mistaken for this one.
+_INSTANCE = uuid.uuid4().hex
+
+
+@router.get("/endpoints")
+def orchestrator_endpoints() -> dict[str, Any]:
+    """Every address this orchestrator answers on.
+
+    For the heavy transfers: an outer step moves a whole model per group, and a
+    worker whose only route here is Wi-Fi sends it through the air even when a
+    cable joins the two machines. A worker keeps whichever of these it reaches
+    *through its own wired interface* and sends shards and checkpoints there,
+    falling back to its ordinary URL on any error. Which addresses are wired is
+    the worker's to decide - it knows its interfaces and this process does not -
+    so the list is unfiltered apart from loopback.
+
+    Open, like `/workers`, which already names every worker's address.
+    """
+    import psutil
+
+    addrs: list[str] = []
+    for nics in psutil.net_if_addrs().values():
+        for a in nics:
+            if a.family.name not in ("AF_INET", "AF_INET6"):
+                continue
+            addr = a.address.split("%", 1)[0]
+            if addr in ("127.0.0.1", "::1") or addr in addrs:
+                continue
+            addrs.append(addr)
+    return {"instance": _INSTANCE, "addrs": addrs}
+
+
 @router.get("/workers/links")
 def list_links() -> dict[str, Any]:
     """Every measured link, what carried it, and the wired islands they form.

@@ -22,7 +22,7 @@
 //!   lines are forwarded verbatim rather than reshaped: reshaping them would
 //!   mean understanding them, and the supervisor does not need to.
 
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::process::Command;
 use std::sync::{Arc, RwLock};
 use std::thread;
@@ -522,6 +522,77 @@ static TOKEN: RwLock<String> = RwLock::new(String::new());
 /// the end of the next job.
 static ADVERTISED: RwLock<Vec<netif::Endpoint>> = RwLock::new(Vec::new());
 
+/// Where the heavy transfers go when a cable joins this machine to the
+/// orchestrator's: outer-sync shards and checkpoints, a whole model per group
+/// per outer step. `None` sends them the way everything else goes. Found by
+/// `refresh_bulk_route` at registration, and forgotten on the first transfer
+/// that fails over it, so an unplugged cable costs one retry and no more.
+static BULK: RwLock<Option<(SocketAddr, reqwest::blocking::Client)>> = RwLock::new(None);
+
+/// The name the bulk client resolves to the cable's address. A zone cannot go
+/// in a URL, so the address is pinned by `ClientBuilder::resolve` instead, and
+/// `.invalid` makes sure nothing ever resolves this name any other way.
+const BULK_HOST: &str = "dscp-orchestrator.invalid";
+
+#[derive(Deserialize)]
+struct OrchestratorAddrs {
+    instance: String,
+    #[serde(default)]
+    addrs: Vec<String>,
+}
+
+fn bulk_client(sa: SocketAddr, timeout: Duration) -> Option<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+        .resolve(BULK_HOST, sa)
+        .build()
+        .ok()
+}
+
+/// The addresses of the orchestrator this machine would reach through a cable:
+/// link-local ones through each local wired zone, routed ones only when the
+/// kernel's route to them leaves through a wired interface. Pure apart from the
+/// routing lookup, which is a UDP connect and sends nothing.
+fn wired_routes(addrs: &[String], port: u16, locals: &[netif::Local]) -> Vec<SocketAddr> {
+    let own: Vec<IpAddr> = locals.iter().flat_map(|l| l.addrs.clone()).collect();
+    let wired: Vec<IpAddr> = locals
+        .iter()
+        .filter(|l| l.usable && l.kind == netif::Kind::Wired)
+        .flat_map(|l| l.addrs.clone())
+        .collect();
+    let zones = netif::zones_from(locals);
+    let mut out = Vec::new();
+    for a in addrs {
+        let Ok(ip) = a.parse::<IpAddr>() else { continue };
+        if own.contains(&ip) {
+            continue; // our own address: the orchestrator is on this machine
+        }
+        match ip {
+            IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80 => {
+                for (idx, _) in &zones {
+                    out.push(SocketAddr::V6(SocketAddrV6::new(v6, port, 0, *idx)));
+                }
+            }
+            _ => {
+                let bind: SocketAddr = if ip.is_ipv4() {
+                    "0.0.0.0:0".parse().unwrap()
+                } else {
+                    "[::]:0".parse().unwrap()
+                };
+                let via = UdpSocket::bind(bind)
+                    .and_then(|s| s.connect((ip, port)).and_then(|_| s.local_addr()));
+                if let Ok(local) = via {
+                    if wired.contains(&local.ip()) {
+                        out.push(SocketAddr::new(ip, port));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// This worker's token, for handing to the Python fetcher (#34).
 ///
 /// The model mirror lives on the orchestrator and requires an enrolled worker,
@@ -730,6 +801,74 @@ impl Client {
         format!("{}/api/v1{}", self.base, path)
     }
 
+    /// Look for the orchestrator on the far end of a cable, and remember it.
+    ///
+    /// Only for `http://`: over TLS the certificate names the ordinary host,
+    /// and a second name for the same server would fail it. A match must be
+    /// *this* orchestrator - the instance id is compared - so a second one on
+    /// the same wire is never mistaken for it.
+    pub fn refresh_bulk_route(&self) {
+        let found = self.find_bulk_route();
+        if let Ok(mut slot) = BULK.write() {
+            match (&found, slot.as_ref()) {
+                (Some((sa, _)), prev) if prev.map(|p| p.0) != Some(*sa) => {
+                    println!("  heavy transfers  : over the cable to {sa}");
+                }
+                (None, Some(_)) => println!("  heavy transfers  : back to {}", self.base),
+                _ => {}
+            }
+            *slot = found;
+        }
+    }
+
+    fn find_bulk_route(&self) -> Option<(SocketAddr, reqwest::blocking::Client)> {
+        let rest = self.base.strip_prefix("http://")?;
+        let authority = rest.split('/').next()?;
+        let port: u16 = authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(80);
+        let theirs: OrchestratorAddrs = self.http.get(self.url("/endpoints")).send().ok()?.json().ok()?;
+        for sa in wired_routes(&theirs.addrs, port, &netif::locals()) {
+            let Some(http) = bulk_client(sa, Duration::from_secs(3)) else { continue };
+            let same = http
+                .get(format!("http://{BULK_HOST}:{port}/api/v1/endpoints"))
+                .send()
+                .ok()
+                .and_then(|r| r.json::<OrchestratorAddrs>().ok())
+                .is_some_and(|o| o.instance == theirs.instance);
+            if same {
+                // The real client: long enough for a shard, not three seconds.
+                return bulk_client(sa, HTTP_TIMEOUT).map(|c| (sa, c));
+            }
+        }
+        None
+    }
+
+    /// Send one heavy request over the cable if there is one, else the usual
+    /// way. `build` is called once per path tried, so it re-reads whatever file
+    /// it sends rather than holding a second copy of a gigabyte in memory.
+    ///
+    /// Only a transport failure falls back: an HTTP error status is the
+    /// orchestrator's answer, and it would give the same one over Wi-Fi.
+    fn heavy(
+        &self,
+        build: impl Fn(&reqwest::blocking::Client, &str) -> Result<reqwest::blocking::RequestBuilder, String>,
+    ) -> Result<reqwest::blocking::Response, String> {
+        let bulk = BULK.read().ok().and_then(|b| b.clone());
+        if let Some((sa, http)) = bulk {
+            let api = format!("http://{BULK_HOST}:{}/api/v1", sa.port());
+            match self.authed(build(&http, &api)?).send() {
+                Ok(resp) => return Ok(resp),
+                Err(e) => {
+                    warn!("  cable to the orchestrator failed ({e}); using {}", self.base);
+                    if let Ok(mut slot) = BULK.write() {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        let api = format!("{}/api/v1", self.base);
+        self.authed(build(&self.http, &api)?).send().map_err(|e| e.to_string())
+    }
+
     pub fn register(&self) -> Result<(), String> {
         let facts = probe_host();
         let endpoints = netif::endpoints();
@@ -784,6 +923,9 @@ impl Client {
         if let Ok(mut slot) = ADVERTISED.write() {
             *slot = endpoints;
         }
+        // Registration is when interfaces are (re)read, so it is when a cable
+        // to the orchestrator is looked for.
+        self.refresh_bulk_route();
         Ok(())
     }
 
@@ -968,24 +1110,30 @@ impl Client {
         path: &std::path::Path,
         shard: &Shard,
     ) -> Result<String, String> {
-        let blob = std::fs::read(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let bytes = blob.len();
-        let resp = self.authed(self.http.post(self.url(&format!("/jobs/{job_id}/adapter"))))
-            .query(&[
-                ("node_id", self.node_id.as_str()),
-                ("rank", &shard.rank.to_string()),
-                ("alpha", &shard.alpha.to_string()),
-                ("targets", shard.targets.as_str()),
-                ("step", &shard.step.to_string()),
-                ("kind", shard.kind),
-            ])
-            .header("content-type", "application/octet-stream")
-            // The default 10 s covers a request, not a 20 MB upload over
-            // campus Wi-Fi. Spike 1 measured 9.8 MB/s in its slow direction.
-            .timeout(Duration::from_secs(180))
-            .body(blob)
-            .send()
+        let bytes = std::fs::metadata(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+            .len();
+        let resp = self
+            .heavy(|http, api| {
+                let blob = std::fs::read(path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                Ok(http
+                    .post(format!("{api}/jobs/{job_id}/adapter"))
+                    .query(&[
+                        ("node_id", self.node_id.as_str()),
+                        ("rank", &shard.rank.to_string()),
+                        ("alpha", &shard.alpha.to_string()),
+                        ("targets", shard.targets.as_str()),
+                        ("step", &shard.step.to_string()),
+                        ("kind", shard.kind),
+                    ])
+                    .header("content-type", "application/octet-stream")
+                    // The default 10 s covers a request, not a 20 MB upload
+                    // over campus Wi-Fi. Spike 1 measured 9.8 MB/s in its slow
+                    // direction.
+                    .timeout(Duration::from_secs(180))
+                    .body(blob))
+            })
             .map_err(|e| format!("adapter upload failed: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!(
@@ -1004,15 +1152,17 @@ impl Client {
     pub fn upload_sync(
         &self, job_id: &str, outer_step: u32, path: &std::path::Path,
     ) -> Result<bool, String> {
-        let blob = std::fs::read(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let resp = self
-            .authed(self.http.post(self.url(&format!("/jobs/{job_id}/sync/{outer_step}"))))
-            .query(&[("node_id", self.node_id.as_str())])
-            .header("content-type", "application/octet-stream")
-            .timeout(Duration::from_secs(180))
-            .body(blob)
-            .send()
+            .heavy(|http, api| {
+                let blob = std::fs::read(path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                Ok(http
+                    .post(format!("{api}/jobs/{job_id}/sync/{outer_step}"))
+                    .query(&[("node_id", self.node_id.as_str())])
+                    .header("content-type", "application/octet-stream")
+                    .timeout(Duration::from_secs(180))
+                    .body(blob))
+            })
             .map_err(|e| format!("sync upload failed: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!(
@@ -1038,10 +1188,12 @@ impl Client {
         &self, job_id: &str, outer_step: u32, into: &std::path::Path,
     ) -> Result<Option<u64>, String> {
         let resp = self
-            .authed(self.http.get(self.url(&format!("/jobs/{job_id}/sync/{outer_step}"))))
-            .query(&[("node_id", self.node_id.as_str())])
-            .timeout(Duration::from_secs(180))
-            .send()
+            .heavy(|http, api| {
+                Ok(http
+                    .get(format!("{api}/jobs/{job_id}/sync/{outer_step}"))
+                    .query(&[("node_id", self.node_id.as_str())])
+                    .timeout(Duration::from_secs(180)))
+            })
             .map_err(|e| format!("sync fetch failed: {e}"))?;
         if resp.status() == reqwest::StatusCode::ACCEPTED {
             return Ok(None);
@@ -1264,6 +1416,41 @@ impl Client {
                 Err(e) => warn!("  heartbeat: {e}"),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::*;
+
+    fn local(name: &str, kind: netif::Kind, addrs: &[&str]) -> netif::Local {
+        netif::Local {
+            name: name.into(),
+            index: 5,
+            kind,
+            usable: true,
+            mbps: 0,
+            addrs: addrs.iter().map(|a| a.parse().unwrap()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_link_local_orchestrator_is_reached_through_every_local_cable() {
+        let locals = [local("enp3s0", netif::Kind::Wired, &["fe80::1"])];
+        let got = wired_routes(&["fe80::9".into(), "192.168.1.5".into()], 8000, &locals);
+        assert_eq!(got, vec!["[fe80::9%5]:8000".parse::<SocketAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn an_orchestrator_on_this_machine_needs_no_cable() {
+        let locals = [local("enp3s0", netif::Kind::Wired, &["fe80::1", "10.42.0.1"])];
+        assert!(wired_routes(&["fe80::1".into(), "10.42.0.1".into()], 8000, &locals).is_empty());
+    }
+
+    #[test]
+    fn without_a_cable_nothing_is_a_bulk_route() {
+        let locals = [local("wlp4s0", netif::Kind::Wireless, &["192.168.1.2"])];
+        assert!(wired_routes(&["fe80::9".into(), "192.168.1.5".into()], 8000, &locals).is_empty());
     }
 }
 

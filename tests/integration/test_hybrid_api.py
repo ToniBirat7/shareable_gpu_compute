@@ -128,3 +128,13 @@ async def test_an_unknown_path_kind_is_refused(client):
         "src": "a", "dst": "b", "mb_s": 10, "via_kind": "carrier-pigeon",
     })
     assert r.status_code == 422
+
+
+async def test_the_orchestrator_names_its_addresses_for_the_heavy_path(client):
+    """A worker on a cable to the orchestrator keeps whichever of these it
+    reaches through its wired interface, and compares `instance` to be sure it
+    found this orchestrator rather than another one on the same wire."""
+    body = (await client.get("/api/v1/endpoints")).json()
+    assert len(body["instance"]) == 32
+    assert "127.0.0.1" not in body["addrs"] and "::1" not in body["addrs"]
+    assert all("%" not in a for a in body["addrs"])

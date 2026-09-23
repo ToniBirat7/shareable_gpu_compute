@@ -1765,8 +1765,6 @@ fn launch_trainer(
         }
         cmd.arg("--dataset").arg(spec.to_string())
             .arg("--dataset-dir").arg(&datasets)
-            .arg("--group-id").arg(a.group_id.to_string())
-            .arg("--groups").arg(a.groups.to_string())
             .arg("--eval-every").arg(a.eval_every.to_string())
             .arg("--eval-batches").arg(a.eval_batches.to_string());
         // D25. Passed only when the orchestrator actually leased a span. Not
@@ -1783,6 +1781,13 @@ fn launch_trainer(
                 .arg("--span-epoch").arg(a.span_epoch.to_string());
         }
     }
+    // Which group this stage is in, and how many there are - always, not only
+    // with a dataset. They sat inside the dataset block, so a job with no
+    // dataset passed `--sync-every` to a trainer that believed it was alone
+    // (`--groups` defaults to 1) and never once synced: two groups trained
+    // side by side and nothing said so. Found by `netns_pair.py --scenario sync`.
+    cmd.arg("--group-id").arg(a.group_id.to_string())
+        .arg("--groups").arg(a.groups.to_string());
     // DiLoCo (#31). Outside the dataset block on purpose: the smoke corpus is
     // three sentences and syncing over it proves nothing, but the flag has to
     // reach the trainer whenever the plan has more than one group, and a job

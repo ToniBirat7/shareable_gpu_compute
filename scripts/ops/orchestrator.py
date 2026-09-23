@@ -22,6 +22,7 @@ and a campus network is not the place to discover that by accident.
 from __future__ import annotations
 
 import argparse
+import socket
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -114,8 +115,20 @@ def main() -> int:
     configure(level=args.log_level, fmt=args.log_format, file=args.log_file)
     print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
     print(f"  jobs and credits: {args.db}", flush=True)
+    app = create_app(args.db)
+    if args.host in ("::", "0.0.0.0", "") and socket.has_dualstack_ipv6():
+        # Every address, both families, on one socket. uvicorn binds `::`
+        # through asyncio, which sets IPV6_V6ONLY and so refuses every IPv4
+        # client; binding `0.0.0.0` refuses the IPv6 link-local address a
+        # worker on a bare cable reaches this machine by. Wire + Wi-Fi needs
+        # both at once, so the socket is made here and handed over.
+        sock = socket.create_server(("", args.port), family=socket.AF_INET6,
+                                    dualstack_ipv6=True)
+        print("  listening on every address, IPv4 and IPv6", flush=True)
+        uvicorn.run(app, fd=sock.fileno(), log_level="info", timeout_keep_alive=KEEPALIVE_S)
+        return 0
     uvicorn.run(
-        create_app(args.db), host=args.host, port=args.port, log_level="info",
+        app, host=args.host, port=args.port, log_level="info",
         timeout_keep_alive=KEEPALIVE_S,
     )
     return 0
