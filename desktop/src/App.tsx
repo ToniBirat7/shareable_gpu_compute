@@ -1,0 +1,76 @@
+import { Cpu, LaptopMinimal, Network as NetIcon, SlidersHorizontal } from "lucide-react";
+import { useState } from "react";
+
+import { ThemeToggle } from "@dash/components/theme";
+
+import { localStatus } from "./api";
+import { Machine } from "./pages/Machine";
+import { Network } from "./pages/Network";
+import { Pool } from "./pages/Pool";
+import { Settings } from "./pages/Settings";
+import { Dot, describe, usePoll } from "./parts";
+
+const NAV = [
+  { id: "machine", label: "This machine", hint: "sharing, and what it did", icon: LaptopMinimal },
+  { id: "network", label: "Network", hint: "cable and Wi-Fi", icon: NetIcon },
+  { id: "pool", label: "Pool", hint: "everyone, together", icon: Cpu },
+  { id: "settings", label: "Settings", hint: "pool, limits, web", icon: SlidersHorizontal },
+] as const;
+type Page = (typeof NAV)[number]["id"];
+
+export function App() {
+  const [page, setPage] = useState<Page>("machine");
+  // The one poll every page shares. A local file read, so two seconds is cheap,
+  // and it stops while the window is hidden.
+  const { data: status, refresh } = usePoll(localStatus, 2_000);
+  const st = describe(status);
+
+  return (
+    <div className="flex h-screen overflow-hidden">
+      <nav className="flex w-[196px] shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)]">
+        <div className="flex items-center gap-2.5 border-b border-[var(--line)] px-3.5 py-3">
+          <span className="flex h-7 w-7 flex-col justify-center gap-[2px] rounded-[4px] bg-[var(--bg-2)] p-[5px]">
+            <span className="h-[3px] w-full rounded-[1px] bg-[var(--cat-1)]" />
+            <span className="h-[3px] w-2/3 rounded-[1px] bg-[var(--cat-2)]" />
+            <span className="h-[3px] w-5/6 rounded-[1px] bg-[var(--cat-4)]" />
+          </span>
+          <span className="leading-none">
+            <span className="display block text-[17px] text-[var(--ink)]">DSCP</span>
+            <span className="overline mt-1 block text-[8.5px]">SHARED COMPUTE</span>
+          </span>
+        </div>
+        <div className="flex flex-1 flex-col gap-0.5 p-2">
+          {NAV.map(({ id, label, hint, icon: Icon }) => {
+            const active = id === page;
+            return (
+              <button key={id} onClick={() => setPage(id)} aria-current={active ? "page" : undefined}
+                      className={`focusable relative flex items-center gap-2.5 rounded-[4px] px-2.5 py-2 text-left transition-colors ${
+                        active ? "bg-[var(--surface-3)] text-[var(--ink)]"
+                               : "text-[var(--ink-3)] hover:bg-[var(--surface-2)] hover:text-[var(--ink-2)]"}`}>
+                {active && <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-r bg-[var(--signal)]" />}
+                <Icon size={15} strokeWidth={active ? 2.2 : 1.8} className={active ? "text-[var(--signal)]" : ""} />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-medium leading-tight">{label}</span>
+                  <span className="block truncate text-[10.5px] leading-tight text-[var(--ink-muted)]">{hint}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--line)] p-3">
+          <span className="flex min-w-0 items-center gap-2">
+            <Dot tone={st.tone} live={st.live} />
+            <span className="truncate text-[11.5px] text-[var(--ink-2)]">{st.word}</span>
+          </span>
+          <ThemeToggle />
+        </div>
+      </nav>
+      <main id="main" className="min-w-0 flex-1 overflow-y-auto">
+        {page === "machine" && <Machine status={status} onChange={refresh} />}
+        {page === "network" && <Network status={status} />}
+        {page === "pool" && <Pool status={status} />}
+        {page === "settings" && <Settings status={status} onChange={refresh} />}
+      </main>
+    </div>
+  );
+}

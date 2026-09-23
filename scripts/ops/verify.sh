@@ -77,6 +77,17 @@ elif [ "$FAST" -eq 0 ]; then
   NAMES+=("tsc"); RESULTS+=("skipped: dashboard/node_modules absent, run npm install")
 fi
 
+# The desktop app (D31). The sidecar first: `tauri-build` refuses to compile
+# without the worker binary it bundles, so this also rebuilds the static worker.
+if [ "$FAST" -eq 0 ] && [ -d desktop/node_modules ] && command -v cargo >/dev/null 2>&1; then
+  stage "desktop tsc"     npx --prefix desktop tsc --noEmit --project desktop
+  stage "desktop sidecar" ./desktop/scripts/sidecar.sh
+  stage "desktop test"    cargo test --manifest-path desktop/src-tauri/Cargo.toml
+  stage "desktop clippy"  cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+elif [ "$FAST" -eq 0 ]; then
+  NAMES+=("desktop"); RESULTS+=("skipped: desktop/node_modules absent, run npm install there")
+fi
+
 printf '\n\033[1m── summary ──\033[0m\n'
 failed=0
 for i in "${!NAMES[@]}"; do

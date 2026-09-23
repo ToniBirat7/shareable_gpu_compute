@@ -1,0 +1,19 @@
+/* What the dashboard gets from next/font, from bundled files instead: the app
+   works offline and loads nothing from the network. */
+:root {
+  --font-ui: "IBM Plex Mono";
+  --font-data: "IBM Plex Mono";
+  --font-display: "Space Grotesk";
+}
+
+/* A window, not a page: the rail stays put and only the content scrolls, and
+   nothing is selectable by accident except what is meant to be copied. */
+html, body, #root { height: 100%; }
+body { overflow: hidden; user-select: none; -webkit-user-select: none; }
+input, .select-all, .num { user-select: text; -webkit-user-select: text; }
+.btn { cursor: default; }
+
+/* No infinite animation in a window that is usually left open and unwatched.
+   The dashboard's breathing dot cost 4-5% of a core in WebKitGTK, measured
+   (docs/design/DESKTOP_APP.md); the dot keeps its colour and its word. */
+.live { animation: none; }

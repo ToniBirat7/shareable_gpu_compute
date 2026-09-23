@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- D28: macOS 15 asks before an app reaches the local network, which a
+       cable between two machines is. Merged into the bundle by Tauri. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>DSCP connects to other machines in your department's compute pool, over a cable or Wi-Fi, to share model training.</string>
+</dict>
+</plist>

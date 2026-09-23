@@ -1,0 +1,99 @@
+// Everything the page asks for, in one place (D31).
+//
+// Inside the app every call is a Tauri command: the Rust side reads the agent's
+// `status.json`, touches its request files, and makes the orchestrator's GETs
+// itself - so the page needs no CORS, holds no credential, and cannot be pointed
+// at anything but `/api/v1`. In a browser (`npm run dev`, for building and
+// checking the UI) the same calls go to the Vite dev bridge, which reads the
+// same files. There is no third path.
+
+import { invoke } from "@tauri-apps/api/core";
+
+export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** What `worker/src/status.rs` publishes, plus two things only the app knows. */
+export interface LocalStatus {
+  schema: number;
+  version: string;
+  pid: number;
+  started_at: number;
+  updated_at: number;
+  node_id: string;
+  device_id: string;
+  orchestrator: string;
+  tier: number;
+  state: "starting" | "idle" | "training" | "paused" | "yielded" | "offline" | "stopped";
+  connected: boolean;
+  last_contact: number;
+  yielded: boolean;
+  yield_reason: string;
+  stopped: boolean;
+  job: {
+    job_id: string; model: string; mode: string; group: number;
+    stage: number; total_stages: number; layers: [number, number]; started_at: number;
+  } | null;
+  gpu_name: string;
+  vram_total_gb: number;
+  vram_free_gb: number;
+  interfaces: { addr: string; kind: string; iface: string; mbps: number }[];
+  pairing: { code: string; expires_at: number } | null;
+  problem: string;
+  /** Written recently by a live agent. A stale file is a dead agent's last word. */
+  fresh: boolean;
+  /** This app started the agent, so quitting it stops sharing. */
+  managed: boolean;
+}
+
+export interface Settings {
+  orchestrator: string;
+  web_url: string;
+  node_name: string;
+  enrolment_secret: string;
+  vram_limit_gb: number | null;
+  manage_agent: boolean;
+}
+
+async function dev<T>(path: string): Promise<T> {
+  const r = await fetch(`/__dev/${path}`);
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error ?? String(r.status));
+  return body as T;
+}
+
+export const localStatus = (): Promise<LocalStatus | null> =>
+  inApp ? invoke<LocalStatus | null>("local_status") : dev<LocalStatus>("status").catch(() => null);
+
+export const setPaused = (paused: boolean): Promise<unknown> =>
+  inApp ? invoke("set_paused", { paused }) : dev(`pause?on=${paused ? 1 : 0}`);
+
+export const requestPairing = (): Promise<unknown> =>
+  inApp ? invoke("request_pairing") : dev("pair");
+
+/** A GET under the orchestrator's `/api/v1`, e.g. `api("workers")`. */
+export const api = <T>(path: string): Promise<T> =>
+  inApp ? invoke<T>("api_get", { path }) : dev<T>(`api/${path}`);
+
+export const getSettings = (): Promise<Settings> =>
+  inApp ? invoke<Settings>("get_settings") : dev<Settings>("settings");
+
+export const saveSettings = (settings: Settings): Promise<unknown> =>
+  inApp ? invoke("save_settings", { settings }) : Promise.resolve();
+
+export const startAgent = (): Promise<unknown> =>
+  inApp ? invoke("start_agent") : Promise.resolve();
+
+export async function openUrl(url: string): Promise<void> {
+  if (inApp) {
+    const { openUrl: open } = await import("@tauri-apps/plugin-opener");
+    await open(url);
+  } else {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
+export async function autostart(want?: boolean): Promise<boolean> {
+  if (!inApp) return false;
+  const a = await import("@tauri-apps/plugin-autostart");
+  if (want !== undefined) await (want ? a.enable() : a.disable());
+  return a.isEnabled();
+}

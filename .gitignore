@@ -66,3 +66,9 @@ dashboard/tsconfig.tsbuildinfo
 
 # Machine-local symlinks to the operator's global skills, not project content.
 .claude/skills/
+
+# Desktop app (D31): the bundled worker is copied in by desktop/scripts/sidecar.sh,
+# and Tauri regenerates its capability schemas on every build.
+desktop/src-tauri/binaries/
+desktop/src-tauri/gen/
+desktop/src-tauri/target/

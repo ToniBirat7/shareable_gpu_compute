@@ -1,0 +1,4 @@
+# The same target dir as the worker, on the NVMe data partition (see CLAUDE.md),
+# which also lets the two share compiled dependencies.
+[build]
+target-dir = "/run/media/tonibirat/New Volume/dscp/target"

@@ -1,0 +1,243 @@
+//! DSCP desktop (D31): a tray icon and, only while it is open, a window.
+//!
+//! The window is built when asked for and destroyed when closed, so the
+//! webview's processes exist only while somebody is looking. What stays
+//! resident is this process and its tray: a status line, pause, open, quit.
+//! Quitting stops the agent if this app started it, and only then.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod agent;
+
+use std::time::Duration;
+
+use serde_json::Value;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+
+use agent::{Agent, Settings};
+
+/// How often the tray re-reads the agent's status. One small local file.
+const TRAY_EVERY: Duration = Duration::from_secs(3);
+
+struct Http(reqwest::Client);
+
+#[tauri::command]
+fn local_status(agent: State<Agent>) -> Option<Value> {
+    let mut v = agent::read_status()?;
+    v["managed"] = Value::Bool(agent.managed());
+    Some(v)
+}
+
+#[tauri::command]
+fn set_paused(paused: bool) -> Result<(), String> {
+    agent::set_paused(paused)
+}
+
+#[tauri::command]
+fn request_pairing() -> Result<(), String> {
+    agent::request_pairing()
+}
+
+#[tauri::command]
+fn get_settings() -> Settings {
+    agent::load_settings()
+}
+
+#[tauri::command]
+fn save_settings(settings: Settings, agent: State<Agent>) -> Result<(), String> {
+    let before = agent::load_settings();
+    agent::save_settings(&settings)?;
+    let restart_worthy = before.orchestrator != settings.orchestrator
+        || before.node_name != settings.node_name
+        || before.vram_limit_gb != settings.vram_limit_gb
+        || before.enrolment_secret != settings.enrolment_secret;
+    match (settings.manage_agent, agent.managed()) {
+        (true, true) if restart_worthy => agent.restart(&settings),
+        (true, false) => agent.start(&settings),
+        (false, true) => {
+            agent.stop();
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[tauri::command]
+fn start_agent(agent: State<Agent>) -> Result<(), String> {
+    agent.start(&agent::load_settings())
+}
+
+/// A GET under the orchestrator's `/api/v1`, made here rather than in the page.
+#[tauri::command]
+async fn api_get(path: String, http: State<'_, Http>) -> Result<Value, String> {
+    let path = agent::api_path(&path)?;
+    let url = format!("{}/api/v1/{path}", agent::orchestrator(&agent::load_settings()));
+    let r = http.0.get(&url).send().await.map_err(|e| format!("cannot reach the coordinator: {e}"))?;
+    let status = r.status();
+    if !status.is_success() {
+        return Err(format!("{status} from {url}"));
+    }
+    r.json().await.map_err(|e| format!("bad answer from {url}: {e}"))
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("DSCP")
+        .inner_size(1100.0, 740.0)
+        .min_inner_size(960.0, 620.0)
+        .build();
+    if let Err(e) = built {
+        eprintln!("could not open the window: {e}");
+    }
+}
+
+/// The tray's first line, in the words the window uses.
+fn tray_line(v: Option<&Value>) -> String {
+    let Some(v) = v.filter(|v| v["fresh"].as_bool() == Some(true)) else {
+        return "Not sharing - worker not running".into();
+    };
+    match v["state"].as_str().unwrap_or("") {
+        "training" => format!(
+            "Sharing - {}",
+            v["job"]["model"].as_str().unwrap_or("a job"),
+        ),
+        "idle" => "Ready - waiting for work".into(),
+        "paused" => "Paused by you".into(),
+        "yielded" => format!("Stepped aside - {}", v["yield_reason"].as_str().unwrap_or("")),
+        "offline" => "Can't reach the pool".into(),
+        _ => "Starting".into(),
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let line = MenuItem::with_id(app, "status", "Starting", false, None::<&str>)?;
+    let pause = MenuItem::with_id(app, "pause", "Pause sharing", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open DSCP", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit DSCP", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[
+        &line,
+        &PredefinedMenuItem::separator(app)?,
+        &pause,
+        &open,
+        &PredefinedMenuItem::separator(app)?,
+        &quit,
+    ])?;
+    let icon = app.default_window_icon().cloned().ok_or(tauri::Error::InvalidIcon(
+        std::io::Error::other("no icon"),
+    ))?;
+    let tray = TrayIconBuilder::with_id("dscp")
+        .icon(icon)
+        .tooltip("DSCP")
+        .menu(&menu)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "pause" => {
+                let _ = agent::set_paused(!agent::paused());
+            }
+            "open" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(app)?;
+
+    // Keep the tray's words current. A thread, not a timer in the page: the
+    // page usually does not exist.
+    std::thread::spawn(move || {
+        let mut last = String::new();
+        loop {
+            let v = agent::read_status();
+            let text = tray_line(v.as_ref());
+            if text != last {
+                let _ = line.set_text(&text);
+                let _ = tray.set_tooltip(Some(format!("DSCP - {text}")));
+                last = text;
+            }
+            let _ = pause.set_text(if agent::paused() { "Resume sharing" } else { "Pause sharing" });
+            std::thread::sleep(TRAY_EVERY);
+        }
+    });
+    Ok(())
+}
+
+fn main() {
+    let hidden = std::env::args().any(|a| a == "--hidden");
+    let app = tauri::Builder::default()
+        // First: a second launch shows this one's window rather than starting a
+        // second agent supervisor.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .manage(Agent::default())
+        .manage(Http(
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(8))
+                .build()
+                .expect("an HTTP client"),
+        ))
+        .invoke_handler(tauri::generate_handler![
+            local_status, set_paused, request_pairing, get_settings, save_settings,
+            start_agent, api_get,
+        ])
+        .setup(move |app| {
+            build_tray(app.handle())?;
+            #[cfg(unix)]
+            {
+                let handle = app.handle().clone();
+                let mut signals = signal_hook::iterator::Signals::new([
+                    signal_hook::consts::SIGTERM,
+                    signal_hook::consts::SIGINT,
+                ])?;
+                std::thread::spawn(move || {
+                    if signals.forever().next().is_some() {
+                        handle.exit(0);
+                    }
+                });
+            }
+            let settings = agent::load_settings();
+            if settings.manage_agent {
+                if let Err(e) = app.state::<Agent>().start(&settings) {
+                    eprintln!("worker not started: {e}");
+                }
+            }
+            if !hidden {
+                show_main(app.handle());
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("the app to build");
+
+    app.run(|app, event| match event {
+        // The last window closing asks to exit with no code; the tray is still
+        // there, so stay. `app.exit(0)` from the tray's Quit carries a code.
+        RunEvent::ExitRequested { api, code, .. } if code.is_none() => api.prevent_exit(),
+        RunEvent::Exit => app.state::<Agent>().stop(),
+        _ => {}
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_says_what_the_window_says() {
+        assert_eq!(tray_line(None), "Not sharing - worker not running");
+        let v = serde_json::json!({"fresh": true, "state": "training", "job": {"model": "SmolLM2-360M"}});
+        assert_eq!(tray_line(Some(&v)), "Sharing - SmolLM2-360M");
+        let v = serde_json::json!({"fresh": false, "state": "training"});
+        assert_eq!(tray_line(Some(&v)), "Not sharing - worker not running");
+        let v = serde_json::json!({"fresh": true, "state": "paused"});
+        assert_eq!(tray_line(Some(&v)), "Paused by you");
+    }
+}

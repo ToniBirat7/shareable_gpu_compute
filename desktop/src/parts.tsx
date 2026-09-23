@@ -1,0 +1,201 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+
+import type { LocalStatus } from "./api";
+
+/** Poll `fn` every `ms` while the window is visible, and not at all while it
+ *  is hidden: a window nobody is looking at costs nothing (D31). */
+export function usePoll<T>(fn: () => Promise<T>, ms: number, key = "") {
+  const [data, setData] = useState<T | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [nonce, setNonce] = useState(0);
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const lastRef = useRef<string>("");
+
+  useEffect(() => {
+    let alive = true;
+    let timer: number | undefined;
+    const run = async () => {
+      if (document.visibilityState !== "hidden") {
+        try {
+          const v = await fnRef.current();
+          // Unchanged answers are dropped here, so an idle window does not
+          // re-render every page every two seconds to draw the same thing.
+          const seen = JSON.stringify(v);
+          if (alive && seen !== lastRef.current) {
+            lastRef.current = seen;
+            setData(v);
+          }
+          if (alive) setError(undefined);
+        } catch (e) {
+          if (alive) setError(e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (alive) timer = window.setTimeout(run, ms);
+    };
+    const wake = () => {
+      if (document.visibilityState === "visible") {
+        window.clearTimeout(timer);
+        void run();
+      }
+    };
+    void run();
+    document.addEventListener("visibilitychange", wake);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+    };
+  }, [ms, key, nonce]);
+
+  const refresh = useCallback(() => setNonce((n) => n + 1), []);
+  return { data, error, refresh };
+}
+
+export type Tone = "good" | "signal" | "warn" | "crit" | "neutral" | "hot";
+
+const REASON: Record<string, string> = {
+  battery: "This laptop is on battery, so the pool waits until it is plugged in.",
+  thermal: "The GPU is running hot. Work resumes once it has cooled down.",
+  fullscreen: "Something is running full screen. Your game or video comes first.",
+  "gpu-busy": "Another program is using the GPU. Work resumes when it is done.",
+};
+
+/** One sentence and one word for what the machine is doing. Never colour
+ *  alone: every state carries a word. */
+export function describe(s: LocalStatus | null | undefined): {
+  word: string; tone: Tone; says: string; live: boolean;
+} {
+  if (s === undefined) return { word: "Looking", tone: "neutral", says: "Reading the worker's status.", live: false };
+  if (s === null || s.stopped) {
+    return {
+      word: "Not running", tone: "neutral", live: false,
+      says: "The worker is not running on this machine, so nothing is shared.",
+    };
+  }
+  if (!s.fresh) {
+    return {
+      word: "Not responding", tone: "crit", live: false,
+      says: "The worker has not written its status for over a minute. It may have crashed.",
+    };
+  }
+  switch (s.state) {
+    case "training":
+      return {
+        word: "Sharing", tone: "good", live: true,
+        says: s.job
+          ? `Running stage ${s.job.stage + 1} of ${s.job.total_stages} of ${s.job.model} for the pool.`
+          : "Running work for the pool.",
+      };
+    case "idle":
+      return {
+        word: "Ready", tone: "signal", live: true,
+        says: "Connected and waiting. The pool hands this machine work when a job fits it.",
+      };
+    case "paused":
+      return {
+        word: "Paused", tone: "warn", live: false,
+        says: "You paused sharing. Nothing runs on your GPU until you resume.",
+      };
+    case "yielded": {
+      const first = s.yield_reason.split(",").find((r) => r !== "paused") ?? "";
+      return {
+        word: "Stepped aside", tone: "warn", live: false,
+        says: REASON[first] ?? `Stepped aside (${s.yield_reason}). Work resumes on its own.`,
+      };
+    }
+    case "offline":
+      return {
+        word: "Can't reach the pool", tone: "crit", live: false,
+        says: `Last heard from the coordinator at ${clock(s.last_contact)}. The worker keeps trying.`,
+      };
+    default:
+      return { word: "Starting", tone: "neutral", live: false, says: "Registering with the pool." };
+  }
+}
+
+/** A moment as a clock time. For figures shown in a view that is not redrawn
+ *  on a timer, where "4s ago" would stay "4s ago". */
+export function clock(unix: number): string {
+  if (!unix) return "never";
+  return new Date(unix * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+export function since(unix: number): string {
+  if (!unix) return "never";
+  const s = Math.max(0, Date.now() / 1000 - unix);
+  if (s < 90) return `${Math.round(s)}s ago`;
+  if (s < 5400) return `${Math.round(s / 60)}m ago`;
+  if (s < 172800) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+
+export function Dot({ tone, live }: { tone: Tone; live?: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className={`inline-block h-2 w-2 shrink-0 rounded-full ${live ? "live" : ""}`}
+      style={{ background: `var(--${tone === "neutral" ? "ink-muted" : tone})` }}
+    />
+  );
+}
+
+/** A loss curve at the size of a sentence. The dashboard's chart is recharts,
+ *  which is most of a megabyte; this is the line and nothing else. */
+export function Sparkline({
+  points, height = 64, color = "var(--signal)",
+}: { points: { step: number; loss: number }[]; height?: number; color?: string }) {
+  if (points.length < 2) {
+    return (
+      <div className="grid place-items-center text-[11.5px] text-[var(--ink-muted)]" style={{ height }}>
+        The curve appears after the second step.
+      </div>
+    );
+  }
+  const w = 600;
+  const xs = points.map((p) => p.step);
+  const ys = points.map((p) => p.loss);
+  const [x0, x1] = [Math.min(...xs), Math.max(...xs)];
+  const [y0, y1] = [Math.min(...ys), Math.max(...ys)];
+  const px = (x: number) => ((x - x0) / Math.max(1e-9, x1 - x0)) * w;
+  const py = (y: number) => 4 + (1 - (y - y0) / Math.max(1e-9, y1 - y0)) * (height - 8);
+  const d = points.map((p, i) => `${i ? "L" : "M"}${px(p.step).toFixed(1)},${py(p.loss).toFixed(1)}`).join("");
+  return (
+    <svg viewBox={`0 0 ${w} ${height}`} preserveAspectRatio="none" className="block w-full" style={{ height }}
+         role="img" aria-label={`Loss from ${ys[0].toFixed(3)} to ${ys[ys.length - 1].toFixed(3)}`}>
+      <path d={`${d}L${w},${height}L0,${height}Z`} fill={color} opacity=".09" />
+      <path d={d} fill="none" stroke={color} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+/** A kind of network interface, as a chip. */
+export function KindChip({ kind }: { kind: string }) {
+  const tone: Record<string, string> = {
+    wired: "bg-[var(--good-soft)] text-[var(--good)]",
+    wireless: "bg-[var(--signal-soft)] text-[var(--signal-ink)]",
+    tunnel: "bg-[var(--surface-3)] text-[var(--ink-3)]",
+  };
+  const word: Record<string, string> = { wired: "cable", wireless: "wi-fi", tunnel: "tunnel" };
+  return <span className={`chip ${tone[kind] ?? tone.tunnel}`}>{word[kind] ?? kind}</span>;
+}
+
+/** The desktop's page frame: the dashboard's, sized for a window rather than a
+ *  lab monitor. */
+export function Frame({
+  eyebrow, title, lede, actions, children,
+}: { eyebrow: string; title: ReactNode; lede?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="px-7 pb-8 pt-6">
+      <header className="rise mb-5 flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <div className="overline">{eyebrow}</div>
+          <h1 className="display mt-2 text-[30px] text-[var(--ink)]">{title}</h1>
+          {lede && <p className="mt-2 max-w-xl text-[12.5px] leading-relaxed text-[var(--ink-2)]">{lede}</p>}
+        </div>
+        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      </header>
+      {children}
+    </div>
+  );
+}

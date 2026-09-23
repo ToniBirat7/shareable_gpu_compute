@@ -1,0 +1,80 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import react from "@vitejs/plugin-react";
+import { defineConfig, type Plugin } from "vite";
+
+// The dashboard's design system and components are imported, not copied (D31):
+// `@dash` is `../dashboard`, and a token edited there is the desktop's too.
+const dashboard = path.resolve(__dirname, "../dashboard");
+
+/** Development only: what the Rust side answers inside the app, answered here
+ *  from the same files, so the UI can be built and checked in a browser against
+ *  a real agent. `vite build` does not include it. */
+function devBridge(): Plugin {
+  const home = process.env.DSCP_HOME ?? path.join(os.homedir(), ".dscp");
+  const orchestrator = process.env.DSCP_ORCHESTRATOR ?? "http://127.0.0.1:8000";
+  return {
+    name: "dscp-dev-bridge",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/__dev/", async (req, res) => {
+        const url = new URL(req.url ?? "/", "http://dev");
+        const send = (code: number, body: unknown) => {
+          res.statusCode = code;
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify(body));
+        };
+        try {
+          if (url.pathname === "/status") {
+            const raw = fs.readFileSync(path.join(home, "status.json"), "utf8");
+            const s = JSON.parse(raw);
+            s.fresh = Date.now() / 1000 - s.updated_at < 75 && !s.stopped;
+            s.managed = false;
+            return send(200, s);
+          }
+          if (url.pathname === "/pause") {
+            const f = path.join(home, "paused");
+            if (url.searchParams.get("on") === "1") fs.writeFileSync(f, "");
+            else fs.rmSync(f, { force: true });
+            return send(200, {});
+          }
+          if (url.pathname === "/pair") {
+            fs.writeFileSync(path.join(home, "pair.request"), "");
+            return send(200, {});
+          }
+          if (url.pathname === "/settings") {
+            return send(200, {
+              orchestrator, web_url: orchestrator.replace(/:8000\b/, ":3000"), node_name: "",
+              enrolment_secret: "", vram_limit_gb: null, manage_agent: true,
+            });
+          }
+          if (url.pathname.startsWith("/api/")) {
+            const r = await fetch(`${orchestrator}/api/v1/${url.pathname.slice(5)}${url.search}`);
+            return send(r.status, await r.json());
+          }
+          send(404, { error: "no such dev route" });
+        } catch (e) {
+          send(500, { error: String(e) });
+        }
+      });
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [react(), devBridge()],
+  resolve: {
+    alias: { "@dash": dashboard, "@": dashboard },
+    // The dashboard has its own node_modules. Two copies of React in one page
+    // is two sets of hooks, and the shared components would break.
+    dedupe: ["react", "react-dom", "lucide-react"],
+  },
+  // `lib/orchestrator.ts` reads one Next.js build-time variable; the desktop
+  // never calls the orchestrator from the page, so it is simply absent.
+  define: { "process.env.NEXT_PUBLIC_DAEMON_URL": "undefined" },
+  clearScreen: false,
+  server: { port: 1420, strictPort: true, fs: { allow: [__dirname, dashboard] } },
+  build: { target: "es2022", outDir: "dist", chunkSizeWarningLimit: 400 },
+});

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The one window: the app's own commands, opening the web dashboard, and start-at-login.",
+  "windows": ["main"],
+  "permissions": ["core:default", "opener:default", "autostart:default"]
+}
