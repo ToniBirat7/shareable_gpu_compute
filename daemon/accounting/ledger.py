@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -31,7 +31,9 @@ class TaskRecord(SQLModel, table=True):
     model_name: str
     gpu_seconds: float
     credits_earned: float
-    completed_at: datetime = Field(default_factory=datetime.utcnow)
+    # Aware UTC. sqlmodel >= 0.0.38 refuses a naive datetime on write, and
+    # `datetime.utcnow` is deprecated for returning one.
+    completed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     validated: bool = False
     # Spot-check fields (null when no spot-check was performed for this task)
     output_hash: str | None = Field(default=None)
