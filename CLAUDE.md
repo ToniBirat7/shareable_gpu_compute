@@ -6,7 +6,7 @@ training. Nvidia first; Apple Silicon in v2. Start with `docs/design/REQUIREMENT
 
 
 ## Direction (current)
-Read `docs/DECISIONS.md` (27 locked decisions) before changing anything.
+Read `docs/DECISIONS.md` (29 locked decisions) before changing anything.
 - **Goal (D21):** two workloads, sized by arithmetic - pre-training from scratch at 1-2B, and
   LoRA/QLoRA fine-tuning at 7-40B - across a university's lab machines + student laptops.
 - **Worker** = Rust supervisor (`worker/`, released as a signed static binary) + embedded
@@ -15,6 +15,8 @@ Read `docs/DECISIONS.md` (27 locked decisions) before changing anything.
 - **Tier 1 first** (headless lab-machine service), Tier 2 tray client later.
 - Topology = G data-parallel groups x P pipeline stages. Never one deep pipeline.
 - Distribute at **layer boundaries**, never at the CUDA driver level (rCUDA rule).
+- **Wire + Wi-Fi (D28):** cable for heavy data, Wi-Fi for control, zero config via IPv6 link-local.
+  E2E without a second machine: `uv run scripts/ops/netns_pair.py --scenario pipeline|sync`.
 
 
 ## Key docs
@@ -71,6 +73,8 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   at `New Volume`, so **the path contains a space**: `pool.sh` builds its launch env as an array
   because `env $env` word-splits.
 - CI was removed Aug 2026. Verification is local only.
+- **Build the worker from `worker/`.** cargo finds `worker/.cargo/config.toml` from the cwd, so a
+  build from the repo root lands in `worker/target/` and everything else runs the old binary.
 - `ruff format --check` fails under ruff >= 0.16: code was formatted with 0.4.4 (pinned in
   `.pre-commit-config.yaml`) while `pyproject.toml` leaves `ruff>=0.4.4` unpinned.
 - `get_settings()` is `lru_cache`'d; set env vars before first import. Tests override via

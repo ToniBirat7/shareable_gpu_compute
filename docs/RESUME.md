@@ -1,4 +1,4 @@
-# Where we stopped: 2026-09-09
+# Where we stopped: 2026-09-23
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -11,6 +11,11 @@ A job can now sleep through an empty pool, grow and shrink while it runs, and re
 Each machine holds its own key, and the dashboard has a participant portal.
 v0.7.0 of the worker is released, signed, and verified by downloading it back.
 **The one thing standing between here and the next algorithm is experiment O1**, which is half measured: its answer decides how Sprint H's staleness rule is built.
+
+**Since 2026-09-23 the direction is wire + Wi-Fi** (D28, `design/HYBRID_NETWORK.md`): the cable carries what is heavy, Wi-Fi carries everything else, and nobody configures an address.
+Sprint J is built and accepted in software on two namespaced machines with a link-local-only cable: pre-training, LoRA fine-tuning and inference each run across the cable, fall back to Wi-Fi when it is pulled, and the outer sync crosses it to an orchestrator on the cabled machine.
+The outer step's arithmetic left interpreted Python (D29): 107.9 s to 9.2 s at 362M and two groups, bit-identical.
+What it has not had is **two real laptops and a real cable** - that is O11, and it is the next thing to do when the hardware is at hand.
 
 ## Done, and how each was accepted
 
@@ -37,16 +42,20 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 5. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
 6. **Sprint I**: per-group `sync_every` from measured speed, then bandwidth.
 
-**In parallel, as soon as a switch and three cables are in hand: O11**, the wired bench (2026-09-23, [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md)).
-It needs no code change and does not depend on O1.
-Its answer gates Sprint J: link probes, multi-address workers, groups formed inside a wired island, and taking the outer step's averaging out of interpreted Python.
+**In parallel, as soon as a second laptop and a cable are in hand: O11 on hardware** ([`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md), [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md)).
+Plug the cable in, run `dscp-worker net` on both, start both agents, and check `GET /workers/links` shows one wired island; then run the same two-stage job over the cable and over Wi-Fi and record seconds per step.
+The code needs no change for it; `docs/reference/DEPLOYMENT.md`, *Two machines and a cable*, is the procedure, firewall included.
 node-c is a VM, so wiring it needs whoever runs its host; node-b's owner has to configure its interface.
+
+**Then: Windows and macOS workers.** The networking code is portable; there is no build for either yet. Windows needs its installer to add the firewall rule for the Public profile; macOS needs a launchd daemon for Local Network Privacy, and MPS for training (D3, v2).
+
+**To re-check wire + Wi-Fi without a second machine**: `uv run scripts/ops/netns_pair.py --scenario pipeline` (seven checks, about seven minutes on node-a's GPU) and `--scenario sync` (four checks). Build the worker from `worker/` first.
 
 Measured and unfixed, and worth doing whenever they block something:
 
 - **The planner over-estimates a full-weight stage by about 60%**, so at 360M batch 3 plans two groups and batch 4 plans one pipeline, and nothing says why.
-- **The orchestrator answers nothing else for the length of an outer step**, 108 s at 362M, and every trainer waits for it.
-  It is an interpreted averaging loop, so a cable does not shorten it: about 660 s at 1.7B and three groups.
+- **The orchestrator answers nothing else for the length of an outer step**, now 9.2 s at 362M and two groups (was 108 s before D29), and every trainer waits for it.
+  What is left is reading float32 shards off disk.
 - **A stage keeps exactly one checkpoint** (`put_adapter` replaces it), so a loss-spike rollback can only rewind when that one checkpoint happens to predate the spike.
 - **A resumed run overshoots its step target.**
 

@@ -241,10 +241,13 @@ version agree closely enough is exactly what
 uv run scripts/ops/orchestrator.py --port 8000 --db data/orchestrator.db
 ```
 
-Loopback by default. **This surface has no authentication at all**, so binding
-it to `0.0.0.0` puts an unauthenticated job queue on the campus network. Do it
-deliberately, on a network you trust, and not before reading that sentence
-again.
+Loopback by default. **Without `DSCP_ENROLMENT_SECRET` this surface has no
+authentication at all**, so binding it to `0.0.0.0` puts an unauthenticated job
+queue on the campus network. Set the secret first (`API.md`, *Authentication*).
+
+`--host 0.0.0.0` (or `::`) binds **one dual-stack socket**: IPv4 for Wi-Fi and
+IPv6 for the link-local address a cabled worker reaches it by. Both are needed
+for wire + Wi-Fi.
 
 `--db` is what makes jobs, loss curves and credits survive a restart. Workers
 are deliberately never persisted: a stored worker row is a claim about the
@@ -299,6 +302,43 @@ fail too.
 
 **bfloat16 is a GPU optimisation.** On CPU it is about 67 s/step against 1 s for
 float32, so a run that fell back to CPU looks like a hang and is not one.
+
+## Two machines and a cable (D28)
+
+Plug an Ethernet cable into both machines. That is the setup: no addresses,
+no switch, no DHCP. Everything else is the two-machine run above, and the pool
+uses the cable for what is heavy and Wi-Fi for everything else.
+
+1. **Check each machine sees its cable.** `dscp-worker net` lists the
+   interfaces, what each is classified as, and under *cables a link-local peer
+   can be reached through* the port the cable is in. If it says `none`, the
+   link is down (the other end is unplugged or asleep) or the OS gave the port
+   no link-local address - on NetworkManager see the one-time fix below.
+2. **Start the agents as usual.** Each registers every interface; the
+   orchestrator's `GET /workers` shows them under `endpoints`.
+3. **Wait a minute.** Idle workers probe each other; `GET /workers/links`
+   shows the link as `wired` with its throughput, and `islands` names the two
+   machines together.
+4. **Submit.** A pipeline across the two dials the cable first: the trainer's
+   `path` event names a `wired:` candidate. With the orchestrator on one of
+   the two, the other's outer-sync shards cross the cable too
+   (`heavy transfers : over the cable to ...` in its log).
+
+**Firewall.** The cable is a network with no gateway. Allow TCP 47599-47620
+inbound on it, and 8000 on the machine running the orchestrator.
+On Linux with ufw, allow the link-local range: `ufw allow in on <port> to any
+port 47599:47620 proto tcp`. On Windows, the rule must be for the worker
+program and cover the Public profile, because a cable with no gateway is an
+"Unidentified network".
+
+**NetworkManager** may cycle a wired profile that never gets DHCP and drop the
+link-local address between attempts. Once, without sudo:
+`nmcli con add type ethernet ifname <port> con-name dscp-cable
+connection.permissions user:$USER ipv4.method link-local ipv6.method link-local`.
+
+**Pull the cable mid-way and nothing fails**: the next job dials Wi-Fi, and a
+heavy transfer that fails over the cable retries the usual way.
+`design/HYBRID_NETWORK.md` has the design, what was verified, and what was not.
 
 ## Building a release
 

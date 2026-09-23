@@ -171,6 +171,19 @@ decision rather than an optimisation - and it now has a number attached, which i
 The cheap half is that `_advance` is one function shared by both paths, so whatever replaces it
 replaces it once.
 
+### Acted on 2026-09-23: D29
+
+The loop is numpy, bit-identical to the one it replaced (a test keeps the loop as the reference).
+The same benchmark on the same machine:
+
+| groups | 362M before | 362M after | RSS |
+|---|---|---|---|
+| 2 | 107.9 s | **9.2 s** | 74 -> 84 MB |
+| 4 | 178.5 s | **22.0 s** | 74 -> 87 MB |
+
+What is left is reading float32 shards from disk, not arithmetic.
+The ten-group extrapolation above no longer holds; re-run O2 at 8 groups when the disk allows.
+
 ### O3. How stale is too stale?
 
 **Blocks:** the numbers in the staleness policy, which is locked in shape (L12) and unlocked in
@@ -348,9 +361,14 @@ without it.
 Opened 2026-09-23.
 Analysis: `research/WIRED_LINKS.md`.
 
-**Blocks:** Sprint J, and it is the evidence L3 names for re-opening pipeline depth.
+**Blocks:** hardware acceptance of Sprint J, and it is the evidence L3 names for re-opening pipeline depth.
 
-**What we know.** All of it is arithmetic; nothing has been measured over a cable.
+**Partly answered in software, 2026-09-23.** Sprint J was built ahead of this measurement, at the user's direction, and accepted on `scripts/ops/netns_pair.py`: two namespaced machines on node-a with a link-local-only cable.
+That settles *path choice*: stages, probes and the outer-sync path all found and used the cable, fell back when it was pulled, and produced results identical to the non-cable run (`design/HYBRID_NETWORK.md`).
+It does not settle *speed*: both veths run at memory speed, and shaping one needs a kernel module only root can load. Every number below is still arithmetic.
+Step 3 below has also changed: D29 took the averaging loop from 108 s to 9.2 s at 362M, so the outer step now does follow the bytes much more closely.
+
+**What we know.** All of it is arithmetic; nothing has been measured over a physical cable.
 The compute-to-network ratio at a boundary works out to `18 l h B / F` for pre-training over a full-duplex link, and half that over Wi-Fi.
 On that ratio, a 3-stage pre-training pipeline at 1.7B runs at 18-49% of compute speed on the measured Wi-Fi, and has about 4x headroom on 1 GbE.
 QLoRA at 32B is roughly even on Wi-Fi and has 19x headroom on 1 GbE.

@@ -1,7 +1,8 @@
 # Wired links: what a cable changes, and what it does not
 
 Research notes, 2026-09-23.
-Nothing here is built, and nothing here is a decision.
+**Update, later the same day:** the gaps in §6 and the averaging loop in §5 are built and closed, as D28 and D29; what was built and how it was verified is [`../design/HYBRID_NETWORK.md`](../design/HYBRID_NETWORK.md).
+The rest of this document is the analysis as written, which remains the reason for the design.
 It answers one question: if some or all of the pool is connected by cable instead of campus Wi-Fi, what grows, and what is still in the way?
 
 Labels: **[M]** measured and published, **[R]** measured on this pool, **[A]** arithmetic, **[C]** read from this repo's code.
@@ -185,6 +186,7 @@ While this happens, every trainer is waiting for it, up to its sync timeout **[C
 
 O2 measured this outer step on one machine: **105 s of the 108 s at 362M and two groups is the averaging loop**, at 290 ns per parameter, growing as about `G^0.72`, and 3 s is bytes **[R]**.
 That model predicts 173 s at four groups, against the 178.5 s measured.
+**Since D29 the loop is numpy: 9.2 s at two groups and 22.0 s at four [R]**, so the bytes below are now most of what is left.
 
 Moving `2 x G x (bf16 model)` through the orchestrator's one network card, at each link speed, against that loop **[A]**:
 
@@ -238,6 +240,8 @@ node-a's `ufw` currently admits `192.168.10.0/24` on 47600-47620.
 The wired subnet needs the same rule, plus 8000 on whichever machine runs the orchestrator.
 
 ### Gaps, in the order they would bite
+
+All four are closed as of 2026-09-23 (D28, D29; `../design/HYBRID_NETWORK.md`). Kept as written, because they are the reasons for the design.
 
 1. **Nothing measures links automatically.**
    `POST /workers/link` exists, and `_order_by_link` and `_link_owners` consume what it records.

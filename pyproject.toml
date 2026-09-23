@@ -21,7 +21,7 @@ dependencies = [
     # Hardware profiling
     "gputil>=1.4.0",
     "psutil>=5.9.8",
-    # The DiLoCo outer step's arithmetic (D28). It was a pure-Python loop at
+    # The DiLoCo outer step's arithmetic (D29). It was a pure-Python loop at
     # 290 ns a parameter - 97% of an outer step, and every trainer waits for it.
     "numpy>=2.0",
     # Ed25519, for device identity (D24). The worker already carries
@@ -33,7 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Full GPU inference stack. Install with `uv sync --extra gpu` (runtime image).
-# Not needed for tests — DSCP_LOAD_MODEL=0 skips all ML imports at test time.
+# Not needed for tests - DSCP_LOAD_MODEL=0 skips all ML imports at test time.
 gpu = [
     "torch>=2.2.0",
     "hivemind>=1.1.3",
@@ -79,7 +79,7 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = [
     "E501",
-    "B008",  # FastAPI Depends() in default args — intentional pattern
+    "B008",  # FastAPI Depends() in default args - intentional pattern
 ]
 
 [tool.mypy]

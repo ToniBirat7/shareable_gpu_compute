@@ -572,3 +572,53 @@ failure at t=901 while heartbeating only to t=700, so it was testing an empty po
 dead trainer - and it passed because the shield was blocking the hibernation that should have
 happened. A test whose setup contradicts its docstring will keep passing through the fix that
 proves it wrong.
+
+## Wire + Wi-Fi (2026-09-23)
+
+### cargo run from the repo root builds somewhere else
+
+`worker/.cargo/config.toml` sends the target directory to the data partition, and cargo finds that
+file by walking up from the **current directory**, not from `--manifest-path`. So `cargo build
+--manifest-path worker/Cargo.toml` from the repo root builds into `worker/target/`, and anything
+that runs `$DATA/dscp/target/debug/dscp-worker` runs the previous build. It cost one harness run
+reading a VRAM cap the binary had never heard of. Build from `worker/`.
+
+### uvicorn's `::` is IPv6 only
+
+asyncio sets `IPV6_V6ONLY` on an IPv6 server socket, so `uvicorn --host ::` refuses every IPv4
+client, and `0.0.0.0` refuses the link-local address a cabled worker reaches the orchestrator by.
+`scripts/ops/orchestrator.py` builds one dual-stack socket itself for either spelling and hands
+uvicorn the descriptor. `daemon/main.py`, the old daemon, still binds `0.0.0.0` only.
+
+### A boundary between two trainer versions does not connect
+
+The data-plane handshake is mutual since D28: the listener answers the dialler's proof with its
+own. A new dialler against an old listener waits 20 s for an answer that never comes, then tries
+its next candidate, then gives up. `deploy.sh` moving the trainer with the binary is what keeps both
+ends in step - the same rule as the frame header.
+
+### An IPv6 link-local address is nothing without the dialler's zone
+
+`fe80::1` is on every wire at once. The orchestrator never sends a zone, because a zone is an
+interface index on the machine that owns it; the dialling supervisor adds its own, one candidate per
+local wired port, and the handshake picks the right one. Python and Rust both want the **numeric**
+index: Windows' friendly names do not resolve with `if_nametoindex`.
+
+### A new `fe80::` address cannot be connected from for about a second
+
+Duplicate address detection holds it as `tentative`. `netns_pair.py` waits for the flag to clear
+before starting anything; a real cable plugged in under a running worker is covered by the dialler's
+retry loop.
+
+### A veth pair is not a cable, to the classifier
+
+`netdev` reports a veth as Ethernet but not physical, so `netif` drops it with the Docker bridges it
+usually belongs to. The harness names its veths with `DSCP_WIRED_IFACES`, which is also the answer
+for a real adapter the heuristic gets wrong.
+
+### A multi-group job with no dataset never synced
+
+`--groups` and `--group-id` were passed to the trainer only inside the dataset block, so a job
+using the smoke corpus handed `--sync-every` to a trainer that believed it was alone. Two groups
+trained side by side and nothing said so. Found by `netns_pair.py --scenario sync`; both are now
+always passed.

@@ -3,7 +3,7 @@
 Start here. Every document in this project, what it answers, and the order it makes sense in.
 
 One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
-the other document is stale and should be fixed. Twenty-seven decisions are locked there, each with
+the other document is stale and should be fixed. Twenty-nine decisions are locked there, each with
 what it rejected and why.
 
 ## Read this first, depending on what you need
@@ -18,6 +18,7 @@ what it rejected and why.
 | Know if this is even possible | [`research/FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) |
 | Know what size model this pool can actually train | [`research/SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) |
 | Know what a cable would change | [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md) |
+| Connect machines with a cable, or see how wire + Wi-Fi works | [`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) |
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
 | Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md), [`reference/INCIDENTS.md`](reference/INCIDENTS.md) |
 | Work on training internals | [`design/PIPELINE.md`](design/PIPELINE.md), [`spikes/SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md), [`spikes/SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) |
@@ -35,10 +36,11 @@ graph TD
     FEAS["research/FEASIBILITY<br/>what is physically possible"]
     PRIOR["research/PRIOR_ART<br/>what others solved"]
     RES["research/RESEARCH_FINDINGS<br/>engines, topology math"]
-    DEC["DECISIONS<br/>27 locked, the authority"]
+    DEC["DECISIONS<br/>29 locked, the authority"]
     ARCH["design/ARCHITECTURE<br/>the specification"]
     MODEL["design/MODEL_SUPPORT"]
     NET["design/NETWORKING"]
+    HYB["design/HYBRID_NETWORK<br/>wire + Wi-Fi"]
     DIST["design/DISTRIBUTION_STRATEGY"]
     PIPE["design/PIPELINE<br/>1F1B, microbatching"]
     ORCH["design/ORCHESTRATOR<br/>heartbeats, jobs"]
@@ -59,6 +61,7 @@ graph TD
     DEC --> ARCH
     ARCH --> MODEL
     ARCH --> NET
+    NET --> HYB
     ARCH --> DIST
     ARCH --> PIPE
     ARCH --> ORCH
@@ -83,9 +86,9 @@ revision.** That is the point of running them before building.
 
 | Document | Answers |
 |---|---|
-| [`DECISIONS.md`](DECISIONS.md) | The 27 locked decisions, what each rejected, and which spike revised it |
+| [`DECISIONS.md`](DECISIONS.md) | The 29 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
-| [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware; plus Sprint J, wired islands, proposed and gated on O11 |
+| [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware; plus Sprint J, wire + Wi-Fi, built and awaiting O11 on hardware |
 | [`AUDIT.md`](AUDIT.md) | **History, not status.** The 2026-08-26 gap audit and how each gap was closed; what is open now is in the roadmap |
 
 ### `design/` - what we are building
@@ -96,6 +99,7 @@ revision.** That is the point of running them before building.
 | [`ARCHITECTURE.md`](design/ARCHITECTURE.md) | The specification: topology, job lifecycle, failure, privacy |
 | [`MODEL_SUPPORT.md`](design/MODEL_SUPPORT.md) | Which architectures we split, and why the rest stay single-node |
 | [`NETWORKING.md`](design/NETWORKING.md) | QUIC against TCP, AP isolation, how peers reach each other |
+| [`HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) | Wire + Wi-Fi (D28): every interface advertised, the cable dialled first with zero configuration, link probes, wired islands, the heavy path to the orchestrator, inference across stages, and what was verified |
 | [`DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md) | Packaging, signing, one-click install, honest installer size |
 | [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |
 | [`ORCHESTRATOR.md`](design/ORCHESTRATOR.md) | Worker heartbeats, phi-accrual health, job admission and planning |
@@ -145,11 +149,11 @@ Each spike was run before the thing it validates was built. Results are measurem
 | `daemon/` | the orchestrator: API, scheduler, model profiling, wire format |
 | `daemon/scheduler/` | topology solver, phi-accrual failure detection, job queue |
 | `daemon/pipeline/` | 1F1B scheduling |
-| `daemon/net/` | the data plane: framing and the duplex channel |
-| `daemon/models/` | config profiling and the stage boundary contract |
-| `worker/` | the Rust supervisor and its embedded Python trainer |
+| `daemon/net/` | the data plane: framing, the duplex channel, which of a peer's addresses to try (`endpoints.py`) and dialling them (`paths.py`) |
+| `daemon/models/` | config profiling, the stage boundary contract, the DiLoCo outer step, and generation across stages |
+| `worker/` | the Rust supervisor (interfaces and link probes in `netif.rs`, `probe.rs`) and its embedded Python trainer |
 | `scripts/spikes/` | the spike programs, each producing one of the results above |
-| `scripts/ops/` | provisioning, node setup, release, and the experiment runners (`o1_momentum.py`, `bench_sync.py`) |
+| `scripts/ops/` | provisioning, node setup, release, the experiment runners (`o1_momentum.py`, `bench_sync.py`), and `netns_pair.py`, two machines and a cable on one laptop |
 | `tests/` | unit and integration; no GPU required |
 | `dashboard/` | the web UI |
 

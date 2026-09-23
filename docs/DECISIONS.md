@@ -889,6 +889,46 @@ does.
 
 ---
 
+## D28. Wire + Wi-Fi: a link is a list of paths, and the cable goes first
+
+**Decided 2026-09-23.** Every machine advertises every interface that can carry the data plane, labelled `wired`, `wireless`, `tunnel` or `other`.
+A stage that dials is handed all of its peer's addresses in order: the path a probe measured, then the cable, then the address that routes to the orchestrator, then the rest.
+Wi-Fi keeps the control plane - registration, heartbeats, assignments, progress - and the cable carries what is heavy: pipeline activations, outer-sync shards and checkpoints.
+
+**Why.** A worker used to report one address, the one its kernel picks to reach the orchestrator, which on a laptop is Wi-Fi.
+Two laptops joined by a cable therefore sent every activation through the air beside it.
+`research/WIRED_LINKS.md` measured what the cable is worth: pre-training at 1-2B moves from network-bound (18-49% of compute speed on Wi-Fi) to compute-bound (4x headroom on gigabit), and a switch gives every port its own full-duplex link where Wi-Fi shares one channel's airtime.
+
+**How it is built** (`design/HYBRID_NETWORK.md`):
+
+- **IPv6 link-local is the zero-configuration path.** Two machines on a bare cable, with no DHCP server, both get an `fe80::` address on Windows, macOS and Linux with nothing typed. The address is meaningless without the dialler's own interface index, so the orchestrator ships addresses without zones and the dialling supervisor adds its own.
+- **Tried in order, not raced.** A listener takes exactly one peer, so racing connections can leave the two ends disagreeing about which socket is the link. A cable answers in microseconds or not at all, so trying it first with a short deadline costs nothing when it is absent.
+- **Mutual handshake, and the listener survives strangers.** A link-local address on a switch can be answered by the wrong machine; that candidate now fails its handshake and is skipped. A connection that fails the handshake no longer ends the stage.
+- **Links are measured, not assumed.** An idle worker probes the peers the orchestrator says are due (never a busy one, never a pair measured in the last ten minutes), cable first, and reports throughput and which address carried it. The planner has consumed link measurements since Spike 1; this is the first thing that produces them.
+- **Groups form inside wired islands.** A machine with a cable to some group joins that group rather than the next in turn, and only when that arrangement cannot hold the model does capability balance win. A pool with no cable plans exactly as before.
+- **The orchestrator is found over the cable too.** With G > 1 the heavy traffic is a model per group per outer step, to the orchestrator and back. A worker that reaches the orchestrator through its own wired interface sends that traffic there, and falls back on the first transport error.
+
+**Rejected: multicast or broadcast discovery on the wire.** D8 rejected it on Wi-Fi because AP isolation blocks it. On a cable it would work, but the coordinator is already reachable and already knows everyone's addresses, so exchanging them there needs no extra firewall rule and no macOS Local Network prompt.
+**Rejected: moving the data plane into the Rust supervisor.** D4 says Rust owns what faces the network, and the trainer's data plane is Python. Measured: the Python channel moves 1 GB/s over loopback, including safetensors, CRC-32 and copies - 9x gigabit and 3.5x 2.5 GbE. It is not the bottleneck below USB4, and moving it would mean handing sockets across a process boundary on three operating systems. Revisit if a USB4 or 10 GbE link measures it as the limit.
+**Rejected: interface names from the operator as the mechanism.** `DSCP_WIRED_IFACES` exists for what a heuristic cannot know - a veth in a test, a USB adapter labelled oddly - but zero configuration is the default, not the exception.
+
+**Revisit if:** O11 on real hardware shows a cable path chosen but slower than the air (a misclassified interface), or a pool where link-local is filtered.
+
+---
+
+## D29. The outer step's arithmetic is native, not interpreted
+
+**Decided 2026-09-23. Amends D26**, which left the outer step as stdlib Python and named its own trigger for revisiting: "the closed window during an outer step exceeds what the dispatcher can allow".
+O2 met it. At 362M and two groups an outer step closed the orchestrator for 107.9 s, and 97% of that was an interpreted loop at about 290 ns a parameter - projected at 660 s for 1.7B and three groups, longer than the training it synchronises. No cable shortens arithmetic.
+
+**Decided:** the loops are numpy. Each operation runs in float64 and is stored to float32 at exactly the points the loop stored to `array('f')`, so the output is the same to the bit, and a job that started before the change resumes after it with its weights unmoved. A test keeps the loop verbatim as the reference.
+Measured with O2's own benchmark on node-a: **9.2 s at two groups and 22.0 s at four**, against 107.9 s and 178.5 s, at about 85 MB resident. What remains is reading float32 shards from disk.
+
+**Still not a second backend language.** numpy is a C library behind the same Python process, which is what D26 protects. A Rust extension would have bought the same arithmetic for a build step on every orchestrator.
+**Not yet:** peer-to-peer averaging among stage replicas, which would take the hub's network card out of the path too. It changes who holds the outer momentum and how D27's late merges work, so it waits on O1 and Sprint H.
+
+---
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.

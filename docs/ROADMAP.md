@@ -615,27 +615,25 @@ it would.
 
 ---
 
-#### Sprint J - wired islands
+#### Sprint J - wire + Wi-Fi
 
-*Not a v2.0 phase. Proposed 2026-09-23, and gated on O11.*
-Analysis: `research/WIRED_LINKS.md`.
+*Not a v2.0 phase. Proposed 2026-09-23 and gated on O11; built the same day at the user's direction, ahead of the hardware bench.*
+Decision: D28, and D29 for the outer step. Design and verification: `design/HYBRID_NETWORK.md`. Analysis: `research/WIRED_LINKS.md`.
 
 A cable gives each machine its own full-duplex port, where Wi-Fi shares one channel's airtime among every link.
 On the arithmetic, that moves pre-training at 1-2B from a network-bound pipeline (18-49% of compute speed) to a compute-bound one.
 It does not change what size of model the pool can train.
-None of the items below the measurement is built until O11 says the cable delivers.
 
-- [ ] **O11 first**: a 5-port switch, three Cat6 cables, iperf3 and `spike1_netcheck.py` over the cable, then the same pipeline job over Wi-Fi and over the cable.
-      An all-wired bench needs no code change: point every worker at the orchestrator's wired address, and give the wired interface no gateway.
-- [ ] **Workers measure their links.** A short TCP burst to each peer on the data port, reported to `POST /workers/link`.
-      The planner already orders stages by measured links, and nothing outside the tests has ever fed it.
-- [ ] **Workers advertise every interface.** One address per worker cannot serve a pool where some machines are wired and some are not.
-- [ ] **Groups form inside an island.** `_build_groups` fills groups by VRAM, so a group can straddle a cable and the air.
-      A pipeline must stay on one switch; only DiLoCo crosses between islands.
-      This would be proposed as D28 once O11 confirms it.
-- [ ] **The outer step's averaging leaves interpreted Python.** On a cable it is about 80% of a 1.7B outer step (660 s of 834 s at three groups), and longer than the 50 inner steps it synchronises.
-      Either numpy on the orchestrator, or ring averaging among each stage's replicas, which only pays off on a switch.
-      A decision against D26's no-tensor-library stance, so it is the user's.
+- [x] **Workers advertise every interface**, classified wired / wireless / tunnel / other, with IPv6 link-local as the zero-configuration path on a bare cable. Re-registered within one heartbeat when a cable comes or goes.
+- [x] **A link is a list of candidates, cable first**, dialled in order with a mutual handshake; the listener is dual-stack and survives strangers.
+- [x] **Workers measure their links** while idle, through a probe listener on 47599, and report which address carried it. The planner's link inputs are finally fed.
+- [x] **Groups form inside an island**, falling back to capability balance when an island cannot hold the model. D28.
+- [x] **The outer step's averaging leaves interpreted Python**: numpy, bit-identical, 107.9 s to 9.2 s at 362M and two groups. D29.
+- [x] **Outer-sync shards and checkpoints ride the cable** to an orchestrator on a cabled machine, falling back on the first transport error.
+- [x] **Inference across stages** (`mode: "generate"`), a KV cache per stage, answers in `progress.outputs`.
+- [x] **Accepted in software**: `scripts/ops/netns_pair.py`, two namespaced machines and a link-local-only cable on node-a's GPU. Pre-train, fine-tune and inference over the cable, fallback to the LAN when it is pulled, split inference identical to one process, outer sync over the cable to an orchestrator on A. Eleven checks, all pass.
+- [ ] **O11 on hardware**: two laptops, one cable, then a 5-port switch. iperf3 and `spike1_netcheck.py` over the cable, then the same pipeline job over Wi-Fi and over the cable. This is what gives the path its numbers.
+- [ ] **Windows and macOS workers.** The networking code is portable; there is no Windows or macOS build yet, and each needs its installer to handle the firewall (Windows) or run as a launchd daemon (macOS).
 
 ---
 

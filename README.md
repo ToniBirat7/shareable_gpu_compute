@@ -109,7 +109,7 @@ See [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
 
 ## Design decisions
 
-Twenty-seven decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
+Twenty-nine decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
 alternative rejected and why. The load-bearing ones:
 
 - **PyTorch** for training. llama.cpp cannot train - its backward pass is

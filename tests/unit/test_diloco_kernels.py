@@ -1,6 +1,6 @@
 """The vectorised outer step is the interpreted one, to the bit.
 
-D28 moved the DiLoCo arithmetic from a Python loop to numpy because the loop was
+D29 moved the DiLoCo arithmetic from a Python loop to numpy because the loop was
 97% of an outer step. The one thing that change must not do is move a single
 weight: a job that started before it resumes after it, and its global weights
 and momentum are carried across. So the loop is kept here, verbatim, as the
@@ -21,7 +21,7 @@ MU = 0.9
 
 
 def _ref_advance(theta, local, m, mu):
-    """The loop as it was before D28."""
+    """The loop as it was before D29."""
     updated = array("f", bytes(4 * len(theta)))
     squares = 0.0
     for i in range(len(theta)):

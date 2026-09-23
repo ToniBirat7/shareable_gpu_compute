@@ -431,6 +431,22 @@ forgotten on exactly the screens nobody tabs through.
 - `df` and `du` block behind the stall and are useless as a progress check. `stat -f <mount>`
   does not block.
 
+## Wire + Wi-Fi, found by the namespace harness (2026-09-23)
+`scripts/ops/netns_pair.py` builds two machines and a link-local-only cable out of rootless network
+namespaces on node-a, and runs the real orchestrator, workers and trainers. Its first runs found
+two defects that no unit test could, because each needed a real process on each side:
+
+- **A multi-group job with no dataset never synced.** `--groups` and `--group-id` reached the
+  trainer only inside the dataset block, so with the smoke corpus the trainer believed it was the
+  only group and `_sync_due` was always false, whatever `--sync-every` said. Two groups trained side
+  by side with no error anywhere. Both are now always passed (`worker/src/main.rs`).
+- **The orchestrator on `::` refused IPv4.** asyncio sets `IPV6_V6ONLY`, so a worker reaching it
+  over Wi-Fi got connection refused while one on the cable would have got in. The launcher now
+  builds one dual-stack socket.
+
+And one that cost a run and no code: cargo from the repo root ignores `worker/.cargo/config.toml`
+and builds into `worker/target/`, so the harness ran the previous binary (GOTCHAS, *Wire + Wi-Fi*).
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

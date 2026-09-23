@@ -15,9 +15,12 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | | |
 |---|---|
 | `POST /workers/register`, `/heartbeat`, `/link` | join the pool, stay in it, report a measured hop |
-| `GET /workers`, `DELETE /workers/{id}` | who is here, and evict |
+| `GET /workers`, `DELETE /workers/{id}` | who is here, every interface each advertised, and evict |
+| `GET /workers/{id}/probe-targets` | which peers an idle worker should measure its link to, with every address to try (D28) |
+| `GET /workers/links` | every measured link, which address and kind of path carried it, and the wired islands |
+| `GET /endpoints` | every address the orchestrator answers on, so a worker on a cable to it can send the heavy transfers there |
 | `GET /workers/{id}/assignment` | what this worker should run. Polled, never pushed (D9) |
-| `POST /jobs`, `GET /jobs`, `GET /jobs/{id}` | submit and inspect |
+| `POST /jobs`, `GET /jobs`, `GET /jobs/{id}` | submit and inspect; `mode: "generate"` serves prompts and returns text in `progress.outputs` |
 | `DELETE /jobs/{id}` | cancel; idempotent, and it settles what was earned |
 | `POST /jobs/{id}/progress` | a worker forwards what its trainer said |
 | `GET /jobs/{id}/credits`, `GET /credits`, `GET /credits/{node}` | D14 settlement, **in FLOPs** |
@@ -548,6 +551,12 @@ bumping that node's epoch.
 
 ### The data plane
 
+The handshake is **mutual** since D28: the listener answers with the same proof, so a dialler that
+reached the wrong machine on a shared wire skips that candidate instead of failing the stage, and a
+connection that fails the handshake is closed without ending the listener. Mixed trainer versions
+across a boundary therefore do not connect - `deploy.sh` moving the trainer with the binary is
+what keeps them in step.
+
 `srv.bind(("0.0.0.0", port))` with no check meant **whoever reached 47600 first was the upstream
 stage**. Now the dialler sends a handshake naming a token derived from the job and group both ends
 already have, and the listener refuses anything else before reading a single tensor.
@@ -567,3 +576,26 @@ observe the network can read it. No rate limiting or quota on `/api/v1`, so an e
 still monopolise the pool - the last row of the issue's table, and the one this does not close.
 Enrolment is a single shared secret, so a worker that leaves with it can rejoin until it is
 rotated.
+
+## Wire + Wi-Fi (D28)
+
+`POST /workers/register` takes `endpoints`: up to 16 of `{addr, kind, iface, mbps}`, where `kind`
+is `wired`, `wireless`, `tunnel` or `other` and `addr` carries **no zone** - a zone is an interface
+index on the machine that sent it and means nothing anywhere else. A malformed entry refuses the
+whole registration with 422, because a worker sending one has a bug. The reply adds `probe_token`,
+which the worker's probe listener checks and its prober presents.
+
+An assignment's `upstream` or `downstream` link adds `candidates`: the listening stage's addresses
+in the order to try them, each `{addr, port, kind, link_local}`. `dial` is still set, to the first
+candidate a worker without zones can use, for a worker too old to read the list.
+
+`POST /workers/link` takes optional `via_addr` and `via_kind`: which of `dst`'s addresses the
+measurement reached. The next assignment between that pair puts that address first.
+
+`POST /jobs` with `mode: "generate"` takes `prompts` (up to 256, each under 16,000 characters),
+`max_new_tokens` (1-4096) and `temperature` (0 is greedy). Prompts on any other mode are refused
+rather than ignored. Answers arrive in `progress.outputs`, one per prompt in prompt order, with
+`tokens`, `ttft_ms` and `tok_s`.
+
+`design/HYBRID_NETWORK.md` has the rest: how the list is ordered, how link-local zones are added,
+what the probes send.

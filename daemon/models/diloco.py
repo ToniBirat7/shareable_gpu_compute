@@ -57,7 +57,7 @@ For D21's other workload it was the bottleneck. A full-weight outer step is one
 pass per parameter per group, and O2 measured the interpreted loop at about
 290 ns a parameter: **97% of a 108 s outer step at 362M**, 2.9% bytes, and about
 660 s projected at 1.7B and three groups - longer than the training it
-synchronises, with every trainer waiting on it. No cable shortens that. D28
+synchronises, with every trainer waiting on it. No cable shortens that. D29
 records the reversal.
 
 The arithmetic is unchanged to the bit. Each operation is done in float64 and
