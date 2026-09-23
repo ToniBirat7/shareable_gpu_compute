@@ -37,10 +37,16 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 5. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
 6. **Sprint I**: per-group `sync_every` from measured speed, then bandwidth.
 
+**In parallel, as soon as a switch and three cables are in hand: O11**, the wired bench (2026-09-23, [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md)).
+It needs no code change and does not depend on O1.
+Its answer gates Sprint J: link probes, multi-address workers, groups formed inside a wired island, and taking the outer step's averaging out of interpreted Python.
+node-c is a VM, so wiring it needs whoever runs its host; node-b's owner has to configure its interface.
+
 Measured and unfixed, and worth doing whenever they block something:
 
 - **The planner over-estimates a full-weight stage by about 60%**, so at 360M batch 3 plans two groups and batch 4 plans one pipeline, and nothing says why.
-- **The orchestrator answers nothing else for the length of an outer step**, 108 s at 362M.
+- **The orchestrator answers nothing else for the length of an outer step**, 108 s at 362M, and every trainer waits for it.
+  It is an interpreted averaging loop, so a cable does not shorten it: about 660 s at 1.7B and three groups.
 - **A stage keeps exactly one checkpoint** (`put_adapter` replaces it), so a loss-spike rollback can only rewind when that one checkpoint happens to predate the spike.
 - **A resumed run overshoots its step target.**
 

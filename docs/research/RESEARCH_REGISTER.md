@@ -20,7 +20,7 @@ would unlock it**, which a decision record deliberately does not.
 |---|---|---|---|
 | L1 | How big a model can this pool train? | Pre-train 1-2B, LoRA at 7-40B. D21, from arithmetic in `SCALE_DIRECTION.md`: 30-40B pre-training is 285 years on three machines | the pool reaches hundreds of GPUs |
 | L2 | How do groups exchange work? | DiLoCo between data-parallel groups, activations only within a group. D6, validated by Spike 4 | a lower-communication method measures better on real data |
-| L3 | How deep may a pipeline be? | 4-6 stages per group, not 10. D6 revised by Spike 1: campus Wi-Fi is 67-213 Mbps, so a boundary hop stops hiding behind compute | a wired lab segment is measured and is genuinely 1 Gbps |
+| L3 | How deep may a pipeline be? | 4-6 stages per group, not 10. D6 revised by Spike 1: campus Wi-Fi is 67-213 Mbps, so a boundary hop stops hiding behind compute | a wired lab segment is measured and is genuinely 1 Gbps. O11 is that measurement |
 | L4 | How does a run grow? | By adding data-parallel groups at an outer-sync boundary, never by resharding a pipeline. D17 | see O7, which is exactly this |
 | L5 | How is a departure detected? | Phi-accrual, thresholds 3.0 and 8.0, recovery optimised over detection. D13 | never on speed grounds: D13's own argument is that detection is not the bottleneck |
 | L6 | What does a credit measure? | Verified work, `6 x params x tokens`. D14, calibrated by Spike 8 | a cheaper verification than recomputation is proven |
@@ -342,6 +342,33 @@ vanish where their vanishing costs least).
 
 **This is why Phase 0 is instrumentation and comes first.** Nothing after it can be evaluated
 without it.
+
+### O11. What does a wired segment deliver, and what does it change end to end?
+
+Opened 2026-09-23.
+Analysis: `research/WIRED_LINKS.md`.
+
+**Blocks:** Sprint J, and it is the evidence L3 names for re-opening pipeline depth.
+
+**What we know.** All of it is arithmetic; nothing has been measured over a cable.
+The compute-to-network ratio at a boundary works out to `18 l h B / F` for pre-training over a full-duplex link, and half that over Wi-Fi.
+On that ratio, a 3-stage pre-training pipeline at 1.7B runs at 18-49% of compute speed on the measured Wi-Fi, and has about 4x headroom on 1 GbE.
+QLoRA at 32B is roughly even on Wi-Fi and has 19x headroom on 1 GbE.
+The outer step does not follow the cable: at 1.7B and three groups it is about 660 s of averaging loop, against 174 s of bytes on 1 GbE.
+
+**The experiment.** Three steps, cheapest first. Step 1 needs a 5-port switch and three cables.
+
+1. **The link.** Measure node-a to another machine through the switch: iperf3 each way, both ways at once (`--bidir`), and 10 minutes sustained.
+   Then run `scripts/spike1_netcheck.py` over the cable, so the numbers compare with Spike 1 line for line.
+2. **The pipeline.** Run the same pipeline job twice, once over Wi-Fi and once over the cable, at the same topology.
+   Record seconds per step, and GPU busy time per stage.
+   A 2-stage 362M pre-train fits the pool today.
+3. **The outer step.** Run `scripts/ops/bench_sync.py` across two machines over the cable instead of on one, to confirm that the loop and not the bytes is what is left.
+
+**It is answered when** step 2 shows a measured speedup, or none, against the ratio's prediction.
+The ratio says a 2-stage 362M pre-train should gain several times over, because on Wi-Fi it is network-bound.
+If it does not gain, something the arithmetic leaves out is binding: the bubble, the CPU-side framing, or the trainer itself.
+That is worth knowing before Sprint J builds anything.
 
 ---
 

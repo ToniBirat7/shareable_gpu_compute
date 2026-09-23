@@ -17,6 +17,7 @@ what it rejected and why.
 | Change anything | [`DECISIONS.md`](DECISIONS.md), then the design doc for the area |
 | Know if this is even possible | [`research/FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) |
 | Know what size model this pool can actually train | [`research/SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) |
+| Know what a cable would change | [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md) |
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
 | Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md), [`reference/INCIDENTS.md`](reference/INCIDENTS.md) |
 | Work on training internals | [`design/PIPELINE.md`](design/PIPELINE.md), [`spikes/SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md), [`spikes/SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) |
@@ -84,7 +85,7 @@ revision.** That is the point of running them before building.
 |---|---|
 | [`DECISIONS.md`](DECISIONS.md) | The 27 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
-| [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware |
+| [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware; plus Sprint J, wired islands, proposed and gated on O11 |
 | [`AUDIT.md`](AUDIT.md) | **History, not status.** The 2026-08-26 gap audit and how each gap was closed; what is open now is in the roadmap |
 
 ### `design/` - what we are building
@@ -109,6 +110,7 @@ revision.** That is the point of running them before building.
 | [`PRIOR_ART.md`](research/PRIOR_ART.md) | What to take from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
 | [`SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) | Why D21 sizes the two workloads where it does: the memory, compute, churn and data-plane arithmetic behind pre-training at 1-2B and LoRA at 7-40B |
 | [`EXTERNAL_REVIEW_2026-09-07.md`](research/EXTERNAL_REVIEW_2026-09-07.md) | An outside architecture review of the same churn requirement, adjudicated claim by claim against our own measurements |
+| [`WIRED_LINKS.md`](research/WIRED_LINKS.md) | What connecting machines by cable changes and what it does not: node-a's actual ports, the compute-to-network ratio per workload, why the outer step barely moves, and the wired-island architecture |
 | [`RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) | Which research questions are locked and what would unlock them, which are open and what experiment settles each |
 
 ### `spikes/` - what we actually measured

@@ -615,6 +615,30 @@ it would.
 
 ---
 
+#### Sprint J - wired islands
+
+*Not a v2.0 phase. Proposed 2026-09-23, and gated on O11.*
+Analysis: `research/WIRED_LINKS.md`.
+
+A cable gives each machine its own full-duplex port, where Wi-Fi shares one channel's airtime among every link.
+On the arithmetic, that moves pre-training at 1-2B from a network-bound pipeline (18-49% of compute speed) to a compute-bound one.
+It does not change what size of model the pool can train.
+None of the items below the measurement is built until O11 says the cable delivers.
+
+- [ ] **O11 first**: a 5-port switch, three Cat6 cables, iperf3 and `spike1_netcheck.py` over the cable, then the same pipeline job over Wi-Fi and over the cable.
+      An all-wired bench needs no code change: point every worker at the orchestrator's wired address, and give the wired interface no gateway.
+- [ ] **Workers measure their links.** A short TCP burst to each peer on the data port, reported to `POST /workers/link`.
+      The planner already orders stages by measured links, and nothing outside the tests has ever fed it.
+- [ ] **Workers advertise every interface.** One address per worker cannot serve a pool where some machines are wired and some are not.
+- [ ] **Groups form inside an island.** `_build_groups` fills groups by VRAM, so a group can straddle a cable and the air.
+      A pipeline must stay on one switch; only DiLoCo crosses between islands.
+      This would be proposed as D28 once O11 confirms it.
+- [ ] **The outer step's averaging leaves interpreted Python.** On a cable it is about 80% of a 1.7B outer step (660 s of 834 s at three groups), and longer than the 50 inner steps it synchronises.
+      Either numpy on the orchestrator, or ring averaging among each stage's replicas, which only pays off on a switch.
+      A decision against D26's no-tensor-library stance, so it is the user's.
+
+---
+
 ### Deliberately not in this milestone
 
 Each was proposed, considered, and deferred with a reason. Recorded so they are not re-proposed.
