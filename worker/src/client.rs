@@ -1003,6 +1003,25 @@ impl Client {
         Ok(())
     }
 
+    /// A code the owner types into a browser to follow this machine on the web
+    /// dashboard. Returns the code and how many seconds it lives.
+    pub fn pairing_code(&self, device_id: &str) -> Result<(String, u64), String> {
+        #[derive(serde::Deserialize)]
+        struct Minted {
+            code: String,
+            expires_in: u64,
+        }
+        let resp = self
+            .authed(self.http.post(self.url(&format!("/devices/{device_id}/pair"))))
+            .send()
+            .map_err(|e| format!("cannot reach the orchestrator: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("the orchestrator refused a pairing code ({})", resp.status()));
+        }
+        let m: Minted = resp.json().map_err(|e| format!("bad pairing answer: {e}"))?;
+        Ok((m.code, m.expires_in))
+    }
+
     /// "I am going." The message that was missing (D23).
     ///
     /// Until this existed the only departure signal was D18's `yielded: true`,
@@ -1409,7 +1428,21 @@ impl Client {
                     error!("  re-register failed: {e}");
                 }
             }
-            match self.heartbeat(guard.verdict().as_ref()) {
+            let result = self.heartbeat(guard.verdict().as_ref());
+            // "Unregistered" is an answer: the orchestrator was reached, and
+            // registering again is the next line, not an outage.
+            let reached = match &result {
+                Ok(()) => true,
+                Err(e) => e == "unregistered",
+            };
+            crate::status::update(|s| {
+                s.connected = reached;
+                if reached {
+                    s.last_contact = crate::status::now();
+                }
+                s.interfaces = now.clone();
+            });
+            match result {
                 Ok(()) => {}
                 Err(e) if e == "unregistered" => {
                     warn!("  orchestrator forgot us; registering again");

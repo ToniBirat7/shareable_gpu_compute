@@ -28,6 +28,7 @@ mod client;
 mod guard;
 mod identity;
 mod release;
+mod status;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1251,6 +1252,13 @@ fn agent() -> Result<(), String> {
         let speed = if e.mbps > 0 { format!(" {} Mb/s", e.mbps) } else { String::new() };
         println!("  interface        : {:<8} {} ({}){speed}", e.kind, e.addr, e.iface);
     }
+    let mut published = status::Status::new(&node_id, &base, tier);
+    published.gpu_name = facts.gpu_name.clone();
+    published.vram_total_gb = facts.vram_total_gb;
+    published.vram_free_gb = facts.vram_free_gb;
+    published.interfaces = netif::endpoints();
+    status::start(&home(), published);
+    println!("  status           : {}", status::file(&home()).display());
 
     watch_for_shutdown();
     let mut c = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
@@ -1264,6 +1272,7 @@ fn agent() -> Result<(), String> {
     // everything downstream behaves exactly as it did. A worker that refused to
     // start because it could not enrol would be a worker that stops a running
     // fleet on upgrade, which is the opposite of what device identity is for.
+    let mut device_id = String::new();
     match identity::Identity::load_or_create(&home()) {
         Ok(me) => {
             // Resume first, enrol second. A machine that has been here before
@@ -1273,7 +1282,10 @@ fn agent() -> Result<(), String> {
             // fallback, and on first run it is the only path.
             let signer = |msg: &[u8]| me.sign_hex(msg);
             match c.resume_device(&me.device_id, signer) {
-                Ok(_) => println!("  device           : {} (resumed)", me.device_id),
+                Ok(_) => {
+                    println!("  device           : {} (resumed)", me.device_id);
+                    device_id = me.device_id.clone();
+                }
                 Err(_) => {
                     let hw = identity::probe_hardware(facts.gpu_uuid.clone());
                     let print = identity::fingerprint(&hw);
@@ -1283,11 +1295,14 @@ fn agent() -> Result<(), String> {
                         facts.gpu_name.clone(),
                         (facts.vram_total_gb * 1000.0) as u64,
                     ) {
-                        Ok(got) => println!(
-                            "  device           : {} ({})",
-                            got.device_id,
-                            if got.new { "enrolled" } else { "known" },
-                        ),
+                        Ok(got) => {
+                            println!(
+                                "  device           : {} ({})",
+                                got.device_id,
+                                if got.new { "enrolled" } else { "known" },
+                            );
+                            device_id = got.device_id.clone();
+                        }
                         Err(why) => println!("  device           : not enrolled ({why})"),
                     }
                 }
@@ -1296,8 +1311,13 @@ fn agent() -> Result<(), String> {
         Err(why) => println!("  device           : no key ({why})"),
     }
 
+    status::update(|s| s.device_id = device_id.clone());
     c.register()?;
     println!("  registered");
+    status::update(|s| {
+        s.connected = true;
+        s.last_contact = status::now();
+    });
     // Always on while the worker is: a peer probes whenever *it* is idle, which
     // is not a moment this machine chooses.
     match probe::serve(PROBE_PORT, node_id.clone()) {
@@ -1311,7 +1331,10 @@ fn agent() -> Result<(), String> {
     // D18's guards (#35). Started before the first assignment poll, so a
     // machine that is already on battery or already running a game never takes
     // a job it would have to abandon four seconds later.
-    let guards = Arc::new(guard::Guard::from_env(tier));
+    // The owner's pause is one more guard signal (D31), so it stops a trainer,
+    // tells the orchestrator and shows on the dashboard exactly as a battery
+    // yield does.
+    let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
     let _beat = c.spawn_heartbeat(Arc::clone(&guards));
     println!("  heartbeating every {}s", client::HEARTBEAT_INTERVAL.as_secs());
     if guards.enabled() {
@@ -1335,6 +1358,10 @@ fn agent() -> Result<(), String> {
                 } else {
                     println!("  guard released: back in the pool");
                 }
+                status::update(|s| {
+                    s.yielded = v.yielded;
+                    s.yield_reason = v.reason.clone();
+                });
                 if let Err(e) = announcer.heartbeat(Some(v)) {
                     warn!("  could not report the yield: {e}");
                 }
@@ -1344,6 +1371,8 @@ fn agent() -> Result<(), String> {
     } else {
         println!("  guards           : off (DSCP_GUARD=0)");
     }
+    let requests = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+    thread::spawn(move || answer_requests(&requests, &device_id));
 
     loop {
         // Asked to stop. Say so before going, because the alternative is the
@@ -1353,6 +1382,7 @@ fn agent() -> Result<(), String> {
         // this machine just stopped hands control back.
         if shutting_down() {
             println!("\n  shutting down; telling the orchestrator");
+            status::update(|s| s.stopped = true);
             match poller.detach("shutdown") {
                 Ok(()) => println!("  detached"),
                 // Not an error worth exiting differently for. The pool finds
@@ -1388,7 +1418,20 @@ fn agent() -> Result<(), String> {
                 // worker on the same machine reads our own start-up as foreign
                 // GPU load and steps aside from a job it is half way into.
                 guards.commit();
+                status::update(|s| {
+                    s.job = Some(status::Job {
+                        job_id: a.job_id.clone(),
+                        model: a.model_name.clone(),
+                        mode: a.mode.clone(),
+                        group: a.group_id,
+                        stage: a.stage_index,
+                        total_stages: a.total_stages,
+                        layers: [a.layer_start, a.layer_end],
+                        started_at: status::now(),
+                    })
+                });
                 let outcome = launch_trainer(&a, &base, &node_id, tier, Some(&guards));
+                status::update(|s| s.job = None);
                 guards.uncommit();
                 match outcome {
                     Ok(()) => println!("\n  {job} finished; waiting for the next"),
@@ -1452,6 +1495,77 @@ fn agent() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_secs(5));
     }
+}
+
+/// How often the agent looks for a request from the desktop app.
+const REQUEST_POLL: Duration = Duration::from_secs(1);
+
+/// Answer what the desktop app asks through files in `DSCP_HOME` (D31).
+///
+/// Its own thread, because the main loop is inside `launch_trainer` for the
+/// whole of a job, and "connect this browser" must work while the machine is
+/// busy - that is exactly when somebody wants to watch it.
+fn answer_requests(c: &client::Client, device_id: &str) {
+    let request = status::pair_request(&home());
+    loop {
+        thread::sleep(REQUEST_POLL);
+        if !request.exists() {
+            continue;
+        }
+        let _ = std::fs::remove_file(&request);
+        let got = if device_id.is_empty() {
+            Err("this machine has no device identity yet, so it cannot be paired".to_string())
+        } else {
+            c.pairing_code(device_id)
+        };
+        match got {
+            Ok((code, ttl)) => {
+                println!("  pairing code {code} minted for the desktop app");
+                status::update(|s| {
+                    s.pairing = Some(status::Pairing { code, expires_at: status::now() + ttl });
+                    s.problem.clear();
+                });
+            }
+            Err(e) => {
+                warn!("  pairing: {e}");
+                status::update(|s| {
+                    s.pairing = None;
+                    s.problem = e;
+                });
+            }
+        }
+    }
+}
+
+/// `dscp-worker pause` / `resume`: the owner's say, as the guard reads it.
+fn set_paused(paused: bool) -> Result<(), String> {
+    let file = status::pause_file(&home());
+    if paused {
+        std::fs::write(&file, b"").map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        println!("sharing paused; a running job stops within a few seconds");
+    } else {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot remove {}: {e}", file.display())),
+        }
+        println!("sharing resumed");
+    }
+    Ok(())
+}
+
+/// `dscp-worker status`: what the running agent last published.
+fn show_status() -> Result<(), String> {
+    let path = status::file(&home());
+    let body = std::fs::read_to_string(&path)
+        .map_err(|_| format!("no agent has run here ({} does not exist)", path.display()))?;
+    println!("{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("{e}"))?;
+    let age = status::now().saturating_sub(v["updated_at"].as_u64().unwrap_or(0));
+    if v["state"] != "stopped" && age > 2 * client::HEARTBEAT_INTERVAL.as_secs() + 15 {
+        println!("\n(last written {age}s ago; the agent is probably not running)");
+    }
+    Ok(())
 }
 
 /// Measure the link to every peer the orchestrator says is due, and report each.
@@ -2309,12 +2423,15 @@ fn main() {
         "provision" => provision(),
         "run" => run(),
         "agent" => agent(),
+        "pause" => set_paused(true),
+        "resume" => set_paused(false),
+        "status" => show_status(),
         // `upgrade v0.2.0` pins a version; with no argument it takes the latest.
         // Either way the signature decides whether it is applied.
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp-worker <doctor|identity|net|provision|run|agent|upgrade [version]>"
+                "usage: dscp-worker <doctor|identity|net|provision|run|agent|pause|resume|status|upgrade [version]>"
             );
             std::process::exit(2);
         }

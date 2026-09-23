@@ -1,0 +1,247 @@
+//! What this agent is doing, published as a file for the desktop app (D31).
+//!
+//! `$DSCP_HOME/status.json`, rewritten whole on every change and at every
+//! heartbeat. A file rather than a local port, on purpose:
+//!
+//! - **no listener**, so nothing new for a firewall to prompt about and nothing
+//!   another local user can connect to - the file's permissions are the whole
+//!   access model, and they are the same ones that already guard the device key
+//!   beside it;
+//! - **nothing running when nobody looks**: the desktop app reads it while its
+//!   window is open and the tray polls it every few seconds, and the agent pays
+//!   one small write per change;
+//! - the same on Linux, macOS and Windows, where a Unix socket, a named pipe and
+//!   a loopback port would be three code paths.
+//!
+//! The two things the desktop asks of the agent go the same way, as files the
+//! agent watches: `paused` (the guard's `Signal::Paused` reads it) and
+//! `pair.request` (answered with a code in `pairing`, because only the agent
+//! holds the worker token that minting one needs).
+//!
+//! Written atomically - a temporary file, then a rename - so a reader never sees
+//! half a document.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+
+use crate::netif;
+
+/// Bumped when a field changes meaning. A reader that sees a newer schema shows
+/// what it understands and says the worker is newer than it is.
+pub const SCHEMA: u32 = 1;
+
+pub fn file(home: &Path) -> PathBuf {
+    home.join("status.json")
+}
+
+pub fn pause_file(home: &Path) -> PathBuf {
+    home.join("paused")
+}
+
+pub fn pair_request(home: &Path) -> PathBuf {
+    home.join("pair.request")
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Job {
+    pub job_id: String,
+    pub model: String,
+    pub mode: String,
+    pub group: u32,
+    pub stage: u32,
+    pub total_stages: u32,
+    pub layers: [u32; 2],
+    pub started_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Pairing {
+    pub code: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub schema: u32,
+    pub version: &'static str,
+    pub pid: u32,
+    pub started_at: u64,
+    pub updated_at: u64,
+    pub node_id: String,
+    pub device_id: String,
+    pub orchestrator: String,
+    pub tier: u8,
+    /// `starting`, `idle`, `training`, `paused`, `yielded`, `offline` or
+    /// `stopped`. Derived from the fields below by `settle`, never set directly,
+    /// so it cannot disagree with them.
+    pub state: &'static str,
+    pub connected: bool,
+    pub last_contact: u64,
+    pub yielded: bool,
+    pub yield_reason: String,
+    pub stopped: bool,
+    pub job: Option<Job>,
+    pub gpu_name: String,
+    pub vram_total_gb: f64,
+    pub vram_free_gb: f64,
+    pub interfaces: Vec<netif::Endpoint>,
+    pub pairing: Option<Pairing>,
+    /// The last thing that went wrong that the owner could act on, such as a
+    /// pairing request the orchestrator refused. Empty when there is none.
+    pub problem: String,
+}
+
+impl Status {
+    pub fn new(node_id: &str, orchestrator: &str, tier: u8) -> Self {
+        let t = now();
+        Self {
+            schema: SCHEMA,
+            version: env!("CARGO_PKG_VERSION"),
+            pid: std::process::id(),
+            started_at: t,
+            updated_at: t,
+            node_id: node_id.to_string(),
+            device_id: String::new(),
+            orchestrator: orchestrator.to_string(),
+            tier,
+            state: "starting",
+            connected: false,
+            last_contact: 0,
+            yielded: false,
+            yield_reason: String::new(),
+            stopped: false,
+            job: None,
+            gpu_name: String::new(),
+            vram_total_gb: 0.0,
+            vram_free_gb: 0.0,
+            interfaces: Vec::new(),
+            pairing: None,
+            problem: String::new(),
+        }
+    }
+
+    fn settle(&mut self) {
+        self.state = if self.stopped {
+            "stopped"
+        } else if self.yielded && self.yield_reason.split(',').any(|r| r == "paused") {
+            "paused"
+        } else if self.yielded {
+            "yielded"
+        } else if self.job.is_some() {
+            "training"
+        } else if self.connected {
+            "idle"
+        } else if self.last_contact == 0 {
+            "starting"
+        } else {
+            "offline"
+        };
+    }
+}
+
+static CURRENT: Mutex<Option<(PathBuf, Status)>> = Mutex::new(None);
+
+/// Start publishing to `home`. Until this is called, `update` does nothing, so
+/// the one-shot subcommands never write a status for an agent that is not
+/// running.
+pub fn start(home: &Path, status: Status) {
+    if let Ok(mut slot) = CURRENT.lock() {
+        *slot = Some((file(home), status));
+    }
+    update(|_| {});
+}
+
+/// Change the published status and write it.
+///
+/// A failed write is ignored: the status is a window onto the agent for a
+/// person, and a full disk must not become a failed job.
+pub fn update(change: impl FnOnce(&mut Status)) {
+    let Ok(mut slot) = CURRENT.lock() else { return };
+    let Some((path, status)) = slot.as_mut() else { return };
+    change(status);
+    status.updated_at = now();
+    status.settle();
+    let _ = write(path, status);
+}
+
+fn write(path: &Path, status: &Status) -> std::io::Result<()> {
+    let body = serde_json::to_vec_pretty(status).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, body)?;
+    // Replaces the old file in one step on every platform std supports,
+    // Windows included (MoveFileEx with REPLACE_EXISTING).
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> Status {
+        let mut s = Status::new("lab0", "http://o:8000", 2);
+        s.connected = true;
+        s.last_contact = 1;
+        s
+    }
+
+    #[test]
+    fn the_state_is_derived_so_it_cannot_disagree_with_the_facts() {
+        let mut s = Status::new("lab0", "http://o:8000", 2);
+        s.settle();
+        assert_eq!(s.state, "starting");
+
+        let mut s = base();
+        s.settle();
+        assert_eq!(s.state, "idle");
+
+        s.job = Some(Job {
+            job_id: "j".into(), model: "m".into(), mode: "lora".into(), group: 0,
+            stage: 0, total_stages: 2, layers: [0, 16], started_at: 1,
+        });
+        s.settle();
+        assert_eq!(s.state, "training");
+
+        // A yield outranks the job it interrupts, and the owner's pause is
+        // named as such even when a sensor fired alongside it.
+        s.yielded = true;
+        s.yield_reason = "battery".into();
+        s.settle();
+        assert_eq!(s.state, "yielded");
+        s.yield_reason = "paused,battery".into();
+        s.settle();
+        assert_eq!(s.state, "paused");
+
+        let mut s = base();
+        s.connected = false;
+        s.settle();
+        assert_eq!(s.state, "offline");
+        s.stopped = true;
+        s.settle();
+        assert_eq!(s.state, "stopped");
+    }
+
+    #[test]
+    fn a_reader_sees_a_whole_document_or_the_previous_one() {
+        let dir = std::env::temp_dir().join(format!("dscp-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = file(&dir);
+        let mut s = base();
+        s.settle();
+        write(&path, &s).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(v["schema"], SCHEMA);
+        assert_eq!(v["state"], "idle");
+        assert_eq!(v["node_id"], "lab0");
+        // No temporary file is left behind to be mistaken for state.
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("status.json")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

@@ -110,6 +110,9 @@ const DEFAULT_GPU_PCT: f64 = 75.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
+    /// The person at the machine said so (D31): `dscp-worker pause`, or the
+    /// desktop app's switch. Not a sensor, so it is neither debounced nor held.
+    Paused,
     Battery,
     Thermal,
     Fullscreen,
@@ -122,6 +125,7 @@ impl Signal {
     /// differently from one that died.
     pub fn label(self) -> &'static str {
         match self {
+            Signal::Paused => "paused",
             Signal::Battery => "battery",
             Signal::Thermal => "thermal",
             Signal::Fullscreen => "fullscreen",
@@ -149,6 +153,10 @@ pub struct Config {
     pub foreign_gpu: bool,
     pub temp_c: f64,
     pub gpu_pct: f64,
+    /// A file whose existence means the owner has paused sharing. Checked
+    /// whether or not the sensor guards are on: `DSCP_GUARD=0` turns off this
+    /// machine's opinions about batteries and games, not its owner's say.
+    pub pause_file: Option<std::path::PathBuf>,
 }
 
 impl Default for Config {
@@ -161,6 +169,7 @@ impl Default for Config {
             foreign_gpu: true,
             temp_c: DEFAULT_TEMP_C,
             gpu_pct: DEFAULT_GPU_PCT,
+            pause_file: None,
         }
     }
 }
@@ -199,6 +208,7 @@ impl Config {
             foreign_gpu: flag("DSCP_GUARD_GPU", true),
             temp_c: num("DSCP_GUARD_TEMP_C", DEFAULT_TEMP_C),
             gpu_pct: num("DSCP_GUARD_GPU_PCT", DEFAULT_GPU_PCT),
+            pause_file: None,
         }
     }
 }
@@ -257,8 +267,16 @@ impl Guard {
         Self::new(Config::from_env(tier))
     }
 
+    /// Honour an owner's pause, signalled by `file` existing.
+    pub fn with_pause_file(mut self, file: std::path::PathBuf) -> Self {
+        self.cfg.pause_file = Some(file);
+        self
+    }
+
+    /// Whether anything can make this machine yield: a sensor guard, or its
+    /// owner.
     pub fn enabled(&self) -> bool {
-        self.cfg.enabled
+        self.cfg.enabled || self.cfg.pause_file.is_some()
     }
 
     /// Which guards are actually live, for the banner an operator reads.
@@ -268,6 +286,12 @@ impl Guard {
     /// a broken guard.
     pub fn active(&self) -> Vec<&'static str> {
         let mut on = Vec::new();
+        if self.cfg.pause_file.is_some() {
+            on.push("owner pause");
+        }
+        if !self.cfg.enabled {
+            return on;
+        }
         if self.cfg.battery {
             on.push("battery");
         }
@@ -290,7 +314,7 @@ impl Guard {
     /// "not yielded", because a machine with the guards disabled has no opinion
     /// to report.
     pub fn verdict(&self) -> Option<Verdict> {
-        if !self.cfg.enabled {
+        if !self.enabled() {
             return None;
         }
         let s = self.state.lock().ok()?;
@@ -298,7 +322,7 @@ impl Guard {
     }
 
     pub fn yielded(&self) -> bool {
-        self.cfg.enabled && self.state.lock().map(|s| s.yielded).unwrap_or(false)
+        self.enabled() && self.state.lock().map(|s| s.yielded).unwrap_or(false)
     }
 
     /// Register the trainer that is now running on this machine.
@@ -348,6 +372,12 @@ impl Guard {
     /// Which guards are firing right now, before any debouncing.
     fn sample(&self) -> Vec<Signal> {
         let mut hit = Vec::new();
+        if self.cfg.pause_file.as_ref().is_some_and(|f| f.exists()) {
+            hit.push(Signal::Paused);
+        }
+        if !self.cfg.enabled {
+            return hit;
+        }
         if self.cfg.battery && on_battery().unwrap_or(false) {
             hit.push(Signal::Battery);
         }
@@ -390,7 +420,10 @@ impl Guard {
         if hit.is_empty() {
             s.firing = 0;
             let since = *s.clear_since.get_or_insert(now);
-            if s.yielded && now.duration_since(since) >= RELEASE_HOLD {
+            // The hold is there because sensors flap. An owner who pressed
+            // resume meant it, and a minute of "still paused" reads as broken.
+            let owner_only = s.reason == Signal::Paused.label();
+            if s.yielded && (owner_only || now.duration_since(since) >= RELEASE_HOLD) {
                 s.yielded = false;
                 s.reason.clear();
                 return Some(Verdict { yielded: false, reason: String::new() });
@@ -399,7 +432,7 @@ impl Guard {
         }
         s.clear_since = None;
         s.firing = s.firing.saturating_add(1);
-        if s.firing < FIRE_SAMPLES {
+        if s.firing < FIRE_SAMPLES && !hit.contains(&Signal::Paused) {
             return None;
         }
         let reason = hit.iter().map(|g| g.label()).collect::<Vec<_>>().join(",");
@@ -713,6 +746,46 @@ mod tests {
             assert!(Config::from_env(tier).thermal);
             assert!(Config::from_env(tier).foreign_gpu);
         }
+    }
+
+    fn paused_guard(dir: &std::path::Path) -> (Guard, std::path::PathBuf) {
+        let file = dir.join("paused");
+        let cfg = Config { enabled: false, ..Config::default() };
+        (Guard::new(cfg).with_pause_file(file.clone()), file)
+    }
+
+    #[test]
+    fn an_owner_pause_yields_at_once_and_resumes_at_once() {
+        let dir = std::env::temp_dir().join(format!("dscp-pause-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Sensor guards off: the owner's say does not depend on them.
+        let (g, file) = paused_guard(&dir);
+        assert!(g.enabled());
+        assert_eq!(g.active(), vec!["owner pause"]);
+        let t = Instant::now();
+        assert_eq!(g.step(&g.sample(), t), None);
+
+        std::fs::write(&file, b"").unwrap();
+        // One sample, not FIRE_SAMPLES: a sensor is debounced, a person is not.
+        let v = g.step(&g.sample(), t).expect("the first sample fires");
+        assert_eq!(v, Verdict { yielded: true, reason: "paused".into() });
+        assert!(g.yielded());
+
+        std::fs::remove_file(&file).unwrap();
+        // And no RELEASE_HOLD on the way back.
+        let v = g.step(&g.sample(), t + Duration::from_millis(1)).expect("released");
+        assert!(!v.yielded);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_pause_that_overlapped_a_sensor_keeps_the_sensor_hold() {
+        let (g, _) = paused_guard(&std::env::temp_dir());
+        let t = Instant::now();
+        g.step(&[Signal::Paused, Signal::Battery], t).expect("fires");
+        // Everything clear, but the battery was part of it: that one flaps.
+        assert_eq!(g.step(&[], t + Duration::from_secs(1)), None);
+        assert!(g.step(&[], t + RELEASE_HOLD + Duration::from_secs(1)).is_some());
     }
 
     #[test]
