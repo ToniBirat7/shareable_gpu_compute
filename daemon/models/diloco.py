@@ -47,22 +47,29 @@ is therefore correct for any split, and needs no change to the planner and no
 constraint on which machines may share a job. Heterogeneous groups are the point
 of D16's anchoring, not an edge case.
 
-## No torch, and no numpy either
+## numpy, and why it now has to be
 
-The orchestrator has neither, for the reason `adapter.py` gives: the half of the
-system that only moves bytes should not need a tensor library. So the arithmetic
-here is stdlib.
+This was stdlib, for the reason `adapter.py` gives: the half of the system that
+only moves bytes should not need a tensor library. For a rank-8 adapter that was
+right - single-digit milliseconds against minutes of training.
 
-That is cheaper than it sounds. **bfloat16 is the top 16 bits of float32** - not
-a related format, the same bits truncated - so widening is a byte interleave and
-`array('f')` does the sums at C speed. Narrowing back rounds to nearest even,
+For D21's other workload it was the bottleneck. A full-weight outer step is one
+pass per parameter per group, and O2 measured the interpreted loop at about
+290 ns a parameter: **97% of a 108 s outer step at 362M**, 2.9% bytes, and about
+660 s projected at 1.7B and three groups - longer than the training it
+synchronises, with every trainer waiting on it. No cable shortens that. D28
+records the reversal.
+
+The arithmetic is unchanged to the bit. Each operation is done in float64 and
+stored to float32 at exactly the points the loop stored to an `array('f')`,
+because that loop did Python (double) arithmetic on float32 storage. Keeping the
+rounding identical is what lets a job that started before this change resume
+after it without its weights moving, and it is what the equivalence test checks.
+
+**bfloat16 is the top 16 bits of float32** - not a related format, the same bits
+truncated - so widening is a shift. Narrowing back rounds to nearest even,
 because truncating instead biases every value toward zero and does it *every*
 outer step, which is a slow drift in one direction rather than noise.
-
-A rank-8 adapter for an 8B model is about 1.86 MB, so an outer step is single
-digit milliseconds of arithmetic against minutes of training. Nothing here needs
-to be fast; it needs to be right, and to be readable by someone checking whether
-it is.
 """
 
 from __future__ import annotations
@@ -73,6 +80,8 @@ import struct
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
 
 from daemon.models.adapter import AdapterError, Tensor, read, write
 from daemon.models.merger import read_header
@@ -134,65 +143,69 @@ class SyncError(AdapterError):
     """The groups cannot be averaged into one set of weights."""
 
 
-# ───────────────────────── float bytes, without numpy ─────────────────────────
+# ───────────────────────── float bytes ─────────────────────────
 
 
-def to_floats(data: bytes, dtype: str) -> array[float]:
-    """Tensor bytes as an `array('f')`, whatever precision they arrived in."""
+def _wide(data: bytes, dtype: str) -> np.ndarray:
+    """Tensor bytes as a writable float32 array, whatever precision they arrived in."""
     if dtype == "F32":
         if len(data) % 4:
             raise SyncError(f"{len(data)} bytes is not a whole number of float32")
-        out = array("f")
-        out.frombytes(data)
-        return out
+        return np.frombuffer(data, dtype="<f4").astype(np.float32)
     if dtype == "BF16":
         if len(data) % 2:
             raise SyncError(f"{len(data)} bytes is not a whole number of bfloat16")
         # bf16 is float32 with the low 16 bits of mantissa dropped, so widening
-        # is placing each pair of bytes in the high half of a float32 and
-        # leaving the low half zero. Little-endian: the high half is bytes 2-3.
-        wide = bytearray(len(data) * 2)
-        wide[2::4] = data[0::2]
-        wide[3::4] = data[1::2]
-        out = array("f")
-        out.frombytes(bytes(wide))
-        return out
+        # is placing each half-word in the high half of a word.
+        return (np.frombuffer(data, dtype="<u2").astype(np.uint32) << 16).view(np.float32)
     raise SyncError(f"cannot average {dtype}; expected one of {', '.join(SUPPORTED_DTYPES)}")
+
+
+def _narrow(values: np.ndarray, dtype: str) -> bytes:
+    """The inverse, rounding to nearest even on the way down to bfloat16."""
+    if dtype == "F32":
+        return np.ascontiguousarray(values, dtype="<f4").tobytes()
+    if dtype != "BF16":
+        raise SyncError(f"cannot write {dtype}")
+    bits = np.ascontiguousarray(values, dtype=np.float32).view(np.uint32)
+    # Round to nearest, ties to even, on the 16 bits being discarded. The cheap
+    # alternative is truncation, which always moves a value toward zero - a
+    # bias, applied at every outer step, in the same direction each time. Over
+    # hundreds of syncs that is drift, not noise. uint32 addition wraps, which
+    # is the `& 0xFFFFFFFF` the scalar version needed.
+    rounded = bits + np.uint32(0x7FFF) + ((bits >> 16) & np.uint32(1))
+    # Inf or NaN: the exponent is already saturated, and rounding the mantissa
+    # could turn an Inf into a NaN.
+    special = (bits & np.uint32(0x7FFF0000)) == np.uint32(0x7F800000)
+    return np.where(special, bits >> 16, rounded >> 16).astype("<u2").tobytes()
+
+
+def to_floats(data: bytes, dtype: str) -> array[float]:
+    """Tensor bytes as an `array('f')`, whatever precision they arrived in."""
+    out = array("f")
+    out.frombytes(_wide(data, dtype).tobytes())
+    return out
 
 
 def from_floats(values: array[float], dtype: str) -> bytes:
     """The inverse, rounding to nearest even on the way down to bfloat16."""
-    if dtype == "F32":
-        return values.tobytes()
-    if dtype != "BF16":
-        raise SyncError(f"cannot write {dtype}")
-
-    raw = values.tobytes()
-    words = array("I")
-    words.frombytes(raw)
-    out = array("H")
-    for bits in words:
-        # Round to nearest, ties to even, on the 16 bits being discarded. The
-        # cheap alternative is truncation, which always moves a value toward
-        # zero - a bias, applied at every outer step, in the same direction
-        # each time. Over hundreds of syncs that is drift, not noise.
-        if (bits & 0x7FFF0000) == 0x7F800000:
-            # Inf or NaN: the exponent is already saturated, and rounding the
-            # mantissa here could turn an Inf into a NaN.
-            out.append((bits >> 16) & 0xFFFF)
-            continue
-        rounded = (bits + 0x7FFF + ((bits >> 16) & 1)) & 0xFFFFFFFF
-        out.append((rounded >> 16) & 0xFFFF)
-    return out.tobytes()
+    return _narrow(np.frombuffer(values, dtype=np.float32), dtype)
 
 
-def _finite(values: array[float]) -> bool:
+def _finite(values: np.ndarray) -> bool:
     """Is every value a real number? One NaN from one group poisons the average
     for every group, at every future step, because the outer weights are fed
     back in. Worth one pass to refuse."""
-    # NaN is the only value that is not equal to itself; the comparisons catch
-    # the infinities.
-    return all(v == v and v != float("inf") and v != float("-inf") for v in values)
+    return bool(np.isfinite(values).all())
+
+
+def _accumulate(total: np.ndarray, part: np.ndarray) -> np.ndarray:
+    """`total + part`, rounded to float32 the way `total[i] += v` did."""
+    return (total.astype(np.float64) + part.astype(np.float64)).astype(np.float32)
+
+
+def _mean(total: np.ndarray, n: int) -> np.ndarray:
+    return (total.astype(np.float64) / n).astype(np.float32)
 
 
 # ───────────────────────────── the outer step ─────────────────────────────
@@ -267,7 +280,7 @@ def average(shards: dict[int, list[bytes]]) -> dict[str, Tensor]:
     n = len(groups)
     for name in sorted(names):
         first = per_group[groups[0]][name]
-        total = to_floats(first.data, first.dtype)
+        total = _wide(first.data, first.dtype)
         for g in groups[1:]:
             t = per_group[g][name]
             if t.dtype != first.dtype or t.shape != first.shape:
@@ -275,22 +288,18 @@ def average(shards: dict[int, list[bytes]]) -> dict[str, Tensor]:
                     f"{name}: group {g} has {t.dtype}{list(t.shape)} but group "
                     f"{groups[0]} has {first.dtype}{list(first.shape)}"
                 )
-            other = to_floats(t.data, t.dtype)
-            for i, v in enumerate(other):
-                total[i] += v
-        for i in range(len(total)):
-            total[i] /= n
+            total = _accumulate(total, _wide(t.data, t.dtype))
         out[name] = Tensor(
             name=name, dtype=first.dtype, shape=first.shape,
-            data=from_floats(total, first.dtype),
+            data=_narrow(_mean(total, n), first.dtype),
         )
     return out
 
 
 def _advance(
-    theta: array[float], local: array[float], m: array[float],
+    theta: np.ndarray, local: np.ndarray, m: np.ndarray,
     mu: float | None = None,
-) -> tuple[array[float], float]:
+) -> tuple[np.ndarray, float]:
     """One Nesterov outer step over a run of values. Mutates `m` in place.
 
     Extracted so the streaming path and the in-memory one share it exactly.
@@ -308,15 +317,15 @@ def _advance(
     """
     if mu is None:
         mu = OUTER_MOMENTUM
-    updated = array("f", bytes(4 * len(theta)))
-    squares = 0.0
-    for i in range(len(theta)):
-        pseudo = theta[i] - local[i]
-        squares += pseudo * pseudo
-        mi = mu * m[i] + pseudo
-        m[i] = mi
-        updated[i] = theta[i] - (OUTER_NESTEROV * mi + OUTER_GRADIENT * pseudo)
-    return updated, squares
+    # Float64 throughout, stored to float32 where the loop stored to `array('f')`
+    # - `m` and `updated` - and not before: `updated` uses the double `mi`, not
+    # the rounded `m`, exactly as the loop did.
+    t = theta.astype(np.float64)
+    pseudo = t - local.astype(np.float64)
+    mi = mu * m.astype(np.float64) + pseudo
+    m[:] = mi.astype(np.float32)
+    updated = (t - (OUTER_NESTEROV * mi + OUTER_GRADIENT * pseudo)).astype(np.float32)
+    return updated, float(np.dot(pseudo, pseudo))
 
 
 def outer_step(
@@ -346,8 +355,8 @@ def outer_step(
     count = 0
 
     for name in sorted(outer):
-        theta = to_floats(outer[name].data, outer[name].dtype)
-        local = to_floats(mean[name].data, mean[name].dtype)
+        theta = _wide(outer[name].data, outer[name].dtype)
+        local = _wide(mean[name].data, mean[name].dtype)
         prior = momentum.get(name)
         # Copied, never updated in place. Two callers depend on this being a
         # pure function: a step that raises part-way through must not leave the
@@ -355,9 +364,9 @@ def outer_step(
         # momentum to compare against the new one would otherwise be holding the
         # same object under two names.
         if prior is None or len(prior) != len(theta):
-            m = array("f", bytes(4 * len(theta)))
+            m = np.zeros(len(theta), dtype=np.float32)
         else:
-            m = array("f", prior)
+            m = np.frombuffer(prior, dtype=np.float32).copy()
 
         updated, sq = _advance(theta, local, m, mu)
         squares += sq
@@ -368,10 +377,12 @@ def outer_step(
                 f"{name}: the outer step produced a non-finite value. One group "
                 "diverged, and applying this would spread that to every group."
             )
-        new_momentum[name] = m
+        kept = array("f")
+        kept.frombytes(m.tobytes())
+        new_momentum[name] = kept
         new_outer[name] = Tensor(
             name=name, dtype=outer[name].dtype, shape=outer[name].shape,
-            data=from_floats(updated, outer[name].dtype),
+            data=_narrow(updated, outer[name].dtype),
         )
 
     drift = (squares / count) ** 0.5 if count else 0.0
@@ -461,7 +472,7 @@ def _index_shards(paths: list[Path]) -> dict[str, _Where]:
     return out
 
 
-def _read_chunk(where: _Where, start: int, n: int) -> array[float]:
+def _read_chunk(where: _Where, start: int, n: int) -> np.ndarray:
     """`n` values of one parameter, from `start`, widened to float32."""
     width = _WIDTH[where.dtype]
     with where.path.open("rb") as fh:
@@ -469,7 +480,7 @@ def _read_chunk(where: _Where, start: int, n: int) -> array[float]:
         raw = fh.read(n * width)
     if len(raw) != n * width:
         raise SyncError(f"{where.path.name} is truncated reading {where.begin}")
-    return to_floats(raw, where.dtype)
+    return _wide(raw, where.dtype)
 
 
 def apply_to(
@@ -554,20 +565,17 @@ def apply_to(
             for start in range(0, w.count, CHUNK_ELEMS):
                 n = min(CHUNK_ELEMS, w.count - start)
                 theta = _read_chunk(w, start, n)
-                local = array("f", bytes(4 * n))
+                local = np.zeros(n, dtype=np.float32)
                 for idx in groups.values():
-                    part = _read_chunk(idx[name], start, n)
-                    for i in range(n):
-                        local[i] += part[i]
-                for i in range(n):
-                    local[i] /= len(groups)
+                    local = _accumulate(local, _read_chunk(idx[name], start, n))
+                local = _mean(local, len(groups))
                 # A momentum buffer whose length disagrees is one from a
                 # different model; starting it at zero is what `outer_step`
                 # does and is right for a parameter that has just appeared.
                 m = (
                     _read_momentum_chunk(momentum_path, have, start, n)
                     if have is not None and have[1] == w.count
-                    else array("f", bytes(4 * n))
+                    else np.zeros(n, dtype=np.float32)
                 )
                 updated, sq = _advance(theta, local, m, mu)
                 squares += sq
@@ -578,8 +586,8 @@ def apply_to(
                         "group diverged, and applying this would spread that to "
                         "every group."
                     )
-                wf.write(from_floats(updated, w.dtype))
-                mf.write(m.tobytes())
+                wf.write(_narrow(updated, w.dtype))
+                mf.write(m.astype("<f4").tobytes())
     w_tmp.replace(out_weights)
     m_tmp.replace(out_momentum)
     return len(names), (squares / count) ** 0.5 if count else 0.0
@@ -631,14 +639,10 @@ def seed_to(shards: dict[int, list[Path]], out: Path) -> int:
             w = first[name]
             for start in range(0, w.count, CHUNK_ELEMS):
                 n = min(CHUNK_ELEMS, w.count - start)
-                acc = array("f", bytes(4 * n))
+                acc = np.zeros(n, dtype=np.float32)
                 for idx in groups.values():
-                    part = _read_chunk(idx[name], start, n)
-                    for i in range(n):
-                        acc[i] += part[i]
-                for i in range(n):
-                    acc[i] /= len(groups)
-                fh.write(from_floats(acc, w.dtype))
+                    acc = _accumulate(acc, _read_chunk(idx[name], start, n))
+                fh.write(_narrow(_mean(acc, len(groups)), w.dtype))
     tmp.replace(out)
     return len(names)
 
@@ -724,16 +728,14 @@ def _momentum_index(path: Path) -> dict[str, tuple[int, int]]:
 
 def _read_momentum_chunk(
     path: Path | None, where: tuple[int, int], start: int, n: int
-) -> array[float]:
+) -> np.ndarray:
     assert path is not None
     with path.open("rb") as fh:
         fh.seek(where[0] + 4 * start)
         raw = fh.read(4 * n)
     if len(raw) != 4 * n:
         raise SyncError("stored momentum is truncated")
-    buf = array("f")
-    buf.frombytes(raw)
-    return buf
+    return np.frombuffer(raw, dtype="<f4").astype(np.float32)
 
 
 def seed(shards: dict[int, list[bytes]]) -> bytes:
