@@ -58,11 +58,17 @@ def test_the_docs_tree_is_present():
 
 
 def test_every_document_is_listed_in_the_index():
-    """A document nobody can find is a document nobody maintains."""
+    """A document nobody can find is a document nobody maintains.
+
+    **By path, never by bare filename.** Accepting `p.name` let a second
+    `GOTCHAS.md` sit unlisted in `docs/` for a week, because the index already
+    said `reference/GOTCHAS.md` and the name matched. Two documents with one
+    name is exactly the case this has to catch.
+    """
     index = INDEX.read_text()
     missing = [
         str(p.relative_to(DOCS)) for p in all_docs()
-        if str(p.relative_to(DOCS)) not in index and p.name not in index
+        if f"]({p.relative_to(DOCS)})" not in index
     ]
     assert not missing, (
         f"not listed in docs/README.md: {missing}\n"

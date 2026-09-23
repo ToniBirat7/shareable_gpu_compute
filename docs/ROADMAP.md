@@ -71,15 +71,15 @@ built.
 
 | phase | what it delivers | state |
 |---|---|---|
-| 0 | Instrumentation: sessions, per-group throughput, the real duty cycle | not started |
-| 1 | Grow a running job: admit a group at an outer-sync boundary (D17) | **done** (Sprint C) |
-| 2 | Survive an empty pool: `DRAINING`, `HIBERNATING`, and clocks that stop | not started |
-| 3 | Shrink without restarting: a departure excuses a group, it does not re-plan the job | not started |
-| 4 | Per-group `sync_every` from measured speed | not started |
-| 5 | Checkpoints that are complete and describe themselves | not started |
-| 6 | Staleness-corrected late merges | **blocked on O1** |
-| 7 | The participant service: identity, sessions, history, the portal | not started |
-| 8 | Bandwidth: int8 pseudo-gradients, morning rehydration | not started |
+| 0 | Instrumentation: sessions, per-group throughput, the real duty cycle | **partly done** (Sprint B): sessions and a measured duty cycle; per-group throughput deferred to Phase 4 |
+| 1 | Grow a running job: admit a group at an outer-sync boundary (D17) | **done** (Sprint C, accepted 2026-09-08) |
+| 2 | Survive an empty pool: `DRAINING`, `HIBERNATING`, and clocks that stop | **done** (Sprints A and B, accepted 2026-09-07) |
+| 3 | Shrink without restarting: a departure excuses a group, it does not re-plan the job | **done** (Sprint D, accepted 2026-09-08) |
+| 4 | Per-group `sync_every` from measured speed | not started (Sprint I) |
+| 5 | Checkpoints that are complete and describe themselves | **done** (Sprint E, accepted 2026-09-08) |
+| 6 | Staleness-corrected late merges | **blocked on O1**, which is half measured (Sprint H) |
+| 7 | The participant service: identity, sessions, history, the portal | **built** (Sprints F and G), not yet accepted on hardware |
+| 8 | Bandwidth: int8 pseudo-gradients, morning rehydration | not started; O2 found int8 would not shorten the outer step (Sprint I) |
 
 ### The order they are actually built in
 
@@ -565,9 +565,12 @@ proves its key at `/devices/resume`.
       that the thing is broken every evening.
 - [ ] Accessibility to the same bar as the rest: both palettes contrast-checked, keyboard complete,
       no meaning carried by colour alone, readable at 320 px.
-      **Partly done and honestly so**: 320 px has no horizontal scroll, both palettes were looked
-      at in a browser, and every state chip carries a word as well as a colour. A measured contrast
-      audit and a keyboard pass are not done.
+      **Nearly done.** 320 px has no horizontal scroll, and every state chip carries a word as well
+      as a colour. The contrast audit is measured now, not eyeballed: `scripts/ops/contrast.py`
+      parses both themes and computes WCAG ratios for the pairs the components render, found 17
+      failures, and runs in `verify.sh`. The focus ring is on every interactive element rather than
+      opt-in, and a skip link passes the rail. What is left is walking every page with a keyboard
+      in a real browser, which has not been done.
 
 **What looking at it in a browser found that types could not**: an install command truncated
 mid-URL inside a scroller, a placeholder that read as a filled-in value, "Last seen 0h ago" for the
@@ -582,10 +585,14 @@ it would.
 *Phase 6, and it is gated.*
 
 - [ ] **O1 first**: outer momentum at `mu in {0, 0.5, 0.9}` on the real 362M FineWeb-Edu run.
+      **Half measured.** Run at 135M instead, because two groups of 362M do not fit one card. The
+      `mu = 0` run is comparable and recorded; `mu = 0.5` and `0.9` remain, about an hour of GPU.
       D6 measured 0.9 worse than plain averaging **on one synthetic, data-limited problem** and set
       the default to 0. The entire staleness design is a function of the outer momentum vector, and
       at `mu = 0` the cosine test is undefined rather than merely uninformative.
-- [ ] **O2**: what an outer step costs at ten groups, simulated against the real endpoint.
+- [x] **O2**: what an outer step costs at ten groups, simulated against the real endpoint.
+      **Answered 2026-09-09**: 107.9 s at 362M and two groups, ~344 s extrapolated to ten, memory
+      flat. The averaging loop is 97% of it and bytes are 2.9%.
 - [ ] Then, and only then: the hard staleness cutoff, the damping, and the direction test - built
       against whatever O1 says the momentum is worth.
 - [ ] Inner-moment policy on re-seed (O4), scoped to re-seeding and never to an ordinary sync.
@@ -600,6 +607,9 @@ it would.
       slowest machine's pace.
 - [ ] int8 pseudo-gradients on the existing streaming path. Not a nicety: the adapter is 200 MB at
       `r=16` all-linear on a 32B base, and this campus measures 9.8-26.6 MB/s.
+      **O2 changes the reason, not the item.** On the orchestrator's side the outer step is 97%
+      interpreted averaging and 2.9% bytes, so int8 would not shorten it; what int8 still buys is
+      the upload over campus Wi-Fi, which O2 did not measure because it ran on one machine.
 - [ ] Morning rehydration (O9): measure Tier 1 seeding over plain HTTP range requests before
       building anything that looks like a swarm.
 

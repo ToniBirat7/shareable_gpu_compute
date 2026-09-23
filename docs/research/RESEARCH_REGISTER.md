@@ -101,6 +101,28 @@ whether it is comparable: the outer steps that closed, the excused groups, the
 per-group restarts. **A held-out loss without those is a number that looks like
 a measurement**, and this register would have carried one.
 
+### Third attempt, 2026-09-09: `mu = 0` is measured and comparable
+
+The rerun found a fourth defect before it could finish.
+The corpus loader's scan guard - how far a batch may read past held-out windows to fill itself - was sized on the lease width, which D25 made one outer-sync interval long, so it floored to four windows.
+A group died the first time four held-out windows fell together, then restarted from random init because a trainer that exits without an `error` event leaves nothing for recovery to act on.
+Both are fixed in v0.7.0.
+
+The run after that is the first one this experiment can use:
+
+| `mu` | held-out, group 0 | held-out, group 1 | outer steps | excused | restarts | wall |
+|---|---|---|---|---|---|---|
+| 0.0 | 6.5079 | 6.5264 | 9 | none | 0 | 1791 s |
+
+SmolLM2-135M from random init, two groups on one RTX 3060, `sync_every 50`, `warmup_steps 50`, `microbatches 4`, 500 steps, FineWeb-Edu.
+Raw record in [`o1-results.json`](o1-results.json).
+
+**The two groups differ by 0.0186 inside one run.**
+Same code, schedule and corpus, disjoint spans: that is the noise floor, and a momentum effect smaller than it is not an effect.
+
+**Still open**: `mu = 0.5` and `mu = 0.9`, about an hour of GPU together.
+`o1_momentum.py --mu 0.5 0.9` keeps the recorded `mu = 0` run and adds to it.
+
 ### O2. What does an outer step cost at ten groups?
 
 **Blocks:** every claim about the pool scaling past three machines.

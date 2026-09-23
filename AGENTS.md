@@ -10,11 +10,13 @@ Two files describing one project is how that happens, so there is only one now.
 
 Before changing anything:
 
-1. [`docs/DECISIONS.md`](docs/DECISIONS.md) is the authority. Nineteen decisions are locked
+1. [`docs/DECISIONS.md`](docs/DECISIONS.md) is the authority. Twenty-seven decisions are locked
    there with what each rejected. If anything contradicts it, the other thing is stale.
 2. [`docs/README.md`](docs/README.md) maps every document and says which to read for which
    question.
-3. [`CLAUDE.md`](CLAUDE.md) has the commands, the gotchas, and what is known to be stale.
+3. [`CLAUDE.md`](CLAUDE.md) has the commands and the evergreen gotchas;
+   [`docs/reference/INCIDENTS.md`](docs/reference/INCIDENTS.md) has the dated ones and what is
+   known to be stale.
 
 Run the suite with `./scripts/ops/test.sh`. A bare `docker compose run` omits mounts the tests
 need and reports a false green.

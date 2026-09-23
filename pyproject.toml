@@ -88,8 +88,12 @@ ignore_missing_imports = true
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+# By message, not by class. `starlette.testclient.StarletteDeprecationWarning`
+# exists in some starlette releases and not in the locked 1.0.0, and pytest
+# imports a named category at startup - so naming it made the suite refuse to
+# start on the very versions `uv.lock` ships.
 filterwarnings = [
-    "ignore::starlette.testclient.StarletteDeprecationWarning",
+    "ignore:Using .httpx. with .starlette.testclient.",
     "ignore::DeprecationWarning:GPUtil",
 ]
 

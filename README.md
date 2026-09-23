@@ -59,26 +59,33 @@ stage moved exactly twice the bytes of either end, because it has two boundaries
 one, and the credits settled 1:1:2 against a 9:9:18 layer split. Write-up in
 [`docs/spikes/GOLDEN_RUN.md`](docs/spikes/GOLDEN_RUN.md).
 
-**Done:** the Rust supervisor (a 4.4 MB static binary, with `provision`, `doctor` and `agent`),
-the embedded Python trainer, the orchestrator (admission, planning, dispatch, progress, credits,
-SQLite persistence, phi-accrual failure detection and checkpoint-and-replace recovery), adapter
-export and merge, a Next.js dashboard, and 1084 tests.
+**It pre-trains from scratch, too (D21).**
+SmolLM2-360M from random initialisation on 127M tokens of FineWeb-Edu, as two data-parallel groups on two machines with DiLoCo outer sync, finished with `restarts: 0` and held-out losses of 5.9159 and 5.9203 - within 0.0044 of each other across disjoint slices of the corpus.
+
+**Built:**
+
+- **The worker**: a signed, static 4.7 MB Rust binary (`provision`, `doctor`, `identity`, `agent`, `run`, `upgrade`) supervising an embedded Python trainer.
+  Released as v0.7.0 with an Ed25519-signed checksum file that both the installer and `upgrade` verify.
+- **Both D21 workloads**: LoRA over a frozen base, and full-weight pre-training from random init with `adamw8bit`, block recompute (gradient checkpointing), a warmup-stable-decay schedule, loss-spike rollback, and resumable optimiser and RNG state.
+- **The orchestrator**: admission and G x P planning, DiLoCo outer sync streamed to disk so the coordinator never holds a whole model, corpus leases so a group's data does not depend on how many groups exist, and phi-accrual failure detection.
+- **Elastic membership**: a group can join a running job at an outer-sync boundary, a departing machine excuses its group instead of restarting the job, and an emptied pool hibernates the job rather than failing it.
+- **Checkpoints that outlive their topology**: a run checkpointed as three groups of one stage resumes as two groups of two stages.
+- **Device identity**: each machine holds its own Ed25519 key and proves it, with pairing codes for a student's browser.
+- **A dashboard**: the operator console, and a participant portal (`/join`, `/me`) with measured colour contrast.
+- **1,961 Python tests and 51 Rust tests**, run locally by `./scripts/ops/verify.sh`.
 
 **Not done, and worth knowing before you rely on it:**
 
-- **LoRA only.** The base is frozen by design (D2). No full fine-tuning, no pre-training.
-- **No gradient checkpointing**, so a large micro-batch costs a lot of activation memory and the
-  planner will correctly refuse it.
-- **No authentication anywhere.** Bind the orchestrator to loopback unless the network is trusted.
-- **Recovery restarts a job with a replacement** rather than re-stitching the pipeline live.
-- **Llama-family architectures only.** Anything with a non-uniform block list needs work.
-- **Data loading is a placeholder.** `fixed_batches` synthesises tokens; there is no dataset
-  pipeline, so a loss curve today is a correctness signal and not a learning one.
-- ~~**DiLoCo between data-parallel groups is specified and not built.**~~ Built (#31). Groups
-  average their adapters every 20 steps through the orchestrator. Measured on a data-limited
-  synthetic problem: one group 0.0929 held-out, two unsynced 0.3154, two synced 0.0876, four
-  synced 0.0703. The paper's outer momentum of 0.9 measured worse than plain averaging and the
-  default is 0 - see D6.
+- **Staleness-corrected late merges** are designed and not built.
+  They wait on experiment O1 - whether outer momentum helps on real text - because the design scores a late contribution against the momentum vector, and at the default momentum of zero that vector does not exist.
+  See [`docs/research/RESEARCH_REGISTER.md`](docs/research/RESEARCH_REGISTER.md).
+- **The outer step is slow.** Averaging two groups at 362M takes 108 s in an interpreted loop, and the orchestrator answers nothing else meanwhile.
+  Bytes are 2.9% of that, so compressing pseudo-gradients would not help.
+- **The largest from-scratch run is 362M.** D21's 1-2B target has not been attempted.
+- **Authentication exists and is off by default.** Set an enrolment secret and an operator token, or bind the orchestrator to loopback.
+  Device identity has not yet been accepted on hardware.
+- **Linux x86_64 and Nvidia only.** No Windows or macOS build, and no Tier 2 tray client yet.
+- **The planner over-estimates a full-weight stage's memory by about 60%**, so it sometimes plans a deeper pipeline than the pool needs.
 
 Honest timeline to the full goal (~100 devices, one-click install), solo and part-time:
 **12-18+ months.**
@@ -102,14 +109,15 @@ See [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
 
 ## Design decisions
 
-Nineteen decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
+Twenty-seven decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
 alternative rejected and why. The load-bearing ones:
 
 - **PyTorch** for training. llama.cpp cannot train - its backward pass is
   [broken on every modern architecture](https://github.com/ggml-org/llama.cpp/issues/18805).
 - **Rust supervisor + embedded Python runtime.** Rust owns the network, OS integration, and
   parsing of untrusted tensors from other people's machines. Python owns only the training step.
-- **LoRA/QLoRA first.** ~19 GB across ~4 devices instead of 416 GB for full fine-tuning.
+- **Two workloads, sized by arithmetic (D21).** Pre-training from scratch at 1-2B, and LoRA/QLoRA
+  at 7-40B. Pre-training 30-40B is 285 years on three of these machines, so it is not offered.
 - **Nvidia first**, Apple Silicon in v2.
 - **Never one deep pipeline.** 100 stages is 49.7% bubble and 1.7 GB of in-flight activations per
   stage. Hybrid groups instead.
@@ -121,25 +129,9 @@ alternative rejected and why. The load-bearing ones:
 
 ## Documentation
 
-| File | Purpose |
-|---|---|
-| [`docs/design/REQUIREMENTS.md`](docs/design/REQUIREMENTS.md) | What we are building, for whom, on whose hardware |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | The 20 locked decisions and what each rejected |
-| [`docs/design/ARCHITECTURE.md`](docs/design/ARCHITECTURE.md) | Technical specification |
-| [`docs/research/RESEARCH_FINDINGS.md`](docs/research/RESEARCH_FINDINGS.md) | Engine survey, topology math, training-from-scratch bounds |
-| [`docs/design/MODEL_SUPPORT.md`](docs/design/MODEL_SUPPORT.md) | Which architectures we split, and why the rest run single-node |
-| [`docs/spikes/SPIKE1_RUNBOOK.md`](docs/spikes/SPIKE1_RUNBOOK.md) | Spike 1: network reality check, how to run it and read it |
-| [`docs/spikes/SPIKE1_RESULTS.md`](docs/spikes/SPIKE1_RESULTS.md) | Spike 1 measured results and what they changed |
-| [`docs/spikes/SPIKE2_RESULTS.md`](docs/spikes/SPIKE2_RESULTS.md) | Spike 2/2b: boundary autograd proven bit-exact |
-| [`docs/spikes/SPIKE3_RESULTS.md`](docs/spikes/SPIKE3_RESULTS.md) | Spike 3: Rust supervisor + embedded PyTorch runtime |
-| [`docs/spikes/SPIKE4_RESULTS.md`](docs/spikes/SPIKE4_RESULTS.md) | Spike 4: hybrid topology, DiLoCo convergence |
-| [`docs/research/PRIOR_ART.md`](docs/research/PRIOR_ART.md) | What to adopt from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
-| [`docs/design/NETWORKING.md`](docs/design/NETWORKING.md) | QUIC vs TCP, campus AP isolation, connectivity |
-| [`docs/design/DISTRIBUTION_STRATEGY.md`](docs/design/DISTRIBUTION_STRATEGY.md) | Packaging, code signing, onboarding friction |
-| [`docs/research/FEASIBILITY_REALITY_CHECK.md`](docs/research/FEASIBILITY_REALITY_CHECK.md) | Memory and bandwidth math; what is physically possible |
-| [`docs/reference/API.md`](docs/reference/API.md), [`docs/reference/GOTCHAS.md`](docs/reference/GOTCHAS.md) | Current orchestrator reference |
-
-New here? Read `REQUIREMENTS.md`, then `DECISIONS.md`.
+[`docs/README.md`](docs/README.md) indexes every document, says which to read for which question, and is checked by the test suite so it cannot fall out of date.
+New here? Read [`docs/design/REQUIREMENTS.md`](docs/design/REQUIREMENTS.md), then [`docs/DECISIONS.md`](docs/DECISIONS.md).
+To pick up where work stopped, read [`docs/RESUME.md`](docs/RESUME.md).
 
 ---
 
@@ -148,20 +140,17 @@ New here? Read `REQUIREMENTS.md`, then `DECISIONS.md`.
 Everything runs in Docker. No local Python or Node needed.
 
 ```bash
-docker compose build
-
-# tests - the mounts are mandatory, see below
-docker compose run --rm \
-  -v "$(pwd)/daemon:/app/daemon:ro" \
-  -v "$(pwd)/tests:/app/tests:ro" \
-  test uv run pytest tests/ -q
+./scripts/ops/verify.sh          # ruff, mypy, both test images, cargo, the contrast audit, tsc
+./scripts/ops/test.sh            # the test suite alone, with the mounts it needs
+./scripts/ops/test.sh --torch    # the same, in an image with a CPU torch for the trainer tests
 
 docker compose up daemon-bootstrap   # API on :8000
 docker compose up dashboard          # UI on :3000
 ```
 
-**The mounts are not optional.** The Dockerfile bakes `daemon/` and `tests/` at build time, so an
-unmounted run tests the last-built image and reports a false green.
+**Use the wrappers.** The Dockerfile bakes `daemon/` and `tests/` at build time, so a bare
+`docker compose run` tests the last-built image and reports a false green; `test.sh` mounts the
+working tree.
 
 ---
 
@@ -169,10 +158,9 @@ unmounted run tests the last-built image and reports a false green.
 
 Documented rather than hidden, here and in [`docs/reference/GOTCHAS.md`](docs/reference/GOTCHAS.md):
 
-`POST /shard` has no callers. `allocate_layers()` sorts on VRAM only and ignores latency.
-`runner.py` base64-encodes tensors (33% waste) and predates the current transformers layer API.
-The `gpu` extra is never installed in the test image, so the ML path has no automated coverage.
-CI was removed in Aug 2026; verification is local.
+`POST /shard` has no callers. `allocate_layers()` sorts on VRAM only and ignores latency; it serves
+the inference-era dispatcher, not training. `runner.py` base64-encodes tensors (33% waste) and
+predates the current transformers layer API. CI was removed in Aug 2026; verification is local.
 
 ---
 
@@ -188,10 +176,6 @@ seq=1). Training activations are ~4,000x larger, so read it alongside
 
 ## Contributing
 
-The design is settled; the worker is not written. Start with `docs/design/ARCHITECTURE.md` §9 for build
-order. Phase 0 spikes (network reality check, layer-boundary backward) gate everything else and are
-the most useful place to help.
-
-## License
-
-No `LICENSE` file yet - needs choosing before public release. Consult the repository owner.
+The design is settled in [`docs/DECISIONS.md`](docs/DECISIONS.md) and the remaining work is laid out in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+The open research questions, each with the experiment that would settle it, are the most useful place to help: [`docs/research/RESEARCH_REGISTER.md`](docs/research/RESEARCH_REGISTER.md).
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how to run the checks.

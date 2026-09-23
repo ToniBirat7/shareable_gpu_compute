@@ -24,7 +24,8 @@ what should happen.
 ## Setting up
 
     uv sync                                   # never pip
-    .venv/bin/python -m pytest tests/ -q      # 1084 tests, no GPU needed
+    ./scripts/ops/verify.sh                   # everything: lint, types, both test images, cargo, tsc
+    .venv/bin/python -m pytest tests/ -q      # the Python suite alone, no GPU needed
 
 With Docker, `./scripts/ops/test.sh` wraps the compose run with every mount the suite needs.
 **Always mount `daemon/` and `tests/`**: the Dockerfile bakes source at build time, so an

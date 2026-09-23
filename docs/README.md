@@ -12,13 +12,13 @@ what it rejected and why.
 |---|---|
 | Pick up where the last session stopped | [`RESUME.md`](RESUME.md) |
 | Know what is next and what is blocked on a decision | [`ROADMAP.md`](ROADMAP.md) |
-| Know what is missing before relying on it | [`AUDIT.md`](AUDIT.md) |
+| Know what is still open, and what would settle it | [`ROADMAP.md`](ROADMAP.md), then [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) |
 | Understand the project at all | [`../README.md`](../README.md), then [`DECISIONS.md`](DECISIONS.md) |
 | Change anything | [`DECISIONS.md`](DECISIONS.md), then the design doc for the area |
 | Know if this is even possible | [`research/FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) |
 | Know what size model this pool can actually train | [`research/SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) |
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
-| Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md) |
+| Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md), [`reference/INCIDENTS.md`](reference/INCIDENTS.md) |
 | Work on training internals | [`design/PIPELINE.md`](design/PIPELINE.md), [`spikes/SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md), [`spikes/SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) |
 | Ship it to a machine | [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md), [`design/DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md), [`spikes/SPIKE3_RESULTS.md`](spikes/SPIKE3_RESULTS.md) |
 | Actually run it, or install a worker | [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md) |
@@ -84,7 +84,8 @@ revision.** That is the point of running them before building.
 |---|---|
 | [`DECISIONS.md`](DECISIONS.md) | The 27 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
-| [`ROADMAP.md`](ROADMAP.md) | The five milestones in dependency order, and the four decisions blocking them |
+| [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware |
+| [`AUDIT.md`](AUDIT.md) | **History, not status.** The 2026-08-26 gap audit and how each gap was closed; what is open now is in the roadmap |
 
 ### `design/` - what we are building
 
@@ -132,7 +133,8 @@ Each spike was run before the thing it validates was built. Results are measurem
 | Document | Answers |
 |---|---|
 | [`API.md`](reference/API.md) | Endpoint reference for the daemon |
-| [`GOTCHAS.md`](reference/GOTCHAS.md) | Things that will bite you, found the hard way |
+| [`GOTCHAS.md`](reference/GOTCHAS.md) | Things that will bite you, found the hard way, by topic |
+| [`INCIDENTS.md`](reference/INCIDENTS.md) | The same kind of lesson by date: each defect found on hardware, what it cost, what now guards it |
 
 ## Where the code lives
 
@@ -145,7 +147,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | `daemon/models/` | config profiling and the stage boundary contract |
 | `worker/` | the Rust supervisor and its embedded Python trainer |
 | `scripts/spikes/` | the spike programs, each producing one of the results above |
-| `scripts/ops/` | provisioning and node setup |
+| `scripts/ops/` | provisioning, node setup, release, and the experiment runners (`o1_momentum.py`, `bench_sync.py`) |
 | `tests/` | unit and integration; no GPU required |
 | `dashboard/` | the web UI |
 
