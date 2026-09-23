@@ -21,6 +21,8 @@
 
 #[macro_use]
 mod log;
+mod netif;
+mod probe;
 
 mod client;
 mod guard;
@@ -59,6 +61,11 @@ const IPC_PORT: u16 = 47610;
 /// address no peer can reach, and the failure surfaces as a connection timeout
 /// at the far end of a job rather than here.
 const DATA_PORT: u16 = 47600;
+/// One below the data plane, so a stage's `base + j` never collides with it.
+const PROBE_PORT: u16 = DATA_PORT - 1;
+/// How often an idle worker asks whether any link is due a measurement. The
+/// orchestrator decides which; this only bounds how often it is asked.
+const PROBE_EVERY: Duration = Duration::from_secs(60);
 
 fn home() -> PathBuf {
     std::env::var_os("DSCP_HOME")
@@ -1240,6 +1247,10 @@ fn agent() -> Result<(), String> {
     println!("  gpu              : {} {}", facts.gpu_name, facts.compute_capability);
     println!("  vram free        : {:.2} GB of {:.2}", facts.vram_free_gb, facts.vram_total_gb);
     println!("  reachable at     : {}", client::local_address_towards(&base));
+    for e in netif::endpoints() {
+        let speed = if e.mbps > 0 { format!(" {} Mb/s", e.mbps) } else { String::new() };
+        println!("  interface        : {:<8} {} ({}){speed}", e.kind, e.addr, e.iface);
+    }
 
     watch_for_shutdown();
     let mut c = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
@@ -1287,6 +1298,14 @@ fn agent() -> Result<(), String> {
 
     c.register()?;
     println!("  registered");
+    // Always on while the worker is: a peer probes whenever *it* is idle, which
+    // is not a moment this machine chooses.
+    match probe::serve(PROBE_PORT, node_id.clone()) {
+        Ok(()) => println!("  link probes      : answered on {PROBE_PORT}"),
+        Err(e) => warn!("  link probes      : cannot listen on {PROBE_PORT} ({e}); peers will not measure us"),
+    }
+    let probing = Arc::new(AtomicBool::new(false));
+    let mut last_probe: Option<Instant> = None;
 
     let poller = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
     // D18's guards (#35). Started before the first assignment poll, so a
@@ -1391,6 +1410,18 @@ fn agent() -> Result<(), String> {
                 }
             }
             Ok(None) => {
+                // Idle, so measure links. On its own thread: a round is a few
+                // seconds per peer, and an assignment must not wait behind it.
+                if last_probe.is_none_or(|t| t.elapsed() >= PROBE_EVERY)
+                    && !probing.swap(true, Ordering::SeqCst)
+                {
+                    last_probe = Some(Instant::now());
+                    let (b, n, flag) = (base.clone(), node_id.clone(), Arc::clone(&probing));
+                    thread::spawn(move || {
+                        probe_round(&b, &n, tier);
+                        flag.store(false, Ordering::SeqCst);
+                    });
+                }
                 // Idle. Ask whether there is somebody's arithmetic to check
                 // (#33). Tier 2 gets a 403 and `verification_work` reports it
                 // as nothing to do, so a laptop does not log a refusal every
@@ -1421,6 +1452,73 @@ fn agent() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_secs(5));
     }
+}
+
+/// Measure the link to every peer the orchestrator says is due, and report each.
+///
+/// Silent unless something was measured: a pool with nothing due asks every
+/// minute, and a log line per empty answer would bury the ones that matter.
+fn probe_round(base: &str, node_id: &str, tier: u8) {
+    let Ok(c) = client::Client::new(base, node_id, tier, DATA_PORT) else { return };
+    let targets = match c.probe_targets() {
+        Ok(t) => t,
+        Err(e) => {
+            warn!("  link probes: {e}");
+            return;
+        }
+    };
+    if targets.is_empty() {
+        return;
+    }
+    let zones = netif::zones_from(&netif::locals());
+    for t in &targets {
+        match probe::measure(node_id, t, &zones) {
+            Some(m) => {
+                println!(
+                    "  link to {:<12} {:>8.1} MB/s over {} ({})",
+                    m.dst, m.mb_s, m.via_kind, m.via_addr
+                );
+                if let Err(e) = c.record_link(&m) {
+                    warn!("  {e}");
+                }
+            }
+            None => println!("  link to {:<12} no path answered as that peer", t.node_id),
+        }
+    }
+}
+
+/// What this machine would advertise, and why. The first thing to run when a
+/// cable is plugged in and the pool does not seem to use it.
+fn show_network() -> Result<(), String> {
+    let locals = netif::locals();
+    println!("=== network interfaces ===");
+    for l in &locals {
+        println!(
+            "  {:<18} {:<9} {:<8} {:>6} Mb/s  {}",
+            l.name,
+            format!("{:?}", l.kind).to_lowercase(),
+            if l.usable { "up" } else { "no link" },
+            l.mbps,
+            l.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" "),
+        );
+    }
+    println!("\n=== advertised to the pool ===");
+    let eps = netif::endpoints_from(&locals);
+    if eps.is_empty() {
+        println!("  nothing: no usable interface");
+    }
+    for e in &eps {
+        println!("  {:<8} {} ({})", e.kind, e.addr, e.iface);
+    }
+    let zones = netif::zones_from(&locals);
+    println!("\n=== cables a link-local peer can be reached through ===");
+    if zones.is_empty() {
+        println!("  none. Plug a cable into both machines; no address setup is needed.");
+    }
+    for (idx, name) in zones {
+        println!("  {name} (zone {idx})");
+    }
+    Ok(())
 }
 
 /// Answer one spot-check: recompute the micro-batch and report what it came to.
@@ -2163,7 +2261,13 @@ fn add_link(cmd: &mut Command, side: &str, link: Option<&client::Link>) -> Resul
             cmd.arg(format!("--{side}-listen")).arg(port.to_string());
         }
         (None, Some(addr)) => {
-            cmd.arg(format!("--{side}-dial")).arg(addr);
+            // Every candidate, cable first, with this machine's zones on the
+            // link-local ones. Falls back to the single address when there are
+            // no candidates (an older orchestrator) or none dialable from here.
+            let zones = netif::zones_from(&netif::locals());
+            let list = netif::dial_list(&link.candidates, &zones).unwrap_or_else(|| addr.clone());
+            println!("  {side} candidates : {list}");
+            cmd.arg(format!("--{side}-dial")).arg(list);
         }
         _ => return Err(format!("{side} link is neither answered nor dialled")),
     }
@@ -2190,6 +2294,9 @@ fn main() {
         // verdict wrapped around forty lines of readiness output is one nobody
         // can diff.
         "identity" => show_identity(),
+        // Which interfaces this machine has, which it would advertise, and which
+        // a cable would be reached through.
+        "net" => show_network(),
         "provision" => provision(),
         "run" => run(),
         "agent" => agent(),
@@ -2198,7 +2305,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp-worker <doctor|identity|provision|run|agent|upgrade [version]>"
+                "usage: dscp-worker <doctor|identity|net|provision|run|agent|upgrade [version]>"
             );
             std::process::exit(2);
         }

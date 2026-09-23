@@ -656,39 +656,104 @@ def _build_groups(
     )
     lab_sorted = sorted(lab, key=lambda p: (p.usable_gb, p.tflops), reverse=True)
 
+    spare = lab_sorted[n_groups:] + laptops
+
+    def arrange(buckets: list[list[Peer]]) -> list[Group]:
+        groups: list[Group] = []
+        for g, members in enumerate(buckets):
+            if len(members) < stages_per_group:
+                raise TopologyError(
+                    f"group {g} has {len(members)} of {stages_per_group} stages"
+                )
+            ordered = _order_by_link(members, links, ports)
+            if submitter_id is not None and pinned_first_k > 0:
+                sub = next((p for p in ordered if p.node_id == submitter_id), None)
+                if sub is not None:
+                    ordered.remove(sub)
+                    ordered.insert(0, sub)
+            stages = _assign_layers(
+                model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches,
+                recompute, loss_chunk, train_per_param,
+            )
+            hops = [
+                links.get((a.node_id, b.node_id), 0.0)
+                for a, b in zip(ordered, ordered[1:], strict=False)
+            ]
+            groups.append(Group(g, stages, min(hops) if hops else 0.0))
+        return groups
+
+    # Wired islands first: a pipeline kept on one cable runs at cable speed, and
+    # one that straddles two rooms runs at the speed of the air between them.
+    # Only when that arrangement cannot hold the model does capability balance
+    # win, because a group of the two weakest machines on one switch may not fit
+    # what a round-robin mix would.
+    islands = _fill(lab_sorted, spare, n_groups, stages_per_group, links, by_island=True)
+    plain = _fill(lab_sorted, spare, n_groups, stages_per_group, links, by_island=False)
+    if islands != plain:
+        try:
+            groups = arrange(islands)
+            return groups, n_groups, notes
+        except TopologyError as exc:
+            notes.append(f"wired islands could not hold the model ({exc}); mixed instead")
+    return arrange(plain), n_groups, notes
+
+
+# A link at least this fast is a cable, not the air. Spike 1's best Wi-Fi was
+# 26.6 MB/s and gigabit Ethernet carries about 117, so the line sits well clear
+# of both. Only links above it pull a machine into a group: grouping by Wi-Fi
+# throughput would trade capability balance for a difference of a few MB/s.
+WIRED_MB_S = 60.0
+
+
+def _fill(
+    lab_sorted: list[Peer],
+    spare: list[Peer],
+    n_groups: int,
+    stages_per_group: int,
+    links: dict[tuple[str, str], float],
+    *,
+    by_island: bool,
+) -> list[list[Peer]]:
+    """Share machines out among groups, anchors first.
+
+    Round-robin by capability, so no group is systematically starved. With
+    `by_island`, a machine that has a cable to some group's members joins that
+    group instead of the next in turn - which on a pool with no cables, or no
+    measurements, is exactly the round-robin, so an unmeasured pool plans as it
+    always did.
+    """
     buckets: list[list[Peer]] = [[] for _ in range(n_groups)]
     for g in range(n_groups):
         if g < len(lab_sorted):
             buckets[g].append(lab_sorted[g])
-    spare = lab_sorted[n_groups:] + laptops
-    gi = 0
-    while spare and any(len(b) < stages_per_group for b in buckets):
-        if len(buckets[gi % n_groups]) < stages_per_group:
-            buckets[gi % n_groups].append(spare.pop(0))
-        gi += 1
+    queue = list(spare)
 
-    groups: list[Group] = []
-    for g, members in enumerate(buckets):
-        if len(members) < stages_per_group:
-            raise TopologyError(
-                f"group {g} has {len(members)} of {stages_per_group} stages"
-            )
-        ordered = _order_by_link(members, links, ports)
-        if submitter_id is not None and pinned_first_k > 0:
-            sub = next((p for p in ordered if p.node_id == submitter_id), None)
-            if sub is not None:
-                ordered.remove(sub)
-                ordered.insert(0, sub)
-        stages = _assign_layers(
-            model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches,
-            recompute, loss_chunk, train_per_param,
-        )
-        hops = [
-            links.get((a.node_id, b.node_id), 0.0)
-            for a, b in zip(ordered, ordered[1:], strict=False)
-        ]
-        groups.append(Group(g, stages, min(hops) if hops else 0.0))
-    return groups, n_groups, notes
+    def wired_to(p: Peer, bucket: list[Peer]) -> float:
+        best = 0.0
+        for m in bucket:
+            bw = max(links.get((p.node_id, m.node_id), 0.0),
+                     links.get((m.node_id, p.node_id), 0.0))
+            if bw >= WIRED_MB_S:
+                best = max(best, bw)
+        return best
+
+    gi = 0
+    while queue and any(len(b) < stages_per_group for b in buckets):
+        turn = gi % n_groups
+        if len(buckets[turn]) >= stages_per_group:
+            gi += 1
+            continue
+        p = queue.pop(0)
+        target = turn
+        if by_island:
+            open_ = [g for g in range(n_groups) if len(buckets[g]) < stages_per_group]
+            best = max(open_, key=lambda g: wired_to(p, buckets[g]))
+            if wired_to(p, buckets[best]) > wired_to(p, buckets[turn]):
+                target = best
+        buckets[target].append(p)
+        if target == turn:
+            gi += 1
+    return buckets
 
 
 def solve(

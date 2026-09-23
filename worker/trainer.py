@@ -38,7 +38,6 @@ import math
 import os
 import random
 import signal
-import socket
 import sys
 import time
 from pathlib import Path
@@ -59,8 +58,9 @@ from daemon.models.boundary import (  # noqa: E402
     run_layers,
 )
 from daemon.models.manifest import positional  # noqa: E402
+from daemon.net import paths  # noqa: E402
 from daemon.net.channel import Channel  # noqa: E402
-from daemon.net.wire import harden, job_token, recv_hello, send_hello  # noqa: E402
+from daemon.net.wire import job_token  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 from daemon.scheduler.spike import (  # noqa: E402
     THRESHOLD as SPIKE_THRESHOLD,
@@ -353,7 +353,7 @@ def load_optimizer(model: Any, opt: Any, path: Path) -> int:
     }
     touched: set[str] = set()
     with safe_open(str(path), framework="pt", device="cpu") as f:
-        for key in f.keys():
+        for key in f.keys():  # noqa: SIM118 - a safe_open handle is not iterable
             name, _, field = key.rpartition("|")
             param = by_name.get(name)
             if param is None or not field:
@@ -918,78 +918,39 @@ def load_stage(
 # ─────────────────────────── connections ───────────────────────────
 
 
-def listen_once(port: int, token: str = "", job_id: str = "") -> socket.socket:
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", port))
-    srv.listen(1)
-    note(f"  listening on :{port}")
-    conn, addr = srv.accept()
-    srv.close()
-    harden(conn)
-    # Before a single tensor is read. Without this whoever reached the port
-    # first became the upstream stage - the port is bound to 0.0.0.0 and the
-    # plan was never consulted about who turned up.
-    if token:
-        try:
-            who = recv_hello(conn, token)
-        except Exception:
-            conn.close()
-            raise
-        note(f"  peer connected from {addr[0]} and proved it holds job {job_id}: {who}")
-    else:
-        note(f"  peer connected from {addr[0]} (unauthenticated: no job token)")
-    return conn
-
-
-def dial(spec: str, token: str = "", who: str = "") -> socket.socket:
-    """Connect to `host:port`, retrying while the peer finishes loading.
-
-    Retrying is not politeness. Stages start at different times and a cold CUDA
-    init takes tens of seconds, so a single attempt turns an ordinary start-up
-    race into a failed job.
-    """
-    host, _, port_s = spec.rpartition(":")
-    port = int(port_s)
-    deadline = time.monotonic() + DIAL_TIMEOUT_S
-    last = ""
-    while time.monotonic() < deadline:
-        try:
-            s = socket.create_connection((host, port), timeout=10)
-            # A connect deadline is not a data deadline: the first step on a
-            # cold machine can outlast any sane connect timeout, and inheriting
-            # it here killed a working run once already. `harden` is what makes
-            # a blackholed link fail anyway - keepalive and TCP_USER_TIMEOUT
-            # let the kernel tell "silent because busy" from "silent because
-            # gone", which is the distinction this code cannot make itself.
-            s.settimeout(None)
-            harden(s)
-            # The dialler speaks first, so a listener never has to guess whether
-            # silence is a slow peer or a stranger.
-            if token:
-                send_hello(s, token, who)
-            note(f"  connected to {host}:{port}")
-            return s
-        except OSError as exc:
-            last = str(exc)
-            time.sleep(2.0)
-    raise SystemExit(f"could not reach {host}:{port} within {DIAL_TIMEOUT_S:.0f}s ({last})")
-
-
 def open_link(
     listen_port: int | None, dial_spec: str | None,
-    token: str = "", job_id: str = "", who: str = "",
+    token: str = "", job_id: str = "", who: str = "", side: str = "",
 ) -> Channel | None:
     """One end of a boundary. Which end is the orchestrator's decision (D9).
 
     `token` is derived from the job and group both ends already know, so it
     needs no extra field on the wire. Empty means an unauthenticated pool, which
     is the same choice the control plane offers and is reported the same way.
+
+    `dial_spec` is a list of candidates in the orchestrator's order - the cable
+    first when there is one - and `daemon/net/paths.py` says why they are tried
+    one at a time. Which one carried the link is emitted, because "the job ran
+    over Wi-Fi with a cable plugged in" is the failure this list exists to stop,
+    and it is invisible from the loss curve.
     """
     if listen_port is not None:
-        return Channel(listen_once(listen_port, token, job_id))
+        srv = paths.listen(listen_port)
+        note(f"  listening on :{listen_port}")
+        conn, peer = paths.accept_peer(srv, token, who, note=note)
+        emit(event="path", job_id=job_id, side=side, role="listen", peer=peer,
+             link_local=peer.lower().startswith("fe80:"))
+        return Channel(conn)
     if dial_spec:
-        return Channel(dial(dial_spec, token, who))
+        try:
+            conn, via = paths.dial(
+                paths.parse_candidates(dial_spec), token, who, DIAL_TIMEOUT_S, note=note,
+            )
+        except (ConnectionError, ValueError) as exc:
+            raise SystemExit(f"could not reach the {side} stage: {exc}") from exc
+        emit(event="path", job_id=job_id, side=side, role="dial", peer=str(via),
+             via=via.label, link_local=via.link_local)
+        return Channel(conn)
     return None
 
 
@@ -1099,7 +1060,6 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
 
     from daemon.data.corpus import IGNORE_INDEX, Window
     from daemon.data.prepare import held_out, prepare
-    from daemon.data.schedule import permute
     from daemon.data.source import DatasetSpec
     from daemon.data.store import Corpus
 
@@ -2361,9 +2321,9 @@ def train(args, device: torch.device) -> int:
         note("  data plane is unauthenticated: no --job-secret, so any host that "
              "reaches the port can be a stage")
     up = open_link(args.upstream_listen, args.upstream_dial,
-                   token, args.job_id, f"stage{args.stage_idx}")
+                   token, args.job_id, f"stage{args.stage_idx}", side="upstream")
     down = open_link(args.downstream_listen, args.downstream_dial,
-                     token, args.job_id, f"stage{args.stage_idx}")
+                     token, args.job_id, f"stage{args.stage_idx}", side="downstream")
     if not first and up is None:
         raise SystemExit("a stage after the first needs an upstream link")
     if not last and down is None:
@@ -2558,9 +2518,11 @@ def main() -> int:
     # orchestrator's decision, not this process's: a volunteer laptop sits
     # behind a firewall nobody administers, so the anchor listens.
     ap.add_argument("--upstream-listen", type=int, default=None)
-    ap.add_argument("--upstream-dial", default=None, metavar="HOST:PORT")
+    # A comma-separated list of candidates, in preference order: the
+    # supervisor expands link-local addresses with this machine's own zones.
+    ap.add_argument("--upstream-dial", default=None, metavar="[LABEL=]HOST:PORT,...")
     ap.add_argument("--downstream-listen", type=int, default=None)
-    ap.add_argument("--downstream-dial", default=None, metavar="HOST:PORT")
+    ap.add_argument("--downstream-dial", default=None, metavar="[LABEL=]HOST:PORT,...")
     ap.add_argument("--steps", type=int, default=24)
     ap.add_argument("--microbatches", "-m", type=int, default=1)
     ap.add_argument("--loss-chunk", type=int, default=0, metavar="N",

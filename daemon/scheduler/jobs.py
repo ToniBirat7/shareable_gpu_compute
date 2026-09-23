@@ -52,7 +52,8 @@ from daemon.models import diloco, manifest
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.models.diloco import OUTER_MOMENTUM
 from daemon.models.merger import MergeError, merge_to
-from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
+from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
 from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
     TIER_LAB,
@@ -1064,6 +1065,21 @@ class JobQueue:
         return job
 
     # ───────────────────────── lookup ─────────────────────────
+
+    @guarded
+    def busy_nodes(self) -> set[str]:
+        """Every node holding a stage of a job that is planned or running.
+
+        What a link probe must leave alone: a few megabytes of probe over Wi-Fi
+        is airtime a running pipeline would pay for.
+        """
+        out: set[str] = set()
+        for job in self._jobs.values():
+            if job.state not in (JobState.PLANNED, JobState.RUNNING) or job.plan is None:
+                continue
+            for group in job.plan.groups:
+                out.update(s.node_id for s in group.stages)
+        return out
 
     @guarded
     def assignment_for(
@@ -3352,6 +3368,10 @@ class Link:
 
     listen_port: int | None = None
     dial: str | None = None      # "host:port"
+    # Every address the listening end advertised, in the order the dialler
+    # should try them: the cable first. `dial` stays for a worker too old to
+    # read this, and is the first of these a worker without zones can use.
+    candidates: tuple[DialCandidate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3516,9 +3536,16 @@ def _link_owners(
 
 
 def _end_of_link(
-    j: int, me: int, owners: list[tuple[int, int]], reports: list[WorkerReport | None]
+    j: int, me: int, owners: list[tuple[int, int]], reports: list[WorkerReport | None],
+    stages: list[Stage] | None = None,
+    measured: dict[tuple[str, str], LinkPath] | None = None,
 ) -> Link | None:
-    """This stage's end of link `j`, or None when it has no such link."""
+    """This stage's end of link `j`, or None when it has no such link.
+
+    The dialling end gets every address the listener advertised, ordered by
+    `dial_candidates`: the address a probe from this dialler reached first, then
+    the cable, then the address that routes to the orchestrator.
+    """
     if not 0 <= j < len(owners):
         return None
     listener, port = owners[j]
@@ -3526,7 +3553,14 @@ def _end_of_link(
         return Link(listen_port=port)
     other = reports[listener]
     host = other.host if other is not None and other.host else ""
-    return Link(dial=f"{host}:{port}")
+    if other is None:
+        return Link(dial=f"{host}:{port}")
+    seen = ""
+    if stages is not None and measured:
+        p = measured.get((stages[me].node_id, stages[listener].node_id))
+        seen = p.addr if p is not None else ""
+    cands = tuple(dial_candidates(other.endpoints, host, port, measured_addr=seen))
+    return Link(dial=dial_spec(list(cands)) or f"{host}:{port}", candidates=cands)
 
 
 def assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]:
@@ -3763,6 +3797,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
         stages = list(group.stages)
         reports = [registry.report(s.node_id) for s in stages]
         owners = _link_owners(stages, reports, registry.links(), registry.ports())
+        measured = registry.paths()
         for i, stage in enumerate(stages):
             out.append(
                 Assignment(
@@ -3777,8 +3812,8 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     layer_end=stage.layer_end,
                     holds_embedding=stage.holds_embedding,
                     holds_head=stage.holds_head,
-                    upstream=_end_of_link(i - 1, i, owners, reports),
-                    downstream=_end_of_link(i, i, owners, reports),
+                    upstream=_end_of_link(i - 1, i, owners, reports, stages, measured),
+                    downstream=_end_of_link(i, i, owners, reports, stages, measured),
                     bytes_required=stage.bytes_required,
                     steps=job.steps,
                     groups=job.plan.num_groups if job.plan else 1,

@@ -48,7 +48,8 @@ from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError
 from daemon.models.merger import MergeError
 from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
-from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.net.endpoints import KINDS, MAX_ENDPOINTS, dial_candidates, parse_endpoints
+from daemon.node.workers import WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
@@ -162,6 +163,10 @@ class RegisterBody(BaseModel):
     # it did, which is what makes turning identity on unable to break a running
     # deployment.
     device_id: str = ""
+    # Every interface that could carry the data plane: `{addr, kind, iface,
+    # mbps}`. Empty from a worker too old to send it, which then gets exactly
+    # the single-address link it always had.
+    endpoints: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_ENDPOINTS)
 
 
 class HeartbeatBody(BaseModel):
@@ -184,6 +189,11 @@ class LinkBody(BaseModel):
         default=None, gt=0, lt=65536,
         description="the port the measurement went over, if it was one port (#34)",
     )
+    # Which of `dst`'s advertised addresses the measurement reached, and what
+    # kind of interface that is. Optional: a measurement without them is still a
+    # throughput, it just cannot say it was the cable.
+    via_addr: str = Field(default="", max_length=64)
+    via_kind: str = Field(default="", max_length=16)
 
 
 class CommitmentBody(BaseModel):
@@ -345,6 +355,7 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
             gpu_name=body.gpu_name, runtime=body.runtime,
             host=body.host, port=body.port,
             compute_capability=body.compute_capability,
+            endpoints=parse_endpoints(body.endpoints),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -390,7 +401,12 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     return {
         # The credential for every other route, bound to this node. Minted here
         # rather than stored, so there is no table to keep, restore or expire.
-        "token": auth.mint(body.node_id),"node_id": report.node_id, "tier": report.tier, "registered": True}
+        "token": auth.mint(body.node_id),
+        # What this worker's probe listener checks and its prober presents. At
+        # registration so both ends of any probe already hold it.
+        "probe_token": auth.probe_secret(),
+        "node_id": report.node_id, "tier": report.tier, "registered": True,
+    }
 
 
 @router.post("/workers/heartbeat")
@@ -419,8 +435,69 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
     # `_link_owners` directly, so a node that could report links it is not an
     # end of could steer the solver's whole topology.
     auth.verify_worker(request, body.src)
-    _registry.record_link(body.src, body.dst, body.mb_s, body.port)
-    return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s, "port": body.port}
+    if body.via_kind and body.via_kind not in KINDS:
+        raise HTTPException(status_code=422, detail=f"via_kind must be one of {KINDS}")
+    _registry.record_link(
+        body.src, body.dst, body.mb_s, body.port,
+        via_addr=body.via_addr, via_kind=body.via_kind,
+    )
+    return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s, "port": body.port,
+            "via_addr": body.via_addr, "via_kind": body.via_kind}
+
+
+@router.get("/workers/{node_id}/probe-targets")
+def probe_targets(node_id: str, request: Request) -> dict[str, Any]:
+    """Peers this worker should measure its link to, and every address of each.
+
+    Asked for by an idle worker. Never a peer holding a stage, and never a pair
+    measured in the last ten minutes, so probing settles rather than competing
+    with training for the air. The worker probes each address it can reach,
+    fastest first, and reports the best through `/workers/link`.
+    """
+    auth.verify_worker(request, node_id)
+    if _registry.report(node_id) is None:
+        raise HTTPException(status_code=409, detail=f"{node_id} must register first")
+    targets = _registry.probe_targets(node_id, busy=_jobs.busy_nodes())
+    return {
+        "node_id": node_id,
+        "targets": [
+            {
+                "node_id": r.node_id,
+                "host": r.host,
+                # The probe listener sits one below the data plane's base port,
+                # so it never collides with a stage's `base + j`.
+                "probe_port": r.port - 1,
+                "candidates": [
+                    c.as_dict()
+                    for c in dial_candidates(r.endpoints, r.host, r.port - 1)
+                ],
+            }
+            for r in targets
+        ],
+    }
+
+
+@router.get("/workers/links")
+def list_links() -> dict[str, Any]:
+    """Every measured link, what carried it, and the wired islands they form.
+
+    An island is a set of machines joined to each other by measured wired
+    links. A pipeline kept inside one runs at cable speed; one that straddles
+    two runs at the speed of the air between them.
+    """
+    now = time.monotonic()
+    paths = _registry.paths()
+    return {
+        "links": [
+            {
+                "src": src, "dst": dst, "mb_s": round(p.mb_s, 2),
+                "via_addr": p.addr, "kind": p.kind,
+                "age_s": round(now - p.at, 1),
+            }
+            for (src, dst), p in sorted(paths.items())
+        ],
+        "islands": wired_islands(paths),
+    }
 
 
 @router.post("/workers/port")
@@ -465,6 +542,12 @@ def list_workers() -> dict[str, Any]:
                 # looks most like a network fault and is not one.
                 "host": v.report.host,
                 "port": v.report.port,
+                # Every interface it advertised, so "is the cable seen at all"
+                # is answerable from the API before any job runs.
+                "endpoints": [
+                    {"addr": e.addr, "kind": e.kind, "iface": e.iface, "mbps": e.mbps}
+                    for e in v.report.endpoints
+                ],
                 "health": v.health.value,
                 # Why it stepped aside, when it did. The issue this closes asks
                 # for a machine that yielded to read differently from one that
@@ -507,7 +590,10 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
     def link(x: Link | None) -> dict[str, Any] | None:
         if x is None:
             return None
-        return {"listen_port": x.listen_port, "dial": x.dial}
+        return {
+            "listen_port": x.listen_port, "dial": x.dial,
+            "candidates": [c.as_dict() for c in x.candidates],
+        }
 
     return {
         "assigned": True,

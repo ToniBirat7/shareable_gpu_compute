@@ -36,6 +36,15 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 # flag).
 signal-hook = { version = "0.3", default-features = false }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+# Every network interface with its type (Ethernet, Wi-Fi, tunnel), link speed,
+# oper state and IPv6 zone ids, on Linux, macOS and Windows. The only crate that
+# gives all of them; the others give addresses and nothing to classify them by.
+# `gateway` marks the interface that reaches the orchestrator, which is never
+# dropped whatever it looks like.
+netdev = { version = "0.46", default-features = false, features = ["gateway", "apple-system-configuration-extra"] }
+# A dual-stack listener needs IPV6_V6ONLY set off explicitly, because Windows
+# defaults it on. Already in the tree through tokio.
+socket2 = "0.6"
 sha2 = "0.10"
 hex = "0.4"
 # D24. The device's own keypair needs entropy the release verifier never did,

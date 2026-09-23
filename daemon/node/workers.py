@@ -27,6 +27,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, replace
 
+from daemon.net.endpoints import Endpoint
 from daemon.scheduler.failure import NodeHealth, PhiDetector
 from daemon.scheduler.topology import TIER_LAB, Peer
 from daemon.utils.locking import guarded, new_lock
@@ -57,6 +58,10 @@ class WorkerReport:
     host: str = ""
     port: int = 47600
     compute_capability: str = ""
+    # Every interface that could carry the data plane, not only the one that
+    # routes to the orchestrator. `host` alone is the Wi-Fi address on a laptop
+    # with a cable plugged in beside it, and the cable then carries nothing.
+    endpoints: tuple[Endpoint, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.node_id:
@@ -65,6 +70,52 @@ class WorkerReport:
             raise ValueError(f"tier must be 1 or 2, got {self.tier}")
         if self.vram_free_gb < 0:
             raise ValueError("vram_free_gb cannot be negative")
+
+
+@dataclass(frozen=True)
+class LinkPath:
+    """Where one measured link went: `dst`'s address, and what carried it."""
+
+    addr: str
+    kind: str
+    mb_s: float
+    at: float
+
+
+def wired_islands(paths: dict[tuple[str, str], LinkPath]) -> list[list[str]]:
+    """Machines joined to each other by measured wired links, as sorted groups.
+
+    Connected components over the wired edges, either direction counting: a
+    cable carries both ways, and a probe from one end is enough to know it is
+    there. A machine with no wired link is not in any island.
+    """
+    adj: dict[str, set[str]] = {}
+    for (src, dst), p in paths.items():
+        if p.kind != "wired":
+            continue
+        adj.setdefault(src, set()).add(dst)
+        adj.setdefault(dst, set()).add(src)
+    seen: set[str] = set()
+    out: list[list[str]] = []
+    for start in sorted(adj):
+        if start in seen:
+            continue
+        stack, island = [start], []
+        seen.add(start)
+        while stack:
+            n = stack.pop()
+            island.append(n)
+            for m in adj[n] - seen:
+                seen.add(m)
+                stack.append(m)
+        out.append(sorted(island))
+    return out
+
+
+# How old a probe may be before its pair is offered for probing again. A cable
+# unplugged or a laptop carried to another room changes the answer, and ten
+# minutes is long enough that probing never competes with training for the air.
+PROBE_STALE_S = 600.0
 
 
 @dataclass(frozen=True)
@@ -95,6 +146,11 @@ class WorkerRegistry:
         self._links: dict[tuple[str, str], float] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
+        # (src, dst) -> which of dst's addresses the measurement went to, what
+        # kind of path that is, and when. What turns "a link" into "the cable"
+        # when the dialler's candidates are ordered, and what lets a probe that
+        # is old enough be run again.
+        self._paths: dict[tuple[str, str], LinkPath] = {}
         # The one lock for this orchestrator's mutable state. `JobQueue` and
         # `Dispatcher` take it from here rather than making their own, so a
         # decision that spans all three is atomic. See `daemon/utils/locking.py`.
@@ -201,7 +257,8 @@ class WorkerRegistry:
 
     @guarded
     def record_link(
-        self, src: str, dst: str, mb_s: float, port: int | None = None
+        self, src: str, dst: str, mb_s: float, port: int | None = None,
+        via_addr: str = "", via_kind: str = "", at: float | None = None,
     ) -> None:
         """Measured, directional throughput. Spike 1: the directions differ.
 
@@ -211,13 +268,59 @@ class WorkerRegistry:
         as a plain pair, the solver could place that pair at boundary 1, which
         binds 47601, and the stage would hang on connect forever. So it was
         deliberately not recorded at all - which threw away a link that works.
+
+        `via_addr` is which of `dst`'s addresses carried it. A probe reports its
+        best path, so after one the orchestrator knows not only that a pair is
+        fast but that it is fast *over the cable*, and puts that address first
+        when it next tells `src` how to reach `dst`.
         """
         if mb_s <= 0:
             raise ValueError("throughput must be positive; absence is not zero")
         self._links[(src, dst)] = mb_s
+        self._paths[(src, dst)] = LinkPath(
+            addr=via_addr, kind=via_kind or "unknown", mb_s=mb_s,
+            at=time.monotonic() if at is None else at,
+        )
         if port is not None:
             self.record_port(src, dst, port, ok=True)
-        log.info("link measured", src=src, dst=dst, mb_s=round(mb_s, 2), port=port)
+        log.info(
+            "link measured", src=src, dst=dst, mb_s=round(mb_s, 2), port=port,
+            via=via_addr or None, kind=via_kind or None,
+        )
+
+    @guarded
+    def path(self, src: str, dst: str) -> LinkPath | None:
+        return self._paths.get((src, dst))
+
+    @guarded
+    def paths(self) -> dict[tuple[str, str], LinkPath]:
+        return dict(self._paths)
+
+    @guarded
+    def probe_targets(
+        self, node_id: str, busy: set[str] | None = None,
+        now: float | None = None, stale_s: float = PROBE_STALE_S,
+    ) -> list[WorkerReport]:
+        """Peers `node_id` should measure its link to, now.
+
+        Dispatchable ones only, and not ones holding a stage: a probe over Wi-Fi
+        is a few megabytes of somebody else's airtime, and a running pipeline is
+        the thing that would pay for it. A pair measured within `stale_s` is left
+        alone, so a pool settles to one probe per pair per ten minutes.
+        """
+        t = time.monotonic() if now is None else now
+        busy = busy or set()
+        out: list[WorkerReport] = []
+        for peer in self.dispatchable_peers(t):
+            if peer.node_id == node_id or peer.node_id in busy:
+                continue
+            seen = self._paths.get((node_id, peer.node_id))
+            if seen is not None and t - seen.at < stale_s:
+                continue
+            report = self._workers.get(peer.node_id)
+            if report is not None:
+                out.append(report)
+        return out
 
     @guarded
     def record_port(self, src: str, dst: str, port: int, ok: bool) -> None:

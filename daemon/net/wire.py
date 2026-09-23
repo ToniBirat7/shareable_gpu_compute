@@ -275,7 +275,10 @@ def send_hello(sock: socket.socket, token: str, who: str) -> None:
     send_frame(sock, KIND_HELLO, json.dumps({"token": token, "node_id": who}).encode())
 
 
-def recv_hello(sock: socket.socket, token: str, max_frame: int = MAX_FRAME) -> str:
+def recv_hello(
+    sock: socket.socket, token: str, max_frame: int = MAX_FRAME,
+    timeout: float | None = None,
+) -> str:
     """Check the peer's proof before anything else is read. Returns its node id.
 
     A deadline, because an unauthenticated socket that never speaks is a stage
@@ -285,7 +288,9 @@ def recv_hello(sock: socket.socket, token: str, max_frame: int = MAX_FRAME) -> s
     import hmac
 
     previous = sock.gettimeout()
-    sock.settimeout(HANDSHAKE_TIMEOUT_S)
+    # `None` rather than the constant as the default: a default is evaluated
+    # once, at import, and would sever this from the module attribute.
+    sock.settimeout(HANDSHAKE_TIMEOUT_S if timeout is None else timeout)
     try:
         kind, payload = recv_frame(sock, max_frame)
     except (WireError, OSError) as exc:

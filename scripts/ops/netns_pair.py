@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Two machines, one cable, one laptop: wire + Wi-Fi end to end, without root.
+
+The wired path needs two machines to test and there is one. So this builds two
+out of network namespaces, rootless (`unshare --user --map-root-user --net`):
+
+    top namespace ("the LAN")      br0 10.77.0.1/24, the orchestrator
+      ns A  air0 10.77.0.2  ─┐     air0 is each machine's Wi-Fi stand-in:
+      ns B  air0 10.77.0.3  ─┴ br0 routed, and the address the orchestrator sees
+      ns A  wire0 ══════════ wire0 ns B
+                                   the cable: a veth pair with NO IPv4 at all,
+                                   only the fe80:: addresses the kernel assigns,
+                                   exactly what a bare cable between two laptops
+                                   gets with no DHCP server
+
+Then it runs the real thing on it - the orchestrator, two `dscp-worker agent`
+processes, and their trainers on this machine's GPU - and checks, from the
+outside, what the tests can only check piecewise:
+
+1. each worker advertises the cable's link-local address as `wired`;
+2. idle workers probe each other and the orchestrator sees one wired island;
+3. a two-stage pre-training job's stages connect over the cable (the `path`
+   event names a `wired:` candidate with a zone);
+4. a two-stage LoRA fine-tune does the same;
+5. with the cable pulled, the next job falls back to the LAN on its own.
+
+**What it does not show is speed.** Both veths run at memory speed; shaping one
+to Wi-Fi rates needs the `sch_tbf` or `sch_netem` module, which only root can
+load. Path choice is what is under test here; throughput is O11's, on hardware.
+
+Usage (from the repo root; the worker must be built):
+
+    uv run scripts/ops/netns_pair.py [--steps 12] [--keep]
+
+Needs: user namespaces (`unshare -Ur true`), `ip`, `nsenter`, the runtime at
+`$DATA/dscp/runtime`, SmolLM2-135M in `$DATA/dscp/models`, and two worker homes
+(`$DATA/o1-a`, `$DATA/o1-b`, as `docs/RESUME.md` describes for O1).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+DATA = Path(os.environ.get("DSCP_DATA", "/run/media/tonibirat/New Volume"))
+SECRET = "netns-pair-bench"
+LAN = "10.77.0"
+ORCH = f"http://{LAN}.1:8000"
+NODES = {"A": ("wire-a", DATA / "o1-a", f"{LAN}.2"), "B": ("wire-b", DATA / "o1-b", f"{LAN}.3")}
+
+
+def sh(*cmd: str) -> str:
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+
+def ns(pid: int, *cmd: str) -> str:
+    return sh("nsenter", "-t", str(pid), "-n", *cmd)
+
+
+def api(path: str, body: dict | None = None, timeout: float = 30.0) -> dict:
+    req = urllib.request.Request(
+        f"{ORCH}/api/v1{path}",
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {SECRET}"},
+        method="POST" if body is not None else "GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def wait(what: str, check, timeout: float, every: float = 2.0):
+    end = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < end:
+        try:
+            got = check()
+            if got:
+                return got
+        except Exception as exc:  # noqa: BLE001 - reported if it never clears
+            last = exc
+        time.sleep(every)
+    raise SystemExit(f"timed out waiting for {what}" + (f" (last error: {last})" if last else ""))
+
+
+def build_network() -> dict[str, int]:
+    sh("ip", "link", "set", "lo", "up")
+    sh("ip", "link", "add", "br0", "type", "bridge")
+    sh("ip", "addr", "add", f"{LAN}.1/24", "dev", "br0")
+    sh("ip", "link", "set", "br0", "up")
+    pids: dict[str, int] = {}
+    for name in NODES:
+        p = subprocess.Popen(["unshare", "--net", "sleep", "infinity"])
+        pids[name] = p.pid
+    time.sleep(0.3)
+    for name, (_, _, ip) in NODES.items():
+        pid = pids[name]
+        sh("ip", "link", "add", f"air{name}", "type", "veth", "peer", "name", f"lan{name}")
+        sh("ip", "link", "set", f"air{name}", "netns", str(pid))
+        sh("ip", "link", "set", f"lan{name}", "master", "br0", "up")
+        ns(pid, "ip", "link", "set", "lo", "up")
+        ns(pid, "ip", "link", "set", f"air{name}", "name", "air0")
+        ns(pid, "ip", "addr", "add", f"{ip}/24", "dev", "air0")
+        ns(pid, "ip", "link", "set", "air0", "up")
+        ns(pid, "ip", "route", "add", "default", "via", f"{LAN}.1")
+    sh("ip", "link", "add", "wireA", "type", "veth", "peer", "name", "wireB")
+    for name in NODES:
+        sh("ip", "link", "set", f"wire{name}", "netns", str(pids[name]))
+        ns(pids[name], "ip", "link", "set", f"wire{name}", "name", "wire0")
+        ns(pids[name], "ip", "link", "set", "wire0", "up")
+    # Duplicate address detection holds a new fe80 as `tentative` for about a
+    # second, and a tentative address cannot be connected from.
+    for name in NODES:
+        wait(f"{name}'s cable address",
+             lambda n=name: "tentative" not in ns(pids[n], "ip", "-6", "addr", "show", "wire0")
+             and "fe80" in ns(pids[n], "ip", "-6", "addr", "show", "wire0"), 15, 0.5)
+    return pids
+
+
+def start(pids: dict[str, int], run_dir: Path, worker_bin: Path) -> list[subprocess.Popen]:
+    procs = []
+    env = {**os.environ, "DSCP_ENROLMENT_SECRET": SECRET, "DSCP_LOAD_MODEL": "0"}
+    orch_log = open(run_dir / "orchestrator.log", "w")  # noqa: SIM115 - lives with the process
+    procs.append(subprocess.Popen(
+        [sys.executable, str(REPO / "scripts/ops/orchestrator.py"), "--host", "0.0.0.0",
+         "--port", "8000", "--db", str(run_dir / "orchestrator.db")],
+        env=env, stdout=orch_log, stderr=subprocess.STDOUT, cwd=REPO,
+    ))
+    wait("the orchestrator", lambda: api("/workers") is not None, 60)
+    for name, (node_id, home, _) in NODES.items():
+        wenv = {
+            **env,
+            "DSCP_HOME": str(home), "DSCP_NODE_ID": node_id, "DSCP_ORCHESTRATOR": ORCH,
+            "DSCP_TIER": "1", "DSCP_REPO": str(REPO), "DSCP_GUARD": "0",
+            # The veth is not a physical NIC, so it is named as the cable.
+            "DSCP_WIRED_IFACES": "wire0",
+            # Two workers share one 6 GB card, so each offers part of it - and
+            # little enough that a 135M model needs both, which is what makes
+            # there be a boundary for the cable to carry.
+            "DSCP_VRAM_LIMIT_GB": os.environ.get("NETNS_VRAM_GB", "1.8"),
+        }
+        log = open(run_dir / f"worker-{name}.log", "w")  # noqa: SIM115
+        procs.append(subprocess.Popen(
+            ["nsenter", "-t", str(pids[name]), "-n", str(worker_bin), "agent"],
+            env=wenv, stdout=log, stderr=subprocess.STDOUT, cwd=REPO,
+        ))
+    return procs
+
+
+def paths_in(log: Path, job_id: str) -> list[dict]:
+    out = []
+    for line in log.read_text(errors="replace").splitlines():
+        if '"event": "path"' in line or '"event":"path"' in line:
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("job_id") == job_id:
+                out.append(ev)
+    return out
+
+
+def run_job(run_dir: Path, body: dict, label: str, timeout: float) -> dict:
+    job = api("/jobs", body)
+    job_id = job["job_id"]
+    plan = job.get("plan") or {}
+    print(f"  {label}: job {job_id} {job['state']}"
+          f" stages/group={plan.get('stages_per_group')} groups={plan.get('groups')}"
+          f" {job.get('reason', '')}", flush=True)
+    if job["state"] in ("rejected", "failed"):
+        return {"label": label, "job_id": job_id, "state": job["state"],
+                "reason": job.get("reason", "")}
+
+    def done():
+        j = api(f"/jobs/{job_id}")
+        return j if j["state"] in ("done", "failed", "cancelled", "rejected") else None
+
+    final = wait(f"{label} to finish", done, timeout, 5)
+    found = []
+    for name in NODES:
+        found.extend(paths_in(run_dir / f"worker-{name}.log", job_id))
+    dialled = [p for p in found if p.get("role") == "dial"]
+    result = {
+        "label": label, "job_id": job_id, "state": final["state"],
+        "stages_per_group": plan.get("stages_per_group"),
+        "paths": found,
+        "dialled_via": [p.get("via") for p in dialled],
+        "over_cable": bool(dialled) and all(
+            str(p.get("via", "")).startswith("wired") and p.get("link_local") for p in dialled
+        ),
+    }
+    print(f"    -> {final['state']}; dialled via {result['dialled_via']}", flush=True)
+    return result
+
+
+def inside(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    pids = build_network()
+    procs = start(pids, run_dir, Path(args.worker))
+    summary: dict = {"run_dir": str(run_dir), "checks": {}}
+    try:
+        ws = wait("both workers", lambda: (w := api("/workers"))["count"] == 2 and w, 90)
+        eps = {w["node_id"]: w["endpoints"] for w in ws["workers"]}
+        summary["endpoints"] = eps
+        summary["checks"]["cable advertised as wired link-local"] = all(
+            any(e["kind"] == "wired" and e["addr"].startswith("fe80") for e in v)
+            for v in eps.values()
+        )
+        print(f"  endpoints: {json.dumps(eps)}", flush=True)
+
+        links = wait("a wired island",
+                     lambda: (x := api("/workers/links"))["islands"] == [["wire-a", "wire-b"]] and x,
+                     180, 5)
+        summary["links"] = links["links"]
+        summary["checks"]["probes found one wired island"] = True
+        for x in links["links"]:
+            print(f"  link {x['src']} -> {x['dst']}: {x['mb_s']} MB/s via {x['kind']} {x['via_addr']}")
+
+        # Shapes chosen so that, at the VRAM each worker offers, both jobs need
+        # two stages: a job that fits one machine has no boundary to carry.
+        def model(name: str) -> dict:
+            return {"model_name": name, "dtype": "bfloat16", "microbatches": 2,
+                    "steps": args.steps, "seq_len": 256,
+                    "config": json.loads((DATA / f"dscp/models/{name}/config.json").read_text())}
+        pretrain = {**model("SmolLM2-135M"), "batch": 2, "mode": "pretrain",
+                    "init": "random", "optimizer": "adamw"}
+        finetune = {**model("SmolLM2-360M"), "batch": 4, "mode": "lora", "recompute": "block"}
+        jobs = [
+            run_job(run_dir, pretrain, "pre-train over the cable", 900),
+            run_job(run_dir, finetune, "LoRA fine-tune over the cable", 900),
+        ]
+        summary["checks"]["pre-train dialled over the cable"] = jobs[0].get("over_cable", False)
+        summary["checks"]["fine-tune dialled over the cable"] = jobs[1].get("over_cable", False)
+
+        # Pull the cable. The heartbeat notices the interface change and
+        # registers again; the next job must find the LAN on its own.
+        ns(pids["A"], "ip", "link", "set", "wire0", "down")
+        print("  cable pulled on A; waiting for the pool to notice", flush=True)
+        wait("A to re-advertise without the cable", lambda: not any(
+            e["kind"] == "wired" for w in api("/workers")["workers"] if w["node_id"] == "wire-a"
+            for e in w["endpoints"]), 120, 5)
+        unplugged = run_job(run_dir, finetune, "fine-tune, cable pulled", 900)
+        jobs.append(unplugged)
+        summary["checks"]["fell back to the LAN when the cable was pulled"] = (
+            unplugged.get("state") == "done" and not unplugged.get("over_cable")
+            and bool(unplugged.get("dialled_via"))
+        )
+        summary["jobs"] = jobs
+    finally:
+        stop(procs)
+        for pid in pids.values():
+            os.kill(pid, signal.SIGTERM)
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    print("\n=== checks ===")
+    ok = True
+    for name, passed in summary["checks"].items():
+        print(f"  {'PASS' if passed else 'FAIL'}  {name}")
+        ok &= bool(passed)
+    print(f"\nsummary: {run_dir / 'summary.json'}")
+    return 0 if ok else 1
+
+
+def stop(procs: list[subprocess.Popen]) -> None:
+    """Trainers first, then supervisors, then the orchestrator. Never SIGKILL a
+    trainer: a trainer killed mid-CUDA can wedge the card until reboot."""
+    workers = procs[1:]
+    for w in workers:
+        for child in _children(w.pid):
+            with_signal(child, signal.SIGTERM)
+    time.sleep(3)
+    for w in workers:
+        w.terminate()
+    for w in workers:
+        try:
+            w.wait(30)
+        except subprocess.TimeoutExpired:
+            w.kill()
+    procs[0].terminate()
+    procs[0].wait(15)
+
+
+def _children(pid: int) -> list[int]:
+    try:
+        out = sh("pgrep", "-P", str(pid))
+    except subprocess.CalledProcessError:
+        return []
+    kids = [int(x) for x in out.split()]
+    return kids + [g for k in kids for g in _children(k)]
+
+
+def with_signal(pid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, sig)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--steps", type=int, default=12)
+    ap.add_argument("--worker", default=str(DATA / "dscp/target/debug/dscp-worker"))
+    ap.add_argument("--run-dir", default=str(DATA / "dscp/tmp" / f"netns-{int(time.time())}"))
+    args = ap.parse_args()
+    if os.environ.get("DSCP_NETNS_INSIDE") == "1":
+        return inside(args)
+    os.environ["DSCP_NETNS_INSIDE"] = "1"
+    cmd = ["unshare", "--user", "--map-root-user", "--net", sys.executable, __file__,
+           "--steps", str(args.steps), "--worker", args.worker, "--run-dir", args.run_dir]
+    return subprocess.call(cmd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

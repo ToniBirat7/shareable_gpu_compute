@@ -126,6 +126,19 @@ def data_plane_secret() -> str:
     return hmac.new(_SALT, b"data-plane", sha256).hexdigest()
 
 
+def probe_secret() -> str:
+    """What two workers prove to each other before a link probe.
+
+    Separate from `data_plane_secret` so that the probe listener, which is open
+    whenever a worker is, never holds the value a stage's handshake is derived
+    from. Handed to a worker at registration, so both ends of a probe have it
+    without a second request. Empty on an open pool, like the data plane.
+    """
+    if not enabled():
+        return ""
+    return hmac.new(_SALT, b"link-probe", sha256).hexdigest()
+
+
 def _presented(request: Request) -> str:
     header = request.headers.get("authorization", "")
     scheme, _, value = header.partition(" ")

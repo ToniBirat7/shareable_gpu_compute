@@ -29,6 +29,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::guard;
+use crate::{netif, probe};
 
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,10 @@ struct RegisterBody<'a> {
     /// that is what makes turning identity on unable to break a running
     /// deployment.
     device_id: String,
+    /// Every interface that could carry the data plane, not only the one that
+    /// routes to the orchestrator (`netif`). An orchestrator too old to read it
+    /// ignores it and plans on `host` exactly as before.
+    endpoints: Vec<netif::Endpoint>,
 }
 
 /// D24. A public key and what this machine says about itself.
@@ -152,6 +157,10 @@ impl Default for Reply {
 pub struct Link {
     pub listen_port: Option<u16>,
     pub dial: Option<String>,
+    /// Every address of the listening end, cable first. Empty from an older
+    /// orchestrator, which leaves `dial` as the only way to reach the peer.
+    #[serde(default)]
+    pub candidates: Vec<netif::Candidate>,
 }
 
 /// What an upload says about itself, apart from the bytes.
@@ -401,6 +410,15 @@ pub fn probe_host() -> HostFacts {
             }
         }
     }
+    // What this machine *offers*, when that is less than it has: a lab machine
+    // whose owner keeps half the card, or two workers sharing one GPU. Only free
+    // VRAM is capped, because that is what the planner places stages against;
+    // the total stays a fact about the hardware.
+    if let Some(cap) = std::env::var("DSCP_VRAM_LIMIT_GB").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if cap > 0.0 {
+            facts.vram_free_gb = facts.vram_free_gb.min(cap);
+        }
+    }
     facts
 }
 
@@ -497,6 +515,12 @@ pub struct Challenge {
 /// credential held per instance would be minted once and then unavailable to
 /// every other one.
 static TOKEN: RwLock<String> = RwLock::new(String::new());
+
+/// What the last registration advertised. The heartbeat compares the machine's
+/// interfaces against it and registers again when they differ, so a cable
+/// plugged in mid-afternoon reaches the planner within one beat rather than at
+/// the end of the next job.
+static ADVERTISED: RwLock<Vec<netif::Endpoint>> = RwLock::new(Vec::new());
 
 /// This worker's token, for handing to the Python fetcher (#34).
 ///
@@ -708,6 +732,7 @@ impl Client {
 
     pub fn register(&self) -> Result<(), String> {
         let facts = probe_host();
+        let endpoints = netif::endpoints();
         let body = RegisterBody {
             node_id: &self.node_id,
             tier: self.tier,
@@ -723,6 +748,7 @@ impl Client {
             port: self.data_port,
             compute_capability: facts.compute_capability,
             device_id: self.device_id.clone(),
+            endpoints: endpoints.clone(),
         };
         // Deliberately not `authed`: registration is the one route the
         // enrolment secret opens, and a stale token from a previous
@@ -748,6 +774,55 @@ impl Client {
                     *slot = t.to_string();
                 }
             }
+            // What this worker's probe listener checks and its prober presents.
+            if let Some(t) = v.get("probe_token").and_then(|t| t.as_str()) {
+                if let Ok(mut slot) = probe::SECRET.write() {
+                    *slot = t.to_string();
+                }
+            }
+        }
+        if let Ok(mut slot) = ADVERTISED.write() {
+            *slot = endpoints;
+        }
+        Ok(())
+    }
+
+    /// Peers this worker should measure its link to now, with every address of
+    /// each in the order to try them. Empty from an orchestrator too old to
+    /// have the route, which is the same as having nobody to probe.
+    pub fn probe_targets(&self) -> Result<Vec<probe::Target>, String> {
+        let resp = self
+            .authed(self.http.get(self.url(&format!("/workers/{}/probe-targets", self.node_id))))
+            .send()
+            .map_err(|e| format!("probe targets: {e}"))?;
+        if resp.status().as_u16() == 404 {
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(format!("probe targets rejected with {}", resp.status()));
+        }
+        #[derive(Deserialize)]
+        struct Targets {
+            #[serde(default)]
+            targets: Vec<probe::Target>,
+        }
+        let t: Targets = resp.json().map_err(|e| format!("probe targets: {e}"))?;
+        Ok(t.targets)
+    }
+
+    /// Report one measured link, and which of the peer's addresses carried it.
+    pub fn record_link(&self, m: &probe::Measured) -> Result<(), String> {
+        let body = serde_json::json!({
+            "src": self.node_id, "dst": m.dst, "mb_s": m.mb_s,
+            "via_addr": m.via_addr, "via_kind": m.via_kind,
+        });
+        let resp = self
+            .authed(self.http.post(self.url("/workers/link")))
+            .json(&body)
+            .send()
+            .map_err(|e| format!("link report: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("link report rejected with {}", resp.status()));
         }
         Ok(())
     }
@@ -1168,6 +1243,16 @@ impl Client {
             // thread heartbeats the moment it fires, because a yield the
             // orchestrator hears about twenty-eight seconds late is a stage
             // that vanished before anybody knew why.
+            // A cable plugged in or pulled out since the last registration. Told
+            // now rather than after the next job: a pool that learns about a
+            // cable only when it next re-plans has planned without it.
+            let now = netif::endpoints();
+            if ADVERTISED.read().map(|a| *a != now).unwrap_or(false) {
+                println!("  interfaces changed; registering again");
+                if let Err(e) = self.register() {
+                    error!("  re-register failed: {e}");
+                }
+            }
             match self.heartbeat(guard.verdict().as_ref()) {
                 Ok(()) => {}
                 Err(e) if e == "unregistered" => {
