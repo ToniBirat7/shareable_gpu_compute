@@ -43,6 +43,12 @@ SERIES_CAPACITY = 512
 # limit while it does.
 SPIKES_KEPT = 32
 
+# Generated answers kept per job, and how much of each. A generation job is a
+# batch of prompts, not a service; these bound what one job can make the
+# orchestrator hold and store.
+OUTPUTS_KEPT = 256
+OUTPUT_TEXT_MAX = 32_000
+
 
 @dataclass(frozen=True)
 class Spiked:
@@ -194,6 +200,8 @@ class JobProgress:
     # Reported spikes, newest last, capped. Evidence for the rollback decision,
     # which `JobQueue` makes - this only records what was seen.
     spikes: list[Spiked] = field(default_factory=list)
+    # What a `generate` job produced, one entry per prompt, in prompt order.
+    outputs: list[dict[str, Any]] = field(default_factory=list)
 
     def spikes_since(self, step: int, group_id: int | None = None) -> list[Spiked]:
         """Spikes at or after `step`, optionally for one group.
@@ -212,6 +220,7 @@ class JobProgress:
     def restore(
         cls, stages: list[dict[str, Any]], losses: dict[int, list[tuple[int, float]]],
         eval_losses: dict[int, list[tuple[int, float]]] | None = None,
+        outputs: list[dict[str, Any]] | None = None,
     ) -> JobProgress:
         """Rebuild from storage, as it was."""
         p = cls()
@@ -232,6 +241,7 @@ class JobProgress:
         p.eval_losses = {
             g: LossSeries.from_points(pts) for g, pts in (eval_losses or {}).items()
         }
+        p.outputs = sorted(outputs or [], key=lambda o: int(o.get("index", 0)))
         return p
 
     def track(self, node_id: str, group_id: int, stage_index: int) -> StageProgress:
@@ -317,6 +327,22 @@ class JobProgress:
             for i, v in enumerate(event.get("losses") or []):
                 self.losses.setdefault(sp.group_id, LossSeries()).add(i, float(v))
             return True
+        if kind == "generated":
+            index = int(event.get("index", -1))
+            if index < 0 or any(o["index"] == index for o in self.outputs):
+                return False       # malformed, or a resend
+            if len(self.outputs) >= OUTPUTS_KEPT:
+                return False
+            self.outputs.append({
+                "index": index, "node_id": node_id, "group": sp.group_id,
+                "prompt": str(event.get("prompt", ""))[:200],
+                "text": str(event.get("text", ""))[:OUTPUT_TEXT_MAX],
+                "tokens": int(event.get("tokens", 0)),
+                "ttft_ms": float(event.get("ttft_ms", 0.0)),
+                "tok_s": float(event.get("tok_s", 0.0)),
+            })
+            self.outputs.sort(key=lambda o: o["index"])
+            return True
         if kind == "adapter":
             sp.adapter_tensors = int(event.get("tensors", 0))
             sp.adapter_bytes = int(event.get("bytes", 0))
@@ -362,4 +388,5 @@ class JobProgress:
                 str(g): s.as_json() for g, s in sorted(self.eval_losses.items())
             },
             "spikes": [s.as_json() for s in self.spikes],
+            "outputs": list(self.outputs),
         }

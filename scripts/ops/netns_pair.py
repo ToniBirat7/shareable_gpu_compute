@@ -24,12 +24,14 @@ outside, what the tests can only check piecewise:
 3. a two-stage pre-training job's stages connect over the cable (the `path`
    event names a `wired:` candidate with a zone);
 4. a two-stage LoRA fine-tune does the same;
-5. with the cable pulled, the next job falls back to the LAN on its own.
+5. a two-stage inference job answers its prompts over the cable, and its text
+   is exactly what the same model generates on one process;
+6. with the cable pulled, the next job falls back to the LAN on its own.
 
 `--scenario sync` (orchestrator on machine A, as it is with two laptops):
 
-6. B finds the orchestrator on the far end of the cable;
-7. a two-group data-parallel job's outer-sync shards travel over it, and the
+7. B finds the orchestrator on the far end of the cable;
+8. a two-group data-parallel job's outer-sync shards travel over it, and the
    job finishes having applied every outer step.
 
 **What it does not show is speed.** Both veths run at memory speed; shaping one
@@ -278,6 +280,24 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
     summary["checks"]["pre-train dialled over the cable"] = jobs[0].get("over_cable", False)
     summary["checks"]["fine-tune dialled over the cable"] = jobs[1].get("over_cable", False)
 
+    # Inference: the same shape as the fine-tune, so it too needs two stages.
+    prompts = ["The capital of France is", "A pipeline splits a model across"]
+    infer = {**model("SmolLM2-360M"), "batch": 4, "recompute": "block", "mode": "generate",
+             "prompts": prompts, "max_new_tokens": 24, "temperature": 0.0}
+    served = run_job(run_dir, infer, "inference over the cable", 900)
+    outputs = (api(f"/jobs/{served['job_id']}").get("progress") or {}).get("outputs") or []
+    served["outputs"] = outputs
+    want = reference_text("SmolLM2-360M", prompts, 24)
+    served["reference"] = want
+    for o in outputs:
+        print(f"    [{o['index']}] {o['tokens']} tokens, {o['tok_s']} tok/s, "
+              f"first token {o['ttft_ms']} ms: {o['text']!r}")
+    summary["checks"]["inference dialled over the cable"] = served.get("over_cable", False)
+    summary["checks"]["split inference matches the model on one process"] = (
+        [o["text"] for o in outputs] == want
+    )
+    jobs.append(served)
+
     # Pull the cable. The heartbeat notices the interface change and
     # registers again; the next job must find the LAN on its own.
     ns(pids["A"], "ip", "link", "set", "wire0", "down")
@@ -292,6 +312,27 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
         and bool(unplugged.get("dialled_via"))
     )
     summary["jobs"] = jobs
+
+
+def reference_text(name: str, prompts: list[str], new_tokens: int) -> list[str]:
+    """What the model generates greedily on one process, with transformers' own
+    `generate` - the answer a split pipeline has to reproduce exactly."""
+    code = f"""
+import json, torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+d = {str(DATA / "dscp/models" / name)!r}
+tok = AutoTokenizer.from_pretrained(d)
+m = AutoModelForCausalLM.from_pretrained(d, dtype=torch.bfloat16, attn_implementation="sdpa").cuda().eval()
+out = []
+for p in {prompts!r}:
+    ids = tok(p, return_tensors="pt").input_ids.cuda()
+    g = m.generate(ids, max_new_tokens={new_tokens}, do_sample=False)
+    out.append(tok.decode(g[0, ids.shape[1]:], skip_special_tokens=True))
+print(json.dumps(out))
+"""
+    py = DATA / "dscp/runtime/py312/bin/python"
+    got = subprocess.run([str(py), "-c", code], capture_output=True, text=True, check=True)
+    return list(json.loads(got.stdout.strip().splitlines()[-1]))
 
 
 def report(run_dir: Path, summary: dict) -> None:

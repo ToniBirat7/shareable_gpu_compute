@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     dataset_privacy TEXT NOT NULL DEFAULT 'public',
     tier1_only INTEGER NOT NULL DEFAULT 0,
     dataset TEXT NOT NULL DEFAULT '',
+    generate TEXT NOT NULL DEFAULT '',
     eval_every INTEGER NOT NULL DEFAULT 0,
     eval_batches INTEGER NOT NULL DEFAULT 4,
     recompute TEXT NOT NULL DEFAULT 'none',
@@ -145,6 +146,16 @@ CREATE TABLE IF NOT EXISTS stages (
     adapter_bytes   INTEGER NOT NULL DEFAULT 0,
     adapter_error   TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (job_id, node_id)
+);
+
+-- A generation job's answers, one row per prompt. Kept apart from the job row
+-- because they arrive one at a time over the life of the job, and rewriting a
+-- growing JSON blob on every answer is the pattern `losses` exists to avoid.
+CREATE TABLE IF NOT EXISTS outputs (
+    job_id    TEXT NOT NULL,
+    idx       INTEGER NOT NULL,
+    body      TEXT NOT NULL,
+    PRIMARY KEY (job_id, idx)
 );
 
 -- One row per drawn point, not per step. The in-memory series thins itself as a
@@ -516,6 +527,7 @@ class Store:
         ("jobs", "dataset_privacy", "TEXT NOT NULL DEFAULT 'public'"),
         ("jobs", "tier1_only", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "dataset", "TEXT NOT NULL DEFAULT ''"),
+        ("jobs", "generate", "TEXT NOT NULL DEFAULT ''"),
         ("jobs", "eval_every", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "eval_batches", "INTEGER NOT NULL DEFAULT 4"),
         ("jobs", "recompute", "TEXT NOT NULL DEFAULT 'none'"),
@@ -603,7 +615,7 @@ class Store:
                 INSERT INTO jobs (job_id, model_name, dtype, seq_len, submitter_id,
                                   pinned_first_k, steps, microbatches, batch,
                                   gradient_checkpointing, dataset_privacy, tier1_only,
-                                  dataset, eval_every, eval_batches,
+                                  dataset, generate, eval_every, eval_batches,
                                   recompute, loss_chunk,
                                   mode, init, optimizer, sync_every,
                                   lr_schedule, decay_steps, outer_momentum,
@@ -614,7 +626,7 @@ class Store:
                                   restarts, resume_step, ledger,
                                   group_missed_syncs, max_missed_syncs, excused_groups,
                                   state, reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -638,6 +650,7 @@ class Store:
                     job.submitter_id, job.pinned_first_k, job.steps, job.microbatches,
                     job.batch, int(job.gradient_checkpointing),
                     job.dataset_privacy, int(job.tier1_only), job.dataset,
+                    getattr(job, "generate", ""),
                     job.eval_every, job.eval_batches,
                     job.recompute, job.loss_chunk,
                     job.mode, job.init, job.optimizer, job.sync_every,
@@ -692,6 +705,11 @@ class Store:
                         s.adapter_tensors, s.adapter_bytes, s.adapter_error,
                     ),
                 )
+            self._db.executemany(
+                "INSERT OR IGNORE INTO outputs (job_id, idx, body) VALUES (?,?,?)",
+                [(job.job_id, int(o["index"]), json.dumps(o))
+                 for o in getattr(job.progress, "outputs", [])],
+            )
             curves = [("train", job.progress.losses), ("eval", job.progress.eval_losses)]
             for kind, series_by_group in curves:
                 for gid, series in series_by_group.items():
@@ -721,6 +739,7 @@ class Store:
             losses = self._db.execute(
                 "SELECT * FROM losses ORDER BY step"
             ).fetchall()
+            outputs = self._db.execute("SELECT * FROM outputs ORDER BY idx").fetchall()
 
         by_job_stages: dict[str, list[sqlite3.Row]] = {}
         for r in stages:
@@ -733,9 +752,14 @@ class Store:
                 r["group_id"], []
             ).append((r["step"], r["loss"]))
 
+        by_job_outputs: dict[str, list[dict[str, Any]]] = {}
+        for r in outputs:
+            by_job_outputs.setdefault(r["job_id"], []).append(json.loads(r["body"]))
+
         return [
             {
                 "row": dict(j),
+                "outputs": by_job_outputs.get(j["job_id"], []),
                 "profile": profile_from_json(j["profile"]),
                 "plan": plan_from_json(j["plan"]),
                 "warnings": tuple(json.loads(j["warnings"])),

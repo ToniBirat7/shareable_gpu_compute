@@ -201,6 +201,10 @@ pub struct Assignment {
     /// field parsed here would be a second place to keep in step.
     #[serde(default)]
     pub dataset: Option<serde_json::Value>,
+    /// For `mode = "generate"`: the prompts and how to answer them, passed to
+    /// the trainer verbatim for the same reason `dataset` is.
+    #[serde(default)]
+    pub generate: Option<serde_json::Value>,
     /// How often to score the held-out set, and how many forwards that takes.
     /// From the job, never from this machine: every stage runs the pass in
     /// lockstep, and one that disagreed about when would leave the stage after

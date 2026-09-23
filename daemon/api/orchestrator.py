@@ -299,7 +299,15 @@ class SubmitBody(BaseModel):
     loss_chunk: int = Field(0, ge=0)
     # D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
     # the stage's own blocks and the artefact is the weights themselves.
-    mode: Literal["lora", "pretrain"] = "lora"
+    mode: Literal["lora", "pretrain", "generate"] = "lora"
+    # `generate` serves the model rather than training it: each prompt is
+    # answered by the pipeline, stage by stage, with a KV cache per stage, and
+    # the text comes back in the job's `progress.outputs`. Prompts are shared
+    # among data-parallel groups by index.
+    prompts: list[str] = Field(default_factory=list, max_length=256)
+    max_new_tokens: int = Field(64, ge=1, le=4096)
+    # 0 is greedy, which is what makes an answer reproducible and checkable.
+    temperature: float = Field(0.0, ge=0.0, le=2.0)
     # `random` is what makes `pretrain` a from-scratch run rather than continued
     # pre-training. Checked here, against `mode` and `dtype`, rather than left to
     # the trainer: the trainer discovers it after three machines have each
@@ -649,6 +657,8 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         # The corpus and this stage's share of it. `groups` is the plan's, not
         # the stage's: a stage cannot know how many other groups exist.
         "dataset": json.loads(a.dataset) if a.dataset else None,
+        # The prompts and how to answer them, for `mode=generate`; null otherwise.
+        "generate": json.loads(a.generate) if a.generate else None,
         "groups": a.groups,
         "eval_every": a.eval_every,
         "eval_batches": a.eval_batches,
@@ -955,6 +965,19 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         except (DatasetError, KeyError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=f"dataset: {exc}") from exc
 
+    generate = ""
+    if body.mode == "generate":
+        if not body.prompts:
+            raise HTTPException(status_code=422, detail="mode=generate needs prompts")
+        if any(len(p) > 16_000 for p in body.prompts):
+            raise HTTPException(status_code=422, detail="a prompt is over 16,000 characters")
+        generate = json.dumps({
+            "prompts": body.prompts, "max_new_tokens": body.max_new_tokens,
+            "temperature": body.temperature,
+        })
+    elif body.prompts:
+        raise HTTPException(status_code=422, detail="prompts are only for mode=generate")
+
     job = _jobs.submit(
         body.model_name, profile,
         dtype=body.dtype,
@@ -968,6 +991,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         dataset_privacy=body.dataset_privacy,
         tier1_only=body.tier1_only,
         dataset=json.dumps(spec.as_json()) if spec else "",
+        generate=generate,
         eval_every=body.eval_every,
         eval_batches=body.eval_batches,
         recompute=body.recompute,

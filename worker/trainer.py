@@ -2506,6 +2506,146 @@ def train(args, device: torch.device) -> int:
     return 0
 
 
+# ─────────────────────────── generation ───────────────────────────
+
+# How often a generating stage reports a step, in tokens. The dispatcher calls a
+# job stalled when nothing moves for two minutes, and a long answer on a slow
+# pipeline is minutes of tokens with no training step in sight.
+GENERATE_REPORT_EVERY = 16
+
+
+def generate(args: Any, device: torch.device) -> int:
+    """Serve text from a model split across machines. D21's workloads, read back.
+
+    Every stage keeps a KV cache for its own layers (`daemon/models/generate.py`
+    says why), so per token a boundary carries one position's activation forward
+    and one token id back. The first stage owns the tokenizer and the prompts;
+    the last owns the head and does the sampling; a stage between relays the
+    token back upstream so the first can feed it in again.
+
+    Prompts are shared among data-parallel groups by index, so G groups answer G
+    prompts at once.
+    """
+    from daemon.models.generate import check_generatable, new_cache, sample, stage_forward
+    from daemon.net.wire import KIND_JSON
+
+    spec = json.loads(args.generate or "{}")
+    prompts = [str(x) for x in spec.get("prompts", [])]
+    max_new = int(spec.get("max_new_tokens", 64))
+    temperature = float(spec.get("temperature", 0.0))
+    groups = max(1, int(getattr(args, "groups", 1)))
+    mine = [(i, p) for i, p in enumerate(prompts) if i % groups == args.group_id]
+
+    model_dir = Path(args.model_dir)
+    model, layers, _ = load_stage(model_dir, device, args.layer_start, args.layer_end, args.dtype)
+    model.eval()
+    check_generatable(model)
+    first = args.stage_idx == 0
+    last = last_stage(args)
+    eos = model.config.eos_token_id
+    eos_ids = set(eos if isinstance(eos, list) else [eos]) - {None}
+    tok = None
+    if first:
+        from transformers import AutoTokenizer
+
+        tok = AutoTokenizer.from_pretrained(str(model_dir))
+    emit(event="ready", job_id=args.job_id, stage=args.stage_idx,
+         total_stages=args.total_stages, layers=[args.layer_start, args.layer_end],
+         mode="generate", prompts=len(mine), device=str(device.type))
+
+    token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
+    up = open_link(args.upstream_listen, args.upstream_dial,
+                   token, args.job_id, f"stage{args.stage_idx}", side="upstream")
+    down = open_link(args.downstream_listen, args.downstream_dial,
+                     token, args.job_id, f"stage{args.stage_idx}", side="downstream")
+    if not first and up is None:
+        raise SystemExit("a stage after the first needs an upstream link")
+    if not last and down is None:
+        raise SystemExit("a stage before the last needs a downstream link")
+    emit(event="connected", job_id=args.job_id, stage=args.stage_idx)
+
+    t0 = time.perf_counter()
+    positions = 0
+
+    def report() -> None:
+        nonlocal positions
+        positions += 1
+        if positions % GENERATE_REPORT_EVERY == 0:
+            emit(event="step", job_id=args.job_id, stage=args.stage_idx,
+                 step=positions // GENERATE_REPORT_EVERY - 1, ms=0.0, vram_mb=vram_mb(device))
+
+    def next_token(h: Any, pos: int, cache: Any, gen: Any) -> int:
+        """This stage's layers over `h`, then either the head or the rest of the pipe."""
+        h = stage_forward(model, layers, args.layer_start, args.layer_end, h, cache, pos)
+        report()
+        if last:
+            from daemon.models.boundary import run_epilogue
+
+            return sample(run_epilogue(model, h), temperature, gen)
+        assert down is not None
+        down.send_tensors({"h": h, "pos": torch.tensor([pos])})
+        return int(down.recv_tensors("tok")["tok"][0])
+
+    with torch.inference_mode():
+        if first:
+            from daemon.models.boundary import embed
+
+            assert tok is not None
+            for index, prompt in mine:
+                ids = tok(prompt, return_tensors="pt").input_ids.to(device)
+                cache, pos, out = new_cache(model), 0, []
+                gen = torch.Generator().manual_seed(SEED + index)
+                started = time.perf_counter()
+                ttft = 0.0
+                for k in range(max_new):
+                    t = next_token(embed(model, ids), pos, cache, gen)
+                    if k == 0:
+                        ttft = time.perf_counter() - started
+                    pos += ids.shape[1]
+                    out.append(t)
+                    if t in eos_ids:
+                        break
+                    ids = torch.tensor([[t]], device=device)
+                took = time.perf_counter() - started
+                if down is not None:
+                    down.send_json({"op": "reset"})
+                decode_s = max(took - ttft, 1e-9)
+                emit(event="generated", job_id=args.job_id, stage=args.stage_idx,
+                     group=args.group_id, index=index, prompt=prompt[:200],
+                     text=tok.decode(out, skip_special_tokens=True), tokens=len(out),
+                     ttft_ms=round(ttft * 1000, 1),
+                     tok_s=round((len(out) - 1) / decode_s, 2) if len(out) > 1 else 0.0)
+            if down is not None:
+                down.send_json({"op": "end"})
+        else:
+            assert up is not None
+            cache = new_cache(model)
+            gen = torch.Generator().manual_seed(SEED)
+            while True:
+                kind, value = up.recv()
+                if kind == KIND_JSON:
+                    op = value.get("op")
+                    if down is not None:
+                        down.send_json(value)
+                    if op == "end":
+                        break
+                    cache = new_cache(model)
+                    continue
+                h = value["h"].to(device)
+                t = next_token(h, int(value["pos"][0]), cache, gen)
+                up.send_tensors({"tok": torch.tensor([t])})
+
+    for ch in (up, down):
+        if ch is not None:
+            ch.close()
+    emit(event="done", job_id=args.job_id, stage=args.stage_idx, steps=positions,
+         wall_s=round(time.perf_counter() - t0, 2), peak_vram_mb=vram_mb(device),
+         bytes_sent=sum(c.bytes_sent for c in (up, down) if c is not None),
+         bytes_received=sum(c.bytes_received for c in (up, down) if c is not None),
+         losses=[])
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run one pipeline stage of a LoRA job.")
     ap.add_argument("--job-id", default="local")
@@ -2593,7 +2733,7 @@ def main() -> int:
                     help="this stage owns the input embedding (it is the first)")
     ap.add_argument("--holds-head", action="store_true",
                     help="this stage owns the output head (it is the last)")
-    ap.add_argument("--mode", default="lora", choices=("lora", "pretrain"),
+    ap.add_argument("--mode", default="lora", choices=("lora", "pretrain", "generate"),
                     help="lora trains adapters over a frozen base (D2); pretrain "
                          "trains this stage's own weights (D21)")
     ap.add_argument("--optimizer", default="adamw", choices=("adamw", "adamw8bit"),
@@ -2627,6 +2767,9 @@ def main() -> int:
                     help="forward passes per evaluation. Fixed rather than derived "
                          "from the held-out size, because a stage that sent fewer "
                          "would block the one after it forever.")
+    # For `--mode generate`: `{"prompts": [...], "max_new_tokens": N,
+    # "temperature": T}`, from the job, passed through verbatim.
+    ap.add_argument("--generate", default="", metavar="JSON")
     ap.add_argument("--dataset", default="",
                     help="the job's DatasetSpec as JSON. Empty runs the three-sentence "
                          "smoke corpus, which proves the pipeline and teaches nothing.")
@@ -2741,7 +2884,11 @@ def main() -> int:
         # A verifier runs one forward and reports; it never trains, never opens
         # a peer socket and never writes an adapter, so it takes its own path
         # rather than a flag threaded through `train`.
-        return verify(args, device) if args.verify_node else train(args, device)
+        if args.verify_node:
+            return verify(args, device)
+        if args.mode == "generate":
+            return generate(args, device)
+        return train(args, device)
     except Exception as exc:  # noqa: BLE001 - the supervisor needs this as data
         emit(event="error", job_id=args.job_id, stage=args.stage_idx,
              error=f"{type(exc).__name__}: {exc}")

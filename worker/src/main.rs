@@ -1795,6 +1795,9 @@ fn launch_trainer(
     if a.sync_every > 0 && a.groups > 1 {
         cmd.arg("--sync-every").arg(a.sync_every.to_string());
     }
+    if let Some(spec) = a.generate.as_ref().filter(|g| g.is_object()) {
+        cmd.arg("--generate").arg(spec.to_string());
+    }
     if !a.dtype.is_empty() {
         cmd.arg("--dtype").arg(&a.dtype);
     }
@@ -1930,7 +1933,8 @@ fn launch_trainer(
         return Err(format!("trainer exited with {status}"));
     }
 
-    if saved.is_none() {
+    // A generation job's artefact is the text it reported, not weights.
+    if saved.is_none() && a.mode != "generate" {
         error!("  the trainer saved no adapter; this job produced no weights");
     }
     Ok(())

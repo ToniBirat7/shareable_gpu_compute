@@ -205,6 +205,10 @@ class Job:
     # unchanged - every field this parsed itself would be a second place to keep
     # in step with `daemon/data/source.py`.
     dataset: str = ""
+    # For `mode="generate"`: `{"prompts", "max_new_tokens", "temperature"}` as
+    # JSON, carried to the first stage unchanged, as `dataset` is. Empty for
+    # every training job.
+    generate: str = ""
     # D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
     # the stage's own blocks. On the job because it changes what every stage
     # computes, what it writes, and how much memory it needs - a pipeline with
@@ -484,6 +488,7 @@ class JobQueue:
                 dataset_privacy=row["dataset_privacy"],
                 tier1_only=bool(row["tier1_only"]),
                 dataset=row["dataset"],
+                generate=str(row.get("generate") or ""),
                 eval_every=row["eval_every"],
                 eval_batches=row["eval_batches"],
                 recompute=row["recompute"],
@@ -547,7 +552,8 @@ class JobQueue:
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
-                    rec["stages"], rec["losses"], rec.get("eval_losses")
+                    rec["stages"], rec["losses"], rec.get("eval_losses"),
+                    rec.get("outputs"),
                 ),
             )
             if job.state is JobState.RUNNING:
@@ -622,6 +628,7 @@ class JobQueue:
         dataset_privacy: str = "public",
         tier1_only: bool = False,
         dataset: str = "",
+        generate: str = "",
         eval_every: int = 0,
         eval_batches: int = 4,
         recompute: str = "none",
@@ -651,6 +658,7 @@ class JobQueue:
             gradient_checkpointing=gradient_checkpointing,
             dataset_privacy=dataset_privacy,
             dataset=dataset,
+            generate=generate,
             eval_every=eval_every,
             eval_batches=eval_batches,
             recompute=recompute or ("block" if gradient_checkpointing else "none"),
@@ -848,7 +856,9 @@ class JobQueue:
         # to reach the weights it already has. Set here rather than at submit
         # because how many groups a job gets is the planner's answer, not the
         # submitter's.
-        if plan.num_groups > 1 and job.sync_every <= 0:
+        # Not for generation: there are no weights to average, and the missed-
+        # sync accounting would excuse a group for answering prompts.
+        if plan.num_groups > 1 and job.sync_every <= 0 and job.mode != "generate":
             job.sync_every = DEFAULT_SYNC_EVERY
         warnings = list(plan.warnings)
         if plan.has_unmeasured_links:
@@ -3406,6 +3416,7 @@ class Assignment:
     # there are, which only the plan knows.
     groups: int = 1
     dataset: str = ""
+    generate: str = ""
     eval_every: int = 0
     eval_batches: int = 4
     recompute: str = "none"
@@ -3818,6 +3829,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     steps=job.steps,
                     groups=job.plan.num_groups if job.plan else 1,
                     dataset=job.dataset,
+                    generate=job.generate,
                     eval_every=job.eval_every,
                     sync_every=job.sync_every,
                     lr_schedule=job.lr_schedule,
