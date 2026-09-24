@@ -63,7 +63,8 @@ The orchestrator's dual-stack socket matters: uvicorn's `::` goes through asynci
 Once a path is chosen, a boundary is one TCP connection carrying `!QBI` frames (`daemon/net/wire.py`), and tensors go as **kind 4, raw**: a binary manifest of names, dtypes and shapes, then each tensor's bytes, 64-byte aligned.
 The sender's one copy is the device-to-host copy it needs anyway; the receiver reads into one buffer and hands out views.
 Measured with `scripts/ops/bench_wire.py` (two processes, loopback, node-a): a 4 MB activation encodes in 42 us instead of 2153 us, and the channel moves 1.35-2.0 GB/s instead of 0.84-1.09.
-That is above what any laptop cable carries except USB4, so on a real cable the link, not Python, is the limit - which O11 will check with the same script over the cable.
+That is above what any laptop cable carries except USB4, so on a real cable the link, not Python, is the limit.
+That script runs both ends on one machine, so it cannot see a link; `scripts/ops/link_check.py` measures one between two machines with the same frames, and is what O11 runs.
 
 An inference hop is latency, not bandwidth: one position down, one token id back.
 Its protocol cost is about 0.2 ms a round trip against 22-24 ms of compute per token in the cable harness, so it is not what a faster protocol could win back.
@@ -119,6 +120,8 @@ It runs the real orchestrator, two real `dscp-worker agent` processes and their 
 - a two-stage SmolLM2-360M inference job dialled over the cable and generated **exactly** the text the same model generates greedily on one process;
 - with the cable pulled, the next job fell back to the LAN on its own, with losses bit-identical to the cabled run.
 
+`--scenario compare` (2026-09-24, all four pass) runs `scripts/ops/cable_compare.py` the way two people would: a two-stage pre-train and a two-stage inference over the cable, the cable pulled at both ends, the same two again. Both ran over the cable and then both off it, the orchestrator's record of each boundary's path agreed, and the inference answers were identical on both paths.
+
 `--scenario sync`, orchestrator on machine A as with two laptops (all four pass): B found the orchestrator over the cable, and all five of B's outer-sync requests arrived from its cable address, with both outer steps applied.
 
 **What it does not show is speed.** Both veths run at memory speed, and shaping one to Wi-Fi rates needs a kernel module only root can load. Throughput on a real cable is O11's to measure.
@@ -127,7 +130,7 @@ Two defects surfaced on the way and are fixed: a multi-group job with no dataset
 
 ## What is not done
 
-- **Two physical laptops and a real cable.** O11. The code path is the one the harness ran; the numbers are not.
+- **Two physical laptops and a real cable.** O11. The code path is the one the harness ran; the numbers are not. The procedure is [`../reference/CABLE_TEST.md`](../reference/CABLE_TEST.md).
 - **Windows and macOS binaries.** The networking code is portable (`netdev`, `socket2`, dual-stack stdlib sockets) and the release is a static Linux x86_64 binary. A Windows build needs its installer to add the firewall rule; macOS needs a launchd daemon, and training there needs MPS, which is v2 (D3).
 - **Link probes while training.** Deliberately off: a probe over Wi-Fi competes with a running pipeline for the air.
 - **Peer-to-peer outer sync.** The heavy path still goes through the orchestrator (D29 says why it waits).

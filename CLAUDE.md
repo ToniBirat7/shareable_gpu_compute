@@ -40,7 +40,9 @@ and says which to read for which question. Not duplicated here so the two cannot
   for the two-pass order that puts the desktop `.deb` under the same signature)
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
 - Desktop: `cd desktop && npm install && ./scripts/sidecar.sh && npx tauri dev` (`npm run dev` alone = UI in a browser)
-- Wire benchmark (needs torch, so the runtime's python): `$DSCP_PY scripts/ops/bench_wire.py`
+- Wire benchmark (needs torch, so the runtime's python): `$DSCP_PY scripts/ops/bench_wire.py` (one machine only)
+- Two-laptop cable test: `docs/reference/CABLE_TEST.md`; `scripts/ops/link_check.py` (stdlib, any OS, Python 3.8+:
+  keep it that way), `cable_compare.py`, and `cable_kit.sh` for the second laptop
 
 
 ## Gotchas

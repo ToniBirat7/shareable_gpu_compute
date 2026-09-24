@@ -3,7 +3,7 @@
 Start here. Every document in this project, what it answers, and the order it makes sense in.
 
 One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
-the other document is stale and should be fixed. Twenty-nine decisions are locked there, each with
+the other document is stale and should be fixed. Thirty-one decisions are locked there, each with
 what it rejected and why.
 
 ## Read this first, depending on what you need
@@ -19,6 +19,7 @@ what it rejected and why.
 | Know what size model this pool can actually train | [`research/SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) |
 | Know what a cable would change | [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md) |
 | Connect machines with a cable, or see how wire + Wi-Fi works | [`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) |
+| Test a cable between two laptops, and measure it against Wi-Fi | [`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) |
 | Work on the desktop app, or see how it stays in sync with the web | [`design/DESKTOP_APP.md`](design/DESKTOP_APP.md) |
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
 | Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md), [`reference/INCIDENTS.md`](reference/INCIDENTS.md) |
@@ -146,6 +147,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | [`API.md`](reference/API.md) | Endpoint reference for the daemon |
 | [`GOTCHAS.md`](reference/GOTCHAS.md) | Things that will bite you, found the hard way, by topic |
 | [`INCIDENTS.md`](reference/INCIDENTS.md) | The same kind of lesson by date: each defect found on hardware, what it cost, what now guards it |
+| [`CABLE_TEST.md`](reference/CABLE_TEST.md) | How to prove, with two laptops, that a cable carries DSCP's data and how much faster it is than Wi-Fi (O11) |
 
 ## Where the code lives
 

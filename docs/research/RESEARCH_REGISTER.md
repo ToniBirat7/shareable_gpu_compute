@@ -377,9 +377,11 @@ The outer step does not follow the cable: at 1.7B and three groups it is about 6
 **The experiment.** Three steps, cheapest first. Step 1 needs a 5-port switch and three cables.
 
 1. **The link.** Measure node-a to another machine through the switch: iperf3 each way, both ways at once (`--bidir`), and 10 minutes sustained.
-   Then run `scripts/spike1_netcheck.py` over the cable, so the numbers compare with Spike 1 line for line.
+   Then run `scripts/ops/link_check.py` between the two (any OS, Python only): it finds the cable by itself, checks every frame's CRC, and measures round trips and throughput over the cable and over Wi-Fi in one run.
+   `scripts/spikes/spike1_netcheck.py` over the cable as well makes the numbers compare with Spike 1 line for line.
 2. **The pipeline.** Run the same pipeline job twice, once over Wi-Fi and once over the cable, at the same topology.
    Record seconds per step, and GPU busy time per stage.
+   `scripts/ops/cable_compare.py` does this: the same two-stage pre-train and inference with the cable and then without, reading each boundary's path from the orchestrator.
    A 2-stage 362M pre-train fits the pool today.
 3. **The outer step.** Run `scripts/ops/bench_sync.py` across two machines over the cable instead of on one, to confirm that the loop and not the bytes is what is left.
 
@@ -389,7 +391,9 @@ If it does not gain, something the arithmetic leaves out is binding: the bubble,
 That is worth knowing before Sprint J builds anything.
 
 **The CPU-side framing is now ruled out as that binding** (D30, 2026-09-23): a 4 MB activation encodes in 42 us and the channel moves 1.35-2.0 GB/s over loopback, above anything a laptop cable carries but USB4.
-Step 1 should also run `scripts/ops/bench_wire.py --host <peer's cable address>`, so the protocol's own hop and throughput are measured on the real link beside iperf3.
+`bench_wire.py` cannot measure a real link (both of its processes run on one machine); `link_check.py` is what measures the data-plane frames across the cable.
+
+**The procedure for two laptops** is [`../reference/CABLE_TEST.md`](../reference/CABLE_TEST.md), with a kit for the second laptop (`scripts/ops/cable_kit.sh`), since the repository is private.
 
 ### O12. Does a campus access point honour WMM priority for an inference link?
 

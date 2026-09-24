@@ -328,6 +328,9 @@ float32, so a run that fell back to CPU looks like a hang and is not one.
 
 ## Two machines and a cable (D28)
 
+The hands-on test for two laptops, with its tools and what to expect, is
+[`CABLE_TEST.md`](CABLE_TEST.md).
+
 Plug an Ethernet cable into both machines. That is the setup: no addresses,
 no switch, no DHCP. Everything else is the two-machine run above, and the pool
 uses the cable for what is heavy and Wi-Fi for everything else.

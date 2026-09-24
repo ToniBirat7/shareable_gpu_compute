@@ -50,8 +50,9 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 6. **Sprint I**: per-group `sync_every` from measured speed, then bandwidth.
 
 **In parallel, as soon as a second laptop and a cable are in hand: O11 on hardware** ([`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md), [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md)).
-Plug the cable in, run `dscp-worker net` on both, start both agents, and check `GET /workers/links` shows one wired island; then run the same two-stage job over the cable and over Wi-Fi and record seconds per step.
-The code needs no change for it; `docs/reference/DEPLOYMENT.md`, *Two machines and a cable*, is the procedure, firewall included.
+**[`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) is the procedure**, in three levels: `link_check.py` (any OS, Python only: does the cable carry DSCP's frames intact, and how does it compare with Wi-Fi), then both workers finding the cable, then `cable_compare.py` (the same jobs over the cable and over Wi-Fi).
+`./scripts/ops/cable_kit.sh` packs everything the second laptop needs into one file, because the repository is private and there is no SSH.
+The tools were accepted on 2026-09-24 in `netns_pair.py --scenario compare`; the numbers need the hardware.
 node-c is a VM, so wiring it needs whoever runs its host; node-b's owner has to configure its interface.
 
 **Then: Windows and macOS (O13)**, worker and desktop app together. The networking code is portable and the app's installers are configured (NSIS with the firewall rule, a macOS bundle with the Local Network string); neither system has had a build. The agent also needs a graceful stop on Windows, where there is no SIGTERM.

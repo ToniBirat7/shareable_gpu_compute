@@ -632,7 +632,9 @@ It does not change what size of model the pool can train.
 - [x] **Outer-sync shards and checkpoints ride the cable** to an orchestrator on a cabled machine, falling back on the first transport error.
 - [x] **Inference across stages** (`mode: "generate"`), a KV cache per stage, answers in `progress.outputs`.
 - [x] **Accepted in software**: `scripts/ops/netns_pair.py`, two namespaced machines and a link-local-only cable on node-a's GPU. Pre-train, fine-tune and inference over the cable, fallback to the LAN when it is pulled, split inference identical to one process, outer sync over the cable to an orchestrator on A. Eleven checks, all pass.
-- [ ] **O11 on hardware**: two laptops, one cable, then a 5-port switch. iperf3 and `spike1_netcheck.py` over the cable, then the same pipeline job over Wi-Fi and over the cable. This is what gives the path its numbers.
+- [x] **The O11 procedure and its tools** (2026-09-24): `link_check.py` (the cable check, any OS), `cable_compare.py` (the same jobs over the cable and over Wi-Fi), `cable_kit.sh` (everything for the second laptop in one file), and the orchestrator recording which path each boundary took (`progress.boundaries`, the dashboard's *Link* column). Guide: `reference/CABLE_TEST.md`. `netns_pair.py --scenario compare` passes.
+- [ ] **O11 on hardware**: two laptops, one cable, then a 5-port switch. Run `reference/CABLE_TEST.md` levels 1 to 3. This is what gives the path its numbers.
+- [ ] **A pre-training job's artefact has no config to go with it.** `/jobs/{id}/adapter` serves the merged full weights, and `/adapter/config` answers with a PEFT adapter config, which does not describe them. It should serve the model's own `config.json`. Found 2026-09-24; the dashboard now labels the file honestly and hides that button.
 - [ ] **Windows and macOS workers.** The networking code is portable; there is no Windows or macOS build yet, and each needs its installer to handle the firewall (Windows) or run as a launchd daemon (macOS). Now O13, together with Sprint K's installers.
 
 ---
