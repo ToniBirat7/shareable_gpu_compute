@@ -4,8 +4,11 @@
     DSCP_PY=/path/to/runtime/bin/python
     $DSCP_PY scripts/ops/bench_wire.py [--host ::1] [--hidden 960] [--n 3000]
 
-Two processes, as two stages are, over TCP (loopback by default; pass the
-address of a real cable to measure one). Reports:
+Two processes on this machine, as two stages are, over TCP. `--host` picks the
+address they bind, but both ends are local, so the kernel never puts the bytes
+on a wire: this measures the protocol, not a link. Between two machines, over a
+real cable, `scripts/ops/link_check.py` measures the link with the same frames.
+Reports:
 
 - **hop**: the inference round trip - one position's activation down, one token
   id back - through `Channel`, the path `trainer.py` uses, and the same bytes on

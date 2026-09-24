@@ -34,13 +34,19 @@ outside, what the tests can only check piecewise:
 8. a two-group data-parallel job's outer-sync shards travel over it, and the
    job finishes having applied every outer step.
 
+`--scenario compare` runs `scripts/ops/cable_compare.py` as a person would on two
+laptops: its cable phase, the cable pulled at both ends, its Wi-Fi phase, and
+checks its verdict (every job over the cable, then every job off it, the same
+answers both times). `--scenario pipeline` also checks that the orchestrator's
+record of each job's path (`progress.boundaries`) agrees with the trainers' logs.
+
 **What it does not show is speed.** Both veths run at memory speed; shaping one
 to Wi-Fi rates needs the `sch_tbf` or `sch_netem` module, which only root can
 load. Path choice is what is under test here; throughput is O11's, on hardware.
 
 Usage (from the repo root; the worker must be built):
 
-    uv run scripts/ops/netns_pair.py [--scenario pipeline|sync] [--steps 12]
+    uv run scripts/ops/netns_pair.py [--scenario pipeline|sync|compare] [--steps 12]
 
 Needs: user namespaces (`unshare -Ur true`), `ip`, `nsenter`, the runtime at
 `$DATA/dscp/runtime`, SmolLM2-135M in `$DATA/dscp/models`, and two worker homes
@@ -210,6 +216,7 @@ def run_job(run_dir: Path, body: dict, label: str, timeout: float) -> dict:
     for name in NODES:
         found.extend(paths_in(run_dir / f"worker-{name}.log", job_id))
     dialled = [p for p in found if p.get("role") == "dial"]
+    bounds = (final.get("progress") or {}).get("boundaries") or []
     result = {
         "label": label, "job_id": job_id, "state": final["state"],
         "stages_per_group": plan.get("stages_per_group"),
@@ -219,6 +226,9 @@ def run_job(run_dir: Path, body: dict, label: str, timeout: float) -> dict:
         "over_cable": bool(dialled) and all(
             str(p.get("via", "")).startswith("wired") and p.get("link_local") for p in dialled
         ),
+        # What the orchestrator recorded from the same events, which is what a
+        # dashboard or `cable_compare.py` reads on two real machines.
+        "orchestrator_says_cable": bool(bounds) and all(b.get("cable") for b in bounds),
     }
     print(f"    -> {final['state']}; dialled via {result['dialled_via']}", flush=True)
     return result
@@ -252,6 +262,8 @@ def inside(args: argparse.Namespace) -> int:
 
         if args.scenario == "sync":
             summary["jobs"] = [sync_over_cable(run_dir, args, summary)]
+        elif args.scenario == "compare":
+            compare_over_cable(run_dir, args, summary, pids)
         else:
             pipeline_jobs(run_dir, args, summary, pids)
     finally:
@@ -311,7 +323,40 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
         unplugged.get("state") == "done" and not unplugged.get("over_cable")
         and bool(unplugged.get("dialled_via"))
     )
+    summary["checks"]["the orchestrator recorded the path every job took"] = all(
+        j.get("orchestrator_says_cable") == j.get("over_cable") for j in jobs
+    )
     summary["jobs"] = jobs
+
+
+def compare_over_cable(run_dir: Path, args: argparse.Namespace, summary: dict,
+                       pids: dict) -> None:
+    """`cable_compare.py` as a person would run it: a cable phase, the cable
+    pulled at both ends, a Wi-Fi phase against the first. Checks its verdict,
+    not the speeds - both veths run at memory speed here."""
+    base = [sys.executable, str(REPO / "scripts/ops/cable_compare.py"), "--orchestrator", ORCH,
+            "--secret", SECRET, "--steps", str(args.steps),
+            "--pretrain-model", "SmolLM2-135M", "--generate-model", "SmolLM2-360M"]
+    env = {**os.environ, "DSCP_HOME": str(DATA / "dscp")}
+    cable, wifi = run_dir / "compare-cable.json", run_dir / "compare-wifi.json"
+    subprocess.run([*base, "--phase", "cable", "--out", str(cable)], env=env, check=False)
+    for name in NODES:
+        ns(pids[name], "ip", "link", "set", "wire0", "down")
+    subprocess.run([*base, "--phase", "wifi", "--against", str(cable), "--out", str(wifi)],
+                   env=env, check=False)
+    got = json.loads(wifi.read_text())
+    summary["compare"] = got.get("summary")
+    summary["checks"]["cable_compare: both jobs over the cable, then both over the LAN"] = (
+        all(j.get("state") == "done" and j.get("over_cable") for j in got.get("cable", []))
+        and all(j.get("state") == "done" and not j.get("over_cable")
+                for j in got.get("wifi", []))
+        and len(got.get("cable", [])) == len(got.get("wifi", [])) == 2
+    )
+    summary["checks"]["cable_compare: inference answers identical on both paths"] = all(
+        c.get("texts") == w.get("texts") and c.get("texts")
+        for c, w in zip(got.get("cable", []), got.get("wifi", []), strict=True)
+        if c.get("tok_s") is not None
+    )
 
 
 def reference_text(name: str, prompts: list[str], new_tokens: int) -> list[str]:
@@ -417,7 +462,7 @@ def with_signal(pid: int, sig: int) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--steps", type=int, default=12)
-    ap.add_argument("--scenario", choices=("pipeline", "sync"), default="pipeline")
+    ap.add_argument("--scenario", choices=("pipeline", "sync", "compare"), default="pipeline")
     ap.add_argument("--worker", default=str(DATA / "dscp/target/debug/dscp-worker"))
     ap.add_argument("--run-dir", default=str(DATA / "dscp/tmp" / f"netns-{int(time.time())}"))
     args = ap.parse_args()
