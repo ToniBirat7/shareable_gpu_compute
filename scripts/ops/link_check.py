@@ -73,7 +73,12 @@ MAGIC = "dscp-link-check/1"
 HEADER = struct.Struct("!QBI")
 KIND_JSON = 2
 KIND_RAW = 4
-MAX_FRAME = 256 * 1024 * 1024
+# The data plane allows 256 MB; this tool only ever sends 1 MiB frames, and a
+# listener on a shared Wi-Fi should not let a stranger make it allocate more.
+MAX_FRAME = 16 * 1024 * 1024
+# How long `serve` will stream for one request. Uncapped, one request from
+# anyone on the network could keep this laptop transmitting indefinitely.
+SERVE_MAX_SECONDS = 30.0
 # Below this a header and its payload go in one send, so a small message is one
 # packet rather than two - the difference is most of a small round trip.
 JOIN_BELOW = 64 * 1024
@@ -365,11 +370,11 @@ def _serve_session(conn: socket.socket, peer: str, say: Any) -> None:
             send_json(conn, {"bytes": got, "frames": frames, "corrupt": corrupt,
                              "seconds": time.perf_counter() - first if first else 0.0})
         elif op == "source":
-            size = min(int(msg.get("size", BULK)), MAX_FRAME)
+            size = max(1, min(int(msg.get("size", BULK)), BULK))
             if len(payload) != size:
                 payload = os.urandom(size)
             crc = checksum(KIND_RAW, payload)
-            deadline = time.perf_counter() + float(msg.get("seconds", 5))
+            deadline = time.perf_counter() + min(float(msg.get("seconds", 5)), SERVE_MAX_SECONDS)
             sent = frames = 0
             while time.perf_counter() < deadline:
                 send_frame(conn, KIND_RAW, payload, crc)
@@ -409,7 +414,7 @@ def _answer_discovery(socks: list[socket.socket], stop: threading.Event, port: i
             reply = {
                 "magic": MAGIC, "op": "here", "nonce": msg.get("nonce"),
                 "name": socket.gethostname(), "os": platform.system(), "port": port,
-                "ipv4": default_ipv4(),
+                "ipv4": default_ipv4(), "ssid": wifi_ssid(),
                 "iface": ({"name": arrived.name, "kind": arrived.kind, "speed": arrived.speed}
                           if arrived else None),
             }
@@ -652,7 +657,47 @@ def _download(sock: socket.socket, r: Reader, seconds: float) -> dict[str, Any]:
             and corrupt == 0}
 
 
+def link_counters(name: str) -> dict[str, int]:
+    """The kernel's error and drop counters for one interface (Linux only).
+    A cable that carries every byte intact can still be dropping and resending
+    frames underneath TCP, and this is where that shows."""
+    out: dict[str, int] = {}
+    if not (sys.platform.startswith("linux") and name):
+        return out
+    base = Path("/sys/class/net") / name / "statistics"
+    for key in ("rx_errors", "tx_errors", "rx_dropped", "tx_dropped", "rx_crc_errors"):
+        with contextlib.suppress(OSError, ValueError):
+            out[key] = int((base / key).read_text())
+    return out
+
+
+_EADDRNOTAVAIL = {99, 49, 10049}     # Linux, macOS/BSD, Windows
+
+
+def _explain(exc: Exception, path: Route) -> str:
+    text = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, OSError) and exc.errno in _EADDRNOTAVAIL and path.host.startswith("fe80"):
+        text += (f" -> this laptop's own address on {path.local or 'the cable'} is not usable "
+                 "yet. On Linux, NetworkManager is usually still trying DHCP on it: run "
+                 "`nmcli con up dscp-cable` (guide, level 1 step 3) and test again.")
+    elif isinstance(exc, OSError) and (isinstance(exc, TimeoutError) or "timed out" in str(exc)):
+        text += (" -> nothing answered. The other laptop's firewall, `serve` not running, "
+                 "or (over Wi-Fi) the access point keeping laptops apart.")
+    return text
+
+
 def measure(path: Route, port: int, seconds: float, say: Any = say_) -> dict[str, Any]:
+    before = link_counters(path.local)
+    result = _measure(path, port, seconds, say)
+    after = link_counters(path.local)
+    if result.get("ok") and before and after:
+        result["link_errors"] = {k: after[k] - before[k] for k in before if k in after}
+        _speed, _ = _linux_link(path.local)
+        result["speed_after"] = _speed
+    return result
+
+
+def _measure(path: Route, port: int, seconds: float, say: Any) -> dict[str, Any]:
     family = socket.AF_INET6 if ":" in path.host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
     sock.settimeout(CONNECT_TIMEOUT_S)
@@ -681,7 +726,7 @@ def measure(path: Route, port: int, seconds: float, say: Any = say_) -> dict[str
             + ("data intact" if result["intact"] else "DATA DAMAGED OR LOST")]})
         return result
     except (OSError, ConnectionError, ValueError) as exc:
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {"ok": False, "error": _explain(exc, path)}
     finally:
         sock.close()
 
@@ -721,6 +766,10 @@ def report(paths: list[Route], say: Any = say_) -> list[str]:
         out(f"CABLE WORKS: {moved:.0f} MB crossed {best.local or 'the cable'} both ways, "
             + ("every frame's CRC matched and nothing was lost."
                if r["intact"] else "BUT SOME FRAMES WERE DAMAGED OR LOST - see the guide."))
+        errs = {k: v for k, v in (r.get("link_errors") or {}).items() if v}
+        if r.get("link_errors") is not None:
+            out("  link error counters during the test: "
+                + (", ".join(f"{k} +{v}" for k, v in errs.items()) if errs else "all zero"))
         remote = best.remote or {}
         if remote.get("host"):
             out(f"  the other end is {remote['host']} ({remote.get('os', '?')}), on its "
@@ -757,15 +806,35 @@ def report(paths: list[Route], say: Any = say_) -> list[str]:
                 out(f"  one inference hop over {label}: {r['rtt_hop']['p50_ms']:.2f} ms "
                     f"(99th percentile {r['rtt_hop']['p99_ms']:.2f} ms)")
         for p in cable:
-            mine = next((i for i in interfaces() if i.name == p.local), None)
-            rate = (p.result["upload"]["mb_s"] + p.result["download"]["mb_s"]) / 2
-            if mine and mine.speed and rate * 8 < 0.6 * mine.speed:
-                out(f"  note: {p.local} negotiated {mine.speed} Mb/s but carried "
-                    f"{rate * 8:.0f} Mb/s; see 'Slower than the link speed' in the guide.")
-            if mine and mine.speed and mine.speed < 1000:
-                out(f"  note: {p.local} negotiated only {mine.speed} Mb/s. A gigabit port "
-                    "on both ends and a Cat5e or better cable should give 1000.")
+            out("  " + speed_note(p))
     return lines
+
+
+def speed_note(p: Route) -> str:
+    """What the carried rate says about the link, against what the OS claims.
+
+    The claim can be stale: on 2026-09-24 both ends of a real cable reported
+    100 Mb/s while 292 MB crossed in 5 s, which is 464 Mb/s. Bytes counted at
+    the far end are the measurement; the reported speed is only a hint.
+    """
+    r = p.result
+    carried = (r["upload"]["mb_s"] + r["download"]["mb_s"]) / 2 * 8
+    speed = r.get("speed_after") or next(
+        (i.speed for i in interfaces() if i.name == p.local), None)
+    if not speed:
+        return (f"note: {p.local or 'the cable'} carried {carried:.0f} Mb/s; this OS does not "
+                "report the negotiated speed.")
+    if carried > speed * 1.05:
+        return (f"note: {p.local} reports {speed} Mb/s but carried {carried:.0f} Mb/s, which "
+                "that speed cannot. The reported figure is stale; ask the driver with "
+                f"`ethtool {p.local}` (see 'Link speed' in the guide).")
+    if carried < 0.6 * speed:
+        return (f"note: {p.local} negotiated {speed} Mb/s and carried {carried:.0f} Mb/s, "
+                f"{100 * carried / speed:.0f}% of it; see 'Slower than the link speed' in the guide.")
+    if speed < 1000:
+        return (f"note: {p.local} negotiated only {speed} Mb/s and carried about that. A gigabit "
+                "port on both ends and a Cat5e or better cable should give 1000.")
+    return f"note: {p.local} negotiated {speed} Mb/s and carried {carried:.0f} Mb/s of it."
 
 
 def run_test(args: argparse.Namespace) -> int:
@@ -779,6 +848,12 @@ def run_test(args: argparse.Namespace) -> int:
         where = str(addr[0]).split("%")[0]
         via = next((i.name for i in ifaces if len(addr) == 4 and i.index == addr[3]), "IPv4")
         print(f"  found {reply.get('name')} ({reply.get('os')}) at {where} via {via}")
+    mine_ssid = wifi_ssid()
+    theirs = {str(rep.get("ssid")) for rep, _ in found if rep.get("ssid")}
+    if mine_ssid and theirs and mine_ssid not in theirs:
+        print(f"  NOTE: this laptop is on Wi-Fi '{mine_ssid}' and the other on "
+              f"'{', '.join(sorted(theirs))}'. For the comparison, join the same one: two "
+              "networks (or two bands of one router) may not route between their clients.")
     paths = plan_paths(ifaces, found, args.peer or [])
     if not paths:
         print("\nNothing answered and no --peer was given.")
@@ -789,7 +864,13 @@ def run_test(args: argparse.Namespace) -> int:
         print(f"  {p.label}")
         p.result = measure(p, args.port, args.seconds)
         if not p.result["ok"]:
-            print(f"    failed: {p.result['error']}")
+            # Once more: Wi-Fi drops a connection attempt now and then, and a
+            # cable port NetworkManager is still bringing up settles in seconds.
+            print(f"    failed: {p.result['error']}\n    trying once more in 3 s ...")
+            time.sleep(3)
+            p.result = measure(p, args.port, args.seconds)
+            if not p.result["ok"]:
+                print(f"    failed again: {p.result['error']}")
     lines = report(paths)
     if not any(p.medium == "cable" and p.result.get("ok") for p in paths):
         print(hints(ifaces))
@@ -817,6 +898,7 @@ def describe_machine(ifaces: list[Iface]) -> str:
     for kind in ("wired", "wireless"):
         these = [i for i in ifaces if i.kind == kind]
         lines.append(f"  {kind:<9}: " + (", ".join(i.describe() for i in these) or "none"))
+    lines.append(f"  Wi-Fi network: {wifi_ssid() or 'unknown'}")
     lines.append(f"  default route leaves from: {default_ipv4() or 'nowhere (no Wi-Fi?)'}")
     ll = [f"{addr}%{name}" for name, addr in link_local_addresses()
           if any(i.name == name and i.kind in ("wired", "wireless") for i in ifaces)]
@@ -824,10 +906,72 @@ def describe_machine(ifaces: list[Iface]) -> str:
     return "\n".join(lines)
 
 
+def wifi_ssid() -> str | None:
+    """The Wi-Fi network this laptop is on, where the OS says without admin.
+    Two laptops on differently named networks - even two bands of one router -
+    may not reach each other, and nothing else on screen would show it."""
+    try:
+        if sys.platform.startswith("linux"):
+            out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID", "dev", "wifi"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            for line in out.splitlines():
+                if line.startswith("yes:"):
+                    return line[4:].replace("\\:", ":") or None
+        elif sys.platform == "win32":
+            out = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True,
+                                 text=True, timeout=5).stdout
+            for line in out.splitlines():
+                key, _, value = line.partition(":")
+                if key.strip() == "SSID":
+                    return value.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def networkmanager_state(ifaces: list[Iface]) -> list[str]:
+    """What NetworkManager is doing with each wired port, on Linux.
+
+    A port still on the default DHCP profile keeps retrying and resets its
+    link-local address between attempts; that is exactly what made the first
+    real cable test fail with "Cannot assign requested address". And a profile
+    added twice under one name (an Enter pressed early) leaves one without the
+    link-local settings, which `nmcli con up dscp-cable` may then pick."""
+    if not sys.platform.startswith("linux"):
+        return []
+    try:
+        dev = subprocess.run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "device"],
+                             capture_output=True, text=True, timeout=5).stdout
+        cons = subprocess.run(["nmcli", "-t", "-f", "NAME,UUID", "con", "show"],
+                              capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out: list[str] = []
+    wired = {i.name for i in ifaces if i.kind == "wired"}
+    for line in dev.splitlines():
+        parts = line.split(":")
+        if len(parts) < 3 or parts[0] not in wired:
+            continue
+        name, state, con = parts[0], parts[1], ":".join(parts[2:])
+        out.append(f"  NetworkManager: {name} is {state or '?'}"
+                   + (f" on '{con}'" if con else ""))
+        if con and con != "dscp-cable" and "connected" not in state.replace("disconnected", ""):
+            out.append(f"    -> it is still trying '{con}'. Run: nmcli con up dscp-cable")
+        elif con and con != "dscp-cable":
+            out.append(f"    -> '{con}' is active, not dscp-cable. For a bare cable run: "
+                       "nmcli con up dscp-cable")
+    dupes = [ln.split(":")[1] for ln in cons.splitlines() if ln.startswith("dscp-cable:")]
+    if len(dupes) > 1:
+        out.append(f"  NetworkManager: {len(dupes)} profiles are named dscp-cable. Delete them "
+                   "all and add one: " + "; ".join(f"nmcli con delete {u}" for u in dupes))
+    return out
+
+
 def hints(ifaces: list[Iface]) -> str:
     wired = [i for i in ifaces if i.kind == "wired"]
     ll_names = {name for name, _ in link_local_addresses()}
     out = ["", "What to check:"]
+    out.extend(networkmanager_state(ifaces))
     if not wired:
         out.append("  - No wired port found. A USB or Thunderbolt Ethernet adapter counts once "
                    "plugged in; if yours is named oddly, set DSCP_WIRED_IFACES=<name>.")
@@ -838,8 +982,9 @@ def hints(ifaces: list[Iface]) -> str:
         elif sys.platform.startswith("linux") and i.name not in ll_names:
             out.append(f"  - {i.name} has a link but no fe80:: address. On NetworkManager, once:\n"
                        f"      nmcli con add type ethernet ifname {i.name} con-name dscp-cable "
-                       f"connection.permissions user:$USER ipv4.method link-local "
-                       f"ipv6.method link-local")
+                       f"connection.autoconnect no connection.permissions user:$USER "
+                       f"ipv4.method link-local ipv6.method link-local\n"
+                       f"    then, with the cable in: nmcli con up dscp-cable")
     out.append("  - Is `python3 link_check.py serve` running on the other laptop?")
     out.append(firewall_hint())
     out.append("  - Discovery blocked? Type the address `serve` printed: "
@@ -849,8 +994,11 @@ def hints(ifaces: list[Iface]) -> str:
 
 def firewall_hint() -> str:
     if sys.platform.startswith("linux"):
-        return ("  - Firewall (Linux, ufw): sudo ufw allow 47598 comment 'dscp link check'"
-                "   (remove afterwards: sudo ufw delete allow 47598)")
+        return ("  - Firewall (Linux, ufw), only on the ports the test uses:\n"
+                "      sudo ufw allow in on <cable port> to any port 47598 comment 'dscp link check'\n"
+                "      sudo ufw allow in on <Wi-Fi port> from <other laptop's Wi-Fi address> "
+                "to any port 47598 comment 'dscp link check'\n"
+                "    Remove afterwards: sudo ufw status numbered, then sudo ufw delete <number>.")
     if sys.platform == "win32":
         return ("  - Firewall (Windows): when Windows asks about Python, tick BOTH Private and "
                 "Public - a cable with no router is a Public 'Unidentified network'.")

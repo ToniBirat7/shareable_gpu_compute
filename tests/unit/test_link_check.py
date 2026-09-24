@@ -133,3 +133,58 @@ def test_a_session_measures_and_verifies_both_directions(lc):
     finally:
         stop.set()
         t.join(2)
+
+
+# ───────────────────────── what the first real cable taught ─────────────────────────
+
+
+def _result(lc, mb_s: float, speed: int | None):
+    r = {"upload": {"mb_s": mb_s}, "download": {"mb_s": mb_s}, "speed_after": speed}
+    return lc.Route(label="cable", medium="cable", host="fe80::1", local="enp3s0", result=r)
+
+
+def test_a_rate_the_reported_speed_cannot_carry_calls_the_speed_stale(lc):
+    """2026-09-24: both ends said 100 Mb/s while 58 MB/s (464 Mb/s) crossed.
+    Blaming the cable there would send someone to buy one they do not need."""
+    note = lc.speed_note(_result(lc, 58.0, 100))
+    assert "stale" in note and "ethtool enp3s0" in note
+    assert "Cat5e" not in note
+
+
+def test_a_slow_link_that_matches_its_speed_is_called_slow(lc):
+    assert "Cat5e" in lc.speed_note(_result(lc, 11.5, 100))
+    assert "%" in lc.speed_note(_result(lc, 40.0, 1000))
+
+
+def test_a_cable_address_that_is_not_ready_says_what_to_run(lc):
+    route = lc.Route(label="cable", medium="cable", host="fe80::1", local="enp43s0")
+    text = lc._explain(OSError(99, "Cannot assign requested address"), route)
+    assert "nmcli con up dscp-cable" in text and "enp43s0" in text
+
+
+def test_serve_will_not_stream_for_longer_than_its_cap(lc, monkeypatch):
+    """A stranger on the Wi-Fi asking for a day of download gets seconds."""
+    monkeypatch.setattr(lc, "SERVE_MAX_SECONDS", 0.2)
+    srv = socket.create_server(("127.0.0.1", 0))    # TCP: the session sets TCP options
+    b = socket.create_connection(srv.getsockname())
+    a, _ = srv.accept()
+    srv.close()
+    t = threading.Thread(target=lc._serve_session, args=(a, "peer", lambda *_: None),
+                         daemon=True)
+    t.start()
+    with b:
+        b.settimeout(10)
+        r = lc.Reader(b)
+        lc.send_json(b, {"magic": lc.MAGIC})
+        r.json()
+        lc.send_json(b, {"op": "source", "seconds": 86_400, "size": 1 << 30})
+        frames = 0
+        while True:
+            kind, view, _ = r.frame()
+            if kind == lc.KIND_JSON:
+                break
+            assert len(view) <= lc.BULK
+            frames += 1
+        lc.send_json(b, {"op": "bye"})
+    t.join(5)
+    assert not t.is_alive() and frames > 0
