@@ -320,6 +320,20 @@ export function JobRow({
   );
 }
 
+/** Whether a stage's links crossed a cable, from the boundaries it sits on.
+ *  Per boundary rather than per stage because only the dialling end knows the
+ *  candidate it used; the orchestrator has already merged both ends. */
+function stageLink(job: Job, nodeId: string): { cable: boolean; title: string } | null {
+  const mine = (job.progress.boundaries ?? []).filter(
+    (b) => b.nodes.upstream === nodeId || b.nodes.downstream === nodeId,
+  );
+  if (mine.length === 0) return null;
+  return {
+    cable: mine.every((b) => b.cable),
+    title: mine.map((b) => `boundary ${b.boundary}: ${b.via || (b.cable ? "cable" : "routed")}`).join("\n"),
+  };
+}
+
 export function StageTable({ job }: { job: Job }) {
   const planned = new Map(
     (job.plan?.assignments ?? []).flatMap((g) => g.stages).map((s) => [s.node_id, s]),
@@ -329,10 +343,10 @@ export function StageTable({ job }: { job: Job }) {
       <table className="w-full text-[11.5px]">
         <thead>
           <tr className="border-b border-[var(--line)] text-left">
-            {["Node", "Layers", "State", "Step", "ms", "Peak VRAM", "Moved"].map((h, i) => (
+            {["Node", "Layers", "State", "Link", "Step", "ms", "Peak VRAM", "Moved"].map((h, i) => (
               <th
                 key={h}
-                className={`overline pb-1.5 text-[9px] font-medium ${i > 2 ? "text-right" : ""}`}
+                className={`overline pb-1.5 text-[9px] font-medium ${i > 3 ? "text-right" : ""}`}
               >
                 {h}
               </th>
@@ -343,6 +357,7 @@ export function StageTable({ job }: { job: Job }) {
           {job.progress.stages.map((s) => {
             const p = planned.get(s.node_id);
             const moved = s.bytes_sent + s.bytes_received;
+            const link = stageLink(job, s.node_id);
             return (
               <tr key={`${s.group}-${s.node_id}`} className="border-b border-[var(--line)] last:border-0">
                 <td className="py-1.5">
@@ -359,8 +374,20 @@ export function StageTable({ job }: { job: Job }) {
                     {s.state === "error" ? s.error : s.state}
                   </span>
                 </td>
+                <td className="py-1.5" title={link?.title}>
+                  {link ? (
+                    <span className={link.cable ? "text-[var(--good)]" : "text-[var(--ink-3)]"}>
+                      {link.cable ? "cable" : "Wi-Fi / LAN"}
+                    </span>
+                  ) : (
+                    <span className="text-[var(--ink-3)]">-</span>
+                  )}
+                </td>
                 <td className="num py-1.5 text-right text-[var(--ink-2)]">
-                  {s.step < 0 ? "-" : s.steps ? `${s.step + 1}/${s.steps}` : s.step + 1}
+                  {/* An inference job reports tokens, not steps. */}
+                  {s.step < 0 || job.mode === "generate"
+                    ? "-"
+                    : s.steps ? `${s.step + 1}/${s.steps}` : s.step + 1}
                 </td>
                 <td className="num py-1.5 text-right text-[var(--ink-3)]">
                   {s.ms ? s.ms.toFixed(0) : "-"}
@@ -382,6 +409,35 @@ export function StageTable({ job }: { job: Job }) {
   );
 }
 
+/** What an inference job produced: its answers, with how fast each came. */
+function Answers({ job }: { job: Job }) {
+  const outputs = job.progress.outputs ?? [];
+  return (
+    <Card title="Answers" note="one per prompt, generated across the stages">
+      {outputs.length === 0 ? (
+        <Empty
+          title="No answers yet"
+          body="Each answer arrives when its prompt has finished generating, with its time to first token and tokens per second."
+        />
+      ) : (
+        <ol className="space-y-3">
+          {outputs.map((o) => (
+            <li key={o.index} className="border-b border-[var(--line)] pb-3 last:border-0 last:pb-0">
+              <p className="text-[11.5px] text-[var(--ink-3)]">{o.prompt}</p>
+              <p className="mt-1 whitespace-pre-wrap text-[12.5px] leading-relaxed text-[var(--ink)]">
+                {o.text.trimStart()}
+              </p>
+              <p className="num mt-1.5 text-[10.5px] text-[var(--ink-muted)]">
+                {o.tokens} tokens · {o.tok_s.toFixed(1)} tok/s · first token {o.ttft_ms.toFixed(0)} ms
+              </p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Card>
+  );
+}
+
 /** The artefact. Everything else on this page is telemetry about producing it.
  *
  *  Two files, because that is the pair PEFT loads: the weights and the config
@@ -397,11 +453,16 @@ function AdapterCard({ job }: { job: Job }) {
   // Named rather than counted: an operator wants to know which machines spent
   // their evening on work nothing kept.
   const wasted = redundant.flatMap((g) => groups[String(g)] ?? []);
+  // A pre-training job's artefact is the whole model, merged from every
+  // stage's layers, not an adapter: PEFT cannot load it, and the adapter
+  // config the orchestrator would offer does not describe it.
+  const full = job.mode === "pretrain";
+  const file = full ? "model.safetensors" : "adapter_model.safetensors";
 
   return (
     <Card
-      title="Adapter"
-      note={`${job.model_name} · LoRA weights`}
+      title={full ? "Weights" : "Adapter"}
+      note={`${job.model_name} · ${full ? "every weight, trained by this job" : "LoRA weights"}`}
       right={
         a.complete ? (
           <Chip tone="good">ready</Chip>
@@ -414,9 +475,11 @@ function AdapterCard({ job }: { job: Job }) {
         )
       }
       footer={
-        a.complete
-          ? "Load with PEFT: PeftModel.from_pretrained(base, \"./adapter\"). Put both files in one directory."
-          : undefined
+        !a.complete
+          ? undefined
+          : full
+            ? "Every layer's weights in one safetensors file, under the model's own tensor names. Load with safetensors.torch.load_file and the model's config.json."
+            : "Load with PEFT: PeftModel.from_pretrained(base, \"./adapter\"). Put both files in one directory."
       }
     >
       {redundant.length > 0 && (
@@ -443,17 +506,19 @@ function AdapterCard({ job }: { job: Job }) {
             <a
               className="btn btn-primary focusable no-underline"
               href={`${V1}/jobs/${job.job_id}/adapter`}
-              download="adapter_model.safetensors"
+              download={file}
             >
-              adapter_model.safetensors
+              {file}
             </a>
-            <a
-              className="btn btn-ghost focusable no-underline"
-              href={`${V1}/jobs/${job.job_id}/adapter/config`}
-              download="adapter_config.json"
-            >
-              adapter_config.json
-            </a>
+            {!full && (
+              <a
+                className="btn btn-ghost focusable no-underline"
+                href={`${V1}/jobs/${job.job_id}/adapter/config`}
+                download="adapter_config.json"
+              >
+                adapter_config.json
+              </a>
+            )}
           </div>
           <Row label="Uploaded" value={`${compact(a.bytes)}B from ${a.uploaded.length} stages`} />
         </div>
@@ -546,6 +611,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             {/* Which of D21's two workloads this is. Absent on a job planned
                 before the field existed, which is a LoRA run over a frozen
                 base - the same thing the default says. */}
+            {job.mode === "generate" && <Chip>inference</Chip>}
             {job.mode === "pretrain" && (
               <Chip tone="warn">
                 {job.init === "random" ? "from scratch" : "pretrain"}
@@ -590,7 +656,9 @@ export function JobDetail({ job }: { job: Job | undefined }) {
               value={
                 job.mode === "pretrain"
                   ? `full weights, ${job.init === "random" ? "from scratch" : "continued"}`
-                  : "adapters over a frozen base"
+                  : job.mode === "generate"
+                    ? "inference, served across the stages"
+                    : "adapters over a frozen base"
               }
             />
           )}
@@ -625,21 +693,27 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         )}
       </Card>
 
-      <Card title="Loss" note={hasCurve ? undefined : "only the stage holding the head computes one"}>
-        {hasCurve ? (
-          <LossChart
-            losses={job.progress.losses}
-            evalLosses={job.progress.eval_losses}
-          />
-        ) : (
-          <Empty
-            title="No loss reported yet"
-            body="Losses reach here the long way round: the trainer prints them, the supervisor forwards the lines it was already reading, and the orchestrator folds them into the job. Nothing polls a GPU."
-          />
-        )}
-      </Card>
+      {job.mode === "generate" ? (
+        <Answers job={job} />
+      ) : (
+        <>
+          <Card title="Loss" note={hasCurve ? undefined : "only the stage holding the head computes one"}>
+            {hasCurve ? (
+              <LossChart
+                losses={job.progress.losses}
+                evalLosses={job.progress.eval_losses}
+              />
+            ) : (
+              <Empty
+                title="No loss reported yet"
+                body="Losses reach here the long way round: the trainer prints them, the supervisor forwards the lines it was already reading, and the orchestrator folds them into the job. Nothing polls a GPU."
+              />
+            )}
+          </Card>
 
-      <AdapterCard job={job} />
+          <AdapterCard job={job} />
+        </>
+      )}
 
       {job.progress.stages.length > 0 && (
         <Card title="Stages" bodyClass="px-4 pb-3 pt-1">

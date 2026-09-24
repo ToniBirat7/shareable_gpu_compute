@@ -65,6 +65,35 @@ export interface StageProgress {
   error: string;
   microbatches: number;
   tokens_per_step: number;
+  /** Which path each of this stage's links took, by side. Absent from an
+   *  orchestrator older than this field. */
+  links?: Record<string, StageLink>;
+}
+
+export interface StageLink {
+  role?: string;
+  peer?: string;
+  via?: string;
+  link_local: boolean;
+}
+
+export interface GeneratedOutput {
+  index: number;
+  node_id: string;
+  prompt: string;
+  text: string;
+  tokens: number;
+  ttft_ms: number;
+  tok_s: number;
+}
+
+/** One pipeline boundary, both ends' view merged by the orchestrator. */
+export interface Boundary {
+  group: number;
+  boundary: number;
+  nodes: { upstream?: string; downstream?: string };
+  via: string;
+  cable: boolean;
 }
 
 export interface LossCurve {
@@ -143,6 +172,9 @@ export interface Job {
     // different data at different frequencies, and the only reason to have both
     // is to compare them.
     eval_losses?: Record<string, LossCurve>;
+    boundaries?: Boundary[];
+    /** A `generate` job's answers, one per prompt, in prompt order. */
+    outputs?: GeneratedOutput[];
   };
   adapter: AdapterStatus;
   sync?: SyncStatus;

@@ -53,7 +53,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <span className="overline truncate">
                 <span className="md:hidden">DSCP &middot; shared compute</span>
                 <span className="hidden md:inline">
-                  Decentralized Shareable Compute Protocol &middot; LoRA fine-tuning across lab
+                  Decentralized Shareable Compute Protocol &middot; training and inference across lab
                   machines and student laptops
                 </span>
               </span>
