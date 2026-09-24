@@ -446,6 +446,22 @@ coefficients before Spike 9 refitted them, and it is 63-74%.
 The planner models all of it: `ModelProfile.per_token(mode)` and the `loss_chunk` scaling in
 `_fixed_bytes`, so a job that asks for either is planned against what it will actually use.
 
+## Fewer bytes between stages (D32)
+
+    POST /api/v1/jobs  {"boundary_codec": "none" | "int8", ...}
+
+`int8` sends every activation and activation gradient between training stages as one byte per value and one scale per token: half the bytes of bf16, a quarter of float32.
+Inference ignores it, so a generated answer stays exact.
+The job, its assignment and its row all carry the field, the dashboard shows "Between stages: int8", and the plan's `activation_bytes` and `slowest_boundary_seconds` report what is actually sent.
+Measured before it was offered: held-out loss within the noise floor of a plain run at 3 and 6 stages (`DECISIONS.md` D32, `scripts/ops/bench_boundary.py`).
+Off by default until a LoRA A/B and a timed two-laptop Wi-Fi run agree.
+
+## The artefact's config
+
+`GET /api/v1/jobs/{id}/adapter/config` serves what loads beside the artefact: `adapter_config.json` in PEFT's schema for a LoRA job, and for a `pretrain` job the model's own `config.json` as it was submitted, with `torch_dtype` set to the precision the job trained in.
+Put it beside `model.safetensors` and `AutoModelForCausalLM.from_pretrained(dir)` loads the model; the tokenizer is the one of the model the config came from.
+A pre-training job submitted before this was recorded answers 409.
+
 
 ---
 

@@ -6,7 +6,7 @@ training. Nvidia first; Apple Silicon in v2. Start with `docs/design/REQUIREMENT
 
 
 ## Direction (current)
-Read `docs/DECISIONS.md` (31 locked decisions) before changing anything.
+Read `docs/DECISIONS.md` (32 locked decisions) before changing anything.
 - **Goal (D21):** two workloads, sized by arithmetic - pre-training from scratch at 1-2B, and
   LoRA/QLoRA fine-tuning at 7-40B - across a university's lab machines + student laptops.
 - **Worker** = Rust supervisor (`worker/`, released as a signed static binary) + embedded
@@ -40,7 +40,8 @@ and says which to read for which question. Not duplicated here so the two cannot
   for the two-pass order that puts the desktop `.deb` under the same signature)
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
 - Desktop: `cd desktop && npm install && ./scripts/sidecar.sh && npx tauri dev` (`npm run dev` alone = UI in a browser)
-- Wire benchmark (needs torch, so the runtime's python): `$DSCP_PY scripts/ops/bench_wire.py` (one machine only)
+- Wire benchmark (needs torch, so the runtime's python): `$DSCP_PY scripts/ops/bench_wire.py` (one machine only);
+  int8 boundaries (D32), cost and a same-seed quality A/B: `$DSCP_PY scripts/ops/bench_boundary.py cost|quality`
 - Two-laptop cable test: `docs/reference/CABLE_TEST.md`; `scripts/ops/link_check.py` (stdlib, any OS, Python 3.8+:
   keep it that way), `cable_compare.py`, and `cable_kit.sh` for the second laptop
 

@@ -59,6 +59,11 @@ Between test days nothing is left listening or allowed through the firewall; `CA
 What better hardware would open is `research/WIRED_LINKS.md` §10: a gigabit switch next (a direct cable joins two machines; D21's workloads need 3-5 stages), not a faster cable; faster links only for the outer step, which then needs a ring (ROADMAP).
 node-c is a VM, so wiring it needs whoever runs its host; node-b's owner has to configure its interface.
 
+**Later on 2026-09-24, with no second machine: D32.** The question was whether a custom transfer protocol would help; D30 already says no, and `research/WIRED_LINKS.md` §11 ranks what would.
+The top lever was the number of bytes per boundary, so a job may now ask for `boundary_codec: "int8"`: half of bf16's bytes, measured inside the noise floor at 3 and 6 stages (`scripts/ops/bench_boundary.py`), and half the bytes end to end in `netns_pair.py`.
+It is opt-in until O14 (a LoRA A/B, then a timed two-laptop Wi-Fi run). Same day: pre-training jobs serve their `config.json` beside the weights (loads with `from_pretrained`), and a resumed run stops at its step target.
+**On the next hardware day, add to the list above:** one two-stage pre-train over Wi-Fi with `boundary_codec` `none` and then `int8`, comparing s/step (O14).
+
 **Then: Windows and macOS (O13)**, worker and desktop app together. The networking code is portable and the app's installers are configured (NSIS with the firewall rule, a macOS bundle with the Local Network string); neither system has had a build. The agent also needs a graceful stop on Windows, where there is no SIGTERM.
 
 **When on campus Wi-Fi with two laptops: O12**, whether the access point honours the AF41 mark on inference links; if not, the mark goes (D30).
@@ -71,7 +76,6 @@ Measured and unfixed, and worth doing whenever they block something:
 - **The orchestrator answers nothing else for the length of an outer step**, now 9.2 s at 362M and two groups (was 108 s before D29), and every trainer waits for it.
   What is left is reading float32 shards off disk.
 - **A stage keeps exactly one checkpoint** (`put_adapter` replaces it), so a loss-spike rollback can only rewind when that one checkpoint happens to predate the spike.
-- **A resumed run overshoots its step target.**
 
 ## How to pick up O1
 

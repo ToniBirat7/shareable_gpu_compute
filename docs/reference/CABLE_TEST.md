@@ -305,6 +305,10 @@ It prints, for each job, which path it took, seconds per training step, tokens p
 The inference answers must be identical on both paths: the network changes the speed, never the result.
 The dashboard's job page shows the same per stage, in the *Link* column.
 
+**Add `--int8` to both phases** (`cable_compare.py --int8`) to also run the pre-train with int8 boundaries (D32).
+It should move half the bytes on both paths; what this run adds is the step time, which is what O14 needs before int8 becomes the default.
+On the cable the difference may be small, since the cable already hides the bytes; on Wi-Fi it should not be.
+
 ## Troubleshooting
 
 | What you see | Why | What to do |

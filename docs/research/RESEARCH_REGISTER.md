@@ -438,6 +438,19 @@ A Mac: the app and an agent that registers and yields; no training.
 
 **It is answered when** a Windows machine completes a pipeline job with node-a over a cable, installed from the app's installer.
 
+### O14. Is an int8 boundary free on the workloads this pool actually runs?
+
+Opened 2026-09-24 by D32.
+
+**Blocks:** making `boundary_codec: "int8"` the default, which roughly doubles the compute-to-network ratio of every training pipeline (`WIRED_LINKS.md` §11).
+
+**What we know.** Pre-training SmolLM2-135M from scratch, 6.1M tokens, same weights and batches: held-out 5.8768 plain, 5.8795 plain with another data order, 5.8715 int8 at 3 stages, 5.8728 int8 at 6 (`dscp/bench/boundary/` on node-a). Within the noise floor, with no accumulation over more cuts. The literature agrees for 8 bits both ways (Bian et al. 2024), and warns that gradients below 6 bits do not survive.
+Not measured: LoRA, where the frozen base's activations and the gradients reaching a small adapter may round differently; anything above 135M; any run longer than 3000 steps; and step time on a real slow link.
+
+**The experiment.** `bench_boundary.py quality` extended to a LoRA run on a 1B+ base (the bench cuts one process, so node-a's 6 GB suffices at nf4). Then a two-laptop pre-train over Wi-Fi with `boundary_codec` none and int8, `cable_compare.py`-style, recording s/step and bytes.
+
+**It is answered when** the LoRA A/B lands inside its noise floor and the Wi-Fi run's step time falls by at least a third, or either fails, in which case D32 stays opt-in and says why.
+
 ---
 
 ## 4. Closed by the 2026-09-07 review

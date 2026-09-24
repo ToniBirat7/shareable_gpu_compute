@@ -164,8 +164,10 @@ in forty seconds. And a stage that reported an error while `planned` was acted o
 because `record_progress` leaves an errored job alone while a checkpoint exists and the dispatcher
 only read errors on a job it thought was running.
 
-**Measured, unfixed: a resumed run overshoots its step target.** The trainer runs `args.steps`
-iterations starting from `--start-step`, so a 200-step job resumed at 99 trains to 299. Across a
+**Fixed 2026-09-24: a resumed run overshot its step target.** The trainer ran `args.steps`
+iterations starting from `--start-step`, so a 200-step job resumed at 99 trained to 299. It now runs
+what is left (`remaining_steps`), the schedule keeps the job's horizon, and the worker passes
+`--start-step` even when the checkpoint fetch fails, so a group still agrees on the iteration count. Across a
 fortnight of nightly resumes that is a different run from the one that was asked for, and the
 cosine schedule floors out past its own horizon. It is not new and it is not D23's, but D23 makes
 it happen every night instead of once a run.
@@ -610,6 +612,11 @@ it would.
       **O2 changes the reason, not the item.** On the orchestrator's side the outer step is 97%
       interpreted averaging and 2.9% bytes, so int8 would not shorten it; what int8 still buys is
       the upload over campus Wi-Fi, which O2 did not measure because it ran on one machine.
+- [x] **int8 at pipeline boundaries** (D32, 2026-09-24): `boundary_codec: "int8"` halves what a
+      training boundary sends against bf16. Held-out loss within the noise floor at 3 and 6 stages
+      (`scripts/ops/bench_boundary.py`); accepted in `netns_pair.py --scenario pipeline`. Opt-in.
+- [ ] **Make int8 boundaries the default**: a LoRA A/B at a 1B+ base, and a timed two-laptop Wi-Fi
+      run showing the step time fall as `research/WIRED_LINKS.md` §11 says it should.
 - [ ] Morning rehydration (O9): measure Tier 1 seeding over plain HTTP range requests before
       building anything that looks like a swarm.
 
@@ -636,7 +643,7 @@ It does not change what size of model the pool can train.
 - [x] **O11 level 1 on hardware** (2026-09-24): two Arch laptops, one cable. 0.11 ms round trips and 58 MB/s each way over the cable against 3.2 ms and 6-14 MB/s on Wi-Fi, 585 MB intact. Four defects around it fixed (`reference/INCIDENTS.md`).
 - [ ] **Ring outer sync inside a wired island.** Every group's outer-sync traffic goes through the orchestrator's one port, so on a switch that port, not the switch, is the limit: about 174 s at 1.7B and G=3 on 1 GbE, against about 13 s if each worker averaged its share over its own port (`research/WIRED_LINKS.md` §5, §10.3). Gated on a switched bench of three or more machines measuring the hub port as the bottleneck. Buys nothing on Wi-Fi.
 - [ ] **O11 levels 2 and 3, and the missing half of level 1**: both laptops on one Wi-Fi network for a same-run comparison, `ethtool` and iperf3 for why the link carried 464 Mb/s, then the same jobs over the cable and over Wi-Fi. Needs 15 GB free on the second laptop.
-- [ ] **A pre-training job's artefact has no config to go with it.** `/jobs/{id}/adapter` serves the merged full weights, and `/adapter/config` answers with a PEFT adapter config, which does not describe them. It should serve the model's own `config.json`. Found 2026-09-24; the dashboard now labels the file honestly and hides that button.
+- [x] **A pre-training job's artefact has its config** (2026-09-24): `/adapter/config` serves the model's own `config.json` for a `pretrain` job, and the dashboard offers it beside `model.safetensors`. `netns_pair.py` loads the pair with `from_pretrained`.
 - [ ] **Windows and macOS workers.** The networking code is portable; there is no Windows or macOS build yet, and each needs its installer to handle the firewall (Windows) or run as a launchd daemon (macOS). Now O13, together with Sprint K's installers.
 
 ---

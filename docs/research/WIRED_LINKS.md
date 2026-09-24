@@ -458,3 +458,54 @@ A 20-30B model from scratch is still centuries on this pool (§0).
 | A $3 cable and a $15 switch give "95% of the gains" | **unquantified**; the direction (switch first, faster links later) agrees with §10.5 |
 | Pre-training 30B takes "150+ years" | **the same conclusion**; §0's figure is 285-350 years on three GPUs |
 
+
+---
+
+## 11. With no new hardware: what is worth optimising (2026-09-24)
+
+The question after §10 was whether a custom transfer protocol would help.
+It would not, and D30 measured why: the frame costs 42 us per 4 MB, bulk through `Channel` is 1.35-2.0 GB/s, and Python is under 1% of a generated token.
+QUIC, MPTCP, RDMA and the rest change how bytes move, not how many there are; each was argued out there.
+**What bounds a pipeline on a slow link is the number of bytes per boundary**, so that is what to cut.
+
+### 11.1 Ranked, by what each buys on the links this pool actually has
+
+| # | lever | buys | cost | state |
+|---|---|---|---|---|
+| 1 | **int8 activations and gradients at the boundary** (D32) | 2x the ratio on every link, against bf16 | 0.3-3.4 ms a tensor on the GPU | **built, opt-in**; quality measured at 135M (below), O14 for the default |
+| 2 | int8 or 4-bit outer-sync shards | the outer step's bytes by 2-4x (§5) | error feedback or a delta against the last global weights, and a D29 averaging path that reads them | not started (Sprint I). Pays on Wi-Fi and through the hub port |
+| 3 | Ring outer sync inside a wired island | the hub port stops being the limit: ~174 s to ~13 s at 1.7B, G=3 (§10.3) | a peer-to-peer reduce, per-worker failure handling | gated on a switched bench (ROADMAP) |
+| 4 | 3-4 bit activations (TAH-Quant) or a subspace (Protocol Models) | another 2-4x, or 100x | Hadamard rotations and per-tile budgets; or an architecture change for pre-training | research. Only if a run is still network-bound with #1 on |
+| 5 | A custom protocol, a native data plane | nothing measurable (D30) | a wheel per platform | rejected |
+
+### 11.2 What #1 does to §10.2's ratio
+
+Activations counted at bf16, as §4 does; a float32 run gains twice this.
+
+| workload | Wi-Fi as measured (6-14 MB/s) | Wi-Fi 26.6 MB/s | this cable (58 MB/s) | 1 GbE |
+|---|---|---|---|---|
+| Pre-train 1.7B, 3 stages, bf16 | 0.11-0.27 | 0.49 | 2.1 | 4.3 |
+| **the same, int8** | **0.22-0.54** | **0.98** | **4.2** | **8.6** |
+| QLoRA 32B, 3 stages, bf16 | 0.50-1.2 | 2.2 | 9.4 | 19 |
+| **the same, int8** | **1.0-2.4** | **4.4** | **19** | **38** |
+
+On Wi-Fi, pre-training at 1.7B still waits on the network, but half as much; big-model QLoRA moves from marginal to comfortable.
+**On this one cable, int8 alone takes pre-training past the knee** (§10.3: above 3-4, more bandwidth buys nothing), which is what a gigabit switch would otherwise be needed for with two machines.
+It does not change §10.5's advice for three or more machines: a direct cable joins two.
+
+### 11.3 How #1 was checked before it was offered
+
+`scripts/ops/bench_boundary.py`, on node-a's RTX 3060.
+SmolLM2-135M from random weights, 3000 steps of batch 4 x 512 (6.1M tokens of FineWeb-Edu), identical initial weights and batches; the model is cut inside one process and each cut rounds the activation forward and its gradient back exactly as the wire would.
+
+| run | held-out loss |
+|---|---|
+| plain | 5.8768 |
+| plain, another data order (noise floor) | 5.8795 |
+| int8, 2 cuts | 5.8715 |
+| int8, 5 cuts | 5.8728 |
+
+Inside the noise floor, and no worse with more cuts.
+Encoded error is about 0.8% of a tensor's norm on Gaussian data.
+Then end to end in `netns_pair.py --scenario pipeline`: the same two-stage pre-training job, plain and int8, over the namespaced cable.
+What it does not establish is O14: LoRA, larger models, longer runs, and step time on a real slow link.
