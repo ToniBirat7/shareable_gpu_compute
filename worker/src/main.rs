@@ -455,6 +455,18 @@ fn doctor() -> Diagnosis {
                      \x20                     -> a fetch will evict, or refuse rather than fill it."
                 );
             }
+            // `provision` refuses below this, so a machine without a runtime
+            // and without the room to build one is not ready, whatever else
+            // passes. Found on a student laptop: READY here, then `provision`
+            // refused with 4.7 GB free.
+            if !python_path().exists() && free < PROVISION_MIN_GB {
+                println!(
+                    "  disk free        : TOO LITTLE TO PROVISION -> `provision` needs about \
+                     {PROVISION_MIN_GB:.0} GB free\n\
+                     \x20                     -> free space, or set DSCP_HOME to a larger disk."
+                );
+                ok = false;
+            }
         }
         None => println!("  disk free        : unknown"),
     }
@@ -620,6 +632,10 @@ fn models_dir() -> PathBuf {
 ///
 /// `df` rather than a crate: this is one number, on three platforms, and a
 /// dependency for it would be a dependency a student has to install.
+/// Free space `provision` insists on: a staged CUDA runtime beside the old one.
+/// `doctor` checks the same number, so the two cannot disagree about a machine.
+const PROVISION_MIN_GB: f64 = 12.0;
+
 fn disk_free_gb(path: &std::path::Path) -> Option<(f64, f64)> {
     let out = Command::new("df").args(["-kP"]).arg(path).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1010,10 +1026,10 @@ fn provision() -> Result<(), String> {
     // runs on is somebody's laptop and D15 spends the rest of its time keeping
     // models off it.
     if let Some((free, _)) = disk_free_gb(&runtime) {
-        if free < 12.0 {
+        if free < PROVISION_MIN_GB {
             return Err(format!(
                 "{:.1} GB free at {}, and a staged build needs room for the new \
-                 runtime alongside the old one - about 12 GB for a CUDA install. \
+                 runtime alongside the old one - about {PROVISION_MIN_GB:.0} GB for a CUDA install. \
                  Free some space, or point DSCP_HOME at a larger disk.\n\
                  Nothing has been changed.",
                 free,
