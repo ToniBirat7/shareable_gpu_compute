@@ -23,7 +23,10 @@ outside, what the tests can only check piecewise:
 2. idle workers probe each other and the orchestrator sees one wired island;
 3. a two-stage pre-training job's stages connect over the cable (the `path`
    event names a `wired:` candidate with a zone);
-4. a two-stage LoRA fine-tune does the same;
+   its artefact and `config.json` load with transformers' `from_pretrained`;
+4. the same pre-training job with `boundary_codec: int8` (D32) finishes over
+   the cable having moved about half the bytes;
+   a two-stage LoRA fine-tune does the same as 3;
 5. a two-stage inference job answers its prompts over the cable, and its text
    is exactly what the same model generates on one process;
 6. with the cable pulled, the next job falls back to the LAN on its own.
@@ -229,6 +232,8 @@ def run_job(run_dir: Path, body: dict, label: str, timeout: float) -> dict:
         # What the orchestrator recorded from the same events, which is what a
         # dashboard or `cable_compare.py` reads on two real machines.
         "orchestrator_says_cable": bool(bounds) and all(b.get("cable") for b in bounds),
+        "moved_bytes": sum(s.get("bytes_sent", 0)
+                           for s in (final.get("progress") or {}).get("stages") or []),
     }
     print(f"    -> {final['state']}; dialled via {result['dialled_via']}", flush=True)
     return result
@@ -290,6 +295,20 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
         run_job(run_dir, finetune, "LoRA fine-tune over the cable", 900),
     ]
     summary["checks"]["pre-train dialled over the cable"] = jobs[0].get("over_cable", False)
+    summary["checks"]["pre-train artefact and its config.json load with from_pretrained"] = (
+        jobs[0].get("state") == "done" and artefact_loads(run_dir, jobs[0]["job_id"])
+    )
+    # D32: the same run with int8 boundaries. Same steps, same shapes, so the
+    # bytes the stages report are directly comparable.
+    packed = run_job(run_dir, {**pretrain, "boundary_codec": "int8"},
+                     "pre-train, int8 boundaries", 900)
+    plain_b, packed_b = jobs[0].get("moved_bytes", 0), packed.get("moved_bytes", 0)
+    print(f"    moved {plain_b / 1e6:.1f} MB plain, {packed_b / 1e6:.1f} MB int8", flush=True)
+    summary["checks"]["int8 boundaries carried half the bytes"] = (
+        packed.get("state") == "done" and packed.get("over_cable", False)
+        and 0 < packed_b < 0.55 * plain_b
+    )
+    jobs.append(packed)
     summary["checks"]["fine-tune dialled over the cable"] = jobs[1].get("over_cable", False)
 
     # Inference: the same shape as the fine-tune, so it too needs two stages.
@@ -378,6 +397,39 @@ print(json.dumps(out))
     py = DATA / "dscp/runtime/py312/bin/python"
     got = subprocess.run([str(py), "-c", code], capture_output=True, text=True, check=True)
     return list(json.loads(got.stdout.strip().splitlines()[-1]))
+
+
+def fetch(path: str) -> bytes:
+    req = urllib.request.Request(f"{ORCH}/api/v1{path}",
+                                 headers={"Authorization": f"Bearer {SECRET}"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return bytes(r.read())
+
+
+def artefact_loads(run_dir: Path, job_id: str) -> bool:
+    """A pre-training job's two files, downloaded as the dashboard offers them,
+    load with transformers' own `from_pretrained` and compute a finite loss."""
+    d = run_dir / f"model-{job_id}"
+    d.mkdir(exist_ok=True)
+    (d / "model.safetensors").write_bytes(fetch(f"/jobs/{job_id}/adapter"))
+    (d / "config.json").write_bytes(fetch(f"/jobs/{job_id}/adapter/config"))
+    code = f"""
+import torch
+from transformers import AutoModelForCausalLM
+m = AutoModelForCausalLM.from_pretrained({str(d)!r})
+ids = torch.arange(1, 33).unsqueeze(0)
+loss = m(input_ids=ids, labels=ids).loss
+print(float(loss))
+"""
+    py = DATA / "dscp/runtime/py312/bin/python"
+    got = subprocess.run([str(py), "-c", code], capture_output=True, text=True)
+    last = (got.stdout.strip().splitlines() or [""])[-1]
+    print(f"    artefact from_pretrained: {'loss ' + last if got.returncode == 0 else got.stderr[-400:]}",
+          flush=True)
+    try:
+        return got.returncode == 0 and float(last) < float("inf")
+    except ValueError:
+        return False
 
 
 def report(run_dir: Path, summary: dict) -> None:

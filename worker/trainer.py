@@ -58,7 +58,7 @@ from daemon.models.boundary import (  # noqa: E402
     run_layers,
 )
 from daemon.models.manifest import positional  # noqa: E402
-from daemon.net import paths  # noqa: E402
+from daemon.net import codec, paths  # noqa: E402
 from daemon.net.channel import Channel  # noqa: E402
 from daemon.net.wire import job_token, mark_interactive  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
@@ -1940,6 +1940,26 @@ def _eval_due(args, step: int) -> bool:
     return (step + 1) % args.eval_every == 0 or step == args.steps - 1
 
 
+def remaining_steps(target: int, start_step: int) -> int:
+    """Iterations left for a run resumed at `start_step` of `target`.
+
+    At least one, so a resume at or past the target still writes its artefact
+    and reports `done` rather than exiting with nothing to show for the launch.
+    """
+    return max(1, target - max(0, start_step))
+
+
+def outgoing(args: Any, tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """What a training boundary puts on the wire: `h` forward, `t` back (D32).
+
+    Encoded on the GPU, before the host copy, so the bytes that cross PCIe are
+    the smaller ones too. The labels are never touched.
+    """
+    if args.boundary_codec == "int8":
+        return codec.encode(tensors, ("h", "t"))
+    return tensors
+
+
 def evaluate(
     args, model, layers, device: torch.device, links, windows, *, first: bool, last: bool
 ) -> float | None:
@@ -1976,8 +1996,8 @@ def evaluate(
                     labels = labels.to(device)
                 else:
                     assert up is not None
-                    got = up.recv_tensors("h", "labels")
-                    x, labels = got["h"].to(device), got["labels"].to(device)
+                    got = codec.decode(up.recv_tensors("h", "labels"), device)
+                    x, labels = got["h"], got["labels"]
                 y = run_layers(
                     layers, x, boundary_kwargs(model, x)[0],
                     args.layer_start, args.layer_end,
@@ -1987,7 +2007,7 @@ def evaluate(
                     counted += 1
                 else:
                     assert down is not None
-                    down.send_tensors({"h": y, "labels": labels})
+                    down.send_tensors(outgoing(args, {"h": y, "labels": labels}))
     finally:
         if was_training:
             model.train()
@@ -2207,6 +2227,12 @@ def train(args, device: torch.device) -> int:
         else:
             n = load_adapter(model, Path(args.adapter_in))
             note(f"resumed {n} adapter tensors from {args.adapter_in}")
+    elif args.start_step > 0:
+        # The supervisor passes the step whether or not the checkpoint arrived,
+        # so the group agrees on how many iterations are left. Said here, where
+        # the log of the stage that started fresh is the one somebody reads.
+        note(f"resuming at step {args.start_step} WITHOUT a checkpoint: this "
+             f"stage's weights start fresh while its peers' do not")
     opt = build_optimizer(trainable, args)
     # Only the last stage computes a loss, so only it can see a spike. The other
     # stages learn about it the same way anyone else does: from the orchestrator.
@@ -2244,6 +2270,13 @@ def train(args, device: torch.device) -> int:
         args.lr, args.steps, args.warmup_steps, args.min_lr_ratio,
         kind=args.lr_schedule, decay_steps=args.decay_steps,
     )
+    # `--steps` is the job's target, not this launch's share of it. A 200-step
+    # job resumed at 99 used to run 200 more and stop at 299; under D23 that
+    # happened every night. The schedule above keeps the job's horizon; from
+    # here on `args.steps` is what is left, and every stage of the group gets
+    # the same `--start-step` from its assignment, so they still agree on how
+    # many iterations there are.
+    args.steps = remaining_steps(args.steps, args.start_step)
 
     first = args.stage_idx == 0
     last = args.stage_idx == args.total_stages - 1
@@ -2364,9 +2397,9 @@ def train(args, device: torch.device) -> int:
                     x = embed(model, ids)
                 else:
                     assert up is not None
-                    got = up.recv_tensors("h", "labels")
-                    x = got["h"].to(device).requires_grad_(True)
-                    labels = got["labels"].to(device)
+                    got = codec.decode(up.recv_tensors("h", "labels"), device)
+                    x = got["h"].requires_grad_(True)
+                    labels = got["labels"]
                     held_in[k] = x
                 y = run_layers(
                     layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end,
@@ -2391,7 +2424,7 @@ def train(args, device: torch.device) -> int:
                     # about 5 KB against a megabyte of activation, so this is
                     # free - and it is what makes the exposure explicit rather
                     # than accidental. See D12, revised 2026-08-30.
-                    down.send_tensors({"h": y, "labels": labels})
+                    down.send_tensors(outgoing(args, {"h": y, "labels": labels}))
             else:
                 if last:
                     # 1/m so the accumulated gradient is the mean over the whole
@@ -2399,10 +2432,11 @@ def train(args, device: torch.device) -> int:
                     (held_loss.pop(k) / args.microbatches).backward()
                 else:
                     assert down is not None
-                    held_out.pop(k).backward(down.recv_tensor().to(device))
+                    grad = codec.decode(down.recv_tensors("t"), device)["t"]
+                    held_out.pop(k).backward(grad)
                 if not first:
                     assert up is not None
-                    up.send_tensor(held_in.pop(k).grad)
+                    up.send_tensors(outgoing(args, {"t": held_in.pop(k).grad}))
 
         # Clipped before the step, per stage, over that stage's own adapters.
         # Not a global norm: the stages never see each other's gradients and an
@@ -2681,6 +2715,11 @@ def main() -> int:
                          "which on Qwen3-4B is 1.8 MB per token - the largest single "
                          "tensor in the run and the reason the last stage is not "
                          "interchangeable with the first.")
+    ap.add_argument("--boundary-codec", default="none", choices=codec.CODECS,
+                    help="what this stage sends across a training boundary: the "
+                         "activation forward and its gradient back. `int8` is one "
+                         "byte per value and a scale per token (D32). A receiving "
+                         "stage decodes whatever arrives, so only senders read this.")
     ap.add_argument("--recompute", default="none", choices=("none", "mlp", "block"),
                     help="what to recompute in backward instead of storing. `block` is "
                          "the whole decoder layer - about a thirtieth of the activation "

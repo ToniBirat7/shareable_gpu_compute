@@ -624,6 +624,51 @@ async def test_a_submitted_sync_interval_is_used_instead_of_the_default(client):
     assert a["sync_every"] == 200, "the planner overwrote what the job asked for"
 
 
+async def test_a_boundary_codec_reaches_the_worker_and_the_job_says_it(client):
+    """D32. Five boundaries to cross (API, job, store, assignment, the worker's
+    struct), and #31 was a field that crossed four. An ordinary job says `none`,
+    so a worker one release behind runs exactly as it did."""
+    ids = [f"bc{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    body = (await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "boundary_codec": "int8",
+    })).json()
+    assert body["boundary_codec"] == "int8", body
+    a = (await client.get("/api/v1/workers/bc0/assignment")).json()
+    assert a["boundary_codec"] == "int8"
+    refused = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "boundary_codec": "int4",
+    })
+    assert refused.status_code == 422
+
+
+async def test_a_pretraining_job_serves_the_models_own_config_beside_its_weights(client):
+    """Its artefact is the whole model. A PEFT adapter config does not describe
+    it, and weights with no config load nowhere (found 2026-09-24)."""
+    ids = [f"pc{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    submitted = config("smollm2-135m")
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": submitted, "seq_len": 512,
+        "dtype": "bfloat16", "mode": "pretrain", "init": "random",
+    })).json()
+    assert "job_id" in job, job
+    r = await client.get(f"/api/v1/jobs/{job['job_id']}/adapter/config")
+    assert r.status_code == 200, r.text
+    assert 'filename="config.json"' in r.headers["content-disposition"]
+    cfg = r.json()
+    assert cfg["model_type"] == submitted["model_type"]
+    assert cfg["num_hidden_layers"] == submitted["num_hidden_layers"]
+    assert cfg["torch_dtype"] == "bfloat16"
+    assert "peft_type" not in cfg
+
+
 async def test_an_ordinary_job_still_says_it_adapts_a_frozen_base(client):
     """The defaults are what every job did before D21, so a worker one release
     behind reads the behaviour it always had rather than nothing at all."""
@@ -638,6 +683,7 @@ async def test_an_ordinary_job_still_says_it_adapts_a_frozen_base(client):
     a = (await client.get("/api/v1/workers/lab0/assignment")).json()
     assert a["mode"] == "lora" and a["init"] == "pretrained"
     assert a["optimizer"] == "adamw"
+    assert a["boundary_codec"] == "none"
 
 
 # ───────────────────── assignments (what a worker polls) ─────────────────────
@@ -1378,10 +1424,18 @@ async def test_metrics_prometheus_exposes_the_same_numbers(client):
 # ───────────────────── concurrency, and what it costs ─────────────────────
 
 
-async def test_an_oversized_upload_is_refused_without_being_buffered(client, tmp_path):
+# The property is the same at any cap, and the real one (4 GB) made both tests
+# below write 4 GB of temp file first: they failed with ENOSPC on a laptop
+# whose root had 3.9 GB free, which is a test of the laptop.
+SMALL_CAP = 8 << 20
+
+
+async def test_an_oversized_upload_is_refused_without_being_buffered(client, tmp_path,
+                                                                     monkeypatch):
     """`await request.body()` read the whole thing and *then* measured it, and
     uvicorn caps nothing, so a 4 GB POST was 4 GB of memory before the 413."""
-    from daemon.models.adapter import MAX_ADAPTER_BYTES
+    monkeypatch.setattr("daemon.api.orchestrator.MAX_ADAPTER_BYTES", SMALL_CAP)
+    MAX_ADAPTER_BYTES = SMALL_CAP
 
     job_id, spans = await planned_with_store(client, tmp_path)
     node = next(iter(spans))
@@ -1404,9 +1458,11 @@ async def test_an_oversized_upload_is_refused_without_being_buffered(client, tmp
     assert sent <= MAX_ADAPTER_BYTES + (1 << 20), f"buffered {sent} bytes before refusing"
 
 
-async def test_a_lying_content_length_does_not_get_past_the_cap(client, tmp_path):
+async def test_a_lying_content_length_does_not_get_past_the_cap(client, tmp_path,
+                                                                 monkeypatch):
     """The header is the client's claim about the client's own body."""
-    from daemon.models.adapter import MAX_ADAPTER_BYTES
+    monkeypatch.setattr("daemon.api.orchestrator.MAX_ADAPTER_BYTES", SMALL_CAP)
+    MAX_ADAPTER_BYTES = SMALL_CAP
 
     job_id, spans = await planned_with_store(client, tmp_path)
     node = next(iter(spans))

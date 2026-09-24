@@ -454,10 +454,11 @@ function AdapterCard({ job }: { job: Job }) {
   // their evening on work nothing kept.
   const wasted = redundant.flatMap((g) => groups[String(g)] ?? []);
   // A pre-training job's artefact is the whole model, merged from every
-  // stage's layers, not an adapter: PEFT cannot load it, and the adapter
-  // config the orchestrator would offer does not describe it.
+  // stage's layers, not an adapter: PEFT cannot load it, and what describes it
+  // is the model's own config.json, which the same endpoint serves for it.
   const full = job.mode === "pretrain";
   const file = full ? "model.safetensors" : "adapter_model.safetensors";
+  const config = full ? "config.json" : "adapter_config.json";
 
   return (
     <Card
@@ -478,7 +479,7 @@ function AdapterCard({ job }: { job: Job }) {
         !a.complete
           ? undefined
           : full
-            ? "Every layer's weights in one safetensors file, under the model's own tensor names. Load with safetensors.torch.load_file and the model's config.json."
+            ? "Every layer's weights under the model's own tensor names. Put both files in one directory: AutoModelForCausalLM.from_pretrained(\"./model\"), with the tokenizer of the model it was configured from."
             : "Load with PEFT: PeftModel.from_pretrained(base, \"./adapter\"). Put both files in one directory."
       }
     >
@@ -510,15 +511,13 @@ function AdapterCard({ job }: { job: Job }) {
             >
               {file}
             </a>
-            {!full && (
-              <a
-                className="btn btn-ghost focusable no-underline"
-                href={`${V1}/jobs/${job.job_id}/adapter/config`}
-                download="adapter_config.json"
-              >
-                adapter_config.json
-              </a>
-            )}
+            <a
+              className="btn btn-ghost focusable no-underline"
+              href={`${V1}/jobs/${job.job_id}/adapter/config`}
+              download={config}
+            >
+              {config}
+            </a>
           </div>
           <Row label="Uploaded" value={`${compact(a.bytes)}B from ${a.uploaded.length} stages`} />
         </div>
@@ -671,6 +670,11 @@ export function JobDetail({ job }: { job: Job | undefined }) {
               // rather than downgraded when bitsandbytes is missing.
               value={job.optimizer === "adamw8bit" ? "AdamW, 8-bit moments" : "AdamW"}
             />
+          )}
+          {job.boundary_codec === "int8" && job.mode !== "generate" && (
+            // Said, because it is part of how the run was trained: every
+            // activation and gradient between stages was rounded to 8 bits.
+            <Row label="Between stages" value="int8, a scale per token" />
           )}
         </div>
         {stages.length > 0 && <PlanBar stages={stages} layers={job.layers} />}

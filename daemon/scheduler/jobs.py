@@ -238,6 +238,15 @@ class Job:
     # tensor, which is the largest in the run. 128 measured -13.2% peak for
     # +1.9% time, the best trade available.
     loss_chunk: int = 0
+    # What crosses a pipeline boundary in training: `none` sends the tensors as
+    # they are, `int8` half the bytes of bf16 (D32, `daemon/net/codec.py`). On
+    # the job because it changes the arithmetic, and a run should say how it
+    # was trained; the receiving stage needs no setting.
+    boundary_codec: str = "none"
+    # The model's config as submitted, JSON. A pre-training job's artefact is
+    # the whole model, and weights without the config that says what they are
+    # load nowhere; this is the `config.json` served beside them.
+    model_config: str = ""
     # How many inner steps between DiLoCo outer syncs (#31). 0 is off.
     #
     # Off by default, and deliberately: a job at G=1 has nothing to average
@@ -493,6 +502,8 @@ class JobQueue:
                 eval_batches=row["eval_batches"],
                 recompute=row["recompute"],
                 loss_chunk=row["loss_chunk"],
+                boundary_codec=str(row.get("boundary_codec") or "none"),
+                model_config=str(row.get("model_config") or ""),
                 # `.get` for the reason spelled out below: the defaults are what
                 # a job written before D21 ran as, so an older row restores to
                 # the behaviour it actually had rather than failing the restore.
@@ -633,6 +644,8 @@ class JobQueue:
         eval_batches: int = 4,
         recompute: str = "none",
         loss_chunk: int = 0,
+        boundary_codec: str = "none",
+        model_config: str = "",
         mode: str = "lora",
         init: str = "pretrained",
         optimizer: str = "adamw",
@@ -663,6 +676,8 @@ class JobQueue:
             eval_batches=eval_batches,
             recompute=recompute or ("block" if gradient_checkpointing else "none"),
             loss_chunk=loss_chunk,
+            boundary_codec=boundary_codec,
+            model_config=model_config,
             mode=mode,
             init=init,
             optimizer=optimizer,
@@ -3298,6 +3313,21 @@ class JobQueue:
 
     @guarded
     def adapter_config(self, job: Job) -> dict[str, Any]:
+        """What loads beside the artefact: PEFT's config for an adapter, and
+        for a pre-training job the model's own `config.json`, because its
+        artefact is the whole model and an adapter config does not describe it.
+        """
+        if job.mode == "pretrain":
+            if not job.model_config:
+                raise AdapterError(
+                    "this job was submitted before its model config was recorded; "
+                    "use the config.json it was submitted with"
+                )
+            cfg: dict[str, Any] = json.loads(job.model_config)
+            # The weights are saved at the precision the job trained in, which
+            # need not be what the config was published with.
+            cfg["torch_dtype"] = job.dtype
+            return cfg
         rows = self.store.adapter_meta(job.job_id) if self.store else []
         if not rows:
             raise AdapterError("no stage has uploaded its adapter yet")
@@ -3421,6 +3451,7 @@ class Assignment:
     eval_batches: int = 4
     recompute: str = "none"
     loss_chunk: int = 0
+    boundary_codec: str = "none"
     # D21. From the job, never per machine: two stages in different modes write
     # incompatible shards, and the one that adapted a frozen base has no weights
     # to contribute to the merge at all.
@@ -3838,6 +3869,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     eval_batches=job.eval_batches,
                     recompute=job.recompute,
                     loss_chunk=job.loss_chunk,
+                    boundary_codec=job.boundary_codec,
                     mode=job.mode,
                     init=job.init,
                     optimizer=job.optimizer,

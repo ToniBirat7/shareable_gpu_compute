@@ -297,6 +297,11 @@ class SubmitBody(BaseModel):
     # Run the head over this many positions at a time. The best trade in the
     # run: 13.2% of a stage's peak for 1.9% more time.
     loss_chunk: int = Field(0, ge=0)
+    # What a training boundary sends (D32). `int8` is half the bytes of bf16 and
+    # a quarter of float32 for an activation and its gradient; measured on this
+    # project's models before it was offered. Inference ignores it: a generated
+    # answer is exact, which is what makes it checkable.
+    boundary_codec: Literal["none", "int8"] = "none"
     # D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
     # the stage's own blocks and the artefact is the weights themselves.
     mode: Literal["lora", "pretrain", "generate"] = "lora"
@@ -664,6 +669,7 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "eval_batches": a.eval_batches,
         "recompute": a.recompute,
         "loss_chunk": a.loss_chunk,
+        "boundary_codec": a.boundary_codec,
         # DiLoCo's outer sync interval (#31). It was on the Assignment and on
         # the worker's own struct and on the trainer's command line, and never
         # here - so every worker read the serde default of 0, never passed
@@ -861,6 +867,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "eval_every": job.eval_every,
         "recompute": job.recompute,
         "loss_chunk": job.loss_chunk,
+        "boundary_codec": job.boundary_codec,
         # D21's workload, and the precision it was planned at. Visible for the
         # reason `dataset_privacy` is: a submitter who asked to pre-train from
         # scratch and sees `mode: lora` is looking at a bug, and that bug existed
@@ -902,10 +909,16 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
+        # The plan sizes a boundary at two bytes a value. An int8 boundary
+        # sends one (D32; the scales are 0.1% at h=2048), and a figure that
+        # ignored it would show a job the network cost it chose not to pay.
+        if job.boundary_codec == "int8" and job.mode != "generate":
+            boundary /= 2
         out["plan"] = {
             "groups": job.plan.num_groups,
             "stages_per_group": job.plan.stages_per_group,
-            "activation_bytes": job.plan.activation_bytes,
+            "activation_bytes": job.plan.activation_bytes
+            // (2 if job.boundary_codec == "int8" and job.mode != "generate" else 1),
             # None rather than a number when links are unmeasured. Reporting a
             # figure here would imply the communication cost is known.
             "slowest_boundary_seconds": None if boundary == float("inf") else round(boundary, 3),
@@ -996,6 +1009,8 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         eval_batches=body.eval_batches,
         recompute=body.recompute,
         loss_chunk=body.loss_chunk,
+        boundary_codec=body.boundary_codec,
+        model_config=json.dumps(body.config),
         mode=body.mode,
         init=body.init,
         optimizer=body.optimizer,
@@ -1758,7 +1773,11 @@ def submit_verdict(
 @router.get("/jobs/{job_id}/adapter/config")
 def adapter_config(job_id: str, request: Request) -> Response:
     auth.require_operator(request)
-    """`adapter_config.json`, in PEFT's schema, so the pair loads anywhere."""
+    """The config that loads beside the artefact, so the pair loads anywhere.
+
+    `adapter_config.json` in PEFT's schema for an adapter; the model's own
+    `config.json` for a pre-training job, whose artefact is the whole model.
+    """
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -1766,10 +1785,11 @@ def adapter_config(job_id: str, request: Request) -> Response:
         cfg = _jobs.adapter_config(job)
     except AdapterError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    name = "config.json" if job.mode == "pretrain" else "adapter_config.json"
     return Response(
         content=json.dumps(cfg, indent=2),
         media_type="application/json",
-        headers={"content-disposition": 'attachment; filename="adapter_config.json"'},
+        headers={"content-disposition": f'attachment; filename="{name}"'},
     )
 
 

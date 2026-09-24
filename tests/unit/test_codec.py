@@ -1,0 +1,98 @@
+"""int8 at a training boundary (D32): what `daemon/net/codec.py` promises.
+
+That it halves the bytes, that the rounding is bounded per token rather than
+per tensor, that anything which is not an activation or a gradient passes
+untouched, and that it survives the real wire. Whether a run can see the
+rounding is `scripts/ops/bench_boundary.py`'s question, not a unit test's.
+"""
+
+from __future__ import annotations
+
+import socket
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from daemon.net import codec, wire  # noqa: E402
+from daemon.net.channel import Channel  # noqa: E402
+
+
+def _roundtrip(tensors, names=("h",)):
+    return codec.decode(codec.encode(tensors, names))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_the_error_is_bounded_by_half_a_step_of_each_tokens_own_scale(dtype):
+    x = torch.randn(2, 16, 64, dtype=dtype)
+    back = _roundtrip({"h": x})["h"]
+    assert back.dtype == dtype and back.shape == x.shape
+    step = x.float().abs().amax(dim=-1, keepdim=True) / 127
+    # Half a step from rounding, plus the scale's own rounding to the dtype.
+    slack = 0.5 + (0.51 if dtype == torch.bfloat16 else 0.001)
+    assert ((back.float() - x.float()).abs() <= step * slack).all()
+
+
+def test_one_loud_channel_does_not_flatten_the_others_in_its_token():
+    """Per-token scaling is the point: a residual stream has outlier channels,
+    and one scale for the whole tensor would round every quiet token to zero."""
+    x = torch.randn(4, 8, 256)
+    x[0, 0, 7] = 1000.0                      # one outlier, in one token
+    back = _roundtrip({"h": x})["h"]
+    quiet = (back[1:] - x[1:]).norm() / x[1:].norm()
+    assert quiet < 0.01
+
+
+def test_labels_positions_and_names_not_asked_for_pass_untouched():
+    labels = torch.randint(0, 1000, (2, 16))
+    other = torch.randn(3, 4)
+    enc = codec.encode({"h": torch.randn(2, 16, 8), "labels": labels, "x": other}, ("h",))
+    assert enc["labels"] is labels and enc["x"] is other
+    assert enc["h"].dtype == torch.int8 and "h" + codec.SCALE in enc
+
+
+def test_a_tensor_that_is_not_finite_is_sent_as_it_is():
+    """A diverging run must be seen diverging, not quantised into zeros."""
+    x = torch.randn(2, 4, 8)
+    x[1, 2, 3] = float("inf")
+    enc = codec.encode({"h": x}, ("h",))
+    assert enc["h"] is x and len(enc) == 1
+
+
+def test_an_all_zero_token_decodes_to_zeros():
+    x = torch.zeros(1, 3, 8)
+    x[0, 1] = torch.randn(8)
+    back = _roundtrip({"h": x})["h"]
+    assert torch.equal(back[0, 0], torch.zeros(8)) and torch.equal(back[0, 2], torch.zeros(8))
+
+
+def test_a_plain_frame_decodes_as_itself():
+    """Receivers have no setting: a stage that sent nothing encoded is read
+    exactly as it was before the codec existed."""
+    h = torch.randn(2, 3, 4)
+    assert codec.decode({"h": h})["h"] is h
+
+
+def test_a_scale_that_does_not_fit_its_values_is_refused():
+    enc = codec.encode({"h": torch.randn(2, 3, 4)}, ("h",))
+    enc["h" + codec.SCALE] = torch.ones(5, 1)
+    with pytest.raises(wire.WireError):
+        codec.decode(enc)
+
+
+def test_over_a_channel_it_is_half_the_bytes_of_bf16():
+    a, b = socket.socketpair()
+    ca, cb = Channel(a), Channel(b)
+    try:
+        h = torch.randn(4, 128, 512, dtype=torch.bfloat16)
+        ca.send_tensors({"h": h})
+        assert torch.equal(cb.recv_tensors("h")["h"], h)
+        plain = cb.bytes_received
+        ca.send_tensors(codec.encode({"h": h}, ("h",)))
+        back = codec.decode(cb.recv_tensors("h"))["h"]
+        encoded = cb.bytes_received - plain
+        assert encoded < plain * 0.51
+        assert (back.float() - h.float()).norm() / h.float().norm() < 0.01
+    finally:
+        ca.close()
+        cb.close()

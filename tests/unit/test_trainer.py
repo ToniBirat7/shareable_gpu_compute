@@ -910,7 +910,8 @@ def test_no_group_trains_on_a_held_out_window(tmp_path, monkeypatch):
 
 
 def evargs(**kw):
-    base = {"eval_every": 5, "eval_batches": 4, "steps": 20, "loss_chunk": 0}
+    base = {"eval_every": 5, "eval_batches": 4, "steps": 20, "loss_chunk": 0,
+            "boundary_codec": "none"}
     base.update(kw)
     return type("Args", (), base)()
 
@@ -1006,6 +1007,36 @@ def test_only_the_last_stage_reports_a_number(model):
 
     assert loss is None
     assert down.sent == args.eval_batches, "a middle stage sent the wrong count"
+
+
+def test_an_int8_stage_sends_its_activation_encoded_and_its_labels_as_they_are(model):
+    """D32. The sender is the only side with a setting, so what it puts in the
+    frame is the whole contract: int8 values, a scale per token, exact labels."""
+    from daemon.data.corpus import Window
+    from daemon.net import codec
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(trainer, "run_layers", lambda *a, **k: a[1])
+    monkey.setattr(trainer, "boundary_kwargs", lambda m, h: ({}, {}))
+    frames = []
+
+    class Sink:
+        def send_tensors(self, tensors):
+            frames.append(tensors)
+
+    try:
+        windows = [Window(ids=tuple(range(9)), labels=tuple(range(9)))] * 4
+        args = evargs(batch=2, layer_start=0, layer_end=1, eval_batches=1,
+                      boundary_codec="int8")
+        trainer.evaluate(args, model, model.layers, torch.device("cpu"), (None, Sink()),
+                         windows, first=True, last=False)
+    finally:
+        monkey.undo()
+
+    [frame] = frames
+    assert frame["h"].dtype == torch.int8 and "h" + codec.SCALE in frame
+    assert frame["labels"].dtype == torch.long
+    assert codec.decode(frame)["h"].dtype == frame["h" + codec.SCALE].dtype
 
 
 def test_a_short_held_out_set_is_cycled_rather_than_shortening_the_pass(model):
@@ -2057,3 +2088,23 @@ def test_the_scan_guard_is_sized_on_the_holdout_and_not_on_the_lease():
     # And it does not depend on the span any more, which is the whole fix: a
     # renewed lease must not narrow the slack.
     assert trainer.scan_guard(1, 0.1) == trainer.scan_guard(1, 0.1)
+
+
+# ───────────────── a resume runs what is left, not the whole job again ─────────────────
+
+
+def test_a_resumed_run_stops_at_the_jobs_target():
+    """A 200-step job resumed at 99 used to train to 299 (ROADMAP, Sprint A),
+    and under D23 it resumed every night."""
+    assert trainer.remaining_steps(200, 0) == 200
+    assert 99 + trainer.remaining_steps(200, 99) == 200
+    # Past the target still runs once, so the launch writes its artefact.
+    assert trainer.remaining_steps(200, 250) == 1
+
+
+def test_the_schedule_keeps_the_jobs_horizon_across_a_resume():
+    """Cosine is a function of the absolute step against the job's own length,
+    so the resumed launch continues the curve rather than starting a shorter one."""
+    whole = trainer.lr_schedule(1e-3, 200, 10, 0.1, kind="cosine")
+    assert whole(199) == pytest.approx(1e-4, rel=1e-3)
+    assert whole(99) > whole(150) > whole(199)

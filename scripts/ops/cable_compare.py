@@ -79,7 +79,7 @@ def model_config(repo: str) -> dict[str, Any]:
         return dict(json.loads(r.read()))
 
 
-def jobs(steps: int, pretrain_model: str, generate_model: str
+def jobs(steps: int, pretrain_model: str, generate_model: str, int8: bool = False
          ) -> list[tuple[str, dict[str, Any]]]:
     """The model names are Hub ids so that a worker without the weights fetches
     them itself (through the orchestrator's mirror); a name without an
@@ -91,7 +91,12 @@ def jobs(steps: int, pretrain_model: str, generate_model: str
            "dtype": "bfloat16", "microbatches": 2, "batch": 4, "seq_len": 256,
            "recompute": "block", "mode": "generate", "prompts": PROMPTS,
            "max_new_tokens": 48, "temperature": 0.0}
-    return [("pre-train, 2 stages", pre), ("inference, 2 stages", gen)]
+    out = [("pre-train, 2 stages", pre), ("inference, 2 stages", gen)]
+    if int8:
+        # D32 / O14: the same pre-train with int8 boundaries, so one run says
+        # what halving the bytes did to the step time on this link.
+        out.insert(1, ("pre-train, 2 stages, int8", {**pre, "boundary_codec": "int8"}))
+    return out
 
 
 def wait(what: str, check: Any, timeout: float, every: float = 3.0) -> Any:
@@ -160,7 +165,8 @@ def run_job(api: Api, label: str, body: dict[str, Any], timeout: float) -> dict[
 def phase(api: Api, name: str, args: argparse.Namespace) -> list[dict[str, Any]]:
     print(f"\n=== {name} ===", flush=True)
     return [run_job(api, label, body, args.timeout)
-            for label, body in jobs(args.steps, args.pretrain_model, args.generate_model)]
+            for label, body in jobs(args.steps, args.pretrain_model, args.generate_model,
+                                    args.int8)]
 
 
 def _speedup(ratio: float) -> str:
@@ -197,6 +203,9 @@ def main() -> int:
     ap.add_argument("--phase", choices=("both", "cable", "wifi"), default="both")
     ap.add_argument("--pretrain-model", default=PRETRAIN_MODEL)
     ap.add_argument("--generate-model", default=GENERATE_MODEL)
+    ap.add_argument("--int8", action="store_true",
+                    help="also run the pre-train with int8 boundaries (D32, O14); "
+                         "pass it to both phases so the runs compare")
     ap.add_argument("--against", help="a cable run's JSON to compare a --phase wifi run with")
     ap.add_argument("--out", default=f"cable-compare-{time.strftime('%Y%m%d-%H%M%S')}.json")
     args = ap.parse_args()

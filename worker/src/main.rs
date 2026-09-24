@@ -1878,6 +1878,11 @@ fn launch_trainer(
     if a.loss_chunk > 0 {
         cmd.arg("--loss-chunk").arg(a.loss_chunk.to_string());
     }
+    // Only when it is not the trainer's own default, so the command line of
+    // an ordinary run reads as it always has.
+    if a.boundary_codec != "none" {
+        cmd.arg("--boundary-codec").arg(&a.boundary_codec);
+    }
     if let Some(spec) = &a.dataset {
         // Only the first stage reads data - since D12's amendment the labels
         // travel forward with the activation - so only it fetches a corpus. The
@@ -1951,13 +1956,17 @@ fn launch_trainer(
     // moves layers between machines and this stage may now hold a range that
     // belonged to the node that disappeared.
     if a.resume_step >= 0 {
+        // Always, whether or not the checkpoint arrives: the trainer runs
+        // `steps - start_step` iterations, and a stage that fell back to a fresh
+        // start with a different count would leave its peers waiting on frames
+        // it never sends. Where the run is belongs to the job, not to the file.
+        cmd.arg("--start-step").arg(a.resume_step.to_string());
         let resume = home().join("adapters").join(format!("{}-resume.safetensors", a.job_id));
         let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
         match c.fetch_adapter(&a.job_id, &resume, "adapter") {
             Ok(bytes) => {
                 println!("  resuming from step {} ({bytes} bytes)", a.resume_step);
                 cmd.arg("--adapter-in").arg(&resume);
-                cmd.arg("--start-step").arg(a.resume_step.to_string());
                 if a.skip_steps > 0 {
                     // Past the windows a rollback retired. The run really is at
                     // `resume_step`; it just must not be handed the data that

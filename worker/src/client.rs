@@ -222,6 +222,10 @@ pub struct Assignment {
     /// run: 13.2% of a stage's peak for 1.9% more time.
     #[serde(default)]
     pub loss_chunk: u32,
+    /// What a training boundary sends: `none`, or `int8` (D32). Only the
+    /// sending stage acts on it; a receiver decodes whatever arrives.
+    #[serde(default = "default_boundary_codec")]
+    pub boundary_codec: String,
     /// DiLoCo outer sync interval (#31). 0 is off, and one group has nothing to
     /// average against. From the job for the same reason `eval_every` is: every
     /// stage of every group has to stop on the same step, and the ones that did
@@ -335,6 +339,10 @@ fn default_eval_batches() -> u32 {
 }
 
 fn default_recompute() -> String {
+    "none".to_string()
+}
+
+fn default_boundary_codec() -> String {
     "none".to_string()
 }
 

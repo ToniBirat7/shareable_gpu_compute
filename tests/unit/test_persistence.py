@@ -170,7 +170,7 @@ def test_the_workload_survives_a_restart(db):
     q = JobQueue(reg, store)
     job = q.plan(
         q.submit("m", model(), dtype="bfloat16", mode="pretrain",
-                 init="random", optimizer="adamw8bit"),
+                 init="random", optimizer="adamw8bit", boundary_codec="int8"),
         now=300.0,
     )
     store.close()
@@ -181,6 +181,8 @@ def test_the_workload_survives_a_restart(db):
     assert restored.mode == "pretrain"
     assert restored.init == "random"
     assert restored.optimizer == "adamw8bit"
+    # D32: how the boundaries were rounded is part of how the run was trained.
+    assert restored.boundary_codec == "int8"
 
 
 def test_a_job_written_before_the_workload_column_restores_as_lora(tmp_path):

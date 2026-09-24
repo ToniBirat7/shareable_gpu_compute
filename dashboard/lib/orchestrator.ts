@@ -148,6 +148,8 @@ export interface Job {
   mode?: "lora" | "pretrain" | "generate";
   init?: "pretrained" | "random";
   optimizer?: "adamw" | "adamw8bit";
+  // D32. What a training boundary sends; absent on a job planned before it.
+  boundary_codec?: "none" | "int8";
   dtype?: string;
   // `draining` and `hibernating` are D23: an empty pool is a state, not a
   // failure. They are in this union because the decision is locked and the
