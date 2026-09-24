@@ -1,4 +1,4 @@
-# Where we stopped: 2026-09-23
+# Where we stopped: 2026-09-24
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -21,8 +21,11 @@ What it has not had is **two real laptops and a real cable** - that is O11, and 
 The **desktop app** exists (`desktop/`, `design/DESKTOP_APP.md`): a Tauri tray and window over the worker, built from the dashboard's own components, shipping the static worker beside it, pausing through the guard, pairing a browser in one click, 40 MB in the tray.
 Linux only so far; Windows and macOS are O13.
 
-**State at close of 2026-09-23**: everything committed and pushed, v0.8.0 published, no DSCP process running on node-a, and the test orchestrator, dev servers and run scratch removed.
-The cargo tree at `$DATA/dscp/target` was trimmed to the release profile, so the first debug `cargo test` or `tauri dev` tomorrow rebuilds for a few minutes.
+**2026-09-24**: O11 level 1 passed on two real laptops (0.11 ms and 58 MB/s over the cable, against 3.2 ms and 6-14 MB/s on Wi-Fi), and D32 made int8 training boundaries available (half the bytes, inside the noise floor at 3 and 6 stages; opt-in until O14). Details below and in `research/WIRED_LINKS.md` §10-11.
+
+**State at close of 2026-09-24**: everything committed and pushed, no DSCP process running and the GPU free on node-a, run scratch removed (summaries kept in `$DATA/dscp/tmp/netns-*-results/`, bench results in `$DATA/dscp/bench/boundary/`).
+The cargo debug tree was removed again (3.9 GB), so the first debug `cargo test`, `netns_pair.py` or `tauri dev` rebuilds for a few minutes; the release tree is kept.
+**`dist/dscp-cable-kit.tar.gz` is stale** (the trainer and `daemon/` changed with D32): run `./scripts/ops/cable_kit.sh` again before handing it to the second laptop.
 
 ## Done, and how each was accepted
 
@@ -40,14 +43,19 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 ## Next, in order
 
-1. **Finish O1** - about an hour of GPU. See *How to pick up O1* below.
+The plan for the next session, all on node-a alone:
+
+1. **Start O1 in the background** - about an hour of GPU. See *How to pick up O1* below.
+   **While it runs, build two checkpoints per stage** (below, *Measured and unfixed*): a rollback can only rewind to a checkpoint from before the spike, and there is one. It is not only orchestrator code: the store keeps the previous row, the resume endpoint serves the one `checkpoint_step(before=)` picks, and the worker's fetch has to ask for it; disk per stage doubles (about 724 MB at 362M with `adamw8bit`).
 2. **Close O1 in [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md).**
    If `mu = 0` wins or ties, Sprint H's direction test is taken against a rolling mean of recent pseudo-gradients, because at zero momentum the momentum vector does not exist.
    If momentum wins by more than the 0.0186 noise floor, the staleness design is built as specified.
-3. **Sprint H**: the staleness cutoff, the damping and the direction test, then O4's inner-optimiser policy on re-seed.
-4. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
-5. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
-6. **Sprint I**: per-group `sync_every` from measured speed, then bandwidth.
+3. **O14's LoRA half**: `bench_boundary.py` extended to a LoRA run on a 1B+ base at nf4, plain against int8, with its own noise floor. If it agrees, only the timed Wi-Fi run stands between int8 and the default.
+4. **Sprint H**: the staleness cutoff, the damping and the direction test, then O4's inner-optimiser policy on re-seed.
+5. **Compress the outer step's shards** (WIRED_LINKS §11.1, lever 2): int8 or 4-bit deltas against the last global weights, 2-4x fewer bytes through the orchestrator's port.
+6. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
+7. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
+8. **Sprint I**: per-group `sync_every` from measured speed.
 
 **In parallel, as soon as a second laptop and a cable are in hand: O11 on hardware** ([`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md), [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md)).
 **[`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) is the procedure**, in three levels: `link_check.py` (any OS, Python only: does the cable carry DSCP's frames intact, and how does it compare with Wi-Fi), then both workers finding the cable, then `cable_compare.py` (the same jobs over the cable and over Wi-Fi).
