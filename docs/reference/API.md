@@ -597,5 +597,11 @@ measurement reached. The next assignment between that pair puts that address fir
 rather than ignored. Answers arrive in `progress.outputs`, one per prompt in prompt order, with
 `tokens`, `ttft_ms` and `tok_s`.
 
+Which path each link took: every entry of `progress.stages` carries `links`, keyed by side
+(`upstream`, `downstream`), from the trainer's `path` event (`role`, `peer`, `via`, `link_local`).
+`progress.boundaries` merges both ends of each pipeline boundary into one entry:
+`{group, boundary, nodes: {upstream, downstream}, via, cable}`, where `cable` is true when either end
+saw a link-local peer or the dialler chose a `wired:` candidate. Kept across a restart.
+
 `design/HYBRID_NETWORK.md` has the rest: how the list is ordered, how link-local zones are added,
 what the probes send.

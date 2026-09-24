@@ -340,3 +340,63 @@ def test_both_curves_appear_in_the_json():
     out = p.as_json()
     assert out["losses"]["0"]["points"][0]["loss"] == 0.5
     assert out["eval_losses"]["0"]["points"][0]["loss"] == 0.9
+
+
+# ───────────────────────── which link carried it ─────────────────────────
+
+
+def _two_stage() -> JobProgress:
+    p = JobProgress()
+    p.track("a", group_id=0, stage_index=0)
+    p.track("b", group_id=0, stage_index=1)
+    return p
+
+
+def test_a_link_over_the_cable_is_recorded_from_both_ends():
+    """Stage 1 dialled stage 0 through its wired port; stage 0 saw a link-local
+    peer. Either alone says the bytes crossed a cable, and the boundary says so."""
+    p = _two_stage()
+    assert p.accept("b", {"event": "path", "side": "upstream", "role": "dial",
+                          "peer": "[fe80::1%3]:47600", "via": "wired:enp3s0",
+                          "link_local": True})
+    assert p.accept("a", {"event": "path", "side": "downstream", "role": "listen",
+                          "peer": "fe80::2%3", "link_local": True})
+    assert p.stages["b"].links["upstream"]["via"] == "wired:enp3s0"
+    [b] = p.as_json()["boundaries"]
+    assert b == {"group": 0, "boundary": 0, "nodes": {"upstream": "a", "downstream": "b"},
+                 "via": "wired:enp3s0", "cable": True}
+
+
+def test_a_link_over_wi_fi_is_not_called_a_cable():
+    p = _two_stage()
+    p.accept("b", {"event": "path", "side": "upstream", "role": "dial",
+                   "peer": "192.168.1.20:47600", "via": "route", "link_local": False})
+    p.accept("a", {"event": "path", "side": "downstream", "role": "listen",
+                   "peer": "192.168.1.21", "link_local": False})
+    assert p.boundaries()[0]["cable"] is False
+
+
+def test_a_dialler_naming_a_wired_candidate_is_a_cable_without_link_local():
+    """Two machines on a switch with DHCP: routed addresses, still a cable."""
+    p = _two_stage()
+    p.accept("b", {"event": "path", "side": "upstream", "role": "dial",
+                   "peer": "10.0.0.2:47600", "via": "wired:eth0", "link_local": False})
+    assert p.boundaries()[0]["cable"] is True
+
+
+def test_a_resent_path_event_changes_nothing_and_a_bad_side_is_ignored():
+    p = _two_stage()
+    ev = {"event": "path", "side": "upstream", "role": "dial", "peer": "x", "via": "route"}
+    assert p.accept("b", ev)
+    assert not p.accept("b", dict(ev))
+    assert not p.accept("b", {"event": "path", "side": "sideways", "peer": "x"})
+    assert set(p.stages["b"].links) == {"upstream"}
+
+
+def test_a_path_field_from_a_worker_is_bounded():
+    p = _two_stage()
+    p.accept("b", {"event": "path", "side": "upstream", "peer": "x" * 10_000,
+                   "extra": "not kept"})
+    link = p.stages["b"].links["upstream"]
+    assert len(link["peer"]) <= 128
+    assert "extra" not in link

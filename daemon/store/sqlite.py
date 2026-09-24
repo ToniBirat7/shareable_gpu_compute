@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS stages (
     adapter_tensors INTEGER NOT NULL DEFAULT 0,
     adapter_bytes   INTEGER NOT NULL DEFAULT 0,
     adapter_error   TEXT NOT NULL DEFAULT '',
+    links           TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (job_id, node_id)
 );
 
@@ -553,6 +554,7 @@ class Store:
         ("jobs", "group_missed_syncs", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "max_missed_syncs", "INTEGER NOT NULL DEFAULT 2"),
         ("jobs", "excused_groups", "TEXT NOT NULL DEFAULT '[]'"),
+        ("stages", "links", "TEXT NOT NULL DEFAULT '{}'"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("adapters", "path", "TEXT NOT NULL DEFAULT ''"),
@@ -683,8 +685,9 @@ class Store:
                                         step, steps, ms, vram_mb, peak_vram_mb, wall_s,
                                         bytes_sent, bytes_received, error,
                                         microbatches, tokens_per_step,
-                                        adapter_tensors, adapter_bytes, adapter_error)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                        adapter_tensors, adapter_bytes, adapter_error,
+                                        links)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(job_id, node_id) DO UPDATE SET
                         state=excluded.state, step=excluded.step, steps=excluded.steps,
                         ms=excluded.ms, vram_mb=excluded.vram_mb,
@@ -695,7 +698,8 @@ class Store:
                         tokens_per_step=excluded.tokens_per_step,
                         adapter_tensors=excluded.adapter_tensors,
                         adapter_bytes=excluded.adapter_bytes,
-                        adapter_error=excluded.adapter_error
+                        adapter_error=excluded.adapter_error,
+                        links=excluded.links
                     """,
                     (
                         job.job_id, s.node_id, s.group_id, s.stage_index, s.state,
@@ -703,6 +707,7 @@ class Store:
                         s.bytes_sent, s.bytes_received, s.error,
                         s.microbatches, s.tokens_per_step,
                         s.adapter_tensors, s.adapter_bytes, s.adapter_error,
+                        json.dumps(s.links),
                     ),
                 )
             self._db.executemany(

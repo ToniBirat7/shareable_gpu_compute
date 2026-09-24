@@ -29,6 +29,7 @@ itself.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -157,6 +158,11 @@ class StageProgress:
     # is an incident, a stream of them is a run that is not going to converge
     # and that rolling back will not fix.
     spikes: int = 0
+    # Which path each of this stage's links took, by side ("upstream",
+    # "downstream"), from the trainer's `path` event. "The job ran over Wi-Fi
+    # with a cable plugged in" is invisible from the loss curve and from the
+    # step time of a small model; this is where it shows.
+    links: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def finished(self) -> bool:
@@ -182,7 +188,21 @@ class StageProgress:
             "adapter_tensors": self.adapter_tensors,
             "adapter_bytes": self.adapter_bytes,
             "adapter_error": self.adapter_error,
+            "links": dict(self.links),
         }
+
+
+# The fields a `path` event may carry, and how long a string field may be: the
+# event comes from a worker and is stored.
+_LINK_FIELDS = ("role", "peer", "via")
+_LINK_TEXT_MAX = 128
+
+
+def over_cable(link: dict[str, Any]) -> bool:
+    """A link-local peer can only have been reached over a cable (D28 dials
+    link-local candidates through wired interfaces only), and a dialler that
+    chose a `wired:` candidate says so outright - a switch with DHCP, say."""
+    return bool(link.get("link_local")) or str(link.get("via", "")).startswith("wired")
 
 
 @dataclass
@@ -236,6 +256,7 @@ class JobProgress:
                 adapter_tensors=row["adapter_tensors"],
                 adapter_bytes=row["adapter_bytes"],
                 adapter_error=row["adapter_error"],
+                links=json.loads(row.get("links") or "{}"),
             )
         p.losses = {g: LossSeries.from_points(pts) for g, pts in losses.items()}
         p.eval_losses = {
@@ -352,6 +373,18 @@ class JobProgress:
             # Not a run failure. The training happened; only the write did not.
             sp.adapter_error = str(event.get("error", "unspecified"))
             return True
+        if kind == "path":
+            side = str(event.get("side", ""))
+            if side not in ("upstream", "downstream"):
+                return False
+            link: dict[str, Any] = {
+                k: str(event[k])[:_LINK_TEXT_MAX] for k in _LINK_FIELDS if k in event
+            }
+            link["link_local"] = bool(event.get("link_local"))
+            if sp.links.get(side) == link:
+                return False       # a resend
+            sp.links[side] = link
+            return True
         if kind == "error":
             sp.state = "error"
             sp.error = str(event.get("error", "unspecified"))
@@ -389,4 +422,28 @@ class JobProgress:
             },
             "spikes": [s.as_json() for s in self.spikes],
             "outputs": list(self.outputs),
+            "boundaries": self.boundaries(),
         }
+
+    def boundaries(self) -> list[dict[str, Any]]:
+        """Each pipeline boundary, with both ends' view of its link merged.
+
+        Boundary `j` of a group joins stage `j` (its downstream side) to stage
+        `j + 1` (its upstream side). Only the dialling end knows which candidate
+        carried it; only the listening end knows the address it was reached on
+        as the other machine saw it. Either end seeing a link-local peer, or the
+        dialler naming a wired candidate, means the bytes crossed a cable.
+        """
+        merged: dict[tuple[int, int], dict[str, Any]] = {}
+        for sp in self.stages.values():
+            for side, link in sp.links.items():
+                j = sp.stage_index - 1 if side == "upstream" else sp.stage_index
+                b = merged.setdefault((sp.group_id, j), {
+                    "group": sp.group_id, "boundary": j, "nodes": {}, "via": "",
+                    "cable": False,
+                })
+                b["nodes"]["downstream" if side == "upstream" else "upstream"] = sp.node_id
+                if link.get("role") == "dial" and link.get("via"):
+                    b["via"] = link["via"]
+                b["cable"] = b["cable"] or over_cable(link)
+        return [merged[k] for k in sorted(merged)]

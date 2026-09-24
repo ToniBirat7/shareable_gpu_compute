@@ -352,3 +352,18 @@ def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):
     assert row["resume_step"] == -1
     assert row["job_id"] == "j1"      # the existing row survived
     store.close()
+
+
+def test_which_link_each_stage_used_survives_a_restart(db):
+    """The evidence that a job crossed a cable is read after it finishes, which
+    is often after the orchestrator restarted."""
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    q.record_progress(job, nodes[1], [{"event": "path", "side": "upstream", "role": "dial",
+                                       "peer": "[fe80::1%3]:47600", "via": "wired:enp3s0",
+                                       "link_local": True}])
+    store.close()
+
+    restored = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
+    assert restored.progress.stages[nodes[1]].links["upstream"]["via"] == "wired:enp3s0"
+    assert restored.progress.boundaries()[0]["cable"] is True
