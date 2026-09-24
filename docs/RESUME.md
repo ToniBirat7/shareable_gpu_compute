@@ -56,6 +56,7 @@ The tools were accepted on 2026-09-24 in `netns_pair.py --scenario compare`.
 **Level 1 then passed on real hardware the same day** (node-a and a student's laptop: 0.11 ms and 58 MB/s each way over the cable, against 3.2 ms and 6-14 MB/s on Wi-Fi, 585 MB intact; O11 has the caveats).
 Next time, in order: the second laptop frees 15 GB (or sets `DSCP_HOME` on a larger disk); both join the *same* Wi-Fi network name; rebuild and hand over the kit (`link_check.py` changed); level 1 again for one run with both paths, plus `ethtool` and iperf3; then levels 2 and 3.
 Between test days nothing is left listening or allowed through the firewall; `CABLE_TEST.md`, *Security, and between test days*, is the checklist.
+What better hardware would open is `research/WIRED_LINKS.md` §10: a gigabit switch next (a direct cable joins two machines; D21's workloads need 3-5 stages), not a faster cable; faster links only for the outer step, which then needs a ring (ROADMAP).
 node-c is a VM, so wiring it needs whoever runs its host; node-b's owner has to configure its interface.
 
 **Then: Windows and macOS (O13)**, worker and desktop app together. The networking code is portable and the app's installers are configured (NSIS with the firewall rule, a macOS bundle with the Local Network string); neither system has had a build. The agent also needs a graceful stop on Windows, where there is no SIGTERM.

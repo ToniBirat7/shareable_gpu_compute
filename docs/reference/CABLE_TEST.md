@@ -177,6 +177,22 @@ laptop B:  iperf3 -c fe80::<A's cable address>%enp43s0 -t 10
 If iperf3 reaches about 940 Mb/s and `link_check.py` does not, the laptop or Python is the limit, not the cable.
 If iperf3 stops at the same place, the link is.
 
+### What a better link would change
+
+Not much, for the pipelines: past a margin of about 3-4 the step is compute and the pipeline bubble, and 1 GbE already gives D21's workloads that margin.
+A better cable will not fix a link that carried 464 Mb/s: a bad cable drops to 100 Mb/s, it cannot land in between.
+What a room of laptops needs next is **a gigabit switch**, because a direct cable joins only two machines and 1-2B pre-training needs three stages, QLoRA 32B four or five.
+Faster links (2.5 GbE, USB4) pay off for whole-model traffic, the outer step and model distribution, not for pipelines.
+[`../research/WIRED_LINKS.md`](../research/WIRED_LINKS.md) §10 has the numbers.
+
+Before buying anything, look at what the second laptop has:
+
+```
+lspci | grep -iE 'ethernet|thunderbolt|usb4'          # the Ethernet chip, and whether USB4 exists
+readlink -f /sys/class/net/enp43s0/device/driver        # its driver
+ls /sys/bus/thunderbolt/devices 2>/dev/null             # a 'domain' here means USB4 or Thunderbolt
+```
+
 ## Level 2: DSCP sees the cable
 
 This needs Linux, an Nvidia GPU and **15 GB free** on both laptops.

@@ -3,6 +3,7 @@
 Research notes, 2026-09-23.
 **Update, later the same day:** the gaps in §6 and the averaging loop in §5 are built and closed, as D28 and D29; what was built and how it was verified is [`../design/HYBRID_NETWORK.md`](../design/HYBRID_NETWORK.md).
 The rest of this document is the analysis as written, which remains the reason for the design.
+**Update, 2026-09-24:** the first real cable was measured; §10 redoes the arithmetic with those numbers and says what a better link would and would not open.
 It answers one question: if some or all of the pool is connected by cable instead of campus Wi-Fi, what grows, and what is still in the way?
 
 Labels: **[M]** measured and published, **[R]** measured on this pool, **[A]** arithmetic, **[C]** read from this repo's code.
@@ -353,3 +354,107 @@ It makes the models D21 already allows train at the speed of their GPUs, and it 
 
 O11 in `RESEARCH_REGISTER.md`: a three-step measurement on a switched bench, which comes before any code.
 The roadmap's Sprint J lists the software changes, gated on O11's answer.
+
+---
+
+## 10. After the first real cable (2026-09-24): what a better link opens
+
+### 10.1 What was measured
+
+`scripts/ops/link_check.py` between node-a (Killer E2600, `r8169`) and a student's Arch laptop (`enp43s0`, a built-in PCIe port by its name), one Ethernet cable, IPv6 link-local, no configuration **[R]**:
+
+| | direct cable | Wi-Fi, same laptops, same hour |
+|---|---|---|
+| round trip, 64 B, median | 0.109 ms | 3.16 ms |
+| round trip, 4 KB (one inference hop), median / p99 | 0.356 / 0.911 ms | 5.62 / 64.9 ms |
+| each way | 58.0 up, 57.9 down MB/s | 14.4 up, 6.0 down MB/s |
+| data | 585 MB, every CRC matched | intact |
+
+Two things in that row are not yet explained, and both decide what to buy:
+
+- **Both ports reported 100 Mb/s and carried 464 Mb/s.** Ethernet runs at fixed rates (10, 100, 1000 Mb/s, then 2.5, 5, 10 Gb/s). A bad or old cable makes a gigabit port fall back to 100 Mb/s, which carries at most about 11.8 MB/s; it cannot produce 464 Mb/s. So the link was running at 1000 Mb/s and the 100 was a stale reading.
+- **464 Mb/s is about half of gigabit, the same in both directions.** A cable cannot cause that either. The candidates are on the machines: the network card's power saving (ASPM, Energy-Efficient Ethernet), the CPU clock on a laptop, the driver, or the measuring tool. `iperf3` over the same cable tells a slow link from a slow laptop in one minute: about 940 Mb/s means the link is fine and the limit is elsewhere.
+
+**So a new cable is not the first thing to buy.**
+Cat5e is specified for gigabit, and for 2.5 Gb/s too at up to 100 m.
+Cat6 is worth having for the margin, not to fix this measurement.
+
+### 10.2 The ratio, with measured links
+
+§4's compute-to-network ratio at an interior pipeline stage, with the links as measured and as specified (above 1 the network hides behind compute; below it the GPU waits) **[A]**, using §4's `F = 8 TFLOPS`:
+
+| workload | Wi-Fi 6.0 MB/s (measured, down) | Wi-Fi 14.4 MB/s (measured, up) | cable 58 MB/s (measured) | 1 GbE 117 MB/s | 2.5 GbE ~290 MB/s | USB4 ~1 GB/s |
+|---|---|---|---|---|---|---|
+| **pre-train 1.7B**, 3 stages | 0.11 | 0.27 | **2.1** | 4.3 | 10.7 | 37 |
+| pre-train 362M, 2 stages (ends carry half, so double) | 0.10 | 0.25 | **2.0** | 4.0 | 10.0 | 35 |
+| **QLoRA 32B**, 3 stages as in §4 | 0.50 | 1.2 | **9.4** | 19 | 47 | 161 |
+
+The ratio grows with layers per stage, so on 6 GB cards, where QLoRA 32B needs 4-5 stages rather than 3, its row is about 0.6-0.75 of this: still about 12-14 at 1 GbE.
+The measured Wi-Fi was worse than Spike 1's range, so today's Wi-Fi puts 1-2B pre-training at 11-27% of its GPUs' speed, while even the cable at its unexplained half speed hides the network behind compute with a margin of 2.
+
+### 10.3 What more bandwidth buys, and where it stops
+
+**For a pipeline, past a margin of about 3-4 nothing more is gained.**
+The step is then compute plus the pipeline bubble, and the bubble is a property of the schedule, not the link: with `P` stages and `M` micro-batches it is `(P-1)/(M+P-1)` of the step (20% at `P=3, M=8`), and no link speed removes it.
+1 GbE already gives 1-2B pre-training that margin, and QLoRA 32B three times over.
+**So 2.5 GbE and USB4 buy almost nothing for D21's pipelines.**
+
+**Where bandwidth still pays is the traffic that is whole models, not activations:**
+
+| traffic | what moves | Wi-Fi 14.4 MB/s | cable as measured, 58 MB/s | 1 GbE | 2.5 GbE |
+|---|---|---|---|---|---|
+| outer step through the orchestrator, 362M, G=2 (`2 x G x` bf16 model) [A] | 2.9 GB | 201 s | 50 s | 25 s | 10 s |
+| same, 1.7B, G=3 | 20 GB | 24 min | 5.9 min | 2.9 min | 70 s |
+| the averaging loop itself, after D29 | | 9.2 s at 362M, G=2 **[R]**; about 56 s at 1.7B, G=3 **[A]** by D29's measured 11.7x | | | |
+| a 1.7B checkpoint or first weights, bf16 | 3.4 GB | 4 min | 59 s | 29 s | 12 s |
+| a 32B base in 4-bit to one machine | ~18 GB | 21 min | 5.2 min | 2.6 min | 62 s |
+
+Since D29 the loop is no longer the problem; the bytes through **one** network card are.
+Every group's outer-sync traffic goes through the orchestrator's single port, so on a switch the hub port is the limit however many ports the switch has.
+A ring among the workers, each averaging its share over its own port, would cut the 1.7B, G=3 case from about 174 s to about 13 s on 1 GbE (§5).
+That is the software a switch makes worth building; on Wi-Fi it buys nothing, because every hop shares the same air.
+
+**For inference across machines**, a token crosses every boundary in turn.
+A 32B model split over 4 laptops has 3 boundaries: about 17 ms a token on today's Wi-Fi at the median (and a 65 ms stall on any hop's bad moment), about 1.1 ms on the cable.
+Decoding that model needs at least about 55 ms a token of memory reads (§7), so Wi-Fi adds about 30% to every token, with stalls on top, and the cable about 2%.
+It removes the stutter; it does not make decoding faster than the GPUs' memory allows.
+
+### 10.4 What each step up opens
+
+| link | machines it joins | opens | does not open |
+|---|---|---|---|
+| **Wi-Fi only** (today, measured) | any, sharing one channel | LoRA on models that fit one card; single-stage groups | fast 1-2B pre-training (network-bound at 11-27%); several pipelines in one room |
+| **one direct cable** (measured, 2026-09-24) | **two** | a 2-stage pipeline at compute speed; a two-machine inference pipeline without stalls | anything needing 3+ stages: 1.7B pre-training needs 3 (about 6 bytes a parameter on 6 GB cards), QLoRA 32B needs 4-5 |
+| **a gigabit switch** | as many as it has ports (5 or 8) | **every D21 workload at compute speed**: 3-stage 1-2B pre-training, 4-5 stage QLoRA 32B, several groups in one room without contending; the wired island D28 plans for | a faster outer step: that goes through the orchestrator's one port until a ring exists |
+| **2.5 GbE** | same, but every machine needs a 2.5 GbE port (node-a's is 1 GbE; a USB adapter each) | a 2.5x faster outer step and model distribution | faster pipelines: they are already compute-bound at 1 GbE |
+| **USB4 / Thunderbolt host-to-host** | **two** (node-a has one USB4 port, confirmed; the second laptop is unknown) | the fastest two-machine link; outer sync and weights between two machines in seconds | a fabric: a third machine cannot join; throughput unverified (§2.1), and above ~1 GB/s the CPU-side framing starts to count (D30) |
+
+**None of them raises the ceiling on what can be trained.**
+Pre-training stays at 1-2B by compute (D21); model size is set by the VRAM of the machines present, and a cable moves bytes, not memory.
+A 20-30B model from scratch is still centuries on this pool (§0).
+
+### 10.5 What to do, in order
+
+1. **Find the missing half of gigabit before buying anything.** `ethtool` on both ports while the cable is in, and `iperf3` both ways (`../reference/CABLE_TEST.md`, *Link speed*). If iperf3 reaches ~940 Mb/s, the cable is fine.
+2. **Then a gigabit switch, not a faster link.** It is what turns two machines into a room, and 3+ stages is what D21's workloads need. An unmanaged 5- or 8-port gigabit switch and Cat5e or Cat6 cables.
+3. **2.5 GbE only when the outer step or model distribution is measured to be the bottleneck**, and after the ring outer sync, because until then the hub port caps it anyway.
+4. **USB4 as an experiment**, not a plan: node-a and one other USB4 or Thunderbolt laptop. Check the other laptop first: `ls /sys/bus/thunderbolt/devices` lists a domain on one that has it.
+
+### 10.6 The second pasted guidance, checked
+
+| claim | verdict |
+|---|---|
+| The 58 MB/s is an old Cat5 cable, oxidised pins, or "a lower frequency" | **wrong**: Ethernet has fixed rates, and a bad cable falls back to 100 Mb/s (11.8 MB/s at most), not to 464 Mb/s (§10.1) |
+| The friend's laptop uses a USB adapter with driver throttling | **wrong**: `enp43s0` names a PCIe device; a USB adapter is named after its USB path or its MAC |
+| A Cat6 cable "will immediately" give 112-117 MB/s and under 0.08 ms | **unfounded**: nothing measured points at the cable, and cable category does not set a 0.1 ms round trip; software does |
+| node-a has a Killer E2600 and one USB4 port | **correct**, confirmed from the hardware (§1) |
+| 1.7B pre-training needs about 11 GB and 3 laptops; QLoRA 32B needs 4-5 | **correct**, from §4 and §7 |
+| On 1 GbE the GPU "computes at 100%" | **wrong**: the bubble stays (20% at `P=3, M=8`) and the outer step goes through one port |
+| 2.5 GbE gives "deep pipelines with zero bubble" | **wrong**: the bubble does not depend on the link (§10.3) |
+| Wi-Fi is shared airtime; a switch gives every port its own full duplex | **correct** (§3) |
+| 8-10 laptops on a switch train "as one massive cluster" | **true for pipelines, not for the outer step**, which goes through the orchestrator's one port until a ring exists |
+| 4 hops of 0.36 ms against 5.6 ms for inference | **the right direction**; the token is still bounded by ~55 ms of memory reads for 32B (§7, §10.3) |
+| USB4 host-to-host at 1.5-2 GB/s for $15 | **unverified** (§2.1), two machines only, and the second laptop's USB4 is unknown |
+| A $3 cable and a $15 switch give "95% of the gains" | **unquantified**; the direction (switch first, faster links later) agrees with §10.5 |
+| Pre-training 30B takes "150+ years" | **the same conclusion**; §0's figure is 285-350 years on three GPUs |
+

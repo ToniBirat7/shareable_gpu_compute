@@ -375,6 +375,8 @@ What this does not settle, and why:
 - **The link speed is unexplained.** Both ports reported 100 Mb/s through `/sys/class/net/*/speed`, yet 292 MB crossed in 5.04 s each way, 464 Mb/s, which 100 Mb/s cannot carry: the reported figure was stale. And 464 Mb/s is about half of gigabit. Next run: `ethtool` on both ends and iperf3 over the same cable, to tell a slow link from a slow laptop or tool.
 - **Levels 2 and 3 did not run**: the second laptop had 4.7 GB free, and `provision` needs about 12. `doctor` had said READY; it now says BLOCKED in that case.
 
+What a better link would open, redone with these numbers, is `WIRED_LINKS.md` §10: past a margin of 3-4 a pipeline gains nothing more (1 GbE gives D21's workloads that), the next limit is the orchestrator's one port for the outer step, and the first purchase is a gigabit switch, not a faster cable - after iperf3 says why this cable carried half of gigabit.
+
 **Partly answered in software, 2026-09-23.** Sprint J was built ahead of this measurement, at the user's direction, and accepted on `scripts/ops/netns_pair.py`: two namespaced machines on node-a with a link-local-only cable.
 That settles *path choice*: stages, probes and the outer-sync path all found and used the cable, fell back when it was pulled, and produced results identical to the non-cable run (`design/HYBRID_NETWORK.md`).
 It does not settle *speed*: both veths run at memory speed, and shaping one needs a kernel module only root can load. Every number below is still arithmetic.
