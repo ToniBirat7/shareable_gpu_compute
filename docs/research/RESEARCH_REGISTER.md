@@ -363,6 +363,18 @@ Analysis: `research/WIRED_LINKS.md`.
 
 **Blocks:** hardware acceptance of Sprint J, and it is the evidence L3 names for re-opening pipeline depth.
 
+**First hardware measurement, 2026-09-24: level 1 of [`../reference/CABLE_TEST.md`](../reference/CABLE_TEST.md).**
+Two Arch Linux laptops (node-a, `enp3s0`, and a student's, `enp43s0`, both RTX 3060 Laptop), one Ethernet cable, both ends on NetworkManager with a link-local-only profile, `scripts/ops/link_check.py`.
+Over the cable, by IPv6 link-local with no configuration: round trip 0.109 ms median (0.222 ms p99), a 4 KB hop 0.356 ms (0.911 ms p99), 58.0 MB/s up and 57.9 MB/s down, 585 MB with every CRC matched and nothing lost.
+Over Wi-Fi, same laptops, a few minutes earlier (the first run, whose cable path failed): round trip 3.16 ms, 4 KB hop 5.62 ms (64.9 ms p99), 14.4 MB/s up and 6.0 MB/s down, intact.
+So on these two machines the cable gave 4.0x the upload, 9.6x the download, 16x lower median hop latency and 71x lower at the 99th percentile.
+
+What this does not settle, and why:
+
+- **Not one run.** In the second run the Wi-Fi path timed out and discovery got no Wi-Fi reply; the laptops were on differently named networks ("Nepa works" and "Nepa works 1"). The tool now shows the network name on both sides and warns on a mismatch.
+- **The link speed is unexplained.** Both ports reported 100 Mb/s through `/sys/class/net/*/speed`, yet 292 MB crossed in 5.04 s each way, 464 Mb/s, which 100 Mb/s cannot carry: the reported figure was stale. And 464 Mb/s is about half of gigabit. Next run: `ethtool` on both ends and iperf3 over the same cable, to tell a slow link from a slow laptop or tool.
+- **Levels 2 and 3 did not run**: the second laptop had 4.7 GB free, and `provision` needs about 12. `doctor` had said READY; it now says BLOCKED in that case.
+
 **Partly answered in software, 2026-09-23.** Sprint J was built ahead of this measurement, at the user's direction, and accepted on `scripts/ops/netns_pair.py`: two namespaced machines on node-a with a link-local-only cable.
 That settles *path choice*: stages, probes and the outer-sync path all found and used the cable, fell back when it was pulled, and produced results identical to the non-cable run (`design/HYBRID_NETWORK.md`).
 It does not settle *speed*: both veths run at memory speed, and shaping one needs a kernel module only root can load. Every number below is still arithmetic.
@@ -376,7 +388,7 @@ The outer step does not follow the cable: at 1.7B and three groups it is about 6
 
 **The experiment.** Three steps, cheapest first. Step 1 needs a 5-port switch and three cables.
 
-1. **The link.** Measure node-a to another machine through the switch: iperf3 each way, both ways at once (`--bidir`), and 10 minutes sustained.
+1. **The link.** Measure node-a to another machine through the switch: iperf3 each way, both ways at once (`--bidir`), and 10 minutes sustained. (Done for one cable with `link_check.py`, 2026-09-24, above; iperf3 still to do.)
    Then run `scripts/ops/link_check.py` between the two (any OS, Python only): it finds the cable by itself, checks every frame's CRC, and measures round trips and throughput over the cable and over Wi-Fi in one run.
    `scripts/spikes/spike1_netcheck.py` over the cable as well makes the numbers compare with Spike 1 line for line.
 2. **The pipeline.** Run the same pipeline job twice, once over Wi-Fi and once over the cable, at the same topology.

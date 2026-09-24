@@ -42,7 +42,7 @@ A port with no cable in it is not advertised, and the heartbeat re-registers wit
 | **Windows 10/11** | `fe80::` on every adapter, and APIPA `169.254/16` after DHCP times out | an inbound firewall rule for the worker program, added once by the installer with admin; a cable with no gateway is an "Unidentified network" in the Public profile, which blocks inbound by default |
 | **macOS 13+** | self-assigned `169.254` and `fe80::` | run as a launchd daemon: macOS 15's Local Network Privacy prompts for link-local traffic from anything else |
 | **Linux, systemd-networkd** | `fe80::` kept, `LinkLocalAddressing=ipv6` is the default | nothing |
-| **Linux, NetworkManager** | the default wired profile keeps retrying DHCP and may drop the address between attempts (unverified) | once, without sudo: `nmcli con add type ethernet ifname <port> con-name dscp-cable connection.permissions user:$USER ipv4.method link-local ipv6.method link-local` |
+| **Linux, NetworkManager** | the default wired profile keeps retrying DHCP and drops the address between attempts (seen 2026-09-24: `Cannot assign requested address`) | once, without sudo: `nmcli con add type ethernet ifname <port> con-name dscp-cable connection.autoconnect no connection.permissions user:$USER ipv4.method link-local ipv6.method link-local`, then `nmcli con up dscp-cable` with the cable in |
 | **Linux, unmanaged port** | the kernel assigns `fe80::` when the link is up | nothing |
 
 `dscp-worker net` prints what a machine would advertise and which cables a link-local peer could be reached through.
@@ -130,7 +130,7 @@ Two defects surfaced on the way and are fixed: a multi-group job with no dataset
 
 ## What is not done
 
-- **Two physical laptops and a real cable.** O11. The code path is the one the harness ran; the numbers are not. The procedure is [`../reference/CABLE_TEST.md`](../reference/CABLE_TEST.md).
+- **Two physical laptops and a real cable, end to end.** O11. The link itself is measured (2026-09-24: 0.11 ms and 58 MB/s each way, 585 MB intact); DSCP's own jobs over it are not yet. The procedure is [`../reference/CABLE_TEST.md`](../reference/CABLE_TEST.md).
 - **Windows and macOS binaries.** The networking code is portable (`netdev`, `socket2`, dual-stack stdlib sockets) and the release is a static Linux x86_64 binary. A Windows build needs its installer to add the firewall rule; macOS needs a launchd daemon, and training there needs MPS, which is v2 (D3).
 - **Link probes while training.** Deliberately off: a probe over Wi-Fi competes with a running pipeline for the air.
 - **Peer-to-peer outer sync.** The heavy path still goes through the orchestrator (D29 says why it waits).

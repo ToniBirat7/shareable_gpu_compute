@@ -357,10 +357,13 @@ port 47599:47620 proto tcp`. On Windows, the rule must be for the worker
 program and cover the Public profile, because a cable with no gateway is an
 "Unidentified network".
 
-**NetworkManager** may cycle a wired profile that never gets DHCP and drop the
-link-local address between attempts. Once, without sudo:
+**NetworkManager** cycles a wired profile that never gets DHCP and drops the
+link-local address between attempts (seen on real hardware, 2026-09-24). Once,
+without sudo, then `nmcli con up dscp-cable` whenever the cable is in:
 `nmcli con add type ethernet ifname <port> con-name dscp-cable
-connection.permissions user:$USER ipv4.method link-local ipv6.method link-local`.
+connection.autoconnect no connection.permissions user:$USER ipv4.method link-local
+ipv6.method link-local`. `autoconnect no` keeps the port's usual DHCP profile for
+when it is plugged into a router.
 
 **Pull the cable mid-way and nothing fails**: the next job dials Wi-Fi, and a
 heavy transfer that fails over the cable retries the usual way.

@@ -465,6 +465,17 @@ and builds into `worker/target/`, so the harness ran the previous binary (GOTCHA
   app re-positioned the HDMI screen and changed a workspace; it was removed and the layout restored.
   UI checks now render WebKitGTK offscreen (GOTCHAS, *Offscreen WebKitGTK needs compositing off*).
 
+## The first real cable (2026-09-24)
+
+Level 1 of `CABLE_TEST.md` between node-a and a student's Arch laptop. The cable works (585 MB, every CRC matched, 58 MB/s each way against 6-14 MB/s on Wi-Fi); four things around it did not.
+
+- **`Cannot assign requested address` on the cable.** B's port was still on NetworkManager's default `Wired connection 1`, retrying DHCP, and its `fe80::` address changed once `dscp-cable` was brought up (`...22a1:b7de...` to `...edd7:c7a5...`). Adding a profile does not activate it. The guide now has `nmcli con up dscp-cable` and a check of `nmcli device`; `link_check.py` explains errno 99 on a link-local path and `check` reports what NetworkManager is doing with each wired port, duplicates included (an Enter pressed half way made two `dscp-cable` profiles, one without the link-local settings).
+- **A stale link speed.** Both ends reported 100 Mb/s while carrying 464 Mb/s. `link_check.py` said "negotiated only 100 Mb/s, get a Cat5e cable", which would have sent someone to buy a cable they did not need. It now re-reads the speed after measuring and calls a rate the speed cannot carry what it is.
+- **`doctor` said READY with 4.7 GB free**, and `provision` then refused: it needs 12 GB. Both now read one constant, `PROVISION_MIN_GB`, and `doctor` says BLOCKED.
+- **Two Wi-Fi networks.** The laptops were on "Nepa works" and "Nepa works 1"; the Wi-Fi path answered in one run and not the next. `link_check.py` now prints each laptop's network and warns on a mismatch.
+
+Also found: `link_check.py serve` would stream for as long as a peer asked and read frames up to 256 MB, on a listener any laptop on the Wi-Fi can reach. Capped at 30 s and 1 MiB frames, and the guide's firewall rules are scoped to the cable port and the other laptop's address. The test day ended with `serve` still listening on node-a; it was stopped.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;
