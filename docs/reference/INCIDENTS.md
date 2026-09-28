@@ -497,6 +497,15 @@ It also kept a float32 direction vector the size of the model, read and rewritte
 **Found setting up the acceptance run, in both versions: a group that fell behind stayed behind in its labels.** The trainer labels an upload `step // sync_every`, and a group handed the weights of step 5 after uploading step 3 still called its next upload step 4. Every later upload was late, and was measured against the weights of a step it had never started from. `x-dscp-outer-step` now says the step the weights are from (it said the step asked for, plus one), the supervisor writes it beside them (`<stem>.served.json`, with the re-seed flag, which replaces the `.reseed` file), and the trainer shifts its later labels by the difference.
 A merged late group also has its missed count reset, before the drop check reads it: a group always one step late is slow, not lost.
 
+## The planner refused a 14B the pool could hold (2026-09-28)
+
+Asked for QLoRA on Qwen2.5-14B at nf4 across node-c (12 GB) and node-a (6 GB), `recompute: block`, `loss_chunk: 128`, it answered "stage 1 on node-a needs 5.20 GB but only 4.70 GB is usable", with most of node-c's 11.1 GB unused. Two causes in `_assign_layers`:
+- **The check forgot the loss chunk.** The shares were weighted with the chunked logits, and each stage was then checked against the whole vocabulary's: 152,064 logits per token charged to a last stage that never allocates them.
+- **Proportional shares were final.** Weighted by what is left for layers, they cannot see that activations and the ends cost differently per stage; a stage over its card now hands layers, one at a time, to the stage with the most room before the job is refused.
+
+With both, 7B, 8B and 14B all plan across the two cards at seq 512 and 1024 (14B: node-c 0-37 at 8.4 GB, node-a 37-48 at 3.8 GB).
+Still true and not changed: a model node-c could hold alone is split anyway, because P=1 tries a group per machine and node-a cannot hold one; the warning then blames "no shallower arrangement".
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

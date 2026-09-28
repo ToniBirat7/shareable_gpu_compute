@@ -425,25 +425,24 @@ def _assign_layers(
             f"internal: shares sum to {sum(shares)} for a {n}-layer model"
         )
 
-    stages: list[Stage] = []
-    cursor = 0
-    last = len(members) - 1
-    for idx, (peer, count) in enumerate(zip(members, shares, strict=True)):
-        lo, hi = cursor, cursor + count
+    def need_of(idx: int, lo: int, hi: int) -> int:
         need = sum(model.per_layer_bytes[lo:hi]) + sum(model.per_layer_kv_bytes[lo:hi])
         holds_embed = idx == 0
         holds_head = idx == last
         # A tied embedding is one tensor needed at both ends. Under D2 the base
         # is frozen, so replicating it is safe and costs only memory: frozen
         # weights cannot diverge, so there is nothing to keep in sync.
-        need += _fixed_bytes(model, idx, last, tokens)
+        # With the loss chunk: the shares were weighted with it, and checking
+        # against the whole vocabulary's logits charged Qwen2.5-14B's last stage
+        # for 152,064 per token it never allocates, refusing a job this pool holds.
+        need += _fixed_bytes(model, idx, last, tokens, loss_chunk)
         # 1F1B keeps several micro-batches alive at once, and stage i holds the
         # most it will ever hold at the start: P - i of them. The activations of
         # each are what the backward pass reads, so they cannot be freed until
         # it runs. Charging one micro-batch here understated a first stage by a
         # factor of P.
         in_flight = min(microbatches, last - idx + 1)
-        need += count * per_token * tokens * in_flight
+        need += (hi - lo) * per_token * tokens * in_flight
         # Gradients and optimiser state, for a stage that trains its own weights
         # rather than adapters over a frozen base. Zero under LoRA. Measured on
         # the live 135M run: the planner said 1.60 GB against 2.25 GB actually
@@ -456,6 +455,46 @@ def _assign_layers(
                     lo, hi, embedding=holds_embed, head=holds_head
                 ) * train_per_param
             )
+        return need
+
+    def needs(counts: list[int]) -> list[int]:
+        out, cursor = [], 0
+        for idx, count in enumerate(counts):
+            out.append(need_of(idx, cursor, cursor + count))
+            cursor += count
+        return out
+
+    # The proportional shares are a first guess: they weight by what is left for
+    # layers and cannot see that activations and the ends cost differently per
+    # stage. A stage over its card hands a layer to the one with the most room,
+    # until none is over or none can take one - moving a layer is cheaper than
+    # refusing a job the pool can hold. A pinned first stage keeps its layers.
+    free_to_move = range(1 if pinned_first_k > 0 else 0, len(shares))
+    for _ in range(n * len(shares)):
+        got = needs(shares)
+        over = [i for i in free_to_move
+                if got[i] / 1e9 > members[i].usable_gb and shares[i] > 1]
+        if not over:
+            break
+        worst = max(over, key=lambda i: got[i] / 1e9 - members[i].usable_gb)
+        room = {i: members[i].usable_gb - got[i] / 1e9 for i in free_to_move if i != worst}
+        taker = max(room, key=room.__getitem__, default=None)
+        if taker is None or room[taker] <= 0:
+            break
+        trial = list(shares)
+        trial[worst] -= 1
+        trial[taker] += 1
+        if needs(trial)[taker] / 1e9 > members[taker].usable_gb:
+            break
+        shares = trial
+
+    stages: list[Stage] = []
+    cursor = 0
+    for idx, (peer, count) in enumerate(zip(members, shares, strict=True)):
+        lo, hi = cursor, cursor + count
+        need = need_of(idx, lo, hi)
+        holds_embed = idx == 0
+        holds_head = idx == last
         if need / 1e9 > peer.usable_gb:
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "

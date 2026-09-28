@@ -576,3 +576,40 @@ def test_a_deeper_plan_says_what_actually_refused_the_shallower_one():
     assert "pinning 0 layers" not in why, "still blaming a feature nobody used"
     assert "usable" in why or "GB" in why, f"no measurement in the reason: {why}"
     assert "no outer sync" in why, "the consequence of being deeper is not stated"
+
+
+def _this_pool() -> list[Peer]:
+    """node-c (RTX 5070, 12 GB) and node-a (RTX 3060, 6 GB), as they report."""
+    return [Peer("node-c", TIER_LAB, 11.8, 30.9), Peer("node-a", TIER_LAB, 5.4, 12.7)]
+
+
+def _qwen14b() -> ModelProfile:
+    import json
+    from pathlib import Path
+
+    from daemon.models.profiler import profile_config
+
+    cfg = json.loads((Path(__file__).parents[1] / "fixtures/configs/qwen2.5-14b.json").read_text())
+    return profile_config(cfg, name="Qwen2.5-14B", dtype="nf4", seq_len=512)
+
+
+def test_a_loss_chunk_is_counted_where_the_plan_is_checked_too():
+    """The share was weighted with the chunked logits and then checked against
+    the whole vocabulary's: 14B's last stage was charged 152,064 logits per token
+    it would never allocate, and a pool that holds the model refused it."""
+    peers = _this_pool()
+    plan = solve(peers, fast_links(peers, 10.0), _qwen14b(), seq_len=512, batch=2,
+                 recompute="block", loss_chunk=128)
+    (group,) = plan.groups
+    assert len(group.stages) == 2
+
+
+def test_a_stage_over_its_card_hands_layers_to_one_with_room():
+    """Proportional shares are a first guess. When one stage is over and another
+    has room, moving layers is cheaper than refusing the job."""
+    peers = _this_pool()
+    plan = solve(peers, fast_links(peers, 10.0), _qwen14b(), seq_len=1024, batch=2,
+                 recompute="block", loss_chunk=128)
+    by_node = {s.node_id: s for s in plan.groups[0].stages}
+    for p in peers:
+        assert by_node[p.node_id].bytes_required / GB <= p.usable_gb
