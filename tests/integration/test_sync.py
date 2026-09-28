@@ -873,3 +873,41 @@ async def test_a_rolled_back_stage_is_served_the_weights_from_before_the_spike(c
     assert got.headers["x-dscp-step"] == "20"
     assert struct.pack("<ff", 1.0, 1.0) in got.content
     assert struct.pack("<ff", 2.0, 2.0) not in got.content, "served the weights that spiked"
+
+
+async def test_reseeded_group_receives_reseed_header_on_sync_fetch(client, tmp_path):
+    """Sprint H: A reseeded group receives x-dscp-reseed: 1 on GET /sync/{outer_step}."""
+    from daemon.api.orchestrator import get_queue
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    q = get_queue()
+    live = q.get(job["job_id"])
+    assert live is not None
+
+    # Step 0 closes with all groups
+    for g in groups:
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, 1.0, layers)
+
+    # Mark group 1 for re-seed
+    gid = groups[1]
+    live.reseeded_groups.add(gid)
+
+    node, layers = by_group[gid][0]
+    resp = await client.get(
+        f"/api/v1/jobs/{job['job_id']}/sync/0",
+        params={"node_id": node},
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("x-dscp-reseed") == "1"
+
+    # And for a normal group without reseed, header is absent
+    node0, layers0 = by_group[groups[0]][0]
+    resp0 = await client.get(
+        f"/api/v1/jobs/{job['job_id']}/sync/0",
+        params={"node_id": node0},
+    )
+    assert resp0.status_code == 200
+    assert "x-dscp-reseed" not in resp0.headers

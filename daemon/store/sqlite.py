@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -278,6 +279,8 @@ CREATE TABLE IF NOT EXISTS sync (
     -- in one row.
     weights_path  TEXT NOT NULL DEFAULT '',
     momentum_path TEXT NOT NULL DEFAULT '',
+    direction_path TEXT NOT NULL DEFAULT '',
+    direction     BLOB NOT NULL DEFAULT '',
     -- RMS of the last pseudo-gradient: how far the groups had drifted apart.
     drift      REAL NOT NULL DEFAULT 0,
     -- Which groups were in the last step, as JSON. A group that missed the
@@ -569,6 +572,8 @@ class Store:
         ("adapters", "path", "TEXT NOT NULL DEFAULT ''"),
         ("sync", "weights_path", "TEXT NOT NULL DEFAULT ''"),
         ("sync", "momentum_path", "TEXT NOT NULL DEFAULT ''"),
+        ("sync", "direction_path", "TEXT NOT NULL DEFAULT ''"),
+        ("sync", "direction", "BLOB NOT NULL DEFAULT ''"),
         ("resume", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("resume", "path", "TEXT NOT NULL DEFAULT ''"),
         # D24: both were keyed by `node_id`, which is a label somebody typed.
@@ -1371,11 +1376,36 @@ class Store:
         )
         w_path = self._write_blob(job_id, "global-weights.safetensors", weights)
         m_path = self._write_blob(job_id, "global-momentum.bin", momentum)
+        directory = self._blob_dir(job_id)
+        if directory is not None:
+            step_dest = directory / f"global-weights-step{outer_step}.safetensors"
+            try:
+                import os
+                if step_dest.exists():
+                    step_dest.unlink()
+                if w_path:
+                    os.link(Path(w_path), step_dest)
+            except OSError:
+                if w_path:
+                    try:
+                        import shutil
+                        shutil.copy2(w_path, step_dest)
+                    except OSError:
+                        pass
+            for p in directory.glob("global-weights-step*.safetensors"):
+                m = re.search(r"global-weights-step(\d+)\.safetensors$", p.name)
+                if m and int(m.group(1)) <= outer_step - 4:
+                    p.unlink(missing_ok=True)
         with self._lock:
             self._db.execute(
-                "INSERT OR REPLACE INTO sync (job_id, outer_step, weights, momentum, "
+                "INSERT INTO sync (job_id, outer_step, weights, momentum, "
                 "weights_path, momentum_path, drift, groups, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(job_id) DO UPDATE SET "
+                "outer_step = excluded.outer_step, weights = excluded.weights, "
+                "momentum = excluded.momentum, weights_path = excluded.weights_path, "
+                "momentum_path = excluded.momentum_path, drift = excluded.drift, "
+                "groups = excluded.groups, at = excluded.at",
                 (job_id, outer_step, b"" if w_path else weights,
                  b"" if m_path else momentum, w_path, m_path, drift,
                  json.dumps(sorted(groups)), at),
@@ -1404,7 +1434,7 @@ class Store:
         with self._lock:
             row = self._db.execute(
                 "SELECT job_id, outer_step, drift, groups, at, "
-                "weights_path, momentum_path FROM sync WHERE job_id = ?",
+                "weights_path, momentum_path, direction_path FROM sync WHERE job_id = ?",
                 (job_id,),
             ).fetchone()
         if row is None:
@@ -1428,6 +1458,7 @@ class Store:
         got = dict(row)
         got["weights"] = self._read_blob(row, "weights")
         got["momentum"] = self._read_blob(row, "momentum")
+        got["direction"] = self._read_blob(row, "direction")
         got["groups"] = json.loads(row["groups"])
         return got
 
@@ -1456,6 +1487,23 @@ class Store:
         m_dest = directory / "global-momentum.bin"
         weights.replace(w_dest)
         momentum.replace(m_dest)
+        # Retain historical step weights for late merges (up to MAX_STALENESS=4 steps)
+        step_dest = directory / f"global-weights-step{outer_step}.safetensors"
+        try:
+            import os
+            if step_dest.exists():
+                step_dest.unlink()
+            os.link(w_dest, step_dest)
+        except OSError:
+            try:
+                import shutil
+                shutil.copy2(w_dest, step_dest)
+            except OSError:
+                pass
+        for p in directory.glob("global-weights-step*.safetensors"):
+            m = re.search(r"global-weights-step(\d+)\.safetensors$", p.name)
+            if m and int(m.group(1)) <= outer_step - 4:
+                p.unlink(missing_ok=True)
         log.info(
             "outer step stored", job_id=job_id, outer_step=outer_step,
             groups=groups, drift=round(drift, 6),
@@ -1463,9 +1511,14 @@ class Store:
         )
         with self._lock:
             self._db.execute(
-                "INSERT OR REPLACE INTO sync (job_id, outer_step, weights, momentum, "
+                "INSERT INTO sync (job_id, outer_step, weights, momentum, "
                 "weights_path, momentum_path, drift, groups, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(job_id) DO UPDATE SET "
+                "outer_step = excluded.outer_step, weights = excluded.weights, "
+                "momentum = excluded.momentum, weights_path = excluded.weights_path, "
+                "momentum_path = excluded.momentum_path, drift = excluded.drift, "
+                "groups = excluded.groups, at = excluded.at",
                 (job_id, outer_step, b"", b"", str(w_dest), str(m_dest), drift,
                  json.dumps(sorted(groups)), at),
             )
@@ -1481,6 +1534,34 @@ class Store:
         if row is None or not row["weights_path"]:
             return None
         return Path(row["weights_path"]), Path(row["momentum_path"])
+
+    def sync_step_weights_path(self, job_id: str, step: int) -> Path | None:
+        """The global weights at an earlier outer step, if retained on disk."""
+        directory = self._blob_dir(job_id)
+        if directory is None:
+            return None
+        p = directory / f"global-weights-step{step}.safetensors"
+        return p if p.exists() else None
+
+    def put_sync_direction(self, job_id: str, direction: bytes) -> None:
+        """Update rolling pseudo-gradient direction vector."""
+        d_path = self._write_blob(job_id, "global-direction.bin", direction)
+        with self._lock:
+            self._db.execute(
+                "UPDATE sync SET direction = ?, direction_path = ? WHERE job_id = ?",
+                (b"" if d_path else direction, d_path, job_id),
+            )
+            self._db.commit()
+
+    def get_sync_direction(self, job_id: str) -> bytes:
+        """Read rolling pseudo-gradient direction vector as bytes."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT direction, direction_path FROM sync WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        if row is None:
+            return b""
+        return self._read_blob(row, "direction")
 
     def scratch(self, job_id: str, name: str) -> Path | None:
         """A path beside this job's blobs for a caller to write into."""
@@ -1541,15 +1622,22 @@ class Store:
                 log.warning("sync blob missing on disk", field=field,
                             path=path, why=str(exc))
                 return b""
-        return bytes(row[field])
+        val = row[field]
+        if val is None:
+            return b""
+        if isinstance(val, (bytes, bytearray, memoryview)):
+            return bytes(val)
+        if isinstance(val, str):
+            return val.encode("utf-8")
+        return bytes(val)
 
     def clear_sync(self, job_id: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM sync WHERE job_id = ?", (job_id,))
             self._db.commit()
 
-    def drop_adapter(self, job_id: str, node_id: str) -> None:
-        """Drop one machine's shards, of every kind, leaving the rest alone.
+    def drop_adapter(self, job_id: str, node_id: str, kind: str | None = None) -> None:
+        """Drop one machine's shards, of specified kind or every kind, leaving the rest alone.
 
         For a group replaced on its own (#32). `clear_adapters` takes the whole
         job, which would throw away the surviving groups' shards - and those are
@@ -1557,10 +1645,16 @@ class Store:
         put back together.
         """
         with self._lock:
-            self._db.execute(
-                "DELETE FROM adapters WHERE job_id = ? AND node_id = ?",
-                (job_id, node_id),
-            )
+            if kind is not None:
+                self._db.execute(
+                    "DELETE FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                    (job_id, node_id, kind),
+                )
+            else:
+                self._db.execute(
+                    "DELETE FROM adapters WHERE job_id = ? AND node_id = ?",
+                    (job_id, node_id),
+                )
             self._db.commit()
 
     # ─────────────────── commitments (#33) ───────────────────

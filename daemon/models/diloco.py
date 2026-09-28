@@ -830,3 +830,209 @@ def _first(names: list[str], n: int = 3) -> str:
     """Name a few rather than all of them; a 36-layer mismatch is 500 names."""
     shown = ", ".join(names[:n])
     return shown if len(names) <= n else f"{shown} and {len(names) - n} more"
+
+
+# ────────────────────────── Sprint H: staleness & direction ──────────────────────────
+
+MAX_STALENESS = 4
+DEFAULT_DAMPING_EXPONENT = 0.8
+MIN_COSINE_ALIGNMENT = 0.0
+_DIRECTION_MAGIC = b"DSCPDIR1"
+
+
+def staleness_weight(staleness: int, exponent: float = DEFAULT_DAMPING_EXPONENT) -> float:
+    """Polynomial damping w(s) = (1 + s)^(-exponent).
+
+    A late update computed against older weights points somewhere the loss
+    surface no longer is. Damping reduces its influence proportionally.
+    """
+    if staleness <= 0:
+        return 1.0
+    return float((1.0 + float(staleness)) ** (-exponent))
+
+
+def direction_alignment(
+    pseudo: dict[str, np.ndarray],
+    mean_pseudo: dict[str, np.ndarray] | None,
+) -> float:
+    """Cosine similarity between pseudo-gradient and historical mean pseudo-gradient.
+
+    If mean_pseudo is None or empty, returns 1.0 (no history to compare with).
+    """
+    if not mean_pseudo:
+        return 1.0
+    dot = 0.0
+    norm_a = 0.0
+    norm_b = 0.0
+    for name, a in pseudo.items():
+        b = mean_pseudo.get(name)
+        if b is not None and len(a) == len(b):
+            af = a.astype(np.float64)
+            bf = b.astype(np.float64)
+            dot += float(np.dot(af, bf))
+            norm_a += float(np.dot(af, af))
+            norm_b += float(np.dot(bf, bf))
+    denom = (norm_a * norm_b) ** 0.5
+    if denom == 0.0:
+        return 1.0
+    return float(dot / denom)
+
+
+def _write_direction(direction: dict[str, array[float]]) -> bytes:
+    parts = [_DIRECTION_MAGIC, struct.pack("<I", len(direction))]
+    for name in sorted(direction):
+        raw = name.encode("utf-8")
+        parts.append(struct.pack("<HI", len(raw), len(direction[name])))
+        parts.append(raw)
+        parts.append(direction[name].tobytes())
+    return b"".join(parts)
+
+
+def _read_direction(blob: bytes) -> dict[str, array[float]]:
+    if not blob.startswith(_DIRECTION_MAGIC):
+        raise SyncError("stored direction has the wrong magic; it is not ours")
+    pos = len(_DIRECTION_MAGIC)
+    (count,) = struct.unpack_from("<I", blob, pos)
+    pos += 4
+    out: dict[str, array[float]] = {}
+    for _ in range(count):
+        name_len, values = struct.unpack_from("<HI", blob, pos)
+        pos += 6
+        name = blob[pos : pos + name_len].decode("utf-8")
+        pos += name_len
+        buf = array("f")
+        buf.frombytes(blob[pos : pos + 4 * values])
+        if len(buf) != values:
+            raise SyncError(f"stored direction for {name} is truncated")
+        pos += 4 * values
+        out[name] = buf
+    return out
+
+
+def update_direction(
+    current_direction: dict[str, array[float]] | None,
+    pseudo: dict[str, np.ndarray],
+    beta: float = 0.7,
+) -> dict[str, array[float]]:
+    """Update rolling pseudo-gradient mean with the pseudo-gradient of this step."""
+    new_dir: dict[str, array[float]] = {}
+    for name, p_vec in pseudo.items():
+        prior = current_direction.get(name) if current_direction else None
+        if prior is None or len(prior) != len(p_vec):
+            updated = p_vec
+        else:
+            p_arr = np.frombuffer(prior, dtype=np.float32)
+            updated = (beta * p_arr.astype(np.float64) + (1.0 - beta) * p_vec.astype(np.float64)).astype(np.float32)
+        buf = array("f")
+        buf.frombytes(updated.tobytes())
+        new_dir[name] = buf
+    return new_dir
+
+
+def apply_late(
+    outer_blob: bytes,
+    late_shards: dict[int, list[bytes]],
+    base_blob: bytes | None = None,
+    direction_blob: bytes = b"",
+    staleness: int = 1,
+    exponent: float = DEFAULT_DAMPING_EXPONENT,
+    min_cos: float = MIN_COSINE_ALIGNMENT,
+) -> tuple[Update | None, bytes, bool, str, float, float]:
+    """Merge a late group's update with staleness damping and direction gating.
+
+    Returns:
+        (update, new_direction_blob, accepted, reason, cos_sim, damping_weight)
+    """
+    if staleness > MAX_STALENESS:
+        return (None, direction_blob, False, f"staleness {staleness} exceeds maximum {MAX_STALENESS}", 0.0, 0.0)
+
+    late_mean = average(late_shards)
+    outer_tensors, _ = read(outer_blob)
+    outer_by_name = {t.name: t for t in outer_tensors}
+
+    base_by_name = outer_by_name
+    if base_blob:
+        base_tensors, _ = read(base_blob)
+        base_by_name = {t.name: t for t in base_tensors}
+
+    if set(late_mean) != set(outer_by_name):
+        raise SyncError("late group parameters do not match global weights")
+
+    # 1. Compute pseudo-gradient against base weights
+    pseudo_by_name: dict[str, np.ndarray] = {}
+    for name in sorted(outer_by_name):
+        theta_base = _wide(base_by_name[name].data, base_by_name[name].dtype)
+        theta_late = _wide(late_mean[name].data, late_mean[name].dtype)
+        pseudo_by_name[name] = (theta_base.astype(np.float64) - theta_late.astype(np.float64)).astype(np.float32)
+
+    # 2. Check alignment with historical direction
+    rolling_dir = _read_direction(direction_blob) if direction_blob else {}
+    rolling_dir_np = {k: np.frombuffer(v, dtype=np.float32) for k, v in rolling_dir.items()}
+    cos_sim = direction_alignment(pseudo_by_name, rolling_dir_np)
+
+    if cos_sim < min_cos:
+        return (
+            None, direction_blob, False,
+            f"pseudo-gradient anti-aligned (cos={cos_sim:.4f} < {min_cos})",
+            cos_sim, 0.0,
+        )
+
+    # 3. Apply polynomial damping
+    w = staleness_weight(staleness, exponent)
+    new_outer: dict[str, Tensor] = {}
+    for name in sorted(outer_by_name):
+        theta_curr = _wide(outer_by_name[name].data, outer_by_name[name].dtype)
+        p = pseudo_by_name[name]
+        damped = (w * p.astype(np.float64)).astype(np.float32)
+        updated = (theta_curr.astype(np.float64) - damped.astype(np.float64)).astype(np.float32)
+        if not _finite(updated):
+            raise SyncError(f"{name}: late merge produced non-finite values")
+        new_outer[name] = Tensor(
+            name=name, dtype=outer_by_name[name].dtype, shape=outer_by_name[name].shape,
+            data=_narrow(updated, outer_by_name[name].dtype),
+        )
+
+    # 4. Update rolling direction
+    new_dir = update_direction(rolling_dir, pseudo_by_name)
+    new_dir_blob = _write_direction(new_dir)
+
+    blob = write([new_outer[name] for name in sorted(new_outer)], metadata={"format": "pt"})
+    update = Update(
+        blob=blob,
+        groups=tuple(sorted(late_shards)),
+        tensors=len(new_outer),
+        drift=float(w),
+    )
+    return (update, new_dir_blob, True, "merged", cos_sim, w)
+
+
+def compute_direction_update(
+    prior_weights: bytes | Path,
+    new_weights: bytes | Path,
+    direction_blob: bytes = b"",
+) -> bytes:
+    """Compute step pseudo-gradient between prior and new global weights, and update direction blob."""
+    prior_raw = prior_weights.read_bytes() if isinstance(prior_weights, Path) else prior_weights
+    new_raw = new_weights.read_bytes() if isinstance(new_weights, Path) else new_weights
+    if not prior_raw or not new_raw:
+        return direction_blob
+    try:
+        prior_tensors, _ = read(prior_raw)
+        new_tensors, _ = read(new_raw)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not read weights to update direction", why=str(exc))
+        return direction_blob
+    prior_by_name = {t.name: t for t in prior_tensors}
+    new_by_name = {t.name: t for t in new_tensors}
+
+    pseudo: dict[str, np.ndarray] = {}
+    for name in sorted(prior_by_name):
+        if name in new_by_name:
+            theta_prior = _wide(prior_by_name[name].data, prior_by_name[name].dtype)
+            theta_new = _wide(new_by_name[name].data, new_by_name[name].dtype)
+            pseudo[name] = (theta_prior.astype(np.float64) - theta_new.astype(np.float64)).astype(np.float32)
+
+    rolling_dir = _read_direction(direction_blob) if direction_blob else {}
+    new_dir = update_direction(rolling_dir, pseudo)
+    return _write_direction(new_dir)
+

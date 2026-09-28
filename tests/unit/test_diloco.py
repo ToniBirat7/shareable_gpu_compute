@@ -729,3 +729,119 @@ def test_the_module_constant_stays_live_rather_than_frozen_at_import():
         )
     finally:
         mod.OUTER_MOMENTUM = was
+
+
+# ────────────────────────── Sprint H tests ──────────────────────────
+
+
+def test_staleness_weight_polynomial_damping():
+    # w(0) = 1.0
+    assert diloco.staleness_weight(0) == 1.0
+    # w(1) = 2^(-0.8) ≈ 0.574349
+    assert diloco.staleness_weight(1) == pytest.approx(2.0 ** -0.8)
+    # w(2) = 3^(-0.8) ≈ 0.415241
+    assert diloco.staleness_weight(2) == pytest.approx(3.0 ** -0.8)
+    # w(4) = 5^(-0.8) ≈ 0.275946
+    assert diloco.staleness_weight(4) == pytest.approx(5.0 ** -0.8)
+
+
+def test_direction_alignment_cosine():
+    import numpy as np
+
+    # No history -> 1.0
+    a = {"w": np.array([1.0, 2.0], dtype=np.float32)}
+    assert diloco.direction_alignment(a, None) == 1.0
+    assert diloco.direction_alignment(a, {}) == 1.0
+
+    # Exactly aligned -> 1.0
+    b = {"w": np.array([2.0, 4.0], dtype=np.float32)}
+    assert diloco.direction_alignment(a, b) == pytest.approx(1.0)
+
+    # Orthogonal -> 0.0
+    c = {"w": np.array([-2.0, 1.0], dtype=np.float32)}
+    assert diloco.direction_alignment(a, c) == pytest.approx(0.0)
+
+    # Opposing -> -1.0
+    d = {"w": np.array([-1.0, -2.0], dtype=np.float32)}
+    assert diloco.direction_alignment(a, d) == pytest.approx(-1.0)
+
+
+def test_direction_serialization_round_trip():
+    dir_map = {
+        "layer.0.weight": array("f", [1.0, -0.5, 3.14]),
+        "layer.1.weight": array("f", [0.0, 2.0]),
+    }
+    blob = diloco._write_direction(dir_map)
+    restored = diloco._read_direction(blob)
+    assert set(restored) == set(dir_map)
+    assert list(restored["layer.0.weight"]) == pytest.approx([1.0, -0.5, 3.14])
+    assert list(restored["layer.1.weight"]) == pytest.approx([0.0, 2.0])
+
+
+def test_apply_late_merges_and_damps():
+    import numpy as np
+
+    # Initial weights at 10.0
+    t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [10.0, 10.0]), "F32"))
+    base_blob = write([t])
+    # Global weights moved to 12.0
+    curr_t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [12.0, 12.0]), "F32"))
+    curr_blob = write([curr_t])
+
+    # Late group computed update: ended up at 8.0 (pseudo = 10.0 - 8.0 = 2.0)
+    late_t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [8.0, 8.0]), "F32"))
+    late_shards = {1: [write([late_t])]}
+
+    # Historical direction is [1.0, 1.0] (aligned with pseudo [2.0, 2.0])
+    hist_dir = {"w": array("f", [1.0, 1.0])}
+    dir_blob = diloco._write_direction(hist_dir)
+
+    # Staleness 1 -> w(1) = 2^(-0.8) ≈ 0.574349
+    up, new_dir_blob, accepted, reason, cos, w = diloco.apply_late(
+        curr_blob, late_shards, base_blob=base_blob, direction_blob=dir_blob, staleness=1,
+    )
+    assert accepted is True
+    assert reason == "merged"
+    assert cos == pytest.approx(1.0)
+    assert w == pytest.approx(2.0 ** -0.8)
+
+    # New weights: 12.0 - (w * 2.0)
+    vals = values_of(up.blob)
+    expected = 12.0 - (2.0 ** -0.8) * 2.0
+    assert vals["w"] == pytest.approx([expected, expected])
+
+
+def test_apply_late_rejects_anti_aligned():
+    t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [10.0, 10.0]), "F32"))
+    base_blob = write([t])
+    curr_blob = base_blob
+
+    # Late group moved to 12.0 (pseudo = 10.0 - 12.0 = -2.0)
+    late_t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [12.0, 12.0]), "F32"))
+    late_shards = {1: [write([late_t])]}
+
+    # Historical direction is [1.0, 1.0] (opposing pseudo [-2.0, -2.0] -> cos = -1.0)
+    hist_dir = {"w": array("f", [1.0, 1.0])}
+    dir_blob = diloco._write_direction(hist_dir)
+
+    up, _, accepted, reason, cos, w = diloco.apply_late(
+        curr_blob, late_shards, base_blob=base_blob, direction_blob=dir_blob, staleness=1,
+    )
+    assert accepted is False
+    assert "anti-aligned" in reason
+    assert cos == pytest.approx(-1.0)
+    assert up is None
+
+
+def test_apply_late_rejects_exceeding_max_staleness():
+    t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [10.0, 10.0]), "F32"))
+    blob = write([t])
+    late_shards = {1: [blob]}
+
+    up, _, accepted, reason, _, _ = diloco.apply_late(
+        blob, late_shards, base_blob=blob, staleness=5,
+    )
+    assert accepted is False
+    assert "exceeds maximum" in reason
+    assert up is None
+

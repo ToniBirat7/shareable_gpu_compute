@@ -72,12 +72,12 @@ def pool(n: int, upto: float = CLOCK) -> tuple[WorkerRegistry, list[str]]:
     return reg, ids
 
 
-def adapter_bytes(layers: range) -> bytes:
+def adapter_bytes(layers: range, value: float = 1.0) -> bytes:
     return write([
         Tensor(
             name=f"base_model.model.model.layers.{i}.self_attn.q_proj.lora_{ab}.weight",
             dtype="F32", shape=(1, 2),
-            data=from_floats(array("f", [1.0, 1.0]), "F32"),
+            data=from_floats(array("f", [value, value]), "F32"),
         )
         for i in layers for ab in ("A", "B")
     ])
@@ -463,3 +463,86 @@ def test_one_boundary_is_closed_once_however_many_callers_race_for_it(
         ls.group_id: (ls.start, ls.end) for ls in led.outstanding.values()
     } == after_one, "a second close advanced leases over positions nobody read"
     assert q.sync_step(job) == 1
+
+
+def test_late_group_merges_with_staleness_damping(running_three_groups):
+    """Sprint H: A late group arriving within MAX_STALENESS merges with polynomial damping."""
+    reg, store, q, job = running_three_groups
+    blob0 = adapter_bytes(range(4), value=1.0)
+    blob1 = adapter_bytes(range(4), value=1.0)
+    t0 = time.time()
+    accept_sync(q, job, "lab0", blob0, 0, at=t0)
+    accept_sync(q, job, "lab1", blob1, 0, at=t0 + 1.0)
+
+    # Step 0 closes after deadline without group 2
+    closed = close_stalled_sync(q, job, 0, at=t0 + 400.0)
+    assert closed is not None and closed["closed"] is True
+    assert q.sync_step(job) == 1
+    assert job.group_missed_syncs[2] == 1
+
+    # Group 2 arrives 1 step late for step 0
+    blob2 = adapter_bytes(range(4), value=1.0)
+    ans = accept_sync(q, job, "lab2", blob2, 0, at=t0 + 410.0)
+    assert ans["accepted"] is True
+    assert ans["closed"] is True
+    assert ans["late"] is True
+    assert ans["merged"] is True
+    assert ans["staleness"] == 1
+    # damping for staleness 1 is (1+1)^(-0.8) ~= 0.5743
+    assert abs(ans["damping"] - (2.0 ** -0.8)) < 1e-4
+    assert job.group_missed_syncs[2] == 0
+
+
+def test_late_group_exceeding_max_staleness_is_rejected_and_reseeded(running_three_groups):
+    """Sprint H: A group arriving > MAX_STALENESS late is rejected and marked for re-seed."""
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 10
+    blob = adapter_bytes(range(4), value=1.0)
+    t0 = time.time()
+
+    # Close 5 outer steps with groups 0 and 1
+    for step in range(5):
+        accept_sync(q, job, "lab0", blob, step, at=t0 + step * 500.0)
+        accept_sync(q, job, "lab1", blob, step, at=t0 + step * 500.0 + 1.0)
+        close_stalled_sync(q, job, step, at=t0 + step * 500.0 + 400.0)
+
+    assert q.sync_step(job) == 5
+    assert job.group_missed_syncs[2] == 5
+
+    # Group 2 arrives with step 0 (staleness = 5 - 0 = 5 > MAX_STALENESS = 4)
+    ans = accept_sync(q, job, "lab2", blob, 0, at=t0 + 2600.0)
+    assert ans["accepted"] is False
+    assert ans["reseed"] is True
+    assert "staleness 5" in ans["reason"]
+    assert 2 in job.reseeded_groups
+
+
+def test_late_group_with_opposing_direction_is_rejected_and_reseeded(running_three_groups):
+    """Sprint H: Late pseudo-gradient with cos < 0 against rolling direction is rejected."""
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 10
+    # Step 0: seed step
+    blob0 = adapter_bytes(range(4), value=1.0)
+    blob1 = adapter_bytes(range(4), value=1.0)
+    t0 = time.time()
+    accept_sync(q, job, "lab0", blob0, 0, at=t0)
+    accept_sync(q, job, "lab1", blob1, 0, at=t0 + 1.0)
+    close_stalled_sync(q, job, 0, at=t0 + 400.0)
+
+    # Step 1: groups 0 and 1 move in positive direction (value decreases to 0.8)
+    blob0_step1 = adapter_bytes(range(4), value=0.8)
+    blob1_step1 = adapter_bytes(range(4), value=0.8)
+    accept_sync(q, job, "lab0", blob0_step1, 1, at=t0 + 500.0)
+    accept_sync(q, job, "lab1", blob1_step1, 1, at=t0 + 501.0)
+    close_stalled_sync(q, job, 1, at=t0 + 900.0)
+    assert q.sync_step(job) == 2
+
+    # Now rolling direction is established pointing in the +0.2 direction.
+    # Group 2 arrives late for step 1, but its weights moved in OPPOSITE direction (value=1.5)
+    blob2_opposing = adapter_bytes(range(4), value=1.5)
+    ans = accept_sync(q, job, "lab2", blob2_opposing, 1, at=t0 + 910.0)
+    assert ans["accepted"] is False
+    assert ans["reseed"] is True
+    assert ans["merged"] is False
+    assert ans["cos"] < 0
+    assert 2 in job.reseeded_groups

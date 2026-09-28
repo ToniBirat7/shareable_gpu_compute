@@ -1549,6 +1549,8 @@ def download_sync(
     headers = {"x-dscp-job": job_id, "x-dscp-outer-step": str(outer_step + 1)}
     gid = _jobs.group_of(job, node_id)
     if gid is not None:
+        if gid in getattr(job, "reseeded_groups", set()):
+            headers["x-dscp-reseed"] = "1"
         lease = _jobs.lease_for(job, gid, node_id)
         if lease is not None:
             headers["x-dscp-span-start"] = str(lease.start)

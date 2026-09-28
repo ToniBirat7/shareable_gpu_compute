@@ -1249,10 +1249,24 @@ impl Client {
             .get("x-dscp-span-epoch")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok());
+        let reseed = headers
+            .get("x-dscp-reseed")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s == "1" || s == "true")
+            .unwrap_or(false);
 
         let blob = resp.bytes().map_err(|e| format!("sync body failed: {e}"))?;
         if let Some(dir) = into.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
+        }
+
+        let stem = into.file_stem().and_then(|s| s.to_str()).unwrap_or("sync");
+        if reseed {
+            let reseed_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.reseed"));
+            let staging_reseed = into.with_extension(format!("part-reseed-{}", std::process::id()));
+            if let Ok(()) = std::fs::write(&staging_reseed, b"1") {
+                let _ = std::fs::rename(&staging_reseed, &reseed_path);
+            }
         }
 
         // If the orchestrator carried a renewed lease (D25), write it beside
@@ -1262,12 +1276,12 @@ impl Client {
         if let (Some(start), Some(end)) = (span_start, span_end) {
             if end > start && start >= 0 {
                 let epoch = span_epoch.unwrap_or(0);
-                let stem = into.file_stem().and_then(|s| s.to_str()).unwrap_or("sync");
                 let lease_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.lease.json"));
                 let lease_json = serde_json::json!({
                     "span_start": start,
                     "span_end": end,
                     "span_epoch": epoch,
+                    "reseed": reseed,
                 });
                 let staging_lease = into.with_extension(format!("part-lease-{}", std::process::id()));
                 if let Ok(text) = serde_json::to_string(&lease_json) {

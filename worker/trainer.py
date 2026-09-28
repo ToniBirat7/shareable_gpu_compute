@@ -1881,22 +1881,40 @@ def outer_sync(
         time.sleep(0.25)
 
     loaded = load_weights(model, theirs) if pretrain else load_adapter(model, theirs)
-    # DiLoCo replaces the weights, so Adam's moments are now moments for
-    # parameters that no longer exist. Spike 4 found this: keeping them applies
-    # a velocity measured against the pre-sync trajectory to weights that just
-    # jumped, and the first steps after every sync are then in a direction
-    # nothing computed. Resetting costs one warm-up step per interval.
-    opt.state.clear()
+
+    # O4: Inner AdamW moments must NOT be cleared on standard or damped outer syncs
+    # (which discards H steps of momentum history). Moments are zeroed ONLY upon
+    # re-seeding (when weights jump to a trajectory the group did not produce).
+    reseed_path = theirs.with_name(f"{theirs.stem}.reseed")
+    reseed = reseed_path.exists()
+    if reseed_path.exists():
+        with contextlib.suppress(OSError):
+            reseed_path.unlink()
+
+    lease_path = theirs.with_name(f"{theirs.stem}.lease.json")
+    lease_data = None
+    if lease_path.exists():
+        try:
+            with open(lease_path) as f:
+                lease_data = json.load(f)
+            if lease_data.get("reseed"):
+                reseed = True
+        except Exception as exc:  # noqa: BLE001
+            note(f"  outer sync {outer_step}: failed to parse companion lease: {exc}")
+
+    if reseed:
+        opt.state.clear()
+        note(f"  outer sync {outer_step}: re-seeded; inner optimizer moments cleared (O4)")
+    else:
+        note(f"  outer sync {outer_step}: continuous trajectory; inner optimizer moments preserved (O4)")
+
     emit(event="synced", job_id=args.job_id, stage=args.stage_idx,
          outer_step=outer_step, tensors=loaded)
 
     # If the supervisor received a renewed lease companion JSON (D25), update
     # the batch stream online without restarting the trainer.
-    lease_path = theirs.with_name(f"{theirs.stem}.lease.json")
-    if lease_path.exists():
+    if lease_data is not None:
         try:
-            with open(lease_path) as f:
-                lease_data = json.load(f)
             new_start = int(lease_data["span_start"])
             new_end = int(lease_data["span_end"])
             new_epoch = int(lease_data.get("span_epoch", 0))
@@ -1911,7 +1929,7 @@ def outer_sync(
             )
             note(f"  outer sync {outer_step}: lease renewed to [{new_start}, {new_end}) epoch {new_epoch}")
         except Exception as exc:  # noqa: BLE001
-            note(f"  outer sync {outer_step}: failed to parse companion lease: {exc}")
+            note(f"  outer sync {outer_step}: failed to apply companion lease: {exc}")
         finally:
             with contextlib.suppress(OSError):
                 lease_path.unlink()

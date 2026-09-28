@@ -1041,6 +1041,21 @@ The codec costs 0.3-3.4 ms to encode and 0.06-1.1 ms to decode per tensor on the
 
 ---
 
+## D33. Late outer updates are merged with polynomial damping and direction gating; inner moments reset only on re-seed
+
+**Decided 2026-09-28.** A group arriving late at an outer sync boundary ($1 \le s \le s_{\max}$) is no longer discarded outright. Its update is damped by polynomial factor $w(s) = (1+s)^{-0.8}$ and gated against the rolling mean direction $\bar{D}$ of recent pseudo-gradients ($\cos \ge 0$). Beyond $s_{\max} = 4$ steps or on an anti-aligned trajectory ($\cos < 0$), the update is rejected and the group is marked for re-seeding. Inner AdamW optimizer moments are preserved across standard and damped outer syncs, and cleared ONLY upon re-seeding (O4).
+
+**Why polynomial damping:** An update from $s$ steps ago was computed against historical weights $\theta_{\text{base}}$. Damping $w(s)$ reduces the step size proportionally so stale directions do not destabilize active convergence.
+**Why direction gating:** Outlier batches or divergent trajectories can yield pseudo-gradients pointing opposite to the consensus descent vector. Gating $\cos(D_{\text{late}}, \bar{D}) \ge 0$ prevents merging contradictory updates into global weights.
+**Why preserve inner optimizer moments (O4):** Inner AdamW moments carry $H$ steps of velocity history along the group's trajectory. Unconditionally zeroing moments on every outer sync discarded that velocity, forcing a warm-up penalty every interval. Preserving moments maintains optimization momentum; clearing them is required only when weights jump to an alien trajectory (staleness $> 4$, loss-spike rollback, or node replacement).
+
+**Rejected:**
+- **Zero damping / full-weight late merge.** Stale updates destabilize convergence when applied with full step size.
+- **Outer momentum comparison when $\mu=0$.** O1 established $\mu = 0$ as optimal on data-limited corpora; direction testing compares against rolling pseudo-gradient mean $\bar{D}$.
+- **Clearing inner AdamW moments on every outer sync.** Discards momentum history unnecessarily when weights undergo continuous descent.
+
+---
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.
