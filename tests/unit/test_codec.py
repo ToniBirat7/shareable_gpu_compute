@@ -33,14 +33,24 @@ def test_the_error_is_bounded_by_half_a_step_of_each_tokens_own_scale(dtype):
     assert ((back.float() - x.float()).abs() <= step * slack).all()
 
 
-def test_one_loud_channel_does_not_flatten_the_others_in_its_token():
-    """Per-token scaling is the point: a residual stream has outlier channels,
-    and one scale for the whole tensor would round every quiet token to zero."""
+def test_a_massive_activation_does_not_flatten_the_rest_of_its_token():
+    """The defect per-token scaling had (2026-09-28). SmolLM2-1.7B's residual
+    stream carries values of 41,216 beside ordinary ones near 1; one scale for
+    the token rounded everything else in it to zero and cost +0.028 held-out
+    loss. Per block, only the outlier's own 32 values share its scale."""
     x = torch.randn(4, 8, 256)
-    x[0, 0, 7] = 1000.0                      # one outlier, in one token
+    x[0, 0, 7] = 40_000.0                    # one outlier, in one token
     back = _roundtrip({"h": x})["h"]
-    quiet = (back[1:] - x[1:]).norm() / x[1:].norm()
-    assert quiet < 0.01
+    rest = (back[0, 0, 32:] - x[0, 0, 32:]).norm() / x[0, 0, 32:].norm()
+    assert rest < 0.01, "the other blocks of the outlier's own token were lost"
+    assert abs(float(back[0, 0, 7]) - 40_000.0) < 40_000 / 127
+
+
+def test_a_width_that_is_not_a_multiple_of_the_block_gets_one_scale_per_row():
+    x = torch.randn(2, 3, 50)
+    enc = codec.encode({"h": x}, ("h",))
+    assert enc["h" + codec.SCALE].shape == (2, 3, 1)
+    assert (codec.decode(enc)["h"] - x).abs().max() <= x.abs().max() / 127
 
 
 def test_labels_positions_and_names_not_asked_for_pass_untouched():
@@ -80,7 +90,7 @@ def test_a_scale_that_does_not_fit_its_values_is_refused():
         codec.decode(enc)
 
 
-def test_over_a_channel_it_is_half_the_bytes_of_bf16():
+def test_over_a_channel_it_is_about_half_the_bytes_of_bf16():
     a, b = socket.socketpair()
     ca, cb = Channel(a), Channel(b)
     try:
@@ -91,7 +101,8 @@ def test_over_a_channel_it_is_half_the_bytes_of_bf16():
         ca.send_tensors(codec.encode({"h": h}, ("h",)))
         back = codec.decode(cb.recv_tensors("h"))["h"]
         encoded = cb.bytes_received - plain
-        assert encoded < plain * 0.51
+        # 1 byte a value plus a 2-byte scale per 32, against 2 bytes a value.
+        assert encoded < plain * 0.54
         assert (back.float() - h.float()).norm() / h.float().norm() < 0.01
     finally:
         ca.close()

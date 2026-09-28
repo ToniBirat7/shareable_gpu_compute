@@ -6,7 +6,7 @@ format is no longer what costs (D30: the codec is 42 us per 4 MB). What is
 left is the number of bytes, and the only way to have fewer is to send less
 precise ones.
 
-**Why int8 with a scale per row, and nothing cleverer.** Bian et al. (2024,
+**Why int8 with a scale per block, and nothing cleverer.** Bian et al. (2024,
 arXiv 2401.07788) measured quantisation at a model-parallel boundary directly:
 activations kept baseline quality down to 4 bits, gradients degraded below 6
 and collapsed at 4, and error feedback did not help. TAH-Quant (2025, arXiv
@@ -16,12 +16,18 @@ papers agree is safe, and it needs no state, no calibration and no change to
 the model. `scripts/ops/bench_boundary.py` measures it on this project's
 models before anything turns it on (D32).
 
-**One scale per row of the last dimension** - per token for an activation,
-per token for its gradient. A token's hidden vector is where the outliers
-live: a few channels in a transformer's residual stream run 10-100x the rest,
-so one scale for the whole tensor would spend most of its 256 levels on them
-and round every other channel to zero. Per row, the overhead is one scale per
-`hidden` values, 0.1% at h=2048.
+**One scale per block of 32 values along the last dimension.** A trained
+transformer's residual stream has "massive activations": a few channels of a
+few tokens run to tens of thousands. Measured at the cuts of SmolLM2-1.7B the
+largest was 41,216, and a typical token's largest value is about 60 times its
+median. One scale per token spends the 256 levels on that one channel and
+rounds the rest of the token to zero: +0.028 held-out loss on SmolLM2-1.7B at
+four stages and +0.013 on SmolLM2-360M, before any training. Blocks of 32
+confine an outlier to its block: -0.0000 and -0.0001, which is nothing. The
+first measurement (D32, 135M from scratch) could not see this, because a young
+model has not grown the outliers yet. The scales cost 2 bytes per 32 values,
+so a bf16 boundary sends 1.0625 bytes a value instead of 2. A last dimension
+that is not a multiple of 32 gets one scale per row.
 
 **The frame is not changed.** An encoded tensor travels as two ordinary kind-4
 tensors, `name` as int8 and `name~scale` in the original dtype, so the scale
@@ -43,6 +49,7 @@ SCALE = "~scale"
 CODECS = ("none", "int8")
 
 _LEVELS = 127     # symmetric: -127..127, so negating a value never overflows
+BLOCK = 32
 
 
 def encode(tensors: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
@@ -59,6 +66,9 @@ def encode(tensors: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
             out[name] = t
             continue
         x = t.detach()
+        h = x.shape[-1]
+        block = BLOCK if h % BLOCK == 0 else h
+        x = x.reshape(*x.shape[:-1], h // block, block)
         absmax = x.abs().amax(dim=-1, keepdim=True).float()
         if not bool(torch.isfinite(absmax).all()):
             out[name] = t
@@ -68,8 +78,8 @@ def encode(tensors: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
         scale = (absmax / _LEVELS).to(t.dtype)
         scale = torch.where(scale == 0, torch.ones_like(scale), scale)
         q = torch.round(x.float() / scale.float()).clamp_(-_LEVELS, _LEVELS)
-        out[name] = q.to(torch.int8)
-        out[name + SCALE] = scale
+        out[name] = q.to(torch.int8).reshape(t.shape)
+        out[name + SCALE] = scale.squeeze(-1)
     return out
 
 
@@ -92,12 +102,15 @@ def decode(tensors: dict[str, Any], device: Any = None) -> dict[str, Any]:
             out[name] = t
             continue
         scale = scale.to(device) if device is not None else scale
-        if t.dtype != torch.int8 or t.shape[:-1] != scale.shape[:-1]:
+        if (t.dtype != torch.int8 or t.dim() == 0 or t.shape[:-1] != scale.shape[:-1]
+                or scale.shape[-1] == 0 or t.shape[-1] % scale.shape[-1]):
             from daemon.net.wire import WireError
 
             raise WireError(
                 f"{name!r} is {t.dtype}{list(t.shape)} with a scale of "
                 f"{list(scale.shape)}; not an int8 encoding"
             )
-        out[name] = (t.float() * scale.float()).to(scale.dtype)
+        blocks = scale.shape[-1]
+        q = t.reshape(*t.shape[:-1], blocks, t.shape[-1] // blocks)
+        out[name] = (q.float() * scale.float().unsqueeze(-1)).to(scale.dtype).reshape(t.shape)
     return out

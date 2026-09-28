@@ -16,6 +16,8 @@ the difference against (`--variants none none@1 int8`).
 
     $DSCP_PY scripts/ops/bench_boundary.py [--out f.json] cost
     $DSCP_PY scripts/ops/bench_boundary.py [--out f.json] quality --steps 600 --stages 3
+    $DSCP_PY scripts/ops/bench_boundary.py quality --mode lora --model-dir .../SmolLM2-1.7B \
+        --lr 2e-4 --stages 4                           # O14: LoRA on a frozen nf4 base
 
 Needs torch and transformers (the runtime's python), the model's config in
 `$DATA/dscp/models/<model>`, and a corpus `.bin` (`--corpus`). Only the
@@ -124,6 +126,23 @@ def build(model_dir: Path, seed: int, device: torch.device):
     return model.to(device=device, dtype=torch.float32)
 
 
+def build_lora(model_dir: Path, seed: int, rank: int, device: torch.device):
+    """A pretrained base at nf4 with all-linear adapters, through the trainer's
+    own loader and wrapper, so what is measured is what a LoRA job runs (D2)."""
+    sys.path.insert(0, str(REPO / "worker"))
+    import trainer  # needs torch and bitsandbytes, and only the lora mode does
+    from transformers import AutoConfig
+
+    n = AutoConfig.from_pretrained(model_dir).num_hidden_layers
+    model = trainer.load_stage(model_dir, device, 0, n, "nf4")[0]
+    torch.manual_seed(seed)
+    _, layers = trainer.find_decoder_layers(model)
+    trainable = trainer.apply_lora(layers, range(n), rank=rank, alpha=2 * rank,
+                                   compute_dtype=torch.bfloat16)
+    model.train()
+    return model, trainable
+
+
 def cut(model, stages: int, codec_name: str) -> list:
     """Put a boundary after the last layer of every stage but the last."""
     layers = model.model.layers
@@ -170,10 +189,14 @@ def _loss(model, ids: torch.Tensor) -> torch.Tensor:
 def run(args: argparse.Namespace, variant: str, corpus: Corpus, held: list) -> dict:
     codec_name, _, order = variant.partition("@")
     device = torch.device("cuda")
-    model = build(args.model_dir, args.seed, device)
+    if args.mode == "lora":
+        model, params = build_lora(args.model_dir, args.seed, args.lora_rank, device)
+    else:
+        model = build(args.model_dir, args.seed, device)
+        params = list(model.parameters())
     hooks = cut(model, args.stages, codec_name)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95),
-                            weight_decay=0.1, fused=True)
+    opt = torch.optim.AdamW(params, lr=args.lr, betas=(0.9, 0.95),
+                            weight_decay=0.1 if args.mode == "pretrain" else 0.0)
     warm = max(1, args.steps // 20)
 
     def lr_at(step: int) -> float:
@@ -193,7 +216,7 @@ def run(args: argparse.Namespace, variant: str, corpus: Corpus, held: list) -> d
         with torch.autocast("cuda", dtype=torch.bfloat16):
             loss = _loss(model, ids)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step()
         opt.zero_grad(set_to_none=True)
         curve.append(loss.item())
@@ -224,7 +247,8 @@ def quality(args: argparse.Namespace) -> dict:
     print("\nfinal held-out loss:")
     for r in results:
         print(f"  {r['variant']:>8}: {r['final_held_out']:.4f}  ({r['final_held_out'] - base:+.4f})")
-    return {"model": args.model_dir.name, "stages": args.stages, "steps": args.steps,
+    return {"model": args.model_dir.name, "mode": args.mode, "stages": args.stages,
+            "steps": args.steps,
             "batch": args.batch, "seq": args.seq, "lr": args.lr, "seed": args.seed,
             "results": results}
 
@@ -234,6 +258,10 @@ def main() -> int:
     sub = ap.add_subparsers(dest="what", required=True)
     sub.add_parser("cost")
     q = sub.add_parser("quality")
+    q.add_argument("--mode", choices=("pretrain", "lora"), default="pretrain",
+                   help="pretrain: random weights, all trained. lora: the pretrained "
+                        "base at nf4, frozen, all-linear adapters trained (O14)")
+    q.add_argument("--lora-rank", type=int, default=16)
     q.add_argument("--model-dir", type=Path, default=DATA / "dscp/models/SmolLM2-135M")
     q.add_argument("--corpus", type=Path, default=CORPUS)
     q.add_argument("--variants", nargs="+", default=["none", "none@1", "int8"])
