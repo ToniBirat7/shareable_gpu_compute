@@ -27,8 +27,9 @@ Linux only so far; Windows and macOS are O13.
 A first version from another agent applied the delta on arrival and was rewritten after four defects reproduced (`reference/INCIDENTS.md`).
 **O4 answered the same day:** keeping Adam's moments across a sync beat resetting them, 6.313 against 6.538 held-out, twelve times the noise floor.
 **And D34, int8 outer syncs:** `sync_codec: "int8"` halves both directions of every outer sync (143 MB against 269 MB at 135M); the weights, not deltas, measured inside the noise floor (6.319 against 6.313).
+**And the first two-machine split on node-a and node-c** (orchestrator on node-c:8010, because node-a's firewall admits 47600 but not 8010): Qwen3-4B QLoRA at nf4 with int8 boundaries, node-c layers 0-26 and node-a 26-36 plus the head, 30 steps at 5.0 s/step over the LAN with no restarts; and generation of the same model at bf16, which node-a cannot hold alone, split 0-29 / 29-36 at 35-36 tokens/s with coherent text. Setting it up found the planner refusing a 14B the pool could hold (`reference/INCIDENTS.md`), fixed.
 **And Sprint H accepted:** one group stopped for two outer steps, merged at `s = 2`, held-out 6.303 against 6.313 with nobody late. Setting it up found that a group that fell behind stayed behind in its labels, fixed in the same change.
-**Deploy is pending the user**: node-a and node-c run 69a4692; D34 (`sync_codec`) after it changed the worker binary, the trainer and `daemon/`. `./scripts/ops/deploy.sh node-a node-c` updates both.
+**Deploy is pending the user**: node-a and node-c run 6f53324; the planner fix after it (4e52f46) changed `daemon/` only. `./scripts/ops/deploy.sh node-a node-c` updates both.
 
 **State at close of 2026-09-24**: everything committed and pushed, no DSCP process running and the GPU free on node-a, run scratch removed (summaries kept in `$DATA/dscp/tmp/netns-*-results/`, bench results in `$DATA/dscp/bench/boundary/`).
 The cargo debug tree was removed again (3.9 GB), so the first debug `cargo test`, `netns_pair.py` or `tauri dev` rebuilds for a few minutes; the release tree is kept.
@@ -53,7 +54,7 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 The plan for the next session:
 
 1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`), so the installed pool runs today's last change.
-2. **Show "big" on the pool that exists**: QLoRA on a 7-14B base split across node-a (6 GB) and node-c (12 GB), and split inference of the same model. Needs node-c to reach node-a's data port, which node-a's firewall has blocked before: check first.
+2. **Show "big" on the pool that exists**: the path is proven at 4B (below); what is left is a 7-14B base, which the planner now fits across the two cards (14B at nf4: node-c layers 0-37, 8.4 GB; node-a 37-48, 3.8 GB) and which needs ~15-30 GB of downloads split across both disks. Ask before downloading.
 3. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
 4. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
 5. **Sprint I**: per-group `sync_every` from measured speed.
