@@ -1354,9 +1354,16 @@ impl Client {
     /// between machines, so the stage that takes over a dead node's range needs
     /// the same file the node itself would have read. The trainer picks out the
     /// keys for the layers it now holds.
+    /// `at_step` is the step this stage resumes at. The orchestrator serves
+    /// nothing newer: after a loss-spike rollback, newer is the weights that
+    /// spiked.
     pub fn fetch_adapter(
-        &self, job_id: &str, into: &std::path::Path, kind: &str
+        &self, job_id: &str, into: &std::path::Path, kind: &str, at_step: Option<i64>
     ) -> Result<u64, String> {
+        let mut query = vec![("kind", kind.to_string())];
+        if let Some(step) = at_step {
+            query.push(("step", step.to_string()));
+        }
         let resp = self
             .http
             // The resume endpoint, not the artefact one. That one is
@@ -1364,7 +1371,7 @@ impl Client {
             // and the stage asking this question is one that has not uploaded
             // anything yet, so it would always be told the set is incomplete.
             .get(self.url(&format!("/jobs/{job_id}/resume")))
-            .query(&[("kind", kind)])
+            .query(&query)
             .timeout(Duration::from_secs(180))
             .send()
             .map_err(|e| format!("adapter fetch failed: {e}"))?;

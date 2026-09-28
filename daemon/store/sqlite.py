@@ -23,6 +23,7 @@ lock just makes that explicit instead of surfacing as a sporadic error.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import threading
@@ -33,6 +34,10 @@ from typing import Any
 
 from daemon.scheduler.topology import Group, ModelProfile, Plan, Stage
 from daemon.utils.logging import get_logger
+
+# The shard kinds a stage keeps its previous checkpoint of, as `<kind>-prev`.
+HISTORY_KINDS = ("adapter", "optimizer")
+PREV = "-prev"
 
 log = get_logger(__name__)
 
@@ -1170,6 +1175,8 @@ class Store:
             bytes=n, tensors=tensors, rank=rank, step=step, on_disk=bool(path),
         )
         with self._lock:
+            if kind in HISTORY_KINDS and step >= 0:
+                self._rotate(job_id, node_id, kind, step, path)
             self._db.execute(
                 "INSERT OR REPLACE INTO adapters (job_id, node_id, blob, path, tensors, "
                 "bytes, rank, alpha, targets, step, kind, at) "
@@ -1178,6 +1185,77 @@ class Store:
                  alpha, targets, step, kind, at),
             )
             self._db.commit()
+
+    def _rotate(self, job_id: str, node_id: str, kind: str, step: int, path: str) -> None:
+        """Keep the checkpoint a new one replaces, as `<kind>-prev`. Under the lock.
+
+        A loss-spike rollback has to rewind to a checkpoint from **before** the
+        spike, and checkpoints land on their own schedule, so the newest is
+        routinely after it. With one row per stage each checkpoint destroyed the
+        last and there was nowhere earlier to go (`test_rollback.py`). Two is
+        enough: a spike is detected within one checkpoint interval.
+
+        A shard at or below the current one comes from a stage that was rewound,
+        so what it replaces is the future that was abandoned, and a previous one
+        at or past it is too.
+        """
+        prev_kind = kind + PREV
+        cur = self._db.execute(
+            "SELECT step, path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+            (job_id, node_id, kind),
+        ).fetchone()
+        if cur is None:
+            return
+        prev = self._db.execute(
+            "SELECT step, path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+            (job_id, node_id, prev_kind),
+        ).fetchone()
+        if int(cur["step"]) < step:
+            if prev is not None:
+                self._unlink_unless(prev["path"], path, cur["path"])
+            self._db.execute(
+                "INSERT OR REPLACE INTO adapters (job_id, node_id, blob, path, tensors, "
+                "bytes, rank, alpha, targets, step, kind, at) "
+                "SELECT job_id, node_id, blob, path, tensors, bytes, rank, alpha, targets, "
+                "step, ?, at FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                (prev_kind, job_id, node_id, kind),
+            )
+            return
+        self._unlink_unless(cur["path"], path, prev["path"] if prev is not None else "")
+        if prev is not None and int(prev["step"]) >= step:
+            self._unlink_unless(prev["path"], path)
+            self._db.execute(
+                "DELETE FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                (job_id, node_id, prev_kind),
+            )
+
+    @staticmethod
+    def _unlink_unless(path: str, *keep: str) -> None:
+        """Delete a shard file nothing still points at."""
+        if path and path not in keep:
+            with contextlib.suppress(OSError):
+                Path(path).unlink()
+
+    def adapter_history(
+        self, job_id: str, kind: str = "adapter"
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Every checkpoint each stage still has, newest first: `step`, `path`,
+        `blob`, `kind` (the row's, so a caller can tell current from previous)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT node_id, step, path, blob, kind FROM adapters "
+                "WHERE job_id = ? AND kind IN (?, ?) ORDER BY node_id, step DESC",
+                (job_id, kind, kind + PREV),
+            ).fetchall()
+        out: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            out.setdefault(r["node_id"], []).append(dict(r))
+        return out
+
+    @staticmethod
+    def read_shard(row: dict[str, Any]) -> bytes:
+        """One `adapter_history` row's bytes, from wherever they are."""
+        return Path(row["path"]).read_bytes() if row["path"] else bytes(row["blob"])
 
     def adapter_paths(self, job_id: str, kind: str = "adapter") -> dict[str, str]:
         """Where each stage's shard is, for the shards that are on disk."""

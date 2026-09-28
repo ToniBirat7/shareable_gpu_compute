@@ -1693,7 +1693,7 @@ fn answer_challenge(
     let adapter = home()
         .join("adapters")
         .join(format!("{}-verify-{}.safetensors", ch.job_id, ch.weights_at));
-    c.fetch_adapter(&ch.job_id, &adapter, "adapter")?;
+    c.fetch_adapter(&ch.job_id, &adapter, "adapter", None)?;
 
     let mut cmd = Command::new(&py);
     cmd.arg(&script)
@@ -1963,7 +1963,7 @@ fn launch_trainer(
         cmd.arg("--start-step").arg(a.resume_step.to_string());
         let resume = home().join("adapters").join(format!("{}-resume.safetensors", a.job_id));
         let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
-        match c.fetch_adapter(&a.job_id, &resume, "adapter") {
+        match c.fetch_adapter(&a.job_id, &resume, "adapter", Some(a.resume_step)) {
             Ok(bytes) => {
                 println!("  resuming from step {} ({bytes} bytes)", a.resume_step);
                 cmd.arg("--adapter-in").arg(&resume);
@@ -1980,7 +1980,7 @@ fn launch_trainer(
                 let optim = home()
                     .join("adapters")
                     .join(format!("{}-resume.optim.safetensors", a.job_id));
-                match c.fetch_adapter(&a.job_id, &optim, "optimizer") {
+                match c.fetch_adapter(&a.job_id, &optim, "optimizer", Some(a.resume_step)) {
                     Ok(n) => {
                         println!("  optimiser state restored ({n} bytes)");
                         cmd.arg("--optimizer-in").arg(&optim);

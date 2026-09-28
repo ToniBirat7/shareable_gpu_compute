@@ -61,6 +61,18 @@ def _at(step: int):
     return checkpoint_step
 
 
+def _rewindable(monkeypatch, step: int) -> None:
+    """Stub the checkpoint choice, and the freeze that serves it.
+
+    These tests are about the decision - which group, how far, how often.
+    Whether the chosen weights are what a rewound stage is then served is
+    `test_a_rollback_serves_the_weights_it_rewound_to`, with nothing stubbed.
+    """
+    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(step))
+    monkeypatch.setattr(JobQueue, "freeze_for_rollback",
+                        lambda self, job, group_id, at_step, at=None: at_step == step)
+
+
 def _spike(q, job, node, step, reason="above threshold", loss=99.0):
     q.record_progress(job, node, [{
         "event": "step", "step": step, "loss": loss,
@@ -112,7 +124,7 @@ def test_a_group_rewinds_to_its_checkpoint_and_is_told_to_skip(monkeypatch):
     job = _job(q)
     node = next(iter(job.progress.stages))
     gid = job.progress.stages[node].group_id
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
 
     _spike(q, job, node, 44)
     done = q.rollback_spiked_groups(job, skip_steps=200)
@@ -131,7 +143,7 @@ def test_only_the_spiked_group_rewinds(monkeypatch):
     converging. Groups meet only at the outer sync."""
     q = JobQueue(pool(8))
     job = _job(q)
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(10))
+    _rewindable(monkeypatch, 10)
     groups = {s.group_id for s in job.progress.stages.values()}
     if len(groups) < 2:
         return                      # this pool planned one group; nothing to prove
@@ -150,7 +162,7 @@ def test_the_same_spike_does_not_rewind_twice(monkeypatch):
     job = _job(q)
     node = next(iter(job.progress.stages))
     gid = job.progress.stages[node].group_id
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
     _spike(q, job, node, 44)
     assert len(q.rollback_spiked_groups(job)) == 1
     assert q.rollback_spiked_groups(job) == [], "rewound on the same evidence"
@@ -162,7 +174,7 @@ def test_a_later_spike_rewinds_again_and_the_skip_accumulates(monkeypatch):
     job = _job(q)
     node = next(iter(job.progress.stages))
     gid = job.progress.stages[node].group_id
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
     _spike(q, job, node, 44)
     q.rollback_spiked_groups(job, skip_steps=100)
     _spike(q, job, node, 60)
@@ -179,7 +191,7 @@ def test_a_group_that_keeps_rewinding_is_left_to_fail(monkeypatch):
     job = _job(q)
     node = next(iter(job.progress.stages))
     gid = job.progress.stages[node].group_id
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
     for i in range(MAX_ROLLBACKS + 3):
         _spike(q, job, node, 100 + i * 10)
         q.rollback_spiked_groups(job)
@@ -210,7 +222,7 @@ def test_a_rollback_retires_the_windows_it_skipped(monkeypatch):
     q = JobQueue(pool())
     job = _job(q)
     node = next(iter(job.progress.stages))
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(10))
+    _rewindable(monkeypatch, 10)
     q.note_corpus(job, {"windows": 100_000, "seed": 5})
     _spike(q, job, node, 30)
     q.rollback_spiked_groups(job, skip_steps=50)
@@ -227,7 +239,7 @@ def test_a_spike_before_the_corpus_is_known_still_rewinds(monkeypatch):
     q = JobQueue(pool())
     job = _job(q)
     node = next(iter(job.progress.stages))
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(10))
+    _rewindable(monkeypatch, 10)
     _spike(q, job, node, 30)
     assert len(q.rollback_spiked_groups(job)) == 1
     assert job.job_id not in q._schedules
@@ -270,7 +282,7 @@ def test_a_tick_rewinds_a_spiked_group(monkeypatch):
     job = _job(q)
     node = next(iter(job.progress.stages))
     gid = job.progress.stages[node].group_id
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
     for n in job.progress.stages:
         q.record_progress(job, n, [{"event": "ready"}], at=300.0)
     _spike(q, job, node, 44)
@@ -303,7 +315,7 @@ def test_a_rollback_is_reported_apart_from_a_recovery(monkeypatch):
     q = JobQueue(reg)
     job = _job(q)
     node = next(iter(job.progress.stages))
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
     for n in job.progress.stages:
         q.record_progress(job, n, [{"event": "ready"}], at=300.0)
     _spike(q, job, node, 44)
@@ -326,7 +338,7 @@ def test_rollback_state_survives_an_orchestrator_restart(tmp_path, monkeypatch):
     job = _job(q)
     node = next(iter(job.progress.stages))
     gid = job.progress.stages[node].group_id
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
     q.note_corpus(job, {"windows": 50_000, "seed": 9})
     _spike(q, job, node, 44)
     q.rollback_spiked_groups(job, skip_steps=150)
@@ -352,7 +364,7 @@ def test_a_restored_job_does_not_rediscover_the_spike_it_handled(tmp_path, monke
     q = JobQueue(reg, store)
     job = _job(q)
     node = next(iter(job.progress.stages))
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
     _spike(q, job, node, 44)
     q.rollback_spiked_groups(job)
     store.save_job(job)
@@ -361,7 +373,7 @@ def test_a_restored_job_does_not_rediscover_the_spike_it_handled(tmp_path, monke
     back = JobQueue(pool(), Store(str(db)))
     restored = back.get(job.job_id)
     assert restored is not None
-    monkeypatch.setattr(JobQueue, "checkpoint_step", _at(20))
+    _rewindable(monkeypatch, 20)
     assert back.rollback_spiked_groups(restored) == []
 
 
@@ -384,64 +396,133 @@ def test_a_database_written_before_these_columns_still_loads(tmp_path):
     assert restored.group_skip == {} and restored.group_rollbacks == {}
 
 
+def _blob(job, fill: int, node: str | None = None) -> bytes:
+    """An adapter whose every byte is `fill`, so a served checkpoint says which
+    step it came from. Only `node`'s layers when named, so shards merge."""
+    from daemon.models.adapter import Tensor, write
+
+    layers = range(job.profile.num_layers)
+    if node is not None:
+        s = next(s for g in job.plan.groups for s in g.stages if s.node_id == node)
+        layers = range(s.layer_start, s.layer_end)
+    return write([
+        Tensor(name=f"base_model.model.layers.{i}.self_attn.q_proj.lora_{ab}.weight",
+               dtype="F32", shape=(2, 2), data=bytes([fill]) * 16)
+        for i in layers for ab in ("A", "B")
+    ])
+
+
+def _group(job, node):
+    gid = job.progress.stages[node].group_id
+    return gid, [n for n, sp in job.progress.stages.items() if sp.group_id == gid]
+
+
 def test_a_rollback_never_rewinds_forwards_into_the_spike(tmp_path):
     """The defect a live run found, and the one the stubs above could not.
 
     `checkpoint_step(job)` returns the *latest* checkpoint, and checkpoints land
     on their own schedule - so the newest one is routinely **after** the step
-    that spiked. Rewinding to it puts the group back into the weights that
-    spiked, which it re-detects at once, and the loop runs until the rollback
-    budget is spent going nowhere.
-
-    Measured on a 135M FineWeb-Edu run:
+    that spiked. Measured on a 135M FineWeb-Edu run:
     `group 0 rewound to step 119 after a loss spike at 101`. It rewound
-    forwards. PaLM's rationale - that re-running the same batches from an
-    **earlier** checkpoint does not spike - is exactly the part that stops being
-    true, and it is the only reason the mitigation works at all.
+    forwards, into the weights that spiked.
 
-    **And there is nowhere earlier to go**: `put_adapter` is `INSERT OR REPLACE`
-    keyed by `(job_id, node_id, kind)`, so a stage keeps exactly one checkpoint
-    and each one destroys the last. Refusing is therefore the whole of the fix
-    available without checkpoint history - it hands the dispatcher's ordinary
-    failure path instead of burning three rollbacks re-entering the same
-    weights. Keeping history is a separate decision with a disk cost, recorded
-    rather than taken here.
-
-    Nothing is stubbed. Every other test in this file replaces `checkpoint_step`
-    with a constant, which is precisely why a bug in *choosing* the checkpoint
-    survived them all.
+    Until 2026-09-28 the only fix available was to refuse, because `put_adapter`
+    kept one checkpoint per stage and each destroyed the last. Each stage now
+    keeps the one before too, so the rewind goes to 50, which is the whole of
+    PaLM's mitigation: the same batches from an earlier checkpoint.
     """
-    from daemon.models.adapter import Tensor, write
     from daemon.store.sqlite import Store
 
     q = JobQueue(pool(), Store(str(tmp_path / "o.db")))
     job = _job(q)
     node = next(iter(job.progress.stages))
-    gid = job.progress.stages[node].group_id
-    peers = [n for n, sp in job.progress.stages.items() if sp.group_id == gid]
-
-    blob = write([
-        Tensor(name=f"base_model.model.layers.{i}.self_attn.q_proj.lora_{ab}.weight",
-               dtype="F32", shape=(2, 2), data=b"\x01" * 16)
-        for i in range(job.profile.num_layers) for ab in ("A", "B")
-    ])
-    for peer in peers:
-        q.record_adapter(job, peer, blob, rank=8, alpha=16, targets="q",
-                         step=50, at=300.0)
-    for peer in peers:
-        q.record_adapter(job, peer, blob, rank=8, alpha=16, targets="q",
-                         step=119, at=300.0)
-    # The 50 is gone: one row per stage, replaced.
+    _, peers = _group(job, node)
+    for step, fill in ((50, 1), (119, 2)):
+        for peer in peers:
+            q.record_adapter(job, peer, _blob(job, fill, peer), rank=8, alpha=16,
+                             targets="q", step=step, at=300.0)
     assert q.checkpoint_step(job) == 119
-    assert q.checkpoint_step(job, before=101) == -1
+    assert q.checkpoint_step(job, before=101) == 50
 
     _spike(q, job, node, 101)
-    assert q.rollback_spiked_groups(job, skip_steps=200) == [], (
-        "rewound forwards, into the weights that spiked"
-    )
-    assert job.group_resume == {}
-    # The budget is not spent on a rewind that could not help.
-    assert job.group_rollbacks == {}
+    [done] = q.rollback_spiked_groups(job, skip_steps=200)
+    assert done["rewound_to"] == 50
+
+
+def test_a_rollback_serves_the_weights_it_rewound_to(tmp_path):
+    """The rollback used to record a step and freeze nothing, so a rewound stage
+    fetched whatever the resume point already was - here, nothing: a 409, and
+    the worker started from fresh weights while reporting step 50."""
+    from daemon.store.sqlite import Store
+
+    q = JobQueue(pool(), Store(str(tmp_path / "o.db")))
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    _, peers = _group(job, node)
+    for step, fill in ((50, 1), (119, 2)):
+        for peer in peers:
+            q.record_adapter(job, peer, _blob(job, fill, peer), rank=8, alpha=16,
+                             targets="q", step=step, at=300.0)
+    _spike(q, job, node, 101)
+    q.rollback_spiked_groups(job)
+
+    blob, step = q.resume_checkpoint(job, at_most=50)
+    assert step == 50
+    assert bytes([1]) * 16 in blob
+    assert bytes([2]) * 16 not in blob, "served the weights from after the spike"
+
+
+def test_nothing_newer_than_the_resume_step_is_served(tmp_path):
+    from daemon.models.adapter import AdapterError
+    from daemon.store.sqlite import Store
+
+    q = JobQueue(pool(), Store(str(tmp_path / "o.db")))
+    job = _job(q)
+    q.store.put_resume(job.job_id, b"weights", 119, 300.0)
+    q.store.put_resume(job.job_id, b"moments", 119, 300.0, kind="optimizer")
+    assert q.resume_checkpoint(job) == (b"weights", 119)          # an older worker
+    assert q.resume_checkpoint(job, at_most=119) == (b"weights", 119)
+    import pytest
+
+    with pytest.raises(AdapterError):
+        q.resume_checkpoint(job, at_most=50)
+    # Moments only from exactly the step the weights are from.
+    with pytest.raises(AdapterError):
+        q.resume_checkpoint(job, "optimizer", at_most=120)
+
+
+def test_a_stage_keeps_two_checkpoints_and_deletes_the_third(tmp_path):
+    """Two is the whole disk cost: the file that falls off is removed."""
+    from daemon.store.sqlite import Store
+
+    store = Store(str(tmp_path / "o.db"))
+    files = []
+    for step in (20, 40, 60):
+        f = tmp_path / f"adapter-n-{step}.safetensors"
+        f.write_bytes(b"x")
+        files.append(f)
+        store.put_adapter("j", "n", tensors=1, rank=8, alpha=16, targets="q", at=0.0,
+                          step=step, path=str(f), size=1)
+    assert [int(r["step"]) for r in store.adapter_history("j")["n"]] == [60, 40]
+    assert [f.exists() for f in files] == [False, True, True]
+
+
+def test_a_rewound_stage_overwrites_the_future_it_abandoned(tmp_path):
+    """After rewinding to 40 the stage trains again and checkpoints at 60. The
+    old 60 and 80 are the weights that spiked; neither may stay as history."""
+    from daemon.store.sqlite import Store
+
+    store = Store(str(tmp_path / "o.db"))
+    paths = {}
+    for step in (40, 60, 80, 60):
+        f = tmp_path / f"adapter-n-{step}-{len(paths)}.safetensors"
+        f.write_bytes(b"x")
+        paths[len(paths)] = f
+        store.put_adapter("j", "n", tensors=1, rank=8, alpha=16, targets="q", at=0.0,
+                          step=step, path=str(f), size=1)
+    assert [int(r["step"]) for r in store.adapter_history("j")["n"]] == [60]
+    assert not paths[2].exists() and not paths[1].exists()
+    assert paths[3].exists()
 
 
 def test_a_spike_before_every_checkpoint_is_refused_rather_than_rewound_forwards(tmp_path):

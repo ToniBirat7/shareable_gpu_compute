@@ -1355,7 +1355,10 @@ async def upload_adapter(
     # Streamed straight to disk. A full-weight shard is hundreds of megabytes and
     # three groups upload at once, so buffering it here was the orchestrator's
     # memory ceiling on a machine with 7 GB of RAM.
-    dest = _shard_dir(job_id) / f"{kind}-{node_id}.safetensors"
+    # Named by step, so the previous checkpoint survives the next one: the
+    # store keeps it as `<kind>-prev` for a rollback, and deletes the one
+    # before it (`Store._rotate`).
+    dest = _shard_dir(job_id) / f"{kind}-{node_id}-{step}.safetensors"
     try:
         size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
@@ -1608,6 +1611,7 @@ def _sync_pending(job: Job, job_id: str, outer_step: int) -> Response:
 def download_resume(
     job_id: str, request: Request,
     kind: Literal["adapter", "optimizer"] = "adapter",
+    step: int | None = None,
 ) -> Response:
     # Any enrolled worker, not a named one: a re-plan can hand this job's stages
     # to any machine in the pool, and the one that needs the checkpoint is
@@ -1626,7 +1630,10 @@ def download_resume(
     # Streamed from disk when it is there. A full-weight resume file is the
     # whole model, and `Response(content=...)` holds all of it while the socket
     # drains - on an orchestrator that has already merged it once.
-    on_disk = _jobs.resume_checkpoint_path(job, kind)
+    # `step` is where the asking worker resumes (its assignment's
+    # `resume_step`): nothing newer is served, because after a rollback newer is
+    # the weights that spiked. An older worker does not send it.
+    on_disk = _jobs.resume_checkpoint_path(job, kind, step)
     if on_disk is not None and on_disk[0].exists():
         return FileResponse(
             on_disk[0],
@@ -1638,7 +1645,7 @@ def download_resume(
             },
         )
     try:
-        blob, step = _jobs.resume_checkpoint(job, kind)
+        blob, at = _jobs.resume_checkpoint(job, kind, step)
     except AdapterError as exc:
         # 404 for the optimiser rather than 409: its absence is ordinary - a job
         # checkpointed before moments were kept, or a stage that crashed between
@@ -1651,7 +1658,7 @@ def download_resume(
         media_type="application/octet-stream",
         headers={
             "content-disposition": f'attachment; filename="resume.{kind}.safetensors"',
-            "x-dscp-step": str(step),
+            "x-dscp-step": str(at),
         },
     )
 

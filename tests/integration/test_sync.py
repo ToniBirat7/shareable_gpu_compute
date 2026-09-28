@@ -819,3 +819,57 @@ async def test_the_default_is_still_plain_averaging(client, tmp_path):
     job = await planned_job(client, tmp_path)
     live = get_queue().get(job["job_id"])
     assert live is not None and live.outer_momentum == 0.0
+
+
+async def test_a_rolled_back_stage_is_served_the_weights_from_before_the_spike(client, tmp_path):
+    """End to end through the endpoints a worker uses (2026-09-28).
+
+    Two checkpoints uploaded as a stage uploads them, a spike between them, the
+    rollback, and then `/resume?step=` as the rewound worker asks. Before, the
+    step-20 upload was replaced by the step-40 one, the rollback froze nothing,
+    and this fetch was answered with a 409 - so the worker trained on from fresh
+    weights while reporting step 20.
+    """
+    import struct
+
+    from daemon.api.orchestrator import get_queue
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    gid, stages = next(iter(groups.items()))
+    q = get_queue()
+    live = q.get(job["job_id"])
+    assert live is not None
+    last = stages[-1][0]
+
+    async def checkpoint(step: int, value: float) -> None:
+        for node, layers in stages:
+            r = await client.post(
+                f"/api/v1/jobs/{job['job_id']}/adapter",
+                params={"node_id": node, "step": step},
+                content=weights(layers, value),
+            )
+            assert r.status_code == 200, r.text
+
+    for node, _ in stages:
+        q.record_progress(live, node, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 20, "loss": 1.5},
+        ])
+    await checkpoint(20, 1.0)
+    # The spike is reported as it happens; the group trains on and checkpoints
+    # again before the orchestrator acts on it, which is the order that made
+    # the newest checkpoint land after the spike.
+    q.record_progress(live, last, [{
+        "event": "step", "step": 30, "loss": 99.0,
+        "spike": {"step": 30, "loss": 99.0, "ema": 1.5, "reason": "above threshold"},
+    }])
+    await checkpoint(40, 2.0)
+    [done] = q.rollback_spiked_groups(live)
+    assert done["group"] == gid and done["rewound_to"] == 20
+
+    got = await client.get(f"/api/v1/jobs/{job['job_id']}/resume", params={"step": 20})
+    assert got.status_code == 200, got.text
+    assert got.headers["x-dscp-step"] == "20"
+    assert struct.pack("<ff", 1.0, 1.0) in got.content
+    assert struct.pack("<ff", 2.0, 2.0) not in got.content, "served the weights that spiked"

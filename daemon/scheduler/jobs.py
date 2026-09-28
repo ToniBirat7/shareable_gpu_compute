@@ -31,7 +31,7 @@ import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from daemon.accounting.commit import (
     Commitment,
@@ -1462,6 +1462,16 @@ class JobQueue:
                 )
                 continue
 
+            # The weights at `checkpoint` have to be what a rewound stage is
+            # served; recording the step alone rewound nothing (2026-09-28).
+            if not self.freeze_for_rollback(job, group_id, checkpoint):
+                log.error(
+                    "loss spike: cannot serve the checkpoint before it",
+                    job_id=job.job_id, group=group_id, at_step=spikes[-1].step,
+                    checkpoint=checkpoint,
+                )
+                continue
+
             job.group_resume[group_id] = checkpoint
             job.group_spiked_at[group_id] = spikes[-1].step
             job.group_rollbacks[group_id] = seen + 1
@@ -1777,8 +1787,14 @@ class JobQueue:
         """
         if self.store is None:
             return -1
-        rows = self.store.adapter_meta(job.job_id)
-        have = {r["node_id"]: int(r["step"]) for r in rows}
+        # Each stage's current checkpoint and the one before it, newest first.
+        # The previous one is what makes `before` answerable at all: the newest
+        # is routinely after the spike a rollback is rewinding past.
+        have: dict[str, int] = {}
+        for n, rows in self.store.adapter_history(job.job_id).items():
+            usable = [int(r["step"]) for r in rows if before is None or int(r["step"]) <= before]
+            if usable:
+                have[n] = usable[0]
         if not job.progress.stages:
             return -1
         # Per group, and the best any *complete* group reached. Requiring every
@@ -1933,6 +1949,80 @@ class JobQueue:
         return step
 
     @guarded
+    def freeze_for_rollback(self, job: Job, group_id: int, step: int,
+                            at: float | None = None) -> bool:
+        """Make `/resume` serve the checkpoint a rollback chose. Returns whether it can.
+
+        Before this, a rollback recorded where to rewind to and froze nothing, so
+        a rewound stage fetched whatever the resume point already was - a frozen
+        file from some earlier recovery, the latest global weights, or a 409 and
+        a fresh start - and none of those is "the weights at `step`".
+
+        The checkpoint is either this group's shards (each stage's newest at or
+        before `step`, current or previous) or, on a job with outer sync, the
+        global weights of the boundary at `step`, which `/resume` already serves
+        and now caps at the step a worker asks for.
+        """
+        if self.store is None:
+            return False
+        nodes = self.groups(job).get(group_id) or []
+        history = self.store.adapter_history(job.job_id)
+        picked: dict[str, dict[str, Any]] = {}
+        for n in nodes:
+            rows = [r for r in history.get(n, []) if int(r["step"]) <= step]
+            if not rows:
+                break
+            picked[n] = rows[0]
+        if nodes and len(picked) == len(nodes) and min(
+            int(r["step"]) for r in picked.values()
+        ) == step:
+            when = at if at is not None else time.time()
+            if self._freeze_rows(job, picked, "adapter", step, when):
+                # Moments only from the same checkpoint as the weights, or none:
+                # a later stage's moments over earlier weights is not a resume.
+                moments = self.store.adapter_history(job.job_id, "optimizer")
+                same = {
+                    n: next((r for r in moments.get(n, [])
+                             if int(r["step"]) == int(picked[n]["step"])), None)
+                    for n in picked
+                }
+                if all(same.values()):
+                    self._freeze_rows(
+                        job, {n: r for n, r in same.items() if r is not None},
+                        "optimizer", step, when,
+                    )
+                return True
+        if job.sync_every > 0:
+            meta = self.store.sync_meta(job.job_id)
+            if meta is not None and int(meta["outer_step"]) * job.sync_every == step:
+                return True
+        return False
+
+    @guarded
+    def _freeze_rows(self, job: Job, rows: dict[str, dict[str, Any]], kind: str,
+                     step: int, when: float) -> bool:
+        """Merge the chosen shard rows into the job's resume file of `kind`."""
+        assert self.store is not None
+        name = "resume.safetensors" if kind == "adapter" else "resume.optim.safetensors"
+        try:
+            if all(r["path"] for r in rows.values()):
+                out = self.store.scratch(job.job_id, name)
+                if out is not None:
+                    merge_to({n: Path(r["path"]) for n, r in rows.items()}, out,
+                             job.profile.num_layers)
+                    self.store.put_resume(job.job_id, b"", step, when, kind=kind,
+                                          path=str(out))
+                    return True
+            blobs = {n: self.store.read_shard(r) for n, r in rows.items()}
+            blob, _ = merge(blobs, job.profile.num_layers)
+        except (AdapterError, MergeError, OSError) as exc:
+            log.warning("cannot freeze the rollback checkpoint", job_id=job.job_id,
+                        kind=kind, step=step, why=str(exc))
+            return False
+        self.store.put_resume(job.job_id, blob, step, when, kind=kind)
+        return True
+
+    @guarded
     def _freeze_streaming(self, job: Job, step: int, when: float) -> int | None:
         """Freeze the resume point from files, or None when that is not possible.
 
@@ -2029,7 +2119,7 @@ class JobQueue:
 
     @guarded
     def resume_checkpoint(
-        self, job: Job, kind: str = "adapter"
+        self, job: Job, kind: str = "adapter", at_most: int | None = None
     ) -> tuple[bytes, int]:
         """The frozen checkpoint this job resumes from.
 
@@ -2040,6 +2130,7 @@ class JobQueue:
         than a failure.
         """
         frozen = self.store.get_resume(job.job_id, kind) if self.store else None
+        frozen = _within(frozen, kind, at_most)
 
         # The global weights from the last outer sync, when they are newer
         # (#31, #32).
@@ -2062,7 +2153,7 @@ class JobQueue:
             meta = self.store.sync_meta(job.job_id)
             if meta is not None and int(meta["outer_step"]) > 0:
                 at = int(meta["outer_step"]) * job.sync_every
-                if frozen is None or at >= frozen[1]:
+                if (frozen is None or at >= frozen[1]) and (at_most is None or at <= at_most):
                     state = self.store.get_sync(job.job_id)
                     if state is not None:
                         return bytes(state["weights"]), at
@@ -2102,7 +2193,7 @@ class JobQueue:
 
     @guarded
     def resume_checkpoint_path(
-        self, job: Job, kind: str = "adapter"
+        self, job: Job, kind: str = "adapter", at_most: int | None = None
     ) -> tuple[Path, int] | None:
         """The same answer as `resume_checkpoint`, as a file, or None.
 
@@ -2114,13 +2205,13 @@ class JobQueue:
         """
         if self.store is None:
             return None
-        frozen = self.store.resume_path(job.job_id, kind)
+        frozen = _within(self.store.resume_path(job.job_id, kind), kind, at_most)
         if kind == "adapter" and job.sync_every > 0:
             paths = self.store.sync_paths(job.job_id)
             state = self.store.sync_meta(job.job_id) if paths else None
             if paths is not None and state is not None and int(state["outer_step"]) > 0:
                 at = int(state["outer_step"]) * job.sync_every
-                if frozen is None or at >= frozen[1]:
+                if (frozen is None or at >= frozen[1]) and (at_most is None or at <= at_most):
                     return paths[0], at
         return frozen
 
@@ -3892,3 +3983,23 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                 )
             )
     return out
+
+
+_Frozen = TypeVar("_Frozen", tuple[bytes, int], tuple[Path, int])
+
+
+def _within(frozen: _Frozen | None, kind: str, at_most: int | None) -> _Frozen | None:
+    """A frozen `(value, step)` if a worker resuming at `at_most` may have it.
+
+    Weights from after the resume step are the future a rollback is rewinding
+    past, so never. Moments must come from exactly that step, because a later
+    stage's moments over earlier weights are not a resume; absent, the worker
+    starts Adam at zero, which is what every resume did before moments were
+    kept. `None` asks nothing, as an older worker does.
+    """
+    if frozen is None or at_most is None:
+        return frozen
+    step = int(frozen[1])
+    if step > at_most or (kind == "optimizer" and step != at_most):
+        return None
+    return frozen
