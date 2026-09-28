@@ -1883,6 +1883,9 @@ fn launch_trainer(
     if a.boundary_codec != "none" {
         cmd.arg("--boundary-codec").arg(&a.boundary_codec);
     }
+    if a.inner_moments != "keep" {
+        cmd.arg("--inner-moments").arg(&a.inner_moments);
+    }
     if let Some(spec) = &a.dataset {
         // Only the first stage reads data - since D12's amendment the labels
         // travel forward with the activation - so only it fetches a corpus. The

@@ -1064,8 +1064,9 @@ The mean of the accepted updates since the group forked telescopes to `base - cu
 - **A stored rolling direction vector.** A float32 copy of the model, read and rewritten in full on every outer step, which undid the streaming that keeps 1-2B inside a 7 GB orchestrator.
 - **Falling back to the current weights when the base is missing.** That merges `current - late`, a different vector, silently.
 
-**Not measured yet.** The exponent, the bound and keeping the moments are reasoned, not measured.
-O4 is the moments experiment; the design's acceptance test (a group two steps late merged without raising held-out loss against a control) is the rest.
+**Keeping the moments is measured (O4, 2026-09-28):** held-out 6.313 kept against 6.538 reset every sync, twelve times the noise floor, at SmolLM2-135M and 500 steps.
+**Not measured yet:** the exponent and the bound; the design's acceptance test (a group two steps late merged without raising held-out loss against a control) is what measures them.
+It needs `max_missed_syncs` of at least 3: at the default 2, a group two steps late has already been dropped, so today only `s = 1` is reachable.
 **Known gap:** a group that misses a step has its lease released and re-issued (D25), so its late data is also trained by whoever takes those positions.
 
 ---

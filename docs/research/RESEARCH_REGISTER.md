@@ -230,8 +230,20 @@ the actual question.
 
 **The experiment.** Same harness as O3, varying only whether the moments are kept.
 
-**Built, not measured (2026-09-28, D33).** The trainer now keeps the moments across an ordinary outer sync and drops them when the download carries `x-dscp-reseed`.
-The experiment above is what says whether keeping them is better; until it runs, this is D27's reasoning only.
+### Answered 2026-09-28: keep them - by twelve times the noise floor
+
+| moments on an ordinary sync | held-out, group 0 | held-out, group 1 | mean | vs reset | outer steps | excused | restarts | wall |
+|---|---|---|---|---|---|---|---|---|
+| reset (before D33) | 6.5307 | 6.5460 | 6.5384 | - | 9 | none | 0 | 793 s |
+| **keep** (D33) | 6.3062 | 6.3203 | 6.3133 | **-0.225** | 9 | none | 0 | 728 s |
+
+O1's harness at `mu = 0`, varying only `inner_moments` (a job field for exactly this): SmolLM2-135M from random init, two groups on node-a's RTX 3060, `sync_every 50`, 500 steps, FineWeb-Edu.
+Raw record in [`o4-results.json`](o4-results.json).
+The gap is twelve times O1's 0.0186 noise floor, and every group that kept its moments beat every group that reset them.
+The reset arm reproduces O1's `mu = 0` run of 2026-09-09 (6.5172) to within the floor, so the harness did not drift between the two days.
+**Resetting on every sync was costing more than all of outer momentum's measured harm** (+0.091 at 0.9): Spike 4's reasoning - moments describe a trajectory that no longer exists - was wrong in this regime, where the synced weights are close to where each group already was.
+`keep` stays the default; re-seeding still resets.
+Measured on one model size and one run length; a larger model or `sync_every` is where it could still differ.
 
 ### O5. What is a device fingerprint made of, in practice?
 

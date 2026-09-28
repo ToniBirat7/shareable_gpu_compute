@@ -302,6 +302,10 @@ class SubmitBody(BaseModel):
     # project's models before it was offered. Inference ignores it: a generated
     # answer is exact, which is what makes it checkable.
     boundary_codec: Literal["none", "int8"] = "none"
+    # O4. Whether a stage keeps Adam's moments across an ordinary outer sync
+    # (D33's default) or drops them every time, as it did before. Re-seeding
+    # drops them either way. A knob because O4 cannot run against a constant.
+    inner_moments: Literal["keep", "reset"] = "keep"
     # D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
     # the stage's own blocks and the artefact is the weights themselves.
     mode: Literal["lora", "pretrain", "generate"] = "lora"
@@ -670,6 +674,7 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "recompute": a.recompute,
         "loss_chunk": a.loss_chunk,
         "boundary_codec": a.boundary_codec,
+        "inner_moments": a.inner_moments,
         # DiLoCo's outer sync interval (#31). It was on the Assignment and on
         # the worker's own struct and on the trainer's command line, and never
         # here - so every worker read the serde default of 0, never passed
@@ -868,6 +873,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "recompute": job.recompute,
         "loss_chunk": job.loss_chunk,
         "boundary_codec": job.boundary_codec,
+        "inner_moments": job.inner_moments,
         # D21's workload, and the precision it was planned at. Visible for the
         # reason `dataset_privacy` is: a submitter who asked to pre-train from
         # scratch and sees `mode: lora` is looking at a bug, and that bug existed
@@ -1010,6 +1016,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         recompute=body.recompute,
         loss_chunk=body.loss_chunk,
         boundary_codec=body.boundary_codec,
+        inner_moments=body.inner_moments,
         model_config=json.dumps(body.config),
         mode=body.mode,
         init=body.init,

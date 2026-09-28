@@ -1882,14 +1882,14 @@ def outer_sync(
 
     loaded = load_weights(model, theirs) if pretrain else load_adapter(model, theirs)
 
-    # O4: Inner AdamW moments must NOT be cleared on standard or damped outer syncs
-    # (which discards H steps of momentum history). Moments are zeroed ONLY upon
-    # re-seeding (when weights jump to a trajectory the group did not produce).
+    # Adam's moments are kept across an ordinary outer sync and dropped on a
+    # re-seed (D27, D33): zeroing them every sync discards what took
+    # `sync_every` steps to build. `--inner-moments reset` is the old behaviour,
+    # kept as O4's control arm - O4 is what measures which is better.
     reseed_path = theirs.with_name(f"{theirs.stem}.reseed")
     reseed = reseed_path.exists()
-    if reseed_path.exists():
-        with contextlib.suppress(OSError):
-            reseed_path.unlink()
+    with contextlib.suppress(OSError):
+        reseed_path.unlink()
 
     lease_path = theirs.with_name(f"{theirs.stem}.lease.json")
     lease_data = None
@@ -1902,11 +1902,10 @@ def outer_sync(
         except Exception as exc:  # noqa: BLE001
             note(f"  outer sync {outer_step}: failed to parse companion lease: {exc}")
 
-    if reseed:
+    if reseed or getattr(args, "inner_moments", "keep") == "reset":
         opt.state.clear()
-        note(f"  outer sync {outer_step}: re-seeded; inner optimizer moments cleared (O4)")
-    else:
-        note(f"  outer sync {outer_step}: continuous trajectory; inner optimizer moments preserved (O4)")
+        if reseed:
+            note(f"  outer sync {outer_step}: re-seeded; Adam's moments dropped")
 
     emit(event="synced", job_id=args.job_id, stage=args.stage_idx,
          outer_step=outer_step, tensors=loaded)
@@ -2736,8 +2735,12 @@ def main() -> int:
     ap.add_argument("--boundary-codec", default="none", choices=codec.CODECS,
                     help="what this stage sends across a training boundary: the "
                          "activation forward and its gradient back. `int8` is one "
-                         "byte per value and a scale per token (D32). A receiving "
+                         "byte per value and a scale per 32 values (D32). A receiving "
                          "stage decodes whatever arrives, so only senders read this.")
+    ap.add_argument("--inner-moments", default="keep", choices=("keep", "reset"),
+                    help="keep Adam's moments across an ordinary outer sync (D33), "
+                         "or reset them on every one (O4's control). A re-seed "
+                         "resets them either way.")
     ap.add_argument("--recompute", default="none", choices=("none", "mlp", "block"),
                     help="what to recompute in backward instead of storing. `block` is "
                          "the whole decoder layer - about a thirtieth of the activation "

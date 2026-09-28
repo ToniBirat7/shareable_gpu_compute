@@ -14,6 +14,14 @@ and momentum accumulates disagreement - is an explanation, not a measurement.
 This runs the same comparison on a language model on real text, which is the
 regime DiLoCo was published for.
 
+**It also runs O4** - whether a stage keeps Adam's moments across an ordinary
+outer sync - because O4 is the same harness varying one other knob:
+
+    uv run scripts/ops/o1_momentum.py --mu 0 --inner-moments keep reset \
+        --out docs/research/o4-results.json
+
+A record without `inner_moments` is `reset`: before D33 every sync dropped them.
+
 **It gates Sprint H.** The staleness rule the external review proposed scores a
 late contribution by its cosine similarity to the outer momentum vector, and at
 `mu = 0` that vector is identically zero: the score is `0/0`. Building the
@@ -96,14 +104,21 @@ def held_out(job: dict) -> dict[str, float]:
     return out
 
 
-def run_one(base: str, submit: dict, mu: float, poll: float, patience: float) -> dict:
-    body = {**submit, "outer_momentum": mu}
+def arm(r: dict) -> tuple[float, str]:
+    """What a run varied: its outer momentum and its inner-moment policy."""
+    return float(r.get("mu", 0)), str(r.get("inner_moments", "reset"))
+
+
+def run_one(
+    base: str, submit: dict, mu: float, moments: str, poll: float, patience: float,
+) -> dict:
+    body = {**submit, "outer_momentum": mu, "inner_moments": moments}
     job = api(base, "/jobs", body)
     job_id = job["job_id"]
-    print(f"  mu={mu}: {job_id} {job['state']} - {job.get('reason', '')}")
+    print(f"  mu={mu} moments={moments}: {job_id} {job['state']} - {job.get('reason', '')}")
     if job["state"] in ("rejected", "failed"):
-        return {"mu": mu, "job_id": job_id, "state": job["state"],
-                "reason": job.get("reason", ""), "held_out": {}}
+        return {"mu": mu, "inner_moments": moments, "job_id": job_id,
+                "state": job["state"], "reason": job.get("reason", ""), "held_out": {}}
 
     started = time.time()
     last = ""
@@ -128,7 +143,7 @@ def run_one(base: str, submit: dict, mu: float, poll: float, patience: float) ->
 
     sync = job.get("sync") or {}
     return {
-        "mu": mu, "job_id": job_id, "state": job["state"],
+        "mu": mu, "inner_moments": moments, "job_id": job_id, "state": job["state"],
         "reason": job.get("reason", ""), "held_out": held_out(job),
         "wall_s": round(time.time() - started, 1),
         # **Whether this run is comparable, recorded beside its number.** The
@@ -173,6 +188,8 @@ def main() -> int:
     ap.add_argument("--model", default="SmolLM2-135M")
     ap.add_argument("--config", default=str(REPO / "tests/fixtures/configs/smollm2-135m.json"))
     ap.add_argument("--mu", type=float, nargs="+", default=[0.0, 0.5, 0.9])
+    ap.add_argument("--inner-moments", nargs="+", default=["keep"],
+                    choices=("keep", "reset"), help="O4's arms")
     ap.add_argument("--steps", type=int, default=500)
     ap.add_argument("--sync-every", type=int, default=50)
     ap.add_argument("--eval-every", type=int, default=50)
@@ -233,7 +250,8 @@ def main() -> int:
 
     print(f"O1: outer momentum on {args.model}, {args.steps} steps, "
           f"sync every {args.sync_every}")
-    print(f"    {len(args.mu)} runs at mu = {args.mu}, one at a time\n")
+    arms = [(mu, m) for mu in args.mu for m in args.inner_moments]
+    print(f"    {len(arms)} runs at (mu, inner moments) = {arms}, one at a time\n")
 
     # **Merged with what is already there, not replaced.** The three momenta take
     # an hour and a half and a day rarely has one uninterrupted; resuming with
@@ -247,16 +265,16 @@ def main() -> int:
             prior = json.loads(out_path.read_text())
         except (OSError, ValueError):
             prior = []
-        asked = {float(m) for m in args.mu}
-        kept = [r for r in prior if float(r.get("mu", -1)) not in asked]
+        kept = [r for r in prior if arm(r) not in set(arms)]
         if kept:
-            print(f"    keeping {len(kept)} earlier run(s) at mu = "
-                  f"{[r['mu'] for r in kept]}\n")
+            print(f"    keeping {len(kept)} earlier run(s) at "
+                  f"{[arm(r) for r in kept]}\n")
 
     results = []
     shard_dir = Path(args.shards) if args.shards else None
-    for mu in args.mu:
-        results.append(run_one(args.orchestrator, submit, mu, args.poll, args.patience))
+    for mu, moments in arms:
+        results.append(run_one(args.orchestrator, submit, mu, moments,
+                               args.poll, args.patience))
         print(f"    -> {results[-1]['held_out'] or 'no held-out loss recorded'}")
         if results[-1]["excused_groups"] or results[-1]["group_restarts"]:
             print(f"    NOT COMPARABLE: excused {results[-1]['excused_groups']}, "
@@ -265,7 +283,7 @@ def main() -> int:
         # half hours, and the first attempt lost all of it to a defect found in
         # the last twenty minutes.
         out_path.write_text(json.dumps(
-            sorted(kept + results, key=lambda r: float(r.get("mu", 0))), indent=1
+            sorted(kept + results, key=arm), indent=1
         ))
         if shard_dir and not args.keep_shards:
             freed = clear_shards(shard_dir, results[-1]["job_id"])
@@ -273,10 +291,10 @@ def main() -> int:
                   f"; {shutil.disk_usage(shard_dir).free / 1e9:.1f} GB left")
         print()
 
-    print("\n  mu     state      held-out loss per group")
-    for r in sorted(kept + results, key=lambda r: float(r.get("mu", 0))):
+    print("\n  mu     moments  state      held-out loss per group")
+    for r in sorted(kept + results, key=arm):
         losses = ", ".join(f"g{g}={v:.4f}" for g, v in sorted(r["held_out"].items()))
-        print(f"  {r['mu']:<5}  {r['state']:<9}  {losses or '-'}")
+        print(f"  {r['mu']:<5}  {arm(r)[1]:<7}  {r['state']:<9}  {losses or '-'}")
 
     print(f"\n  written to {args.out}")
     return 0

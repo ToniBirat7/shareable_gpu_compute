@@ -226,6 +226,10 @@ pub struct Assignment {
     /// sending stage acts on it; a receiver decodes whatever arrives.
     #[serde(default = "default_boundary_codec")]
     pub boundary_codec: String,
+    /// O4: `keep` Adam's moments across an ordinary outer sync (D33), or
+    /// `reset` them every time. Re-seeding resets them either way.
+    #[serde(default = "default_inner_moments")]
+    pub inner_moments: String,
     /// DiLoCo outer sync interval (#31). 0 is off, and one group has nothing to
     /// average against. From the job for the same reason `eval_every` is: every
     /// stage of every group has to stop on the same step, and the ones that did
@@ -344,6 +348,10 @@ fn default_recompute() -> String {
 
 fn default_boundary_codec() -> String {
     "none".to_string()
+}
+
+fn default_inner_moments() -> String {
+    "keep".to_string()
 }
 
 fn default_mode() -> String {

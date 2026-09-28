@@ -25,7 +25,8 @@ Linux only so far; Windows and macOS are O13.
 **2026-09-28, node-a and node-c (node-b unavailable):** O1 answered (outer momentum hurts: 6.517 / 6.557 / 6.608 at mu 0 / 0.5 / 0.9, so `mu = 0` stays and Sprint H is unblocked); O14's LoRA half answered after finding that per-token int8 cost a pretrained model +0.028 (the codec now scales per 32 values, and LoRA on SmolLM2-1.7B at nf4 is inside its noise floor); and a loss-spike rollback now restores the checkpoint it chose, which it never did (stages keep their previous checkpoint; `reference/INCIDENTS.md`).
 **Later 2026-09-28, Sprint H (D33):** a group that misses an outer step is folded into the next close at `w(s)/G`, refused past 4 steps or when it points against where the others went, and the trainer keeps Adam's moments unless re-seeded.
 A first version from another agent applied the delta on arrival and was rewritten after four defects reproduced (`reference/INCIDENTS.md`).
-**Deploy is pending the user**: that first version was deployed to node-a and node-c; the rewrite is not. `./scripts/ops/deploy.sh node-a node-c` updates both.
+**O4 answered the same day:** keeping Adam's moments across a sync beat resetting them, 6.313 against 6.538 held-out, twelve times the noise floor.
+**Deploy is pending the user**: the D33 rewrite (0bb5113) is deployed on node-a and node-c, but the `inner_moments` job field after it changed the worker binary and the trainer. `./scripts/ops/deploy.sh node-a node-c` updates both.
 
 **State at close of 2026-09-24**: everything committed and pushed, no DSCP process running and the GPU free on node-a, run scratch removed (summaries kept in `$DATA/dscp/tmp/netns-*-results/`, bench results in `$DATA/dscp/bench/boundary/`).
 The cargo debug tree was removed again (3.9 GB), so the first debug `cargo test`, `netns_pair.py` or `tauri dev` rebuilds for a few minutes; the release tree is kept.
@@ -50,7 +51,7 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 The plan for the next session:
 
 1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`), so the installed pool runs the D33 rewrite.
-2. **Measure Sprint H**: O4 (moments kept against dropped, same seed, the O1 harness on node-a), then a group two steps late against a control run.
+2. **Accept Sprint H**: a group two steps late against a control run (`max_missed_syncs >= 3`, or it is dropped before it can be late by two). O4 is answered: keeping the moments won by 0.225 held-out.
 3. **Compress the outer step's shards** (`research/WIRED_LINKS.md` §11.1, lever 2): int8 deltas against the last global weights, in blocks for the same outlier reason as D32; 2-4x fewer bytes through the orchestrator's port. Measure with the O1 harness, which is now a known-good same-seed comparison.
 4. **Show "big" on the pool that exists**: QLoRA on a 7-14B base split across node-a (6 GB) and node-c (12 GB), and split inference of the same model. Needs node-c to reach node-a's data port, which node-a's firewall has blocked before: check first.
 5. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.

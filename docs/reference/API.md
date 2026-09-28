@@ -457,6 +457,18 @@ The job, its assignment and its row all carry the field, the dashboard shows "Be
 Measured before it was offered: held-out loss within the noise floor of a plain run for pre-training from scratch and for LoRA on a 1.7B nf4 base, at 4 and 6 stages (`DECISIONS.md` D32, `scripts/ops/bench_boundary.py`).
 Off by default until a timed two-laptop Wi-Fi run agrees.
 
+## Late groups and Adam's moments (D33, O4)
+
+    POST /api/v1/jobs  {"inner_moments": "keep" | "reset", ...}
+
+`keep` (the default) carries each stage's Adam moments across an ordinary outer sync; `reset` drops them on every sync, which is what every job did before D33 and is O4's control arm.
+A re-seed drops them either way: `GET .../sync/{step}` then answers with `x-dscp-reseed: 1`.
+
+A stage uploading for an outer step that already closed without its group gets `{"accepted": true, "late": true, "staleness": s, "closed": false}`, and its upload is folded into the next close at `w(s)/G`.
+Past 4 steps, or when the weights it started from are no longer kept, it gets `{"accepted": false, "reseed": true, "reason": ...}`.
+The close that merges or refuses it reports `late_merged` and `late_refused`.
+A stage that was merely slow, while its group made the step, still gets `"reason": "already closed"`.
+
 ## The artefact's config
 
 `GET /api/v1/jobs/{id}/adapter/config` serves what loads beside the artefact: `adapter_config.json` in PEFT's schema for a LoRA job, and for a `pretrain` job the model's own `config.json` as it was submitted, with `torch_dtype` set to the precision the job trained in.

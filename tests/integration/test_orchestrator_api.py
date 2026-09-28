@@ -646,6 +646,26 @@ async def test_a_boundary_codec_reaches_the_worker_and_the_job_says_it(client):
     assert refused.status_code == 422
 
 
+async def test_the_inner_moment_policy_reaches_the_worker_and_the_job_says_it(client):
+    """O4's arm, across the same five boundaries as `boundary_codec`."""
+    ids = [f"im{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    body = (await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "inner_moments": "reset",
+    })).json()
+    assert body["inner_moments"] == "reset", body
+    a = (await client.get("/api/v1/workers/im0/assignment")).json()
+    assert a["inner_moments"] == "reset"
+    refused = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "inner_moments": "sometimes",
+    })
+    assert refused.status_code == 422
+
+
 async def test_a_pretraining_job_serves_the_models_own_config_beside_its_weights(client):
     """Its artefact is the whole model. A PEFT adapter config does not describe
     it, and weights with no config load nowhere (found 2026-09-24)."""
@@ -684,6 +704,7 @@ async def test_an_ordinary_job_still_says_it_adapts_a_frozen_base(client):
     assert a["mode"] == "lora" and a["init"] == "pretrained"
     assert a["optimizer"] == "adamw"
     assert a["boundary_codec"] == "none"
+    assert a["inner_moments"] == "keep"
 
 
 # ───────────────────── assignments (what a worker polls) ─────────────────────

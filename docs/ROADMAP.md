@@ -612,8 +612,10 @@ it would.
       raced the close (`reference/INCIDENTS.md`).
 - [x] Inner-moment policy on re-seed (O4), scoped to re-seeding and never to an ordinary sync.
       Built: the trainer keeps Adam's moments unless the download says `x-dscp-reseed`.
-- [ ] **Measure it**: O4 (moments kept against dropped, same seed), and the phase's acceptance - a
-      group two steps late merged without raising held-out loss against a control run.
+- [x] **O4** (2026-09-28): keeping Adam's moments across a sync beat resetting them by 0.225
+      held-out, twelve times the noise floor (`research/RESEARCH_REGISTER.md`).
+- [ ] **The phase's acceptance**: a group two steps late merged without raising held-out loss
+      against a control run. Needs `max_missed_syncs >= 3`, or the group is dropped first.
 
 ---
 

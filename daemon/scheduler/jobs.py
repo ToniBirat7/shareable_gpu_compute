@@ -246,6 +246,9 @@ class Job:
     # the job because it changes the arithmetic, and a run should say how it
     # was trained; the receiving stage needs no setting.
     boundary_codec: str = "none"
+    # O4: `keep` Adam's moments across an ordinary outer sync (D33), or `reset`
+    # them on every one. Reaches the trainer; re-seeding resets either way.
+    inner_moments: str = "keep"
     # The model's config as submitted, JSON. A pre-training job's artefact is
     # the whole model, and weights without the config that says what they are
     # load nowhere; this is the `config.json` served beside them.
@@ -509,6 +512,7 @@ class JobQueue:
                 recompute=row["recompute"],
                 loss_chunk=row["loss_chunk"],
                 boundary_codec=str(row.get("boundary_codec") or "none"),
+                inner_moments=str(row.get("inner_moments") or "keep"),
                 model_config=str(row.get("model_config") or ""),
                 # `.get` for the reason spelled out below: the defaults are what
                 # a job written before D21 ran as, so an older row restores to
@@ -651,6 +655,7 @@ class JobQueue:
         recompute: str = "none",
         loss_chunk: int = 0,
         boundary_codec: str = "none",
+        inner_moments: str = "keep",
         model_config: str = "",
         mode: str = "lora",
         init: str = "pretrained",
@@ -683,6 +688,7 @@ class JobQueue:
             recompute=recompute or ("block" if gradient_checkpointing else "none"),
             loss_chunk=loss_chunk,
             boundary_codec=boundary_codec,
+            inner_moments=inner_moments,
             model_config=model_config,
             mode=mode,
             init=init,
@@ -3703,6 +3709,7 @@ class Assignment:
     recompute: str = "none"
     loss_chunk: int = 0
     boundary_codec: str = "none"
+    inner_moments: str = "keep"
     # D21. From the job, never per machine: two stages in different modes write
     # incompatible shards, and the one that adapted a frozen base has no weights
     # to contribute to the merge at all.
@@ -4146,6 +4153,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     recompute=job.recompute,
                     loss_chunk=job.loss_chunk,
                     boundary_codec=job.boundary_codec,
+                    inner_moments=job.inner_moments,
                     mode=job.mode,
                     init=job.init,
                     optimizer=job.optimizer,
