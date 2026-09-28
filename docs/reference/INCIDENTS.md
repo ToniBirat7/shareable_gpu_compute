@@ -506,6 +506,14 @@ Asked for QLoRA on Qwen2.5-14B at nf4 across node-c (12 GB) and node-a (6 GB), `
 With both, 7B, 8B and 14B all plan across the two cards at seq 512 and 1024 (14B: node-c 0-37 at 8.4 GB, node-a 37-48 at 3.8 GB).
 Still true and not changed: a model node-c could hold alone is split anyway, because P=1 tries a group per machine and node-a cannot hold one; the warning then blames "no shallower arrangement".
 
+## QLoRA could not be split, and streamed stages rounded RoPE (2026-09-28)
+
+Found preparing the 7B split on node-a and node-c.
+- **nf4 never streamed.** `load_stage` sent quantised dtypes to `from_pretrained`, which quantises the whole model onto the card before a stage can drop a layer. Every machine needed every shard, and a 6 GB card could not hold the tail of a 7B at nf4: D21's QLoRA-at-7-40B case was unreachable. nf4 now goes through the streaming loader: owned linears become `Linear4bit` on meta and are quantised as they stream, with transformers' own `Params4bit(value, **old.__dict__)` step, so the result is `from_pretrained`'s model to the bit - state dict, quantisation statistics and logits (SmolLM2-360M, and a GPU-only test).
+- **Streamed stages cast RoPE's buffers.** The streaming loader cast every floating buffer to the run's dtype, and `from_pretrained` keeps `inv_freq` in float32 at any dtype. At bfloat16 SmolLM2-360M's logits moved by up to 0.46 against the model's own forward, on every streamed run since the loader existed. Buffers are now moved, not cast.
+
+The GPU test skips in the test images (no CUDA, no bitsandbytes). On node-a: a scratch `uv venv --system-site-packages` over the runtime's python, `uv pip install pytest`, then `pytest tests/unit/test_trainer.py -k nf4_stage`.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

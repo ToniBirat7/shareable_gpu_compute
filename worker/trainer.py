@@ -695,13 +695,17 @@ def _unused_embedding_keys(model: Any, *, need_embed: bool, need_head: bool) -> 
 
 def _stream_weights(
     model: Any, model_dir: Path, device: torch.device, dtype: torch.dtype,
-    skip: set[str],
+    skip: set[str], quantised: dict[str, Any] | None = None,
 ) -> set[str]:
     """Read only the tensors this stage still owns, one at a time, from mmap to device.
 
     Returns the keys that were wanted but absent from the checkpoint. Peak host
     memory is one tensor, not one model: the reason a 12 GB card behind 7 GB of
     system RAM can hold a stage at all.
+
+    `quantised` maps a weight's key to the bitsandbytes `Linear4bit` it belongs
+    to; that weight is quantised on its way to the device, exactly as
+    `from_pretrained` does it, and everything else is cast to `dtype`.
     """
     from safetensors import safe_open
 
@@ -732,7 +736,19 @@ def _stream_weights(
                     # A layer this stage does not own. Never read, so a stage
                     # pays for its own share of the checkpoint and no more.
                     continue
-                _set_tensor(model, key, f.get_tensor(key).to(device=device, dtype=dtype))
+                if quantised and key in quantised:
+                    import bitsandbytes as bnb
+
+                    # transformers' own step (`Bnb4bitQuantize.convert`): the
+                    # checkpoint's tensor on the device, wrapped with the meta
+                    # parameter's settings, quantised by the move.
+                    old = quantised[key].weight
+                    value = f.get_tensor(key).to(device)
+                    quantised[key].weight = bnb.nn.Params4bit(
+                        value, requires_grad=False, **old.__dict__
+                    ).to(device)
+                else:
+                    _set_tensor(model, key, f.get_tensor(key).to(device=device, dtype=dtype))
                 seen.add(key)
     return wanted - seen
 
@@ -741,6 +757,12 @@ def _load_stage_streaming(
     model_dir: Path, device: torch.device, start: int, end: int, dtype: str
 ) -> tuple[Any, Any, int] | None:
     """Build on meta, drop unowned layers there, then materialise what is left.
+
+    For nf4 too: the owned linears become bitsandbytes `Linear4bit` on meta and
+    are quantised as they stream in. `from_pretrained` quantises the *whole*
+    model onto the card before a stage can drop anything, so every machine
+    needed every shard and a 6 GB card could not hold the tail of a 7B - which
+    is D21's QLoRA-at-7-40B case, and was unreachable.
 
     `from_pretrained` builds the whole model in host memory and only then can it
     be sliced, so host RAM, not VRAM, sets the ceiling. Node C is the proof: a
@@ -758,7 +780,10 @@ def _load_stage_streaming(
     ).exists():
         return None  # a .bin checkpoint; let from_pretrained deal with it
 
-    torch_dtype = TORCH_DTYPES[dtype]
+    nf4 = dtype in ("nf4", "4bit")
+    if nf4 and device.type != "cuda":
+        return None  # bitsandbytes quantises on the GPU
+    torch_dtype = torch.bfloat16 if nf4 else TORCH_DTYPES[dtype]
     cfg = AutoConfig.from_pretrained(model_dir)
     cfg._attn_implementation = ATTENTION_IMPL
     with init_empty_weights():
@@ -779,7 +804,23 @@ def _load_stage_streaming(
     need_head = end == total
     need_embed = start == 0 or (tied and need_head)
     skip = _unused_embedding_keys(model, need_embed=need_embed, need_head=need_head)
-    missing = _stream_weights(model, model_dir, device, torch_dtype, skip)
+    quantised: dict[str, Any] | None = None
+    if nf4:
+        import bitsandbytes as bnb
+        from transformers import BitsAndBytesConfig
+        from transformers.integrations.bitsandbytes import replace_with_bnb_linear
+
+        # The configuration `load_stage` hands `from_pretrained`, and the head
+        # left unquantised as `from_pretrained` leaves it.
+        replace_with_bnb_linear(model, modules_to_not_convert=["lm_head"], quantization_config=BitsAndBytesConfig(
+            load_in_4bit=True, bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True,
+        ))
+        quantised = {
+            f"{name}.weight": m for name, m in model.named_modules()
+            if isinstance(m, bnb.nn.Linear4bit)
+        }
+    missing = _stream_weights(model, model_dir, device, torch_dtype, skip, quantised)
     if missing:
         # A tied head is absent from the checkpoint by design, not by damage.
         untied = {k for k in missing if not (tied and k.endswith("lm_head.weight"))}
@@ -792,14 +833,15 @@ def _load_stage_streaming(
             model.tie_weights()
 
     # Buffers built in __init__ (rotary inv_freq and friends) were never on meta
-    # and so were never streamed. from_pretrained would have moved and cast them.
+    # and so were never streamed. Moved, and **not cast**: `from_pretrained`
+    # keeps them in float32 at any dtype, and casting RoPE's frequencies to
+    # bfloat16 moved SmolLM2-360M's logits by up to 0.46 against it.
     for name, buf in list(model.named_buffers()):
-        if buf.device != device or (buf.is_floating_point() and buf.dtype != torch_dtype):
-            _set_tensor(
-                model, name,
-                buf.to(device=device, dtype=torch_dtype if buf.is_floating_point() else buf.dtype),
-            )
+        if buf.device != device:
+            _set_tensor(model, name, buf.to(device=device))
 
+    if nf4:
+        model.is_loaded_in_4bit = True
     model.eval()
     for p in model.parameters():
         p.requires_grad_(False)
@@ -857,7 +899,7 @@ def load_stage(
     # The streaming loader exists to read a checkpoint one tensor at a time.
     # There is no checkpoint to read from scratch, and letting it run would load
     # the trained weights this run is meant not to have.
-    if dtype in TORCH_DTYPES and init != "random":
+    if (dtype in TORCH_DTYPES or dtype in ("nf4", "4bit")) and init != "random":
         streamed = _load_stage_streaming(model_dir, device, start, end, dtype)
         if streamed is not None:
             return streamed

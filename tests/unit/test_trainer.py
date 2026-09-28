@@ -2160,3 +2160,73 @@ def test_both_ends_of_an_int8_sync_agree_on_every_byte(tmp_path):
     for k in x:
         read = torch.from_numpy(diloco._read_chunk(idx[k], 0, idx[k].count).copy())
         assert torch.equal(read.reshape(x[k].shape).to(torch.bfloat16), ref[k]), k
+
+
+def test_a_streamed_stage_computes_what_from_pretrained_does(tmp_path):
+    """RoPE's buffers stay float32. The streamed loader used to cast them to the
+    run's dtype, which `from_pretrained` never does: SmolLM2-360M's logits moved
+    by up to 0.46 at bfloat16, on every streamed run since the loader existed."""
+    import json
+
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg = AutoConfig.for_model(
+        "llama", vocab_size=128, hidden_size=64, intermediate_size=128,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+        max_position_embeddings=256,
+    )
+    torch.manual_seed(0)
+    out = tmp_path / "tiny"
+    AutoModelForCausalLM.from_config(cfg).save_pretrained(out, safe_serialization=True)
+    (out / "config.json").write_text(json.dumps(cfg.to_dict()))
+
+    streamed, _, _ = trainer.load_stage(out, torch.device("cpu"), 0, 2, "bfloat16")
+    reference = AutoModelForCausalLM.from_pretrained(
+        out, dtype=torch.bfloat16, attn_implementation=trainer.ATTENTION_IMPL).eval()
+    assert {k: v.dtype for k, v in streamed.named_buffers()} == {
+        k: v.dtype for k, v in reference.named_buffers()}
+    ids = torch.arange(200).remainder(128).unsqueeze(0)
+    with torch.no_grad():
+        assert torch.equal(streamed(input_ids=ids).logits, reference(input_ids=ids).logits)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="bitsandbytes quantises on a GPU")
+def test_a_streamed_nf4_stage_is_from_pretrained_to_the_bit(tmp_path):
+    """nf4 used to go through `from_pretrained`, which quantises the whole model
+    onto the card before a stage can drop a layer: every machine needed every
+    shard, and a 6 GB card could not hold the tail of a 7B. Streamed now, and
+    it has to be the same model - weights, quantisation statistics and logits."""
+    pytest.importorskip("bitsandbytes")
+    import json
+
+    from transformers import AutoConfig, AutoModelForCausalLM, BitsAndBytesConfig
+
+    cfg = AutoConfig.for_model(
+        "llama", vocab_size=256, hidden_size=128, intermediate_size=256,
+        num_hidden_layers=4, num_attention_heads=4, num_key_value_heads=2,
+        max_position_embeddings=256,
+    )
+    torch.manual_seed(0)
+    out = tmp_path / "tiny"
+    AutoModelForCausalLM.from_config(cfg).to(torch.bfloat16).save_pretrained(
+        out, safe_serialization=True)
+    (out / "config.json").write_text(json.dumps(cfg.to_dict()))
+    dev = torch.device("cuda")
+
+    streamed, _, _ = trainer.load_stage(out, dev, 0, 4, "nf4")
+    reference = AutoModelForCausalLM.from_pretrained(
+        out, device_map={"": 0}, attn_implementation=trainer.ATTENTION_IMPL,
+        quantization_config=BitsAndBytesConfig(
+            load_in_4bit=True, bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True),
+    ).eval()
+    trainer.pin_attention(reference)
+    a, b = streamed.state_dict(), reference.state_dict()
+    assert set(a) == set(b)
+    assert all(torch.equal(a[k].cpu(), b[k].cpu()) for k in a)
+    ids = torch.arange(64, device=dev).unsqueeze(0)
+    with torch.no_grad():
+        assert torch.equal(streamed(input_ids=ids).logits, reference(input_ids=ids).logits)
+
+    back, layers, _ = trainer.load_stage(out, dev, 2, 4, "nf4")
+    assert isinstance(layers[0], torch.nn.Identity) and not isinstance(layers[3], torch.nn.Identity)

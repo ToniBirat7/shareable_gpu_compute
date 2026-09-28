@@ -10,6 +10,7 @@ Defends:
 from __future__ import annotations
 
 import json
+import sys
 import time
 from array import array
 from unittest.mock import MagicMock
@@ -38,6 +39,18 @@ GB = 1_000_000_000
 # reads monotonic, so every node looked about fifty years old and
 # `dispatchable_peers` returned nothing.
 CLOCK = time.monotonic()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_clock(monkeypatch):
+    """Re-anchor `CLOCK` per test, so the fixtures' "now" (`CLOCK + 120`) is the
+    real monotonic now. Admission asks the registry on its own clock - the test
+    below requires that - and a `CLOCK` frozen at collection made every
+    heartbeat stale for a test that ran minutes later, as a full suite does:
+    no spare was healthy, nobody was admitted. Reproduced with a four-minute
+    pause between collection and the run.
+    """
+    monkeypatch.setattr(sys.modules[__name__], "CLOCK", time.monotonic() - 120.0)
 
 
 def model(layers: int = 8, layer_gb: float = 1.2) -> ModelProfile:
