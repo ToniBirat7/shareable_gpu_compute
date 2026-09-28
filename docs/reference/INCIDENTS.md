@@ -484,6 +484,16 @@ Also found: `link_check.py serve` would stream for as long as a peer asked and r
 
 - **`/resume` served an empty checkpoint.** Starting O1's orchestrator re-dispatched a job a 2026-09-09 attempt had left running in `o1.db`; its global-weights file had since been deleted, the store reads a missing file as empty bytes, and `/resume` answered 200 with no body. The trainer died on "header too small", twice, before the O1 runs started (they were unaffected). A checkpoint whose file is gone now reads as absent, which the worker already handles as a fresh start.
 
+## The first late merge (Sprint H, 2026-09-28)
+
+A first implementation (f7976f2, from another agent) applied a late group's delta to the global weights on arrival. Four defects, each reproduced by a test on the streamed path before the rewrite (D33):
+- **It was erased by the next close.** At `mu = 0` a close is the plain mean of the groups and never reads the previous global weights; one close after a late merge, 1e-8 of it was left.
+- **It raced the close.** It read and rewrote the global weights with no compare-and-set, so a close finishing during it was overwritten and the step counter went from 3 back to 2.
+- **A late group outweighed an on-time one**: 0.574 of its pseudo-gradient against 0.333 at three groups. The share `1/G` was missing.
+- **Staleness 4 had no base.** Four steps were kept and the fifth was needed; a missing base fell back to the current weights, which merges a different vector. The one-step test passed only through that fallback.
+
+It also kept a float32 direction vector the size of the model, read and rewritten in full on every outer step, including the streamed one. At 1-2B that is the 7 GB orchestrator's whole memory again (see *Where a whole model may not be held*).
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

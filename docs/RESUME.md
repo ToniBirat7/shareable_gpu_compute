@@ -10,7 +10,6 @@ v2.0's first seven sprints are built, and five of them are accepted on real hard
 A job can now sleep through an empty pool, grow and shrink while it runs, and resume from a checkpoint taken at a different topology.
 Each machine holds its own key, and the dashboard has a participant portal.
 v0.8.0 of the worker is released and signed (2026-09-23), with the Linux desktop app's `.deb` on the same release under the same signature.
-**The one thing standing between here and the next algorithm is experiment O1**, which is half measured: its answer decides how Sprint H's staleness rule is built.
 
 **Since 2026-09-23 the direction is wire + Wi-Fi** (D28, `design/HYBRID_NETWORK.md`): the cable carries what is heavy, Wi-Fi carries everything else, and nobody configures an address.
 Sprint J is built and accepted in software on two namespaced machines with a link-local-only cable: pre-training, LoRA fine-tuning and inference each run across the cable, fall back to Wi-Fi when it is pulled, and the outer sync crosses it to an orchestrator on the cabled machine.
@@ -24,7 +23,9 @@ Linux only so far; Windows and macOS are O13.
 **2026-09-24**: O11 level 1 passed on two real laptops (0.11 ms and 58 MB/s over the cable, against 3.2 ms and 6-14 MB/s on Wi-Fi), and D32 made int8 training boundaries available (half the bytes, inside the noise floor at 3 and 6 stages; opt-in until O14). Details below and in `research/WIRED_LINKS.md` §10-11.
 
 **2026-09-28, node-a and node-c (node-b unavailable):** O1 answered (outer momentum hurts: 6.517 / 6.557 / 6.608 at mu 0 / 0.5 / 0.9, so `mu = 0` stays and Sprint H is unblocked); O14's LoRA half answered after finding that per-token int8 cost a pretrained model +0.028 (the codec now scales per 32 values, and LoRA on SmolLM2-1.7B at nf4 is inside its noise floor); and a loss-spike rollback now restores the checkpoint it chose, which it never did (stages keep their previous checkpoint; `reference/INCIDENTS.md`).
-**Deploy is pending the user**: the installed worker, trainer and `daemon/` on node-a (`$DATA/dscp`) and node-c (`~/.dscp`) are from 2026-09-09. `./scripts/ops/deploy.sh node-a node-c` updates both; today's runs used the build tree (`DSCP_REPO`) and a scratch folder on node-c (`~/o14`) instead.
+**Later 2026-09-28, Sprint H (D33):** a group that misses an outer step is folded into the next close at `w(s)/G`, refused past 4 steps or when it points against where the others went, and the trainer keeps Adam's moments unless re-seeded.
+A first version from another agent applied the delta on arrival and was rewritten after four defects reproduced (`reference/INCIDENTS.md`).
+**Deploy is pending the user**: that first version was deployed to node-a and node-c; the rewrite is not. `./scripts/ops/deploy.sh node-a node-c` updates both.
 
 **State at close of 2026-09-24**: everything committed and pushed, no DSCP process running and the GPU free on node-a, run scratch removed (summaries kept in `$DATA/dscp/tmp/netns-*-results/`, bench results in `$DATA/dscp/bench/boundary/`).
 The cargo debug tree was removed again (3.9 GB), so the first debug `cargo test`, `netns_pair.py` or `tauri dev` rebuilds for a few minutes; the release tree is kept.
@@ -48,8 +49,8 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`), so the installed pool runs today's code.
-2. **Sprint H**, now unblocked by O1: the hard staleness cutoff, the damping, and the direction test against a rolling mean of recent pseudo-gradients (`design/ELASTIC_PARTICIPATION.md` §5.3, revised); then O4's inner-optimiser policy on re-seed.
+1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`), so the installed pool runs the D33 rewrite.
+2. **Measure Sprint H**: O4 (moments kept against dropped, same seed, the O1 harness on node-a), then a group two steps late against a control run.
 3. **Compress the outer step's shards** (`research/WIRED_LINKS.md` §11.1, lever 2): int8 deltas against the last global weights, in blocks for the same outlier reason as D32; 2-4x fewer bytes through the orchestrator's port. Measure with the O1 harness, which is now a known-good same-seed comparison.
 4. **Show "big" on the pool that exists**: QLoRA on a 7-14B base split across node-a (6 GB) and node-c (12 GB), and split inference of the same model. Needs node-c to reach node-a's data port, which node-a's firewall has blocked before: check first.
 5. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.

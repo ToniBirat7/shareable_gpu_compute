@@ -490,8 +490,16 @@ def apply_to(
     out_weights: Path,
     out_momentum: Path,
     mu: float | None = None,
+    late: list[Late] | None = None,
 ) -> tuple[int, float]:
     """One outer step, streamed. Returns `(tensors, drift)`.
+
+    `late` folds in groups that missed an earlier step (D33): each adds its own
+    pseudo-gradient, `base - its weights`, at `staleness_weight(s) / G`. Here
+    and not into the global weights when the group arrives, because at `mu = 0`
+    this step's result is the plain mean of the groups and does not read the
+    previous global weights at all - a late delta written there mid-interval is
+    gone by the next close. Callers check `late_alignment` first.
 
     The same arithmetic as `apply` - both call `_advance` - over files rather
     than blobs. `apply` parses every group's whole model, the previous global
@@ -534,6 +542,12 @@ def apply_to(
         and momentum_path.stat().st_size
         else {}
     )
+    # Scaled by the groups this step averages, so a late group never moves the
+    # weights further than one that arrived on time did.
+    extra = [
+        (staleness_weight(g.staleness) / len(groups), *_late_index(outer_path, g)[2:])
+        for g in late or []
+    ]
 
     header, offset = {}, 0
     for name in names:
@@ -569,6 +583,10 @@ def apply_to(
                 for idx in groups.values():
                     local = _accumulate(local, _read_chunk(idx[name], start, n))
                 local = _mean(local, len(groups))
+                for weight, base, own in extra:
+                    b = _read_chunk(base[name], start, n).astype(np.float64)
+                    local = local.astype(np.float64) - weight * (
+                        b - _read_chunk(own[name], start, n))
                 # A momentum buffer whose length disagrees is one from a
                 # different model; starting it at zero is what `outer_step`
                 # does and is right for a parameter that has just appeared.
@@ -832,207 +850,75 @@ def _first(names: list[str], n: int = 3) -> str:
     return shown if len(names) <= n else f"{shown} and {len(names) - n} more"
 
 
-# ────────────────────────── Sprint H: staleness & direction ──────────────────────────
 
+# ─────────────────────────── late groups (D33) ───────────────────────────
+
+# A group more outer steps behind than this is re-seeded, not merged. D27 set
+# the shape - merge inside a bound, re-seed beyond it - and D33 the numbers.
 MAX_STALENESS = 4
-DEFAULT_DAMPING_EXPONENT = 0.8
-MIN_COSINE_ALIGNMENT = 0.0
-_DIRECTION_MAGIC = b"DSCPDIR1"
+
+# `w(s) = (1 + s) ** -0.8`: 0.57 one step late, 0.28 at four. Polynomial rather
+# than exponential so a group a few steps behind still counts for something.
+STALENESS_EXPONENT = 0.8
 
 
-def staleness_weight(staleness: int, exponent: float = DEFAULT_DAMPING_EXPONENT) -> float:
-    """Polynomial damping w(s) = (1 + s)^(-exponent).
-
-    A late update computed against older weights points somewhere the loss
-    surface no longer is. Damping reduces its influence proportionally.
-    """
+def staleness_weight(staleness: int) -> float:
+    """How much of a late group's pseudo-gradient to keep, before the `1/G` share."""
     if staleness <= 0:
         return 1.0
-    return float((1.0 + float(staleness)) ** (-exponent))
+    return float((1.0 + staleness) ** -STALENESS_EXPONENT)
 
 
-def direction_alignment(
-    pseudo: dict[str, np.ndarray],
-    mean_pseudo: dict[str, np.ndarray] | None,
-) -> float:
-    """Cosine similarity between pseudo-gradient and historical mean pseudo-gradient.
+@dataclass(frozen=True)
+class Late:
+    """One group's contribution to an outer step it missed.
 
-    If mean_pseudo is None or empty, returns 1.0 (no history to compare with).
+    `base` is the global weights it started that interval from, and `shards` its
+    stages' weights at the end of it. Its pseudo-gradient is `base - shards`:
+    measured from where it actually began, not from where the others are now.
     """
-    if not mean_pseudo:
-        return 1.0
-    dot = 0.0
-    norm_a = 0.0
-    norm_b = 0.0
-    for name, a in pseudo.items():
-        b = mean_pseudo.get(name)
-        if b is not None and len(a) == len(b):
-            af = a.astype(np.float64)
-            bf = b.astype(np.float64)
-            dot += float(np.dot(af, bf))
-            norm_a += float(np.dot(af, af))
-            norm_b += float(np.dot(bf, bf))
-    denom = (norm_a * norm_b) ** 0.5
-    if denom == 0.0:
-        return 1.0
-    return float(dot / denom)
+
+    staleness: int
+    base: Path
+    shards: list[Path]
 
 
-def _write_direction(direction: dict[str, array[float]]) -> bytes:
-    parts = [_DIRECTION_MAGIC, struct.pack("<I", len(direction))]
-    for name in sorted(direction):
-        raw = name.encode("utf-8")
-        parts.append(struct.pack("<HI", len(raw), len(direction[name])))
-        parts.append(raw)
-        parts.append(direction[name].tobytes())
-    return b"".join(parts)
+def _late_index(
+    current: Path, late: Late,
+) -> tuple[list[str], dict[str, _Where], dict[str, _Where], dict[str, _Where]]:
+    """`(names, current, base, group)`, refused unless all three match."""
+    cur = _index_shards([current])
+    base = _index_shards([late.base])
+    own = _index_shards(late.shards)
+    names = sorted(cur)
+    for label, idx in (("its starting weights", base), ("the late group", own)):
+        if sorted(idx) != names or any(idx[n].count != cur[n].count for n in names):
+            raise SyncError(f"{label} do not match the global weights' parameters")
+    return names, cur, base, own
 
 
-def _read_direction(blob: bytes) -> dict[str, array[float]]:
-    if not blob.startswith(_DIRECTION_MAGIC):
-        raise SyncError("stored direction has the wrong magic; it is not ours")
-    pos = len(_DIRECTION_MAGIC)
-    (count,) = struct.unpack_from("<I", blob, pos)
-    pos += 4
-    out: dict[str, array[float]] = {}
-    for _ in range(count):
-        name_len, values = struct.unpack_from("<HI", blob, pos)
-        pos += 6
-        name = blob[pos : pos + name_len].decode("utf-8")
-        pos += name_len
-        buf = array("f")
-        buf.frombytes(blob[pos : pos + 4 * values])
-        if len(buf) != values:
-            raise SyncError(f"stored direction for {name} is truncated")
-        pos += 4 * values
-        out[name] = buf
-    return out
+def late_alignment(current: Path, late: Late) -> float:
+    """Cosine between the late group's pseudo-gradient and the way the global
+    weights moved while it was away: `base - late` against `base - current`.
 
+    D33 rejects a late group below zero - one that points against where
+    everybody else went since it forked. At `mu = 0` there is no momentum
+    vector to test against, and this is what a rolling mean of the accepted
+    pseudo-gradients telescopes to, without storing one.
 
-def update_direction(
-    current_direction: dict[str, array[float]] | None,
-    pseudo: dict[str, np.ndarray],
-    beta: float = 0.7,
-) -> dict[str, array[float]]:
-    """Update rolling pseudo-gradient mean with the pseudo-gradient of this step."""
-    new_dir: dict[str, array[float]] = {}
-    for name, p_vec in pseudo.items():
-        prior = current_direction.get(name) if current_direction else None
-        if prior is None or len(prior) != len(p_vec):
-            updated = p_vec
-        else:
-            p_arr = np.frombuffer(prior, dtype=np.float32)
-            updated = (beta * p_arr.astype(np.float64) + (1.0 - beta) * p_vec.astype(np.float64)).astype(np.float32)
-        buf = array("f")
-        buf.frombytes(updated.tobytes())
-        new_dir[name] = buf
-    return new_dir
-
-
-def apply_late(
-    outer_blob: bytes,
-    late_shards: dict[int, list[bytes]],
-    base_blob: bytes | None = None,
-    direction_blob: bytes = b"",
-    staleness: int = 1,
-    exponent: float = DEFAULT_DAMPING_EXPONENT,
-    min_cos: float = MIN_COSINE_ALIGNMENT,
-) -> tuple[Update | None, bytes, bool, str, float, float]:
-    """Merge a late group's update with staleness damping and direction gating.
-
-    Returns:
-        (update, new_direction_blob, accepted, reason, cos_sim, damping_weight)
+    Streamed, like the step. 1.0 when either vector is zero: nothing to compare.
     """
-    if staleness > MAX_STALENESS:
-        return (None, direction_blob, False, f"staleness {staleness} exceeds maximum {MAX_STALENESS}", 0.0, 0.0)
-
-    late_mean = average(late_shards)
-    outer_tensors, _ = read(outer_blob)
-    outer_by_name = {t.name: t for t in outer_tensors}
-
-    base_by_name = outer_by_name
-    if base_blob:
-        base_tensors, _ = read(base_blob)
-        base_by_name = {t.name: t for t in base_tensors}
-
-    if set(late_mean) != set(outer_by_name):
-        raise SyncError("late group parameters do not match global weights")
-
-    # 1. Compute pseudo-gradient against base weights
-    pseudo_by_name: dict[str, np.ndarray] = {}
-    for name in sorted(outer_by_name):
-        theta_base = _wide(base_by_name[name].data, base_by_name[name].dtype)
-        theta_late = _wide(late_mean[name].data, late_mean[name].dtype)
-        pseudo_by_name[name] = (theta_base.astype(np.float64) - theta_late.astype(np.float64)).astype(np.float32)
-
-    # 2. Check alignment with historical direction
-    rolling_dir = _read_direction(direction_blob) if direction_blob else {}
-    rolling_dir_np = {k: np.frombuffer(v, dtype=np.float32) for k, v in rolling_dir.items()}
-    cos_sim = direction_alignment(pseudo_by_name, rolling_dir_np)
-
-    if cos_sim < min_cos:
-        return (
-            None, direction_blob, False,
-            f"pseudo-gradient anti-aligned (cos={cos_sim:.4f} < {min_cos})",
-            cos_sim, 0.0,
-        )
-
-    # 3. Apply polynomial damping
-    w = staleness_weight(staleness, exponent)
-    new_outer: dict[str, Tensor] = {}
-    for name in sorted(outer_by_name):
-        theta_curr = _wide(outer_by_name[name].data, outer_by_name[name].dtype)
-        p = pseudo_by_name[name]
-        damped = (w * p.astype(np.float64)).astype(np.float32)
-        updated = (theta_curr.astype(np.float64) - damped.astype(np.float64)).astype(np.float32)
-        if not _finite(updated):
-            raise SyncError(f"{name}: late merge produced non-finite values")
-        new_outer[name] = Tensor(
-            name=name, dtype=outer_by_name[name].dtype, shape=outer_by_name[name].shape,
-            data=_narrow(updated, outer_by_name[name].dtype),
-        )
-
-    # 4. Update rolling direction
-    new_dir = update_direction(rolling_dir, pseudo_by_name)
-    new_dir_blob = _write_direction(new_dir)
-
-    blob = write([new_outer[name] for name in sorted(new_outer)], metadata={"format": "pt"})
-    update = Update(
-        blob=blob,
-        groups=tuple(sorted(late_shards)),
-        tensors=len(new_outer),
-        drift=float(w),
-    )
-    return (update, new_dir_blob, True, "merged", cos_sim, w)
-
-
-def compute_direction_update(
-    prior_weights: bytes | Path,
-    new_weights: bytes | Path,
-    direction_blob: bytes = b"",
-) -> bytes:
-    """Compute step pseudo-gradient between prior and new global weights, and update direction blob."""
-    prior_raw = prior_weights.read_bytes() if isinstance(prior_weights, Path) else prior_weights
-    new_raw = new_weights.read_bytes() if isinstance(new_weights, Path) else new_weights
-    if not prior_raw or not new_raw:
-        return direction_blob
-    try:
-        prior_tensors, _ = read(prior_raw)
-        new_tensors, _ = read(new_raw)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("could not read weights to update direction", why=str(exc))
-        return direction_blob
-    prior_by_name = {t.name: t for t in prior_tensors}
-    new_by_name = {t.name: t for t in new_tensors}
-
-    pseudo: dict[str, np.ndarray] = {}
-    for name in sorted(prior_by_name):
-        if name in new_by_name:
-            theta_prior = _wide(prior_by_name[name].data, prior_by_name[name].dtype)
-            theta_new = _wide(new_by_name[name].data, new_by_name[name].dtype)
-            pseudo[name] = (theta_prior.astype(np.float64) - theta_new.astype(np.float64)).astype(np.float32)
-
-    rolling_dir = _read_direction(direction_blob) if direction_blob else {}
-    new_dir = update_direction(rolling_dir, pseudo)
-    return _write_direction(new_dir)
-
+    names, cur, base, own = _late_index(current, late)
+    dot = mine = theirs = 0.0
+    for name in names:
+        for start in range(0, cur[name].count, CHUNK_ELEMS):
+            n = min(CHUNK_ELEMS, cur[name].count - start)
+            b = _read_chunk(base[name], start, n).astype(np.float64)
+            d = b - _read_chunk(own[name], start, n)
+            r = b - _read_chunk(cur[name], start, n)
+            dot += float(np.dot(d, r))
+            mine += float(np.dot(d, d))
+            theirs += float(np.dot(r, r))
+    if mine == 0.0 or theirs == 0.0:
+        return 1.0
+    return float(dot / (mine * theirs) ** 0.5)

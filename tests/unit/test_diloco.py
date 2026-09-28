@@ -731,117 +731,90 @@ def test_the_module_constant_stays_live_rather_than_frozen_at_import():
         mod.OUTER_MOMENTUM = was
 
 
-# ────────────────────────── Sprint H tests ──────────────────────────
+# ─────────────────────────── late groups (D33) ───────────────────────────
 
 
-def test_staleness_weight_polynomial_damping():
-    # w(0) = 1.0
-    assert diloco.staleness_weight(0) == 1.0
-    # w(1) = 2^(-0.8) ≈ 0.574349
-    assert diloco.staleness_weight(1) == pytest.approx(2.0 ** -0.8)
-    # w(2) = 3^(-0.8) ≈ 0.415241
-    assert diloco.staleness_weight(2) == pytest.approx(3.0 ** -0.8)
-    # w(4) = 5^(-0.8) ≈ 0.275946
-    assert diloco.staleness_weight(4) == pytest.approx(5.0 ** -0.8)
+def test_the_damping_is_polynomial_in_the_staleness():
+    from daemon.models.diloco import staleness_weight
+
+    assert staleness_weight(0) == 1.0
+    assert staleness_weight(1) == pytest.approx(2 ** -0.8)
+    assert staleness_weight(4) == pytest.approx(5 ** -0.8)
+    assert staleness_weight(4) < staleness_weight(2) < staleness_weight(1)
 
 
-def test_direction_alignment_cosine():
-    import numpy as np
+def _late(tmp_path, base: float, own: float, staleness: int = 1):
+    from daemon.models.diloco import Late
 
-    # No history -> 1.0
-    a = {"w": np.array([1.0, 2.0], dtype=np.float32)}
-    assert diloco.direction_alignment(a, None) == 1.0
-    assert diloco.direction_alignment(a, {}) == 1.0
-
-    # Exactly aligned -> 1.0
-    b = {"w": np.array([2.0, 4.0], dtype=np.float32)}
-    assert diloco.direction_alignment(a, b) == pytest.approx(1.0)
-
-    # Orthogonal -> 0.0
-    c = {"w": np.array([-2.0, 1.0], dtype=np.float32)}
-    assert diloco.direction_alignment(a, c) == pytest.approx(0.0)
-
-    # Opposing -> -1.0
-    d = {"w": np.array([-1.0, -2.0], dtype=np.float32)}
-    assert diloco.direction_alignment(a, d) == pytest.approx(-1.0)
-
-
-def test_direction_serialization_round_trip():
-    dir_map = {
-        "layer.0.weight": array("f", [1.0, -0.5, 3.14]),
-        "layer.1.weight": array("f", [0.0, 2.0]),
-    }
-    blob = diloco._write_direction(dir_map)
-    restored = diloco._read_direction(blob)
-    assert set(restored) == set(dir_map)
-    assert list(restored["layer.0.weight"]) == pytest.approx([1.0, -0.5, 3.14])
-    assert list(restored["layer.1.weight"]) == pytest.approx([0.0, 2.0])
-
-
-def test_apply_late_merges_and_damps():
-    import numpy as np
-
-    # Initial weights at 10.0
-    t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [10.0, 10.0]), "F32"))
-    base_blob = write([t])
-    # Global weights moved to 12.0
-    curr_t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [12.0, 12.0]), "F32"))
-    curr_blob = write([curr_t])
-
-    # Late group computed update: ended up at 8.0 (pseudo = 10.0 - 8.0 = 2.0)
-    late_t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [8.0, 8.0]), "F32"))
-    late_shards = {1: [write([late_t])]}
-
-    # Historical direction is [1.0, 1.0] (aligned with pseudo [2.0, 2.0])
-    hist_dir = {"w": array("f", [1.0, 1.0])}
-    dir_blob = diloco._write_direction(hist_dir)
-
-    # Staleness 1 -> w(1) = 2^(-0.8) ≈ 0.574349
-    up, new_dir_blob, accepted, reason, cos, w = diloco.apply_late(
-        curr_blob, late_shards, base_blob=base_blob, direction_blob=dir_blob, staleness=1,
+    return Late(
+        staleness=staleness,
+        base=_write(tmp_path / f"base-{base}.safetensors", shard(range(4), base)),
+        shards=[_write(tmp_path / f"late-{own}.safetensors", shard(range(4), own))],
     )
-    assert accepted is True
-    assert reason == "merged"
-    assert cos == pytest.approx(1.0)
-    assert w == pytest.approx(2.0 ** -0.8)
-
-    # New weights: 12.0 - (w * 2.0)
-    vals = values_of(up.blob)
-    expected = 12.0 - (2.0 ** -0.8) * 2.0
-    assert vals["w"] == pytest.approx([expected, expected])
 
 
-def test_apply_late_rejects_anti_aligned():
-    t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [10.0, 10.0]), "F32"))
-    base_blob = write([t])
-    curr_blob = base_blob
+def test_the_direction_test_compares_against_where_the_others_went(tmp_path):
+    """`base - late` against `base - current`. The others moved 1.0 -> 0.9; a
+    group that also went down agrees, one that went up does not."""
+    from daemon.models.diloco import late_alignment
 
-    # Late group moved to 12.0 (pseudo = 10.0 - 12.0 = -2.0)
-    late_t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [12.0, 12.0]), "F32"))
-    late_shards = {1: [write([late_t])]}
+    current = _write(tmp_path / "current.safetensors", shard(range(4), 0.9))
+    assert late_alignment(current, _late(tmp_path, 1.0, 0.7)) == pytest.approx(1.0)
+    assert late_alignment(current, _late(tmp_path, 1.0, 1.5)) == pytest.approx(-1.0)
+    # Nobody moved: nothing to disagree with.
+    still = _write(tmp_path / "still.safetensors", shard(range(4), 1.0))
+    assert late_alignment(still, _late(tmp_path, 1.0, 1.5)) == 1.0
 
-    # Historical direction is [1.0, 1.0] (opposing pseudo [-2.0, -2.0] -> cos = -1.0)
-    hist_dir = {"w": array("f", [1.0, 1.0])}
-    dir_blob = diloco._write_direction(hist_dir)
 
-    up, _, accepted, reason, cos, w = diloco.apply_late(
-        curr_blob, late_shards, base_blob=base_blob, direction_blob=dir_blob, staleness=1,
+def test_a_late_group_adds_its_pseudo_gradient_at_a_damped_share(tmp_path):
+    """At mu = 0 the step lands on the groups' mean minus `w(s)/G` of the late
+    group's `base - weights`: never more than an on-time group moves it."""
+    from daemon.models.diloco import apply_to, staleness_weight
+
+    outer = _write(tmp_path / "outer.safetensors", shard(range(4), 0.9))
+    groups = {g: [_write(tmp_path / f"g{g}.safetensors", shard(range(4), 0.8))]
+              for g in range(2)}
+    out = tmp_path / "out.safetensors"
+    apply_to(outer, None, groups, out, tmp_path / "out.mom",
+             late=[_late(tmp_path, 1.0, 0.7)])
+
+    want = 0.8 - staleness_weight(1) / 2 * (1.0 - 0.7)
+    for got in values_of(out.read_bytes()).values():
+        assert got == pytest.approx([want, want], abs=1e-6)
+
+
+def test_no_late_group_leaves_the_step_byte_identical(tmp_path):
+    from daemon.models.diloco import apply_to
+
+    outer = _write(tmp_path / "outer.safetensors", shard(range(4), 0.9))
+    groups = {g: [_write(tmp_path / f"g{g}.safetensors", shard(range(4), 0.8 + g / 10))]
+              for g in range(2)}
+    apply_to(outer, None, groups, tmp_path / "a.safetensors", tmp_path / "a.mom")
+    apply_to(outer, None, groups, tmp_path / "b.safetensors", tmp_path / "b.mom", late=[])
+    assert (tmp_path / "a.safetensors").read_bytes() == (tmp_path / "b.safetensors").read_bytes()
+
+
+def test_a_chunk_boundary_changes_nothing_for_a_late_group(tmp_path, monkeypatch):
+    from daemon.models import diloco as d
+
+    outer = _write(tmp_path / "outer.safetensors", shard(range(4), 0.9))
+    groups = {0: [_write(tmp_path / "g0.safetensors", shard(range(4), 0.8))]}
+    late = _late(tmp_path, 1.0, 0.7)
+    d.apply_to(outer, None, groups, tmp_path / "whole.st", tmp_path / "w.mom", late=[late])
+    monkeypatch.setattr(d, "CHUNK_ELEMS", 1)
+    d.apply_to(outer, None, groups, tmp_path / "split.st", tmp_path / "s.mom", late=[late])
+    assert (tmp_path / "split.st").read_bytes() == (tmp_path / "whole.st").read_bytes()
+    assert d.late_alignment(outer, late) == pytest.approx(1.0)
+
+
+def test_a_late_group_with_other_parameters_is_refused(tmp_path):
+    from daemon.models.diloco import Late, SyncError, late_alignment
+
+    current = _write(tmp_path / "current.safetensors", shard(range(4), 0.9))
+    odd = Late(
+        staleness=1,
+        base=_write(tmp_path / "base.safetensors", shard(range(4), 1.0)),
+        shards=[_write(tmp_path / "odd.safetensors", shard(range(3), 0.7))],
     )
-    assert accepted is False
-    assert "anti-aligned" in reason
-    assert cos == pytest.approx(-1.0)
-    assert up is None
-
-
-def test_apply_late_rejects_exceeding_max_staleness():
-    t = Tensor(name="w", dtype="F32", shape=(2,), data=from_floats(array("f", [10.0, 10.0]), "F32"))
-    blob = write([t])
-    late_shards = {1: [blob]}
-
-    up, _, accepted, reason, _, _ = diloco.apply_late(
-        blob, late_shards, base_blob=blob, staleness=5,
-    )
-    assert accepted is False
-    assert "exceeds maximum" in reason
-    assert up is None
-
+    with pytest.raises(SyncError):
+        late_alignment(current, odd)

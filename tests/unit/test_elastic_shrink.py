@@ -18,8 +18,8 @@ from array import array
 import pytest
 
 from daemon.data.leases import Ledger
-from daemon.models.adapter import Tensor, write
-from daemon.models.diloco import from_floats
+from daemon.models.adapter import Tensor, read, write
+from daemon.models.diloco import from_floats, to_floats
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
 from daemon.scheduler.jobs import (
@@ -465,84 +465,134 @@ def test_one_boundary_is_closed_once_however_many_callers_race_for_it(
     assert q.sync_step(job) == 1
 
 
-def test_late_group_merges_with_staleness_damping(running_three_groups):
-    """Sprint H: A late group arriving within MAX_STALENESS merges with polynomial damping."""
-    reg, store, q, job = running_three_groups
-    blob0 = adapter_bytes(range(4), value=1.0)
-    blob1 = adapter_bytes(range(4), value=1.0)
+# ─────────────────────────── late groups (D33) ───────────────────────────
+#
+# On files, as the upload endpoint leaves them: the late merge is streamed only.
+
+
+def _up(q, job, tmp, node, step, value, at):
+    """What `upload_sync` does: the same `sync-<node>` file every step."""
+    dest = tmp / f"sync-{node}.safetensors"
+    dest.write_bytes(adapter_bytes(range(4), value))
+    return accept_sync(q, job, node, b"", step, at=at, path=str(dest),
+                       size=dest.stat().st_size)
+
+
+def _close(q, job, tmp, step, at, values):
+    """Everyone in `values` uploads; past the deadline if that is not all of them."""
+    for node, v in values.items():
+        last = _up(q, job, tmp, node, step, v, at)
+    return last if last.get("closed") else close_stalled_sync(q, job, step, at=at + 400.0)
+
+
+def _global(store, job) -> float:
+    tensors, _ = read(store.sync_paths(job.job_id)[0].read_bytes())
+    return to_floats(tensors[0].data, "F32")[0]
+
+
+def _missing_step_one(q, job, tmp):
+    """Steps 0 (everybody, at 1.0) and 1 (group 2 missing; the others at 0.9)."""
     t0 = time.time()
-    accept_sync(q, job, "lab0", blob0, 0, at=t0)
-    accept_sync(q, job, "lab1", blob1, 0, at=t0 + 1.0)
+    _close(q, job, tmp, 0, t0, {"lab0": 1.0, "lab1": 1.0, "lab2": 1.0})
+    _close(q, job, tmp, 1, t0 + 500, {"lab0": 0.9, "lab1": 0.9})
+    assert q.sync_step(job) == 2 and job.group_missed_syncs[2] == 1
+    return t0
 
-    # Step 0 closes after deadline without group 2
-    closed = close_stalled_sync(q, job, 0, at=t0 + 400.0)
-    assert closed is not None and closed["closed"] is True
-    assert q.sync_step(job) == 1
-    assert job.group_missed_syncs[2] == 1
 
-    # Group 2 arrives 1 step late for step 0
-    blob2 = adapter_bytes(range(4), value=1.0)
-    ans = accept_sync(q, job, "lab2", blob2, 0, at=t0 + 410.0)
-    assert ans["accepted"] is True
-    assert ans["closed"] is True
-    assert ans["late"] is True
-    assert ans["merged"] is True
+def test_a_late_group_is_folded_into_the_next_close_at_a_damped_share(
+    running_three_groups, tmp_path,
+):
+    """Not into the global weights when it arrives: at mu = 0 the next close is
+    the groups' mean and would erase it. Measured before the fix: a late merge
+    left 1e-8 of itself after one close."""
+    reg, store, q, job = running_three_groups
+    t0 = _missing_step_one(q, job, tmp_path)
+
+    ans = _up(q, job, tmp_path, "lab2", 1, 0.7, t0 + 910)
+    assert ans["accepted"] and ans["late"] and not ans["closed"]
     assert ans["staleness"] == 1
-    # damping for staleness 1 is (1+1)^(-0.8) ~= 0.5743
-    assert abs(ans["damping"] - (2.0 ** -0.8)) < 1e-4
-    assert job.group_missed_syncs[2] == 0
-
-
-def test_late_group_exceeding_max_staleness_is_rejected_and_reseeded(running_three_groups):
-    """Sprint H: A group arriving > MAX_STALENESS late is rejected and marked for re-seed."""
-    reg, store, q, job = running_three_groups
-    job.max_missed_syncs = 10
-    blob = adapter_bytes(range(4), value=1.0)
-    t0 = time.time()
-
-    # Close 5 outer steps with groups 0 and 1
-    for step in range(5):
-        accept_sync(q, job, "lab0", blob, step, at=t0 + step * 500.0)
-        accept_sync(q, job, "lab1", blob, step, at=t0 + step * 500.0 + 1.0)
-        close_stalled_sync(q, job, step, at=t0 + step * 500.0 + 400.0)
-
-    assert q.sync_step(job) == 5
-    assert job.group_missed_syncs[2] == 5
-
-    # Group 2 arrives with step 0 (staleness = 5 - 0 = 5 > MAX_STALENESS = 4)
-    ans = accept_sync(q, job, "lab2", blob, 0, at=t0 + 2600.0)
-    assert ans["accepted"] is False
-    assert ans["reseed"] is True
-    assert "staleness 5" in ans["reason"]
-    assert 2 in job.reseeded_groups
-
-
-def test_late_group_with_opposing_direction_is_rejected_and_reseeded(running_three_groups):
-    """Sprint H: Late pseudo-gradient with cos < 0 against rolling direction is rejected."""
-    reg, store, q, job = running_three_groups
-    job.max_missed_syncs = 10
-    # Step 0: seed step
-    blob0 = adapter_bytes(range(4), value=1.0)
-    blob1 = adapter_bytes(range(4), value=1.0)
-    t0 = time.time()
-    accept_sync(q, job, "lab0", blob0, 0, at=t0)
-    accept_sync(q, job, "lab1", blob1, 0, at=t0 + 1.0)
-    close_stalled_sync(q, job, 0, at=t0 + 400.0)
-
-    # Step 1: groups 0 and 1 move in positive direction (value decreases to 0.8)
-    blob0_step1 = adapter_bytes(range(4), value=0.8)
-    blob1_step1 = adapter_bytes(range(4), value=0.8)
-    accept_sync(q, job, "lab0", blob0_step1, 1, at=t0 + 500.0)
-    accept_sync(q, job, "lab1", blob1_step1, 1, at=t0 + 501.0)
-    close_stalled_sync(q, job, 1, at=t0 + 900.0)
+    assert _global(store, job) == pytest.approx(0.9), "applied on arrival"
     assert q.sync_step(job) == 2
 
-    # Now rolling direction is established pointing in the +0.2 direction.
-    # Group 2 arrives late for step 1, but its weights moved in OPPOSITE direction (value=1.5)
-    blob2_opposing = adapter_bytes(range(4), value=1.5)
-    ans = accept_sync(q, job, "lab2", blob2_opposing, 1, at=t0 + 910.0)
-    assert ans["accepted"] is False
-    assert ans["reseed"] is True
-    assert ans["merged"] is False
-    assert ans["cos"] < 0
+    closed = _close(q, job, tmp_path, 2, t0 + 1000, {"lab0": 0.8, "lab1": 0.8, "lab2": 0.8})
+    assert closed["late_merged"] == [2]
+    # The step-1 base was 1.0; one of three groups; w(1) = 2 ** -0.8.
+    want = 0.8 - (2 ** -0.8) / 3 * (1.0 - 0.7)
+    assert _global(store, job) == pytest.approx(want, abs=1e-6)
+    assert not store.adapter_meta(job.job_id, kind="late_sync"), "merged twice next close"
+    assert not list(tmp_path.glob("late-*")), "the late shard was left on disk"
+
+
+def test_a_late_group_never_moves_the_weights_more_than_an_on_time_one(
+    running_three_groups, tmp_path,
+):
+    reg, store, q, job = running_three_groups
+    t0 = _missing_step_one(q, job, tmp_path)
+    _up(q, job, tmp_path, "lab2", 1, 0.0, t0 + 910)
+    _close(q, job, tmp_path, 2, t0 + 1000, {"lab0": 0.8, "lab1": 0.8, "lab2": 0.8})
+    moved = 0.8 - _global(store, job)
+    assert 0 < moved < (1.0 - 0.0) / 3, "measured before the fix: 0.574 against 0.333"
+
+
+def test_a_group_past_the_bound_is_refused_and_reseeded(running_three_groups, tmp_path):
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 10
+    t0 = time.time()
+    _close(q, job, tmp_path, 0, t0, {"lab0": 1.0, "lab1": 1.0, "lab2": 1.0})
+    for step in range(1, 6):
+        _close(q, job, tmp_path, step, t0 + step * 500, {"lab0": 1.0, "lab1": 1.0})
+    assert q.sync_step(job) == 6
+
+    ans = _up(q, job, tmp_path, "lab2", 1, 0.9, t0 + 3000)
+    assert ans["accepted"] is False and ans["reseed"] is True
+    assert "past the bound" in ans["reason"]
     assert 2 in job.reseeded_groups
+    # And the history it would have needed is already gone.
+    assert store.step_weights(job.job_id, 1) is None
+    assert store.step_weights(job.job_id, 2) is not None
+
+
+def test_a_group_pointing_the_other_way_is_refused(running_three_groups, tmp_path):
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 10
+    t0 = _missing_step_one(q, job, tmp_path)
+    _up(q, job, tmp_path, "lab2", 1, 1.5, t0 + 910)       # the others went down
+    closed = _close(q, job, tmp_path, 2, t0 + 1000, {"lab0": 0.8, "lab1": 0.8})
+    assert 2 in closed["late_refused"]
+    assert _global(store, job) == pytest.approx(0.8)
+    assert 2 in job.reseeded_groups, "it missed this step too, so it is re-seeded"
+    assert not store.adapter_meta(job.job_id, kind="late_sync")
+
+
+def test_the_staleness_bound_has_the_base_it_needs(running_three_groups, tmp_path):
+    """Measured before the fix: at step 6 the step-2 weights were already gone,
+    and a group four steps late was merged against the current ones instead."""
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 10
+    t0 = time.time()
+    _close(q, job, tmp_path, 0, t0, {"lab0": 1.0, "lab1": 1.0, "lab2": 1.0})
+    for step in range(1, 6):
+        _close(q, job, tmp_path, step, t0 + step * 500, {"lab0": 1.0, "lab1": 1.0})
+    ans = _up(q, job, tmp_path, "lab2", 2, 0.9, t0 + 3000)
+    assert ans["accepted"] is True and ans["staleness"] == 4
+
+
+def test_no_history_is_kept_when_every_group_makes_the_step(running_three_groups, tmp_path):
+    """At 1-2B each kept step is gigabytes; a step nobody missed needs none."""
+    reg, store, q, job = running_three_groups
+    t0 = time.time()
+    everybody = {"lab0": 1.0, "lab1": 1.0, "lab2": 1.0}
+    for step in range(3):
+        _close(q, job, tmp_path, step, t0 + step * 500, everybody)
+    assert q.sync_step(job) == 3
+    kept = store.sync_paths(job.job_id)[0].parent.glob("global-weights-step*")
+    assert not list(kept)
+
+
+def test_a_stage_that_was_only_slow_is_told_the_step_closed(running_three_groups, tmp_path):
+    """A group the close did not count as missing has nothing late to add."""
+    reg, store, q, job = running_three_groups
+    t0 = time.time()
+    _close(q, job, tmp_path, 0, t0, {"lab0": 1.0, "lab1": 1.0, "lab2": 1.0})
+    ans = _up(q, job, tmp_path, "lab0", 0, 1.0, t0 + 450)
+    assert ans == {"accepted": False, "outer_step": 1, "reason": "already closed"}

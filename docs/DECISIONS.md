@@ -1041,18 +1041,32 @@ The codec costs 0.3-3.4 ms to encode and 0.06-1.1 ms to decode per tensor on the
 
 ---
 
-## D33. Late outer updates are merged with polynomial damping and direction gating; inner moments reset only on re-seed
+## D33. A late group is folded into the next outer step at w(s)/G; Adam's moments are dropped only on re-seed
 
-**Decided 2026-09-28.** A group arriving late at an outer sync boundary ($1 \le s \le s_{\max}$) is no longer discarded outright. Its update is damped by polynomial factor $w(s) = (1+s)^{-0.8}$ and gated against the rolling mean direction $\bar{D}$ of recent pseudo-gradients ($\cos \ge 0$). Beyond $s_{\max} = 4$ steps or on an anti-aligned trajectory ($\cos < 0$), the update is rejected and the group is marked for re-seeding. Inner AdamW optimizer moments are preserved across standard and damped outer syncs, and cleared ONLY upon re-seeding (O4).
+**Decided 2026-09-28**, under D27, now that O1 measured `mu = 0`.
+A group that misses an outer step keeps its upload for that step (`late-<node>-<step>.safetensors`, row kind `late_sync`), and the **next close** adds its pseudo-gradient, `base - its weights`, at `w(s) / G`.
+`base` is the global weights it started that interval from, `s` how many steps late it is, `G` the groups the close averages, and `w(s) = (1 + s) ** -0.8` (0.57 at one step, 0.28 at four).
+It is refused, and the group re-seeded, past `s = 4`, when its base was not kept, or when its pseudo-gradient points against where the others went (`cos(base - late, base - current) < 0`).
+The global weights of a step are kept only when some group missed it, and only for four more steps.
+The trainer keeps Adam's moments across an ordinary outer sync and drops them when the download says `x-dscp-reseed`.
 
-**Why polynomial damping:** An update from $s$ steps ago was computed against historical weights $\theta_{\text{base}}$. Damping $w(s)$ reduces the step size proportionally so stale directions do not destabilize active convergence.
-**Why direction gating:** Outlier batches or divergent trajectories can yield pseudo-gradients pointing opposite to the consensus descent vector. Gating $\cos(D_{\text{late}}, \bar{D}) \ge 0$ prevents merging contradictory updates into global weights.
-**Why preserve inner optimizer moments (O4):** Inner AdamW moments carry $H$ steps of velocity history along the group's trajectory. Unconditionally zeroing moments on every outer sync discarded that velocity, forcing a warm-up penalty every interval. Preserving moments maintains optimization momentum; clearing them is required only when weights jump to an alien trajectory (staleness $> 4$, loss-spike rollback, or node replacement).
+**Why at the next close and not on arrival.** At `mu = 0` a close is the plain mean of the groups' weights and never reads the previous global weights.
+A delta written into them mid-interval is gone after one close: measured at 1e-8 of itself in the first implementation.
+Merging inside the close also puts it under the close's compare-and-set, where the first implementation raced it and moved the step counter backwards.
+**Why `/ G`.** Every on-time group moves the weights by `1/G` of its own pseudo-gradient; without the share, a group one step late moved them 0.57 against an on-time group's 0.33.
+**Why this direction test.** At `mu = 0` there is no momentum vector to test against (D27).
+The mean of the accepted updates since the group forked telescopes to `base - current`, which is already on disk, so nothing new is stored and the test is one streamed pass.
+**Why keep history only for a missed step.** At 1-2B each kept step is gigabytes, and a step every group made needs none.
+**Why keep the moments.** D27 already put zeroing them on re-seeding, not on every sync.
 
 **Rejected:**
-- **Zero damping / full-weight late merge.** Stale updates destabilize convergence when applied with full step size.
-- **Outer momentum comparison when $\mu=0$.** O1 established $\mu = 0$ as optimal on data-limited corpora; direction testing compares against rolling pseudo-gradient mean $\bar{D}$.
-- **Clearing inner AdamW moments on every outer sync.** Discards momentum history unnecessarily when weights undergo continuous descent.
+- **Applying the late delta to the global weights on arrival.** Lost by the next close, and a second writer to the global weights racing the close.
+- **A stored rolling direction vector.** A float32 copy of the model, read and rewritten in full on every outer step, which undid the streaming that keeps 1-2B inside a 7 GB orchestrator.
+- **Falling back to the current weights when the base is missing.** That merges `current - late`, a different vector, silently.
+
+**Not measured yet.** The exponent, the bound and keeping the moments are reasoned, not measured.
+O4 is the moments experiment; the design's acceptance test (a group two steps late merged without raising held-out loss against a control) is the rest.
+**Known gap:** a group that misses a step has its lease released and re-issued (D25), so its late data is also trained by whoever takes those positions.
 
 ---
 

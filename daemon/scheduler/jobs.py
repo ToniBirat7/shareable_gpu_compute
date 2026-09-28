@@ -49,7 +49,7 @@ from daemon.accounting.credits import (
 from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Lease, LeaseError, Ledger
 from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco, manifest
-from daemon.models.adapter import AdapterError, merge, peft_config, read
+from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.models.diloco import OUTER_MOMENTUM
 from daemon.models.merger import MergeError, merge_to
 from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
@@ -72,6 +72,9 @@ if TYPE_CHECKING:  # a store is optional, and importing it here would not be
     from daemon.store.sqlite import Store
 
 log = get_logger(__name__)
+
+# The adapter-row kind of a stage's upload for an outer step it missed (D33).
+_LATE = "late_sync"
 
 
 def _tightest(plan: Plan) -> dict[str, Any]:
@@ -348,7 +351,8 @@ class Job:
     group_missed_syncs: dict[int, int] = field(default_factory=dict)
     max_missed_syncs: int = 2
     excused_groups: set[int] = field(default_factory=set)
-    # Sprint H: Groups whose inner optimizer moments must be reset on re-seed (O4)
+    # D33/O4: groups whose next sync download must say `x-dscp-reseed`, so the
+    # trainer drops Adam's moments. Not persisted: a restart re-plans anyway.
     reseeded_groups: set[int] = field(default_factory=set)
 
     @property
@@ -2967,38 +2971,13 @@ class JobQueue:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
         current = self.sync_step(job)
         if outer_step < current:
-            staleness = current - outer_step
-            gid = self.group_of(job, node_id)
-            if gid is not None and job.group_missed_syncs.get(gid, 0) == 0:
-                return {"accepted": False, "outer_step": current, "reason": "already closed"}
-            if staleness > diloco.MAX_STALENESS:
-                if gid is not None:
-                    job.reseeded_groups.add(gid)
-                return {
-                    "accepted": False,
-                    "outer_step": current,
-                    "reason": f"obsolete (staleness {staleness} > {diloco.MAX_STALENESS})",
-                    "reseed": True,
-                }
-            now = at if at is not None else time.time()
-            self.store.put_adapter(
-                job.job_id, node_id, blob, tensors=0, rank=0, alpha=0, targets="",
-                at=now, step=outer_step, kind="late_sync", path=path, size=size,
-            )
-            if gid is not None:
-                group_nodes = self.groups(job).get(gid, [])
-                late_steps = {
-                    str(r["node_id"]): int(r["step"])
-                    for r in self.store.adapter_meta(job.job_id, kind="late_sync")
-                }
-                waiting = [n for n in group_nodes if late_steps.get(n) != outer_step]
-                if waiting:
-                    return {
-                        "accepted": True, "outer_step": current, "closed": False,
-                        "late": True, "staleness": staleness, "waiting_for": waiting,
-                    }
-                return None
-            return {"accepted": False, "outer_step": current, "reason": "unknown group"}
+            late = self._late_store(job, node_id, outer_step, current, path, size, at)
+            if late is not None:
+                return late
+            # Not an error. A stage that was slow to upload finds the step
+            # already closed, and the right answer is to hand it the newer
+            # weights rather than to make it redo a step nobody is waiting for.
+            return {"accepted": False, "outer_step": current, "reason": "already closed"}
 
         now = at if at is not None else time.time()
         self.store.put_adapter(
@@ -3006,6 +2985,138 @@ class JobQueue:
             at=now, step=outer_step, kind="sync", path=path, size=size,
         )
         return None
+
+    # ── Late groups (D33) ──
+    #
+    # A group that missed an outer step is not discarded: its upload for that
+    # step is kept, and folded into the *next* close at `w(s) / G`. Not into
+    # the global weights when it arrives - at `mu = 0` a close is the plain mean
+    # of the groups and never reads the previous global weights, so a delta
+    # written there mid-interval is gone one close later. Merging inside the
+    # close also means it rides the close's compare-and-set (`_already_closed`)
+    # rather than racing it.
+
+    @guarded
+    def _late_store(
+        self, job: Job, node_id: str, outer_step: int, current: int,
+        path: str, size: int, at: float | None,
+    ) -> dict[str, Any] | None:
+        """Keep a stage's upload for a step that already closed, or say why not.
+
+        None means this is not a late group at all - a stage that was merely
+        slow while its group still made the step - and the caller answers as it
+        always did.
+        """
+        assert self.store is not None
+        gid = self.group_of(job, node_id)
+        if gid is None or not job.group_missed_syncs.get(gid) or not path:
+            # Only a group the close counted as missing has something to add.
+            # A shard that is not a file predates streaming, and the late merge
+            # is streamed only.
+            return None
+        staleness = current - outer_step
+        base = self.store.step_weights(job.job_id, outer_step)
+        if staleness > diloco.MAX_STALENESS or base is None:
+            why = (
+                f"{staleness} outer steps late, past the bound of {diloco.MAX_STALENESS}"
+                if staleness > diloco.MAX_STALENESS
+                else f"the weights outer step {outer_step} started from are not kept"
+            )
+            job.reseeded_groups.add(gid)
+            audit().warning(
+                "late sync refused", job_id=job.job_id, group_id=gid,
+                outer_step=outer_step, staleness=staleness, reason=why,
+            )
+            return {"accepted": False, "outer_step": current, "reason": why, "reseed": True}
+        # Its own name: the stage's next upload streams to the same `sync-` file.
+        kept = Path(path).with_name(f"late-{node_id}-{outer_step}.safetensors")
+        Path(path).replace(kept)
+        self.store.put_adapter(
+            job.job_id, node_id, b"", tensors=0, rank=0, alpha=0, targets="",
+            at=at if at is not None else time.time(), step=outer_step,
+            kind=_LATE, path=str(kept), size=size,
+        )
+        log.info("late sync kept for the next close", job_id=job.job_id,
+                 group_id=gid, outer_step=outer_step, staleness=staleness)
+        return {
+            "accepted": True, "outer_step": current, "closed": False,
+            "late": True, "staleness": staleness,
+        }
+
+    @guarded
+    def _late_inputs(self, job: Job, closing: int) -> dict[int, diloco.Late]:
+        """Every late group whose stages have all arrived, as of closing step `closing`."""
+        if self.store is None:
+            return {}
+        steps = {
+            str(r["node_id"]): int(r["step"])
+            for r in self.store.adapter_meta(job.job_id, kind=_LATE)
+        }
+        if not steps:
+            return {}
+        paths = self.store.adapter_paths(job.job_id, kind=_LATE)
+        out: dict[int, diloco.Late] = {}
+        for gid, nodes in self.groups(job).items():
+            if not nodes or not all(n in steps and n in paths for n in nodes):
+                continue
+            mine = {steps[n] for n in nodes}
+            if len(mine) != 1:
+                continue
+            step = mine.pop()
+            base = self.store.step_weights(job.job_id, step)
+            if base is None or closing - step > diloco.MAX_STALENESS:
+                continue  # `_settle_late` drops it
+            out[gid] = diloco.Late(
+                staleness=closing - step, base=base,
+                shards=[Path(paths[n]) for n in nodes],
+            )
+        return out
+
+    @guarded
+    def _settle_late(
+        self, job: Job, closing: int, complete: set[int],
+        merged: dict[int, tuple[diloco.Late, float]], refused: dict[int, str],
+    ) -> None:
+        """After a close: forget the late shards it used, refused, or can never use."""
+        assert self.store is not None
+        for gid, (late, cos) in merged.items():
+            audit().info(
+                "late sync applied", job_id=job.job_id, group_id=gid,
+                outer_step=closing - late.staleness, staleness=late.staleness,
+                weight=round(diloco.staleness_weight(late.staleness), 4),
+                cos=round(cos, 4),
+            )
+        for gid, why in refused.items():
+            audit().warning("late sync refused", job_id=job.job_id, group_id=gid,
+                            reason=why)
+            # A group that also made this step trained from the weights it was
+            # handed, so its moments are its own. One that did not is re-seeded.
+            if gid not in complete:
+                job.reseeded_groups.add(gid)
+        rows = {
+            str(r["node_id"]): int(r["step"])
+            for r in self.store.adapter_meta(job.job_id, kind=_LATE)
+        }
+        paths = self.store.adapter_paths(job.job_id, kind=_LATE)
+        done = {n for g in (*merged, *refused) for n in self.groups(job).get(g, [])}
+        for node, step in rows.items():
+            if node in done or closing + 1 - step > diloco.MAX_STALENESS:
+                if node in paths:
+                    Path(paths[node]).unlink(missing_ok=True)
+                self.store.drop_adapter(job.job_id, node, kind=_LATE)
+
+    @guarded
+    def _keep_for_late(self, job: Job, outer_step: int, complete: dict[int, Any]) -> None:
+        """Before a close replaces the global weights: keep them if a group missed it.
+
+        They are what the missing group started from, and its late upload is
+        measured against them. Kept only then, because at 1-2B each is gigabytes
+        and a step every group made needs none.
+        """
+        assert self.store is not None
+        if set(self.groups(job)) - set(complete):
+            self.store.keep_step_weights(job.job_id, outer_step)
+        self.store.prune_step_weights(job.job_id, outer_step + 1 - diloco.MAX_STALENESS)
 
     @guarded
     def sync_step(self, job: Job) -> int:
@@ -3168,32 +3279,45 @@ class JobQueue:
         settled = self._already_closed(job, outer_step, complete, drift)
         if settled is not None:
             return settled
+        self._keep_for_late(job, outer_step, complete)
         self.store.put_sync(
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
         )
-        return self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
+        closed = self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
+        self._settle_late(job, outer_step, set(complete), {}, {})
+        return closed
 
     @guarded
     def _commit_outer_step_from_files(
         self, job: Job, outer_step: int, now: float, *,
         weights: Path, momentum: Path, drift: float,
         complete: dict[int, list[Any]], late: dict[int, list[str]],
+        merged: dict[int, tuple[diloco.Late, float]] | None = None,
+        refused: dict[int, str] | None = None,
     ) -> dict[str, Any]:
         """The same commit for a step the streamed path already wrote to disk.
 
         Handing those files back as bytes only to write them again is the copy
-        the streaming exists to remove.
+        the streaming exists to remove. `merged` and `refused` are the late
+        groups (D33) this close folded in or turned away; the loser of a race
+        for the step settles none of them, so none is counted twice.
         """
         assert self.store is not None
         settled = self._already_closed(job, outer_step, complete, drift)
         if settled is not None:
             return settled
+        self._keep_for_late(job, outer_step, complete)
         self.store.put_sync_paths(
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
         )
-        return self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
+        closed = self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
+        self._settle_late(job, outer_step, set(complete), merged or {}, refused or {})
+        if merged or refused:
+            closed["late_merged"] = sorted(merged or {})
+            closed["late_refused"] = dict(sorted((refused or {}).items()))
+        return closed
 
     @guarded
     def _already_closed(
@@ -3785,138 +3909,10 @@ def accept_sync(
     work and not a wrong answer: they read the same inputs, `diloco.apply` is a
     pure function of them, and `put_sync` writes one row either way.
     """
-    now = at if at is not None else time.time()
-    current = queue.sync_step(job)
-    if outer_step < current:
-        answer = queue._sync_store(job, node_id, blob, outer_step, now, path, size)
-        if answer is not None:
-            return answer
-        return _finish_late_outer_step(queue, job, node_id, outer_step, now)
-
-    answer = queue._sync_store(job, node_id, blob, outer_step, now, path, size)
+    answer = queue._sync_store(job, node_id, blob, outer_step, at, path, size)
     if answer is not None:
         return answer
-    return _finish_outer_step(queue, job, outer_step, now)
-
-
-def _finish_late_outer_step(
-    queue: JobQueue, job: Job, node_id: str, outer_step: int, now: float,
-) -> dict[str, Any]:
-    """Merge a late group's update against historical base weights and rolling direction.
-
-    Runs with no queue lock held during arithmetic.
-    """
-    if queue.store is None:
-        return {"accepted": False, "outer_step": queue.sync_step(job), "reason": "no store"}
-
-    current = queue.sync_step(job)
-    staleness = current - outer_step
-    gid = queue.group_of(job, node_id)
-    if gid is None:
-        return {"accepted": False, "outer_step": current, "reason": "unknown group"}
-
-    if staleness > diloco.MAX_STALENESS:
-        job.reseeded_groups.add(gid)
-        for n in queue.groups(job).get(gid, []):
-            queue.store.drop_adapter(job.job_id, n, kind="late_sync")
-        return {
-            "accepted": False,
-            "outer_step": current,
-            "reason": f"obsolete (staleness {staleness} > {diloco.MAX_STALENESS})",
-            "reseed": True,
-        }
-
-    group_nodes = queue.groups(job).get(gid, [])
-    late_steps = {
-        str(r["node_id"]): int(r["step"])
-        for r in queue.store.adapter_meta(job.job_id, kind="late_sync")
-    }
-    waiting = [n for n in group_nodes if late_steps.get(n) != outer_step]
-    if waiting:
-        return {
-            "accepted": True, "outer_step": current, "closed": False,
-            "late": True, "staleness": staleness, "waiting_for": waiting,
-        }
-
-    all_blobs = queue.store.adapter_shards(job.job_id, kind="late_sync")
-    shards_bytes = [all_blobs[n] for n in group_nodes if n in all_blobs]
-    if len(shards_bytes) != len(group_nodes):
-        return {
-            "accepted": False, "outer_step": current,
-            "reason": "missing late shard files", "reseed": True,
-        }
-
-    late_shards = {gid: shards_bytes}
-
-    outer_state = queue.store.get_sync(job.job_id)
-    if outer_state is None:
-        return {"accepted": False, "outer_step": current, "reason": "no sync state"}
-    outer_blob = outer_state["weights"]
-
-    base_blob = None
-    base_path = queue.store.sync_step_weights_path(job.job_id, outer_step)
-    if base_path and base_path.exists():
-        try:
-            base_blob = base_path.read_bytes()
-        except OSError:
-            base_blob = None
-
-    direction_blob = queue.store.get_sync_direction(job.job_id)
-
-    try:
-        update, new_dir_blob, accepted, reason, cos_sim, damping = diloco.apply_late(
-            outer_blob, late_shards, base_blob=base_blob, direction_blob=direction_blob,
-            staleness=staleness,
-        )
-    except Exception as exc:  # noqa: BLE001
-        log.warning("late sync merge failed", job_id=job.job_id, group_id=gid, why=str(exc))
-        job.reseeded_groups.add(gid)
-        for n in group_nodes:
-            queue.store.drop_adapter(job.job_id, n, kind="late_sync")
-        return {
-            "accepted": False, "outer_step": current, "reason": str(exc), "reseed": True,
-        }
-
-    if not accepted:
-        audit().warning(
-            "late sync rejected",
-            job_id=job.job_id, group_id=gid, outer_step=outer_step,
-            staleness=staleness, cos=round(cos_sim, 4), reason=reason,
-        )
-        job.reseeded_groups.add(gid)
-        queue.renew_leases_for_completed_groups(job, [gid], at=now)
-        for n in group_nodes:
-            queue.store.drop_adapter(job.job_id, n, kind="late_sync")
-        return {
-            "accepted": False, "outer_step": current, "closed": True,
-            "late": True, "merged": False, "reseed": True, "reason": reason,
-            "staleness": staleness, "cos": cos_sim,
-        }
-
-    audit().info(
-        "late sync applied",
-        job_id=job.job_id, group_id=gid, outer_step=outer_step,
-        staleness=staleness, cos=round(cos_sim, 4), damping=round(damping, 4),
-        drift=round(update.drift, 6),
-    )
-    queue.store.put_sync(
-        job.job_id, outer_step=current, weights=update.blob,
-        momentum=outer_state["momentum"], drift=update.drift,
-        groups=outer_state["groups"], at=now,
-    )
-    if new_dir_blob:
-        queue.store.put_sync_direction(job.job_id, new_dir_blob)
-
-    job.group_missed_syncs[gid] = 0
-    queue.renew_leases_for_completed_groups(job, [gid], at=now)
-    for n in group_nodes:
-        queue.store.drop_adapter(job.job_id, n, kind="late_sync")
-
-    return {
-        "accepted": True, "outer_step": current, "closed": True,
-        "late": True, "merged": True, "staleness": staleness,
-        "damping": damping, "cos": cos_sim,
-    }
+    return _finish_outer_step(queue, job, outer_step, at if at is not None else time.time())
 
 
 def close_stalled_sync(
@@ -4000,11 +3996,6 @@ def _finish_outer_step(
             prior["weights"], prior["momentum"], complete, job.outer_momentum
         )
         weights, drift = update.blob, update.drift
-        if queue.store is not None:
-            cur_dir = queue.store.get_sync_direction(job.job_id)
-            dir_blob = diloco.compute_direction_update(prior["weights"], weights, cur_dir)
-            if dir_blob:
-                queue.store.put_sync_direction(job.job_id, dir_blob)
 
     return queue._commit_outer_step(
         job, outer_step, now, weights=weights, momentum=momentum, drift=drift,
@@ -4064,6 +4055,8 @@ def _stream_outer_step(
         if g in ready
     }
     prior_paths = queue.store.sync_paths(job.job_id)
+    merged: dict[int, tuple[diloco.Late, float]] = {}
+    refused: dict[int, str] = {}
     try:
         if prior_paths is None:
             # The first outer step of a run: there is nothing to update against,
@@ -4074,14 +4067,11 @@ def _stream_outer_step(
             out_m.write_bytes(b"")
             drift = 0.0
         else:
+            merged, refused = _judge_late(queue, job, outer_step, prior_paths[0])
             _, drift = diloco.apply_to(
                 prior_paths[0], prior_paths[1], by_group, out_w, out_m,
-                job.outer_momentum,
+                job.outer_momentum, late=[g for g, _ in merged.values()],
             )
-            cur_dir = queue.store.get_sync_direction(job.job_id)
-            dir_blob = diloco.compute_direction_update(prior_paths[0], out_w, cur_dir)
-            if dir_blob:
-                queue.store.put_sync_direction(job.job_id, dir_blob)
     except FileNotFoundError:
         # A shard the row still points at is gone. Falling back reads what the
         # store can still give, and says so rather than failing the barrier.
@@ -4090,8 +4080,30 @@ def _stream_outer_step(
         return None
     return queue._commit_outer_step_from_files(
         job, outer_step, now, weights=out_w, momentum=out_m, drift=drift,
-        complete=ready, late=late,
+        complete=ready, late=late, merged=merged, refused=refused,
     )
+
+
+def _judge_late(
+    queue: JobQueue, job: Job, outer_step: int, current: Path,
+) -> tuple[dict[int, tuple[diloco.Late, float]], dict[int, str]]:
+    """Which late groups this close folds in, and why the others are refused.
+
+    With no lock held: the direction test reads three models, a chunk at a time.
+    """
+    merged: dict[int, tuple[diloco.Late, float]] = {}
+    refused: dict[int, str] = {}
+    for gid, g in queue._late_inputs(job, outer_step).items():
+        try:
+            cos = diloco.late_alignment(current, g)
+        except (diloco.SyncError, OSError) as exc:
+            refused[gid] = str(exc)
+            continue
+        if cos < 0:
+            refused[gid] = f"it points against where the others went (cos {cos:.3f})"
+        else:
+            merged[gid] = (g, cos)
+    return merged, refused
 
 
 def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment]:

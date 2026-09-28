@@ -230,6 +230,9 @@ the actual question.
 
 **The experiment.** Same harness as O3, varying only whether the moments are kept.
 
+**Built, not measured (2026-09-28, D33).** The trainer now keeps the moments across an ordinary outer sync and drops them when the download carries `x-dscp-reseed`.
+The experiment above is what says whether keeping them is better; until it runs, this is D27's reasoning only.
+
 ### O5. What is a device fingerprint made of, in practice?
 
 **Blocks:** enrolment, and therefore all of the participant service.

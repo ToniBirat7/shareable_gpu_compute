@@ -77,7 +77,7 @@ built.
 | 3 | Shrink without restarting: a departure excuses a group, it does not re-plan the job | **done** (Sprint D, accepted 2026-09-08) |
 | 4 | Per-group `sync_every` from measured speed | not started (Sprint I) |
 | 5 | Checkpoints that are complete and describe themselves | **done** (Sprint E, accepted 2026-09-08) |
-| 6 | Staleness-corrected late merges | **blocked on O1**, which is half measured (Sprint H) |
+| 6 | Staleness-corrected late merges | **built** (Sprint H, D33), not yet measured against a control |
 | 7 | The participant service: identity, sessions, history, the portal | **built** (Sprints F and G), not yet accepted on hardware |
 | 8 | Bandwidth: int8 pseudo-gradients, morning rehydration | not started; O2 found int8 would not shorten the outer step (Sprint I) |
 
@@ -605,9 +605,15 @@ it would.
 - [x] **O2**: what an outer step costs at ten groups, simulated against the real endpoint.
       **Answered 2026-09-09**: 107.9 s at 362M and two groups, ~344 s extrapolated to ten, memory
       flat. The averaging loop is 97% of it and bytes are 2.9%.
-- [ ] Then, and only then: the hard staleness cutoff, the damping, and the direction test - built
-      against whatever O1 says the momentum is worth.
-- [ ] Inner-moment policy on re-seed (O4), scoped to re-seeding and never to an ordinary sync.
+- [x] Then, and only then: the hard staleness cutoff, the damping, and the direction test - built
+      against whatever O1 says the momentum is worth. **Built 2026-09-28 (D33)**: a late group is
+      folded into the next close at `w(s)/G`, refused past 4 steps or against `base - current`.
+      A first version applied the delta on arrival; at `mu = 0` the next close erased it, and it
+      raced the close (`reference/INCIDENTS.md`).
+- [x] Inner-moment policy on re-seed (O4), scoped to re-seeding and never to an ordinary sync.
+      Built: the trainer keeps Adam's moments unless the download says `x-dscp-reseed`.
+- [ ] **Measure it**: O4 (moments kept against dropped, same seed), and the phase's acceptance - a
+      group two steps late merged without raising held-out loss against a control run.
 
 ---
 

@@ -422,6 +422,9 @@ The correction and the direction test are therefore taken against a **rolling me
 A returning group initialises from the current global weights; the look-ahead model is the global weights when there is no momentum.
 The hard staleness cutoff and the damping are unchanged by this.
 
+**Built 2026-09-28 (D33).** Not applied on arrival: at `mu = 0` the next close is the plain mean and would erase it.
+A late group's upload is kept and folded into the next close at `w(s)/G`, with `w(s) = (1 + s) ** -0.8`, and its direction is tested against `base - current`, which is what the rolling mean of accepted updates since it forked telescopes to.
+
 ### 5.4 Checkpoints describe themselves
 
 A manifest beside the shards recording tensor names, global shapes, dtype, the byte ranges each
