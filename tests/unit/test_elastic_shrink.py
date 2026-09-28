@@ -596,3 +596,30 @@ def test_a_stage_that_was_only_slow_is_told_the_step_closed(running_three_groups
     _close(q, job, tmp_path, 0, t0, {"lab0": 1.0, "lab1": 1.0, "lab2": 1.0})
     ans = _up(q, job, tmp_path, "lab0", 0, 1.0, t0 + 450)
     assert ans == {"accepted": False, "outer_step": 1, "reason": "already closed"}
+
+
+def test_a_group_that_fell_behind_is_told_which_step_it_was_served(
+    running_three_groups, tmp_path,
+):
+    """Its trainer labels the next upload by the step it started from. Before
+    this, it labelled by its own step count, which stays behind for the rest of
+    the run: every later upload was late, and measured against a base it had
+    never started from."""
+    reg, store, q, job = running_three_groups
+    _missing_step_one(q, job, tmp_path)
+    got, served = q.sync_fetch_to(job, "lab2", 1, tmp_path / "slice.safetensors")
+    assert got is not None and got >= 0
+    assert served == 2
+    assert q.sync_fetch_to(job, "lab2", 2, tmp_path / "open.safetensors") == (None, 2)
+
+
+def test_a_merged_late_group_is_not_counted_as_lost(running_three_groups, tmp_path):
+    """A group always one step late is a slow participant. Its merged work resets
+    the missed count, before the drop check reads it."""
+    reg, store, q, job = running_three_groups
+    t0 = _missing_step_one(q, job, tmp_path)                # missed 1
+    _up(q, job, tmp_path, "lab2", 1, 0.7, t0 + 910)
+    closed = _close(q, job, tmp_path, 2, t0 + 1000, {"lab0": 0.8, "lab1": 0.8})
+    assert closed["late_merged"] == [2]
+    assert job.group_missed_syncs[2] == 1, "missed this step, but not two in a row"
+    assert 2 in q.groups(job), "dropped although its work was merged"

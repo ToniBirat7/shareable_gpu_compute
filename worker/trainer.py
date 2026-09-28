@@ -1818,6 +1818,21 @@ def _sync_due(args: Any, step: int) -> bool:
     return (step + 1) % args.sync_every == 0
 
 
+def _read_served(theirs: Path) -> dict[str, Any]:
+    """What the supervisor wrote beside the weights: their outer step, and
+    whether they re-seed this group. Consumed: `{}` when absent or unreadable,
+    which reads as an ordinary sync of the step that was asked for."""
+    path = theirs.with_name(f"{theirs.stem}.served.json")
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    return got if isinstance(got, dict) else {}
+
+
 def _sync_paths(args: Any, outer_step: int) -> tuple[Path, Path]:
     """Where this stage puts its weights, and where it waits for the answer.
 
@@ -1886,10 +1901,17 @@ def outer_sync(
     # re-seed (D27, D33): zeroing them every sync discards what took
     # `sync_every` steps to build. `--inner-moments reset` is the old behaviour,
     # kept as O4's control arm - O4 is what measures which is better.
-    reseed_path = theirs.with_name(f"{theirs.stem}.reseed")
-    reseed = reseed_path.exists()
-    with contextlib.suppress(OSError):
-        reseed_path.unlink()
+    served = _read_served(theirs)
+    reseed = bool(served.get("reseed"))
+    # Weights from a later step than this one: the group fell behind, and was
+    # handed where the others are. Its next upload is labelled by that step, so
+    # the orchestrator measures it against the weights it really started from
+    # rather than against ones it skipped (D33).
+    ahead = int(served.get("outer_step", outer_step + 1)) - (outer_step + 1)
+    if ahead > 0:
+        args.outer_offset = getattr(args, "outer_offset", 0) + ahead
+        note(f"  outer sync {outer_step}: served step {outer_step + 1 + ahead}; "
+             f"later syncs are labelled {ahead} further on")
 
     lease_path = theirs.with_name(f"{theirs.stem}.lease.json")
     lease_data = None
@@ -1897,8 +1919,6 @@ def outer_sync(
         try:
             with open(lease_path) as f:
                 lease_data = json.load(f)
-            if lease_data.get("reseed"):
-                reseed = True
         except Exception as exc:  # noqa: BLE001
             note(f"  outer sync {outer_step}: failed to parse companion lease: {exc}")
 
@@ -2525,7 +2545,9 @@ def train(args, device: torch.device) -> int:
         # is the longest a stage is ever deliberately idle, and it would be a
         # poor moment to have nothing on disk.
         if _sync_due(args, step):
-            outer_sync(args, model, opt, step // args.sync_every, batches=micro)
+            outer_sync(args, model, opt,
+                       step // args.sync_every + getattr(args, "outer_offset", 0),
+                       batches=micro)
 
     wall = time.perf_counter() - t0
 

@@ -1049,6 +1049,7 @@ A group that misses an outer step keeps its upload for that step (`late-<node>-<
 It is refused, and the group re-seeded, past `s = 4`, when its base was not kept, or when its pseudo-gradient points against where the others went (`cos(base - late, base - current) < 0`).
 The global weights of a step are kept only when some group missed it, and only for four more steps.
 The trainer keeps Adam's moments across an ordinary outer sync and drops them when the download says `x-dscp-reseed`.
+A group handed a later step than it asked for labels its next upload by that step, so its base is the weights it really started from.
 
 **Why at the next close and not on arrival.** At `mu = 0` a close is the plain mean of the groups' weights and never reads the previous global weights.
 A delta written into them mid-interval is gone after one close: measured at 1e-8 of itself in the first implementation.
@@ -1065,8 +1066,9 @@ The mean of the accepted updates since the group forked telescopes to `base - cu
 - **Falling back to the current weights when the base is missing.** That merges `current - late`, a different vector, silently.
 
 **Keeping the moments is measured (O4, 2026-09-28):** held-out 6.313 kept against 6.538 reset every sync, twelve times the noise floor, at SmolLM2-135M and 500 steps.
-**Not measured yet:** the exponent and the bound; the design's acceptance test (a group two steps late merged without raising held-out loss against a control) is what measures them.
-It needs `max_missed_syncs` of at least 3: at the default 2, a group two steps late has already been dropped, so today only `s = 1` is reachable.
+**Accepted (2026-09-28):** a group two steps late, merged, left held-out loss at 6.303 against 6.313 with nobody late, inside the noise floor.
+That says the merge does no harm; it does not tune the exponent or the bound, which stay reasoned.
+It needs `max_missed_syncs` of at least 3: at the default 2, a group two steps late has already been dropped, so by default only `s = 1` is reachable.
 **Known gap:** a group that misses a step has its lease released and re-issued (D25), so its late data is also trained by whoever takes those positions.
 
 ---

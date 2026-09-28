@@ -77,7 +77,7 @@ built.
 | 3 | Shrink without restarting: a departure excuses a group, it does not re-plan the job | **done** (Sprint D, accepted 2026-09-08) |
 | 4 | Per-group `sync_every` from measured speed | not started (Sprint I) |
 | 5 | Checkpoints that are complete and describe themselves | **done** (Sprint E, accepted 2026-09-08) |
-| 6 | Staleness-corrected late merges | **built** (Sprint H, D33), not yet measured against a control |
+| 6 | Staleness-corrected late merges | **done** (Sprint H, D33, accepted 2026-09-28) |
 | 7 | The participant service: identity, sessions, history, the portal | **built** (Sprints F and G), not yet accepted on hardware |
 | 8 | Bandwidth: int8 pseudo-gradients, morning rehydration | not started; O2 found int8 would not shorten the outer step (Sprint I) |
 
@@ -614,8 +614,10 @@ it would.
       Built: the trainer keeps Adam's moments unless the download says `x-dscp-reseed`.
 - [x] **O4** (2026-09-28): keeping Adam's moments across a sync beat resetting them by 0.225
       held-out, twelve times the noise floor (`research/RESEARCH_REGISTER.md`).
-- [ ] **The phase's acceptance**: a group two steps late merged without raising held-out loss
-      against a control run. Needs `max_missed_syncs >= 3`, or the group is dropped first.
+- [x] **The phase's acceptance** (2026-09-28): one group's trainer stopped for two outer steps,
+      its upload merged at the next close (`s = 2`, `w = 0.415`, cos 0.30), held-out 6.303
+      against 6.313 for the same run with nobody late - inside the 0.0186 noise floor
+      (`research/sprint-h-acceptance.json`). Needs `max_missed_syncs >= 3`.
 
 ---
 

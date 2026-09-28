@@ -2184,29 +2184,34 @@ class JobQueue:
     @guarded
     def sync_fetch_to(
         self, job: Job, node_id: str, outer_step: int, out: Path
-    ) -> int | None:
-        """`sync_fetch`, written to a file. None when the step is still open.
+    ) -> tuple[int | None, int]:
+        """`sync_fetch`, written to a file: `(result, served)`.
 
-        The slice is bytes rather than arithmetic, so it needs an 8 MB buffer
-        and not the model. Falls back by returning -1 when the global weights
-        are still a database blob, which is a job that predates them being
-        files.
+        `result` is None when the step is still open. The slice is bytes rather
+        than arithmetic, so it needs an 8 MB buffer and not the model. Falls
+        back by returning -1 when the global weights are still a database blob,
+        which is a job that predates them being files.
+
+        `served` is the outer step the weights are from - later than
+        `outer_step + 1` for a group that fell behind (D33). Read under the same
+        lock as the slice, so a close cannot land between the two.
         """
         if self.store is None:
             raise AdapterError("this orchestrator has no store; nothing can be synced")
         state = self.store.sync_meta(job.job_id)
         if state is None or int(state["outer_step"]) <= outer_step:
-            return None
+            return None, outer_step
+        served = int(state["outer_step"])
         held = self._held_by(job, node_id)
         if held is None:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
         paths = self.store.sync_paths(job.job_id)
         if paths is None:
-            return -1
+            return -1, served
         start, end, embedding, head = held
         return diloco.for_layers_to(
             paths[0], out, start, end, embedding=embedding, head=head
-        )
+        ), served
 
     @guarded
     def resume_checkpoint_path(
@@ -3086,6 +3091,10 @@ class JobQueue:
         """After a close: forget the late shards it used, refused, or can never use."""
         assert self.store is not None
         for gid, (late, cos) in merged.items():
+            # Its work counted, so it is not missing. It may still miss this
+            # step - `_outer_step_closed` counts that next - but a group that is
+            # always one step late is a slow participant, not a lost one.
+            job.group_missed_syncs[gid] = 0
             audit().info(
                 "late sync applied", job_id=job.job_id, group_id=gid,
                 outer_step=closing - late.staleness, staleness=late.staleness,
@@ -3290,9 +3299,8 @@ class JobQueue:
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
         )
-        closed = self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
         self._settle_late(job, outer_step, set(complete), {}, {})
-        return closed
+        return self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
 
     @guarded
     def _commit_outer_step_from_files(
@@ -3318,8 +3326,10 @@ class JobQueue:
             job.job_id, outer_step=outer_step + 1, weights=weights,
             momentum=momentum, drift=drift, groups=sorted(complete), at=now,
         )
-        closed = self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
+        # Before `_outer_step_closed`, whose drop check reads the missed count
+        # that a merged late group has just had reset.
         self._settle_late(job, outer_step, set(complete), merged or {}, refused or {})
+        closed = self._outer_step_closed(job, outer_step, drift, complete, late, now=now)
         if merged or refused:
             closed["late_merged"] = sorted(merged or {})
             closed["late_refused"] = dict(sorted((refused or {}).items()))

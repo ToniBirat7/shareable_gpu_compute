@@ -1,0 +1,22 @@
+[
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "6d622f992f3e",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.321551,
+   "1": 6.284516
+  },
+  "wall_s": 1767.3,
+  "outer_steps": 10,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ]
+ }
+]

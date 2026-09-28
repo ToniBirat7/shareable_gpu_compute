@@ -1262,6 +1262,11 @@ impl Client {
             .and_then(|v| v.to_str().ok())
             .map(|s| s == "1" || s == "true")
             .unwrap_or(false);
+        let served = headers
+            .get("x-dscp-outer-step")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(outer_step + 1);
 
         let blob = resp.bytes().map_err(|e| format!("sync body failed: {e}"))?;
         if let Some(dir) = into.parent() {
@@ -1269,12 +1274,16 @@ impl Client {
         }
 
         let stem = into.file_stem().and_then(|s| s.to_str()).unwrap_or("sync");
-        if reseed {
-            let reseed_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.reseed"));
-            let staging_reseed = into.with_extension(format!("part-reseed-{}", std::process::id()));
-            if let Ok(()) = std::fs::write(&staging_reseed, b"1") {
-                let _ = std::fs::rename(&staging_reseed, &reseed_path);
-            }
+        // Which outer step these weights are, and whether they re-seed the
+        // group (D33). A group that fell behind is served a later step than it
+        // asked for, and has to label its next upload by what it started from.
+        // Written before the weights, like the lease, so the trainer never sees
+        // weights without it.
+        let served_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.served.json"));
+        let staging_served = into.with_extension(format!("part-served-{}", std::process::id()));
+        let served_json = serde_json::json!({"outer_step": served, "reseed": reseed});
+        if let Ok(()) = std::fs::write(&staging_served, served_json.to_string()) {
+            let _ = std::fs::rename(&staging_served, &served_path);
         }
 
         // If the orchestrator carried a renewed lease (D25), write it beside
@@ -1289,7 +1298,6 @@ impl Client {
                     "span_start": start,
                     "span_end": end,
                     "span_epoch": epoch,
-                    "reseed": reseed,
                 });
                 let staging_lease = into.with_extension(format!("part-lease-{}", std::process::id()));
                 if let Ok(text) = serde_json::to_string(&lease_json) {

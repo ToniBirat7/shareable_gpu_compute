@@ -527,6 +527,10 @@ against CPU, and a resumed run lands on different hardware by design.
 of the outer momentum, and D6 measured this project's outer momentum at 0. See D27 and O1.
 Acceptance: a group that returns two outer steps late is merged without raising held-out loss
 against a control run.
+**Accepted 2026-09-28** on node-a: SmolLM2-135M from scratch, two groups, `sync_every 50`, one group's trainer stopped (SIGSTOP) after outer step 2 and resumed once steps 3 and 4 had closed without it.
+Its step-3 upload was kept, merged at the step-5 close (`s = 2`, `w(2) = 0.415`, halved by `G`, cos 0.30), and it rejoined at step 5 on time.
+Held-out 6.3216 / 6.2845 (mean 6.303) against 6.313 with nobody late: inside the 0.0186 noise floor.
+Setting it up found that a group that fell behind stayed behind in its labels (`reference/INCIDENTS.md`).
 
 **Phase 7 - the participant service.**
 Devices, sessions, history, pairing, and the portal. Specified in `PARTICIPANT_SERVICE.md`.

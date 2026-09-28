@@ -468,6 +468,7 @@ A stage uploading for an outer step that already closed without its group gets `
 Past 4 steps, or when the weights it started from are no longer kept, it gets `{"accepted": false, "reseed": true, "reason": ...}`.
 The close that merges or refuses it reports `late_merged` and `late_refused`.
 A stage that was merely slow, while its group made the step, still gets `"reason": "already closed"`.
+`x-dscp-outer-step` on the sync download is the step the weights are from, which is later than the one asked for when the group fell behind; the trainer labels its next upload by it.
 
 ## The artefact's config
 

@@ -494,6 +494,9 @@ A first implementation (f7976f2, from another agent) applied a late group's delt
 
 It also kept a float32 direction vector the size of the model, read and rewritten in full on every outer step, including the streamed one. At 1-2B that is the 7 GB orchestrator's whole memory again (see *Where a whole model may not be held*).
 
+**Found setting up the acceptance run, in both versions: a group that fell behind stayed behind in its labels.** The trainer labels an upload `step // sync_every`, and a group handed the weights of step 5 after uploading step 3 still called its next upload step 4. Every later upload was late, and was measured against the weights of a step it had never started from. `x-dscp-outer-step` now says the step the weights are from (it said the step asked for, plus one), the supervisor writes it beside them (`<stem>.served.json`, with the re-seed flag, which replaces the `.reseed` file), and the trainer shifts its later labels by the difference.
+A merged late group also has its missed count reset, before the drop check reads it: a group always one step late is slow, not lost.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

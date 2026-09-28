@@ -190,6 +190,10 @@ def main() -> int:
     ap.add_argument("--mu", type=float, nargs="+", default=[0.0, 0.5, 0.9])
     ap.add_argument("--inner-moments", nargs="+", default=["keep"],
                     choices=("keep", "reset"), help="O4's arms")
+    # Sprint H's acceptance: a group two steps late has missed two closes, and
+    # at the default of 2 it is dropped before it can arrive.
+    ap.add_argument("--max-missed-syncs", type=int, default=0,
+                    help="0 leaves the job's default")
     ap.add_argument("--steps", type=int, default=500)
     ap.add_argument("--sync-every", type=int, default=50)
     ap.add_argument("--eval-every", type=int, default=50)
@@ -247,6 +251,8 @@ def main() -> int:
         # wall-clock seconds.
         "lr_schedule": "wsd",
     }
+    if args.max_missed_syncs:
+        submit["max_missed_syncs"] = args.max_missed_syncs
 
     print(f"O1: outer momentum on {args.model}, {args.steps} steps, "
           f"sync every {args.sync_every}")

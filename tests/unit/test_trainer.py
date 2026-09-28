@@ -2108,3 +2108,16 @@ def test_the_schedule_keeps_the_jobs_horizon_across_a_resume():
     whole = trainer.lr_schedule(1e-3, 200, 10, 0.1, kind="cosine")
     assert whole(199) == pytest.approx(1e-4, rel=1e-3)
     assert whole(99) > whole(150) > whole(199)
+
+
+def test_the_served_step_is_read_once_and_absent_reads_as_ordinary(tmp_path):
+    """D33. A group that fell behind is served a later step, and labels its next
+    upload by it; the note is consumed so a later sync cannot reread it."""
+    theirs = tmp_path / "a.global-3.safetensors"
+    note = tmp_path / "a.global-3.served.json"
+    note.write_text('{"outer_step": 6, "reseed": false}')
+    assert trainer._read_served(theirs) == {"outer_step": 6, "reseed": False}
+    assert not note.exists()
+    assert trainer._read_served(theirs) == {}
+    note.write_text("not json")
+    assert trainer._read_served(theirs) == {}

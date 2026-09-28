@@ -1548,12 +1548,14 @@ def download_sync(
     close_stalled_sync(_jobs, job, outer_step)
     slice_path = _shard_dir(job_id) / f"slice-{node_id}-{outer_step}.safetensors"
     try:
-        streamed = _jobs.sync_fetch_to(job, node_id, outer_step, slice_path)
+        streamed, served = _jobs.sync_fetch_to(job, node_id, outer_step, slice_path)
     except (SyncError, MergeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AdapterError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    headers = {"x-dscp-job": job_id, "x-dscp-outer-step": str(outer_step + 1)}
+    # The step the weights are *from*: later than asked for when the group fell
+    # behind, and its trainer labels its next upload by it (D33).
+    headers = {"x-dscp-job": job_id, "x-dscp-outer-step": str(served)}
     gid = _jobs.group_of(job, node_id)
     if gid is not None:
         if gid in job.reseeded_groups:
