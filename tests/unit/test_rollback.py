@@ -553,3 +553,26 @@ def test_a_spike_before_every_checkpoint_is_refused_rather_than_rewound_forwards
     assert q.checkpoint_step(job) == 80
     assert q.rollback_spiked_groups(job) == []
     assert job.group_resume == {}
+
+
+def test_a_checkpoint_whose_file_is_gone_is_absent_not_empty(tmp_path):
+    """Found 2026-09-28: a job left running in an old database was handed out
+    again, its global-weights file had been deleted, and `/resume` answered 200
+    with an empty body. The trainer died on "header too small", twice. Missing
+    has to read as missing - a 409 the worker already handles."""
+    import pytest
+
+    from daemon.models.adapter import AdapterError
+    from daemon.store.sqlite import Store
+
+    q = JobQueue(pool(), Store(str(tmp_path / "o.db")))
+    job = _job(q)
+    job.sync_every = 50
+    q.store.put_sync(job.job_id, outer_step=2, weights=b"w" * 64, momentum=b"m" * 16,
+                     drift=0.0, groups=[0], at=0.0)
+    q.store.put_resume(job.job_id, b"", 40, 0.0, path=str(tmp_path / "gone.safetensors"))
+    weights, _ = q.store.sync_paths(job.job_id)
+    weights.unlink()
+
+    with pytest.raises(AdapterError):
+        q.resume_checkpoint(job)

@@ -2130,6 +2130,11 @@ class JobQueue:
         than a failure.
         """
         frozen = self.store.get_resume(job.job_id, kind) if self.store else None
+        # A row whose file has gone reads as empty bytes, and empty bytes served
+        # as a checkpoint kill the trainer on "header too small" (2026-09-28).
+        # Missing is missing: the worker handles a 409.
+        if frozen is not None and not frozen[0]:
+            frozen = None
         frozen = _within(frozen, kind, at_most)
 
         # The global weights from the last outer sync, when they are newer
@@ -2155,7 +2160,7 @@ class JobQueue:
                 at = int(meta["outer_step"]) * job.sync_every
                 if (frozen is None or at >= frozen[1]) and (at_most is None or at <= at_most):
                     state = self.store.get_sync(job.job_id)
-                    if state is not None:
+                    if state is not None and state["weights"]:
                         return bytes(state["weights"]), at
 
         if frozen is None:

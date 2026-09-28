@@ -482,6 +482,8 @@ Also found: `link_check.py serve` would stream for as long as a peer asked and r
 - **And it could rarely choose anything**, because each stage kept one checkpoint and each destroyed the last, so the newest was usually after the spike. Each stage now keeps the previous one too (`<kind>-prev`, files named by step, the third deleted), and a stage rewound past its checkpoints overwrites the future it abandoned rather than keeping it as history.
 - **int8 with one scale per token cost a pretrained model +0.028 held-out loss** (SmolLM2-1.7B at four stages, forward only; +0.013 on SmolLM2-360M). Trained models carry massive activations - 41,216 at a cut, a typical token's largest value about 60 times its median - and one scale per token rounds the rest of that token to zero. D32's first measurement, a 135M model trained from scratch for 3000 steps, had not grown them. One scale per 32 values: -0.0000 and -0.0001.
 
+- **`/resume` served an empty checkpoint.** Starting O1's orchestrator re-dispatched a job a 2026-09-09 attempt had left running in `o1.db`; its global-weights file had since been deleted, the store reads a missing file as empty bytes, and `/resume` answered 200 with no body. The trainer died on "header too small", twice, before the O1 runs started (they were unaffected). A checkpoint whose file is gone now reads as absent, which the worker already handles as a fresh start.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;
