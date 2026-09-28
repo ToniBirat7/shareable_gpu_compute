@@ -249,6 +249,8 @@ class Job:
     # O4: `keep` Adam's moments across an ordinary outer sync (D33), or `reset`
     # them on every one. Reaches the trainer; re-seeding resets either way.
     inner_moments: str = "keep"
+    # D34: `int8` sends each outer sync's shards and slices as int8 blocks.
+    sync_codec: str = "none"
     # The model's config as submitted, JSON. A pre-training job's artefact is
     # the whole model, and weights without the config that says what they are
     # load nowhere; this is the `config.json` served beside them.
@@ -513,6 +515,7 @@ class JobQueue:
                 loss_chunk=row["loss_chunk"],
                 boundary_codec=str(row.get("boundary_codec") or "none"),
                 inner_moments=str(row.get("inner_moments") or "keep"),
+                sync_codec=str(row.get("sync_codec") or "none"),
                 model_config=str(row.get("model_config") or ""),
                 # `.get` for the reason spelled out below: the defaults are what
                 # a job written before D21 ran as, so an older row restores to
@@ -656,6 +659,7 @@ class JobQueue:
         loss_chunk: int = 0,
         boundary_codec: str = "none",
         inner_moments: str = "keep",
+        sync_codec: str = "none",
         model_config: str = "",
         mode: str = "lora",
         init: str = "pretrained",
@@ -689,6 +693,7 @@ class JobQueue:
             loss_chunk=loss_chunk,
             boundary_codec=boundary_codec,
             inner_moments=inner_moments,
+            sync_codec=sync_codec,
             model_config=model_config,
             mode=mode,
             init=init,
@@ -2209,9 +2214,8 @@ class JobQueue:
         if paths is None:
             return -1, served
         start, end, embedding, head = held
-        return diloco.for_layers_to(
-            paths[0], out, start, end, embedding=embedding, head=head
-        ), served
+        slicer = diloco.for_layers_int8_to if job.sync_codec == "int8" else diloco.for_layers_to
+        return slicer(paths[0], out, start, end, embedding=embedding, head=head), served
 
     @guarded
     def resume_checkpoint_path(
@@ -3720,6 +3724,7 @@ class Assignment:
     loss_chunk: int = 0
     boundary_codec: str = "none"
     inner_moments: str = "keep"
+    sync_codec: str = "none"
     # D21. From the job, never per machine: two stages in different modes write
     # incompatible shards, and the one that adapted a frozen base has no weights
     # to contribute to the merge at all.
@@ -4164,6 +4169,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     loss_chunk=job.loss_chunk,
                     boundary_codec=job.boundary_codec,
                     inner_moments=job.inner_moments,
+                    sync_codec=job.sync_codec,
                     mode=job.mode,
                     init=job.init,
                     optimizer=job.optimizer,

@@ -230,6 +230,10 @@ pub struct Assignment {
     /// `reset` them every time. Re-seeding resets them either way.
     #[serde(default = "default_inner_moments")]
     pub inner_moments: String,
+    /// D34: `int8` sends this stage's outer-sync shard as int8 blocks. A
+    /// download is decoded whatever it is, so only the upload reads this.
+    #[serde(default = "default_boundary_codec")]
+    pub sync_codec: String,
     /// DiLoCo outer sync interval (#31). 0 is off, and one group has nothing to
     /// average against. From the job for the same reason `eval_every` is: every
     /// stage of every group has to stop on the same step, and the ones that did

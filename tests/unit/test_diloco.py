@@ -818,3 +818,84 @@ def test_a_late_group_with_other_parameters_is_refused(tmp_path):
     )
     with pytest.raises(SyncError):
         late_alignment(current, odd)
+
+
+# ─────────────────────── int8 outer sync (D34) ───────────────────────
+
+
+def _varied(path, rows: int = 3, cols: int = 64, seed: int = 0, dtype: str = "F32"):
+    """Layer tensors with values that differ within a block, and one row length
+    that is not a multiple of 32 (so the codec falls back to a block per row)."""
+    import random
+
+    rnd = random.Random(seed)
+    tensors = []
+    for i in range(2):
+        for name, shape in ((f"model.layers.{i}.mlp.w.weight", (rows, cols)),
+                            (f"model.layers.{i}.norm.weight", (cols + 3,))):
+            n = math.prod(shape)
+            vals = array("f", [rnd.uniform(-2, 2) for _ in range(n)])
+            tensors.append(Tensor(name=name, dtype=dtype, shape=shape,
+                                  data=from_floats(vals, dtype)))
+    return _write(path, write(tensors))
+
+
+def test_an_int8_slice_is_the_codec_layout_and_close_to_the_weights(tmp_path):
+    from daemon.models.diloco import _index_shards, _read_chunk, for_layers_int8_to
+    from daemon.models.merger import read_header
+
+    src = _varied(tmp_path / "global.safetensors")
+    out = tmp_path / "slice.safetensors"
+    assert for_layers_int8_to(src, out, 0, 2) == 4
+    kinds = {e.name: (e.dtype, e.shape) for e in read_header(out)[0]}
+    assert kinds["model.layers.0.mlp.w.weight"] == ("I8", (3, 64))
+    assert kinds["model.layers.0.mlp.w.weight~scale"] == ("F32", (3, 2))
+    assert kinds["model.layers.0.norm.weight~scale"] == ("F32", (1,))
+    data = sum(e.nbytes for e in read_header(out)[0])
+    assert data < sum(e.nbytes for e in read_header(src)[0]) * 0.3  # float32 source
+
+    exact, coded = _index_shards([src]), _index_shards([out])
+    for name, w in exact.items():
+        a = _read_chunk(w, 0, w.count)
+        b = _read_chunk(coded[name], 0, w.count)
+        assert abs(a - b).max() <= abs(a).max() / 254 + 1e-6, name
+
+
+def test_an_int8_upload_averages_as_its_dequantised_values(tmp_path, monkeypatch):
+    """The step reads int8 a chunk at a time; a chunk boundary inside a block
+    must change nothing."""
+    from daemon.models import diloco as d
+
+    outer = _varied(tmp_path / "outer.safetensors", seed=1)
+    plain = {g: [_varied(tmp_path / f"g{g}.safetensors", seed=10 + g)] for g in range(2)}
+    coded = {}
+    for g, (p,) in plain.items():
+        q = tmp_path / f"g{g}.int8.safetensors"
+        d.for_layers_int8_to(p, q, 0, 2)
+        coded[g] = [q]
+    dequant = {}
+    for g, (q,) in coded.items():
+        idx = d._index_shards([q])
+        tensors = [
+            Tensor(name=n, dtype="F32", shape=w.shape,
+                   data=d._read_chunk(w, 0, w.count).astype("<f4").tobytes())
+            for n, w in sorted(idx.items())
+        ]
+        dequant[g] = [_write(tmp_path / f"g{g}.deq.safetensors", write(tensors))]
+
+    d.apply_to(outer, None, dequant, tmp_path / "a.st", tmp_path / "a.mom")
+    monkeypatch.setattr(d, "CHUNK_ELEMS", 7)
+    d.apply_to(outer, None, coded, tmp_path / "b.st", tmp_path / "b.mom")
+    assert (tmp_path / "a.st").read_bytes() == (tmp_path / "b.st").read_bytes()
+
+
+def test_an_int8_tensor_without_a_matching_scale_is_refused(tmp_path):
+    from daemon.models.diloco import SyncError, _index_shards
+
+    bad = write([
+        Tensor(name="model.layers.0.w", dtype="I8", shape=(2, 64), data=bytes(128)),
+        Tensor(name="model.layers.0.w~scale", dtype="F32", shape=(2, 3),
+               data=bytes(24)),
+    ])
+    with pytest.raises(SyncError):
+        _index_shards([_write(tmp_path / "bad.safetensors", bad)])

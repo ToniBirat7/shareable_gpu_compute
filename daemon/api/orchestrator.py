@@ -306,6 +306,9 @@ class SubmitBody(BaseModel):
     # (D33's default) or drops them every time, as it did before. Re-seeding
     # drops them either way. A knob because O4 cannot run against a constant.
     inner_moments: Literal["keep", "reset"] = "keep"
+    # What an outer sync sends each way (D34): `int8` is the boundary codec's
+    # layout, 0.53 of bf16's bytes. The global weights stay at full precision.
+    sync_codec: Literal["none", "int8"] = "none"
     # D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
     # the stage's own blocks and the artefact is the weights themselves.
     mode: Literal["lora", "pretrain", "generate"] = "lora"
@@ -675,6 +678,7 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "loss_chunk": a.loss_chunk,
         "boundary_codec": a.boundary_codec,
         "inner_moments": a.inner_moments,
+        "sync_codec": a.sync_codec,
         # DiLoCo's outer sync interval (#31). It was on the Assignment and on
         # the worker's own struct and on the trainer's command line, and never
         # here - so every worker read the serde default of 0, never passed
@@ -874,6 +878,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "loss_chunk": job.loss_chunk,
         "boundary_codec": job.boundary_codec,
         "inner_moments": job.inner_moments,
+        "sync_codec": job.sync_codec,
         # D21's workload, and the precision it was planned at. Visible for the
         # reason `dataset_privacy` is: a submitter who asked to pre-train from
         # scratch and sees `mode: lora` is looking at a bug, and that bug existed
@@ -1017,6 +1022,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         loss_chunk=body.loss_chunk,
         boundary_codec=body.boundary_codec,
         inner_moments=body.inner_moments,
+        sync_codec=body.sync_codec,
         model_config=json.dumps(body.config),
         mode=body.mode,
         init=body.init,

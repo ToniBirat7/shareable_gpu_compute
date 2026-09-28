@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     loss_chunk INTEGER NOT NULL DEFAULT 0,
     boundary_codec TEXT NOT NULL DEFAULT 'none',
     inner_moments TEXT NOT NULL DEFAULT 'keep',
+    sync_codec TEXT NOT NULL DEFAULT 'none',
     model_config TEXT NOT NULL DEFAULT '',
     -- D21's two workloads. The defaults are what every job did before this
     -- column existed, so a restored older job runs exactly as it did.
@@ -544,6 +545,7 @@ class Store:
         ("jobs", "loss_chunk", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "boundary_codec", "TEXT NOT NULL DEFAULT 'none'"),
         ("jobs", "inner_moments", "TEXT NOT NULL DEFAULT 'keep'"),
+        ("jobs", "sync_codec", "TEXT NOT NULL DEFAULT 'none'"),
         ("jobs", "model_config", "TEXT NOT NULL DEFAULT ''"),
         ("jobs", "mode", "TEXT NOT NULL DEFAULT 'lora'"),
         ("jobs", "init", "TEXT NOT NULL DEFAULT 'pretrained'"),
@@ -630,7 +632,7 @@ class Store:
                                   pinned_first_k, steps, microbatches, batch,
                                   gradient_checkpointing, dataset_privacy, tier1_only,
                                   dataset, generate, eval_every, eval_batches,
-                                  recompute, loss_chunk, boundary_codec, inner_moments,
+                                  recompute, loss_chunk, boundary_codec, inner_moments, sync_codec,
                                   model_config,
                                   mode, init, optimizer, sync_every,
                                   lr_schedule, decay_steps, outer_momentum,
@@ -641,7 +643,7 @@ class Store:
                                   restarts, resume_step, ledger,
                                   group_missed_syncs, max_missed_syncs, excused_groups,
                                   state, reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -669,6 +671,7 @@ class Store:
                     job.eval_every, job.eval_batches,
                     job.recompute, job.loss_chunk, getattr(job, "boundary_codec", "none"),
                     getattr(job, "inner_moments", "keep"),
+                    getattr(job, "sync_codec", "none"),
                     getattr(job, "model_config", ""),
                     job.mode, job.init, job.optimizer, job.sync_every,
                     job.lr_schedule, job.decay_steps, job.outer_momentum,

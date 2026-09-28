@@ -171,7 +171,7 @@ def test_the_workload_survives_a_restart(db):
     job = q.plan(
         q.submit("m", model(), dtype="bfloat16", mode="pretrain",
                  init="random", optimizer="adamw8bit", boundary_codec="int8",
-                 inner_moments="reset"),
+                 inner_moments="reset", sync_codec="int8"),
         now=300.0,
     )
     store.close()
@@ -186,6 +186,7 @@ def test_the_workload_survives_a_restart(db):
     assert restored.boundary_codec == "int8"
     # O4: which arm of the experiment this run is.
     assert restored.inner_moments == "reset"
+    assert restored.sync_codec == "int8"
 
 
 def test_a_job_written_before_the_workload_column_restores_as_lora(tmp_path):

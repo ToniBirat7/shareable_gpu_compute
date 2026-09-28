@@ -654,11 +654,13 @@ async def test_the_inner_moment_policy_reaches_the_worker_and_the_job_says_it(cl
     await mesh(client, ids)
     body = (await client.post("/api/v1/jobs", json={
         "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
-        "dtype": "bfloat16", "inner_moments": "reset",
+        "dtype": "bfloat16", "inner_moments": "reset", "sync_codec": "int8",
     })).json()
     assert body["inner_moments"] == "reset", body
+    assert body["sync_codec"] == "int8", body
     a = (await client.get("/api/v1/workers/im0/assignment")).json()
     assert a["inner_moments"] == "reset"
+    assert a["sync_codec"] == "int8"
     refused = await client.post("/api/v1/jobs", json={
         "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
         "inner_moments": "sometimes",
@@ -705,6 +707,7 @@ async def test_an_ordinary_job_still_says_it_adapts_a_frozen_base(client):
     assert a["optimizer"] == "adamw"
     assert a["boundary_codec"] == "none"
     assert a["inner_moments"] == "keep"
+    assert a["sync_codec"] == "none"
 
 
 # ───────────────────── assignments (what a worker polls) ─────────────────────

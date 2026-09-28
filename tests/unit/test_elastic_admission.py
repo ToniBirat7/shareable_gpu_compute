@@ -294,9 +294,11 @@ def test_outer_sync_companion_lease(tmp_path):
     import worker.trainer as trainer_mod
     orig_save = trainer_mod.save_adapter
     orig_load = trainer_mod.load_adapter
+    orig_recode = trainer_mod._recode
     try:
         trainer_mod.save_adapter = lambda *_: (1, 10)
         trainer_mod.load_adapter = lambda *_: 1
+        trainer_mod._recode = lambda *_, **__: 10
 
         ok = outer_sync(args, mock_model, mock_opt, 0, batches=mock_batches)
         assert ok
@@ -311,6 +313,7 @@ def test_outer_sync_companion_lease(tmp_path):
     finally:
         trainer_mod.save_adapter = orig_save
         trainer_mod.load_adapter = orig_load
+        trainer_mod._recode = orig_recode
 
 
 # ───────────────── coverage, which is the point of the ledger ─────────────────

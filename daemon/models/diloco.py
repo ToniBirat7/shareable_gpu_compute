@@ -84,7 +84,8 @@ from pathlib import Path
 import numpy as np
 
 from daemon.models.adapter import AdapterError, Tensor, read, write
-from daemon.models.merger import read_header
+from daemon.models.merger import Entry, read_header
+from daemon.net.codec import BLOCK, SCALE
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -442,6 +443,11 @@ class _Where:
     dtype: str
     shape: tuple[int, ...]
     count: int
+    # An int8 upload (D34): `dtype` is then the one it was encoded from, the
+    # bytes at `begin` are one int8 per value, and `scale` holds one scale per
+    # `block` of them along the last dimension - `daemon/net/codec.py`'s layout.
+    scale: _Where | None = None
+    block: int = 0
 
 
 def _index_shards(paths: list[Path]) -> dict[str, _Where]:
@@ -453,12 +459,20 @@ def _index_shards(paths: list[Path]) -> dict[str, _Where]:
     """
     out: dict[str, _Where] = {}
     for path in sorted(paths):
-        for e in read_header(path)[0]:
+        entries = read_header(path)[0]
+        scales = {e.name[: -len(SCALE)]: e for e in entries if e.name.endswith(SCALE)}
+        for e in entries:
+            if e.name.endswith(SCALE):
+                continue
             if e.name in out:
                 raise SyncError(
                     f"{e.name} came from two stages of one group; one set of "
                     "weights would silently win"
                 )
+            s = scales.get(e.name)
+            if e.dtype == "I8" and s is not None:
+                out[e.name] = _int8_where(path, e, s)
+                continue
             width = _WIDTH.get(e.dtype)
             if width is None:
                 raise SyncError(
@@ -472,8 +486,49 @@ def _index_shards(paths: list[Path]) -> dict[str, _Where]:
     return out
 
 
+def _int8_where(path: Path, e: Entry, s: Entry) -> _Where:
+    """An int8 tensor and its scales, checked against the codec's layout."""
+    width = _WIDTH.get(s.dtype)
+    shape, sshape = tuple(e.shape), tuple(s.shape)
+    if (width is None or not shape or sshape[:-1] != shape[:-1] or not sshape[-1]
+            or shape[-1] % sshape[-1] or e.nbytes != _count(shape)
+            or s.nbytes != _count(sshape) * width):
+        raise SyncError(
+            f"{e.name} is I8{list(shape)} with a {s.dtype}{list(sshape)} scale; "
+            "not an int8 encoding this can read"
+        )
+    return _Where(
+        path=path, begin=e.begin, dtype=s.dtype, shape=shape, count=e.nbytes,
+        scale=_Where(path=path, begin=s.begin, dtype=s.dtype, shape=sshape,
+                     count=_count(sshape)),
+        block=shape[-1] // sshape[-1],
+    )
+
+
+def _count(shape: tuple[int, ...]) -> int:
+    n = 1
+    for d in shape:
+        n *= d
+    return n
+
+
 def _read_chunk(where: _Where, start: int, n: int) -> np.ndarray:
     """`n` values of one parameter, from `start`, widened to float32."""
+    if where.scale is not None:
+        with where.path.open("rb") as fh:
+            fh.seek(where.begin + start)
+            raw = fh.read(n)
+        if len(raw) != n:
+            raise SyncError(f"{where.path.name} is truncated reading {where.begin}")
+        # Values run along the last dimension in blocks, so value `i` of the
+        # flattened tensor has scale `i // block`, and a chunk may start or end
+        # inside a block.
+        first, last = start // where.block, (start + n - 1) // where.block
+        scales = _read_chunk(where.scale, first, last - first + 1)
+        offset = start - first * where.block
+        values: np.ndarray = np.frombuffer(raw, dtype=np.int8).astype(np.float32)
+        values *= np.repeat(scales, where.block)[offset: offset + n]
+        return values
     width = _WIDTH[where.dtype]
     with where.path.open("rb") as fh:
         fh.seek(where.begin + start * width)
@@ -665,6 +720,25 @@ def seed_to(shards: dict[int, list[Path]], out: Path) -> int:
     return len(names)
 
 
+def _slice_entries(
+    weights: Path, start: int, end: int, *, embedding: bool, head: bool,
+) -> list[Entry]:
+    """The global weights' tensors that belong to layers `[start, end)`."""
+    want = []
+    for e in read_header(weights)[0]:
+        m = _LAYER_IN_NAME.search(e.name)
+        if m is not None:
+            if start <= int(m.group(1)) < end:
+                want.append(e)
+            continue
+        is_embed = "embed" in e.name or "wte" in e.name
+        if is_embed if embedding else (head and not is_embed):
+            want.append(e)
+    if not want:
+        raise SyncError(f"the global weights hold nothing for layers [{start}, {end})")
+    return want
+
+
 def for_layers_to(
     weights: Path, out: Path, start: int, end: int, *,
     embedding: bool = False, head: bool = False,
@@ -680,19 +754,7 @@ def for_layers_to(
     Copied a chunk at a time rather than parsed, because a slice needs no
     arithmetic - only the header says which bytes belong to whom.
     """
-    entries, _ = read_header(weights)
-    want = []
-    for e in entries:
-        m = _LAYER_IN_NAME.search(e.name)
-        if m is not None:
-            if start <= int(m.group(1)) < end:
-                want.append(e)
-            continue
-        is_embed = "embed" in e.name or "wte" in e.name
-        if is_embed if embedding else (head and not is_embed):
-            want.append(e)
-    if not want:
-        raise SyncError(f"the global weights hold nothing for layers [{start}, {end})")
+    want = _slice_entries(weights, start, end, embedding=embedding, head=head)
 
     header, offset = {}, 0
     for e in sorted(want, key=lambda x: x.name):
@@ -922,3 +984,74 @@ def late_alignment(current: Path, late: Late) -> float:
     if mine == 0.0 or theirs == 0.0:
         return 1.0
     return float(dot / (mine * theirs) ** 0.5)
+
+
+# ─────────────────────── int8 outer sync (D34) ───────────────────────
+
+_LEVELS = 127
+
+
+def _block_of(shape: tuple[int, ...]) -> int:
+    """The codec's block along the last dimension: 32, or the whole row."""
+    h = shape[-1]
+    return BLOCK if h % BLOCK == 0 else h
+
+
+def for_layers_int8_to(
+    weights: Path, out: Path, start: int, end: int, *,
+    embedding: bool = False, head: bool = False,
+) -> int:
+    """`for_layers_to`, sent as int8 blocks: the codec's layout, 0.53 of bf16's bytes.
+
+    Arithmetic now, so it streams the way `apply_to` does: a chunk of each
+    tensor at a time, and the scales of one tensor held until it is written -
+    1/32 of that tensor, 6 MB for a 1.7B model's embedding. The global weights
+    themselves stay at their own precision; only what crosses the wire is int8.
+    """
+    want = _slice_entries(weights, start, end, embedding=embedding, head=head)
+    header: dict[str, object] = {}
+    offset = 0
+    for e in sorted(want, key=lambda x: x.name):
+        if e.dtype not in _WIDTH or not e.shape:
+            raise SyncError(f"{e.name} is {e.dtype}{list(e.shape)}; cannot send as int8")
+        n, b = _count(e.shape), _block_of(e.shape)
+        header[e.name] = {"dtype": "I8", "shape": list(e.shape),
+                          "data_offsets": [offset, offset + n]}
+        offset += n
+        sshape = [*e.shape[:-1], e.shape[-1] // b]
+        sbytes = n // b * _WIDTH[e.dtype]
+        header[e.name + SCALE] = {"dtype": e.dtype, "shape": sshape,
+                                  "data_offsets": [offset, offset + sbytes]}
+        offset += sbytes
+    header["__metadata__"] = {"format": "pt"}
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    raw += b" " * ((-len(raw)) % 8)
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".partial")
+    with tmp.open("wb") as dst:
+        dst.write(struct.pack("<Q", len(raw)))
+        dst.write(raw)
+        for e in sorted(want, key=lambda x: x.name):
+            b = _block_of(e.shape)
+            where = _Where(path=weights, begin=e.begin, dtype=e.dtype,
+                           shape=tuple(e.shape), count=_count(e.shape))
+            scales = []
+            step = max(b, CHUNK_ELEMS // b * b)
+            for first in range(0, where.count, step):
+                x = _read_chunk(where, first, min(step, where.count - first))
+                x = x.reshape(-1, b)
+                absmax = np.abs(x).max(axis=1)
+                if not np.isfinite(absmax).all():
+                    raise SyncError(f"{e.name}: the global weights are not finite")
+                # Rounded to the scale's own dtype before dividing, as the codec
+                # does, so the receiver multiplies by exactly what was divided by.
+                scale = _wide(_narrow((absmax / _LEVELS).astype(np.float32), e.dtype),
+                              e.dtype)
+                scale[scale == 0] = 1.0
+                q = np.clip(np.rint(x / scale[:, None]), -_LEVELS, _LEVELS)
+                dst.write(q.astype(np.int8).tobytes())
+                scales.append(_narrow(scale, e.dtype))
+            dst.write(b"".join(scales))
+    tmp.replace(out)
+    return len(want)

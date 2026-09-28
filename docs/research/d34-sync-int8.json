@@ -1,0 +1,44 @@
+[
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "2fbd7d09ddc5",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.332267,
+   "1": 6.313079
+  },
+  "wall_s": 777.2,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "simulated: trainer rounds its weights through the codec at each sync"
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "d1d3246aaf42",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.314358,
+   "1": 6.324008
+  },
+  "wall_s": 790.8,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sync_codec int8 over the wire"
+ }
+]

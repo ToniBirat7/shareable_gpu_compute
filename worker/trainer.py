@@ -1818,6 +1818,28 @@ def _sync_due(args: Any, step: int) -> bool:
     return (step + 1) % args.sync_every == 0
 
 
+def _recode(path: Path, *, int8: bool) -> int:
+    """Rewrite a sync file as int8 blocks, or back from them (D34). Returns its size.
+
+    The whole file rather than inside `save_weights` and `load_weights`, so the
+    two ends of the codec are the only code that knows it exists. Decoding runs
+    on whatever arrives: a file with no scales in it is left alone.
+    """
+    from safetensors import safe_open
+    from safetensors.torch import load_file, save_file
+
+    with safe_open(str(path), framework="pt") as f:
+        meta = f.metadata()
+        coded = any(name.endswith(codec.SCALE) for name in f.keys())  # noqa: SIM118
+    if not int8 and not coded:
+        # The header alone says so: a plain sync is not read twice.
+        return path.stat().st_size
+    tensors = load_file(str(path))
+    tensors = codec.encode(tensors, tuple(tensors)) if int8 else codec.decode(tensors)
+    save_file({k: v.contiguous() for k, v in tensors.items()}, str(path), metadata=meta)
+    return path.stat().st_size
+
+
 def _read_served(theirs: Path) -> dict[str, Any]:
     """What the supervisor wrote beside the weights: their outer step, and
     whether they re-seed this group. Consumed: `{}` when absent or unreadable,
@@ -1872,6 +1894,8 @@ def outer_sync(
             count, size = save_weights(model, layers_of(model), args, mine)
         else:
             count, size = save_adapter(model, mine, args.model_dir)
+        if getattr(args, "sync_codec", "none") == "int8":
+            size = _recode(mine, int8=True)
     except Exception as exc:  # noqa: BLE001 - a failed sync must not fail the run
         emit(event="sync_failed", job_id=args.job_id, stage=args.stage_idx,
              outer_step=outer_step, error=f"{type(exc).__name__}: {exc}")
@@ -1895,6 +1919,7 @@ def outer_sync(
             return False
         time.sleep(0.25)
 
+    _recode(theirs, int8=False)
     loaded = load_weights(model, theirs) if pretrain else load_adapter(model, theirs)
 
     # Adam's moments are kept across an ordinary outer sync and dropped on a
@@ -2759,6 +2784,10 @@ def main() -> int:
                          "activation forward and its gradient back. `int8` is one "
                          "byte per value and a scale per 32 values (D32). A receiving "
                          "stage decodes whatever arrives, so only senders read this.")
+    ap.add_argument("--sync-codec", default="none", choices=codec.CODECS,
+                    help="what this stage uploads at an outer sync: its weights "
+                         "as they are, or as int8 blocks (D34). Downloads are "
+                         "decoded whatever they are.")
     ap.add_argument("--inner-moments", default="keep", choices=("keep", "reset"),
                     help="keep Adam's moments across an ordinary outer sync (D33), "
                          "or reset them on every one (O4's control). A re-seed "

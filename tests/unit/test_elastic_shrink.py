@@ -623,3 +623,17 @@ def test_a_merged_late_group_is_not_counted_as_lost(running_three_groups, tmp_pa
     assert closed["late_merged"] == [2]
     assert job.group_missed_syncs[2] == 1, "missed this step, but not two in a row"
     assert 2 in q.groups(job), "dropped although its work was merged"
+
+
+def test_an_int8_job_is_served_int8_slices(running_three_groups, tmp_path):
+    """D34: 0.53 of bf16's bytes each way. The stored global weights stay full."""
+    from daemon.models.merger import read_header
+
+    reg, store, q, job = running_three_groups
+    job.sync_codec = "int8"
+    _missing_step_one(q, job, tmp_path)
+    got, served = q.sync_fetch_to(job, "lab0", 1, tmp_path / "slice.safetensors")
+    assert got and served == 2
+    kinds = {e.dtype for e in read_header(tmp_path / "slice.safetensors")[0]}
+    assert kinds == {"I8", "F32"}
+    assert {e.dtype for e in read_header(store.sync_paths(job.job_id)[0])[0]} == {"F32"}

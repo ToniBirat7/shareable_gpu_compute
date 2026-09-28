@@ -1071,6 +1071,25 @@ That says the merge does no harm; it does not tune the exponent or the bound, wh
 It needs `max_missed_syncs` of at least 3: at the default 2, a group two steps late has already been dropped, so by default only `s = 1` is reachable.
 **Known gap:** a group that misses a step has its lease released and re-issued (D25), so its late data is also trained by whoever takes those positions.
 
+## D34. An outer sync may send int8 blocks both ways; the global weights stay full precision
+
+**Decided 2026-09-28.** `sync_codec: "int8"` sends a stage's outer-sync upload and the slice it downloads in D32's layout: one int8 per value and a scale per 32 values along the last dimension (the whole row when it is not a multiple of 32).
+0.53 of bf16's bytes each way, measured 143 MB against 269 MB at SmolLM2-135M.
+The orchestrator dequantises a chunk at a time inside the streamed step (`diloco._read_chunk`), averages in float32 as before, stores the global weights at their own precision, and quantises only the slice it serves (`for_layers_int8_to`).
+The trainer encodes the file it uploads and decodes whatever it downloads. Opt-in, like D32.
+
+**Why the weights and not a delta.** §11.1 of `research/WIRED_LINKS.md` assumed int8 needed a delta against the last global weights or error feedback, both of which put a model's worth of state on every worker and require both ends to agree on the base.
+It was measured first instead: the trainer rounding its weights through the codec at every sync, both directions, then the real wire.
+Held-out loss, O1's harness at `mu = 0` with moments kept: **6.313 plain, 6.323 simulated, 6.319 over the wire**, inside the 0.0186 noise floor.
+Rounding a weight per 32-value block costs about `absmax / 254`, around a tenth of what a 50-step interval moves it, and it does not accumulate: the next interval trains from the rounded weights.
+**Why the numpy and torch quantisers are one layout:** a test encodes the same tensors on both sides and requires every byte equal, both ways.
+
+**Rejected:**
+- **A delta against the last global weights.** More accurate and stateful at both ends; not needed at the measured cost. Revisit if a longer or larger run separates.
+- **Quantising the stored global weights.** They are the job's artefact and every group's starting point; rounding them would compound across steps rather than wash out.
+
+**Revisit (to make it the default) once** a timed Wi-Fi run shows the outer step shortening, and **(to reach for deltas) if** a longer or larger run separates from its plain twin by more than its noise floor.
+
 ---
 
 ## Spikes that can still invalidate the above

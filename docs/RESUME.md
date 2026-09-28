@@ -26,8 +26,9 @@ Linux only so far; Windows and macOS are O13.
 **Later 2026-09-28, Sprint H (D33):** a group that misses an outer step is folded into the next close at `w(s)/G`, refused past 4 steps or when it points against where the others went, and the trainer keeps Adam's moments unless re-seeded.
 A first version from another agent applied the delta on arrival and was rewritten after four defects reproduced (`reference/INCIDENTS.md`).
 **O4 answered the same day:** keeping Adam's moments across a sync beat resetting them, 6.313 against 6.538 held-out, twelve times the noise floor.
+**And D34, int8 outer syncs:** `sync_codec: "int8"` halves both directions of every outer sync (143 MB against 269 MB at 135M); the weights, not deltas, measured inside the noise floor (6.319 against 6.313).
 **And Sprint H accepted:** one group stopped for two outer steps, merged at `s = 2`, held-out 6.303 against 6.313 with nobody late. Setting it up found that a group that fell behind stayed behind in its labels, fixed in the same change.
-**Deploy is pending the user**: the D33 rewrite (0bb5113) is deployed on node-a and node-c, but the `inner_moments` job field and the served-step fix after it changed the worker binary and the trainer. `./scripts/ops/deploy.sh node-a node-c` updates both.
+**Deploy is pending the user**: node-a and node-c run 69a4692; D34 (`sync_codec`) after it changed the worker binary, the trainer and `daemon/`. `./scripts/ops/deploy.sh node-a node-c` updates both.
 
 **State at close of 2026-09-24**: everything committed and pushed, no DSCP process running and the GPU free on node-a, run scratch removed (summaries kept in `$DATA/dscp/tmp/netns-*-results/`, bench results in `$DATA/dscp/bench/boundary/`).
 The cargo debug tree was removed again (3.9 GB), so the first debug `cargo test`, `netns_pair.py` or `tauri dev` rebuilds for a few minutes; the release tree is kept.
@@ -52,11 +53,10 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 The plan for the next session:
 
 1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`), so the installed pool runs today's last change.
-2. **Compress the outer step's shards** (`research/WIRED_LINKS.md` §11.1, lever 2): int8 deltas against the last global weights, in blocks for the same outlier reason as D32; 2-4x fewer bytes through the orchestrator's port. Measure with the O1 harness, which is now a known-good same-seed comparison.
-3. **Show "big" on the pool that exists**: QLoRA on a 7-14B base split across node-a (6 GB) and node-c (12 GB), and split inference of the same model. Needs node-c to reach node-a's data port, which node-a's firewall has blocked before: check first.
-4. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
-5. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
-6. **Sprint I**: per-group `sync_every` from measured speed.
+2. **Show "big" on the pool that exists**: QLoRA on a 7-14B base split across node-a (6 GB) and node-c (12 GB), and split inference of the same model. Needs node-c to reach node-a's data port, which node-a's firewall has blocked before: check first.
+3. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
+4. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
+5. **Sprint I**: per-group `sync_every` from measured speed.
 
 **In parallel, as soon as a second laptop and a cable are in hand: O11 on hardware** ([`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md), [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md)).
 **[`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) is the procedure**, in three levels: `link_check.py` (any OS, Python only: does the cable carry DSCP's frames intact, and how does it compare with Wi-Fi), then both workers finding the cable, then `cable_compare.py` (the same jobs over the cable and over Wi-Fi).

@@ -2121,3 +2121,42 @@ def test_the_served_step_is_read_once_and_absent_reads_as_ordinary(tmp_path):
     assert trainer._read_served(theirs) == {}
     note.write_text("not json")
     assert trainer._read_served(theirs) == {}
+
+
+def test_both_ends_of_an_int8_sync_agree_on_every_byte(tmp_path):
+    """D34. The orchestrator quantises in numpy and the trainer in torch; the
+    two are the same layout only if they agree bit for bit, both ways."""
+    from safetensors.torch import load_file, save_file
+
+    from daemon.models import diloco
+    from daemon.net import codec
+
+    torch.manual_seed(0)
+    x = {
+        "model.layers.0.mlp.w.weight": torch.randn(3, 64, dtype=torch.bfloat16),
+        "model.layers.0.norm.weight": torch.randn(67, dtype=torch.bfloat16),
+    }
+    want = codec.encode(x, tuple(x))
+
+    # Down: the orchestrator slices; the trainer decodes.
+    src = tmp_path / "global.safetensors"
+    save_file(x, str(src))
+    down = tmp_path / "slice.safetensors"
+    diloco.for_layers_int8_to(src, down, 0, 1)
+    got = load_file(str(down))
+    assert set(got) == set(want)
+    for k in want:
+        assert torch.equal(got[k], want[k]), k
+    trainer._recode(down, int8=False)
+    back, ref = load_file(str(down)), codec.decode(want)
+    for k in x:
+        assert torch.equal(back[k], ref[k]), k
+
+    # Up: the trainer encodes; the orchestrator reads what the codec would decode.
+    up = tmp_path / "upload.safetensors"
+    save_file(x, str(up))
+    trainer._recode(up, int8=True)
+    idx = diloco._index_shards([up])
+    for k in x:
+        read = torch.from_numpy(diloco._read_chunk(idx[k], 0, idx[k].count).copy())
+        assert torch.equal(read.reshape(x[k].shape).to(torch.bfloat16), ref[k]), k

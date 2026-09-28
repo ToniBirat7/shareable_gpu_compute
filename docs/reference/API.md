@@ -470,6 +470,14 @@ The close that merges or refuses it reports `late_merged` and `late_refused`.
 A stage that was merely slow, while its group made the step, still gets `"reason": "already closed"`.
 `x-dscp-outer-step` on the sync download is the step the weights are from, which is later than the one asked for when the group fell behind; the trainer labels its next upload by it.
 
+## Fewer bytes at each outer sync (D34)
+
+    POST /api/v1/jobs  {"sync_codec": "none" | "int8", ...}
+
+`int8` sends each stage's outer-sync upload and the slice it downloads as int8 blocks in D32's layout (`name` as I8, `name~scale` in the weights' dtype): 0.53 of bf16's bytes each way.
+The global weights are averaged and stored at full precision; only the wire is int8. The trainer decodes whatever arrives, so a download needs no setting.
+Measured inside the noise floor of a plain run (`DECISIONS.md` D34). Off by default.
+
 ## The artefact's config
 
 `GET /api/v1/jobs/{id}/adapter/config` serves what loads beside the artefact: `adapter_config.json` in PEFT's schema for a LoRA job, and for a `pretrain` job the model's own `config.json` as it was submitted, with `torch_dtype` set to the precision the job trained in.
