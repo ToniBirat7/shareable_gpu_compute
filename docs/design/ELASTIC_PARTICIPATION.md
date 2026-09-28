@@ -417,6 +417,11 @@ A group that misses its window is not discarded - its pseudo-gradient is applied
 per-block correction against the outer momentum, and a returning group initialises from the
 look-ahead model.
 
+**Revised 2026-09-28 by O1** (`research/RESEARCH_REGISTER.md`): outer momentum made held-out loss worse at 0.5 and worse again at 0.9 on real text, so `mu = 0` stays and the outer momentum vector is zero.
+The correction and the direction test are therefore taken against a **rolling mean of the last few accepted pseudo-gradients** (a vector that exists at `mu = 0`), not against `m_t`.
+A returning group initialises from the current global weights; the look-ahead model is the global weights when there is no momentum.
+The hard staleness cutoff and the damping are unchanged by this.
+
 ### 5.4 Checkpoints describe themselves
 
 A manifest beside the shards recording tensor names, global shapes, dtype, the byte ranges each

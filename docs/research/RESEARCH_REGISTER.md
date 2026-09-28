@@ -120,8 +120,28 @@ Raw record in [`o1-results.json`](o1-results.json).
 **The two groups differ by 0.0186 inside one run.**
 Same code, schedule and corpus, disjoint spans: that is the noise floor, and a momentum effect smaller than it is not an effect.
 
-**Still open**: `mu = 0.5` and `mu = 0.9`, about an hour of GPU together.
-`o1_momentum.py --mu 0.5 0.9` keeps the recorded `mu = 0` run and adds to it.
+### Answered 2026-09-28: outer momentum makes it worse, as D6 found
+
+| `mu` | held-out, group 0 | held-out, group 1 | mean | vs `mu = 0` | outer steps | excused | restarts | wall |
+|---|---|---|---|---|---|---|---|---|
+| 0.0 | 6.5079 | 6.5264 | 6.5172 | - | 9 | none | 0 | 1791 s |
+| 0.5 | 6.5381 | 6.5767 | 6.5574 | **+0.040** | 9 | none | 0 | 748 s |
+| 0.9 | 6.6066 | 6.6097 | 6.6082 | **+0.091** | 9 | none | 0 | 769 s |
+
+Every run comparable by the record the experiment keeps: nine outer steps closed, nothing excused, nothing restarted.
+Both differences are more than twice the 0.0186 noise floor, every group at 0.5 is worse than every group at 0, and every group at 0.9 is worse than every group at 0.5.
+**Monotone in the momentum, the same shape Spike 10 measured on its synthetic problem** - so it was not an artefact of that regime.
+
+The `mu = 0` run is from 2026-09-09 and the other two from 2026-09-28, on node-a's RTX 3060 with the workers run from the build tree.
+The code between them changed the averaging's speed (D29, bit-identical, which is the wall-clock difference) and nothing a 500-step run from step 0 exercises differently.
+
+**What it decides:**
+
+- **D6's `mu = 0` default stands**, now measured on real text rather than argued from one synthetic problem.
+- **Sprint H's direction test is taken against a rolling mean of recent pseudo-gradients**, not against `m_t`, which at `mu = 0` is the zero vector. `ELASTIC_PARTICIPATION.md` §5.3 is rewritten on that basis before it is built.
+- Momentum-guided initialisation of a re-seeded group is dropped for the same reason.
+
+**What it does not show**: 135M, 500 steps, two groups. A much longer run or many more groups could still behave differently; nothing here suggests it, and revisiting needs that measurement.
 
 ### O2. What does an outer step cost at ten groups?
 
@@ -450,6 +470,11 @@ Not measured: LoRA, where the frozen base's activations and the gradients reachi
 **The experiment.** `bench_boundary.py quality` extended to a LoRA run on a 1B+ base (the bench cuts one process, so node-a's 6 GB suffices at nf4). Then a two-laptop pre-train over Wi-Fi with `boundary_codec` none and int8, `cable_compare.py`-style, recording s/step and bytes.
 
 **It is answered when** the LoRA A/B lands inside its noise floor and the Wi-Fi run's step time falls by at least a third, or either fails, in which case D32 stays opt-in and says why.
+
+**LoRA half answered, 2026-09-28, and it found a defect first.** On a pretrained base the per-token codec cost +0.028 held-out loss before any training (SmolLM2-1.7B, four stages, forward only): trained models carry massive activations that one scale per token cannot hold. The codec now scales per 32 values, which measures lossless forward (`reference/INCIDENTS.md`, 2026-09-28).
+With it, LoRA on SmolLM2-1.7B at nf4, all-linear r=16, 1000 steps on node-c: 2.3787 plain, 2.3782 plain with another data order, **2.3788 int8 at four stages and at six**. Inside the noise floor.
+Results in `$DATA/dscp/bench/boundary/lora-*.json` on node-a.
+**Still open: the timed two-laptop Wi-Fi run**, which is what makes int8 the default.
 
 ---
 

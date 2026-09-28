@@ -450,11 +450,12 @@ The planner models all of it: `ModelProfile.per_token(mode)` and the `loss_chunk
 
     POST /api/v1/jobs  {"boundary_codec": "none" | "int8", ...}
 
-`int8` sends every activation and activation gradient between training stages as one byte per value and one scale per token: half the bytes of bf16, a quarter of float32.
+`int8` sends every activation and activation gradient between training stages as one byte per value and one scale per 32 values: 0.53 of bf16's bytes, 0.28 of float32's.
+Per block rather than per token because a pretrained model's massive activations made per-token scaling cost +0.028 held-out loss (D32, revised 2026-09-28).
 Inference ignores it, so a generated answer stays exact.
 The job, its assignment and its row all carry the field, the dashboard shows "Between stages: int8", and the plan's `activation_bytes` and `slowest_boundary_seconds` report what is actually sent.
-Measured before it was offered: held-out loss within the noise floor of a plain run at 3 and 6 stages (`DECISIONS.md` D32, `scripts/ops/bench_boundary.py`).
-Off by default until a LoRA A/B and a timed two-laptop Wi-Fi run agree.
+Measured before it was offered: held-out loss within the noise floor of a plain run for pre-training from scratch and for LoRA on a 1.7B nf4 base, at 4 and 6 stages (`DECISIONS.md` D32, `scripts/ops/bench_boundary.py`).
+Off by default until a timed two-laptop Wi-Fi run agrees.
 
 ## The artefact's config
 

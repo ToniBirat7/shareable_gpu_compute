@@ -476,6 +476,12 @@ Level 1 of `CABLE_TEST.md` between node-a and a student's Arch laptop. The cable
 
 Also found: `link_check.py serve` would stream for as long as a peer asked and read frames up to 256 MB, on a listener any laptop on the Wi-Fi can reach. Capped at 30 s and 1 MiB frames, and the guide's firewall rules are scoped to the cable port and the other laptop's address. The test day ended with `serve` still listening on node-a; it was stopped.
 
+## A rollback that restored nothing, and int8 against a trained model (2026-09-28)
+
+- **A loss-spike rollback froze no checkpoint.** `rollback_spiked_groups` recorded the step to rewind to and restarted the group, and a rewound stage then fetched `/resume`, which served whatever the resume point already was: a file frozen by an earlier recovery, the latest global weights, or a 409 and a fresh start. None is "the weights at the rewound step". The rollback now freezes exactly the shards it chose, and `/resume` takes the worker's resume step and serves nothing newer (weights) or nothing but that step (moments).
+- **And it could rarely choose anything**, because each stage kept one checkpoint and each destroyed the last, so the newest was usually after the spike. Each stage now keeps the previous one too (`<kind>-prev`, files named by step, the third deleted), and a stage rewound past its checkpoints overwrites the future it abandoned rather than keeping it as history.
+- **int8 with one scale per token cost a pretrained model +0.028 held-out loss** (SmolLM2-1.7B at four stages, forward only; +0.013 on SmolLM2-360M). Trained models carry massive activations - 41,216 at a cut, a typical token's largest value about 60 times its median - and one scale per token rounds the rest of that token to zero. D32's first measurement, a 135M model trained from scratch for 3000 steps, had not grown them. One scale per 32 values: -0.0000 and -0.0001.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

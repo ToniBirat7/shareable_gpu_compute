@@ -1,4 +1,4 @@
-# Where we stopped: 2026-09-24
+# Where we stopped: 2026-09-28
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -23,6 +23,9 @@ Linux only so far; Windows and macOS are O13.
 
 **2026-09-24**: O11 level 1 passed on two real laptops (0.11 ms and 58 MB/s over the cable, against 3.2 ms and 6-14 MB/s on Wi-Fi), and D32 made int8 training boundaries available (half the bytes, inside the noise floor at 3 and 6 stages; opt-in until O14). Details below and in `research/WIRED_LINKS.md` §10-11.
 
+**2026-09-28, node-a and node-c (node-b unavailable):** O1 answered (outer momentum hurts: 6.517 / 6.557 / 6.608 at mu 0 / 0.5 / 0.9, so `mu = 0` stays and Sprint H is unblocked); O14's LoRA half answered after finding that per-token int8 cost a pretrained model +0.028 (the codec now scales per 32 values, and LoRA on SmolLM2-1.7B at nf4 is inside its noise floor); and a loss-spike rollback now restores the checkpoint it chose, which it never did (stages keep their previous checkpoint; `reference/INCIDENTS.md`).
+**Deploy is pending the user**: the installed worker, trainer and `daemon/` on node-a (`$DATA/dscp`) and node-c (`~/.dscp`) are from 2026-09-09. `./scripts/ops/deploy.sh node-a node-c` updates both; today's runs used the build tree (`DSCP_REPO`) and a scratch folder on node-c (`~/o14`) instead.
+
 **State at close of 2026-09-24**: everything committed and pushed, no DSCP process running and the GPU free on node-a, run scratch removed (summaries kept in `$DATA/dscp/tmp/netns-*-results/`, bench results in `$DATA/dscp/bench/boundary/`).
 The cargo debug tree was removed again (3.9 GB), so the first debug `cargo test`, `netns_pair.py` or `tauri dev` rebuilds for a few minutes; the release tree is kept.
 **`dist/dscp-cable-kit.tar.gz` is stale** (the trainer and `daemon/` changed with D32): run `./scripts/ops/cable_kit.sh` again before handing it to the second laptop.
@@ -43,26 +46,22 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 ## Next, in order
 
-The plan for the next session, all on node-a alone:
+The plan for the next session:
 
-1. **Start O1 in the background** - about an hour of GPU. See *How to pick up O1* below.
-   **While it runs, build two checkpoints per stage** (below, *Measured and unfixed*): a rollback can only rewind to a checkpoint from before the spike, and there is one. It is not only orchestrator code: the store keeps the previous row, the resume endpoint serves the one `checkpoint_step(before=)` picks, and the worker's fetch has to ask for it; disk per stage doubles (about 724 MB at 362M with `adamw8bit`).
-2. **Close O1 in [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md).**
-   If `mu = 0` wins or ties, Sprint H's direction test is taken against a rolling mean of recent pseudo-gradients, because at zero momentum the momentum vector does not exist.
-   If momentum wins by more than the 0.0186 noise floor, the staleness design is built as specified.
-3. **O14's LoRA half**: `bench_boundary.py` extended to a LoRA run on a 1B+ base at nf4, plain against int8, with its own noise floor. If it agrees, only the timed Wi-Fi run stands between int8 and the default.
-4. **Sprint H**: the staleness cutoff, the damping and the direction test, then O4's inner-optimiser policy on re-seed.
-5. **Compress the outer step's shards** (WIRED_LINKS §11.1, lever 2): int8 or 4-bit deltas against the last global weights, 2-4x fewer bytes through the orchestrator's port.
-6. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
-7. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
-8. **Sprint I**: per-group `sync_every` from measured speed.
+1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`), so the installed pool runs today's code.
+2. **Sprint H**, now unblocked by O1: the hard staleness cutoff, the damping, and the direction test against a rolling mean of recent pseudo-gradients (`design/ELASTIC_PARTICIPATION.md` §5.3, revised); then O4's inner-optimiser policy on re-seed.
+3. **Compress the outer step's shards** (`research/WIRED_LINKS.md` §11.1, lever 2): int8 deltas against the last global weights, in blocks for the same outlier reason as D32; 2-4x fewer bytes through the orchestrator's port. Measure with the O1 harness, which is now a known-good same-seed comparison.
+4. **Show "big" on the pool that exists**: QLoRA on a 7-14B base split across node-a (6 GB) and node-c (12 GB), and split inference of the same model. Needs node-c to reach node-a's data port, which node-a's firewall has blocked before: check first.
+5. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
+6. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
+7. **Sprint I**: per-group `sync_every` from measured speed.
 
 **In parallel, as soon as a second laptop and a cable are in hand: O11 on hardware** ([`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md), [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md)).
 **[`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) is the procedure**, in three levels: `link_check.py` (any OS, Python only: does the cable carry DSCP's frames intact, and how does it compare with Wi-Fi), then both workers finding the cable, then `cable_compare.py` (the same jobs over the cable and over Wi-Fi).
 `./scripts/ops/cable_kit.sh` packs everything the second laptop needs into one file, because the repository is private and there is no SSH.
 The tools were accepted on 2026-09-24 in `netns_pair.py --scenario compare`.
 **Level 1 then passed on real hardware the same day** (node-a and a student's laptop: 0.11 ms and 58 MB/s each way over the cable, against 3.2 ms and 6-14 MB/s on Wi-Fi, 585 MB intact; O11 has the caveats).
-Next time, in order: the second laptop frees 15 GB (or sets `DSCP_HOME` on a larger disk); both join the *same* Wi-Fi network name; rebuild and hand over the kit (`link_check.py` changed); level 1 again for one run with both paths, plus `ethtool` and iperf3; then levels 2 and 3.
+Next time, in order (and add `cable_compare.py --int8` to level 3: O14's last half, the step time that makes int8 the default): the second laptop frees 15 GB (or sets `DSCP_HOME` on a larger disk); both join the *same* Wi-Fi network name; rebuild and hand over the kit (`link_check.py` changed); level 1 again for one run with both paths, plus `ethtool` and iperf3; then levels 2 and 3.
 Between test days nothing is left listening or allowed through the firewall; `CABLE_TEST.md`, *Security, and between test days*, is the checklist.
 What better hardware would open is `research/WIRED_LINKS.md` §10: a gigabit switch next (a direct cable joins two machines; D21's workloads need 3-5 stages), not a faster cable; faster links only for the outer step, which then needs a ring (ROADMAP).
 node-c is a VM, so wiring it needs whoever runs its host; node-b's owner has to configure its interface.
@@ -83,7 +82,6 @@ Measured and unfixed, and worth doing whenever they block something:
 - **The planner over-estimates a full-weight stage by about 60%**, so at 360M batch 3 plans two groups and batch 4 plans one pipeline, and nothing says why.
 - **The orchestrator answers nothing else for the length of an outer step**, now 9.2 s at 362M and two groups (was 108 s before D29), and every trainer waits for it.
   What is left is reading float32 shards off disk.
-- **A stage keeps exactly one checkpoint** (`put_adapter` replaces it), so a loss-spike rollback can only rewind when that one checkpoint happens to predate the spike.
 
 ## How to pick up O1
 

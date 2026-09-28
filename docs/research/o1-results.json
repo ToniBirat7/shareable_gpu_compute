@@ -17,5 +17,43 @@
    499,
    499
   ]
+ },
+ {
+  "mu": 0.5,
+  "job_id": "3b76b4db1831",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.538079,
+   "1": 6.576736
+  },
+  "wall_s": 748.1,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ]
+ },
+ {
+  "mu": 0.9,
+  "job_id": "6a443f4ce07d",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.606598,
+   "1": 6.609743
+  },
+  "wall_s": 769.4,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ]
  }
 ]

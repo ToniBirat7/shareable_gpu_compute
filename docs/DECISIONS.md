@@ -996,36 +996,48 @@ The window is created when asked for and destroyed on close, which is what relea
 
 ---
 
-## D32. A training boundary may send int8, with one scale per token
+## D32. A training boundary may send int8, with one scale per 32 values
 
-**Decided 2026-09-24.** A job may ask for `boundary_codec: "int8"`. Its stages then send each activation forward and each activation gradient back as int8 values with one scale per row of the last dimension (per token), in the tensor's own dtype (`daemon/net/codec.py`).
+**Decided 2026-09-24, revised 2026-09-28.** A job may ask for `boundary_codec: "int8"`. Its stages then send each activation forward and each activation gradient back as int8 values with one scale per block of 32 values along the last dimension, in the tensor's own dtype (`daemon/net/codec.py`).
+That is 1.0625 bytes a value: 0.53 of bf16's bytes and 0.28 of float32's.
 The frame is unchanged: an encoded tensor is two ordinary kind-4 tensors, `h` and `h~scale`, so a receiver needs no setting and decodes whatever arrives. Labels, positions and inference traffic are never encoded; a tensor that is not finite is sent as it is, so a diverging run still shows it.
-**Off by default for now** (see *Revisit*).
+**Off by default until O14's last half** (see *Revisit*).
 
-**Why the bytes and not the protocol.** On Wi-Fi a pre-training pipeline is network-bound (`research/WIRED_LINKS.md` §4: 0.18-0.49 of compute speed for 1.7B at 3 stages), and D30 already took the wire format out of the cost. What is left is the number of bytes. int8 halves them against bf16 and quarters them against float32.
+**Why the bytes and not the protocol.** On Wi-Fi a pre-training pipeline is network-bound (`research/WIRED_LINKS.md` §4: 0.18-0.49 of compute speed for 1.7B at 3 stages), and D30 already took the wire format out of the cost. What is left is the number of bytes.
 
-**Measured** (`scripts/ops/bench_boundary.py`, node-a's RTX 3060):
+**Why per block, not per token: the revision.** The first version had one scale per token and passed on a 135M model trained from scratch. On pretrained models it did not:
 
-| | held-out loss after 3000 steps |
-|---|---|
-| plain | 5.8768 |
-| plain, another data order (the noise floor) | 5.8795 (+0.0027) |
-| int8 at 2 cuts (3 stages) | 5.8715 (-0.0053) |
-| int8 at 5 cuts (6 stages) | 5.8728 (-0.0040) |
+| forward only, 4 stages, held-out loss | SmolLM2-1.7B (nf4) | SmolLM2-360M |
+|---|---|---|
+| plain | 2.4849 | 2.7940 |
+| int8, one scale per token | +0.0280 | +0.0126 |
+| int8, per 64 values | +0.0004 | +0.0011 |
+| **int8, per 32 values** | **-0.0000** | **-0.0001** |
 
-SmolLM2-135M from random weights, 6.1M tokens of FineWeb-Edu, batch 4 x 512, identical initial weights and batches; the cuts round both directions exactly as two stages over the wire would. The curves track at every evaluation, and more cuts do not accumulate error.
-The codec costs 0.3-3.4 ms per tensor on the GPU, against 20-5100 ms of link time it saves per tensor between the measured cable and Wi-Fi. It runs before the host copy, so PCIe carries the small bytes too.
+A trained transformer carries massive activations: 41,216 at a cut of SmolLM2-1.7B, and a typical token's largest value is about 60 times its median. One scale per token spends the 256 levels on that one channel and rounds the rest of the token to zero. A young model has not grown them, which is why the first measurement could not see it.
 
-**Why this and not less.** Bian et al. (arXiv 2401.07788) found activations tolerate 4 bits at a model-parallel boundary but gradients degrade below 6 and collapse at 4, and that error feedback does not help. TAH-Quant (arXiv 2506.01352) reaches 3-4 bits only with Hadamard rotations and per-tile bit budgets; subspace methods (Protocol Models, arXiv 2506.01260) reach 100x by changing the architecture. 8 bits both ways is the point that needs no state, no calibration and no change to the model.
+**Measured with the per-block codec** (`scripts/ops/bench_boundary.py`, identical weights and batches per comparison):
+
+| workload | plain | plain, other data order (noise floor) | int8 | int8, more cuts |
+|---|---|---|---|---|
+| pre-train SmolLM2-135M from random, 3000 steps, node-a | 5.8768 | 5.8795 | **5.8781** (3 stages) | - |
+| **LoRA on SmolLM2-1.7B at nf4**, all-linear r=16, 1000 steps, node-c | 2.3787 | 2.3782 | **2.3788** (4 stages) | **2.3788** (6 stages) |
+
+The per-token version measured 5.8715 and 5.8728 on the pre-training row at 3 and 6 stages; per block is strictly finer.
+End to end in `netns_pair.py --scenario pipeline`, a two-stage pre-train moves about half the bytes.
+The codec costs 0.3-3.4 ms to encode and 0.06-1.1 ms to decode per tensor on the GPU, against 9-4900 ms of link time it saves per tensor between gigabit and the measured Wi-Fi; relative error 0.56% on Gaussian data. It runs before the host copy, so PCIe carries the small bytes too.
+
+**Why this and not less.** Bian et al. (arXiv 2401.07788) found activations tolerate 4 bits at a model-parallel boundary but gradients degrade below 6 and collapse at 4, and that error feedback does not help. TAH-Quant (arXiv 2506.01352) reaches 3-4 bits only with Hadamard rotations and per-tile budgets - tiles for the same outlier reason measured above; subspace methods (Protocol Models, arXiv 2506.01260) reach 100x by changing the architecture. 8 bits in blocks both ways needs no state, no calibration and no change to the model.
 
 **Rejected:**
 
-- **A new frame kind or a compressed frame.** Nothing about the frame was the cost, and a second format is a second thing an old stage can misread; the tensors-by-name encoding is readable by any kind-4 receiver.
-- **One scale per tensor.** A residual stream has outlier channels 10-100x the rest, and one scale spends the 256 levels on them.
-- **Deciding per link** (compress on Wi-Fi, not on the cable). The rounding is part of how a run is trained, so it belongs to the job and is recorded with it, not to whichever path a stage happened to dial.
-- **4 bits, error feedback, rotations, subspaces.** Each is a research result with a cost this project has not measured; revisit only after int8 is the default and a run is still network-bound.
+- **A new frame kind or a compressed frame.** Nothing about the frame was the cost, and a second format is a second thing an old stage can misread.
+- **One scale per token or per tensor.** Measured above.
+- **Keeping the outlier channels in bf16** (LLM.int8()-style decomposition). Blocks of 32 already measure lossless, with no per-model channel list to find and ship.
+- **Deciding per link** (compress on Wi-Fi, not on the cable). The rounding is part of how a run is trained, so it belongs to the job and is recorded with it.
+- **4 bits, error feedback, rotations, subspaces.** Revisit only after int8 is the default and a run is still network-bound.
 
-**Revisit (to make it the default) once:** a LoRA fine-tune A/B at a 1B+ base agrees within the noise floor, and a two-laptop Wi-Fi run measures the step time falling as the arithmetic says. **Revisit (to remove it) if** any longer run separates from its plain twin by more than its noise floor.
+**Revisit (to make it the default) once** a two-laptop Wi-Fi run measures the step time falling as the arithmetic says (O14's last half; `cable_compare.py --int8`). **Revisit (to remove it) if** any longer or larger run separates from its plain twin by more than its noise floor.
 
 ---
 

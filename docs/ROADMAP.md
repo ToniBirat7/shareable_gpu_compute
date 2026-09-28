@@ -164,6 +164,13 @@ in forty seconds. And a stage that reported an error while `planned` was acted o
 because `record_progress` leaves an errored job alone while a checkpoint exists and the dispatcher
 only read errors on a job it thought was running.
 
+**Fixed 2026-09-28: a rollback rewound to a step and restored nothing.** It recorded where to
+rewind and froze no checkpoint, so a rewound stage was served an older frozen file, the latest
+global weights, or a 409 and fresh weights; and with one checkpoint per stage there was rarely an
+earlier one to choose. Stages now keep their previous checkpoint (`<kind>-prev`, files named by
+step, at most two per stage on disk), the rollback freezes the one it chose, and `/resume` serves
+nothing newer than the step the worker resumes at.
+
 **Fixed 2026-09-24: a resumed run overshot its step target.** The trainer ran `args.steps`
 iterations starting from `--start-step`, so a 200-step job resumed at 99 trained to 299. It now runs
 what is left (`remaining_steps`), the schedule keeps the job's horizon, and the worker passes
@@ -586,8 +593,11 @@ it would.
 
 *Phase 6, and it is gated.*
 
-- [ ] **O1 first**: outer momentum at `mu in {0, 0.5, 0.9}` on the real 362M FineWeb-Edu run.
-      **Half measured.** Run at 135M instead, because two groups of 362M do not fit one card. The
+- [x] **O1 first**: outer momentum at `mu in {0, 0.5, 0.9}` on the real 362M FineWeb-Edu run.
+      **Answered 2026-09-28: momentum hurts** - held-out 6.517, 6.557, 6.608, monotone, both gaps
+      over twice the noise floor (`research/RESEARCH_REGISTER.md`). `mu = 0` stays, and the
+      direction test below is taken against a rolling mean of recent pseudo-gradients.
+      Was half measured. Run at 135M instead, because two groups of 362M do not fit one card. The
       `mu = 0` run is comparable and recorded; `mu = 0.5` and `0.9` remain, about an hour of GPU.
       D6 measured 0.9 worse than plain averaging **on one synthetic, data-limited problem** and set
       the default to 0. The entire staleness design is a function of the outer momentum vector, and
@@ -615,8 +625,11 @@ it would.
 - [x] **int8 at pipeline boundaries** (D32, 2026-09-24): `boundary_codec: "int8"` halves what a
       training boundary sends against bf16. Held-out loss within the noise floor at 3 and 6 stages
       (`scripts/ops/bench_boundary.py`); accepted in `netns_pair.py --scenario pipeline`. Opt-in.
-- [ ] **Make int8 boundaries the default**: a LoRA A/B at a 1B+ base, and a timed two-laptop Wi-Fi
-      run showing the step time fall as `research/WIRED_LINKS.md` §11 says it should.
+- [x] **int8 on a pretrained base** (2026-09-28): per-token scales cost +0.028 held-out loss on
+      SmolLM2-1.7B (massive activations), so the codec scales per 32 values; LoRA on SmolLM2-1.7B at
+      nf4 then measured 2.3788 against 2.3787 plain, noise floor 0.0005, at 4 and 6 stages.
+- [ ] **Make int8 boundaries the default**: a timed two-laptop Wi-Fi run showing the step time fall
+      as `research/WIRED_LINKS.md` §11 says it should (`cable_compare.py --int8`).
 - [ ] Morning rehydration (O9): measure Tier 1 seeding over plain HTTP range requests before
       building anything that looks like a swarm.
 

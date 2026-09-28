@@ -472,7 +472,7 @@ QUIC, MPTCP, RDMA and the rest change how bytes move, not how many there are; ea
 
 | # | lever | buys | cost | state |
 |---|---|---|---|---|
-| 1 | **int8 activations and gradients at the boundary** (D32) | 2x the ratio on every link, against bf16 | 0.3-3.4 ms a tensor on the GPU | **built, opt-in**; quality measured at 135M (below), O14 for the default |
+| 1 | **int8 activations and gradients at the boundary** (D32) | 1.88x the ratio on every link, against bf16 | 0.3-3.4 ms a tensor on the GPU | **built, opt-in**; quality measured on pre-training and LoRA (below), O14's timed Wi-Fi run for the default |
 | 2 | int8 or 4-bit outer-sync shards | the outer step's bytes by 2-4x (§5) | error feedback or a delta against the last global weights, and a D29 averaging path that reads them | not started (Sprint I). Pays on Wi-Fi and through the hub port |
 | 3 | Ring outer sync inside a wired island | the hub port stops being the limit: ~174 s to ~13 s at 1.7B, G=3 (§10.3) | a peer-to-peer reduce, per-worker failure handling | gated on a switched bench (ROADMAP) |
 | 4 | 3-4 bit activations (TAH-Quant) or a subspace (Protocol Models) | another 2-4x, or 100x | Hadamard rotations and per-tile budgets; or an architecture change for pre-training | research. Only if a run is still network-bound with #1 on |
@@ -480,17 +480,17 @@ QUIC, MPTCP, RDMA and the rest change how bytes move, not how many there are; ea
 
 ### 11.2 What #1 does to §10.2's ratio
 
-Activations counted at bf16, as §4 does; a float32 run gains twice this.
+Activations counted at bf16, as §4 does. int8 in blocks of 32 sends 0.53 of bf16's bytes, so each ratio grows 1.88x; a float32 run gains 3.6x.
 
 | workload | Wi-Fi as measured (6-14 MB/s) | Wi-Fi 26.6 MB/s | this cable (58 MB/s) | 1 GbE |
 |---|---|---|---|---|
 | Pre-train 1.7B, 3 stages, bf16 | 0.11-0.27 | 0.49 | 2.1 | 4.3 |
-| **the same, int8** | **0.22-0.54** | **0.98** | **4.2** | **8.6** |
+| **the same, int8** | **0.21-0.51** | **0.92** | **3.9** | **8.1** |
 | QLoRA 32B, 3 stages, bf16 | 0.50-1.2 | 2.2 | 9.4 | 19 |
-| **the same, int8** | **1.0-2.4** | **4.4** | **19** | **38** |
+| **the same, int8** | **0.94-2.3** | **4.1** | **18** | **36** |
 
 On Wi-Fi, pre-training at 1.7B still waits on the network, but half as much; big-model QLoRA moves from marginal to comfortable.
-**On this one cable, int8 alone takes pre-training past the knee** (§10.3: above 3-4, more bandwidth buys nothing), which is what a gigabit switch would otherwise be needed for with two machines.
+**On this one cable, int8 takes pre-training to the knee** (§10.3: above 3-4, more bandwidth buys nothing), which is what a gigabit switch would otherwise be needed for with two machines.
 It does not change §10.5's advice for three or more machines: a direct cable joins two.
 
 ### 11.3 How #1 was checked before it was offered
@@ -508,4 +508,8 @@ SmolLM2-135M from random weights, 3000 steps of batch 4 x 512 (6.1M tokens of Fi
 Inside the noise floor, and no worse with more cuts.
 Encoded error is about 0.8% of a tensor's norm on Gaussian data.
 Then end to end in `netns_pair.py --scenario pipeline`: the same two-stage pre-training job, plain and int8, over the namespaced cable.
-What it does not establish is O14: LoRA, larger models, longer runs, and step time on a real slow link.
+**Revised 2026-09-28: those numbers were for one scale per token, and on a pretrained model that was not free.**
+Forward only at four stages, one scale per token cost SmolLM2-1.7B +0.028 held-out loss and SmolLM2-360M +0.013: trained models carry massive activations (41,216 at one cut, a typical token's peak about 60 times its median) and one scale per token rounds the rest of that token to zero.
+One scale per 32 values measured -0.0000 and -0.0001, and is what ships.
+With it, LoRA on SmolLM2-1.7B at nf4 (1000 steps on node-c's RTX 5070): 2.3787 plain, 2.3782 plain with another data order, 2.3788 int8 at four stages and 2.3788 at six.
+What is still not established is step time on a real slow link, which is O14's last half.
