@@ -29,11 +29,11 @@ A first version from another agent applied the delta on arrival and was rewritte
 **And D34, int8 outer syncs:** `sync_codec: "int8"` halves both directions of every outer sync (143 MB against 269 MB at 135M); the weights, not deltas, measured inside the noise floor (6.319 against 6.313).
 **And the first two-machine split on node-a and node-c** (orchestrator on node-c:8010, because node-a's firewall admits 47600 but not 8010): Qwen3-4B QLoRA at nf4 with int8 boundaries, node-c layers 0-26 and node-a 26-36 plus the head, 30 steps at 5.0 s/step over the LAN with no restarts; and generation of the same model at bf16, which node-a cannot hold alone, split 0-29 / 29-36 at 35-36 tokens/s with coherent text. Setting it up found the planner refusing a 14B the pool could hold (`reference/INCIDENTS.md`), fixed.
 **And Sprint H accepted:** one group stopped for two outer steps, merged at `s = 2`, held-out 6.303 against 6.313 with nobody late. Setting it up found that a group that fell behind stayed behind in its labels, fixed in the same change.
-**Deploy is pending the user**: node-a and node-c run 6f53324; the planner fix after it (4e52f46) changed `daemon/` only. `./scripts/ops/deploy.sh node-a node-c` updates both.
+**Deploy is pending the user**: node-a and node-c run 7f95c75; 303d4cb (streaming nf4 stages, RoPE buffers) changed the trainer. `./scripts/ops/deploy.sh node-a node-c` updates both, and the 7B run below needs it on node-c.
 
-**State at close of 2026-09-24**: everything committed and pushed, no DSCP process running and the GPU free on node-a, run scratch removed (summaries kept in `$DATA/dscp/tmp/netns-*-results/`, bench results in `$DATA/dscp/bench/boundary/`).
-The cargo debug tree was removed again (3.9 GB), so the first debug `cargo test`, `netns_pair.py` or `tauri dev` rebuilds for a few minutes; the release tree is kept.
-**`dist/dscp-cable-kit.tar.gz` is stale** (the trainer and `daemon/` changed with D32): run `./scripts/ops/cable_kit.sh` again before handing it to the second laptop.
+**State at close of 2026-09-28**: everything committed and pushed (last code commit 303d4cb), no DSCP process on either machine, both GPUs free, run scratch and the debug tree removed.
+Kept on purpose for the 7B run: Qwen2.5-7B on node-c (`~/.dscp/models/Qwen2.5-7B`, all four shards, 15 GB) and on node-a (`$DATA/dscp/models/Qwen2.5-7B`, shards 3-4 only, 7 GB: layers 14-27 and the head), and its FineWeb corpus (`008780a52dccc34748253396b4c4ed28.bin`, 8.7 MB, 4239 windows at 513) in both machines' `datasets/corpora`. Free: node-a 12 GB, node-c 16 GB.
+**`dist/dscp-cable-kit.tar.gz` is stale** (the trainer and `daemon/` changed since D32): run `./scripts/ops/cable_kit.sh` again before handing it to the second laptop.
 
 ## Done, and how each was accepted
 
@@ -54,7 +54,13 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 The plan for the next session:
 
 1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`), so the installed pool runs today's last change.
-2. **Show "big" on the pool that exists**: the path is proven at 4B (below); what is left is a 7-14B base, which the planner now fits across the two cards (14B at nf4: node-c layers 0-37, 8.4 GB; node-a 37-48, 3.8 GB) and which needs ~15-30 GB of downloads split across both disks. Ask before downloading.
+2. **Finish the 7B split** (was running when the session stopped; no step measured yet). Proven at 4B; 303d4cb made nf4 stream, so node-a needs only its shards. Procedure:
+   - Orchestrator on **node-c:8010** (node-a's firewall admits 47600 but not 8010; port 8000 is another project on both machines): after the deploy, `cd ~/.dscp/repo && ~/.local/bin/uv run scripts/ops/orchestrator.py --host 0.0.0.0 --port 8010 --db ~/demo.db`, or a scratch copy of the repo if the installed one lacks `pyproject.toml`.
+   - Workers: node-c `DSCP_HOME=~/.dscp DSCP_NODE_ID=node-c DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_TIER=1` (its LAN address, not 127.0.0.1); node-a from `$DATA/o1-a` with `DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_GUARD_GPU=0 DSCP_GUARD_TEMP_C=89`.
+   - Job: `Qwen2.5-7B`, `dtype nf4`, `seq_len 512`, `steps 40`, `mode lora`, `recompute block`, `loss_chunk 128`, `boundary_codec int8`, `eval_every 10`, the FineWeb spec with `max_documents 2000, holdout 0.1`. Planned node-c 0-25 / node-a 25-28 (or 0-20 / 20-28 on other free-VRAM readings; both are covered by the shards).
+   - node-c's runtime has no `datasets` package, so it cannot build a corpus from Hugging Face; the one above is already cached there. A new dataset spec means building on node-a (`daemon.data.prepare.prepare`) and copying the `.bin`: the key is machine-independent.
+   - Then generation at nf4 (plans node-c 0-23 / node-a 23-28; bf16 does not fit the pool). Cancel with `DELETE /api/v1/jobs/{id}`; stop workers with SIGTERM, never `pkill -f` over ssh (it matches its own command line).
+   - 14B after that needs about 23 GB more on node-c: ask first.
 3. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
 4. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
 5. **Sprint I**: per-group `sync_every` from measured speed.
