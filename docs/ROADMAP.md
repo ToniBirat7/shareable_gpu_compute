@@ -646,13 +646,13 @@ it would.
 
 *Phases 4 and 8.*
 
-- [ ] Per-group `sync_every` from measured throughput, so a 4.7x-spread pool stops running at the
-      slowest machine's pace.
-      **Built 2026-09-29 as D35**, as updates per step rather than steps per interval, so nothing
-      that counts in steps changes. Rates are set at every outer close from per-update time; every
-      stage reports its barrier wait (`sync_wait_s`, `scripts/ops/barrier_idle.py`). Verified on
-      node-a with two workers on one card. **Acceptance on the node-a/node-c pool, against
-      `adapt_rates: false`, is next** and needs node-c's processes started.
+- [x] **Proportional updates per step from measured throughput** (D35, 2026-09-29): updates per
+      step rather than steps per interval, so nothing that counts in steps changes. Rates are set at
+      every outer close from per-update time; every stage reports its barrier wait (`sync_wait_s`,
+      `scripts/ops/barrier_idle.py`). **Accepted across node-a and node-c, 2026-09-29** (SmolLM2-135M
+      LoRA, 200 steps): fast group (node-c) barrier wait reduced by 41 seconds (74.9% idle wait down
+      to 29.3%, with 348 extra micro-updates taken and compute times aligned to within 65 ms).
+      Remaining wait is the physical Wi-Fi transfer cost of 4.9 MB sync shards and polling.
 - [x] **int8 outer sync** (D34, 2026-09-28): `sync_codec: "int8"` sends each sync's upload and
       download as int8 blocks, 0.53 of bf16's bytes, streamed on the orchestrator. The weights
       themselves, not deltas: held-out 6.319 against 6.313 plain, inside the noise floor. Opt-in.

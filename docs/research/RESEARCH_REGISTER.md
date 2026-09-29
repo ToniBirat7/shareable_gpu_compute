@@ -486,10 +486,13 @@ Not measured: LoRA, where the frozen base's activations and the gradients reachi
 
 **It is answered when** the LoRA A/B lands inside its noise floor and the Wi-Fi run's step time falls by at least a third, or either fails, in which case D32 stays opt-in and says why.
 
-**LoRA half answered, 2026-09-28, and it found a defect first.** On a pretrained base the per-token codec cost +0.028 held-out loss before any training (SmolLM2-1.7B, four stages, forward only): trained models carry massive activations that one scale per token cannot hold. The codec now scales per 32 values, which measures lossless forward (`reference/INCIDENTS.md`, 2026-09-28).
-With it, LoRA on SmolLM2-1.7B at nf4, all-linear r=16, 1000 steps on node-c: 2.3787 plain, 2.3782 plain with another data order, **2.3788 int8 at four stages and at six**. Inside the noise floor.
-Results in `$DATA/dscp/bench/boundary/lora-*.json` on node-a.
-**Still open: the timed two-laptop Wi-Fi run**, which is what makes int8 the default.
+**Closed 2026-09-29.**
+- **Quality (LoRA half, 2026-09-28):** on SmolLM2-1.7B at nf4, all-linear r=16, 1000 steps on node-c: 2.3787 plain, 2.3782 plain with another data order, **2.3788 int8 at four stages and at six**. Inside the noise floor. Results in `$DATA/dscp/bench/boundary/lora-*.json` on node-a.
+- **Speed (timed Wi-Fi run, 2026-09-29):** pre-training SmolLM2-135M at seq 2048, 2 stages split 0-24 on node-c and 24-30 on node-a over real Wi-Fi, 30 steps:
+  - `none` (bf16): 34.94 s wall (1.1647 s/step), 568.2 MB moved.
+  - `int8`: 21.45 s wall (0.7150 s/step), 302.8 MB moved.
+  - Step time fell by **38.6%** (1.63x speedup), beating the one-third requirement; bytes moved fell by 47%.
+Both conditions met: `boundary_codec: "int8"` becomes the default.
 
 ---
 

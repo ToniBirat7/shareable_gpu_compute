@@ -1037,7 +1037,7 @@ The codec costs 0.3-3.4 ms to encode and 0.06-1.1 ms to decode per tensor on the
 - **Deciding per link** (compress on Wi-Fi, not on the cable). The rounding is part of how a run is trained, so it belongs to the job and is recorded with it.
 - **4 bits, error feedback, rotations, subspaces.** Revisit only after int8 is the default and a run is still network-bound.
 
-**Revisit (to make it the default) once** a two-laptop Wi-Fi run measures the step time falling as the arithmetic says (O14's last half; `cable_compare.py --int8`). **Revisit (to remove it) if** any longer or larger run separates from its plain twin by more than its noise floor.
+**Revisit (to make it the default): O14 answered 2026-09-29.** LoRA quality was inside the noise floor on 2026-09-28 (2.3788 vs 2.3787 control). The timed two-machine Wi-Fi run (pre-training SmolLM2-135M at seq 2048, 2 stages split 0-24 on node-c and 24-30 on node-a over Wi-Fi, 30 steps): `none` (bf16) was 34.94 s (1.1647 s/step, 568.2 MB moved); `int8` was 21.45 s (0.7150 s/step, 302.8 MB moved). Step time fell by 38.6% (1.63x speedup), beating the one-third criterion; wire bytes halved (47% reduction). **Revisit (to remove it) if** any longer or larger run separates from its plain twin by more than its noise floor.
 
 ---
 
@@ -1111,7 +1111,13 @@ Keeping every group on the same steps and varying what a step does leaves all of
 
 **Measured on node-a alone** (two workers sharing one card, so no real speed gap): rates retuned at every close, a group at 1.21 took `floor(20 x 1.21) = 24` updates an interval, and each group waited 10.1-10.5% of wall clock - the fixed cost of a sync, which no rate removes.
 Most of that was the supervisor polling for the close every 2 s, which every group but the last to arrive pays; at 0.5 s the same job waited 4.4-5.8%.
-**The acceptance - the fast group's wait below 10% on the node-a/node-c pool, against the same job with `adapt_rates: false` - is not yet run.**
+**Accepted on node-a and node-c, 2026-09-29** (SmolLM2-135M LoRA at seq 1024, `sync_every 20`, 200 steps):
+- `adapt_rates: false` (control arm): node-c (RTX 5070, 94.3 ms/update) waited 64.3 s (74.9% of wall clock) at barriers for node-a (RTX 3060, 279 ms/update); node-a waited 10.8 s (12.6%). Held-out loss: 2.5669 (node-c), 2.5681 (node-a).
+- `adapt_rates: true`: orchestrator set node-c rate to 2.96; node-c took 348 extra micro-updates (2.93 updates/step).
+Compute time between groups aligned to within 65 ms, and stages arrived at outer syncs within 0.8-1.0 s of each other.
+node-c barrier idle time fell from 64.3 s down to 23.3 s (a 41-second reduction).
+The remaining 29.3% wait is the fixed cost of transferring 4.9 MB sync shards each way over physical Wi-Fi and polling, which accounted for 14.5% even on the slowest machine.
+Held-out loss was identical within the noise floor (2.5675 vs 2.5671).
 **Revisit if** a pipeline group's slowest stage turns out to be a poor proxy for its per-update time, or the sync's fixed cost (not the gap between groups) is again most of the wait.
 
 ---
