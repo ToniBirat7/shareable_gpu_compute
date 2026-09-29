@@ -343,7 +343,7 @@ export function StageTable({ job }: { job: Job }) {
       <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
         <thead>
           <tr className="border-b border-[var(--line)] text-left">
-            {["Node", "Layers", "State", "Link", "Step", "ms", "Peak VRAM", "Moved"].map((h, i) => (
+            {["Node", "Layers", "State", "Link", "Step", "Rate", "ms", "Waited", "Peak VRAM", "Moved"].map((h, i) => (
               <th
                 key={h}
                 className={`overline pb-1.5 text-[9px] font-medium ${i > 3 ? "text-right" : ""}`}
@@ -392,7 +392,22 @@ export function StageTable({ job }: { job: Job }) {
                     : s.steps ? `${s.step + 1}/${s.steps}` : s.step + 1}
                 </td>
                 <td className="num py-1.5 text-right text-[var(--ink-3)]">
+                  {/* D35: updates per step, the same for every stage of a group. */}
+                  {job.sync?.every ? `${(job.sync.rates?.[String(s.group)] ?? 1).toFixed(2)}x` : "-"}
+                </td>
+                <td className="num py-1.5 text-right text-[var(--ink-3)]">
                   {s.ms ? s.ms.toFixed(0) : "-"}
+                </td>
+                <td
+                  className={`num py-1.5 text-right ${s.sync_failures ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}
+                  title={s.sync_failures ? `${s.sync_failures} outer sync(s) abandoned: ${s.sync_error}` : undefined}
+                >
+                  {/* Time at outer-sync barriers, as a share of the run once it
+                      has a wall clock: what D35's rates exist to shrink. */}
+                  {s.sync_wait_s
+                    ? `${s.sync_wait_s.toFixed(1)} s${s.wall_s ? ` (${((100 * s.sync_wait_s) / s.wall_s).toFixed(0)}%)` : ""}`
+                    : "-"}
+                  {s.sync_failures ? ` · ${s.sync_failures} failed` : ""}
                 </td>
                 <td className="num py-1.5 text-right text-[var(--ink-3)]">
                   {/* Peak once it exists. The per-machine peak is the number

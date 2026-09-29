@@ -68,6 +68,13 @@ export interface StageProgress {
   /** Which path each of this stage's links took, by side. Absent from an
    *  orchestrator older than this field. */
   links?: Record<string, StageLink>;
+  /** D35: optimizer updates beyond one a step, and seconds spent waiting at
+   *  outer-sync barriers. Absent from an older orchestrator. */
+  updates_extra?: number;
+  sync_wait_s?: number;
+  /** Outer syncs this stage gave up on and trained past alone, and why. */
+  sync_failures?: number;
+  sync_error?: string;
 }
 
 export interface StageLink {
@@ -137,6 +144,9 @@ export interface SyncStatus {
   drift?: number | null;
   // By group id, the stages that have not uploaded for the current step.
   waiting_for?: Record<string, string[]>;
+  // D35: optimizer updates per step, by group id, set at each close. Absent
+  // until the first close has measured the groups, which means 1.
+  rates?: Record<string, number>;
 }
 
 export interface Job {
