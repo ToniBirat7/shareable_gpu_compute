@@ -42,7 +42,7 @@ Deployed by the user (7a35c1e), then **accepted across node-a and node-c**: one 
 **State at close of 2026-09-29**: everything committed and pushed, no DSCP process on either machine, both GPUs free, the 7B shards and every test artefact removed. Free: node-a 19.9 GB, node-c 30 GB.
 The Qwen2.5-7B corpus (`008780a5...bin`, 8.3 MB) is still in `$DATA/o1-a/datasets/corpora`, and node-c now holds the SmolLM2 FineWeb corpus (`08bfce...bin`, 254 MB) too.
 
-**`dist/dscp-cable-kit.tar.gz` is stale** (the trainer and `daemon/` changed since D32): run `./scripts/ops/cable_kit.sh` again before handing it to the second laptop.
+**`dist/dscp-cable-kit.tar.gz` was rebuilt on 2026-09-29 from 1fb1c13** (it records its commit in `BUILT_FROM`); rebuild it with `./scripts/ops/cable_kit.sh` whenever the trainer or `daemon/` changes again, before handing it to the second laptop.
 
 ## Done, and how each was accepted
 
