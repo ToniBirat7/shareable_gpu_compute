@@ -314,6 +314,10 @@ class SubmitBody(BaseModel):
     # What an outer sync sends each way (D34): `int8` is the boundary codec's
     # layout, 0.53 of bf16's bytes. The global weights stay at full precision.
     sync_codec: Literal["none", "int8"] = "none"
+    # D35. Whether a faster group takes more updates a step so it reaches the
+    # barrier with the slowest. Off is the control arm Sprint I is measured
+    # against, which is the only reason it is a knob.
+    adapt_rates: bool = True
     # D21's two workloads. `lora` adapts a frozen base (D2); `pretrain` trains
     # the stage's own blocks and the artefact is the weights themselves.
     mode: Literal["lora", "pretrain", "generate"] = "lora"
@@ -699,6 +703,9 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         # orchestrator meanwhile reported an outer schedule and a `waiting_for`
         # set, which is what made it look wired.
         "sync_every": a.sync_every,
+        # D35. Optimizer updates per step for this stage's group; 1 until the
+        # first outer close has measured it.
+        "rate": a.rate,
         # Sprint E. Here as well as on the Assignment and the worker's struct
         # and the trainer's command line, because missing exactly this line is
         # how `sync_every` sat on both sides of the wire while DiLoCo had never
@@ -892,6 +899,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "boundary_codec": job.boundary_codec,
         "inner_moments": job.inner_moments,
         "sync_codec": job.sync_codec,
+        "adapt_rates": job.adapt_rates,
         # D21's workload, and the precision it was planned at. Visible for the
         # reason `dataset_privacy` is: a submitter who asked to pre-train from
         # scratch and sees `mode: lora` is looking at a bug, and that bug existed
@@ -1036,6 +1044,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         boundary_codec=body.boundary_codec,
         inner_moments=body.inner_moments,
         sync_codec=body.sync_codec,
+        adapt_rates=body.adapt_rates,
         model_config=json.dumps(body.config),
         mode=body.mode,
         init=body.init,
@@ -1589,6 +1598,8 @@ def download_sync(
     if gid is not None:
         if gid in job.reseeded_groups:
             headers["x-dscp-reseed"] = "1"
+        # D35. Set at the close these weights came from, for the interval they start.
+        headers["x-dscp-rate"] = str(_jobs.rate_of(job, gid))
         lease = _jobs.lease_for(job, gid, node_id)
         if lease is not None:
             headers["x-dscp-span-start"] = str(lease.start)

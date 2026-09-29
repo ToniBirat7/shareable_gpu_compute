@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     boundary_codec TEXT NOT NULL DEFAULT 'none',
     inner_moments TEXT NOT NULL DEFAULT 'keep',
     sync_codec TEXT NOT NULL DEFAULT 'none',
+    adapt_rates INTEGER NOT NULL DEFAULT 1,
     model_config TEXT NOT NULL DEFAULT '',
     -- D21's two workloads. The defaults are what every job did before this
     -- column existed, so a restored older job runs exactly as it did.
@@ -126,6 +127,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     group_missed_syncs TEXT NOT NULL DEFAULT '{}',
     max_missed_syncs   INTEGER NOT NULL DEFAULT 2,
     excused_groups     TEXT NOT NULL DEFAULT '[]',
+    -- D35: optimizer updates per step, per group, set at each outer close.
+    group_rates        TEXT NOT NULL DEFAULT '{}',
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -156,6 +159,9 @@ CREATE TABLE IF NOT EXISTS stages (
     adapter_bytes   INTEGER NOT NULL DEFAULT 0,
     adapter_error   TEXT NOT NULL DEFAULT '',
     links           TEXT NOT NULL DEFAULT '{}',
+    -- D35: optimizer updates beyond one per step, from applied step events.
+    updates_extra   INTEGER NOT NULL DEFAULT 0,
+    sync_wait_s     REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (job_id, node_id)
 );
 
@@ -546,6 +552,7 @@ class Store:
         ("jobs", "boundary_codec", "TEXT NOT NULL DEFAULT 'none'"),
         ("jobs", "inner_moments", "TEXT NOT NULL DEFAULT 'keep'"),
         ("jobs", "sync_codec", "TEXT NOT NULL DEFAULT 'none'"),
+        ("jobs", "adapt_rates", "INTEGER NOT NULL DEFAULT 1"),
         ("jobs", "model_config", "TEXT NOT NULL DEFAULT ''"),
         ("jobs", "mode", "TEXT NOT NULL DEFAULT 'lora'"),
         ("jobs", "init", "TEXT NOT NULL DEFAULT 'pretrained'"),
@@ -568,7 +575,10 @@ class Store:
         ("jobs", "group_missed_syncs", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "max_missed_syncs", "INTEGER NOT NULL DEFAULT 2"),
         ("jobs", "excused_groups", "TEXT NOT NULL DEFAULT '[]'"),
+        ("jobs", "group_rates", "TEXT NOT NULL DEFAULT '{}'"),
         ("stages", "links", "TEXT NOT NULL DEFAULT '{}'"),
+        ("stages", "updates_extra", "INTEGER NOT NULL DEFAULT 0"),
+        ("stages", "sync_wait_s", "REAL NOT NULL DEFAULT 0"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("adapters", "path", "TEXT NOT NULL DEFAULT ''"),
@@ -633,7 +643,7 @@ class Store:
                                   gradient_checkpointing, dataset_privacy, tier1_only,
                                   dataset, generate, eval_every, eval_batches,
                                   recompute, loss_chunk, boundary_codec, inner_moments, sync_codec,
-                                  model_config,
+                                  adapt_rates, model_config,
                                   mode, init, optimizer, sync_every,
                                   lr_schedule, decay_steps, outer_momentum,
                                   warmup_steps,
@@ -642,8 +652,9 @@ class Store:
                                   corpus_windows, corpus_seed,
                                   restarts, resume_step, ledger,
                                   group_missed_syncs, max_missed_syncs, excused_groups,
+                                  group_rates,
                                   state, reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -660,6 +671,7 @@ class Store:
                     group_missed_syncs=excluded.group_missed_syncs,
                     max_missed_syncs=excluded.max_missed_syncs,
                     excused_groups=excluded.excused_groups,
+                    group_rates=excluded.group_rates,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -672,6 +684,7 @@ class Store:
                     job.recompute, job.loss_chunk, getattr(job, "boundary_codec", "none"),
                     getattr(job, "inner_moments", "keep"),
                     getattr(job, "sync_codec", "none"),
+                    int(getattr(job, "adapt_rates", True)),
                     getattr(job, "model_config", ""),
                     job.mode, job.init, job.optimizer, job.sync_every,
                     job.lr_schedule, job.decay_steps, job.outer_momentum,
@@ -686,6 +699,7 @@ class Store:
                     json.dumps({str(k): v for k, v in getattr(job, "group_missed_syncs", {}).items()}),
                     int(getattr(job, "max_missed_syncs", 2)),
                     json.dumps(sorted(getattr(job, "excused_groups", set()))),
+                    json.dumps({str(k): v for k, v in getattr(job, "group_rates", {}).items()}),
                     str(job.state),
                     job.reason, json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
@@ -704,8 +718,8 @@ class Store:
                                         bytes_sent, bytes_received, error,
                                         microbatches, tokens_per_step,
                                         adapter_tensors, adapter_bytes, adapter_error,
-                                        links)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                        links, updates_extra, sync_wait_s)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(job_id, node_id) DO UPDATE SET
                         state=excluded.state, step=excluded.step, steps=excluded.steps,
                         ms=excluded.ms, vram_mb=excluded.vram_mb,
@@ -717,7 +731,9 @@ class Store:
                         adapter_tensors=excluded.adapter_tensors,
                         adapter_bytes=excluded.adapter_bytes,
                         adapter_error=excluded.adapter_error,
-                        links=excluded.links
+                        links=excluded.links,
+                        updates_extra=excluded.updates_extra,
+                        sync_wait_s=excluded.sync_wait_s
                     """,
                     (
                         job.job_id, s.node_id, s.group_id, s.stage_index, s.state,
@@ -725,7 +741,7 @@ class Store:
                         s.bytes_sent, s.bytes_received, s.error,
                         s.microbatches, s.tokens_per_step,
                         s.adapter_tensors, s.adapter_bytes, s.adapter_error,
-                        json.dumps(s.links),
+                        json.dumps(s.links), s.updates_extra, s.sync_wait_s,
                     ),
                 )
             self._db.executemany(

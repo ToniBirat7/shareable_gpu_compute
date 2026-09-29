@@ -43,6 +43,8 @@ SERIES_CAPACITY = 512
 # a job that spikes every step must not grow the orchestrator's state without
 # limit while it does.
 SPIKES_KEPT = 32
+# Steps of per-update timing a stage keeps for D35's rate: a median over this many.
+UPDATE_MS_KEPT = 9
 
 # Generated answers kept per job, and how much of each. A generation job is a
 # batch of prompts, not a service; these bound what one job can make the
@@ -163,6 +165,19 @@ class StageProgress:
     # with a cable plugged in" is invisible from the loss curve and from the
     # step time of a small model; this is where it shows.
     links: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # D35. A group running faster than the slowest takes more than one optimizer
+    # update per step; these are the updates beyond one, from applied step
+    # events only, so a resent batch cannot count twice. Credit pays for them.
+    updates_extra: int = 0
+    # Per-update time of the last few steps, which is what the rate is set
+    # from: independent of the rate itself, and a median, so one slow step
+    # (a checkpoint write, a garbage collection) does not set a whole interval.
+    # Not stored: an orchestrator that restarts measures again.
+    update_ms: list[float] = field(default_factory=list)
+    # Seconds spent at outer-sync barriers, from the trainer's `synced` events:
+    # waiting for the other groups and the averaging. What D35 exists to shrink,
+    # and without it the only sign was a stage that went quiet.
+    sync_wait_s: float = 0.0
 
     @property
     def finished(self) -> bool:
@@ -189,6 +204,8 @@ class StageProgress:
             "adapter_bytes": self.adapter_bytes,
             "adapter_error": self.adapter_error,
             "links": dict(self.links),
+            "updates_extra": self.updates_extra,
+            "sync_wait_s": round(self.sync_wait_s, 3),
         }
 
 
@@ -257,6 +274,8 @@ class JobProgress:
                 adapter_bytes=row["adapter_bytes"],
                 adapter_error=row["adapter_error"],
                 links=json.loads(row.get("links") or "{}"),
+                updates_extra=int(row.get("updates_extra") or 0),
+                sync_wait_s=float(row.get("sync_wait_s") or 0.0),
             )
         p.losses = {g: LossSeries.from_points(pts) for g, pts in losses.items()}
         p.eval_losses = {
@@ -307,6 +326,11 @@ class JobProgress:
             sp.state = "running"
             sp.step = step
             sp.ms = float(event.get("ms", 0.0))
+            updates = max(1, int(event.get("updates", 1) or 1))
+            sp.updates_extra += updates - 1
+            if sp.ms > 0:
+                sp.update_ms.append(sp.ms / updates)
+                del sp.update_ms[:-UPDATE_MS_KEPT]
             sp.vram_mb = float(event.get("vram_mb", 0.0))
             if event.get("loss") is not None:
                 series = self.losses.setdefault(sp.group_id, LossSeries())
@@ -325,6 +349,9 @@ class JobProgress:
                     loss=raw.get("loss"), ema=raw.get("ema"),
                 ))
                 del self.spikes[:-SPIKES_KEPT]
+            return True
+        if kind == "synced":
+            sp.sync_wait_s += max(0.0, float(event.get("waited_s", 0.0) or 0.0))
             return True
         if kind == "eval":
             step = int(event.get("step", -1))

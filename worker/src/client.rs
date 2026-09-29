@@ -234,6 +234,10 @@ pub struct Assignment {
     /// download is decoded whatever it is, so only the upload reads this.
     #[serde(default = "default_boundary_codec")]
     pub sync_codec: String,
+    /// D35: optimizer updates per step for this stage's group. 1 from an
+    /// orchestrator that predates it, which is what every step used to be.
+    #[serde(default = "default_rate")]
+    pub rate: f64,
     /// DiLoCo outer sync interval (#31). 0 is off, and one group has nothing to
     /// average against. From the job for the same reason `eval_every` is: every
     /// stage of every group has to stop on the same step, and the ones that did
@@ -356,6 +360,10 @@ fn default_boundary_codec() -> String {
 
 fn default_inner_moments() -> String {
     "keep".to_string()
+}
+
+fn default_rate() -> f64 {
+    1.0
 }
 
 fn default_mode() -> String {
@@ -1260,6 +1268,11 @@ impl Client {
             .and_then(|v| v.to_str().ok())
             .map(|s| s == "1" || s == "true")
             .unwrap_or(false);
+        // D35: the group's updates per step for the interval these weights start.
+        let rate = headers
+            .get("x-dscp-rate")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<f64>().ok());
         let served = headers
             .get("x-dscp-outer-step")
             .and_then(|v| v.to_str().ok())
@@ -1279,7 +1292,10 @@ impl Client {
         // weights without it.
         let served_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.served.json"));
         let staging_served = into.with_extension(format!("part-served-{}", std::process::id()));
-        let served_json = serde_json::json!({"outer_step": served, "reseed": reseed});
+        let mut served_json = serde_json::json!({"outer_step": served, "reseed": reseed});
+        if let Some(r) = rate {
+            served_json["rate"] = serde_json::json!(r);
+        }
         if let Ok(()) = std::fs::write(&staging_served, served_json.to_string()) {
             let _ = std::fs::rename(&staging_served, &served_path);
         }
@@ -1496,6 +1512,19 @@ impl Client {
                 Err(e) => warn!("  heartbeat: {e}"),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod assignment_tests {
+    use super::Assignment;
+
+    #[test]
+    fn an_orchestrator_that_predates_rates_means_one_update_a_step() {
+        let a: Assignment = serde_json::from_str(r#"{"assigned": true}"#).unwrap();
+        assert_eq!(a.rate, 1.0);
+        let a: Assignment = serde_json::from_str(r#"{"assigned": true, "rate": 2.8}"#).unwrap();
+        assert_eq!(a.rate, 2.8);
     }
 }
 

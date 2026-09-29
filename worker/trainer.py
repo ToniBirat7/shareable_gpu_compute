@@ -62,6 +62,7 @@ from daemon.net import codec, paths  # noqa: E402
 from daemon.net.channel import Channel  # noqa: E402
 from daemon.net.wire import job_token, mark_interactive  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
+from daemon.scheduler import rates  # noqa: E402
 from daemon.scheduler.spike import (  # noqa: E402
     THRESHOLD as SPIKE_THRESHOLD,
 )
@@ -1963,7 +1964,8 @@ def outer_sync(
     # The supervisor writes `theirs` by rename, so it appears whole or not at
     # all - a half-written file read here would load as garbage weights into
     # every group at once.
-    deadline = time.monotonic() + args.sync_timeout
+    began = time.monotonic()
+    deadline = began + args.sync_timeout
     while not theirs.exists():
         if time.monotonic() > deadline:
             emit(event="sync_failed", job_id=args.job_id, stage=args.stage_idx,
@@ -1974,6 +1976,9 @@ def outer_sync(
             return False
         time.sleep(0.25)
 
+    # At the barrier, waiting for the other groups and for the averaging: the
+    # time D35's rates exist to shrink, reported so it can be seen.
+    waited = time.monotonic() - began
     _recode(theirs, int8=False)
     loaded = load_weights(model, theirs) if pretrain else load_adapter(model, theirs)
 
@@ -1983,6 +1988,10 @@ def outer_sync(
     # kept as O4's control arm - O4 is what measures which is better.
     served = _read_served(theirs)
     reseed = bool(served.get("reseed"))
+    # D35. The group's updates per step for the interval these weights start,
+    # set at the close that produced them.
+    if "rate" in served:
+        args.rate = float(served["rate"])
     # Weights from a later step than this one: the group fell behind, and was
     # handed where the others are. Its next upload is labelled by that step, so
     # the orchestrator measures it against the weights it really started from
@@ -2008,7 +2017,7 @@ def outer_sync(
             note(f"  outer sync {outer_step}: re-seeded; Adam's moments dropped")
 
     emit(event="synced", job_id=args.job_id, stage=args.stage_idx,
-         outer_step=outer_step, tensors=loaded)
+         outer_step=outer_step, tensors=loaded, waited_s=round(waited, 3))
 
     # If the supervisor received a renewed lease companion JSON (D25), update
     # the batch stream online without restarting the trainer.
@@ -2422,6 +2431,10 @@ def train(args, device: torch.device) -> int:
     holdout: list[Any] = []
     if first:
         need = args.steps * args.microbatches
+        if args.sync_every > 0 and args.groups > 1:
+            # D35: a group may take up to `RATE_CAP` updates a step, each on its
+            # own batch. A bound on the stream, not a build: it is lazy.
+            need *= math.ceil(rates.RATE_CAP)
         if args.dataset:
             packed, holdout = training_batches(
                 args, model_dir, need, args.batch, args.seq
@@ -2491,6 +2504,9 @@ def train(args, device: torch.device) -> int:
 
     losses: list[float] = []
     t0 = time.perf_counter()
+    # Optimizer updates taken so far, which is what indexes the batches: a step
+    # at rate `r` takes `r` of them, each on its own batch (D35).
+    taken = 0
     for step in range(args.steps):
         # The absolute step, so a resumed run continues the schedule rather than
         # warming up a second time over the top of the first.
@@ -2498,86 +2514,105 @@ def train(args, device: torch.device) -> int:
         lr = lr_at(absolute)
         for group in opt.param_groups:
             group["lr"] = lr
-        opt.zero_grad(set_to_none=True)
-        held_in: dict[int, torch.Tensor] = {}    # detached leaf we must return a grad for
-        held_out: dict[int, torch.Tensor] = {}   # our output, still attached
-        held_loss: dict[int, torch.Tensor] = {}
+        # Where this step sits in its outer interval, counted as `_sync_due`
+        # counts it, so every stage of the group takes the same updates here.
+        position = step % args.sync_every if args.sync_every > 0 else 0
+        updates = rates.updates_at(position, args.rate) if args.sync_every > 0 else 1
+        # A commitment is only checkable against weights nothing has moved since
+        # the last boundary, so a step that already had extra updates this
+        # interval does not make one (D35). At rate 1 this is every step.
+        checkable = rates.updates_before(position, args.rate) == position
         total = 0.0
+        grad_norm = 0.0
         t_step = time.perf_counter()
 
-        for op in sched:
-            k = op.microbatch
-            if op.kind is OpKind.FORWARD:
-                if first:
-                    ids, labels = micro[step * args.microbatches + k]
-                    ids, labels = ids.to(device), labels.to(device)
-                    x = embed(model, ids)
+        for u in range(updates):
+            opt.zero_grad(set_to_none=True)
+            held_in: dict[int, torch.Tensor] = {}    # detached leaf we must return a grad for
+            held_out: dict[int, torch.Tensor] = {}   # our output, still attached
+            held_loss: dict[int, torch.Tensor] = {}
+            update_loss = 0.0
+
+            for op in sched:
+                k = op.microbatch
+                if op.kind is OpKind.FORWARD:
+                    if first:
+                        ids, labels = micro[taken * args.microbatches + k]
+                        ids, labels = ids.to(device), labels.to(device)
+                        x = embed(model, ids)
+                    else:
+                        assert up is not None
+                        got = codec.decode(up.recv_tensors("h", "labels"), device)
+                        x = got["h"].requires_grad_(True)
+                        labels = got["labels"]
+                        held_in[k] = x
+                    y = run_layers(
+                        layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end,
+                        recompute=args.recompute == "block",
+                    )
+                    if last:
+                        loss = chunked_loss(model, y, labels, args.loss_chunk)
+                        held_loss[k] = loss
+                        update_loss += loss.item()
+                    else:
+                        assert down is not None
+                        held_out[k] = y
+                        # What this stage claims it computed (#33). Emitted before
+                        # the send, so a stage cannot see how the next one reacted
+                        # and adjust - the commitment is to the tensor it is about
+                        # to put on the wire, not to whatever happened afterwards.
+                        claim = (
+                            commit_activation(args, y, absolute, k)
+                            if u == 0 and checkable else None
+                        )
+                        if claim is not None:
+                            emit(event="commitment", **claim)
+                        # The labels go with the activation, and a middle stage
+                        # forwards the ones it was given. `batch x seq` int64 is
+                        # about 5 KB against a megabyte of activation, so this is
+                        # free - and it is what makes the exposure explicit rather
+                        # than accidental. See D12, revised 2026-08-30.
+                        down.send_tensors(outgoing(args, {"h": y, "labels": labels}))
                 else:
-                    assert up is not None
-                    got = codec.decode(up.recv_tensors("h", "labels"), device)
-                    x = got["h"].requires_grad_(True)
-                    labels = got["labels"]
-                    held_in[k] = x
-                y = run_layers(
-                    layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end,
-                    recompute=args.recompute == "block",
-                )
-                if last:
-                    loss = chunked_loss(model, y, labels, args.loss_chunk)
-                    held_loss[k] = loss
-                    total += loss.item()
-                else:
-                    assert down is not None
-                    held_out[k] = y
-                    # What this stage claims it computed (#33). Emitted before
-                    # the send, so a stage cannot see how the next one reacted
-                    # and adjust - the commitment is to the tensor it is about
-                    # to put on the wire, not to whatever happened afterwards.
-                    claim = commit_activation(args, y, absolute, k)
-                    if claim is not None:
-                        emit(event="commitment", **claim)
-                    # The labels go with the activation, and a middle stage
-                    # forwards the ones it was given. `batch x seq` int64 is
-                    # about 5 KB against a megabyte of activation, so this is
-                    # free - and it is what makes the exposure explicit rather
-                    # than accidental. See D12, revised 2026-08-30.
-                    down.send_tensors(outgoing(args, {"h": y, "labels": labels}))
+                    if last:
+                        # 1/m so the accumulated gradient is the mean over the whole
+                        # update, matching one un-microbatched update exactly.
+                        (held_loss.pop(k) / args.microbatches).backward()
+                    else:
+                        assert down is not None
+                        grad = codec.decode(down.recv_tensors("t"), device)["t"]
+                        held_out.pop(k).backward(grad)
+                    if not first:
+                        assert up is not None
+                        up.send_tensors(outgoing(args, {"t": held_in.pop(k).grad}))
+
+            # Clipped before the update, per stage, over that stage's own adapters.
+            # Not a global norm: the stages never see each other's gradients and an
+            # all-reduce to compute one would be a boundary exchange per step for a
+            # scalar. Per-stage clipping is what a pipeline can actually do, and it
+            # is what stops one bad batch from moving the adapter a long way.
+            grad_norm = float(
+                torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
+            ) if args.max_grad_norm > 0 else 0.0
+
+            # A spike is the orchestrator's decision - it owns the checkpoints and
+            # the data schedule - but a *non-finite* one is not a decision at all.
+            # Stepping on a NaN gradient makes every weight it touches NaN, and no
+            # later rollback can undo that for the steps between here and the next
+            # checkpoint. So the update is skipped locally and reported; whether to
+            # rewind is still decided upstream.
+            mean = update_loss / args.microbatches
+            if last and detector is not None and not math.isfinite(mean):
+                opt.zero_grad(set_to_none=True)
+                note(f"step {absolute}: loss is {mean}; not stepping")
             else:
-                if last:
-                    # 1/m so the accumulated gradient is the mean over the whole
-                    # step, matching one un-microbatched step exactly.
-                    (held_loss.pop(k) / args.microbatches).backward()
-                else:
-                    assert down is not None
-                    grad = codec.decode(down.recv_tensors("t"), device)["t"]
-                    held_out.pop(k).backward(grad)
-                if not first:
-                    assert up is not None
-                    up.send_tensors(outgoing(args, {"t": held_in.pop(k).grad}))
+                opt.step()
+            taken += 1
+            total += update_loss
 
-        # Clipped before the step, per stage, over that stage's own adapters.
-        # Not a global norm: the stages never see each other's gradients and an
-        # all-reduce to compute one would be a boundary exchange per step for a
-        # scalar. Per-stage clipping is what a pipeline can actually do, and it
-        # is what stops one bad batch from moving the adapter a long way.
-        grad_norm = float(
-            torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
-        ) if args.max_grad_norm > 0 else 0.0
-
-        # A spike is the orchestrator's decision - it owns the checkpoints and
-        # the data schedule - but a *non-finite* one is not a decision at all.
-        # Stepping on a NaN gradient makes every weight it touches NaN, and no
-        # later rollback can undo that for the steps between here and the next
-        # checkpoint. So the step is skipped locally and reported; whether to
-        # rewind is still decided upstream.
         spike = None
         if last and detector is not None:
-            spike = detector.observe(absolute, total / args.microbatches)
-        if spike is not None and spike.reason == "not finite":
-            opt.zero_grad(set_to_none=True)
-            note(f"step {absolute}: loss is {spike.loss}; not stepping")
-        else:
-            opt.step()
+            spike = detector.observe(absolute, total / (args.microbatches * updates))
         elapsed_ms = (time.perf_counter() - t_step) * 1000
         record: dict[str, Any] = {
             "event": "step", "job_id": args.job_id, "stage": args.stage_idx,
@@ -2586,8 +2621,11 @@ def train(args, device: torch.device) -> int:
             "lr": round(lr, 8),
             "grad_norm": round(grad_norm, 4),
         }
+        if updates > 1:
+            # D35. Credit pays per update, and the rate is set from per-update time.
+            record["updates"] = updates
         if last:
-            losses.append(total / args.microbatches)
+            losses.append(total / (args.microbatches * updates))
             # A non-finite loss has no rounding. `round(nan, 6)` is nan, and
             # `json.dumps` writes it as a bare NaN token that a strict parser on
             # the orchestrator refuses - losing the whole batch of events,
@@ -2826,6 +2864,9 @@ def main() -> int:
     ap.add_argument("--downstream-dial", default=None, metavar="[LABEL=]HOST:PORT,...")
     ap.add_argument("--steps", type=int, default=24)
     ap.add_argument("--microbatches", "-m", type=int, default=1)
+    ap.add_argument("--rate", type=float, default=1.0,
+                    help="optimizer updates per step for this group (D35); "
+                         "each outer sync may change it")
     ap.add_argument("--loss-chunk", type=int, default=0, metavar="N",
                     help="run the head over N positions at a time, freeing each "
                          "chunk's logits before the next. 0 keeps the whole tensor, "

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import dataclasses
 
+import pytest
+
 from daemon.accounting.credits import (
     FLOPS_PER_CREDIT,
     FLOPS_PER_PARAM_PER_TOKEN,
@@ -97,6 +99,28 @@ def test_twice_the_steps_is_twice_the_credit():
     a = sum(e.credits for e in run(steps=10)[0].credit_entries() if e.kind == "earned")
     b = sum(e.credits for e in run(steps=20)[0].credit_entries() if e.kind == "earned")
     assert b == 2 * a
+
+
+def test_a_step_of_several_updates_is_paid_as_several():
+    """D35. A fast group takes more than one optimizer update a step, each on
+    its own batch, so a step is that many steps' worth of tokens. Corroborated
+    like the step count: no stage is paid for more than its group's median."""
+    reg = pool()
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    nodes = [s.node_id for s in job.progress.stages.values()]
+    for i, n in enumerate(nodes):
+        # Ten steps at three updates each; one stage claims four a step.
+        per_step = 4 if i == 0 else 3
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 2, "tokens_per_step": 1024},
+            *[{"event": "step", "step": s, "ms": 90.0, "updates": per_step} for s in range(10)],
+            {"event": "done", "steps": 10},
+        ], at=300.0)
+    earned = {e.node_id: e for e in q.credit_entries(job.job_id) if e.kind == "earned"}
+    assert all(e.microbatches == 30 * 2 for e in earned.values()), earned
+    base = sum(e.credits for e in run(steps=10)[0].credit_entries() if e.kind == "earned")
+    assert sum(e.credits for e in earned.values()) == pytest.approx(3 * base)
 
 
 def test_a_stage_holding_more_layers_earns_more():

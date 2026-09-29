@@ -318,6 +318,25 @@ def test_the_restart_budget_and_the_resume_point_survive_a_restart(db):
     assert restored.resume_step == 137, "the resume point came back as 'from zero'"
 
 
+def test_the_group_rates_and_the_extra_updates_survive_a_restart(db):
+    """D35. A rate that came back as 1 would under-read a fast group's lease,
+    and extra updates that came back as 0 would under-pay it."""
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    job.group_rates = {0: 2.82}
+    q.record_progress(job, nodes[0], [
+        {"event": "step", "step": 1, "ms": 90.0, "updates": 3},
+        {"event": "synced", "outer_step": 0, "waited_s": 1.5},
+    ])
+    store.close()
+
+    restored = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
+    assert restored is not None
+    assert restored.group_rates == {0: 2.82}
+    assert restored.progress.stages[nodes[0]].updates_extra == 2
+    assert restored.progress.stages[nodes[0]].sync_wait_s == 1.5
+
+
 def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):
     """`CREATE TABLE IF NOT EXISTS` does nothing to a table that already exists.
 

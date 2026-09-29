@@ -54,6 +54,7 @@ from daemon.models.diloco import OUTER_MOMENTUM
 from daemon.models.merger import MergeError, merge_to
 from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
 from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
+from daemon.scheduler import rates
 from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
     TIER_LAB,
@@ -251,6 +252,9 @@ class Job:
     inner_moments: str = "keep"
     # D34: `int8` sends each outer sync's shards and slices as int8 blocks.
     sync_codec: str = "none"
+    # D35: set each group's updates per step from measured speed. Off is the
+    # control arm, where every group takes one.
+    adapt_rates: bool = True
     # The model's config as submitted, JSON. A pre-training job's artefact is
     # the whole model, and weights without the config that says what they are
     # load nowhere; this is the `config.json` served beside them.
@@ -356,6 +360,9 @@ class Job:
     group_missed_syncs: dict[int, int] = field(default_factory=dict)
     max_missed_syncs: int = 2
     excused_groups: set[int] = field(default_factory=set)
+    # D35: optimizer updates per step, by group, set at each outer close from
+    # measured speed. Absent means 1, which is what every group starts at.
+    group_rates: dict[int, float] = field(default_factory=dict)
     # D33/O4: groups whose next sync download must say `x-dscp-reseed`, so the
     # trainer drops Adam's moments. Not persisted: a restart re-plans anyway.
     reseeded_groups: set[int] = field(default_factory=set)
@@ -516,6 +523,7 @@ class JobQueue:
                 boundary_codec=str(row.get("boundary_codec") or "none"),
                 inner_moments=str(row.get("inner_moments") or "keep"),
                 sync_codec=str(row.get("sync_codec") or "none"),
+                adapt_rates=bool(row.get("adapt_rates", 1)),
                 model_config=str(row.get("model_config") or ""),
                 # `.get` for the reason spelled out below: the defaults are what
                 # a job written before D21 ran as, so an older row restores to
@@ -572,6 +580,10 @@ class JobQueue:
                 excused_groups={
                     int(x)
                     for x in json.loads(row.get("excused_groups") or "[]")
+                },
+                group_rates={
+                    int(k): float(v)
+                    for k, v in json.loads(row.get("group_rates") or "{}").items()
                 },
                 state=JobState(row["state"]), reason=row["reason"],
                 plan=rec["plan"], warnings=rec["warnings"],
@@ -663,6 +675,7 @@ class JobQueue:
         boundary_codec: str = "none",
         inner_moments: str = "keep",
         sync_codec: str = "none",
+        adapt_rates: bool = True,
         model_config: str = "",
         mode: str = "lora",
         init: str = "pretrained",
@@ -697,6 +710,7 @@ class JobQueue:
             boundary_codec=boundary_codec,
             inner_moments=inner_moments,
             sync_codec=sync_codec,
+            adapt_rates=adapt_rates,
             model_config=model_config,
             mode=mode,
             init=init,
@@ -1592,7 +1606,7 @@ class JobQueue:
         job.corpus_seed = int(event.get("seed", 0) or 0)
 
     @guarded
-    def interval_windows(self, job: Job) -> int:
+    def interval_windows(self, job: Job, group_id: int | None = None) -> int:
         """How many positions a group is leased at a time.
 
         One outer-sync interval, because that is exactly when membership is
@@ -1615,7 +1629,12 @@ class JobQueue:
         D25 already makes on a range reclaimed from a departure.
         """
         per_step = max(1, job.microbatches * job.batch)
-        steps = job.sync_every if job.sync_every > 0 else job.steps
+        if job.sync_every > 0:
+            # D35: a group at rate `r` reads `r` steps' worth of batches a step.
+            rate = job.group_rates.get(group_id, 1.0) if group_id is not None else 1.0
+            steps = rates.updates_in_interval(job.sync_every, rate)
+        else:
+            steps = job.steps
         return max(per_step, per_step * max(1, steps))
 
     @guarded
@@ -1663,7 +1682,7 @@ class JobQueue:
             return held[0]
         try:
             lease = led.issue(
-                job.job_id, group_id, node_id, self.interval_windows(job),
+                job.job_id, group_id, node_id, self.interval_windows(job, group_id),
                 time.time() if at is None else at,
             )
         except LeaseError as exc:
@@ -1738,10 +1757,10 @@ class JobQueue:
         if led is None:
             return []
         now = time.time() if at is None else at
-        interval = self.interval_windows(job)
 
         new_leases = []
         for gid in completed_groups:
+            interval = self.interval_windows(job, gid)
             held = [ls for ls in led.outstanding.values() if ls.group_id == gid]
             # A group that missed a boundary had its lease released, so it holds
             # nothing to copy a holder from. Ask the plan instead: `""` reads in
@@ -1776,6 +1795,45 @@ class JobQueue:
                 ],
             )
         return new_leases
+
+    @guarded
+    def _retune_rates(self, job: Job, groups: list[int]) -> None:
+        """Set each group's updates per step so they reach the next barrier together (D35).
+
+        From per-update time, which does not depend on the rate a group was
+        already running at, so the answer is the same whatever the last one
+        was and nothing oscillates. A pipeline group is as fast as its slowest
+        stage. Only the groups that made this step: one that missed it is not
+        a measurement of the interval everybody else ran.
+        """
+        if not job.adapt_rates:
+            return
+        per_update: dict[int, float] = {}
+        for gid in groups:
+            timed = [
+                sorted(sp.update_ms)[len(sp.update_ms) // 2]
+                for sp in job.progress.stages.values()
+                if sp.group_id == gid and sp.update_ms
+            ]
+            if timed:
+                per_update[gid] = max(timed)
+        if len(per_update) < 2:
+            return
+        slowest = max(per_update.values())
+        was = dict(job.group_rates)
+        for gid, ms in per_update.items():
+            job.group_rates[gid] = rates.rate_for(slowest, ms)
+        if job.group_rates != was:
+            log.info(
+                "group rates retuned", job_id=job.job_id,
+                per_update_ms={g: round(v, 1) for g, v in per_update.items()},
+                rates={g: job.group_rates[g] for g in per_update},
+            )
+
+    @guarded
+    def rate_of(self, job: Job, group_id: int) -> float:
+        """Optimizer updates per step for this group (D35)."""
+        return job.group_rates.get(group_id, 1.0)
 
     @guarded
     def _stage_node(self, job: Job, group_id: int) -> str:
@@ -3436,6 +3494,9 @@ class JobQueue:
             job.group_missed_syncs[gid] = job.group_missed_syncs.get(gid, 0) + 1
             self.release_lease(job, gid)
 
+        # D35. Before the leases, which are sized by it.
+        self._retune_rates(job, sorted(complete))
+
         # Renew leases for groups that completed this interval (D25).
         # Any positions returned to free above are re-issued to completed groups first before cursor moves.
         self.renew_leases_for_completed_groups(job, sorted(complete), at=now)
@@ -3569,6 +3630,7 @@ class JobQueue:
             "enabled": True,
             "every": job.sync_every,
             "outer_step": step,
+            "rates": {str(g): r for g, r in sorted(job.group_rates.items())},
             "groups": state["groups"] if state else [],
             "drift": state["drift"] if state else None,
             "waiting_for": self.sync_waiting_for(job, step),
@@ -3781,6 +3843,8 @@ class Assignment:
     span_start: int = -1
     span_end: int = -1
     span_epoch: int = 0
+    # D35. Optimizer updates per step for this stage's group.
+    rate: float = 1.0
 
 
 def _port_of(reports: list[WorkerReport | None], j: int, idx: int) -> int:
@@ -4215,6 +4279,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     # and this is insurance against the same combination
                     # recurring immediately.
                     skip_steps=job.group_skip.get(group.group_id, 0),
+                    rate=job.group_rates.get(group.group_id, 1.0),
                 )
             )
     return out

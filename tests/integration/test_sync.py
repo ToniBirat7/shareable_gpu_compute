@@ -482,6 +482,68 @@ async def test_a_stage_rejoining_a_synced_job_resumes_from_the_global_weights(cl
     assert r.headers["x-dscp-step"] == str(every)
 
 
+async def test_a_faster_group_is_given_more_updates_a_step_at_the_close(client, tmp_path):
+    """D35. Groups meet at every outer step, so without this a pool runs at its
+    slowest group's pace and the rest wait. The rate each group is served is
+    what brings it to the next barrier with the slowest."""
+    from daemon.api import orchestrator
+
+    job = await planned_job(client, tmp_path, extra={"steps": 200})
+    jid = job["job_id"]
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    assert len(groups) >= 2
+    slow = groups[0]
+    # Per-update times, as step events report them: the slow group at 300 ms,
+    # every other at 100. A few steps each, so the median has something to take.
+    for g in groups:
+        for node, _ in by_group[g]:
+            await client.post(f"/api/v1/jobs/{jid}/progress", json={
+                "node_id": node,
+                "events": [{"event": "step", "step": i, "ms": 300.0 if g == slow else 100.0}
+                           for i in range(5)],
+            })
+    for g in groups:
+        for node, layers in by_group[g]:
+            await upload(client, jid, node, 0, 1.0, layers)
+
+    sync = (await client.get(f"/api/v1/jobs/{jid}")).json()["sync"]
+    assert sync["rates"][str(slow)] == 1.0
+    assert all(sync["rates"][str(g)] == 3.0 for g in groups if g != slow), sync["rates"]
+
+    fast_node = by_group[groups[1]][0][0]
+    r = await client.get(f"/api/v1/jobs/{jid}/sync/0", params={"node_id": fast_node})
+    assert r.status_code == 200, r.text
+    assert r.headers["x-dscp-rate"] == "3.0"
+    a = (await client.get(f"/api/v1/workers/{fast_node}/assignment")).json()
+    assert a["rate"] == 3.0
+
+    # And its lease holds three intervals' worth of batches, not one.
+    queue = orchestrator._jobs
+    live = queue.get(jid)
+    assert live is not None
+    assert queue.interval_windows(live, groups[1]) == 3 * queue.interval_windows(live, slow)
+
+
+async def test_with_rates_off_every_group_takes_one_update_a_step(client, tmp_path):
+    """The control arm Sprint I is measured against."""
+    job = await planned_job(client, tmp_path, extra={"steps": 200, "adapt_rates": False})
+    jid = job["job_id"]
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    for g in groups:
+        for node, _ in by_group[g]:
+            await client.post(f"/api/v1/jobs/{jid}/progress", json={
+                "node_id": node,
+                "events": [{"event": "step", "step": i, "ms": 300.0 if g == groups[0] else 100.0}
+                           for i in range(5)],
+            })
+    for g in groups:
+        for node, layers in by_group[g]:
+            await upload(client, jid, node, 0, 1.0, layers)
+    assert (await client.get(f"/api/v1/jobs/{jid}")).json()["sync"]["rates"] == {}
+
+
 async def test_a_late_stage_is_told_the_step_already_closed(client, tmp_path):
     """Not an error. The right answer for a slow stage is the newer weights, not
     a demand that it redo a step nobody is waiting for."""

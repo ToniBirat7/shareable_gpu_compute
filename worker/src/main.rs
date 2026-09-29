@@ -1890,6 +1890,9 @@ fn launch_trainer(
     if a.sync_codec != "none" {
         cmd.arg("--sync-codec").arg(&a.sync_codec);
     }
+    if a.rate > 1.0 {
+        cmd.arg("--rate").arg(a.rate.to_string());
+    }
     if let Some(spec) = &a.dataset {
         // Only the first stage reads data - since D12's amendment the labels
         // travel forward with the activation - so only it fetches a corpus. The

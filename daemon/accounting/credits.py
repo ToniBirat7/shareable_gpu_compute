@@ -166,6 +166,25 @@ def corroborated_steps(job: Job) -> dict[str, tuple[int, bool]]:
     return out
 
 
+def corroborated_extra(job: Job) -> dict[str, int]:
+    """Per node: the optimizer updates beyond one a step that its group agrees on.
+
+    D35 runs a faster group at more than one update per step, and every stage of
+    a group runs the same number, so this is corroborated exactly as the step
+    count is: a stage is credited no more than its group's median.
+    """
+    by_group: dict[int, list[Any]] = {}
+    for s in job.progress.stages.values():
+        by_group.setdefault(s.group_id, []).append(s)
+    out: dict[str, int] = {}
+    for stages in by_group.values():
+        claims = [max(0, int(getattr(s, "updates_extra", 0))) for s in stages]
+        agreed = int(statistics.median(claims)) if claims else 0
+        for s, claim in zip(stages, claims, strict=True):
+            out[s.node_id] = min(claim, agreed)
+    return out
+
+
 def spot_checked(
     results: dict[str, dict[str, int]] | None,
 ) -> dict[str, bool | None]:
@@ -210,6 +229,7 @@ def meter(
     if job.plan is None:
         return []
     agreed = corroborated_steps(job)
+    extra = corroborated_extra(job)
     # What the arithmetic spot-checks found, where any were run (#33). Absent
     # for a job nobody sampled, which is every job before this existed and every
     # job on a pool that has not turned commitments on.
@@ -228,7 +248,9 @@ def meter(
         if steps <= 0 or sp.tokens_per_step <= 0:
             continue
         start, end = layers_of.get(sp.node_id, (0, 0))
-        tokens = steps * sp.tokens_per_step
+        # Updates, not steps: `tokens_per_step` is one update's worth (D35).
+        updates = steps + extra.get(sp.node_id, 0)
+        tokens = updates * sp.tokens_per_step
         flops = FLOPS_PER_PARAM_PER_TOKEN * stage_params(job, start, end) * tokens
         total_flops += flops
         # A stage whose recomputed arithmetic did not match what it committed to
@@ -249,13 +271,13 @@ def meter(
             total_flops -= flops
             entries.append(CreditEntry(
                 job_id=job.job_id, node_id=sp.node_id, kind="rejected",
-                flops=0.0, microbatches=steps * sp.microbatches,
+                flops=0.0, microbatches=updates * sp.microbatches,
                 credits=0.0, verified=False, at=at,
             ))
             continue
         entries.append(CreditEntry(
             job_id=job.job_id, node_id=sp.node_id, kind="earned", flops=flops,
-            microbatches=steps * sp.microbatches,
+            microbatches=updates * sp.microbatches,
             # Both, and the arithmetic wins where it spoke. A step count
             # matching its group's median says the stage ran as many steps as
             # its peers; a recomputed microbatch says it did the work. The
