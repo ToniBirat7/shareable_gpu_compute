@@ -12,6 +12,7 @@ what it rejected and why.
 |---|---|
 | Pick up where the last session stopped | [`RESUME.md`](RESUME.md) |
 | Know what is next and what is blocked on a decision | [`ROADMAP.md`](ROADMAP.md) |
+| Run v2.0's week-long acceptance test | [`design/PILOT.md`](design/PILOT.md) |
 | Know what is still open, and what would settle it | [`ROADMAP.md`](ROADMAP.md), then [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) |
 | Understand the project at all | [`../README.md`](../README.md), then [`DECISIONS.md`](DECISIONS.md) |
 | Change anything | [`DECISIONS.md`](DECISIONS.md), then the design doc for the area |
@@ -93,6 +94,7 @@ revision.** That is the point of running them before building.
 |---|---|
 | [`DECISIONS.md`](DECISIONS.md) | The 35 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
+| [`design/PILOT.md`](design/PILOT.md) | The plan for v2.0's acceptance test: a week-long run, a two-machine dry run first, what is checked each day and what decides pass or fail |
 | [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware; plus Sprint J, wire + Wi-Fi, built and awaiting O11 on hardware |
 | [`AUDIT.md`](AUDIT.md) | **History, not status.** The 2026-08-26 gap audit and how each gap was closed; what is open now is in the roadmap |
 

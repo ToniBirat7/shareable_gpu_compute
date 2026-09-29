@@ -1,0 +1,89 @@
+# The week-long pilot
+
+**A plan, not a result.** Written 2026-09-29, when every sprint of v2.0 had been accepted on node-a and node-c but no run had lasted longer than a few minutes.
+It says how v2.0's one acceptance test is run, what is recorded, and what decides pass or fail, so that the week is spent watching rather than improvising.
+
+## What it has to show
+
+The sentence in [`../ROADMAP.md`](../ROADMAP.md) is the test:
+
+> **A job submitted on Monday morning is still training on Friday afternoon**, having been through four nights of an empty pool and an arbitrary number of arrivals and departures, with no human intervention and no restart of the run.
+
+Each clause becomes something checked from the orchestrator's own record, not from anyone's memory of the week:
+
+| clause | passes when | read from |
+|---|---|---|
+| still training on Friday afternoon | the job is `running`, `draining` or `hibernating` at Friday 16:00, never `failed`, `rejected` or `cancelled` | `GET /api/v1/jobs/{id}`, the `dscp.audit` job state lines |
+| no restart of the run | `restarts` is 0 on Friday; hibernating and waking do not count (Sprint A) | the same |
+| it trained | held-out loss on Friday is below Monday's first evaluation, and the curve has no reset to its starting value | the job's `eval_losses` |
+| four nights of an empty pool | four `hibernating` to `planned` transitions, one each morning, with no human action between | the audit log |
+| arrivals and departures | at least one group admitted at a boundary and one excused, on some day | `group admitted` and `excused` audit lines |
+| no human intervention | nothing in the intervention log below except what a participant does with their own machine | the log kept during the week |
+
+Two more, because a week that passes the sentence while breaking these has not passed:
+- **Everyone is paid.** Every device with a participation record has a settled ledger entry for the job, and no balance goes down that is not a spend (`GET /devices/{id}/credits`, D22).
+- **Nothing grows without bound.** The orchestrator's disk use for the job is flat from the second day, within one checkpoint's size, and its resident memory is flat too.
+
+## Why a dry run first, on two machines
+
+The second clause of "Nothing grows without bound" failed the first time it was measured, on 2026-09-29: a 135M pre-train's shards on node-c grew 1.5 GB every outer step, and the job's result was then reported as never uploaded.
+The cause was a database older than its schema (`../reference/INCIDENTS.md`, 918217b), and nothing short of a long run on a long-lived database would have shown it.
+Five days on the two machines we have is the cheapest way to find the next one of those before ten people's laptops are involved.
+
+**Stage 0, dry run.** node-c as the orchestrator and the Tier 1 anchor (D16), node-a as a Tier 2 laptop used normally by its owner: taken home, closed, on battery, gaming.
+Monday to Friday, same job and same checks as the real thing.
+Passes when the table above passes; the pilot does not start until it has.
+
+**Stage 1, the pilot.** Five to ten devices, of which at least one Tier 1 machine is up every working day, since without an anchor nothing is admitted (D16).
+Same job shape, a fresh job, the same checks.
+
+## The job
+
+**LoRA on SmolLM2-1.7B at nf4**, all-linear r=16: D21's fine-tuning workload, and the one whose int8 boundaries were measured lossless on this pool (2.3788 against 2.3787 plain, 2026-09-28, on node-c at 4 and 6 stages).
+Whether a 6 GB laptop holds it as a group of its own, or the planner splits it, is the dry run's first check.
+Defaults for everything the defaults now get right: int8 boundaries (D32), int8 syncs (D34), rates on (D35).
+`eval_every` a few times an interval, so the held-out curve has hundreds of points by Friday.
+
+**Its length is set from the dry run's first day, not guessed.** A job that finishes on Wednesday proves nothing about Friday.
+Measure steps per hour of participation on Monday, and set `steps` to about twice what five days at that rate would reach; cancel it on Friday after the checks, which is the one planned intervention.
+
+**Not a pre-train, the first time.** A two-group 135M pre-train moves about 1.1 GB per machine per outer step over Wi-Fi (the int8 sync both ways and a checkpoint of weights and moments), and its steady state on the orchestrator has not been measured since 918217b; it is the stress variant once the fine-tune has passed, not the first attempt.
+
+## Before Monday
+
+Each of these is something the dry run would otherwise spend its first day discovering:
+
+1. **918217b deployed, and the orchestrator restarted on it**, which is what rebuilds node-c's tables. Then a 1,000-step two-group run with the shard directory measured every few minutes: flat after the second checkpoint, and the result downloadable afterwards (`GET /api/v1/jobs/{id}/adapter`, 200).
+2. **Both ends run as services.** The orchestrator as `packaging/systemd/dscp-orchestrator.service` and every Tier 1 worker as `dscp-worker@.service`, a Tier 2 laptop as the user unit `dscp-worker.service` (`../reference/DEPLOYMENT.md`). A worker started from a shell exited with that shell on 2026-09-29 and stayed listed as registered.
+3. **Authentication on.** `DSCP_ENROLMENT_SECRET` and `DSCP_OPERATOR_TOKEN` set (`../reference/API.md`, *Authentication*); `/health` says every endpoint is open until they are.
+4. **A nightly copy of the database**, with SQLite's backup API rather than `cp` (it is in WAL mode, and a copied file can miss the last transactions). Nothing in the repository does this yet. The orchestrator is the one coordinator (D26), so its database is the only record of the week.
+5. **Disk on the orchestrator host**: at least three times the steady state the 1,000-step run measured, free. The admission check refuses a job past 80% of free space and is right to; it does not watch a running job.
+6. **Linux only.** There is no Windows or macOS worker (O13), so every participant needs a Linux laptop or a lab machine. That decides who can be asked.
+
+## During the week
+
+**One snapshot a day, and at every morning wake**, written to a dated file, read-only against the orchestrator:
+the job (state, step, restarts, rates, the last held-out value), `/sessions` (who was present and for how long), `/dispatcher`, `/health`, disk free and the job's shard directory size on the orchestrator host, and the orchestrator's resident memory.
+A small stdlib script belongs next to `scripts/ops/barrier_idle.py` for this; writing it is the first task of the dry run's preparation.
+
+**The intervention log.** Every time anyone does anything to the orchestrator, a worker or the job, one line: when, who, what, why.
+A participant pausing, closing a lid or going home is not an intervention; restarting a process, editing the database or resubmitting is.
+An empty log is the claim; a log with entries is still worth more than the claim without one.
+
+**Stop conditions**, each ending the stage early with the reason recorded:
+- the job `failed` or `rejected`: the week's answer is no, and the audit log says why;
+- orchestrator disk under 10% free and still falling;
+- any participant's machine misbehaving because of the worker (GPU held after a pause, a guard that did not yield, D18): their machine matters more than the run.
+
+## What the week also answers
+
+Measured for free by a week of real use, and each is an open question in [`../research/RESEARCH_REGISTER.md`](../research/RESEARCH_REGISTER.md):
+- **O10**, the real duty cycle and how sessions end: `/sessions` over five days is the first data this project has had that was not assumed.
+- **O9**, the morning rehydration: from each morning's first attach to the first step, how long the pool takes to pull the checkpoint over the campus network.
+- **D35 under churn**: whether rates retuned from each close stay sensible when the groups change every few hours.
+- **D33's staleness bound in practice**: how many late merges a week of real departures produces, and whether any is refused.
+
+## After
+
+A result document beside the spikes', with the table above filled in from the snapshots, the intervention log as it was, and each open question's number.
+If it passed, the ROADMAP's v2.0 test is ticked with a link to it; if it did not, the reason becomes the next sprint.

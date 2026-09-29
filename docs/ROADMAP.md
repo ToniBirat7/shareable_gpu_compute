@@ -62,6 +62,7 @@ Design: `design/ELASTIC_PARTICIPATION.md`. Adjudication of the outside review:
 **A job submitted on Monday morning is still training on Friday afternoon**, having been through
 four nights of an empty pool and an arbitrary number of arrivals and departures, with no human
 intervention and no restart of the run. Every phase below is a piece of that sentence.
+How the week is run and judged: [`design/PILOT.md`](design/PILOT.md).
 
 ### The phases, and what each is for
 
@@ -75,11 +76,11 @@ built.
 | 1 | Grow a running job: admit a group at an outer-sync boundary (D17) | **done** (Sprint C, accepted 2026-09-08) |
 | 2 | Survive an empty pool: `DRAINING`, `HIBERNATING`, and clocks that stop | **done** (Sprints A and B, accepted 2026-09-07) |
 | 3 | Shrink without restarting: a departure excuses a group, it does not re-plan the job | **done** (Sprint D, accepted 2026-09-08) |
-| 4 | Per-group `sync_every` from measured speed | not started (Sprint I) |
+| 4 | Per-group `sync_every` from measured speed | **done** (Sprint I, D35, accepted 2026-09-29), as updates per step |
 | 5 | Checkpoints that are complete and describe themselves | **done** (Sprint E, accepted 2026-09-08) |
 | 6 | Staleness-corrected late merges | **done** (Sprint H, D33, accepted 2026-09-28) |
-| 7 | The participant service: identity, sessions, history, the portal | **built** (Sprints F and G), not yet accepted on hardware |
-| 8 | Bandwidth: int8 pseudo-gradients, morning rehydration | not started; O2 found int8 would not shorten the outer step (Sprint I) |
+| 7 | The participant service: identity, sessions, history, the portal | **done** (Sprints F and G, accepted 2026-09-29) |
+| 8 | Bandwidth: int8 pseudo-gradients, morning rehydration | int8 syncs **done** and the default (D34); morning rehydration open (O9) |
 
 ### The order they are actually built in
 
