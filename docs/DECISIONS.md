@@ -1109,9 +1109,10 @@ Keeping every group on the same steps and varying what a step does leaves all of
 - **More microbatches per step for a faster group.** Same idle time reclaimed, but the microbatch index is baked into the verifier's windows, the data offsets and the 1F1B schedule, and a larger batch buys less per token than more updates below the critical batch size.
 - **Token-weighted merging.** A faster group's pseudo-gradient already reflects its extra updates; weighting it by tokens as well would count them twice. The close stays the plain mean (D6, O1).
 
-**Measured on node-a alone** (two workers sharing one card, so no real speed gap): rates retuned at every close, a group at 1.21 took `floor(20 x 1.21) = 24` updates an interval, and each group waited 10.1-10.5% of wall clock - the fixed cost of a sync (upload, averaging, the 2 s fetch poll), which no rate removes.
+**Measured on node-a alone** (two workers sharing one card, so no real speed gap): rates retuned at every close, a group at 1.21 took `floor(20 x 1.21) = 24` updates an interval, and each group waited 10.1-10.5% of wall clock - the fixed cost of a sync, which no rate removes.
+Most of that was the supervisor polling for the close every 2 s, which every group but the last to arrive pays; at 0.5 s the same job waited 4.4-5.8%.
 **The acceptance - the fast group's wait below 10% on the node-a/node-c pool, against the same job with `adapt_rates: false` - is not yet run.**
-**Revisit if** a pipeline group's slowest stage turns out to be a poor proxy for its per-update time, or the sync's fixed cost (not the gap between groups) becomes most of the wait: the fetch poll is the next lever.
+**Revisit if** a pipeline group's slowest stage turns out to be a poor proxy for its per-update time, or the sync's fixed cost (not the gap between groups) is again most of the wait.
 
 ---
 

@@ -366,6 +366,9 @@ class JobProgress:
             sp.sync_failures += 1
             sp.sync_error = str(event.get("error", ""))[:SYNC_ERROR_MAX]
             return True
+        if kind == "corpus":
+            # Folded in by `JobQueue.note_corpus` before this runs.
+            return True
         if kind in ("sync", "lease_renewed"):
             # Known and deliberately not folded in: the upload itself, and the
             # lease the orchestrator issued, are the records of both. Counted

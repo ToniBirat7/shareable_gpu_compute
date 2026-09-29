@@ -2238,7 +2238,15 @@ const TRAINER_TERM_GRACE: Duration = Duration::from_secs(15);
 /// and shorter than the trainer's own timeout, so the supervisor is the one
 /// that reports the failure rather than the trainer simply finding no file.
 const SYNC_WAIT: Duration = Duration::from_secs(480);
-const SYNC_POLL: Duration = Duration::from_secs(2);
+/// How often a stage that reached the barrier first asks whether it closed.
+///
+/// Every group but the last to arrive learns of the close up to this late, so
+/// it is paid at every outer step by all of them: at 2 s it was most of the
+/// 1.5 s each group waited per sync on node-a with no speed gap at all, and
+/// more than a tenth of a 20-step interval on node-c (D35). A poll is answered
+/// from metadata alone (`test_polling_an_open_barrier_never_reads_the_weights`),
+/// so twice a second per waiting stage costs the orchestrator little.
+const SYNC_POLL: Duration = Duration::from_millis(500);
 
 const PROGRESS_BATCH: usize = 64;
 const PROGRESS_FLUSH: Duration = Duration::from_secs(2);

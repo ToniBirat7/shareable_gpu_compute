@@ -535,8 +535,9 @@ async def test_a_stage_that_gave_up_on_a_sync_is_counted_not_dropped(client, tmp
         {"event": "sync", "outer_step": 0},
         {"event": "sync_failed", "outer_step": 0, "error": "no global weights within 600s"},
         {"event": "lease_renewed", "outer_step": 0, "span": [0, 40]},
+        {"event": "corpus", "windows": 1000, "seed": 1},
     ]})
-    assert r.json()["applied"] == 3, r.json()
+    assert r.json()["applied"] == 4, r.json()
     stage = next(s for s in (await client.get(f"/api/v1/jobs/{jid}")).json()["progress"]["stages"]
                  if s["node_id"] == node)
     assert stage["sync_failures"] == 1
