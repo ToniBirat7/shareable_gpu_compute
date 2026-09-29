@@ -541,7 +541,7 @@ Found reading the sync path for Sprint I, then reproduced on node-a: one worker 
 - **Its first upload was labelled outer step 0**, from the loop index, while the job was at step 2. The orchestrator answered "already closed" and dropped the interval, and the other group waited at the barrier for the next one.
 A rejoining stage now resumes at the last outer boundary from the global weights (or from a frozen checkpoint in a job that has not synced), and labels come from the absolute step. On the fixed code it resumed from step 40's weights and uploaded as step 2.
 
-**And the orchestrator dropped four kinds of trainer event** as unknown - `sync`, `synced`, `sync_failed`, `lease_renewed` - which is the "progress events were not all applied" warning on every run. `synced` now carries each barrier's wait and is counted; the other three are still unhandled.
+**And the orchestrator dropped four kinds of trainer event** as unknown - `sync`, `synced`, `sync_failed`, `lease_renewed` - which is the "progress events were not all applied" warning on every run. `synced` now carries each barrier's wait and is counted, `sync_failed` is counted per stage with its reason (a stage that gave up on a sync trains on alone, and the orchestrator never heard it), and the other two are acknowledged.
 
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is

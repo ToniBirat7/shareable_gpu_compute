@@ -525,6 +525,24 @@ async def test_a_faster_group_is_given_more_updates_a_step_at_the_close(client, 
     assert queue.interval_windows(live, groups[1]) == 3 * queue.interval_windows(live, slow)
 
 
+async def test_a_stage_that_gave_up_on_a_sync_is_counted_not_dropped(client, tmp_path):
+    """A stage whose outer sync timed out trains on alone on its own group's
+    weights. The event said so, and the orchestrator discarded it as unknown."""
+    job = await planned_job(client, tmp_path, extra={"steps": 200})
+    jid = job["job_id"]
+    node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+    r = await client.post(f"/api/v1/jobs/{jid}/progress", json={"node_id": node, "events": [
+        {"event": "sync", "outer_step": 0},
+        {"event": "sync_failed", "outer_step": 0, "error": "no global weights within 600s"},
+        {"event": "lease_renewed", "outer_step": 0, "span": [0, 40]},
+    ]})
+    assert r.json()["applied"] == 3, r.json()
+    stage = next(s for s in (await client.get(f"/api/v1/jobs/{jid}")).json()["progress"]["stages"]
+                 if s["node_id"] == node)
+    assert stage["sync_failures"] == 1
+    assert "600s" in stage["sync_error"]
+
+
 async def test_with_rates_off_every_group_takes_one_update_a_step(client, tmp_path):
     """The control arm Sprint I is measured against."""
     job = await planned_job(client, tmp_path, extra={"steps": 200, "adapt_rates": False})

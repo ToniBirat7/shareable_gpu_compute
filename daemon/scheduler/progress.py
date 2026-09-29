@@ -45,6 +45,8 @@ SERIES_CAPACITY = 512
 SPIKES_KEPT = 32
 # Steps of per-update timing a stage keeps for D35's rate: a median over this many.
 UPDATE_MS_KEPT = 9
+# A sync failure's message comes from a worker and is kept; bounded like any field that is.
+SYNC_ERROR_MAX = 500
 
 # Generated answers kept per job, and how much of each. A generation job is a
 # batch of prompts, not a service; these bound what one job can make the
@@ -178,6 +180,11 @@ class StageProgress:
     # waiting for the other groups and the averaging. What D35 exists to shrink,
     # and without it the only sign was a stage that went quiet.
     sync_wait_s: float = 0.0
+    # Outer syncs this stage gave up on and trained past on its own group's
+    # weights, and why the last one did. A group doing this is not averaging,
+    # and before this was counted the orchestrator never heard it happen.
+    sync_failures: int = 0
+    sync_error: str = ""
 
     @property
     def finished(self) -> bool:
@@ -206,6 +213,8 @@ class StageProgress:
             "links": dict(self.links),
             "updates_extra": self.updates_extra,
             "sync_wait_s": round(self.sync_wait_s, 3),
+            "sync_failures": self.sync_failures,
+            "sync_error": self.sync_error,
         }
 
 
@@ -352,6 +361,16 @@ class JobProgress:
             return True
         if kind == "synced":
             sp.sync_wait_s += max(0.0, float(event.get("waited_s", 0.0) or 0.0))
+            return True
+        if kind == "sync_failed":
+            sp.sync_failures += 1
+            sp.sync_error = str(event.get("error", ""))[:SYNC_ERROR_MAX]
+            return True
+        if kind in ("sync", "lease_renewed"):
+            # Known and deliberately not folded in: the upload itself, and the
+            # lease the orchestrator issued, are the records of both. Counted
+            # as applied so the "not all applied" warning means version skew
+            # again rather than firing on every sync.
             return True
         if kind == "eval":
             step = int(event.get("step", -1))
