@@ -543,6 +543,11 @@ A rejoining stage now resumes at the last outer boundary from the global weights
 
 **And the orchestrator dropped four kinds of trainer event** as unknown - `sync`, `synced`, `sync_failed`, `lease_renewed` - which is the "progress events were not all applied" warning on every run. `synced` now carries each barrier's wait and is counted, `sync_failed` is counted per stage with its reason (a stage that gave up on a sync trains on alone, and the orchestrator never heard it), and the other two are acknowledged.
 
+## The planner sized generation as training, and forgot its own coefficients on restart (2026-09-29)
+
+- **A `generate` stage was charged for a backward pass.** Activations for every layer and fp32 logits for the loss, neither of which inference keeps: the Qwen2.5-7B nf4 split planned 9.44 and 4.77 GB and used 4.04 and 1.91. It is now one layer's transient activations and compute-precision logits (`logit_inference_bytes_per_token`); for the split that ran, 3.92 and 1.96.
+- **A stored profile kept only its weight coefficient.** Activation and logit coefficients came back as zero, so every recovery or admission after an orchestrator restart planned stages as though they stored nothing - the direction that admits a plan and runs out of memory. All of them are stored now.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

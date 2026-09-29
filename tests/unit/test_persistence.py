@@ -318,6 +318,22 @@ def test_the_restart_budget_and_the_resume_point_survive_a_restart(db):
     assert restored.resume_step == 137, "the resume point came back as 'from zero'"
 
 
+def test_a_restored_profile_sizes_a_replan_as_the_first_plan_did():
+    """Only the weight coefficient was stored. Activations and logits came back
+    as zero, so a recovery after an orchestrator restart planned stages as
+    though they stored nothing: the direction that admits a plan and OOMs."""
+    import json as _json
+
+    from daemon.models.profiler import profile_config
+    from daemon.store.sqlite import profile_from_json, profile_to_json
+
+    cfg = _json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "configs"
+                       / "qwen2.5-7b.json").read_text())
+    p = profile_config(cfg, dtype="nf4", seq_len=512)
+    assert p.activation_bytes_per_token > 0 and p.logit_inference_bytes_per_token > 0
+    assert profile_from_json(profile_to_json(p)) == p
+
+
 def test_the_group_rates_and_the_extra_updates_survive_a_restart(db):
     """D35. A rate that came back as 1 would under-read a fast group's lease,
     and extra updates that came back as 0 would under-pay it."""

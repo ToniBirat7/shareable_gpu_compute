@@ -429,11 +429,18 @@ def profile_to_json(p: ModelProfile) -> str:
         "lm_head_bytes": p.lm_head_bytes,
         "tie_word_embeddings": p.tie_word_embeddings,
         "moe_layer_indices": sorted(p.moe_layer_indices),
-        # Persisted, unlike the activation coefficients above, because a job
-        # re-planned after a restart must size its gradients and optimiser
-        # state the same way it did the first time. Dropping it would silently
-        # restore the under-count the term was added to fix.
+        # Persisted because a job re-planned after a restart must be sized the
+        # way it was the first time. Only this one was, and the activation and
+        # logit coefficients came back as zero: every recovery or admission
+        # after an orchestrator restart planned as though a stage stored no
+        # activations and computed no logits, which is the direction that
+        # admits a plan and then runs out of memory (2026-09-29).
         "weight_bytes_per_param": p.weight_bytes_per_param,
+        "activation_bytes_per_token": p.activation_bytes_per_token,
+        "logit_bytes_per_token": p.logit_bytes_per_token,
+        "logit_inference_bytes_per_token": p.logit_inference_bytes_per_token,
+        "recompute_bytes_per_token": p.recompute_bytes_per_token,
+        "recompute_mlp_bytes_per_token": p.recompute_mlp_bytes_per_token,
     })
 
 
@@ -451,6 +458,11 @@ def profile_from_json(s: str) -> ModelProfile:
         # `.get`: a profile written before the column existed has none, and 0.0
         # is the "not modelled" value the field already means.
         weight_bytes_per_param=float(d.get("weight_bytes_per_param") or 0.0),
+        activation_bytes_per_token=int(d.get("activation_bytes_per_token") or 0),
+        logit_bytes_per_token=int(d.get("logit_bytes_per_token") or 0),
+        logit_inference_bytes_per_token=int(d.get("logit_inference_bytes_per_token") or 0),
+        recompute_bytes_per_token=int(d.get("recompute_bytes_per_token") or 0),
+        recompute_mlp_bytes_per_token=int(d.get("recompute_mlp_bytes_per_token") or 0),
     )
 
 

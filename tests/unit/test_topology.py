@@ -593,6 +593,26 @@ def _qwen14b() -> ModelProfile:
     return profile_config(cfg, name="Qwen2.5-14B", dtype="nf4", seq_len=512)
 
 
+def test_a_generation_stage_is_sized_for_inference_not_for_training():
+    """Nothing is stored for a backward pass and the logits are compute precision
+    only. Sized as training, the Qwen2.5-7B nf4 split on this pool planned 9.44
+    and 4.77 GB and used 4.04 and 1.91 (2026-09-28), which refuses models the
+    pool can serve."""
+    import json
+    from pathlib import Path
+
+    from daemon.models.profiler import profile_config
+
+    cfg = json.loads((Path(__file__).parents[1] / "fixtures/configs/qwen2.5-7b.json").read_text())
+    model = profile_config(cfg, name="Qwen2.5-7B", dtype="nf4", seq_len=512)
+    peers = _this_pool()
+    gen = solve(peers, fast_links(peers, 10.0), model, seq_len=512, batch=1, mode="generate")
+    planned = sum(s.bytes_required for g in gen.groups for s in g.stages) / GB
+    assert abs(planned - (4.04 + 1.91)) / (4.04 + 1.91) < 0.10, planned
+    train = solve(peers, fast_links(peers, 10.0), model, seq_len=512, batch=1, mode="lora")
+    assert planned < sum(s.bytes_required for g in train.groups for s in g.stages) / GB
+
+
 def test_a_loss_chunk_is_counted_where_the_plan_is_checked_too():
     """The share was weighted with the chunked logits and then checked against
     the whole vocabulary's: 14B's last stage was charged 152,064 logits per token

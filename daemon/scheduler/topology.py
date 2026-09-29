@@ -109,6 +109,10 @@ class ModelProfile:
     # `docs/spikes/GOLDEN_RUN.md`.
     activation_bytes_per_token: int = 0     # per layer
     logit_bytes_per_token: int = 0          # last stage only
+    # The same logits when nothing is trained: compute precision only, with no
+    # fp32 copies for the loss and no gradient. Zero means "not modelled", and
+    # the training figure is charged instead, which over-sizes but never under.
+    logit_inference_bytes_per_token: int = 0
     # What a layer keeps instead when the stage recomputes. `block` recomputes
     # the whole decoder layer; `mlp` only its feed-forward half, which is 63-74%
     # of the stored activation on the models measured and costs proportionally
@@ -291,7 +295,8 @@ def _min_stages(
 
 
 def _fixed_bytes(
-    model: ModelProfile, idx: int, last: int, tokens: int = 0, loss_chunk: int = 0
+    model: ModelProfile, idx: int, last: int, tokens: int = 0, loss_chunk: int = 0,
+    generate: bool = False,
 ) -> int:
     """What a stage owes to its *position*, before it holds a single layer.
 
@@ -303,10 +308,21 @@ def _fixed_bytes(
     for everything else. None of it scales with the layer count.
     """
     need = model.embedding_bytes if idx == 0 else 0
+    if generate:
+        # Nothing is kept for a backward pass, so a layer's activations are
+        # freed as the next one runs: one layer's worth is alive at a time,
+        # whatever the stage holds. Charged per layer as training does, the
+        # Qwen2.5-7B nf4 split planned 9.4 and 4.8 GB and used 4.0 and 1.9.
+        need += model.activation_bytes_per_token * tokens
     if idx == last:
         need += model.lm_head_bytes
         if model.tie_word_embeddings and idx != 0:
             need += model.embedding_bytes
+        if generate:
+            need += (
+                model.logit_inference_bytes_per_token or model.logit_bytes_per_token
+            ) * tokens
+            return need
         # With a loss chunk the head runs over slices and only one slice's
         # logits are alive at a time, so the largest tensor in the run shrinks by
         # the ratio. Measured at 13.2% of a whole stage's peak for 1.9% more
@@ -327,6 +343,7 @@ def _assign_layers(
     recompute: bool | str = False,
     loss_chunk: int = 0,
     train_per_param: float = 0.0,
+    generate: bool = False,
 ) -> tuple[Stage, ...]:
     """Memory-weighted layer assignment across one group's stages.
 
@@ -347,7 +364,7 @@ def _assign_layers(
     capacity = [
         max(
             p.usable_gb
-            - _fixed_bytes(model, i, last, tokens, loss_chunk) / 1e9
+            - _fixed_bytes(model, i, last, tokens, loss_chunk, generate) / 1e9
             - (
                 model.trainable_params(
                     0, 0, embedding=(i == 0), head=(i == last)
@@ -435,14 +452,15 @@ def _assign_layers(
         # With the loss chunk: the shares were weighted with it, and checking
         # against the whole vocabulary's logits charged Qwen2.5-14B's last stage
         # for 152,064 per token it never allocates, refusing a job this pool holds.
-        need += _fixed_bytes(model, idx, last, tokens, loss_chunk)
+        need += _fixed_bytes(model, idx, last, tokens, loss_chunk, generate)
         # 1F1B keeps several micro-batches alive at once, and stage i holds the
         # most it will ever hold at the start: P - i of them. The activations of
         # each are what the backward pass reads, so they cannot be freed until
         # it runs. Charging one micro-batch here understated a first stage by a
         # factor of P.
         in_flight = min(microbatches, last - idx + 1)
-        need += (hi - lo) * per_token * tokens * in_flight
+        if not generate:
+            need += (hi - lo) * per_token * tokens * in_flight
         # Gradients and optimiser state, for a stage that trains its own weights
         # rather than adapters over a frozen base. Zero under LoRA. Measured on
         # the live 135M run: the planner said 1.60 GB against 2.25 GB actually
@@ -667,6 +685,7 @@ def _build_groups(
     recompute: bool | str,
     loss_chunk: int = 0,
     train_per_param: float = 0.0,
+    generate: bool = False,
 ) -> tuple[list[Group], int, list[str]]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
@@ -712,7 +731,7 @@ def _build_groups(
                     ordered.insert(0, sub)
             stages = _assign_layers(
                 model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches,
-                recompute, loss_chunk, train_per_param,
+                recompute, loss_chunk, train_per_param, generate,
             )
             hops = [
                 links.get((a.node_id, b.node_id), 0.0)
@@ -886,6 +905,7 @@ def solve(
                 recompute=recompute,
                 loss_chunk=loss_chunk,
                 train_per_param=train_per_param,
+                generate=mode == "generate",
                 submitter_id=submitter_id,
                 pinned_first_k=pinned_first_k,
             )

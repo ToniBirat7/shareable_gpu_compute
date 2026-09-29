@@ -430,6 +430,7 @@ def profile_config(
         ) if n_experts else frozenset(),
         activation_bytes_per_token=act_per_token,
         logit_bytes_per_token=logit_per_token,
+        logit_inference_bytes_per_token=int(vocab * cb),
         recompute_bytes_per_token=recompute_per_token,
         recompute_mlp_bytes_per_token=recompute_mlp_per_token,
         # What one stored parameter costs, so the planner can charge a

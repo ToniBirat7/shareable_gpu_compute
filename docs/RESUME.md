@@ -95,7 +95,6 @@ It is opt-in until O14 (a LoRA A/B, then a timed two-laptop Wi-Fi run). Same day
 Measured and unfixed, and worth doing whenever they block something:
 
 - **The planner over-estimates a full-weight stage by about 60%**, so at 360M batch 3 plans two groups and batch 4 plans one pipeline, and nothing says why.
-- **The planner over-estimates an nf4 `generate` stage by about 2.4x** (Qwen2.5-7B: 9.4 and 4.8 GB planned, 4.0 and 1.9 GB used), so a model the pool could serve may be refused. Not investigated.
 - **The orchestrator answers nothing else for the length of an outer step**, now 9.2 s at 362M and two groups (was 108 s before D29), and every trainer waits for it.
   What is left is reading float32 shards off disk.
 
