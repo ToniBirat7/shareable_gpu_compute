@@ -2654,8 +2654,15 @@ def train(args, device: torch.device) -> int:
 
         # What turns a machine going away from the end of a job into the loss of
         # at most this many steps. Written during the run rather than only at the
-        # end, because the end is exactly what a dead node never reaches.
-        if args.checkpoint_every and (step + 1) % args.checkpoint_every == 0:
+        # end, because the end is exactly what a dead node never reaches. Not on
+        # the last step: the finished weights are written just after, with the
+        # same moments, and the same step twice was a second full upload at the
+        # end of every job (540 MB for a 135M pre-train, a minute on Wi-Fi).
+        if (
+            args.checkpoint_every
+            and (step + 1) % args.checkpoint_every == 0
+            and step + 1 < args.steps
+        ):
             _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
 
         # DiLoCo (#31). After the checkpoint, so a stage that dies waiting at

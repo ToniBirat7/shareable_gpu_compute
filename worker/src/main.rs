@@ -2028,6 +2028,9 @@ fn launch_trainer(
     // from inside the read loop would stop draining the pipe, and a pipe that
     // is not drained blocks the trainer inside `print`.
     let mut saved: Option<serde_json::Value> = None;
+    // Checkpoints, uploaded off this thread and behind the sync they come just
+    // before (see `Checkpoints`).
+    let mut checkpoints = Checkpoints::new(base, node_id, tier, &a.job_id);
     // `gone` is set once the trainer's stdout closes, which is the first moment
     // we know it is really going.
     let mut watchdog_armed = false;
@@ -2045,8 +2048,19 @@ fn launch_trainer(
                     // Uploaded as it happens, not only at the end. A checkpoint
                     // that never left the machine that wrote it is no use to
                     // the job that has to recover without that machine.
-                    upload(base, node_id, tier, &a.job_id, &v);
+                    if v["checkpoint"].as_bool().unwrap_or(false) {
+                        checkpoints.hold(&v);
+                    } else {
+                        // The finished weights go last, after every checkpoint
+                        // still queued: one landing after them would replace
+                        // the job's result with an older step.
+                        checkpoints.finish();
+                        upload(base, node_id, tier, &a.job_id, &v);
+                    }
                     saved = Some(v.clone());
+                }
+                if releases_checkpoints(v["event"].as_str().unwrap_or_default()) {
+                    checkpoints.release();
                 }
                 if v["event"] == "sync" {
                     // On a thread: the trainer is blocked waiting for the file
@@ -2072,6 +2086,9 @@ fn launch_trainer(
     if let Some(g) = guards {
         g.release();
     }
+    // A trainer that died between a checkpoint and its sync still leaves that
+    // checkpoint for the recovery that follows.
+    checkpoints.finish();
     drop(tx);
     if let Some(r) = reporter {
         let _ = r.join();
@@ -2149,12 +2166,173 @@ fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json:
     }
 }
 
+/// Checkpoint uploads, off the thread that drains the trainer's stdout.
+///
+/// They were sent inline, and the sync a checkpoint comes just before was not
+/// even read until the checkpoint had gone: on node-a's Wi-Fi a 135M pre-train
+/// uploaded 540 MB of weights and Adam moments ahead of every 143 MB sync, so
+/// int8 syncs saved 5% of a run where they halve the sync (2026-09-29).
+///
+/// So a checkpoint is renamed aside at once - the trainer rewrites the same
+/// file in place at its next checkpoint - and held until the sync it precedes
+/// has finished, or the next step shows there was none; then a thread uploads
+/// it and deletes the copy once it is sent. A newer one replaces one still
+/// waiting (`Pending`).
+struct Checkpoints {
+    base: String,
+    node_id: String,
+    tier: u8,
+    job_id: String,
+    held: Vec<serde_json::Value>,
+    queue: Option<(Arc<Pending>, thread::JoinHandle<()>)>,
+}
+
+/// The one checkpoint waiting for the uploader, if any, and whether more may come.
+///
+/// One and not a queue: a recovery reads only the newest, and on Wi-Fi a
+/// 135M pre-train's checkpoint takes longer to send than an interval takes to
+/// train, so a queue would only grow and hold every later sync up behind it.
+#[derive(Default)]
+struct Pending {
+    slot: std::sync::Mutex<(Option<serde_json::Value>, bool)>,
+    ready: std::sync::Condvar,
+}
+
+impl Pending {
+    /// Offer a checkpoint. An older one not yet started is dropped, and its copy
+    /// with it.
+    fn offer(&self, v: serde_json::Value) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = slot.0.replace(v) {
+            println!(
+                "  checkpoint at step {} superseded before it was sent",
+                old["step"].as_i64().unwrap_or(-1)
+            );
+            remove_checkpoint(&old);
+        }
+        self.ready.notify_one();
+    }
+
+    /// The next checkpoint to send, or None once closed and drained.
+    fn take(&self) -> Option<serde_json::Value> {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(v) = slot.0.take() {
+                return Some(v);
+            }
+            if slot.1 {
+                return None;
+            }
+            slot = self.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn close(&self) {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        self.ready.notify_one();
+    }
+}
+
+impl Checkpoints {
+    fn new(base: &str, node_id: &str, tier: u8, job_id: &str) -> Self {
+        Checkpoints {
+            base: base.to_string(),
+            node_id: node_id.to_string(),
+            tier,
+            job_id: job_id.to_string(),
+            held: Vec::new(),
+            queue: None,
+        }
+    }
+
+    fn hold(&mut self, v: &serde_json::Value) {
+        self.held.push(snapshot_checkpoint(v));
+    }
+
+    fn release(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let (pending, _) = self.queue.get_or_insert_with(|| {
+            let pending = Arc::new(Pending::default());
+            let p = Arc::clone(&pending);
+            let (b, n, t, j) =
+                (self.base.clone(), self.node_id.clone(), self.tier, self.job_id.clone());
+            let handle = thread::spawn(move || {
+                while let Some(v) = p.take() {
+                    if upload(&b, &n, t, &j, &v) {
+                        remove_checkpoint(&v);
+                    }
+                }
+            });
+            (pending, handle)
+        });
+        for v in self.held.drain(..) {
+            pending.offer(v);
+        }
+    }
+
+    /// Send whatever is held and wait until every checkpoint has gone.
+    fn finish(&mut self) {
+        self.release();
+        if let Some((pending, handle)) = self.queue.take() {
+            pending.close();
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The events after which a held checkpoint may go: its sync has finished, one
+/// way or the other, or training went on with no sync at all.
+fn releases_checkpoints(event: &str) -> bool {
+    matches!(event, "synced" | "sync_failed" | "step" | "done" | "error")
+}
+
+/// Move a checkpoint's files aside and return the event naming them there.
+///
+/// The optimiser file is found by name beside the adapter, so both move under
+/// the same stem. If the move fails the event is returned as it was, and the
+/// upload reads the live file, as it always did.
+fn snapshot_checkpoint(v: &serde_json::Value) -> serde_json::Value {
+    let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("adapter");
+    let step = v["step"].as_i64().unwrap_or(-1);
+    let aside = path.with_file_name(format!("{stem}.ckpt-{step}.safetensors"));
+    if let Err(e) = std::fs::rename(&path, &aside) {
+        warn!("  checkpoint at step {step} not moved aside, sending it in place: {e}");
+        return v.clone();
+    }
+    let optim = path.with_file_name(format!("{stem}.optim.safetensors"));
+    if optim.exists() {
+        let _ = std::fs::rename(
+            &optim,
+            path.with_file_name(format!("{stem}.ckpt-{step}.optim.safetensors")),
+        );
+    }
+    let mut out = v.clone();
+    out["path"] = serde_json::Value::from(aside.to_string_lossy().into_owned());
+    out
+}
+
+/// Delete a sent checkpoint's copy. The orchestrator holds it now, and a
+/// recovery fetches it from there.
+fn remove_checkpoint(v: &serde_json::Value) {
+    let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
+    if !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(".ckpt-")) {
+        return;
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+    let _ = std::fs::remove_file(path.with_file_name(format!("{stem}.optim.safetensors")));
+    let _ = std::fs::remove_file(&path);
+}
+
 /// Send one adapter, whether it is a checkpoint or the finished thing.
+/// Returns whether the weights themselves arrived.
 ///
 /// The point of the whole job, so a failure is reported loudly even though the
 /// training itself succeeded: a run that produced nothing a student can take
 /// away has still spent everyone's GPUs.
-fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value) {
+fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value) -> bool {
     let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
     let targets = v["targets"]
         .as_array()
@@ -2168,12 +2346,18 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
         step,
         kind,
     };
-    match client::Client::new(base, node_id, tier, DATA_PORT)
+    let sent = match client::Client::new(base, node_id, tier, DATA_PORT)
         .and_then(|c| c.upload_adapter(job_id, &path, &shard("adapter")))
     {
-        Ok(what) => println!("  adapter uploaded at step {step} ({what})"),
-        Err(e) => error!("  ADAPTER NOT UPLOADED: {e}"),
-    }
+        Ok(what) => {
+            println!("  adapter uploaded at step {step} ({what})");
+            true
+        }
+        Err(e) => {
+            error!("  ADAPTER NOT UPLOADED: {e}");
+            false
+        }
+    };
 
     // Adam's moments, beside the adapter and never inside it. A warning rather
     // than an error: without them a recovery still resumes from the right
@@ -2192,6 +2376,7 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
             Err(e) => warn!("  optimiser state not uploaded, a resume will restart Adam: {e}"),
         }
     }
+    sent
 }
 
 /// How many events to carry in one POST, and how long to wait to fill it.
@@ -2508,6 +2693,73 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checkpoint_is_moved_aside_before_the_trainer_can_rewrite_it() {
+        let root = std::env::temp_dir().join(format!("dscp-ck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let live = root.join("j-stage0.safetensors");
+        std::fs::write(&live, b"weights at 19").unwrap();
+        std::fs::write(root.join("j-stage0.optim.safetensors"), b"moments at 19").unwrap();
+        let v = serde_json::json!({"event": "adapter", "path": live.to_str().unwrap(),
+                                   "step": 19, "checkpoint": true, "optimizer_tensors": 3});
+
+        let held = snapshot_checkpoint(&v);
+        let aside = root.join("j-stage0.ckpt-19.safetensors");
+        assert_eq!(held["path"].as_str().unwrap(), aside.to_str().unwrap());
+        assert!(!live.exists(), "the live name is free for the next checkpoint");
+        // The trainer writes its next one while this one is still uploading.
+        std::fs::write(&live, b"weights at 39").unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), b"weights at 19");
+        // `upload` finds the moments by the adapter's stem, so they moved with it.
+        assert_eq!(
+            std::fs::read(root.join("j-stage0.ckpt-19.optim.safetensors")).unwrap(),
+            b"moments at 19"
+        );
+
+        remove_checkpoint(&held);
+        assert!(!aside.exists() && !root.join("j-stage0.ckpt-19.optim.safetensors").exists());
+        // Never the live file, whatever an event names.
+        remove_checkpoint(&v);
+        assert!(live.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_checkpoint_still_waiting_is_replaced_by_a_newer_one() {
+        let root = std::env::temp_dir().join(format!("dscp-pd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let at = |step: i64| {
+            let path = root.join(format!("j-stage0.ckpt-{step}.safetensors"));
+            std::fs::write(&path, b"w").unwrap();
+            std::fs::write(root.join(format!("j-stage0.ckpt-{step}.optim.safetensors")), b"m")
+                .unwrap();
+            serde_json::json!({"path": path.to_str().unwrap(), "step": step})
+        };
+        let pending = Pending::default();
+        pending.offer(at(19));
+        pending.offer(at(39));
+        assert!(!root.join("j-stage0.ckpt-19.safetensors").exists(), "its copy goes with it");
+        assert!(!root.join("j-stage0.ckpt-19.optim.safetensors").exists());
+        assert_eq!(pending.take().unwrap()["step"], 39);
+        pending.close();
+        assert!(pending.take().is_none(), "closed and drained");
+        assert!(root.join("j-stage0.ckpt-39.safetensors").exists(), "not deleted before it is sent");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_held_checkpoint_goes_once_its_sync_is_over_and_not_before() {
+        // Trainer order at a sync step: step, eval, adapter, sync, synced.
+        assert!(!releases_checkpoints("adapter"));
+        assert!(!releases_checkpoints("sync"));
+        assert!(!releases_checkpoints("eval"));
+        for after in ["synced", "sync_failed", "step", "done", "error"] {
+            assert!(releases_checkpoints(after), "{after}");
+        }
+    }
 
     #[test]
     fn a_reply_that_never_arrived_does_not_rewind_the_run() {

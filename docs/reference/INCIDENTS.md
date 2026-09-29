@@ -572,6 +572,16 @@ Timed two-machine Wi-Fi benchmark on real hardware (pre-training SmolLM2-135M at
 Step time fell by **38.6%** (1.63x speedup), beating the one-third requirement; wire bytes moved halved (47% reduction).
 Together with the LoRA quality validation on 2026-09-28 (2.3788 vs 2.3787 control on SmolLM2-1.7B), O14 is fully answered and `boundary_codec: "int8"` is the API's default.
 
+## A checkpoint upload held every sync up behind it (2026-09-29)
+
+Found timing D34 on hardware: int8 syncs took 5% off a two-group 135M pre-train over Wi-Fi, where they halve the sync's bytes.
+**The supervisor uploaded each checkpoint on the thread that reads the trainer's stdout**, against its own comment, and a checkpoint is written on the step a sync falls on (both every 20).
+So the `sync` event was not even read until 269 MB of weights and 274 MB of Adam moments had crossed node-a's Wi-Fi, and the barrier waited for all of it; the orchestrator's interval stamps showed node-a's interval holding 48 s of fixed cost against 5.4 s of compute.
+**Fixed** (`worker/src/main.rs`, `Checkpoints`): a checkpoint is renamed aside at once (the trainer rewrites the same file in place), held until its sync has finished, uploaded on a thread, and deleted once sent; one still waiting when a newer arrives is dropped, since a recovery reads only the newest and on this link a checkpoint takes longer to send than an interval takes to train. The finished weights wait for any checkpoint in flight, so an older step can never land after them.
+The trainer also wrote a checkpoint on the last step and then the finished weights for the same step, a second full upload at the end of every job; the last step's checkpoint is gone.
+node-a's run went from about 119 s to 91 s with plain syncs and to 72 s with int8 (D34's table). The copies no longer pile up in `adapters/` either.
+**A 60-step, two-group 135M pre-train leaves about 5.7 GB of shards on the orchestrator**, and six of them filled node-c to 1.7 GB free; the orchestrator refused the seventh with 409 rather than running out mid-step, which is the admission check doing its job. Clear shards between runs.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;
