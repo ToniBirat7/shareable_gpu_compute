@@ -583,7 +583,8 @@ node-c's database, from 2026-08-25, was still keyed `(job_id, node_id)`, `(job_i
 - a frozen resume point's weights and moments were one row, so a recovery on that orchestrator resumed from whichever was written last.
 A fresh database, which is what every test and every acceptance on node-a used, was keyed correctly; that is why nothing caught it.
 **Fixed** (`Store._rekey`): at open, a table whose key differs from SCHEMA's is rebuilt under the new key and its rows copied, which cannot collide because the key only widens. On a copy of node-c's database: 49 shard rows, 3,400 losses and 33 jobs kept, and a second open finds nothing to do. Rows already overwritten are not recoverable.
-A finished job's shards are also never deleted: they are what its result is assembled from when it is downloaded, and nothing expires them.
+Deployed the same night; node-c's orchestrator logged `tables_rekeyed=["losses", "adapters", "resume"]` at startup. Then a 1,000-step two-group 135M pre-train on that database: the shard directory flat at 4.1-5.2 GB from step 79 to step 999 (a current and a previous checkpoint of each kind per machine, plus whatever was in flight), the result downloaded (200, 269 MB), 0 restarts.
+A finished job's shards are also never deleted: they are what its result is assembled from when it is downloaded, and nothing expires them. For a single week-long job that is fine; for a pool running many, it is the next retention question.
 
 ## A checkpoint upload held every sync up behind it (2026-09-29)
 

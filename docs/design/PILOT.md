@@ -53,7 +53,7 @@ Measure steps per hour of participation on Monday, and set `steps` to about twic
 
 Each of these is something the dry run would otherwise spend its first day discovering:
 
-1. **918217b deployed, and the orchestrator restarted on it**, which is what rebuilds node-c's tables. Then a 1,000-step two-group run with the shard directory measured every few minutes: flat after the second checkpoint, and the result downloadable afterwards (`GET /api/v1/jobs/{id}/adapter`, 200).
+1. ~~918217b deployed and a 1,000-step run measured.~~ **Done 2026-09-29**: node-c's tables rebuilt at startup; a two-group 135M pre-train held its shard directory at 4.1-5.2 GB from step 79 to step 999, and its result downloaded.
 2. **Both ends run as services.** The orchestrator as `packaging/systemd/dscp-orchestrator.service` and every Tier 1 worker as `dscp-worker@.service`, a Tier 2 laptop as the user unit `dscp-worker.service` (`../reference/DEPLOYMENT.md`). A worker started from a shell exited with that shell on 2026-09-29 and stayed listed as registered.
 3. **Authentication on.** `DSCP_ENROLMENT_SECRET` and `DSCP_OPERATOR_TOKEN` set (`../reference/API.md`, *Authentication*); `/health` says every endpoint is open until they are.
 4. **A nightly copy of the database**: `python3 scripts/ops/backup_db.py ~/.dscp/data/orchestrator.db BACKUPS --keep 7` on the orchestrator's host, from cron or a systemd timer. It uses SQLite's backup API rather than `cp`, because the database is in WAL mode and a copied file can miss the last transactions, and checks the copy before pruning. The orchestrator is the one coordinator (D26), so its database is the only record of the week.
