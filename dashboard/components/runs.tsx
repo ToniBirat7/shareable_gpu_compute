@@ -85,7 +85,9 @@ export function metrics(job: Job, hoursPerDay?: number | null): RunMetrics {
   // The minimum, not the maximum. A group that has raced ahead has not moved
   // the run: the run is where its slowest participant is, and reporting the
   // leader would show a job as nearly finished while a third of it is not.
-  const done = stages.length ? Math.min(...stages.map((s) => s.step)) : 0;
+  // `step` is the index of the last step a stage finished, -1 before its first,
+  // so the count is one more: a finished 20-step run read "19 / 20".
+  const done = stages.length ? Math.max(0, Math.min(...stages.map((s) => s.step + 1))) : 0;
   // The slowest, not the average. Groups meet at a barrier, so the run advances
   // at the pace of whoever is behind - measured on this pool, node-a took 2.8 s
   // a step against node-c's 1.0, and averaging those would promise a finish
@@ -270,7 +272,7 @@ export function RunCard({
         </div>
       </div>
 
-      <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-2)]">{s.says}</p>
+      <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-2)] [overflow-wrap:anywhere]">{s.says}</p>
 
       <div className="mt-4">
         <RunRule job={job} m={m} />

@@ -230,6 +230,14 @@ body {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
 }
+
+/* A grid item will not shrink below the width of what cannot wrap inside it -
+   a truncated title, a URL in an error, a figure that must stay on one line -
+   and below `lg` every grid here is one implicit `auto` column. At 320 px that
+   pushed cards off-screen on six pages, /runs by 234 px. */
+.grid > * {
+  min-width: 0;
+}
 .card-flush {
   background: var(--surface);
   border: 1px solid var(--line);

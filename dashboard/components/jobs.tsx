@@ -340,7 +340,7 @@ export function StageTable({ job }: { job: Job }) {
   );
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-[11.5px]">
+      <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
         <thead>
           <tr className="border-b border-[var(--line)] text-left">
             {["Node", "Layers", "State", "Link", "Step", "ms", "Peak VRAM", "Moved"].map((h, i) => (
@@ -369,7 +369,9 @@ export function StageTable({ job }: { job: Job }) {
                 <td className="num py-1.5 text-[var(--ink-3)]">
                   {p ? `${p.layers[0]}-${p.layers[1]}` : "-"}
                 </td>
-                <td className="py-1.5">
+                {/* An error is a paragraph, not a cell: it wraps, where every other
+                    cell stays on its line and the table scrolls. */}
+                <td className={`py-1.5 ${s.state === "error" ? "min-w-[16rem] whitespace-normal" : ""}`}>
                   <span className={s.state === "error" ? "text-[var(--crit)]" : "text-[var(--ink-2)]"}>
                     {s.state === "error" ? s.error : s.state}
                   </span>

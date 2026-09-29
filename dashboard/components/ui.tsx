@@ -37,10 +37,12 @@ export function Card({
       style={{ animationDelay: `${delay}ms` }}
     >
       {(title || right) && (
-        <div className="flex items-center justify-between gap-4 border-b border-[var(--line)] px-4 py-2.5">
+        // Wraps rather than squeezes: on a phone the chips on the right used to
+        // truncate the title to two letters and sit on top of the note.
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[var(--line)] px-4 py-2.5">
           <div className="min-w-0">
             {title && <h2 className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{title}</h2>}
-            {note && <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ink-muted)]">{note}</p>}
+            {note && <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ink-muted)] [overflow-wrap:anywhere]">{note}</p>}
           </div>
           {right && <div className="shrink-0">{right}</div>}
         </div>
@@ -167,9 +169,11 @@ export function Row({
   label, value, tone = "ink",
 }: { label: ReactNode; value: ReactNode; tone?: keyof typeof TONE }) {
   return (
-    <div className="flex items-baseline justify-between gap-4 border-b border-[var(--line)] py-1.5 last:border-0">
+    // Wraps rather than truncating the label: a long value ("adapters over a
+    // frozen base") cut "Workload" to "Wor..." at 320 px. The value keeps right.
+    <div className="flex flex-wrap items-baseline justify-between gap-x-4 border-b border-[var(--line)] py-1.5 last:border-0">
       <span className="min-w-0 truncate text-[12px] text-[var(--ink-2)]">{label}</span>
-      <span className={`num shrink-0 text-[12px] ${TONE[tone]}`}>{value}</span>
+      <span className={`num ml-auto shrink-0 text-[12px] ${TONE[tone]}`}>{value}</span>
     </div>
   );
 }

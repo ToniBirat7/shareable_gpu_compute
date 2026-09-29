@@ -380,6 +380,16 @@ export interface Device {
    *  answer, which is why the orchestrator sends the key either way. */
   session?: DeviceSession | null;
   totals?: DeviceTotals;
+  /** What it is doing now: the fleet's view of its node. Null when the
+   *  orchestrator has not heard from it since it started. */
+  live?: DeviceLive | null;
+}
+
+export interface DeviceLive {
+  health: Health;
+  yield_reason: string;
+  /** The run it holds a stage of, or null when it is waiting for one. */
+  job_id: string | null;
 }
 
 export interface DeviceList {

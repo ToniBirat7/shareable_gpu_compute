@@ -2304,7 +2304,7 @@ def get_device(device_id: str) -> dict[str, Any]:
     attached = sum(
         (s["ended_at"] or time.time()) - s["started_at"] for s in history
     )
-    return identity.device_json(
+    out = identity.device_json(
         row,
         session=_store.open_session_for(device_id),
         totals={
@@ -2320,6 +2320,24 @@ def get_device(device_id: str) -> dict[str, Any]:
             "jobs": len(_store.jobs_for_device(device_id)),
         },
     )
+    # What it is doing now, which the store cannot say: attached is not working.
+    # The portal's chip read an open session as "Working", so an idle machine
+    # and one its owner had paused both said Working (found walking the portal
+    # for Sprint G). Null when this orchestrator has not heard from it.
+    node = str(row["node_id"] or "")
+    live = None
+    if node and _registry.report(node) is not None:
+        holding = next((
+            j for j in _jobs.all()
+            if j.state in (JobState.RUNNING, JobState.DRAINING) and node in j.progress.stages
+        ), None)
+        live = {
+            "health": _registry.detector.status(node).value,
+            "yield_reason": _registry.detector.yield_reason(node),
+            "job_id": holding.job_id if holding else None,
+        }
+    out["live"] = live
+    return out
 
 
 @router.post("/devices/{device_id}/name")

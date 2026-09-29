@@ -378,6 +378,40 @@ async def test_taking_an_assignment_joins_the_run_and_its_end_leaves_it(client):
     assert who["count"] == 1 and who["here"] == 0, "a finished run still listed its machines"
 
 
+async def test_attached_is_not_the_same_as_working(client):
+    """The portal's chip read an open session as Working, so an idle machine and
+    one its owner had paused both said Working (found walking it for Sprint G)."""
+    from pathlib import Path
+
+    _, _, got = await enrol_device(client, "lab0")
+    device = got["device_id"]
+    await client.post("/api/v1/workers/register", json={
+        "node_id": "lab0", "tier": 1, "vram_free_gb": 8.0, "vram_total_gb": 8.0,
+        "tflops": 12.7, "device_id": device,
+    })
+
+    async def live():
+        return (await client.get(f"/api/v1/devices/{device}")).json()["live"]
+
+    assert (await live())["job_id"] is None, "waiting for a run is not working"
+
+    cfg = Path(__file__).resolve().parents[1] / "fixtures" / "configs" / "smollm2-135m.json"
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": json.loads(cfg.read_text()),
+        "seq_len": 256, "dtype": "bfloat16",
+    })).json()
+    await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
+        "node_id": "lab0", "events": [{"event": "step", "step": 0, "loss": 3.0}],
+    })
+    assert (await live())["job_id"] == job["job_id"]
+
+    await client.post("/api/v1/workers/heartbeat", json={
+        "node_id": "lab0", "yielded": True, "yield_reason": "battery",
+    })
+    now = await live()
+    assert now["health"] == "yielded" and now["yield_reason"] == "battery"
+
+
 async def test_an_unknown_device_is_a_404_and_not_an_empty_one(client):
     r = await client.get("/api/v1/devices/" + "00" * 16)
     assert r.status_code == 404

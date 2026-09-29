@@ -14,7 +14,7 @@
  */
 
 import type { Device, DeviceSession } from "@/lib/orchestrator";
-import { duration, shortGpu } from "@/lib/orchestrator";
+import { duration, shortGpu, yieldText } from "@/lib/orchestrator";
 import { Chip, Span } from "@/components/ui";
 
 const DAY = 86400;
@@ -31,11 +31,20 @@ export function deviceState(d: Device, now: number): {
   says: string;
 } {
   if (d.session) {
-    return {
-      tone: "good",
-      label: "Working",
-      says: `Attached for ${duration(Math.max(0, now - d.session.started_at))}.`,
-    };
+    // Attached is not working: an open session is a machine that is here, and
+    // it may be waiting for a run or paused by its owner.
+    const since = `Attached for ${duration(Math.max(0, now - d.session.started_at))}.`;
+    if (d.live?.health === "yielded") {
+      return {
+        tone: "warn",
+        label: "Paused",
+        says: `Stepped aside (${d.live.yield_reason ? yieldText(d.live.yield_reason) : "in use"}). ${since}`,
+      };
+    }
+    if (d.live?.job_id) {
+      return { tone: "good", label: "Working", says: `On run ${d.live.job_id.slice(0, 8)}. ${since}` };
+    }
+    return { tone: "signal", label: "Idle", says: `Waiting for a run to join. ${since}` };
   }
   const quiet = Math.max(0, now - d.last_seen);
   if (quiet < 120) {
