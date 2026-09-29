@@ -572,6 +572,19 @@ Timed two-machine Wi-Fi benchmark on real hardware (pre-training SmolLM2-135M at
 Step time fell by **38.6%** (1.63x speedup), beating the one-third requirement; wire bytes moved halved (47% reduction).
 Together with the LoRA quality validation on 2026-09-28 (2.3788 vs 2.3787 control on SmolLM2-1.7B), O14 is fully answered and `boundary_codec: "int8"` is the API's default.
 
+## An old database kept one shard per machine, whatever its kind (2026-09-29)
+
+Found while sizing a week-long pilot: a 135M pre-train's shard directory on node-c grew about 1.5 GB every outer step, 5.7 GB at 60 steps and 10.3 GB at 120, and the finished job then answered `409 no stage has uploaded its adapter yet` although the log shows every upload stored.
+**`kind` had been added to `adapters`, `losses` and `resume` as a column, and to their primary keys in SCHEMA**, and `_migrate` can add a column but not change a key.
+node-c's database, from 2026-08-25, was still keyed `(job_id, node_id)`, `(job_id, group_id, step)` and `(job_id)`, so every `INSERT OR REPLACE` replaced the one row a machine had:
+- a finished job's weights were replaced by its optimiser state, the upload that follows them, and the job reported nothing uploaded;
+- a checkpoint never found the one it rotates out, so no checkpoint file was ever deleted;
+- a train and an eval loss at the same step replaced each other;
+- a frozen resume point's weights and moments were one row, so a recovery on that orchestrator resumed from whichever was written last.
+A fresh database, which is what every test and every acceptance on node-a used, was keyed correctly; that is why nothing caught it.
+**Fixed** (`Store._rekey`): at open, a table whose key differs from SCHEMA's is rebuilt under the new key and its rows copied, which cannot collide because the key only widens. On a copy of node-c's database: 49 shard rows, 3,400 losses and 33 jobs kept, and a second open finds nothing to do. Rows already overwritten are not recoverable.
+A finished job's shards are also never deleted: they are what its result is assembled from when it is downloaded, and nothing expires them.
+
 ## A checkpoint upload held every sync up behind it (2026-09-29)
 
 Found timing D34 on hardware: int8 syncs took 5% off a two-group 135M pre-train over Wi-Fi, where they halve the sync's bytes.

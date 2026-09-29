@@ -353,6 +353,67 @@ def test_the_group_rates_and_the_extra_updates_survive_a_restart(db):
     assert restored.progress.stages[nodes[0]].sync_wait_s == 1.5
 
 
+def test_a_table_keyed_before_kind_joined_its_key_is_rebuilt(tmp_path):
+    """node-c's database, 2026-09-29. `kind` was added to `adapters`, `losses`
+    and `resume` as a column, and `_migrate` cannot widen a key, so each kept
+    one row where the code writes one per kind: a finished job's weights were
+    replaced by its optimiser state and the job said nothing was uploaded."""
+    import sqlite3
+
+    from daemon.store.sqlite import Store
+
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    # As node-c's were, from its `sqlite_master`.
+    old.executescript(
+        """
+        CREATE TABLE adapters (
+            job_id TEXT NOT NULL, node_id TEXT NOT NULL, blob BLOB NOT NULL,
+            tensors INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0,
+            rank INTEGER NOT NULL DEFAULT 0, alpha INTEGER NOT NULL DEFAULT 0,
+            targets TEXT NOT NULL DEFAULT '', step INTEGER NOT NULL DEFAULT -1,
+            at REAL NOT NULL, kind TEXT NOT NULL DEFAULT 'adapter',
+            path TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (job_id, node_id));
+        CREATE TABLE losses (
+            job_id TEXT NOT NULL, group_id INTEGER NOT NULL, step INTEGER NOT NULL,
+            loss REAL NOT NULL, kind TEXT NOT NULL DEFAULT 'train',
+            PRIMARY KEY (job_id, group_id, step));
+        CREATE TABLE resume (
+            job_id TEXT PRIMARY KEY, blob BLOB NOT NULL, step INTEGER NOT NULL,
+            at REAL NOT NULL, kind TEXT NOT NULL DEFAULT 'adapter',
+            path TEXT NOT NULL DEFAULT '');
+        INSERT INTO adapters (job_id, node_id, blob, step, at, kind, path)
+            VALUES ('j', 'a', x'', 19, 1.0, 'optimizer', '/s/optimizer-a-19');
+        INSERT INTO losses VALUES ('j', 0, 19, 7.5, 'train');
+        """
+    )
+    old.commit()
+    old.close()
+
+    store = Store(path)
+    # The row that was there survived the rebuild.
+    assert [dict(r) for r in store._db.execute("SELECT step, kind, path FROM adapters")] == [
+        {"step": 19, "kind": "optimizer", "path": "/s/optimizer-a-19"}
+    ]
+    # And the kinds no longer replace each other.
+    store.put_adapter("j", "a", b"", tensors=0, rank=8, alpha=16, targets="", at=2.0,
+                      step=19, kind="adapter", path="/s/adapter-a-19")
+    assert {r["kind"] for r in store._db.execute("SELECT kind FROM adapters")} == {
+        "adapter", "optimizer"}
+    store._db.execute("INSERT INTO losses VALUES ('j', 0, 19, 7.4, 'eval')")
+    assert store._db.execute("SELECT count(*) FROM losses").fetchone()[0] == 2
+    store.put_resume("j", b"w", 19, 3.0, kind="adapter")
+    store.put_resume("j", b"m", 19, 3.0, kind="optimizer")
+    assert store._db.execute("SELECT count(*) FROM resume").fetchone()[0] == 2
+    store.close()
+
+    # Once is enough: the second open finds nothing to do.
+    again = Store(path)
+    assert again._rekey() == []
+    again.close()
+
+
 def test_a_database_predating_a_column_is_migrated_not_broken(tmp_path):
     """`CREATE TABLE IF NOT EXISTS` does nothing to a table that already exists.
 

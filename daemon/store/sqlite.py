@@ -531,6 +531,7 @@ class Store:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.executescript(SCHEMA)
             added = self._migrate()
+            rekeyed = self._rekey()
             self._db.commit()
         # Before anything reads them. A session left open by an orchestrator
         # that stopped mid-afternoon would otherwise run to the present forever
@@ -539,7 +540,7 @@ class Store:
         sealed = self.seal_open_sessions(time.time())
         log.info(
             "store opened", path=self.path, columns_added=added,
-            sessions_sealed=sealed,
+            tables_rekeyed=rekeyed, sessions_sealed=sealed,
         )
 
     # Columns added after a database may already exist in the wild. `CREATE
@@ -621,6 +622,52 @@ class Store:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
                 added.append(f"{table}.{column}")
         return added
+
+    def _rekey(self) -> list[str]:
+        """Rebuild a table whose primary key is older than SCHEMA's. Never drops a row.
+
+        `_migrate` can add a column and cannot change a key, so a column that
+        also joined a key - `kind` on `adapters`, `losses` and `resume` - left
+        every database older than it keyed the old way. There every upload of a
+        machine replaced its last whatever the kind: a job's weights were lost
+        to its optimiser state and reported never uploaded, a checkpoint never
+        found the one it rotated out and left it on disk (1.5 GB a sync on
+        node-c, 2026-09-29), and a frozen resume point was its own moments.
+
+        The new key is the old one widened, so no two rows it keeps collide.
+        """
+        want = sqlite3.connect(":memory:")
+        want.executescript(SCHEMA)
+
+        def key(db: sqlite3.Connection, table: str) -> list[str]:
+            cols = sorted(
+                (r[5], r[1]) for r in db.execute(f"PRAGMA table_info({table})") if r[5]
+            )
+            return [c for _, c in cols]
+
+        rebuilt: list[str] = []
+        for table, sql in want.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table'"
+        ).fetchall():
+            have = [r[1] for r in self._db.execute(f"PRAGMA table_info({table})")]
+            if not have or key(self._db, table) == key(want, table):
+                continue
+            cols = ", ".join(
+                c for c in (r[1] for r in want.execute(f"PRAGMA table_info({table})"))
+                if c in have
+            )
+            self._db.execute(f"ALTER TABLE {table} RENAME TO {table}_rekey")
+            self._db.execute(sql)
+            self._db.execute(
+                f"INSERT INTO {table} ({cols}) SELECT {cols} FROM {table}_rekey"
+            )
+            self._db.execute(f"DROP TABLE {table}_rekey")
+            rebuilt.append(table)
+        want.close()
+        if rebuilt:
+            # The indexes went with the old tables.
+            self._db.executescript(SCHEMA)
+        return rebuilt
 
     def ping(self) -> None:
         """Prove the file is still readable. Raises `sqlite3.Error` if it is not.
