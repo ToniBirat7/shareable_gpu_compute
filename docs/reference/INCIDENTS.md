@@ -185,8 +185,9 @@ weights in memory, which is one model.
   one group and therefore no DiLoCo. At 360M on this pool **batch 3 plans G=2 x P=1, batch 4 does
   not**, and nothing says why.
 - A plan deeper than `p_min` blames "pinning 0 layers to the submitter" even when nothing is
-  pinned; the real reason is in `last_error` and is discarded.
-- **The orchestrator is unreachable for 1-2 minutes during every outer step.** Nothing breaks -
+  pinned; the real reason is in `last_error` and is discarded. **Fixed since**: `solve` names it.
+- **The orchestrator is unreachable for 1-2 minutes during every outer step.** (**Fixed since**:
+  the averaging runs off the event loop, and D29 made it 9.2 s.) Nothing breaks -
   the stall clock and the liveness check both allow the whole exchange now - but that is why those
   allowances exist, and it will get worse with more groups.
 
