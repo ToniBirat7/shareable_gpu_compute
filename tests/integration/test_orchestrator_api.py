@@ -709,7 +709,7 @@ async def test_an_ordinary_job_still_says_it_adapts_a_frozen_base(client):
     # from before D32 cannot read it, and deploy.sh moves every piece together.
     assert a["boundary_codec"] == "int8"
     assert a["inner_moments"] == "keep"
-    assert a["sync_codec"] == "none"
+    assert a["sync_codec"] == "int8"
 
 
 # ───────────────────── assignments (what a worker polls) ─────────────────────

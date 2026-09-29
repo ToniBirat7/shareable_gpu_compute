@@ -656,7 +656,8 @@ it would.
       node-a's fell from 55.2% of wall clock (rates off) to 0.0% at rate 3.32, held-out 2.5676 on both.
 - [x] **int8 outer sync** (D34, 2026-09-28): `sync_codec: "int8"` sends each sync's upload and
       download as int8 blocks, 0.53 of bf16's bytes, streamed on the orchestrator. The weights
-      themselves, not deltas: held-out 6.319 against 6.313 plain, inside the noise floor. Opt-in.
+      themselves, not deltas: held-out 6.319 against 6.313 plain, inside the noise floor. The default since
+      2026-09-29, once checkpoints stopped going ahead of the sync: a 135M pre-train over Wi-Fi 21% shorter.
       Was: int8 pseudo-gradients on the existing streaming path. Not a nicety: the adapter is 200 MB at
       `r=16` all-linear on a 32B base, and this campus measures 9.8-26.6 MB/s.
       **O2 changes the reason, not the item.** On the orchestrator's side the outer step is 97%

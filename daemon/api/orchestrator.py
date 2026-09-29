@@ -315,7 +315,9 @@ class SubmitBody(BaseModel):
     inner_moments: Literal["keep", "reset"] = "keep"
     # What an outer sync sends each way (D34): `int8` is the boundary codec's
     # layout, 0.53 of bf16's bytes. The global weights stay at full precision.
-    sync_codec: Literal["none", "int8"] = "none"
+    # The default since a timed Wi-Fi run on node-a and node-c: a 135M
+    # pre-train 24% shorter, held-out loss inside the noise floor (D34).
+    sync_codec: Literal["none", "int8"] = "int8"
     # D35. Whether a faster group takes more updates a step so it reaches the
     # barrier with the slowest. Off is the control arm Sprint I is measured
     # against, which is the only reason it is a knob.

@@ -1076,7 +1076,7 @@ It needs `max_missed_syncs` of at least 3: at the default 2, a group two steps l
 **Decided 2026-09-28.** `sync_codec: "int8"` sends a stage's outer-sync upload and the slice it downloads in D32's layout: one int8 per value and a scale per 32 values along the last dimension (the whole row when it is not a multiple of 32).
 0.53 of bf16's bytes each way, measured 143 MB against 269 MB at SmolLM2-135M.
 The orchestrator dequantises a chunk at a time inside the streamed step (`diloco._read_chunk`), averages in float32 as before, stores the global weights at their own precision, and quantises only the slice it serves (`for_layers_int8_to`).
-The trainer encodes the file it uploads and decodes whatever it downloads. Opt-in, as D32 was until O14 timed it.
+The trainer encodes the file it uploads and decodes whatever it downloads. **The default since 2026-09-29** (see *Revisit*); `none` stays, as the control arm.
 
 **Why the weights and not a delta.** §11.1 of `research/WIRED_LINKS.md` assumed int8 needed a delta against the last global weights or error feedback, both of which put a model's worth of state on every worker and require both ends to agree on the base.
 It was measured first instead: the trainer rounding its weights through the codec at every sync, both directions, then the real wire.
@@ -1088,7 +1088,17 @@ Rounding a weight per 32-value block costs about `absmax / 254`, around a tenth 
 - **A delta against the last global weights.** More accurate and stateful at both ends; not needed at the measured cost. Revisit if a longer or larger run separates.
 - **Quantising the stored global weights.** They are the job's artefact and every group's starting point; rounding them would compound across steps rather than wash out.
 
-**Revisit (to make it the default) once** a timed Wi-Fi run shows the outer step shortening, and **(to reach for deltas) if** a longer or larger run separates from its plain twin by more than its noise floor.
+**Made the default 2026-09-29, once a timed Wi-Fi run showed the outer step shortening**, and only after the supervisor stopped uploading each checkpoint ahead of the sync it precedes (`reference/INCIDENTS.md`): before that, int8 syncs saved 5% because 540 MB of checkpoint went first.
+SmolLM2-135M pre-trained from scratch, two groups (node-c, and node-a over Wi-Fi at about 9 MB/s), 60 steps, `sync_every 20`, rates on; node-a's wall clock and barrier wait, in seconds:
+
+| supervisor | `none` | `int8` |
+|---|---|---|
+| checkpoint uploaded inline, ahead of the sync | 118.6 / 97.3, 120.8 / 100.5 | 112.2 / 90.3, 106.6 / 75.6 |
+| checkpoint behind the sync | 96.5 / 76.8 | 73.6 / 51.8 |
+| and latest wins, no duplicate at the end | 91.2 / 72.3 | 72.0 / 48.6 |
+
+int8 takes a fifth to a quarter off the run; held-out loss at step 59 was 6.87 / 7.39 against 6.90 / 7.40, which at 60 steps says only that nothing broke, and the quality claim rests on the 6.319 against 6.313 above.
+**Revisit (to reach for deltas) if** a longer or larger run separates from its plain twin by more than its noise floor.
 
 
 ## D35. A faster group takes more optimizer updates a step, so every group reaches the barrier together

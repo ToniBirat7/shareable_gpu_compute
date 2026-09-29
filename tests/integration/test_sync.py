@@ -96,6 +96,9 @@ async def planned_job(client, tmp_path, nodes: int = 8, extra: dict | None = Non
         "model_name": SPLIT_NAME,
         "config": json.loads((CONFIGS / f"{SPLIT_SLUG}.json").read_text()),
         "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
+        # These shards are plain floats and are read back as floats; D34's
+        # codec has its own tests.
+        "sync_codec": "none",
         **(extra or {}),
     })
     return r.json()
@@ -309,7 +312,7 @@ async def test_groups_that_split_the_model_differently_still_average(client, tmp
     job = (await client.post("/api/v1/jobs", json={
         "model_name": SPLIT_NAME,
         "config": json.loads((CONFIGS / f"{SPLIT_SLUG}.json").read_text()),
-        "seq_len": SPLIT_SEQ, "dtype": "bfloat16",
+        "seq_len": SPLIT_SEQ, "dtype": "bfloat16", "sync_codec": "none",
     })).json()
     by_group = stages_by_group(job)
     groups = sorted(by_group)
