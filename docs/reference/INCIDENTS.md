@@ -523,6 +523,17 @@ The same rule would call every wired lab desktop's link to a laptop on Wi-Fi a c
 Both now label a routed path by the worse of its two ends (`netif::path_kind`, over the kernel's egress interface); on node-a the path to node-c now reads `wireless`.
 Every boundary recorded as `cable: true` before this, other than O11's real cable and `netns_pair.py`'s link-local one, is suspect: the Qwen3-4B split of 2026-09-28 crossed Wi-Fi.
 
+## Accepting Sprints F and G found what their tests could not (2026-09-29)
+
+Two workers on node-a with their own keys, an orchestrator restarted under them, real jobs, and the portal walked in Chromium.
+- **A device's credit stopped reaching it after its first job.** The poll loop re-registers after every job and after an orchestrator restart, with a client built without the device id, so each later session was bound to nobody.
+- **Nothing wrote `session_jobs`.** Only the tests did, directly, so on real machines "Runs joined" was 0 and every job had no participants.
+  The test that covered it wrote the rows itself, which is the pattern the next test in the file warns about.
+- **`job_state` was never published for a job that started, failed, finished or was cancelled**: only the dispatcher's own transitions published it.
+- **The survivor of a failed job trained on alone.** Its supervisor stopped the trainer only on `cancelled`, and heard the state only in reply to progress, which a trainer waiting at a sync or tokenising a corpus never sends. A 30 s keepalive and `failed` fixed both; a cancel reached two silent trainers in 9 and 21 s.
+- **`route` links were refused.** The orchestrator labels a registered address that is not an endpoint `route`, and `/workers/link` rejected that label, so every probe of a worker reached that way was discarded.
+- **The portal:** the chip said Working for any attached machine, a finished 20-step run read "19 / 20", and six pages scrolled sideways at 320 px.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

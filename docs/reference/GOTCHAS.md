@@ -381,6 +381,9 @@ serving. The health check passes, and the symptom is code that will not take eff
 still reports the pre-change number. Kill by pid from `ss -ltnp` first. `pkill -f orchestrator.py`
 is worse than useless over ssh - the remote command string contains the pattern, so it matches
 its own shell and kills the restart it was about to run.
+With the same `--db` it also does damage before it fails: the second process opens the store, seals
+every open session as it would after a crash, and only then fails to bind, so the live orchestrator's
+devices all read as not attached until their workers re-register (2026-09-29).
 
 ## node-a and node-b can never be adjacent in a pipeline
 

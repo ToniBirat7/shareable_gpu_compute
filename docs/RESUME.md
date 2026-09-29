@@ -32,11 +32,13 @@ A first version from another agent applied the delta on arrival and was rewritte
 **2026-09-29, the 7B split, both ways** (303d4cb deployed on node-a and node-c): Qwen2.5-7B QLoRA at nf4 with int8 boundaries, node-c layers 0-20 and node-a 20-28 plus the head, 40 steps at 1.95 s/step over Wi-Fi, 4.2 and 2.6 GB of VRAM, node-a holding only shards 3-4.
 Held-out loss stayed flat (2.298 to 2.314): 40 steps of FineWeb teach a model pretrained on such text nothing measurable, so the run proves the split, not learning.
 Generation at nf4, node-c 0-23 / node-a 23-28, greedy: 42-44 tokens/s, coherent text, 4.0 and 1.9 GB of VRAM against the planner's 9.4 and 4.8 GB.
-**It also found that a Wi-Fi boundary was reported as a cable** (`reference/INCIDENTS.md`); fixed in the worker, which is Rust, so **deploy again**: `./scripts/ops/deploy.sh node-a node-c`.
+**It also found that a Wi-Fi boundary was reported as a cable** (`reference/INCIDENTS.md`); fixed in the worker (3b174ad), deployed by the user the same day.
 
-**State at close of 2026-09-29**: everything committed and pushed, no DSCP process on either machine, both GPUs free.
-**Cleanup is left to the user** (the permission classifier refused the deletes): the Qwen2.5-7B shards (node-a `$DATA/dscp/models/Qwen2.5-7B`, 7 GB; node-c `~/.dscp/models/Qwen2.5-7B`, 15 GB), job `14a8ece347fb`'s adapters in `$DATA/o1-a/adapters` and node-c's `~/.dscp/adapters`, node-c's scratch orchestrator `~/demo` (366 MB), and node-a's `$DATA/dscp/tmp/demo`.
-Keep the 7B shards only if 14B is not next and a 7B run is.
+**Later 2026-09-29, Sprints F and G accepted** on node-a (two workers with their own keys, the portal in Chromium), after seven fixes: a device's credit lost after its first job, participation never recorded, `job_state` never published for worker-reported transitions, a failed job's survivor training on, `route` links refused, and in the portal a chip that said Working for any attached machine and six pages that scrolled sideways at 320 px (`reference/INCIDENTS.md`).
+3b174ad was deployed by the user; the F fixes change the worker and the daemon again, so **deploy is pending**.
+
+**State at close of 2026-09-29**: everything committed and pushed, no DSCP process on either machine, both GPUs free, the 7B shards and every test artefact removed. Free: node-a 19.9 GB, node-c 30 GB.
+The Qwen2.5-7B corpus (`008780a5...bin`, 8.3 MB) is still in `$DATA/o1-a/datasets/corpora`.
 
 **`dist/dscp-cable-kit.tar.gz` is stale** (the trainer and `daemon/` changed since D32): run `./scripts/ops/cable_kit.sh` again before handing it to the second laptop.
 
@@ -49,8 +51,8 @@ Keep the 7B shards only if 14B is not next and a 7B run is.
 | C | A new group joins a running job at an outer-sync boundary | on node-a, 2026-09-08 |
 | D | A departing machine excuses its group instead of restarting the job | on node-a, 2026-09-08, G went 3 to 2 with no restart |
 | E | Checkpoints are complete (optimiser, RNG, manifest) and outlive their topology | `G=3, P=1` checkpoint resumed as `G=2, P=2` |
-| F | Ed25519 device identity, pairing codes, live events over SSE | built and tested; **not accepted on hardware** |
-| G | The participant portal: `/join`, `/me`, a device's own history | built; contrast measured; keyboard walk-through not done |
+| F | Ed25519 device identity, pairing codes, live events over SSE | on node-a, 2026-09-29, after four fixes; subnet change and reboot still O5 |
+| G | The participant portal: `/join`, `/me`, a device's own history | keyboard walk in Chromium and 320 px, 2026-09-29, after three fixes |
 
 O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97% is the averaging loop and 2.9% is bytes.
 
@@ -58,14 +60,14 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`): the link-label fix is in the worker binary.
-2. **A 14B split, only after asking**: it needs about 23 GB more on node-c. How the 7B ran, which is how any split on these two machines runs:
+1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`): Sprint F's fixes are in the worker binary and the daemon.
+2. **A 14B split, only after asking**: it needs about 23 GB on node-c, and the 7B shards are gone. How the 7B ran, which is how any split on these two machines runs:
    - Orchestrator on **node-c:8010** (node-a's firewall admits 47600 but not 8010; port 8000 is another project on both machines), from a scratch copy, because `deploy.sh` does not move `pyproject.toml` or `scripts/`: copy `pyproject.toml`, `uv.lock`, `README.md` (hatchling refuses without it), `daemon/`, `worker/trainer.py` and `scripts/ops/orchestrator.py` to `~/demo/repo`, `uv sync --no-dev`, then `uv run --no-dev scripts/ops/orchestrator.py --host 0.0.0.0 --port 8010 --db ~/demo/demo.db`.
    - Workers: node-c `DSCP_HOME=~/.dscp DSCP_NODE_ID=node-c DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_REPO=~/demo/repo DSCP_TIER=1` (its LAN address, not 127.0.0.1); node-a from `$DATA/o1-a` with `DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_GUARD_GPU=0 DSCP_GUARD_TEMP_C=89`. Starting processes on node-c was refused to the agent by the permission classifier on 2026-09-29; the user started those two.
    - Job: `dtype nf4`, `seq_len 512`, `mode lora`, `recompute block`, `loss_chunk 128`, `boundary_codec int8`, `eval_every 10`, the FineWeb spec with `max_documents 2000, holdout 0.1`; node-a needs only the shards its layers are in.
    - node-c's runtime has no `datasets` package: build a corpus on node-a (`daemon.data.prepare.prepare`) and copy the `.bin`; the key is machine-independent.
    - Cancel with `DELETE /api/v1/jobs/{id}`; stop workers with SIGTERM, never `pkill -f` over ssh (it matches its own command line).
-3. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
+3. **Sprint F across two machines**: resume and pairing with node-c's worker, which the agent could not start.
 4. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
 5. **Sprint I**: per-group `sync_every` from measured speed.
 

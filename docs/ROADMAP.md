@@ -535,7 +535,16 @@ duration and neither half of it can expire once the room is gone. See `reference
       Not yet measured against the polling it replaces: the claim that this reduces load is
       arithmetic, not an observation, until a browser is actually on it.
 
-**Not accepted on hardware yet**, and one limit is worth naming before it is: the device-to-session
+**Accepted on node-a, 2026-09-29**, with two workers holding their own keys: enrolment, challenge-response
+resume across a worker restart and an orchestrator restart, a pairing code minted through
+`pair.request` and claimed as typed (single use, 429 after ten attempts), `job_state` on `/events`,
+credit and participation attributed to each device. It found four defects, all fixed
+(`reference/INCIDENTS.md`): sessions after a device's first job bound to no device, `session_jobs`
+never written, `job_state` missing for every transition a worker reports, and a failed job's other
+stages training on. Not covered: resuming from a different subnet and across a reboot (O5 needs
+someone at the machine), and a second machine, since starting processes on node-c was refused to the agent.
+
+One limit is worth naming: the device-to-session
 binding stops the naive claim and nothing stronger, because anyone holding the enrolment secret can
 still register under another node's label. That is the pre-existing fact that `node_id` is not a
 credential and is the whole reason this layer exists; a device that wants the strong guarantee
@@ -572,9 +581,16 @@ proves its key at `/devices/resume`.
       working day teaches everyone the wrong thing about it.
       Amber and calm, never red. A red card for the ordinary end of a working day teaches people
       that the thing is broken every evening.
-- [ ] Accessibility to the same bar as the rest: both palettes contrast-checked, keyboard complete,
+- [x] Accessibility to the same bar as the rest: both palettes contrast-checked, keyboard complete,
       no meaning carried by colour alone, readable at 320 px.
-      **Nearly done.** 320 px has no horizontal scroll, and every state chip carries a word as well
+      **Walked with a keyboard in Chromium, 2026-09-29**: every Tab stop on `/join`, `/me`,
+      `/me/devices/[id]`, `/runs` and `/runs/[jobId]` shows a focus ring, the skip link comes first,
+      and pairing works by keyboard alone (type the code, Enter, land on `/me`). The same pass found
+      320 px **did** scroll sideways on six pages - a grid item will not shrink below what cannot
+      wrap in it, and a URL inside an error pushed `/runs` out by 234 px - fixed once for every grid
+      (`.grid > * { min-width: 0 }`); and the state chip said Working for any attached machine,
+      idle or paused, so it now reads Working, Idle or Paused (with the guard) from a `live` field on
+      `GET /devices/{id}`. Every state chip carries a word as well
       as a colour. The contrast audit is measured now, not eyeballed: `scripts/ops/contrast.py`
       parses both themes and computes WCAG ratios for the pairs the components render, found 17
       failures, and runs in `verify.sh`. The focus ring is on every interactive element rather than
