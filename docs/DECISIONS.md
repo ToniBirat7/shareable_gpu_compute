@@ -1090,6 +1090,29 @@ Rounding a weight per 32-value block costs about `absmax / 254`, around a tenth 
 
 **Revisit (to make it the default) once** a timed Wi-Fi run shows the outer step shortening, and **(to reach for deltas) if** a longer or larger run separates from its plain twin by more than its noise floor.
 
+
+## D35. A faster group takes more optimizer updates a step, so every group reaches the barrier together
+
+**Decided 2026-09-29.** Each data-parallel group runs at a rate `r >= 1`: at step `j` of an outer interval it takes `floor((j+1) r) - floor(j r)` updates, each on its own batch, so an interval of `H` steps is `floor(H r)` updates.
+At every outer close the orchestrator sets each group's rate from its per-update time (the median of its last nine steps, the slowest stage for a pipeline) as `slowest / own`, clamped to `[1, 8]` and held in hundredths (`daemon/scheduler/rates.py`).
+The rate reaches the stages with the weights (`x-dscp-rate`, then `served.json`), and in the assignment for a stage that (re)joins; leases are sized for `floor(H r)` updates; credit pays per update; and every stage reports how long it waited at each barrier (`synced.waited_s`, totalled as `sync_wait_s`, read by `scripts/ops/barrier_idle.py`).
+`adapt_rates: false` is the control arm.
+
+**Why updates per step and not steps per interval.** `ELASTIC_PARTICIPATION.md` §5.2 proposed per-group `sync_every`.
+Every path that recovers a job counts in steps: resume, rollback, checkpoint choice, admission, the outer-step labels and the dispatcher's test for a stage at the barrier all turn an outer step into `o * sync_every`.
+Keeping every group on the same steps and varying what a step does leaves all of them untouched; it is the same speed-proportional local work HALoS and Async Local-SGD use, delivered without a second clock.
+**Why per-update time:** it does not depend on the rate a group was already running at, so the controller has one fixed point and cannot oscillate.
+**Why only the first step after a boundary commits (#33):** a commitment is checkable only against weights unmoved since the boundary, which is already the only step a spot-check can verify; at rate 1 nothing changes.
+
+**Rejected:**
+- **Per-group `sync_every`.** The design's own proposal; see above. It would make `outer * sync_every` a per-group function everywhere that recovers a job.
+- **More microbatches per step for a faster group.** Same idle time reclaimed, but the microbatch index is baked into the verifier's windows, the data offsets and the 1F1B schedule, and a larger batch buys less per token than more updates below the critical batch size.
+- **Token-weighted merging.** A faster group's pseudo-gradient already reflects its extra updates; weighting it by tokens as well would count them twice. The close stays the plain mean (D6, O1).
+
+**Measured on node-a alone** (two workers sharing one card, so no real speed gap): rates retuned at every close, a group at 1.21 took `floor(20 x 1.21) = 24` updates an interval, and each group waited 10.1-10.5% of wall clock - the fixed cost of a sync (upload, averaging, the 2 s fetch poll), which no rate removes.
+**The acceptance - the fast group's wait below 10% on the node-a/node-c pool, against the same job with `adapt_rates: false` - is not yet run.**
+**Revisit if** a pipeline group's slowest stage turns out to be a poor proxy for its per-update time, or the sync's fixed cost (not the gap between groups) becomes most of the wait: the fetch poll is the next lever.
+
 ---
 
 ## Spikes that can still invalidate the above

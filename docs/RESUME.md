@@ -37,6 +37,8 @@ Generation at nf4, node-c 0-23 / node-a 23-28, greedy: 42-44 tokens/s, coherent 
 **Later 2026-09-29, Sprints F and G accepted** on node-a (two workers with their own keys, the portal in Chromium), after seven fixes: a device's credit lost after its first job, participation never recorded, `job_state` never published for worker-reported transitions, a failed job's survivor training on, `route` links refused, and in the portal a chip that said Working for any attached machine and six pages that scrolled sideways at 320 px (`reference/INCIDENTS.md`).
 Deployed by the user (7a35c1e), then **accepted across node-a and node-c**: one device id per key on both orchestrators, resume by signature over the LAN, pairing on both machines, a two-group run crediting each device, a cancel stopping both within 7 s. The link probe now says `over wireless` where it said `wired`.
 
+**Later still, Sprint I built (D35)**: a faster group takes more optimizer updates a step so every group reaches the outer-sync barrier together, with every stage's barrier wait reported (`scripts/ops/barrier_idle.py`); verified on node-a with two workers on one card. On the way, a laptop rejoining a running job was found to resume from fresh weights and to label its first upload as outer step 0; fixed (`reference/INCIDENTS.md`). **Deploy is pending** (worker binary, trainer and daemon all changed).
+
 **State at close of 2026-09-29**: everything committed and pushed, no DSCP process on either machine, both GPUs free, the 7B shards and every test artefact removed. Free: node-a 19.9 GB, node-c 30 GB.
 The Qwen2.5-7B corpus (`008780a5...bin`, 8.3 MB) is still in `$DATA/o1-a/datasets/corpora`, and node-c now holds the SmolLM2 FineWeb corpus (`08bfce...bin`, 254 MB) too.
 
@@ -60,14 +62,14 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **A 14B split, only after asking**: it needs about 23 GB on node-c, and the 7B shards are gone. How the 7B ran, which is how any split on these two machines runs:
+1. **Deploy, then Sprint I's acceptance on node-a and node-c.** The user starts node-c's orchestrator (8010) and worker as for Sprint F; node-a's worker from `$DATA/o1-a`. Two runs of the same job, SmolLM2-135M LoRA at seq 1024, `sync_every 20`, `recompute block`, `loss_chunk 128`, 200 steps: `adapt_rates: false`, then true. Then `uv run scripts/ops/barrier_idle.py JOB --orchestrator http://192.168.10.233:8010` for each; acceptance is node-c's wait under 10% with rates on. Record held-out loss beside it (`eval_every`), since node-c then trains on more tokens.
+2. **A 14B split, only after asking**: it needs about 23 GB on node-c, and the 7B shards are gone. How the 7B ran, which is how any split on these two machines runs:
    - Orchestrator on **node-c:8010** (node-a's firewall admits 47600 but not 8010; port 8000 is another project on both machines), from a scratch copy, because `deploy.sh` does not move `pyproject.toml` or `scripts/`: copy `pyproject.toml`, `uv.lock`, `README.md` (hatchling refuses without it), `daemon/`, `worker/trainer.py` and `scripts/ops/orchestrator.py` to `~/demo/repo`, `uv sync --no-dev`, then `uv run --no-dev scripts/ops/orchestrator.py --host 0.0.0.0 --port 8010 --db ~/demo/demo.db`.
    - Workers: node-c `DSCP_HOME=~/.dscp DSCP_NODE_ID=node-c DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_REPO=~/demo/repo DSCP_TIER=1` (its LAN address, not 127.0.0.1); node-a from `$DATA/o1-a` with `DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_GUARD_GPU=0 DSCP_GUARD_TEMP_C=89`. Starting processes on node-c was refused to the agent by the permission classifier on 2026-09-29; the user started those two.
    - Job: `dtype nf4`, `seq_len 512`, `mode lora`, `recompute block`, `loss_chunk 128`, `boundary_codec int8`, `eval_every 10`, the FineWeb spec with `max_documents 2000, holdout 0.1`; node-a needs only the shards its layers are in.
    - node-c's runtime has no `datasets` package: build a corpus on node-a (`daemon.data.prepare.prepare`) and copy the `.bin`; the key is machine-independent.
    - Cancel with `DELETE /api/v1/jobs/{id}`; stop workers with SIGTERM, never `pkill -f` over ssh (it matches its own command line).
-2. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
-3. **Sprint I**: per-group `sync_every` from measured speed. The two-group run on 2026-09-29 measured the gap it closes: 268 ms a step on node-a against 95 on node-c.
+3. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
 
 **In parallel, as soon as a second laptop and a cable are in hand: O11 on hardware** ([`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md), [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md)).
 **[`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) is the procedure**, in three levels: `link_check.py` (any OS, Python only: does the cable carry DSCP's frames intact, and how does it compare with Wi-Fi), then both workers finding the cable, then `cable_compare.py` (the same jobs over the cable and over Wi-Fi).

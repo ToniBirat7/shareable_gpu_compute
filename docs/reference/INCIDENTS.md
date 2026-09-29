@@ -534,6 +534,15 @@ Two workers on node-a with their own keys, an orchestrator restarted under them,
 - **`route` links were refused.** The orchestrator labels a registered address that is not an endpoint `route`, and `/workers/link` rejected that label, so every probe of a worker reached that way was discarded.
 - **The portal:** the chip said Working for any attached machine, a finished 20-step run read "19 / 20", and six pages scrolled sideways at 320 px.
 
+## A laptop that left a running job came back wrong (2026-09-29)
+
+Found reading the sync path for Sprint I, then reproduced on node-a: one worker of a two-group run stopped after outer step 2 and started again.
+- **It resumed from fresh weights.** The orchestrator resumed it at its group's own checkpoint, a shard, and `/resume` serves only a frozen file or the global weights: 409, so the trainer started fresh while reporting the step. The single-group case the O1 fix was written for had the same 409; its test checked the step it was told and never fetched it.
+- **Its first upload was labelled outer step 0**, from the loop index, while the job was at step 2. The orchestrator answered "already closed" and dropped the interval, and the other group waited at the barrier for the next one.
+A rejoining stage now resumes at the last outer boundary from the global weights (or from a frozen checkpoint in a job that has not synced), and labels come from the absolute step. On the fixed code it resumed from step 40's weights and uploaded as step 2.
+
+**And the orchestrator dropped four kinds of trainer event** as unknown - `sync`, `synced`, `sync_failed`, `lease_renewed` - which is the "progress events were not all applied" warning on every run. `synced` now carries each barrier's wait and is counted; the other three are still unhandled.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

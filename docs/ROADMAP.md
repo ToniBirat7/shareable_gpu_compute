@@ -648,6 +648,11 @@ it would.
 
 - [ ] Per-group `sync_every` from measured throughput, so a 4.7x-spread pool stops running at the
       slowest machine's pace.
+      **Built 2026-09-29 as D35**, as updates per step rather than steps per interval, so nothing
+      that counts in steps changes. Rates are set at every outer close from per-update time; every
+      stage reports its barrier wait (`sync_wait_s`, `scripts/ops/barrier_idle.py`). Verified on
+      node-a with two workers on one card. **Acceptance on the node-a/node-c pool, against
+      `adapt_rates: false`, is next** and needs node-c's processes started.
 - [x] **int8 outer sync** (D34, 2026-09-28): `sync_codec: "int8"` sends each sync's upload and
       download as int8 blocks, 0.53 of bf16's bytes, streamed on the orchestrator. The weights
       themselves, not deltas: held-out 6.319 against 6.313 plain, inside the noise floor. Opt-in.

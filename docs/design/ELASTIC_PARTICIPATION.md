@@ -411,6 +411,9 @@ merge is **token-weighted**, which it already effectively is through the FLOPs m
 
 This is the change that reclaims the idle time in §3.3, and it is the smallest of the five.
 
+**Built 2026-09-29 (D35), differently.** Not `sync_every` per group: every recovery path turns an outer step into `o * sync_every`, so a group's steps stay the same and a faster group takes more optimizer updates in each, at a rate set from per-update time at every close.
+The merge stays the plain mean, not token-weighted: a faster group's pseudo-gradient already carries its extra updates.
+
 ### 5.3 Late arrivals are merged with staleness correction
 
 A group that misses its window is not discarded - its pseudo-gradient is applied with HeLoCo-style
