@@ -514,6 +514,15 @@ Found preparing the 7B split on node-a and node-c.
 
 The GPU test skips in the test images (no CUDA, no bitsandbytes). On node-a: a scratch `uv venv --system-site-packages` over the runtime's python, `uv pip install pytest`, then `pytest tests/unit/test_trainer.py -k nf4_stage`.
 
+## A Wi-Fi boundary reported as a cable (2026-09-29)
+
+Found finishing the 7B split: node-a's worker logged `link to node-c 24.4 MB/s over wired`, and the job's boundary said `via: wired, cable: true`, while node-a's route to node-c left through `wlp4s0` with its Ethernet port down.
+A routed candidate was labelled by the **peer's** interface alone, and node-c's virtio NIC (`enp6s18`) passes netdev's "physical" test, so it advertises as wired.
+The same rule would call every wired lab desktop's link to a laptop on Wi-Fi a cable, which is the ordinary lab.
+`wired_routes` (the orchestrator path) already checked this machine's end; `netif::dial_list` and the link probe did not.
+Both now label a routed path by the worse of its two ends (`netif::path_kind`, over the kernel's egress interface); on node-a the path to node-c now reads `wireless`.
+Every boundary recorded as `cable: true` before this, other than O11's real cable and `netns_pair.py`'s link-local one, is suspect: the Qwen3-4B split of 2026-09-28 crossed Wi-Fi.
+
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is
 never installed in the test image, so the whole ML path has zero automated coverage;

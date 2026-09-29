@@ -1,4 +1,4 @@
-# Where we stopped: 2026-09-28
+# Where we stopped: 2026-09-29
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -29,10 +29,15 @@ A first version from another agent applied the delta on arrival and was rewritte
 **And D34, int8 outer syncs:** `sync_codec: "int8"` halves both directions of every outer sync (143 MB against 269 MB at 135M); the weights, not deltas, measured inside the noise floor (6.319 against 6.313).
 **And the first two-machine split on node-a and node-c** (orchestrator on node-c:8010, because node-a's firewall admits 47600 but not 8010): Qwen3-4B QLoRA at nf4 with int8 boundaries, node-c layers 0-26 and node-a 26-36 plus the head, 30 steps at 5.0 s/step over the LAN with no restarts; and generation of the same model at bf16, which node-a cannot hold alone, split 0-29 / 29-36 at 35-36 tokens/s with coherent text. Setting it up found the planner refusing a 14B the pool could hold (`reference/INCIDENTS.md`), fixed.
 **And Sprint H accepted:** one group stopped for two outer steps, merged at `s = 2`, held-out 6.303 against 6.313 with nobody late. Setting it up found that a group that fell behind stayed behind in its labels, fixed in the same change.
-**Deploy is pending the user**: node-a and node-c run 7f95c75; 303d4cb (streaming nf4 stages, RoPE buffers) changed the trainer. `./scripts/ops/deploy.sh node-a node-c` updates both, and the 7B run below needs it on node-c.
+**2026-09-29, the 7B split, both ways** (303d4cb deployed on node-a and node-c): Qwen2.5-7B QLoRA at nf4 with int8 boundaries, node-c layers 0-20 and node-a 20-28 plus the head, 40 steps at 1.95 s/step over Wi-Fi, 4.2 and 2.6 GB of VRAM, node-a holding only shards 3-4.
+Held-out loss stayed flat (2.298 to 2.314): 40 steps of FineWeb teach a model pretrained on such text nothing measurable, so the run proves the split, not learning.
+Generation at nf4, node-c 0-23 / node-a 23-28, greedy: 42-44 tokens/s, coherent text, 4.0 and 1.9 GB of VRAM against the planner's 9.4 and 4.8 GB.
+**It also found that a Wi-Fi boundary was reported as a cable** (`reference/INCIDENTS.md`); fixed in the worker, which is Rust, so **deploy again**: `./scripts/ops/deploy.sh node-a node-c`.
 
-**State at close of 2026-09-28**: everything committed and pushed (last code commit 303d4cb), no DSCP process on either machine, both GPUs free, run scratch and the debug tree removed.
-Kept on purpose for the 7B run: Qwen2.5-7B on node-c (`~/.dscp/models/Qwen2.5-7B`, all four shards, 15 GB) and on node-a (`$DATA/dscp/models/Qwen2.5-7B`, shards 3-4 only, 7 GB: layers 14-27 and the head), and its FineWeb corpus (`008780a52dccc34748253396b4c4ed28.bin`, 8.7 MB, 4239 windows at 513) in both machines' `datasets/corpora`. Free: node-a 12 GB, node-c 16 GB.
+**State at close of 2026-09-29**: everything committed and pushed, no DSCP process on either machine, both GPUs free.
+**Cleanup is left to the user** (the permission classifier refused the deletes): the Qwen2.5-7B shards (node-a `$DATA/dscp/models/Qwen2.5-7B`, 7 GB; node-c `~/.dscp/models/Qwen2.5-7B`, 15 GB), job `14a8ece347fb`'s adapters in `$DATA/o1-a/adapters` and node-c's `~/.dscp/adapters`, node-c's scratch orchestrator `~/demo` (366 MB), and node-a's `$DATA/dscp/tmp/demo`.
+Keep the 7B shards only if 14B is not next and a 7B run is.
+
 **`dist/dscp-cable-kit.tar.gz` is stale** (the trainer and `daemon/` changed since D32): run `./scripts/ops/cable_kit.sh` again before handing it to the second laptop.
 
 ## Done, and how each was accepted
@@ -53,14 +58,13 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`), so the installed pool runs today's last change.
-2. **Finish the 7B split** (was running when the session stopped; no step measured yet). Proven at 4B; 303d4cb made nf4 stream, so node-a needs only its shards. Procedure:
-   - Orchestrator on **node-c:8010** (node-a's firewall admits 47600 but not 8010; port 8000 is another project on both machines): after the deploy, `cd ~/.dscp/repo && ~/.local/bin/uv run scripts/ops/orchestrator.py --host 0.0.0.0 --port 8010 --db ~/demo.db`, or a scratch copy of the repo if the installed one lacks `pyproject.toml`.
-   - Workers: node-c `DSCP_HOME=~/.dscp DSCP_NODE_ID=node-c DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_TIER=1` (its LAN address, not 127.0.0.1); node-a from `$DATA/o1-a` with `DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_GUARD_GPU=0 DSCP_GUARD_TEMP_C=89`.
-   - Job: `Qwen2.5-7B`, `dtype nf4`, `seq_len 512`, `steps 40`, `mode lora`, `recompute block`, `loss_chunk 128`, `boundary_codec int8`, `eval_every 10`, the FineWeb spec with `max_documents 2000, holdout 0.1`. Planned node-c 0-25 / node-a 25-28 (or 0-20 / 20-28 on other free-VRAM readings; both are covered by the shards).
-   - node-c's runtime has no `datasets` package, so it cannot build a corpus from Hugging Face; the one above is already cached there. A new dataset spec means building on node-a (`daemon.data.prepare.prepare`) and copying the `.bin`: the key is machine-independent.
-   - Then generation at nf4 (plans node-c 0-23 / node-a 23-28; bf16 does not fit the pool). Cancel with `DELETE /api/v1/jobs/{id}`; stop workers with SIGTERM, never `pkill -f` over ssh (it matches its own command line).
-   - 14B after that needs about 23 GB more on node-c: ask first.
+1. **Deploy** (`./scripts/ops/deploy.sh node-a node-c`): the link-label fix is in the worker binary.
+2. **A 14B split, only after asking**: it needs about 23 GB more on node-c. How the 7B ran, which is how any split on these two machines runs:
+   - Orchestrator on **node-c:8010** (node-a's firewall admits 47600 but not 8010; port 8000 is another project on both machines), from a scratch copy, because `deploy.sh` does not move `pyproject.toml` or `scripts/`: copy `pyproject.toml`, `uv.lock`, `README.md` (hatchling refuses without it), `daemon/`, `worker/trainer.py` and `scripts/ops/orchestrator.py` to `~/demo/repo`, `uv sync --no-dev`, then `uv run --no-dev scripts/ops/orchestrator.py --host 0.0.0.0 --port 8010 --db ~/demo/demo.db`.
+   - Workers: node-c `DSCP_HOME=~/.dscp DSCP_NODE_ID=node-c DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_REPO=~/demo/repo DSCP_TIER=1` (its LAN address, not 127.0.0.1); node-a from `$DATA/o1-a` with `DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_GUARD_GPU=0 DSCP_GUARD_TEMP_C=89`. Starting processes on node-c was refused to the agent by the permission classifier on 2026-09-29; the user started those two.
+   - Job: `dtype nf4`, `seq_len 512`, `mode lora`, `recompute block`, `loss_chunk 128`, `boundary_codec int8`, `eval_every 10`, the FineWeb spec with `max_documents 2000, holdout 0.1`; node-a needs only the shards its layers are in.
+   - node-c's runtime has no `datasets` package: build a corpus on node-a (`daemon.data.prepare.prepare`) and copy the `.bin`; the key is machine-independent.
+   - Cancel with `DELETE /api/v1/jobs/{id}`; stop workers with SIGTERM, never `pkill -f` over ssh (it matches its own command line).
 3. **Accept Sprints F and G on hardware**, and walk the portal with a keyboard in a real browser.
 4. **O5's three perturbations** - reboot, dock change, driver update on node-a - which need someone at the machine.
 5. **Sprint I**: per-group `sync_every` from measured speed.
@@ -89,6 +93,7 @@ It is opt-in until O14 (a LoRA A/B, then a timed two-laptop Wi-Fi run). Same day
 Measured and unfixed, and worth doing whenever they block something:
 
 - **The planner over-estimates a full-weight stage by about 60%**, so at 360M batch 3 plans two groups and batch 4 plans one pipeline, and nothing says why.
+- **The planner over-estimates an nf4 `generate` stage by about 2.4x** (Qwen2.5-7B: 9.4 and 4.8 GB planned, 4.0 and 1.9 GB used), so a model the pool could serve may be refused. Not investigated.
 - **The orchestrator answers nothing else for the length of an outer step**, now 9.2 s at 362M and two groups (was 108 s before D29), and every trainer waits for it.
   What is left is reading float32 shards off disk.
 
