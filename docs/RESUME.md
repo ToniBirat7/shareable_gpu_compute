@@ -94,7 +94,7 @@ It is opt-in until O14 (a LoRA A/B, then a timed two-laptop Wi-Fi run). Same day
 
 Measured and unfixed, and worth doing whenever they block something:
 
-- **The planner over-estimates a full-weight stage by about 60%**, so at 360M batch 3 plans two groups and batch 4 plans one pipeline, and nothing says why.
+- **The planner over-estimates a full-weight stage by 13-22%**, re-measured 2026-09-29 (SmolLM2-360M, seq 1024, batch 1: 4.82 GB planned against 3.95 GB peak allocated without recompute, 3.67 against 3.26 with `block`). It was 60% on 2026-09-04, before the weight stopped being counted twice. What is left is summing stored activations and full gradients, which peak at opposite ends of the backward pass; charging only the larger would under-estimate `block` by 11%, so the sum stays until a better model of the overlap is measured.
 - **The orchestrator answers nothing else for the length of an outer step**, now 9.2 s at 362M and two groups (was 108 s before D29), and every trainer waits for it.
   What is left is reading float32 shards off disk.
 

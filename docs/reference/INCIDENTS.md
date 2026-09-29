@@ -180,8 +180,8 @@ weights in memory, which is one model.
 
 ## Measured, unfixed (2026-09-04)
 
-- **The planner over-estimates a full-weight stage by 60%**: `needs 5.14 GB but only 5.09 GB is
-  usable` against a measured 3.222 GB. It misses by 50 MB and plans a 2-stage pipeline, which has
+- **The planner over-estimates a full-weight stage by 60%** (13-22% when re-measured on 2026-09-29;
+  see `RESUME.md`): `needs 5.14 GB but only 5.09 GB is usable` against a measured 3.222 GB. It misses by 50 MB and plans a 2-stage pipeline, which has
   one group and therefore no DiLoCo. At 360M on this pool **batch 3 plans G=2 x P=1, batch 4 does
   not**, and nothing says why.
 - A plan deeper than `p_min` blames "pinning 0 layers to the submitter" even when nothing is
