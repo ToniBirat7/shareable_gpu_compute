@@ -209,25 +209,35 @@ pub struct Measured {
 }
 
 /// One dialable form of a candidate: the socket address, and the label and
-/// zone-free address to report.
-fn expand(c: &netif::Candidate, zones: &[(u32, String)]) -> Vec<(SocketAddr, String)> {
+/// zone-free address to report. A routed path is labelled by both ends
+/// (`netif::path_kind`).
+fn expand(
+    c: &netif::Candidate,
+    zones: &[(u32, String)],
+    egress: &impl Fn(IpAddr) -> Option<netif::Kind>,
+) -> Vec<(SocketAddr, String)> {
     let Ok(ip) = c.addr.parse::<IpAddr>() else { return vec![] };
-    let kind = if c.kind.is_empty() { "other".to_string() } else { c.kind.clone() };
     match ip {
         IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80 => zones
             .iter()
             .map(|(idx, _)| (SocketAddr::V6(SocketAddrV6::new(v6, c.port, 0, *idx)), "wired".to_string()))
             .collect(),
-        _ => vec![(SocketAddr::new(ip, c.port), kind)],
+        _ => vec![(SocketAddr::new(ip, c.port), netif::path_kind(&c.kind, egress(ip)))],
     }
 }
 
 /// Time one peer's first working path. `None` when nothing answered as that
 /// peer - which is a finding too, but not one this reports: absence of a
-/// measurement already means "unknown" everywhere in the scheduler.
-pub fn measure(me: &str, t: &Target, zones: &[(u32, String)]) -> Option<Measured> {
+/// measurement already means "unknown" everywhere in the scheduler. `egress`
+/// is `netif::egress_kind` outside the tests.
+pub fn measure(
+    me: &str,
+    t: &Target,
+    zones: &[(u32, String)],
+    egress: impl Fn(IpAddr) -> Option<netif::Kind>,
+) -> Option<Measured> {
     for c in &t.candidates {
-        for (addr, kind) in expand(c, zones) {
+        for (addr, kind) in expand(c, zones, &egress) {
             let quick = kind == "wired" || c.link_local;
             let timeout = Duration::from_millis(if quick { 1500 } else { 3000 });
             let Ok(mut s) = TcpStream::connect_timeout(&addr, timeout) else { continue };
@@ -319,7 +329,7 @@ mod tests {
                 netif::Candidate { addr: "127.0.0.1".into(), port, kind: "wireless".into(), link_local: false },
             ],
         };
-        let m = measure("dialler", &t, &[]).expect("the second candidate answers");
+        let m = measure("dialler", &t, &[], |_| None).expect("the second candidate answers");
         assert_eq!(m.via_kind, "wireless");
         assert!(m.mb_s > 40.0, "loopback should be fast, got {}", m.mb_s);
     }
@@ -337,6 +347,6 @@ mod tests {
                 addr: "127.0.0.1".into(), port, kind: "wired".into(), link_local: false,
             }],
         };
-        assert_eq!(measure("dialler", &t, &[]), None);
+        assert_eq!(measure("dialler", &t, &[], |_| None), None);
     }
 }

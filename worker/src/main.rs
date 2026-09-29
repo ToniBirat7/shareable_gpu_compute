@@ -1600,9 +1600,10 @@ fn probe_round(base: &str, node_id: &str, tier: u8) {
     if targets.is_empty() {
         return;
     }
-    let zones = netif::zones_from(&netif::locals());
+    let locals = netif::locals();
+    let zones = netif::zones_from(&locals);
     for t in &targets {
-        match probe::measure(node_id, t, &zones) {
+        match probe::measure(node_id, t, &zones, |ip| netif::egress_kind(ip, &locals)) {
             Some(m) => {
                 println!(
                     "  link to {:<12} {:>8.1} MB/s over {} ({})",
@@ -2418,8 +2419,10 @@ fn add_link(cmd: &mut Command, side: &str, link: Option<&client::Link>) -> Resul
             // Every candidate, cable first, with this machine's zones on the
             // link-local ones. Falls back to the single address when there are
             // no candidates (an older orchestrator) or none dialable from here.
-            let zones = netif::zones_from(&netif::locals());
-            let list = netif::dial_list(&link.candidates, &zones).unwrap_or_else(|| addr.clone());
+            let locals = netif::locals();
+            let zones = netif::zones_from(&locals);
+            let list = netif::dial_list(&link.candidates, &zones, |ip| netif::egress_kind(ip, &locals))
+                .unwrap_or_else(|| addr.clone());
             println!("  {side} candidates : {list}");
             cmd.arg(format!("--{side}-dial")).arg(list);
         }

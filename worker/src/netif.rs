@@ -21,7 +21,7 @@
 //! Thunderbolt bridge the OS labels oddly), `DSCP_SKIP_IFACES` (an interface
 //! that must never carry the data plane), and nothing else.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 use serde::{Deserialize, Serialize};
 
@@ -235,15 +235,56 @@ pub fn zones_from(locals: &[Local]) -> Vec<(u32, String)> {
         .collect()
 }
 
+/// The kind of the local interface the kernel would send to `ip` through. A UDP
+/// connect, which sends nothing. `None` when there is no route, or the route
+/// leaves through an address this list does not hold.
+pub fn egress_kind(ip: IpAddr, locals: &[Local]) -> Option<Kind> {
+    let bind: SocketAddr = if ip.is_ipv4() {
+        (Ipv4Addr::UNSPECIFIED, 0).into()
+    } else {
+        (Ipv6Addr::UNSPECIFIED, 0).into()
+    };
+    let s = UdpSocket::bind(bind).ok()?;
+    s.connect((ip, 9)).ok()?;
+    let here = s.local_addr().ok()?.ip();
+    locals.iter().find(|l| l.addrs.contains(&here)).map(|l| l.kind)
+}
+
+/// What a routed path is, from both ends: the peer's interface, as it
+/// advertised it, and the one this machine's route to it leaves through. The
+/// worse of the two, in `daemon/net/endpoints.py`'s order - a wired peer
+/// reached from Wi-Fi is Wi-Fi. Labelling by the peer alone reported a lab
+/// desktop on the switch talking to a laptop on the air, and node-c's VM NIC
+/// talking to node-a's radio, as `cable: true`.
+pub fn path_kind(remote: &str, local: Option<Kind>) -> String {
+    fn rank(kind: &str) -> u8 {
+        match kind {
+            "wired" => 0,
+            "wireless" => 2,
+            "tunnel" => 3,
+            _ => 1,
+        }
+    }
+    let remote = if remote.is_empty() { "other" } else { remote };
+    match local {
+        Some(k) if k != Kind::Skip && rank(k.label()) > rank(remote) => k.label().to_string(),
+        _ => remote.to_string(),
+    }
+}
+
 /// The trainer's `--*-dial` value: every candidate, in order, as
 /// `label=host:port`, with link-local IPv6 expanded into one entry per local
 /// wired zone. Returns `None` when nothing is dialable from here, so the caller
-/// falls back to the orchestrator's legacy `dial` string.
-pub fn dial_list(candidates: &[Candidate], zones: &[(u32, String)]) -> Option<String> {
+/// falls back to the orchestrator's legacy `dial` string. `egress` is
+/// `egress_kind` outside the tests.
+pub fn dial_list(
+    candidates: &[Candidate],
+    zones: &[(u32, String)],
+    egress: impl Fn(IpAddr) -> Option<Kind>,
+) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for c in candidates {
         let Ok(ip) = c.addr.parse::<IpAddr>() else { continue };
-        let kind = if c.kind.is_empty() { "other" } else { c.kind.as_str() };
         match ip {
             IpAddr::V6(_) if is_link_local(&ip) => {
                 // Every wired zone, because only the handshake can say which
@@ -252,8 +293,8 @@ pub fn dial_list(candidates: &[Candidate], zones: &[(u32, String)]) -> Option<St
                     parts.push(format!("wired:{}=[{}%{}]:{}", sanitise(name), c.addr, index, c.port));
                 }
             }
-            IpAddr::V6(_) => parts.push(format!("{kind}=[{}]:{}", c.addr, c.port)),
-            IpAddr::V4(_) => parts.push(format!("{kind}={}:{}", c.addr, c.port)),
+            IpAddr::V6(_) => parts.push(format!("{}=[{}]:{}", path_kind(&c.kind, egress(ip)), c.addr, c.port)),
+            IpAddr::V4(_) => parts.push(format!("{}={}:{}", path_kind(&c.kind, egress(ip)), c.addr, c.port)),
         }
     }
     if parts.is_empty() {
@@ -310,8 +351,9 @@ mod tests {
 
     #[test]
     fn a_vm_nic_is_kept_because_it_is_the_only_way_in() {
-        // node-c: a passed-through GPU in a VM whose virtio NIC fails every
-        // "physical" test. Dropping it would drop the machine.
+        // A VM NIC that fails every "physical" test. Dropping it would drop the
+        // machine. (node-c's virtio `enp6s18` passes netdev's test and reads as
+        // wired; `path_kind` is what keeps a Wi-Fi peer's label honest.)
         assert_eq!(classify("ens18", false, false, true, false, false, true), Kind::Other);
     }
 
@@ -344,7 +386,7 @@ mod tests {
             Candidate { addr: "192.168.1.9".into(), port: 47600, kind: "wireless".into(), link_local: false },
         ];
         assert_eq!(
-            dial_list(&cands, &zones).unwrap(),
+            dial_list(&cands, &zones, |_| None).unwrap(),
             "wired:enp3s0=[fe80::b%7]:47600,wireless=192.168.1.9:47600"
         );
     }
@@ -352,7 +394,32 @@ mod tests {
     #[test]
     fn with_no_cable_here_a_link_local_peer_is_simply_not_a_candidate() {
         let cands = vec![Candidate { addr: "fe80::b".into(), port: 1, kind: "wired".into(), link_local: true }];
-        assert_eq!(dial_list(&cands, &[]), None);
+        assert_eq!(dial_list(&cands, &[], |_| None), None);
+    }
+
+    #[test]
+    fn a_wired_peer_reached_from_wifi_is_wifi() {
+        // node-c's VM NIC advertises as wired; node-a reaches it over its radio.
+        // That boundary was reported as a cable (2026-09-29).
+        let cands = vec![Candidate { addr: "192.168.10.233".into(), port: 47600, kind: "wired".into(), link_local: false }];
+        assert_eq!(
+            dial_list(&cands, &[], |_| Some(Kind::Wireless)).unwrap(),
+            "wireless=192.168.10.233:47600"
+        );
+        assert_eq!(dial_list(&cands, &[], |_| Some(Kind::Wired)).unwrap(), "wired=192.168.10.233:47600");
+    }
+
+    #[test]
+    fn a_path_is_the_worse_of_its_two_ends() {
+        assert_eq!(path_kind("wired", Some(Kind::Wired)), "wired");
+        assert_eq!(path_kind("wired", Some(Kind::Wireless)), "wireless");
+        assert_eq!(path_kind("wireless", Some(Kind::Wired)), "wireless");
+        assert_eq!(path_kind("wired", Some(Kind::Tunnel)), "tunnel");
+        assert_eq!(path_kind("wired", Some(Kind::Other)), "other");
+        // Unknown here (no route, or loopback): the peer's word is all there is.
+        assert_eq!(path_kind("wired", None), "wired");
+        assert_eq!(path_kind("wired", Some(Kind::Skip)), "wired");
+        assert_eq!(path_kind("", None), "other");
     }
 
     #[test]

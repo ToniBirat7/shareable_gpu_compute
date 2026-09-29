@@ -580,11 +580,6 @@ fn bulk_client(sa: SocketAddr, timeout: Duration) -> Option<reqwest::blocking::C
 /// routing lookup, which is a UDP connect and sends nothing.
 fn wired_routes(addrs: &[String], port: u16, locals: &[netif::Local]) -> Vec<SocketAddr> {
     let own: Vec<IpAddr> = locals.iter().flat_map(|l| l.addrs.clone()).collect();
-    let wired: Vec<IpAddr> = locals
-        .iter()
-        .filter(|l| l.usable && l.kind == netif::Kind::Wired)
-        .flat_map(|l| l.addrs.clone())
-        .collect();
     let zones = netif::zones_from(locals);
     let mut out = Vec::new();
     for a in addrs {
@@ -599,17 +594,8 @@ fn wired_routes(addrs: &[String], port: u16, locals: &[netif::Local]) -> Vec<Soc
                 }
             }
             _ => {
-                let bind: SocketAddr = if ip.is_ipv4() {
-                    "0.0.0.0:0".parse().unwrap()
-                } else {
-                    "[::]:0".parse().unwrap()
-                };
-                let via = UdpSocket::bind(bind)
-                    .and_then(|s| s.connect((ip, port)).and_then(|_| s.local_addr()));
-                if let Ok(local) = via {
-                    if wired.contains(&local.ip()) {
-                        out.push(SocketAddr::new(ip, port));
-                    }
+                if netif::egress_kind(ip, locals) == Some(netif::Kind::Wired) {
+                    out.push(SocketAddr::new(ip, port));
                 }
             }
         }
