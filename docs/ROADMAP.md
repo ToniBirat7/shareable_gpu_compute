@@ -541,8 +541,13 @@ resume across a worker restart and an orchestrator restart, a pairing code minte
 credit and participation attributed to each device. It found four defects, all fixed
 (`reference/INCIDENTS.md`): sessions after a device's first job bound to no device, `session_jobs`
 never written, `job_state` missing for every transition a worker reports, and a failed job's other
-stages training on. Not covered: resuming from a different subnet and across a reboot (O5 needs
-someone at the machine), and a second machine, since starting processes on node-c was refused to the agent.
+stages training on. **Then across node-a and node-c** the same day, against the orchestrator on
+node-c: node-a enrolled there under the device id it had locally (derived from the key, so two
+orchestrators agree), resumed by signature after a restart, both machines paired (node-c's from a
+browser on node-a, by keyboard), a two-group run earned each device 0.0522 verified credits with
+both listed as participants, `job_state` said running then done, and a cancel stopped both
+machines' trainers within 7 s. Not covered: resuming from a different subnet and across a reboot
+(O5 needs someone at the machine).
 
 One limit is worth naming: the device-to-session
 binding stops the naive claim and nothing stronger, because anyone holding the enrolment secret can
