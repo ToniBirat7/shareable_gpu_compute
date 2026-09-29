@@ -1,0 +1,94 @@
+"""Tests for the week-long pilot's two scripts (`docs/design/PILOT.md`).
+
+`backup_db.py` is the only copy of the week's record if the orchestrator's
+host loses its disk, so what matters is that a copy taken while the database
+is in WAL mode holds the transactions still in the log, and that pruning keeps
+the newest. `pilot_snapshot.py` is judged against PILOT.md's table, so what
+matters is that its summary reads the fields that table names.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / "ops" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def backup_db():
+    return _load("backup_db")
+
+
+@pytest.fixture(scope="module")
+def snapshot():
+    return _load("pilot_snapshot")
+
+
+def test_a_backup_holds_what_is_still_in_the_write_ahead_log(backup_db, tmp_path):
+    """The reason it is not `cp`: with the writer still open, the last commit
+    lives in the `-wal` file and the main file does not have it yet."""
+    db = tmp_path / "orchestrator.db"
+    live = sqlite3.connect(db)
+    live.execute("PRAGMA journal_mode=WAL")
+    live.execute("PRAGMA wal_autocheckpoint=0")
+    live.execute("CREATE TABLE jobs (job_id TEXT PRIMARY KEY)")
+    live.execute("INSERT INTO jobs VALUES ('monday')")
+    live.commit()
+    assert (tmp_path / "orchestrator.db-wal").stat().st_size > 0
+
+    out = backup_db.backup(db, tmp_path / "backups", keep=7)
+    live.close()
+
+    copy = sqlite3.connect(out)
+    assert copy.execute("SELECT job_id FROM jobs").fetchall() == [("monday",)]
+    copy.close()
+
+
+def test_only_the_newest_copies_are_kept(backup_db, tmp_path):
+    db = tmp_path / "orchestrator.db"
+    sqlite3.connect(db).close()
+    dest = tmp_path / "backups"
+    dest.mkdir()
+    for day in ("20260101T000000Z", "20260102T000000Z", "20260103T000000Z"):
+        (dest / f"orchestrator-{day}.db").write_bytes(b"")
+    (dest / "unrelated.db").write_bytes(b"")
+
+    newest = backup_db.backup(db, dest, keep=2)
+
+    kept = sorted(p.name for p in dest.glob("orchestrator-*.db"))
+    assert kept == ["orchestrator-20260103T000000Z.db", newest.name]
+    assert (dest / "unrelated.db").exists(), "only its own copies are pruned"
+
+
+def test_the_summary_reads_what_the_pilot_is_judged_on(snapshot):
+    job = {
+        "state": "hibernating", "reason": "the pool emptied", "restarts": 0,
+        "sync": {"rates": {"0": 3.3, "1": 1.0}},
+        "progress": {
+            "stages": [{"group": 0, "step": 540}, {"group": 1, "step": 538}],
+            "eval_losses": {
+                "0": {"points": [{"step": 499, "loss": 3.1}, {"step": 539, "loss": 3.0}]},
+                "1": {"points": []},
+            },
+        },
+    }
+    assert snapshot.summarise(job) == {
+        "state": "hibernating", "reason": "the pool emptied", "restarts": 0,
+        "step": 540, "groups": [0, 1], "rates": {"0": 3.3, "1": 1.0},
+        "held_out": {"0": 3.0, "1": None},
+    }
+    # A job that has not started yet is a summary, not an exception.
+    assert snapshot.summarise({"state": "queued"})["step"] == -1
