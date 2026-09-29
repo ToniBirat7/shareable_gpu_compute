@@ -363,6 +363,12 @@ class Job:
     # D35: optimizer updates per step, by group, set at each outer close from
     # measured speed. Absent means 1, which is what every group starts at.
     group_rates: dict[int, float] = field(default_factory=dict)
+    # D35: when each stage's upload for the open outer step arrived, and when
+    # the last step closed. Between them is each group's whole interval, fixed
+    # costs included, which is what its rate has to level. Not persisted: after
+    # a restart the first close falls back to per-update time alone.
+    sync_arrived: dict[str, float] = field(default_factory=dict)
+    sync_released_at: float | None = None
     # D33/O4: groups whose next sync download must say `x-dscp-reseed`, so the
     # trainer drops Adam's moments. Not persisted: a restart re-plans anyway.
     reseeded_groups: set[int] = field(default_factory=set)
@@ -1797,18 +1803,23 @@ class JobQueue:
         return new_leases
 
     @guarded
-    def _retune_rates(self, job: Job, groups: list[int]) -> None:
+    def _retune_rates(self, job: Job, groups: list[int], now: float) -> None:
         """Set each group's updates per step so they reach the next barrier together (D35).
 
-        From per-update time, which does not depend on the rate a group was
-        already running at, so the answer is the same whatever the last one
-        was and nothing oscillates. A pipeline group is as fast as its slowest
-        stage. Only the groups that made this step: one that missed it is not
-        a measurement of the interval everybody else ran.
+        From per-update time and each group's fixed cost an interval, neither
+        of which depends on the rate a group was already running at, so the
+        answer is the same whatever the last one was and nothing oscillates. A
+        pipeline group is as fast as its slowest stage, and arrives when its
+        last stage has uploaded. Only the groups that made this step: one that
+        missed it is not a measurement of the interval everybody else ran.
         """
+        released, arrived = job.sync_released_at, dict(job.sync_arrived)
+        job.sync_released_at, job.sync_arrived = now, {}
         if not job.adapt_rates:
             return
+        by_group = self.groups(job)
         per_update: dict[int, float] = {}
+        span: dict[int, float] = {}
         for gid in groups:
             timed = [
                 sorted(sp.update_ms)[len(sp.update_ms) // 2]
@@ -1817,16 +1828,20 @@ class JobQueue:
             ]
             if timed:
                 per_update[gid] = max(timed)
+            nodes = by_group.get(gid) or []
+            if released is not None and nodes and all(n in arrived for n in nodes):
+                span[gid] = max(arrived[n] for n in nodes) - released
         if len(per_update) < 2:
             return
-        slowest = max(per_update.values())
         was = dict(job.group_rates)
-        for gid, ms in per_update.items():
-            job.group_rates[gid] = rates.rate_for(slowest, ms)
+        job.group_rates.update(
+            rates.rates_to_arrive_together(job.sync_every, per_update, span, was)
+        )
         if job.group_rates != was:
             log.info(
                 "group rates retuned", job_id=job.job_id,
                 per_update_ms={g: round(v, 1) for g, v in per_update.items()},
+                interval_s={g: round(v, 2) for g, v in span.items()},
                 rates={g: job.group_rates[g] for g in per_update},
             )
 
@@ -3083,6 +3098,8 @@ class JobQueue:
             job.job_id, node_id, blob, tensors=0, rank=0, alpha=0, targets="",
             at=now, step=outer_step, kind="sync", path=path, size=size,
         )
+        if outer_step == current:
+            job.sync_arrived[node_id] = now
         return None
 
     # ── Late groups (D33) ──
@@ -3495,7 +3512,7 @@ class JobQueue:
             self.release_lease(job, gid)
 
         # D35. Before the leases, which are sized by it.
-        self._retune_rates(job, sorted(complete))
+        self._retune_rates(job, sorted(complete), time.time() if now is None else now)
 
         # Renew leases for groups that completed this interval (D25).
         # Any positions returned to free above are re-issued to completed groups first before cursor moves.

@@ -305,8 +305,10 @@ class SubmitBody(BaseModel):
     # What a training boundary sends (D32). `int8` is half the bytes of bf16 and
     # a quarter of float32 for an activation and its gradient; measured on this
     # project's models before it was offered. Inference ignores it: a generated
-    # answer is exact, which is what makes it checkable.
-    boundary_codec: Literal["none", "int8"] = "none"
+    # answer is exact, which is what makes it checkable. The default since O14
+    # timed it over Wi-Fi on node-a and node-c: 38.6% less time a step, and
+    # held-out loss inside the noise floor. `none` is the control arm.
+    boundary_codec: Literal["none", "int8"] = "int8"
     # O4. Whether a stage keeps Adam's moments across an ordinary outer sync
     # (D33's default) or drops them every time, as it did before. Re-seeding
     # drops them either way. A knob because O4 cannot run against a constant.

@@ -549,15 +549,18 @@ A rejoining stage now resumes at the last outer boundary from the global weights
 - **A `generate` stage was charged for a backward pass.** Activations for every layer and fp32 logits for the loss, neither of which inference keeps: the Qwen2.5-7B nf4 split planned 9.44 and 4.77 GB and used 4.04 and 1.91. It is now one layer's transient activations and compute-precision logits (`logit_inference_bytes_per_token`); for the split that ran, 3.92 and 1.96.
 - **A stored profile kept only its weight coefficient.** Activation and logit coefficients came back as zero, so every recovery or admission after an orchestrator restart planned stages as though they stored nothing - the direction that admits a plan and runs out of memory. All of them are stored now.
 
-## Sprint I accepted across node-a and node-c (2026-09-29)
+## Sprint I on node-a and node-c: better, and not accepted (2026-09-29)
 
-Accepted on real hardware (SmolLM2-135M LoRA at seq 1024, `sync_every 20`, 200 steps):
+Run on real hardware (SmolLM2-135M LoRA at seq 1024, `sync_every 20`, `eval_every 20`, 200 steps):
 - **With `adapt_rates: false` (control arm):** node-c (RTX 5070, 94.3 ms/update) waited 64.3 s (74.9% of wall clock) at sync barriers for node-a (RTX 3060 Laptop, 279 ms/update); node-a waited 10.8 s (12.6%). Held-out loss: 2.5669 (node-c), 2.5681 (node-a).
 - **With `adapt_rates: true`:** orchestrator measured per-update times and set node-c's rate to 2.96. node-c took 348 extra micro-updates (2.93 updates/step).
 Compute time between groups matched to within 65 ms, and stages arrived at outer syncs within 0.8-1.0 s of each other.
 node-c barrier idle time fell by 41 seconds (from 64.3 s down to 23.3 s, 29.3%).
-The remaining 29% wait is the fixed physical Wi-Fi transfer cost of 4.9 MB sync shards and supervisor polling, which accounted for 14.5% even on the slowest machine.
-Held-out loss was identical within the noise floor (2.5675 vs 2.5671).
+**First recorded as accepted; it was not.** The criterion was under 10%.
+node-a's 14.5% is the sync's own transfer, which `waited_s` includes and every group pays, but node-c's wait beyond it was still 12.5 s (15.7%): not transfer, imbalance.
+Its causes: the first interval runs at rate 1 (about 3.7 s), and node-a's interval held about a second a close that per-update time never saw - its upload crossing Wi-Fi to the orchestrator on node-c's host, and its held-out eval at every close at a third of node-c's speed.
+**Fixed:** the orchestrator now stamps when each close happens and when each group's next upload lands, takes each group's fixed cost from that span, and sets rates so the predicted arrivals meet (D35). The acceptance is to be re-run.
+Held-out loss was inside the noise floor (2.5675 vs 2.5671).
 
 ## O14 answered: int8 pipeline boundaries over Wi-Fi (2026-09-29)
 
@@ -565,7 +568,7 @@ Timed two-machine Wi-Fi benchmark on real hardware (pre-training SmolLM2-135M at
 - **`boundary_codec: "none"` (bf16):** 34.94 s wall across 30 steps (1.1647 s/step), 568.2 MB moved between stages.
 - **`boundary_codec: "int8"`:** 21.45 s wall across 30 steps (0.7150 s/step), 302.8 MB moved between stages.
 Step time fell by **38.6%** (1.63x speedup), beating the one-third requirement; wire bytes moved halved (47% reduction).
-Together with the LoRA quality validation on 2026-09-28 (2.3788 vs 2.3787 control on SmolLM2-1.7B), O14 is fully answered and `boundary_codec: "int8"` becomes the default.
+Together with the LoRA quality validation on 2026-09-28 (2.3788 vs 2.3787 control on SmolLM2-1.7B), O14 is fully answered and `boundary_codec: "int8"` is the API's default.
 
 ## Known-stale in `daemon/` (documented, not fixed)
 `POST /shard` has zero callers - pipeline parallelism is specified, not wired. The `gpu` extra is

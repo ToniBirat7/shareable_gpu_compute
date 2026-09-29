@@ -34,12 +34,50 @@ def test_a_rate_is_clamped_between_one_and_the_cap():
     assert rates.updates_in_interval(10, 50.0) == int(10 * rates.RATE_CAP)
 
 
-def test_the_rate_brings_a_faster_group_level_with_the_slowest():
+def test_with_no_interval_measured_the_rate_is_per_update_time_alone():
     # node-a against node-c, measured 2026-09-29.
-    assert rates.rate_for(268.0, 95.0) == 2.82
-    assert rates.rate_for(95.0, 268.0) == 1.0, "the slowest group never slows down"
-    assert rates.rate_for(268.0, 268.0) == 1.0
-    assert rates.rate_for(268.0, 0.0) == 1.0, "an unmeasured group stays at one"
+    got = rates.rates_to_arrive_together(20, {0: 268.0, 1: 95.0}, {}, {})
+    assert got == {0: 1.0, 1: 2.82}, "the slowest group never speeds up or slows down"
+    assert rates.rates_to_arrive_together(20, {0: 268.0, 1: 268.0}, {}, {}) == {0: 1.0, 1: 1.0}
+    assert rates.rates_to_arrive_together(20, {0: 268.0, 1: 0.0}, {}, {}) == {0: 1.0, 1: 1.0}, (
+        "an unmeasured group stays at one"
+    )
+    assert rates.rates_to_arrive_together(20, {0: 268.0}, {}, {}) == {0: 1.0}
+
+
+def test_a_group_with_a_dearer_sync_is_waited_for_by_that_much_more():
+    """The acceptance run, 2026-09-29: node-c (group 0) levelled with node-a on
+    compute, at 2.96, and still waited about a second a close, because node-a's
+    interval also held an upload over Wi-Fi and a slower held-out eval."""
+    every, ms = 20, {0: 94.3, 1: 279.0}
+    current = {0: 2.96, 1: 1.0}
+    # node-c: 59 updates and 0.3 s besides. node-a: 20 updates and 1.3 s besides.
+    span = {0: 59 * 0.0943 + 0.3, 1: 20 * 0.279 + 1.3}
+    got = rates.rates_to_arrive_together(every, ms, span, current)
+    assert got[1] == 1.0
+    assert got[0] == 3.49, got
+    # Arriving together is the point: predict each group's next interval.
+    arrive = {g: span[g] - rates.updates_in_interval(every, current[g]) * ms[g] / 1000
+                 + rates.updates_in_interval(every, got[g]) * ms[g] / 1000 for g in ms}
+    assert abs(arrive[0] - arrive[1]) < ms[0] / 1000, arrive
+
+
+def test_the_answer_does_not_depend_on_the_rate_a_group_ran_at():
+    """So nothing oscillates: the same group measured at two rates gets one answer."""
+    every, ms, fixed = 20, {0: 100.0, 1: 300.0}, {0: 0.2, 1: 1.0}
+    answers = set()
+    for r in (1.0, 2.0, 3.5):
+        span = {g: fixed[g] + rates.updates_in_interval(every, r if g == 0 else 1.0) * ms[g] / 1000
+                for g in ms}
+        answers.add(rates.rates_to_arrive_together(every, ms, span, {0: r, 1: 1.0})[0])
+    assert answers == {3.4}, answers
+
+
+def test_a_group_that_is_slowest_only_because_of_its_sync_sets_the_pace():
+    """Faster per update but with a far dearer interval: it takes one update, and
+    the other is levelled up to it."""
+    got = rates.rates_to_arrive_together(10, {0: 100.0, 1: 120.0}, {0: 1.0 + 5.0, 1: 1.2}, {})
+    assert got == {0: 1.0, 1: 5.0}, got
 
 
 def test_the_first_step_after_a_boundary_is_always_checkable():

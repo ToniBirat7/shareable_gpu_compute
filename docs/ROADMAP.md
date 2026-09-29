@@ -646,13 +646,13 @@ it would.
 
 *Phases 4 and 8.*
 
-- [x] **Proportional updates per step from measured throughput** (D35, 2026-09-29): updates per
+- [ ] **Proportional updates per step from measured throughput** (D35, 2026-09-29): updates per
       step rather than steps per interval, so nothing that counts in steps changes. Rates are set at
-      every outer close from per-update time; every stage reports its barrier wait (`sync_wait_s`,
-      `scripts/ops/barrier_idle.py`). **Accepted across node-a and node-c, 2026-09-29** (SmolLM2-135M
-      LoRA, 200 steps): fast group (node-c) barrier wait reduced by 41 seconds (74.9% idle wait down
-      to 29.3%, with 348 extra micro-updates taken and compute times aligned to within 65 ms).
-      Remaining wait is the physical Wi-Fi transfer cost of 4.9 MB sync shards and polling.
+      every outer close; every stage reports its barrier wait (`sync_wait_s`,
+      `scripts/ops/barrier_idle.py`). **On node-a and node-c, 2026-09-29:** node-c's wait fell from
+      64.3 s to 23.3 s, but 12.5 s of it (15.7% of wall clock) was still beyond node-a's, against a
+      10% criterion: per-update time missed node-a's dearer upload and eval. Rates now level each
+      group's measured fixed cost too. **Re-run the acceptance after the next deploy.**
 - [x] **int8 outer sync** (D34, 2026-09-28): `sync_codec: "int8"` sends each sync's upload and
       download as int8 blocks, 0.53 of bf16's bytes, streamed on the orchestrator. The weights
       themselves, not deltas: held-out 6.319 against 6.313 plain, inside the noise floor. Opt-in.
@@ -663,7 +663,7 @@ it would.
       the upload over campus Wi-Fi, which O2 did not measure because it ran on one machine.
 - [x] **int8 at pipeline boundaries** (D32, 2026-09-24): `boundary_codec: "int8"` halves what a
       training boundary sends against bf16. Held-out loss within the noise floor at 3 and 6 stages
-      (`scripts/ops/bench_boundary.py`); accepted in `netns_pair.py --scenario pipeline`. Opt-in.
+      (`scripts/ops/bench_boundary.py`); accepted in `netns_pair.py --scenario pipeline`. The default since O14 (2026-09-29).
 - [x] **int8 on a pretrained base** (2026-09-28): per-token scales cost +0.028 held-out loss on
       SmolLM2-1.7B (massive activations), so the codec scales per 32 values; LoRA on SmolLM2-1.7B at
       nf4 then measured 2.3788 against 2.3787 plain, noise floor 0.0005, at 4 and 6 stages.

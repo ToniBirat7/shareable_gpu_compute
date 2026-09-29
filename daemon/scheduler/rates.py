@@ -31,11 +31,42 @@ def hundredths(rate: float) -> int:
     return max(_SCALE, min(int(round(RATE_CAP * _SCALE)), int(round(rate * _SCALE))))
 
 
-def rate_for(slowest_ms: float, own_ms: float) -> float:
-    """The rate that brings a group with this per-update time level with the slowest."""
-    if own_ms <= 0 or slowest_ms <= own_ms:
-        return 1.0
-    return hundredths(slowest_ms / own_ms) / _SCALE
+def rates_to_arrive_together(
+    every: int,
+    update_ms: dict[int, float],
+    span_s: dict[int, float],
+    current: dict[int, float],
+) -> dict[int, float]:
+    """Each group's rate, so that every group reaches the next barrier together.
+
+    An interval costs a group its updates plus a fixed part that no rate
+    shortens: fetching the weights, the held-out eval, saving and uploading its
+    own. Per-update time alone left that out, and on node-a against node-c the
+    fixed part was not the same on both sides - node-a uploads over Wi-Fi to an
+    orchestrator node-c shares a host with - so node-c, levelled on compute,
+    still waited about a second at every close (2026-09-29).
+
+    `span_s` is each group's last interval as the orchestrator saw it, from one
+    close to that group's next upload, and `current` the rate it ran that
+    interval at. Its fixed part is what the span holds beyond the updates it
+    took. Without a span for every group - the first interval, or after a
+    restart - the fixed parts are taken as equal, which is per-update time alone.
+    """
+    if len(update_ms) < 2 or every <= 0 or any(ms <= 0 for ms in update_ms.values()):
+        return {g: 1.0 for g in update_ms}
+    if all(g in span_s for g in update_ms):
+        fixed = {
+            g: max(0.0, span_s[g] - updates_in_interval(every, current.get(g, 1.0)) * ms / 1000)
+            for g, ms in update_ms.items()
+        }
+    else:
+        fixed = dict.fromkeys(update_ms, 0.0)
+    # The slowest group takes one update a step and sets the pace.
+    target = max(fixed[g] + every * ms / 1000 for g, ms in update_ms.items())
+    return {
+        g: hundredths((target - fixed[g]) / (every * ms / 1000)) / _SCALE
+        for g, ms in update_ms.items()
+    }
 
 
 def updates_at(step_in_interval: int, rate: float) -> int:

@@ -472,7 +472,7 @@ QUIC, MPTCP, RDMA and the rest change how bytes move, not how many there are; ea
 
 | # | lever | buys | cost | state |
 |---|---|---|---|---|
-| 1 | **int8 activations and gradients at the boundary** (D32) | 1.88x the ratio on every link, against bf16 | 0.3-3.4 ms a tensor on the GPU | **built, opt-in**; quality measured on pre-training and LoRA (below), O14's timed Wi-Fi run for the default |
+| 1 | **int8 activations and gradients at the boundary** (D32) | 1.88x the ratio on every link, against bf16 | 0.3-3.4 ms a tensor on the GPU | **built, the default** since O14's timed Wi-Fi run (2026-09-29): 38.6% less time a step; quality measured on pre-training and LoRA (below) |
 | 2 | int8 or 4-bit outer-sync shards | the outer step's bytes by 2-4x (§5) | measured to need neither error feedback nor a delta at int8 (D34) | **int8 built, opt-in** (D34, 2026-09-28): 0.53 of the bytes, inside the noise floor. Pays on Wi-Fi and through the hub port |
 | 3 | Ring outer sync inside a wired island | the hub port stops being the limit: ~174 s to ~13 s at 1.7B, G=3 (§10.3) | a peer-to-peer reduce, per-worker failure handling | gated on a switched bench (ROADMAP) |
 | 4 | 3-4 bit activations (TAH-Quant) or a subspace (Protocol Models) | another 2-4x, or 100x | Hadamard rotations and per-tile budgets; or an architecture change for pre-training | research. Only if a run is still network-bound with #1 on |

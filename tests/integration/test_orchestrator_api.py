@@ -705,7 +705,9 @@ async def test_an_ordinary_job_still_says_it_adapts_a_frozen_base(client):
     a = (await client.get("/api/v1/workers/lab0/assignment")).json()
     assert a["mode"] == "lora" and a["init"] == "pretrained"
     assert a["optimizer"] == "adamw"
-    assert a["boundary_codec"] == "none"
+    # D32's one change of default, once O14 measured it on hardware. A worker
+    # from before D32 cannot read it, and deploy.sh moves every piece together.
+    assert a["boundary_codec"] == "int8"
     assert a["inner_moments"] == "keep"
     assert a["sync_codec"] == "none"
 

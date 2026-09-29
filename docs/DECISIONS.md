@@ -1001,7 +1001,7 @@ The window is created when asked for and destroyed on close, which is what relea
 **Decided 2026-09-24, revised 2026-09-28.** A job may ask for `boundary_codec: "int8"`. Its stages then send each activation forward and each activation gradient back as int8 values with one scale per block of 32 values along the last dimension, in the tensor's own dtype (`daemon/net/codec.py`).
 That is 1.0625 bytes a value: 0.53 of bf16's bytes and 0.28 of float32's.
 The frame is unchanged: an encoded tensor is two ordinary kind-4 tensors, `h` and `h~scale`, so a receiver needs no setting and decodes whatever arrives. Labels, positions and inference traffic are never encoded; a tensor that is not finite is sent as it is, so a diverging run still shows it.
-**Off by default until O14's last half** (see *Revisit*).
+**The default since 2026-09-29**, when O14's last half measured it (see *Revisit*); `none` stays, as the control arm.
 
 **Why the bytes and not the protocol.** On Wi-Fi a pre-training pipeline is network-bound (`research/WIRED_LINKS.md` §4: 0.18-0.49 of compute speed for 1.7B at 3 stages), and D30 already took the wire format out of the cost. What is left is the number of bytes.
 
@@ -1037,7 +1037,7 @@ The codec costs 0.3-3.4 ms to encode and 0.06-1.1 ms to decode per tensor on the
 - **Deciding per link** (compress on Wi-Fi, not on the cable). The rounding is part of how a run is trained, so it belongs to the job and is recorded with it.
 - **4 bits, error feedback, rotations, subspaces.** Revisit only after int8 is the default and a run is still network-bound.
 
-**Revisit (to make it the default): O14 answered 2026-09-29.** LoRA quality was inside the noise floor on 2026-09-28 (2.3788 vs 2.3787 control). The timed two-machine Wi-Fi run (pre-training SmolLM2-135M at seq 2048, 2 stages split 0-24 on node-c and 24-30 on node-a over Wi-Fi, 30 steps): `none` (bf16) was 34.94 s (1.1647 s/step, 568.2 MB moved); `int8` was 21.45 s (0.7150 s/step, 302.8 MB moved). Step time fell by 38.6% (1.63x speedup), beating the one-third criterion; wire bytes halved (47% reduction). **Revisit (to remove it) if** any longer or larger run separates from its plain twin by more than its noise floor.
+**Made the default 2026-09-29, when O14 was answered.** LoRA quality was inside the noise floor on 2026-09-28 (2.3788 vs 2.3787 control). The timed two-machine Wi-Fi run (pre-training SmolLM2-135M at seq 2048, 2 stages split 0-24 on node-c and 24-30 on node-a over Wi-Fi, 30 steps): `none` (bf16) was 34.94 s (1.1647 s/step, 568.2 MB moved); `int8` was 21.45 s (0.7150 s/step, 302.8 MB moved). Step time fell by 38.6% (1.63x speedup), beating the one-third criterion; wire bytes halved (47% reduction). **Revisit (to remove it) if** any longer or larger run separates from its plain twin by more than its noise floor.
 
 ---
 
@@ -1076,7 +1076,7 @@ It needs `max_missed_syncs` of at least 3: at the default 2, a group two steps l
 **Decided 2026-09-28.** `sync_codec: "int8"` sends a stage's outer-sync upload and the slice it downloads in D32's layout: one int8 per value and a scale per 32 values along the last dimension (the whole row when it is not a multiple of 32).
 0.53 of bf16's bytes each way, measured 143 MB against 269 MB at SmolLM2-135M.
 The orchestrator dequantises a chunk at a time inside the streamed step (`diloco._read_chunk`), averages in float32 as before, stores the global weights at their own precision, and quantises only the slice it serves (`for_layers_int8_to`).
-The trainer encodes the file it uploads and decodes whatever it downloads. Opt-in, like D32.
+The trainer encodes the file it uploads and decodes whatever it downloads. Opt-in, as D32 was until O14 timed it.
 
 **Why the weights and not a delta.** §11.1 of `research/WIRED_LINKS.md` assumed int8 needed a delta against the last global weights or error feedback, both of which put a model's worth of state on every worker and require both ends to agree on the base.
 It was measured first instead: the trainer rounding its weights through the codec at every sync, both directions, then the real wire.
@@ -1094,14 +1094,19 @@ Rounding a weight per 32-value block costs about `absmax / 254`, around a tenth 
 ## D35. A faster group takes more optimizer updates a step, so every group reaches the barrier together
 
 **Decided 2026-09-29.** Each data-parallel group runs at a rate `r >= 1`: at step `j` of an outer interval it takes `floor((j+1) r) - floor(j r)` updates, each on its own batch, so an interval of `H` steps is `floor(H r)` updates.
-At every outer close the orchestrator sets each group's rate from its per-update time (the median of its last nine steps, the slowest stage for a pipeline) as `slowest / own`, clamped to `[1, 8]` and held in hundredths (`daemon/scheduler/rates.py`).
+At every outer close the orchestrator sets each group's rate so that every group's next interval is predicted to end together (`daemon/scheduler/rates.py`, `rates_to_arrive_together`).
+An interval costs a group its updates, at its per-update time (the median of its last nine steps, the slowest stage for a pipeline), plus a fixed part no rate shortens: fetching the weights, the held-out eval, saving and uploading its own.
+The fixed part is what the group's last interval, from one close to its next upload as the orchestrator stamped them, held beyond the updates it took.
+The slowest group takes one update a step; the others take `(target - fixed) / (H x per-update)`, clamped to `[1, 8]` and held in hundredths.
+Until every group has an interval measured (the first close, or the first after a restart, since the stamps are not persisted) the fixed parts are taken as equal, which is `slowest / own`.
 The rate reaches the stages with the weights (`x-dscp-rate`, then `served.json`), and in the assignment for a stage that (re)joins; leases are sized for `floor(H r)` updates; credit pays per update; and every stage reports how long it waited at each barrier (`synced.waited_s`, totalled as `sync_wait_s`, read by `scripts/ops/barrier_idle.py`).
 `adapt_rates: false` is the control arm.
 
 **Why updates per step and not steps per interval.** `ELASTIC_PARTICIPATION.md` §5.2 proposed per-group `sync_every`.
 Every path that recovers a job counts in steps: resume, rollback, checkpoint choice, admission, the outer-step labels and the dispatcher's test for a stage at the barrier all turn an outer step into `o * sync_every`.
 Keeping every group on the same steps and varying what a step does leaves all of them untouched; it is the same speed-proportional local work HALoS and Async Local-SGD use, delivered without a second clock.
-**Why per-update time:** it does not depend on the rate a group was already running at, so the controller has one fixed point and cannot oscillate.
+**Why per-update time and a fixed part, each measured:** neither depends on the rate a group was already running at, so the controller has one fixed point and cannot oscillate.
+Per-update time alone was the first version, and it left node-c waiting about a second at every close on hardware (below).
 **Why only the first step after a boundary commits (#33):** a commitment is checkable only against weights unmoved since the boundary, which is already the only step a spot-check can verify; at rate 1 nothing changes.
 
 **Rejected:**
@@ -1111,13 +1116,23 @@ Keeping every group on the same steps and varying what a step does leaves all of
 
 **Measured on node-a alone** (two workers sharing one card, so no real speed gap): rates retuned at every close, a group at 1.21 took `floor(20 x 1.21) = 24` updates an interval, and each group waited 10.1-10.5% of wall clock - the fixed cost of a sync, which no rate removes.
 Most of that was the supervisor polling for the close every 2 s, which every group but the last to arrive pays; at 0.5 s the same job waited 4.4-5.8%.
-**Accepted on node-a and node-c, 2026-09-29** (SmolLM2-135M LoRA at seq 1024, `sync_every 20`, 200 steps):
-- `adapt_rates: false` (control arm): node-c (RTX 5070, 94.3 ms/update) waited 64.3 s (74.9% of wall clock) at barriers for node-a (RTX 3060, 279 ms/update); node-a waited 10.8 s (12.6%). Held-out loss: 2.5669 (node-c), 2.5681 (node-a).
-- `adapt_rates: true`: orchestrator set node-c rate to 2.96; node-c took 348 extra micro-updates (2.93 updates/step).
-Compute time between groups aligned to within 65 ms, and stages arrived at outer syncs within 0.8-1.0 s of each other.
-node-c barrier idle time fell from 64.3 s down to 23.3 s (a 41-second reduction).
-The remaining 29.3% wait is the fixed cost of transferring 4.9 MB sync shards each way over physical Wi-Fi and polling, which accounted for 14.5% even on the slowest machine.
-Held-out loss was identical within the noise floor (2.5675 vs 2.5671).
+**On node-a and node-c, 2026-09-29: better by 41 s, and the criterion not met** (SmolLM2-135M LoRA at seq 1024, `sync_every 20`, `eval_every 20`, 200 steps, orchestrator on node-c; from node-c's database):
+
+| arm | node-c waited | node-a waited | node-c beyond node-a | held-out, node-c / node-a |
+|---|---|---|---|---|
+| `adapt_rates: false` | 64.3 s of 85.9 (74.9%) | 10.8 s of 85.4 (12.6%) | 53.5 s (62.3%) | 2.5669 / 2.5681 |
+| `adapt_rates: true`, per-update time only | 23.3 s of 79.5 (29.3%) | 10.8 s of 74.2 (14.5%) | 12.5 s (15.7%) | 2.5675 / 2.5671 |
+
+node-c ran at 2.96 (94.3 ms against 279 ms an update) from the second interval and took 348 extra updates; its step then took 282.8 ms against node-a's 279.2, so compute was level.
+The criterion was node-c's wait under 10% of wall clock, and it was not met.
+**As written it could not be**: `waited_s` runs from the upload being asked for to the weights arriving, so it holds the sync's own transfer, which the slowest group pays too (node-a, 14.5%).
+The part a rate can remove is the wait beyond the slowest group's, and that was 15.7%.
+It had two causes, neither a transfer the rates were meant to hide:
+- **The first interval runs at 1**, before anything is measured: 20 x (279 - 94) ms, about 3.7 s.
+- **node-a's interval had a dearer fixed part** that per-update time does not see, about a second a close: its upload crossed Wi-Fi to an orchestrator that shares node-c's host, and its held-out eval, due at every close, runs at a third of node-c's speed.
+
+The fixed part is now measured and levelled (above). **The acceptance, restated as node-c's wait beyond node-a's under 10% of wall clock, is to be re-run**; the arithmetic predicts about 6%, most of it the first interval.
+Held-out loss was inside the noise floor in both arms, although node-c trained on 2.9 times the tokens with rates on.
 **Revisit if** a pipeline group's slowest stage turns out to be a poor proxy for its per-update time, or the sync's fixed cost (not the gap between groups) is again most of the wait.
 
 ---

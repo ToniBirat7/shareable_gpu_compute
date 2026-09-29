@@ -525,6 +525,50 @@ async def test_a_faster_group_is_given_more_updates_a_step_at_the_close(client, 
     assert queue.interval_windows(live, groups[1]) == 3 * queue.interval_windows(live, slow)
 
 
+async def test_a_slow_groups_dearer_sync_is_added_to_the_faster_groups_rate(client, tmp_path):
+    """D35, as accepted on hardware: levelled on compute, node-c still waited
+    about a second a close for node-a's upload over Wi-Fi. The interval the
+    orchestrator sees, one close to a group's next upload, holds that cost."""
+    import time
+
+    from daemon.api import orchestrator
+
+    job = await planned_job(client, tmp_path, extra={"steps": 200})
+    jid = job["job_id"]
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    slow, fast = groups[0], groups[1:]
+    for g in groups:
+        for node, _ in by_group[g]:
+            await client.post(f"/api/v1/jobs/{jid}/progress", json={
+                "node_id": node,
+                "events": [{"event": "step", "step": i, "ms": 300.0 if g == slow else 100.0}
+                           for i in range(5)],
+            })
+    for g in groups:
+        for node, layers in by_group[g]:
+            await upload(client, jid, node, 0, 1.0, layers)
+    live = orchestrator._jobs.get(jid)
+    assert live is not None and live.sync_released_at is not None
+    assert live.group_rates[fast[0]] == 3.0, "no interval yet: per-update time alone"
+
+    # The next interval: every group computes for the same `every * 0.3` s,
+    # and the slow group spends 2 s besides that the fast ones do not.
+    every = live.sync_every
+    live.sync_released_at = time.time() - (every * 0.3 + 2.0)
+    for g in fast:
+        for node, layers in by_group[g]:
+            await upload(client, jid, node, 1, 1.0, layers)
+            live.sync_arrived[node] = live.sync_released_at + every * 0.3
+    for node, layers in by_group[slow]:
+        await upload(client, jid, node, 1, 1.0, layers)
+
+    rates = (await client.get(f"/api/v1/jobs/{jid}")).json()["sync"]["rates"]
+    assert rates[str(slow)] == 1.0
+    for g in fast:
+        assert abs(rates[str(g)] - (3.0 + 20 / every)) < 0.05, (rates, every)
+
+
 async def test_a_stage_that_gave_up_on_a_sync_is_counted_not_dropped(client, tmp_path):
     """A stage whose outer sync timed out trains on alone on its own group's
     weights. The event said so, and the orchestrator discarded it as unknown."""
