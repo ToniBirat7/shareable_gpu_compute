@@ -1179,11 +1179,11 @@ class JobQueue:
                     # O1's rerun died this way at step 259 with a complete
                     # checkpoint on disk, restarted from scratch, and looped.
                     if a.resume_step < 0 and done is not None and done.step >= 0:
-                        at_step = self._group_checkpoint(job, a.group_id)
+                        at_step = self._rejoin_step(job, a.group_id)
                         if at_step >= 0:
                             log.warning(
-                                "a stage is asking again mid-run; resuming it at "
-                                "its group's checkpoint rather than from scratch",
+                                "a stage is asking again mid-run; resuming it "
+                                "from a checkpoint it can fetch rather than from scratch",
                                 job_id=job.job_id, node_id=node_id,
                                 group_id=a.group_id, reported_step=done.step,
                                 resume_step=at_step,
@@ -2243,6 +2243,29 @@ class JobQueue:
                 if (frozen is None or at >= frozen[1]) and (at_most is None or at <= at_most):
                     return paths[0], at
         return frozen
+
+    @guarded
+    def _rejoin_step(self, job: Job, group_id: int) -> int:
+        """Where a stage asking again mid-run resumes, from weights `/resume` serves.
+
+        Its group's own checkpoint is a shard, and `/resume` serves only a
+        frozen file or the global weights, so promising that step answered 409
+        and the stage trained on from fresh weights while reporting the step
+        (2026-09-29, a laptop leaving a two-group run and coming back). A job
+        that has synced resumes at its last outer boundary instead: the weights
+        every group holds, and a loop that syncs in step with theirs again. One
+        that has not freezes its checkpoint first, as a recovery does; if there
+        is nothing to freeze the step stands, and the trainer says so.
+        """
+        closed = self.sync_step(job)
+        if job.sync_every > 0 and closed > 0:
+            return closed * job.sync_every
+        at_step = self._group_checkpoint(job, group_id)
+        if at_step >= 0:
+            frozen = self.freeze_checkpoint(job)
+            if frozen >= 0:
+                return frozen
+        return at_step
 
     @guarded
     def _group_checkpoint(self, job: Job, group_id: int) -> int:

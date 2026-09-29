@@ -1860,6 +1860,19 @@ def _sync_due(args: Any, step: int) -> bool:
     return (step + 1) % args.sync_every == 0
 
 
+def _outer_label(args: Any, step: int) -> int:
+    """The outer step the sync after loop index `step` contributes to.
+
+    From the **absolute** step, unlike `_sync_due`. When a sync happens only
+    has to agree inside a group, whose stages share `--start-step`; which step
+    it is has to agree across groups. Labelled from the loop index, a stage
+    resumed at step 40 of a 20-step interval called its first upload outer
+    step 0, the orchestrator answered "already closed", and every other group
+    waited an interval for it (2026-09-29).
+    """
+    return (args.start_step + step) // args.sync_every + getattr(args, "outer_offset", 0)
+
+
 def _recode(path: Path, *, int8: bool) -> int:
     """Rewrite a sync file as int8 blocks, or back from them (D34). Returns its size.
 
@@ -2612,9 +2625,7 @@ def train(args, device: torch.device) -> int:
         # is the longest a stage is ever deliberately idle, and it would be a
         # poor moment to have nothing on disk.
         if _sync_due(args, step):
-            outer_sync(args, model, opt,
-                       step // args.sync_every + getattr(args, "outer_offset", 0),
-                       batches=micro)
+            outer_sync(args, model, opt, _outer_label(args, step), batches=micro)
 
     wall = time.perf_counter() - t0
 

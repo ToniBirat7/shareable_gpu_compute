@@ -454,6 +454,34 @@ async def test_a_stage_that_sent_the_wrong_layers_is_refused(client, tmp_path):
     assert "two stages" in last.text
 
 
+async def test_a_stage_rejoining_a_synced_job_resumes_from_the_global_weights(client, tmp_path):
+    """A laptop that leaves a running job and comes back (2026-09-29).
+
+    It was resumed at its group's own checkpoint, which `/resume` cannot serve,
+    so it trained on from fresh weights, labelled its first upload as outer
+    step 0, and held every other group at the barrier for an interval. The last
+    outer boundary is a step `/resume` serves, and it puts the stage's syncs
+    back in step with everyone else's.
+    """
+    job = await planned_job(client, tmp_path, extra={"steps": 200})
+    jid = job["job_id"]
+    every = (await client.get(f"/api/v1/jobs/{jid}")).json()["sync"]["every"]
+    by_group = stages_by_group(job)
+    for g in sorted(by_group):
+        for node, layers in by_group[g]:
+            await upload(client, jid, node, 0, 1.0, layers)
+
+    node, _ = by_group[sorted(by_group)[-1]][0]
+    await client.post(f"/api/v1/jobs/{jid}/progress", json={
+        "node_id": node, "events": [{"event": "step", "step": every + 5, "loss": 3.0}],
+    })
+    again = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
+    assert again.get("resume_step") == every, again
+    r = await client.get(f"/api/v1/jobs/{jid}/resume", params={"kind": "adapter", "step": every})
+    assert r.status_code == 200, r.text
+    assert r.headers["x-dscp-step"] == str(every)
+
+
 async def test_a_late_stage_is_told_the_step_already_closed(client, tmp_path):
     """Not an error. The right answer for a slow stage is the newer weights, not
     a demand that it redo a step nobody is waiting for."""

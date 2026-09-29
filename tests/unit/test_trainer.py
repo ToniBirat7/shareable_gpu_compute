@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -933,6 +934,17 @@ def test_the_last_step_always_evaluates():
 def test_evaluation_is_off_when_it_is_not_asked_for():
     assert not any(trainer._eval_due(evargs(eval_every=0), s) for s in range(20))
     assert not any(trainer._eval_due(evargs(eval_batches=0), s) for s in range(20))
+
+
+def test_an_upload_is_labelled_by_the_jobs_outer_step_not_the_loops():
+    """A resumed stage's loop starts at 0, and its first upload is not outer
+    step 0: it was, and the orchestrator discarded it as already closed."""
+    fresh = SimpleNamespace(start_step=0, sync_every=20)
+    assert [trainer._outer_label(fresh, s) for s in (19, 39)] == [0, 1]
+    resumed = SimpleNamespace(start_step=40, sync_every=20)
+    assert trainer._outer_label(resumed, 19) == 2
+    # Mid-interval, from a stage's own checkpoint: still the step it is in.
+    assert trainer._outer_label(SimpleNamespace(start_step=39, sync_every=20), 19) == 2
 
 
 def test_the_schedule_uses_the_relative_step_not_the_absolute_one():
