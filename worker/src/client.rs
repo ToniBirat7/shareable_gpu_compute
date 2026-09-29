@@ -678,6 +678,15 @@ impl Client {
         })
     }
 
+    /// The same device as the client that enrolled or resumed it. Every client
+    /// that registers needs it: the poll loop re-registers after every job, and
+    /// one built without it opened each later session bound to no device, so a
+    /// laptop's credit stopped reaching it from its second job on.
+    pub fn with_device(mut self, device_id: &str) -> Self {
+        self.device_id = device_id.to_string();
+        self
+    }
+
     /// D24. Present this machine's public key and take the name it hashes to.
     ///
     /// Called once, before the first registration. Best effort on purpose: an
@@ -1096,9 +1105,8 @@ impl Client {
         job_id: &str,
         events: &[serde_json::Value],
     ) -> Result<Reply, String> {
-        if events.is_empty() {
-            return Ok(Reply::default());
-        }
+        // An empty list is still sent: it is the supervisor's keepalive, and
+        // the reply is what it is for.
         let body = ProgressBody { node_id: &self.node_id, events };
         let resp = self.authed(self.http.post(self.url(&format!("/jobs/{job_id}/progress"))))
             .json(&body)

@@ -1343,7 +1343,7 @@ fn agent() -> Result<(), String> {
     let probing = Arc::new(AtomicBool::new(false));
     let mut last_probe: Option<Instant> = None;
 
-    let poller = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+    let poller = client::Client::new(&base, &node_id, tier, DATA_PORT)?.with_device(&device_id);
     // D18's guards (#35). Started before the first assignment poll, so a
     // machine that is already on battery or already running a game never takes
     // a job it would have to abandon four seconds later.
@@ -2239,6 +2239,12 @@ const SYNC_POLL: Duration = Duration::from_secs(2);
 
 const PROGRESS_BATCH: usize = 64;
 const PROGRESS_FLUSH: Duration = Duration::from_secs(2);
+/// How long a silent trainer goes before its supervisor reports anyway, with
+/// nothing to say. The reply is the only way a stop reaches a running stage,
+/// and the stages that most need one are silent: waiting at an outer sync for
+/// a group that is gone, the survivor of a failed job held its card for eight
+/// minutes and then trained on alone (2026-09-29).
+const PROGRESS_KEEPALIVE: Duration = Duration::from_secs(30);
 /// What a failed POST may hold on to for the next attempt. Bounded, because a
 /// long outage must not grow the supervisor without limit, and bounded well
 /// under the orchestrator's own per-request cap so a carried-over batch is
@@ -2276,7 +2282,9 @@ fn spawn_reporter(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // The trainer's stdout closed. Send what is left and stop.
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = flush(&c, &job_id, &mut batch);
+                    if !batch.is_empty() {
+                        let _ = flush(&c, &job_id, &mut batch);
+                    }
                     return;
                 }
             }
@@ -2294,9 +2302,15 @@ fn spawn_reporter(
                 // The reply is where a cancel arrives: nothing is pushed to a
                 // stage that is training, because its supervisor is blocked
                 // reading stdout and polls for nothing.
-                if reply.state == "cancelled" && !stopping {
+                // Failed as well as cancelled: a job fails when one of its
+                // stages does, and every other stage is then working for
+                // nothing on a card somebody else could use.
+                if (reply.state == "cancelled" || reply.state == "failed") && !stopping {
                     stopping = true;
-                    stop_trainer(pid, &job_id, &gone, "cancelled by the orchestrator");
+                    stop_trainer(
+                        pid, &job_id, &gone,
+                        &format!("the job is {} at the orchestrator", reply.state),
+                    );
                 }
                 // And where a loss-spike rollback arrives, for the same reason.
                 // Stopping is the whole action: the agent loop then asks for an
@@ -2324,7 +2338,8 @@ fn spawn_reporter(
 /// filled a batch of 64, which is half a minute of a dashboard showing a job
 /// that had been training the whole time.
 fn should_flush(pending: usize, since_sent: Duration) -> bool {
-    pending > 0 && (pending >= PROGRESS_BATCH || since_sent >= PROGRESS_FLUSH)
+    (pending > 0 && (pending >= PROGRESS_BATCH || since_sent >= PROGRESS_FLUSH))
+        || since_sent >= PROGRESS_KEEPALIVE
 }
 
 /// Kill a trainer that reported an error and then would not leave.
@@ -2365,9 +2380,6 @@ fn arm_watchdog(pid: u32, job_id: String, gone: Arc<AtomicBool>) {
 fn flush(
     c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>,
 ) -> client::Reply {
-    if batch.is_empty() {
-        return client::Reply::default();
-    }
     match c.report_progress(job_id, batch) {
         Ok(reply) => {
             batch.clear();
@@ -2521,8 +2533,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_batch_is_never_sent() {
-        assert!(!should_flush(0, Duration::from_secs(3600)));
+    fn an_empty_batch_is_sent_only_as_a_keepalive() {
+        assert!(!should_flush(0, PROGRESS_FLUSH));
+        assert!(!should_flush(0, PROGRESS_KEEPALIVE - Duration::from_millis(1)));
+        // A trainer waiting at a sync says nothing, and the reply is the only
+        // way to tell it the job is over.
+        assert!(should_flush(0, PROGRESS_KEEPALIVE));
     }
 
     #[test]
