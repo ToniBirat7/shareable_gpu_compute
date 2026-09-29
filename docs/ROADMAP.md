@@ -668,8 +668,8 @@ it would.
 - [x] **int8 on a pretrained base** (2026-09-28): per-token scales cost +0.028 held-out loss on
       SmolLM2-1.7B (massive activations), so the codec scales per 32 values; LoRA on SmolLM2-1.7B at
       nf4 then measured 2.3788 against 2.3787 plain, noise floor 0.0005, at 4 and 6 stages.
-- [ ] **Make int8 boundaries the default**: a timed two-laptop Wi-Fi run showing the step time fall
-      as `research/WIRED_LINKS.md` §11 says it should (`cable_compare.py --int8`).
+- [x] **Make int8 boundaries the default** (2026-09-29): timed over Wi-Fi between node-a and node-c,
+      a two-stage pre-train fell from 1.1647 to 0.7150 s a step (38.6%); the API's default since eea7fff.
 - [ ] Morning rehydration (O9): measure Tier 1 seeding over plain HTTP range requests before
       building anything that looks like a swarm.
 
