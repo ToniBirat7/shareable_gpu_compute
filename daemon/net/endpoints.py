@@ -25,6 +25,11 @@ from typing import Literal
 
 Kind = Literal["wired", "wireless", "tunnel", "other"]
 KINDS: tuple[str, ...] = ("wired", "wireless", "tunnel", "other")
+# What a measured link may say it went over: an advertised kind, or `route`,
+# which `dial_candidates` itself gives a worker's registered address when that
+# address is not among its endpoints (127.0.0.1 with the orchestrator on the
+# same machine). Refusing it threw away every probe such a pool measured.
+LINK_KINDS: tuple[str, ...] = (*KINDS, "route")
 
 # A cable first; an interface we could not classify next, because it is more
 # often a USB Ethernet adapter than anything slower; Wi-Fi after; an overlay

@@ -620,6 +620,9 @@ class JobQueue:
         self.store.save_job(job)
         if progress:
             self.store.save_progress(job)
+        # Whoever was in it has left. A no-op after the first time.
+        if job.state in TERMINAL:
+            self.store.leave_job(job.job_id, time.time())
 
     @guarded
     def _audit_transition(self, job: Job) -> None:

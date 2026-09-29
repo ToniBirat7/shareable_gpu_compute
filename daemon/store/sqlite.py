@@ -1027,6 +1027,25 @@ class Store:
             )
             self._db.commit()
 
+    def open_session_id(self, node_id: str) -> str | None:
+        """This node's open session, if it has one."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT session_id FROM sessions WHERE node_id = ? AND ended_at IS NULL "
+                "ORDER BY started_at DESC LIMIT 1", (node_id,),
+            ).fetchone()
+        return str(row["session_id"]) if row else None
+
+    def leave_job(self, job_id: str, at: float) -> int:
+        """The job is over, so nobody is in it any more. Returns rows closed."""
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE session_jobs SET left_at = ? WHERE job_id = ? AND left_at IS NULL",
+                (at, job_id),
+            )
+            self._db.commit()
+            return cur.rowcount
+
     def leave_session_job(self, session_id: str, job_id: str, at: float) -> int:
         with self._lock:
             cur = self._db.execute(

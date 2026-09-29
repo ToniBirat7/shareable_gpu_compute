@@ -48,7 +48,12 @@ from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError
 from daemon.models.merger import MergeError
 from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
-from daemon.net.endpoints import KINDS, MAX_ENDPOINTS, dial_candidates, parse_endpoints
+from daemon.net.endpoints import (
+    LINK_KINDS,
+    MAX_ENDPOINTS,
+    dial_candidates,
+    parse_endpoints,
+)
 from daemon.node.workers import WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
@@ -455,8 +460,8 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
     # `_link_owners` directly, so a node that could report links it is not an
     # end of could steer the solver's whole topology.
     auth.verify_worker(request, body.src)
-    if body.via_kind and body.via_kind not in KINDS:
-        raise HTTPException(status_code=422, detail=f"via_kind must be one of {KINDS}")
+    if body.via_kind and body.via_kind not in LINK_KINDS:
+        raise HTTPException(status_code=422, detail=f"via_kind must be one of {LINK_KINDS}")
     _registry.record_link(
         body.src, body.dst, body.mb_s, body.port,
         via_addr=body.via_addr, via_kind=body.via_kind,
@@ -640,6 +645,14 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         layers=f"{a.layer_start}-{a.layer_end}", bytes_required=a.bytes_required,
         resume_step=a.resume_step,
     )
+    # A participant is a session that touched the job, and this is where a stage
+    # learns it has one. Nothing wrote `session_jobs` before, so every device's
+    # "runs joined" and every job's participants were empty on real machines.
+    # Idempotent, so the re-read after every restart and wake adds no row.
+    if _store is not None:
+        session_id = _store.open_session_id(node_id)
+        if session_id is not None:
+            _store.join_session_job(session_id, a.job_id, a.group_id, time.time())
 
     def link(x: Link | None) -> dict[str, Any] | None:
         if x is None:
@@ -1071,6 +1084,8 @@ def cancel_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     was = job.state
     _jobs.cancel(job, why=reason or "cancelled by request")
+    if job.state is not was:
+        _publish_state(job)
     return {
         "job_id": job_id,
         "state": str(job.state),
@@ -1096,6 +1111,7 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    was = job.state
     try:
         applied = _jobs.record_progress(job, body.node_id, body.events)
     except KeyError as exc:
@@ -1121,7 +1137,14 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
     # the one shared RLock; a fan-out held inside it would put every subscriber's
     # queue between a heartbeat and the lock, and one phone on a stalled
     # connection would read to the detector as the whole pool dying.
-    _publish_progress(job, body.node_id)
+    # An empty batch is a supervisor's keepalive, asking only for the state.
+    if body.events:
+        _publish_progress(job, body.node_id)
+    # A job ends here more often than anywhere: the last stage's `done`, or a
+    # stage's `error`. The dispatcher's tick publishes only its own transitions,
+    # so without this a watcher never heard that a job finished or failed.
+    if job.state is not was:
+        _publish_state(job)
     return {
         "job_id": job_id,
         "node_id": body.node_id,

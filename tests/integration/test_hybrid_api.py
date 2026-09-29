@@ -130,6 +130,16 @@ async def test_an_unknown_path_kind_is_refused(client):
     assert r.status_code == 422
 
 
+async def test_a_probe_over_the_registered_route_is_recorded(client):
+    # `route` is the kind `dial_candidates` gives a registered address that is
+    # not among the worker's endpoints; a probe that reached it reports it back.
+    await register(client, "a", A_CABLE, A_AIR)
+    r = await client.post("/api/v1/workers/link", json={
+        "src": "a", "dst": "b", "mb_s": 10, "via_addr": "127.0.0.1", "via_kind": "route",
+    })
+    assert r.status_code == 200, r.text
+
+
 async def test_the_orchestrator_names_its_addresses_for_the_heavy_path(client):
     """A worker on a cable to the orchestrator keeps whichever of these it
     reaches through its wired interface, and compares `instance` to be sure it

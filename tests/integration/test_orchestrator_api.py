@@ -961,6 +961,41 @@ async def test_a_stage_erroring_fails_the_job_and_says_why(client):
     assert "CUDA out of memory" in body["reason"]
 
 
+async def test_every_way_a_job_ends_is_published_as_its_state(client, monkeypatch):
+    """The portal reacts to `job_state`. Only the dispatcher's own transitions
+    published it, so a job that started, failed, finished or was cancelled
+    never said so."""
+    from daemon.api import orchestrator
+
+    seen: list[tuple[str, str]] = []
+
+    class Hub:
+        def publish(self, kind: str, data: dict) -> None:
+            if kind == "job_state":
+                seen.append((data["job_id"], data["state"]))
+
+    monkeypatch.setattr(orchestrator.events, "hub", lambda: Hub())
+
+    failed, nodes = await planned(client)
+    await client.post(f"/api/v1/jobs/{failed}/progress", json={
+        "node_id": nodes[0], "events": [{"event": "error", "error": "RuntimeError: boom"}],
+    })
+    # A keepalive changes nothing and publishes nothing.
+    await client.post(f"/api/v1/jobs/{failed}/progress", json={"node_id": nodes[0], "events": []})
+    assert seen == [(failed, "failed")]
+
+    await client.delete(f"/api/v1/jobs/{failed}")  # already over: nothing new
+    done, nodes = await planned(client)
+    for n in nodes:
+        await client.post(f"/api/v1/jobs/{done}/progress", json={
+            "node_id": n, "events": [{"event": "done", "steps": 8}],
+        })
+    cancelled, _ = await planned(client)
+    await client.delete(f"/api/v1/jobs/{cancelled}")
+    # Running too: it is reached only by what the workers report.
+    assert seen[1:] == [(done, "running"), (done, "done"), (cancelled, "cancelled")]
+
+
 async def test_an_oversized_batch_of_events_is_refused(client):
     """One POST must not hand the orchestrator an unbounded list."""
     job_id, nodes = await planned(client)

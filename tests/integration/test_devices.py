@@ -347,6 +347,37 @@ async def test_runs_joined_counts_what_it_joined_and_not_what_it_was_paid_for(cl
     assert one["totals"]["credits"] == 0.0
 
 
+async def test_taking_an_assignment_joins_the_run_and_its_end_leaves_it(client):
+    """Through the routes. The test above writes `session_jobs` itself, and
+    nothing in the orchestrator did, so on real machines every device had joined
+    no runs and every job had no participants (found accepting Sprint F)."""
+    from pathlib import Path
+
+    _, _, got = await enrol_device(client, "lab0")
+    device = got["device_id"]
+    await client.post("/api/v1/workers/register", json={
+        "node_id": "lab0", "tier": 1, "vram_free_gb": 8.0, "vram_total_gb": 8.0,
+        "tflops": 12.7, "device_id": device,
+    })
+    cfg = Path(__file__).resolve().parents[1] / "fixtures" / "configs" / "smollm2-135m.json"
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": json.loads(cfg.read_text()),
+        "seq_len": 256, "dtype": "bfloat16",
+    })).json()
+    for _ in range(2):  # a re-read after a restart is not a second run
+        a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+        assert a["assigned"] and a["job_id"] == job["job_id"]
+
+    who = (await client.get(f"/api/v1/jobs/{job['job_id']}/participants")).json()
+    assert who["count"] == 1 and who["here"] == 1
+    assert who["participants"][0]["device_id"] == device
+    assert (await client.get(f"/api/v1/devices/{device}")).json()["totals"]["jobs"] == 1
+
+    await client.delete(f"/api/v1/jobs/{job['job_id']}")
+    who = (await client.get(f"/api/v1/jobs/{job['job_id']}/participants")).json()
+    assert who["count"] == 1 and who["here"] == 0, "a finished run still listed its machines"
+
+
 async def test_an_unknown_device_is_a_404_and_not_an_empty_one(client):
     r = await client.get("/api/v1/devices/" + "00" * 16)
     assert r.status_code == 404
