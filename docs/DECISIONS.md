@@ -1116,7 +1116,7 @@ Per-update time alone was the first version, and it left node-c waiting about a 
 
 **Measured on node-a alone** (two workers sharing one card, so no real speed gap): rates retuned at every close, a group at 1.21 took `floor(20 x 1.21) = 24` updates an interval, and each group waited 10.1-10.5% of wall clock - the fixed cost of a sync, which no rate removes.
 Most of that was the supervisor polling for the close every 2 s, which every group but the last to arrive pays; at 0.5 s the same job waited 4.4-5.8%.
-**On node-a and node-c, 2026-09-29: better by 41 s, and the criterion not met** (SmolLM2-135M LoRA at seq 1024, `sync_every 20`, `eval_every 20`, 200 steps, orchestrator on node-c; from node-c's database):
+**On node-a and node-c, 2026-09-29, first version: better by 41 s, and the criterion not met** (SmolLM2-135M LoRA at seq 1024, `sync_every 20`, `eval_every 20`, 200 steps, orchestrator on node-c; from node-c's database):
 
 | arm | node-c waited | node-a waited | node-c beyond node-a | held-out, node-c / node-a |
 |---|---|---|---|---|
@@ -1131,7 +1131,16 @@ It had two causes, neither a transfer the rates were meant to hide:
 - **The first interval runs at 1**, before anything is measured: 20 x (279 - 94) ms, about 3.7 s.
 - **node-a's interval had a dearer fixed part** that per-update time does not see, about a second a close: its upload crossed Wi-Fi to an orchestrator that shares node-c's host, and its held-out eval, due at every close, runs at a third of node-c's speed.
 
-The fixed part is now measured and levelled (above). **The acceptance, restated as node-c's wait beyond node-a's under 10% of wall clock, is to be re-run**; the arithmetic predicts about 6%, most of it the first interval.
+The fixed part is now measured and levelled (above), and the acceptance restated as node-c's wait beyond node-a's under 10% of wall clock.
+**Accepted on node-a and node-c, 2026-09-29, after that fix** (eea7fff, the same job; `barrier_idle.py`):
+
+| arm | node-c waited | node-a waited | node-c beyond node-a | held-out, node-c / node-a |
+|---|---|---|---|---|
+| `adapt_rates: false` | 50.8 s of 72.6 (70.0%) | 10.8 s of 71.0 (15.1%) | 55.2% | 2.5664 / 2.5689 |
+| `adapt_rates: true` | 11.3 s of 72.9 (15.4%) | 12.0 s of 71.6 (16.8%) | 0.0% (node-a 1.0% beyond node-c) | 2.5676 / 2.5676 |
+
+node-c ran at 2.86 after the first close and 3.15-3.7 after every later one (3.32 at the end), 407 extra updates; the interval spans the orchestrator measured for the two groups were within 0.1-0.9 s of each other at every close.
+What is left, about 15% each, is the sync's own transfer and polling, the same on both machines; `sync_codec: "int8"` (D34) is what shortens it.
 Held-out loss was inside the noise floor in both arms, although node-c trained on 2.9 times the tokens with rates on.
 **Revisit if** a pipeline group's slowest stage turns out to be a poor proxy for its per-update time, or the sync's fixed cost (not the gap between groups) is again most of the wait.
 

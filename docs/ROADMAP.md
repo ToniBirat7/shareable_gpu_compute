@@ -646,13 +646,14 @@ it would.
 
 *Phases 4 and 8.*
 
-- [ ] **Proportional updates per step from measured throughput** (D35, 2026-09-29): updates per
+- [x] **Proportional updates per step from measured throughput** (D35, 2026-09-29): updates per
       step rather than steps per interval, so nothing that counts in steps changes. Rates are set at
       every outer close; every stage reports its barrier wait (`sync_wait_s`,
       `scripts/ops/barrier_idle.py`). **On node-a and node-c, 2026-09-29:** node-c's wait fell from
       64.3 s to 23.3 s, but 12.5 s of it (15.7% of wall clock) was still beyond node-a's, against a
       10% criterion: per-update time missed node-a's dearer upload and eval. Rates now level each
-      group's measured fixed cost too. **Re-run the acceptance after the next deploy.**
+      group's measured fixed cost too. **Accepted after that fix** (eea7fff): node-c's wait beyond
+      node-a's fell from 55.2% of wall clock (rates off) to 0.0% at rate 3.32, held-out 2.5676 on both.
 - [x] **int8 outer sync** (D34, 2026-09-28): `sync_codec: "int8"` sends each sync's upload and
       download as int8 blocks, 0.53 of bf16's bytes, streamed on the orchestrator. The weights
       themselves, not deltas: held-out 6.319 against 6.313 plain, inside the noise floor. Opt-in.
