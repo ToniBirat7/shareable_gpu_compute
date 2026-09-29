@@ -297,7 +297,7 @@ history.
 `dscp-worker identity` prints the block and the digest, so this is a run rather than a reading of
 the source.
 
-| | node-a (laptop, RTX 3060) | node-c (VM, RTX 3060) |
+| | node-a (laptop, RTX 3060) | node-c (VM, RTX 5070; this table said RTX 3060 until 2026-09-29, a label error) |
 |---|---|---|
 | fingerprint | `5a64f9c06c1ed1a961f7e0e752178a8c` | `9d380112c119164d5d3ce807d9137b01` |
 | `machine_id` | readable | readable |
@@ -321,17 +321,22 @@ would differ only by `gpu_uuid` and core count. That is an argument for the orde
 takes - the key is the identity, so two clones are two devices whatever they hash to - and against
 ever promoting a fingerprint match to a device match.
 
+### Measured 2026-09-29, without disturbing either machine
+
+Twenty days after the baseline, `dscp-worker identity` gave **the same two digests**, `5a64f9c0...` on node-a and `9d380112...` on node-c, and in between both machines had lived through what the protocol meant to inflict:
+- **Reboot: passed.** node-a has booted at least eight times since 2026-09-24 (`journalctl --list-boots`), the last at 15:09 that day; node-c rebooted on 2026-09-25. `machine_id` held on both.
+  The key held too: node-a's worker, started after that reboot, printed `device: 3c88c26b... (resumed)` and node-c's orchestrator took it back under the same device id.
+- **Interface change: passed, and more strongly than a dock change would show.** Run inside an unprivileged network namespace (`unshare -rn`), where the only interface is a loopback that is down, node-a's digest was unchanged: the block reads no interface at all.
+- **Driver: half.** node-a moved from kernel 7.1.9 to 7.2.5 on 2026-09-24, so DKMS rebuilt the `nvidia` module and every boot since has loaded that new build; `gpu_uuid` did not move. The driver version itself (610.57.04) has not changed since 2026-08-18, before the baseline.
+
 ### Still open, and why
 
-- **Reboot, dock change, driver update.** Each needs physical access to node-a and each is
-  disruptive: a reboot ends the user's session, and a driver reload on node-c would kill the
-  `nepali-v5` process that is not ours. Run `dscp-worker identity` before and after each, and the
-  assertion is that the digest does not move.
+- **A driver version update.** Nothing to schedule: the next `nvidia-utils` upgrade on node-a is the test. Run `dscp-worker identity` after it; the prediction is that `gpu_uuid`, read off the card, does not move.
+- **Resuming from a different subnet.** Both machines have one network; a second is the cable (O11).
 - **node-b** was left alone. It is somebody else's machine, and a baseline there is worth less than
   not writing to it unasked.
 
-So O5 is **half closed**: the block is portable and stable at rest, on two machines and two very
-different CPUs. Whether it survives the three perturbations it was written for is not yet known.
+So O5 is **closed but for the driver version**: the block is portable, and stable across reboots, a kernel and module change, and the absence of every network interface, on two machines and two very different CPUs.
 
 ### O6. Does the department want utilisation or convergence?
 

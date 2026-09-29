@@ -54,7 +54,7 @@ The Qwen2.5-7B corpus (`008780a5...bin`, 8.3 MB) is still in `$DATA/o1-a/dataset
 | C | A new group joins a running job at an outer-sync boundary | on node-a, 2026-09-08 |
 | D | A departing machine excuses its group instead of restarting the job | on node-a, 2026-09-08, G went 3 to 2 with no restart |
 | E | Checkpoints are complete (optimiser, RNG, manifest) and outlive their topology | `G=3, P=1` checkpoint resumed as `G=2, P=2` |
-| F | Ed25519 device identity, pairing codes, live events over SSE | node-a, then node-a with node-c, 2026-09-29, after four fixes; subnet change and reboot still O5 |
+| F | Ed25519 device identity, pairing codes, live events over SSE | node-a, then node-a with node-c, 2026-09-29, after four fixes; reboot shown 2026-09-29 (O5); a different subnet not yet |
 | G | The participant portal: `/join`, `/me`, a device's own history | keyboard walk in Chromium and 320 px, 2026-09-29, after three fixes |
 | I | A faster group takes more updates a step, levelled on each group's whole interval (D35) | node-a with node-c, 2026-09-29, after one fix: node-c's wait beyond node-a's 55.2% to 0.0% |
 
@@ -64,7 +64,7 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **O5's three perturbations** - reboot, dock change, driver update on node-a - to verify persistent Ed25519 device ID invariance across system changes. Needs someone at the machine.
+1. **O5 is closed but for a driver version update** (2026-09-29: same digests on both machines after reboots, a kernel and module change, and with no network interface at all). Nothing to schedule: after the next `nvidia-utils` upgrade on node-a, run `dscp-worker identity` and compare with `5a64f9c06c1ed1a961f7e0e752178a8c`.
 2. **A 14B split, only after asking**: it needs about 23 GB on node-c, and the 7B shards are gone. How the 7B ran, which is how any split on these two machines runs:
    - Orchestrator on **node-c:8010** (node-a's firewall admits 47600 but not 8010; port 8000 is another project on both machines), from a scratch copy, because `deploy.sh` does not move `pyproject.toml` or `scripts/`: copy `pyproject.toml`, `uv.lock`, `README.md` (hatchling refuses without it), `daemon/`, `worker/trainer.py` and `scripts/ops/orchestrator.py` to `~/demo/repo`, `uv sync --no-dev`, then `uv run --no-dev scripts/ops/orchestrator.py --host 0.0.0.0 --port 8010 --db ~/demo/demo.db`.
    - Workers: node-c `DSCP_HOME=~/.dscp DSCP_NODE_ID=node-c DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_REPO=~/demo/repo DSCP_TIER=1` (its LAN address, not 127.0.0.1); node-a from `$DATA/o1-a` with `DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_GUARD_GPU=0 DSCP_GUARD_TEMP_C=89`.

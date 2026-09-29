@@ -546,8 +546,8 @@ node-c: node-a enrolled there under the device id it had locally (derived from t
 orchestrators agree), resumed by signature after a restart, both machines paired (node-c's from a
 browser on node-a, by keyboard), a two-group run earned each device 0.0522 verified credits with
 both listed as participants, `job_state` said running then done, and a cancel stopped both
-machines' trainers within 7 s. Not covered: resuming from a different subnet and across a reboot
-(O5 needs someone at the machine).
+machines' trainers within 7 s. Across a reboot it was, 2026-09-29: node-a's worker resumed its device id after the machine
+restarted (O5). Not covered: resuming from a different subnet, which needs a second network.
 
 One limit is worth naming: the device-to-session
 binding stops the naive claim and nothing stronger, because anyone holding the enrolment secret can

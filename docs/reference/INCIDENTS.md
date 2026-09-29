@@ -561,7 +561,7 @@ node-a's 14.5% is the sync's own transfer, which `waited_s` includes and every g
 Its causes: the first interval runs at rate 1 (about 3.7 s), and node-a's interval held about a second a close that per-update time never saw - its upload crossing Wi-Fi to the orchestrator on node-c's host, and its held-out eval at every close at a third of node-c's speed.
 **Fixed:** the orchestrator now stamps when each close happens and when each group's next upload lands, takes each group's fixed cost from that span, and sets rates so the predicted arrivals meet (D35).
 Re-run on the same pool after the deploy: node-c's wait beyond node-a's fell from 55.2% (rates off) to 0.0% (rate 3.32), which accepts it.
-**Also found on the re-run:** node-a's worker, started from an agent's shell, had exited with that shell and was still listed as registered, `draining`. The first control arm was planned on node-c alone and had to be discarded. Start a worker with `setsid nohup ... &` and check both machines are in the plan before reading a comparison.
+**Also found on the re-run:** node-a's worker, started from an agent's shell, had exited without a clean shutdown (its `status.json` never said `stopped`), most likely with that shell, and was still listed as registered, `draining`. The first control arm was planned on node-c alone and had to be discarded. Start a worker with `setsid nohup ... &` and check both machines are in the plan before reading a comparison.
 Held-out loss was inside the noise floor (2.5675 vs 2.5671).
 
 ## O14 answered: int8 pipeline boundaries over Wi-Fi (2026-09-29)

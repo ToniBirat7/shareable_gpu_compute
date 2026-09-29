@@ -557,7 +557,7 @@ and what experiment settles each is [`../research/RESEARCH_REGISTER.md`](../rese
 
 | | question | now |
 |---|---|---|
-| 1 | What a device fingerprint is made of | **D24.** The Ed25519 key is the identity; the fingerprint is metadata bound to it. Which components are stable in practice is still to be measured (O5) |
+| 1 | What a device fingerprint is made of | **D24.** The Ed25519 key is the identity; the fingerprint is metadata bound to it. Measured stable across reboots, a kernel and module change and any network change on two machines; a driver version update is the one test left (O5) |
 | 2 | Whether a person is a first-class entity | **D24.** Devices only, no accounts, no SSO. The schema is shaped so a person is additive |
 | 3 | How much staleness is allowed to count | **D27** in shape: merge inside a bound, re-seed beyond it. The bound itself is open and gated on O1 |
 | 4 | Whether the coordinator stays a single machine | **D26.** Yes, for now, with the measurement that would end it named: O2 |
