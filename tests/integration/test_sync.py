@@ -139,9 +139,9 @@ async def test_a_multi_group_job_turns_sync_on_by_itself(client, tmp_path):
     assert job["sync"]["outer_step"] == 0
 
 
-async def test_a_single_group_job_does_not_sync(client, tmp_path):
+async def test_a_single_group_pretrain_does_not_sync(client, tmp_path):
     """A barrier over one group costs an upload and a fetch to arrive at the
-    weights it already has."""
+    weights it already has, and for a pre-train that is a whole model."""
     from daemon.api.orchestrator import reset_state
 
     reset_state(str(tmp_path / "orch.db"))
@@ -151,7 +151,7 @@ async def test_a_single_group_job_does_not_sync(client, tmp_path):
     job = (await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M",
         "config": json.loads((CONFIGS / "smollm2-135m.json").read_text()),
-        "seq_len": 256, "dtype": "bfloat16",
+        "seq_len": 256, "dtype": "bfloat16", "mode": "pretrain", "init": "random",
     })).json()
     assert job["plan"]["groups"] == 1
     assert job["sync"]["enabled"] is False

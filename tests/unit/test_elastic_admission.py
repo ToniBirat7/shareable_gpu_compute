@@ -442,3 +442,39 @@ def test_admission_asks_the_registry_on_the_registry_s_own_clock(running_two_gro
 
     assert ok, f"admission refused on a wall-clock reading: {why}"
     assert len(job.plan.groups) == before + 1
+
+
+def test_a_lora_on_one_anchor_syncs_alone_and_takes_on_a_laptop(tmp_path):
+    """D16 promises that laptops accelerate a job anchored on Tier 1. The
+    planner gives one group per Tier 1 machine, and a group is admitted only at
+    an outer close (D17) - so a job on one anchor, which never synced, never
+    grew: in the 2026-09-30 pilot rehearsal two laptops sat idle for good. A
+    lone LoRA group now syncs, and the first close admits a laptop."""
+    reg = WorkerRegistry()
+    nodes = {"lab0": 1, "lap0": 2, "lap1": 2}
+    for i, (node, tier) in enumerate(nodes.items()):
+        reg.register(WorkerReport(node_id=node, tier=tier, vram_free_gb=8.0, tflops=12.7,
+                                  host=f"192.168.10.{10 + i}"), at=0.0)
+    beat(reg, list(nodes), CLOCK)
+    for a in nodes:
+        for b in nodes:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    q = JobQueue(reg, Store(tmp_path / "t.db"))
+    job = q.plan(q.submit("lora-job", model(layers=4, layer_gb=1.0)), now=CLOCK)
+    assert job.plan.num_groups == 1, "one Tier 1 anchor, one group (D16)"
+    assert job.mode == "lora" and job.sync_every == DEFAULT_SYNC_EVERY
+
+    job.corpus_windows = 10000
+    q._save_ledger(job, Ledger(total=10000))
+    beat(reg, list(nodes), CLOCK + 120.0, start=CLOCK)
+    (node,) = job.progress.stages
+    q.record_progress(job, node, [{"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+                                  {"event": "step", "step": 19, "loss": 1.5}])
+    stage = job.plan.groups[0].stages[0]
+    answer = accept_sync(q, job, node, adapter_bytes(range(stage.layer_start, stage.layer_end)),
+                         0, at=1.0)
+    assert answer["closed"], answer
+    assert answer["admitted_groups"], "the first close should take on a laptop"
+    new = {s.node_id for s in job.plan.groups[-1].stages}
+    assert new <= {"lap0", "lap1"}

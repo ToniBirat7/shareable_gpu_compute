@@ -919,14 +919,21 @@ class JobQueue:
 
         job.plan = plan
         job.state = JobState.PLANNED
-        # DiLoCo is only meaningful once there is a second group to average
-        # against, and a barrier on a single group costs an upload and a fetch
-        # to reach the weights it already has. Set here rather than at submit
-        # because how many groups a job gets is the planner's answer, not the
-        # submitter's.
+        # DiLoCo averages from a second group on. Set here rather than at
+        # submit because how many groups a job gets is the planner's answer,
+        # not the submitter's.
+        #
+        # **And for one group when it is a LoRA.** A new group is admitted
+        # only at an outer close (D17), so a job that never syncs never grows:
+        # one anchored by a single Tier 1 machine left every laptop idle for
+        # good, which is the opposite of D16's "accelerated when Tier 2
+        # students are online" and exactly the pilot's shape (the 2026-09-30
+        # rehearsal). A lone group's sync is its adapter up and back, a few
+        # megabytes; a pre-train's is a whole model, so there it stays opt-in.
         # Not for generation: there are no weights to average, and the missed-
         # sync accounting would excuse a group for answering prompts.
-        if plan.num_groups > 1 and job.sync_every <= 0 and job.mode != "generate":
+        if (job.sync_every <= 0 and job.mode != "generate"
+                and (plan.num_groups > 1 or job.mode == "lora")):
             job.sync_every = DEFAULT_SYNC_EVERY
         warnings = list(plan.warnings)
         if plan.has_unmeasured_links:

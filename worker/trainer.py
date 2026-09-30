@@ -1854,7 +1854,10 @@ def _sync_due(args: Any, step: int) -> bool:
     point anyway, and an outer step whose result nothing will train from is a
     barrier every stage waits at for nothing.
     """
-    if args.sync_every <= 0 or args.groups <= 1:
+    # Not `groups <= 1`: a lone group syncs too when the job asks, because an
+    # outer close is the only moment another group can be admitted (D17), and
+    # its weights are what the newcomer starts from.
+    if args.sync_every <= 0:
         return False
     if step + 1 >= args.steps:
         return False
@@ -2431,7 +2434,7 @@ def train(args, device: torch.device) -> int:
     holdout: list[Any] = []
     if first:
         need = args.steps * args.microbatches
-        if args.sync_every > 0 and args.groups > 1:
+        if args.sync_every > 0:
             # D35: a group may take up to `RATE_CAP` updates a step, each on its
             # own batch. A bound on the stream, not a build: it is lazy.
             need *= math.ceil(rates.RATE_CAP)

@@ -416,7 +416,6 @@ def test_a_single_group_job_is_not_a_group_failure(tmp_path):
     q = JobQueue(reg, store)
     job = q.plan(q.submit("m", model(layers=4, layer_gb=1.0)), now=300.0)
     assert job.plan.num_groups == 1, "one machine is one group"
-    assert job.sync_every == 0, "one group has nothing to average against"
 
     victim = sorted(job.progress.stages)[0]
     q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
