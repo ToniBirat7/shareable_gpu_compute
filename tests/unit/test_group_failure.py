@@ -554,3 +554,56 @@ def test_a_machine_is_not_condemned_while_the_outer_step_is_open(running, monkey
     assert job.job_id in [j for j, _ in report.recovered], (
         "a genuinely absent machine must still be caught"
     )
+
+
+# ───────────── a group lost at the end (the 2026-09-30 cable-pull drill) ─────────────
+
+
+def _no_spares(reg, ids, job):
+    """Nothing to replace a group onto, so a lost group is excused."""
+    in_job = set(job.progress.stages)
+    for node in ids:
+        if node not in in_job:
+            reg.drop(node)
+
+
+def test_a_group_lost_after_the_others_finished_ends_the_job_without_a_restart(running):
+    """The drill: two groups finished, the third's machine had left, and the job
+    waited for it until the stall clock restarted the whole thing. The pilot
+    counts restarts, so the job has to end here, done, with none."""
+    d, q, job, reg, ids, _ = running
+    _no_spares(reg, ids, job)
+    groups = group_nodes(q, job)
+    victim_group = sorted(groups)[-1]
+    for g, nodes in groups.items():
+        if g != victim_group:
+            for n in nodes:
+                q.record_progress(job, n, [{"event": "done"}])
+    assert job.state is JobState.RUNNING, "one group is still out"
+
+    victim = sorted(groups[victim_group])[0]
+    q.record_progress(job, victim, [{"event": "error", "error": "the machine left"}])
+    d.tick(now=400.0)
+
+    assert job.state is JobState.DONE, job.reason
+    assert job.restarts == 0
+    assert "left before the end" in job.reason
+    assert victim_group not in q.groups(job)
+    assert job.settled
+
+
+def test_the_others_finishing_after_a_group_was_excused_ends_the_job(running):
+    """The same from the other side: a group excused in the last interval has
+    no outer close left to drop it at, so the others' last report must be
+    enough."""
+    d, q, job, reg, ids, _ = running
+    groups = group_nodes(q, job)
+    victim_group = sorted(groups)[-1]
+    assert q.excuse_group(job, victim_group, why="left")
+    for g, nodes in groups.items():
+        if g != victim_group:
+            for n in nodes:
+                q.record_progress(job, n, [{"event": "done"}])
+    assert job.state is JobState.DONE, job.reason
+    assert job.restarts == 0
+    assert victim_group not in q.groups(job)

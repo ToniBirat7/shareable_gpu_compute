@@ -1035,13 +1035,8 @@ class JobQueue:
                 "job failed", job_id=job.job_id, node_id=node_id, reason=job.reason,
                 restarts=job.restarts, checkpoint_step=self.checkpoint_step(job),
             )
-        elif job.progress.complete:
-            job.state = JobState.DONE
-            job.reason = "every stage reported done"
-            log.info(
-                "job done", job_id=job.job_id,
-                steps=_steps_done(job), restarts=job.restarts,
-            )
+        elif self._rest_done(job):
+            self._complete(job)
         elif job.progress.started and job.state is not JobState.DRAINING:
             # Draining is the one state a report does not overrule. It is a
             # statement about the room - more than half of this job's machines
@@ -2972,6 +2967,43 @@ class JobQueue:
             resume_step=resume_step,
         )
         return True, f"admitted group {new_gid} with {len(new_group.stages)} stages"
+
+    @guarded
+    def _rest_done(self, job: Job) -> bool:
+        """Every stage done, not counting groups already excused.
+
+        An excused group is dropped at the next outer close, and a group lost
+        in a job's last interval has none: its stages stayed "running" forever,
+        the job could not complete, and the stall clock restarted a job whose
+        every other group had finished (the 2026-09-30 cable-pull drill).
+        """
+        rest = [s for s in job.progress.stages.values()
+                if s.group_id not in job.excused_groups]
+        return bool(rest) and all(s.state == "done" for s in rest)
+
+    @guarded
+    def _complete(self, job: Job) -> None:
+        """Mark the job done, dropping (and paying) any group excused on the way."""
+        gone = sorted(g for g in job.excused_groups
+                      if any(s.group_id == g for s in job.progress.stages.values()))
+        for g in gone:
+            self.drop_group(job, g)
+        job.state = JobState.DONE
+        job.reason = "every stage reported done" + (
+            f"; group(s) {', '.join(map(str, gone))} left before the end" if gone else "")
+        log.info("job done", job_id=job.job_id, steps=_steps_done(job),
+                 restarts=job.restarts, left=gone)
+
+    @guarded
+    def finish_if_the_rest_are_done(self, job: Job) -> bool:
+        """After a group is excused: finish the job now if everyone else already has."""
+        if job.state in TERMINAL or not self._rest_done(job):
+            return False
+        self._complete(job)
+        self._audit_transition(job)
+        self.settle(job)
+        self._persist(job, progress=True)
+        return True
 
     @guarded
     def excuse_group(self, job: Job, group_id: int, why: str = "") -> bool:

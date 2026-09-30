@@ -1103,6 +1103,13 @@ class Dispatcher:
             )
             return False
 
+        # Everyone else may already have finished: a group lost in the last
+        # interval leaves no outer close to drop it at, and the job would wait
+        # for it until the stall clock restarted the whole thing.
+        if excused_groups and self.queue.finish_if_the_rest_are_done(job):
+            report.recovered.append((job.job_id, job.reason))
+            return True
+
         # The job never stopped. The healthy groups have been training
         # throughout, and their next outer step simply closes without the group
         # that is excused or being rebuilt.
