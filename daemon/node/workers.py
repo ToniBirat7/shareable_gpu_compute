@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 
 from daemon.net.endpoints import Endpoint
 from daemon.scheduler.failure import NodeHealth, PhiDetector
-from daemon.scheduler.topology import TIER_LAB, Peer
+from daemon.scheduler.topology import TIER_LAB, WIRED_MB_S, Peer
 from daemon.utils.locking import guarded, new_lock
 from daemon.utils.logging import get_logger
 
@@ -116,6 +116,11 @@ def wired_islands(paths: dict[tuple[str, str], LinkPath]) -> list[list[str]]:
 # unplugged or a laptop carried to another room changes the answer, and ten
 # minutes is long enough that probing never competes with training for the air.
 PROBE_STALE_S = 600.0
+# A wired path measured slower than a cable carries is asked again at the next
+# round rather than in ten minutes: the likeliest reason is another probe into
+# the same port at the same moment, and the best number is what `record_link`
+# keeps.
+PROBE_RECHECK_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -276,11 +281,26 @@ class WorkerRegistry:
         """
         if mb_s <= 0:
             raise ValueError("throughput must be positive; absence is not zero")
+        now = time.monotonic() if at is None else at
+        kind = via_kind or "unknown"
+        prev = self._paths.get((src, dst))
+        # **The best recent number, not the latest.** Idle workers probe at
+        # the same moments, and two probes into one machine share its port:
+        # on a shaped gigabit switch a 119 MB/s link measured 29-58 MB/s under
+        # a colliding probe, below `WIRED_MB_S`, and the island it belonged to
+        # came and went with each round. Contention only ever lowers a
+        # measurement, so a lower one over the same kind of path does not
+        # replace a higher one until that ages out; a link that really got
+        # slower shows after `PROBE_STALE_S`.
+        if (prev is not None and prev.kind == kind and prev.mb_s > mb_s
+                and now - prev.at < PROBE_STALE_S):
+            log.info("link measured below its recent best; keeping the best",
+                     src=src, dst=dst, mb_s=round(mb_s, 2), best=round(prev.mb_s, 2))
+            if port is not None:
+                self.record_port(src, dst, port, ok=True)
+            return
         self._links[(src, dst)] = mb_s
-        self._paths[(src, dst)] = LinkPath(
-            addr=via_addr, kind=via_kind or "unknown", mb_s=mb_s,
-            at=time.monotonic() if at is None else at,
-        )
+        self._paths[(src, dst)] = LinkPath(addr=via_addr, kind=kind, mb_s=mb_s, at=now)
         if port is not None:
             self.record_port(src, dst, port, ok=True)
         log.info(
@@ -315,7 +335,9 @@ class WorkerRegistry:
             if peer.node_id == node_id or peer.node_id in busy:
                 continue
             seen = self._paths.get((node_id, peer.node_id))
-            if seen is not None and t - seen.at < stale_s:
+            doubtful = (seen is not None and seen.kind == "wired"
+                        and seen.mb_s < WIRED_MB_S and t - seen.at >= PROBE_RECHECK_S)
+            if seen is not None and t - seen.at < stale_s and not doubtful:
                 continue
             report = self._workers.get(peer.node_id)
             if report is not None:

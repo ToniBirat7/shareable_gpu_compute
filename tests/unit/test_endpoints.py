@@ -189,3 +189,40 @@ def test_an_all_wifi_pool_plans_exactly_as_it_did():
     plan = solve(peers, links, _model(24, 0.35), seq_len=256, max_groups=2)
     groups = sorted(sorted(s.node_id for s in g.stages) for g in plan.groups)
     assert groups == [["p", "r"], ["q", "s"]]
+
+
+# ───────────── a probe that collided with another (netns_switch, 2026-09-30) ─────────────
+
+
+def _registry_with(*nodes):
+    from daemon.node.workers import WorkerRegistry, WorkerReport
+
+    reg = WorkerRegistry()
+    for n in nodes:
+        reg.register(WorkerReport(node_id=n, tier=1, vram_free_gb=8, vram_total_gb=8, tflops=10))
+    return reg
+
+
+def test_a_lower_measurement_does_not_replace_a_recent_best():
+    reg = _registry_with("a", "b")
+    reg.record_link("a", "b", 118.0, via_kind="wired", at=100.0)
+    reg.record_link("a", "b", 29.0, via_kind="wired", at=160.0)
+    assert reg.links()[("a", "b")] == 118.0
+    # Once the best has aged out, what is measured now is what the link is.
+    reg.record_link("a", "b", 29.0, via_kind="wired", at=100.0 + 601)
+    assert reg.links()[("a", "b")] == 29.0
+    # A higher one always replaces.
+    reg.record_link("a", "b", 110.0, via_kind="wired", at=800.0)
+    assert reg.links()[("a", "b")] == 110.0
+
+
+def test_a_slow_wired_path_is_measured_again_at_the_next_round():
+    reg = _registry_with("a", "b", "c")
+    reg.record_link("a", "b", 29.0, via_kind="wired", at=1000.0)
+    reg.record_link("a", "c", 118.0, via_kind="wired", at=1000.0)
+    due = lambda t: sorted(r.node_id for r in reg.probe_targets("a", now=t))  # noqa: E731
+    assert due(1030.0) == []
+    assert due(1061.0) == ["b"]
+    # Wi-Fi at 29 MB/s is just Wi-Fi: left for ten minutes like anything else.
+    reg.record_link("a", "b", 29.0, via_kind="wireless", at=2000.0)
+    assert "b" not in due(2061.0)
