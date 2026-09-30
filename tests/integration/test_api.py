@@ -57,13 +57,21 @@ async def client():
         patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
         patch("daemon.api.server.start_heartbeat"),
     ):
-        from daemon.api.server import create_app
+        from daemon.api.server import _state, create_app
 
         app = create_app()
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ) as c:
-            yield c
+        # The transport runs no lifespan, so the mock above was never installed:
+        # the DHT tests passed only when `test_ws_metrics_sends_payload`, which
+        # does run the lifespan, had left its own mock on `_state` first. Nine of
+        # them failed whenever it was deselected or ran later.
+        before, _state.dht = _state.dht, mock_dht
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as c:
+                yield c
+        finally:
+            _state.dht = before
 
 
 async def test_health(client):
@@ -7201,15 +7209,26 @@ async def test_node_stop_allows_trusted_peer_header():
     assert bad.status_code == 403
 
 
-async def test_dht_info_exposes_peer_id_and_bootstrap_multiaddr(client):
-    """GET /dht/info gives the /p2p/<PeerID> multiaddr a peer node needs."""
-    from daemon.api.server import _state
+def test_dht_info_exposes_peer_id_and_bootstrap_multiaddr():
+    """GET /dht/info gives the /p2p/<PeerID> multiaddr a peer node needs.
 
-    mock_dht = _state.dht
+    Through the lifespan, which is what sets the advertised URL and its "never
+    0.0.0.0" rule: this used to borrow the state another test's lifespan had
+    left behind, and failed whenever that test did not run first.
+    """
+    mock_dht = MagicMock()
     mock_dht.peer_id = "QmTestPeerId"
     mock_dht.get_visible_maddrs.return_value = ["/ip4/10.0.0.2/tcp/31337"]
+    mock_dht.shutdown = MagicMock()
 
-    resp = await client.get("/dht/info")
+    with (
+        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+        patch("daemon.api.server.start_heartbeat"),
+    ):
+        from daemon.api.server import create_app
+
+        with TestClient(create_app()) as tc:
+            resp = tc.get("/dht/info")
     assert resp.status_code == 200
     data = resp.json()
     assert data["peer_id"] == "QmTestPeerId"
