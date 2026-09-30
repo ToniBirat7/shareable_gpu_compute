@@ -1,0 +1,21 @@
+# A consistent copy of the orchestrator's database, the newest seven kept.
+# Run by dscp-backup.timer; see docs/design/PILOT.md, Before Monday.
+#
+#   sudo cp packaging/systemd/dscp-backup.{service,timer} /etc/systemd/system/
+#   sudo systemctl enable --now dscp-backup.timer
+#
+# Paths match dscp-orchestrator.service; change both together.
+
+[Unit]
+Description=DSCP orchestrator database backup
+
+[Service]
+Type=oneshot
+User=dscp
+Group=dscp
+WorkingDirectory=/opt/dscp
+ExecStart=/usr/bin/python3 scripts/ops/backup_db.py /var/lib/dscp/orchestrator.db /var/lib/dscp/backups --keep 7
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/dscp

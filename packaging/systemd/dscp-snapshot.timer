@@ -1,0 +1,11 @@
+# Hourly: fine enough to catch each morning's wake without anyone watching for it.
+
+[Unit]
+Description=Hourly DSCP pilot snapshot
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

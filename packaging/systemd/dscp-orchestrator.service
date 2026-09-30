@@ -4,9 +4,11 @@
 #   sudo systemctl edit dscp-orchestrator    # set the bind address and the db
 #   sudo systemctl enable --now dscp-orchestrator
 #
-# It binds 127.0.0.1 here on purpose. There is no authentication on any of the
-# 22 endpoints yet, so opening it to a campus network is a decision somebody
-# should make deliberately rather than inherit from a unit file.
+# It binds 127.0.0.1 here on purpose. Authentication is off until
+# DSCP_ENROLMENT_SECRET (and DSCP_OPERATOR_TOKEN) are set, in the same
+# `systemctl edit` (docs/reference/API.md, Authentication), so opening it to a
+# campus network is a decision somebody should make deliberately rather than
+# inherit from a unit file.
 
 [Unit]
 Description=DSCP orchestrator

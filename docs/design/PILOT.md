@@ -57,7 +57,7 @@ Each of these is something the dry run would otherwise spend its first day disco
 1. ~~918217b deployed and a 1,000-step run measured.~~ **Done 2026-09-29**: node-c's tables rebuilt at startup; a two-group 135M pre-train held its shard directory at 4.1-5.2 GB from step 79 to step 999, and its result downloaded.
 2. **Both ends run as services.** The orchestrator as `packaging/systemd/dscp-orchestrator.service` and every Tier 1 worker as `dscp-worker@.service`, a Tier 2 laptop as the user unit `dscp-worker.service` (`../reference/DEPLOYMENT.md`). A worker started from a shell exited with that shell on 2026-09-29 and stayed listed as registered.
 3. **Authentication on.** `DSCP_ENROLMENT_SECRET` and `DSCP_OPERATOR_TOKEN` set (`../reference/API.md`, *Authentication*); `/health` says every endpoint is open until they are.
-4. **A nightly copy of the database**: `python3 scripts/ops/backup_db.py ~/.dscp/data/orchestrator.db BACKUPS --keep 7` on the orchestrator's host, from cron or a systemd timer. It uses SQLite's backup API rather than `cp`, because the database is in WAL mode and a copied file can miss the last transactions, and checks the copy before pruning. The orchestrator is the one coordinator (D26), so its database is the only record of the week.
+4. **A nightly copy of the database**: `python3 scripts/ops/backup_db.py ~/.dscp/data/orchestrator.db BACKUPS --keep 7` on the orchestrator's host, scheduled by `packaging/systemd/dscp-backup.timer` (03:00, and at boot if it was missed). It uses SQLite's backup API rather than `cp`, because the database is in WAL mode and a copied file can miss the last transactions, and checks the copy before pruning. The orchestrator is the one coordinator (D26), so its database is the only record of the week.
 5. **Disk on the orchestrator host**: at least three times the steady state the 1,000-step run measured, free. The admission check refuses a job past 80% of free space and is right to; it does not watch a running job.
 6. **Linux only.** There is no Windows or macOS worker (O13), so every participant needs a Linux laptop or a lab machine. That decides who can be asked.
 
@@ -65,7 +65,7 @@ Each of these is something the dry run would otherwise spend its first day disco
 
 **One snapshot a day, and at every morning wake**, written to a dated file, read-only against the orchestrator:
 the job (state, step, restarts, rates, the last held-out value), `/sessions` (who was present and for how long), `/dispatcher`, `/health`, disk free and the job's shard directory size on the orchestrator host, and the orchestrator's resident memory.
-`python3 scripts/ops/pilot_snapshot.py JOB --out SNAPSHOTS` on the orchestrator's host takes one and prints a line; it only reads, and sends `DSCP_OPERATOR_TOKEN` when set.
+`python3 scripts/ops/pilot_snapshot.py --out SNAPSHOTS` on the orchestrator's host takes one of every unfinished job and prints a line each; it only reads, and sends `DSCP_OPERATOR_TOKEN` when set. `packaging/systemd/dscp-snapshot.timer` runs it hourly, which catches each morning's wake without anyone watching for it.
 
 **The intervention log.** Every time anyone does anything to the orchestrator, a worker or the job, one line: when, who, what, why.
 A participant pausing, closing a lid or going home is not an intervention; restarting a process, editing the database or resubmitting is.

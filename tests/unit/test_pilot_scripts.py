@@ -92,3 +92,15 @@ def test_the_summary_reads_what_the_pilot_is_judged_on(snapshot):
     }
     # A job that has not started yet is a summary, not an exception.
     assert snapshot.summarise({"state": "queued"})["step"] == -1
+
+
+def test_with_no_job_named_every_unfinished_job_is_watched(snapshot):
+    """What the timer runs: it cannot know the job id in advance."""
+    listing = {"jobs": [
+        {"job_id": "a", "state": "running"}, {"job_id": "b", "state": "hibernating"},
+        {"job_id": "c", "state": "done"}, {"job_id": "d", "state": "cancelled"},
+        {"job_id": "e", "state": "queued"},
+    ]}
+    assert snapshot.live_jobs(listing) == ["a", "b", "e"]
+    assert snapshot.live_jobs([{"job_id": "x", "state": "draining"}]) == ["x"]
+    assert snapshot.live_jobs({"error": "URLError"}) == []

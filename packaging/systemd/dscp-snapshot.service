@@ -1,0 +1,26 @@
+# One snapshot of every unfinished job, for the week-long pilot.
+# Run by dscp-snapshot.timer; see docs/design/PILOT.md, During the week.
+#
+#   sudo cp packaging/systemd/dscp-snapshot.{service,timer} /etc/systemd/system/
+#   sudo systemctl enable --now dscp-snapshot.timer
+#
+# Read-only against the orchestrator. If authentication is on, give it the
+# operator token with `systemctl edit dscp-snapshot`:
+#   [Service]
+#   Environment=DSCP_OPERATOR_TOKEN=...
+
+[Unit]
+Description=DSCP pilot snapshot
+After=dscp-orchestrator.service
+
+[Service]
+Type=oneshot
+User=dscp
+Group=dscp
+WorkingDirectory=/opt/dscp
+ExecStart=/usr/bin/python3 scripts/ops/pilot_snapshot.py --out /var/lib/dscp/snapshots \
+    --orchestrator http://127.0.0.1:8000 --data /var/lib/dscp
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/dscp

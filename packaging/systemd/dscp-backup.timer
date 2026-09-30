@@ -1,0 +1,11 @@
+# Nightly, and once at boot if the machine was off at 03:00.
+
+[Unit]
+Description=Nightly DSCP orchestrator database backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

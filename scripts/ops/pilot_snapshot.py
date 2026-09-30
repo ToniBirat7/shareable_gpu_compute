@@ -7,10 +7,12 @@ the job, who is present, the dispatcher and health from the API, and from the
 local disk the space free, the job's shard directory and the orchestrator's
 resident memory - the three things that must stay flat all week.
 
-    python3 scripts/ops/pilot_snapshot.py JOB --out DIR [--orchestrator URL] [--data DIR]
+    python3 scripts/ops/pilot_snapshot.py [JOB] --out DIR [--orchestrator URL] [--data DIR]
 
-Writes DIR/<UTC time>.json and prints one line. Read-only: it only GETs. Sends
-DSCP_OPERATOR_TOKEN as a bearer token when it is set.
+Without JOB, every job that has not finished, which is what a timer wants
+(`packaging/systemd/dscp-snapshot.timer`). Writes DIR/<UTC time>.json and
+prints a line per job. Read-only: it only GETs. Sends DSCP_OPERATOR_TOKEN as a
+bearer token when it is set.
 
 Standard library only, so it runs on the orchestrator host's own Python.
 """
@@ -79,9 +81,30 @@ def summarise(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# A job in any of these is over, and has nothing left to watch.
+FINISHED = ("done", "failed", "rejected", "cancelled")
+
+
+def live_jobs(listing: Any) -> list[str]:
+    """The ids of every job in `GET /jobs` that has not finished."""
+    jobs = listing.get("jobs", listing) if isinstance(listing, dict) else listing
+    if not isinstance(jobs, list):
+        return []
+    return [j["job_id"] for j in jobs if j.get("state") not in FINISHED]
+
+
+def job_record(base: str, data: Path, job_id: str) -> dict[str, Any]:
+    job = get(base, f"/jobs/{job_id}")
+    return {
+        "summary": summarise(job) if "error" not in job else job,
+        "job": job,
+        "shard_bytes": tree_bytes(data / "shards" / job_id),
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("job_id")
+    ap.add_argument("job_id", nargs="?", help="default: every job that has not finished")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--orchestrator", default="http://127.0.0.1:8010")
     ap.add_argument("--data", type=Path, default=Path.home() / ".dscp" / "data",
@@ -89,30 +112,27 @@ def main() -> int:
     args = ap.parse_args()
 
     base = args.orchestrator.rstrip("/") + "/api/v1"
-    job = get(base, f"/jobs/{args.job_id}")
-    shards = args.data / "shards" / args.job_id
+    ids = [args.job_id] if args.job_id else live_jobs(get(base, "/jobs"))
     snap = {
         "at": time.time(),
-        "job_id": args.job_id,
-        "summary": summarise(job) if "error" not in job else job,
-        "job": job,
+        "jobs": {j: job_record(base, args.data, j) for j in ids},
         "sessions": get(base, "/sessions"),
         "dispatcher": get(base, "/dispatcher"),
         "health": get(base, "/health"),
         "disk_free_bytes": shutil.disk_usage(args.data).free,
-        "shard_bytes": tree_bytes(shards),
         "orchestrator_rss_mb": orchestrator_rss_mb(),
     }
     args.out.mkdir(parents=True, exist_ok=True)
     name = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     (args.out / f"{name}.json").write_text(json.dumps(snap, indent=1))
 
-    s = snap["summary"]
     rss = snap["orchestrator_rss_mb"]
-    print(f"{name} {args.job_id} {s.get('state')} step {s.get('step')} "
-          f"restarts {s.get('restarts')} held-out {s.get('held_out')} "
-          f"free {snap['disk_free_bytes'] / 1e9:.1f} GB shards {snap['shard_bytes'] / 1e9:.2f} GB "
-          f"rss {'?' if rss is None else f'{rss:.0f} MB'}")
+    print(f"{name} free {snap['disk_free_bytes'] / 1e9:.1f} GB "
+          f"rss {'?' if rss is None else f'{rss:.0f} MB'} jobs {len(ids)}")
+    for j, rec in snap["jobs"].items():
+        s = rec["summary"]
+        print(f"  {j} {s.get('state')} step {s.get('step')} restarts {s.get('restarts')} "
+              f"held-out {s.get('held_out')} shards {rec['shard_bytes'] / 1e9:.2f} GB")
     return 0
 
 
