@@ -20,6 +20,7 @@ what it rejected and why.
 | Know what size model this pool can actually train | [`research/SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) |
 | Know what a cable would change | [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md) |
 | Connect machines with a cable, or see how wire + Wi-Fi works | [`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) |
+| See why a switch needs a peer outer sync, and how it works | [`design/PEER_SYNC.md`](design/PEER_SYNC.md) |
 | Test a cable between two laptops, and measure it against Wi-Fi | [`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) |
 | Work on the desktop app, or see how it stays in sync with the web | [`design/DESKTOP_APP.md`](design/DESKTOP_APP.md) |
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
@@ -107,6 +108,7 @@ revision.** That is the point of running them before building.
 | [`MODEL_SUPPORT.md`](design/MODEL_SUPPORT.md) | Which architectures we split, and why the rest stay single-node |
 | [`NETWORKING.md`](design/NETWORKING.md) | QUIC against TCP, AP isolation, how peers reach each other |
 | [`HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) | Wire + Wi-Fi (D28): every interface advertised, the cable dialled first with zero configuration, link probes, wired islands, the heavy path to the orchestrator, inference across stages, and what was verified |
+| [`PEER_SYNC.md`](design/PEER_SYNC.md) | Outer sync among the groups on a switch instead of through the orchestrator's one port: measured need, the plan and fallback, why the average is the same bytes, build order |
 | [`DESKTOP_APP.md`](design/DESKTOP_APP.md) | The desktop app (D31): tray and window over the worker, the files it shares with the agent, pausing, pairing with the web, measured cost, per-platform installers |
 | [`DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md) | Packaging, signing, one-click install, honest installer size |
 | [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |

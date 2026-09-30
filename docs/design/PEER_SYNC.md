@@ -1,0 +1,84 @@
+# Peer outer sync inside a wired island
+
+**A design, not a build.** Written 2026-09-30 for the wired deployment: in the lab the machines are on a switch, and the pilot's Wi-Fi is only where testing happens today.
+Proposed as D36 once its acceptance passes; until then [`../DECISIONS.md`](../DECISIONS.md) D29's "not yet" stands.
+
+## Why
+
+Every group's outer-sync traffic goes through the orchestrator's one network port: each group uploads its whole stage and downloads the average, `2 x G x shard` bytes through one link per outer step.
+On Wi-Fi that is the right shape, because every link shares the same air and a peer exchange would move the same bytes through the same channel.
+On a switch every machine has its own full-duplex port, and the orchestrator's port becomes the limit however many ports the switch has ([`../research/WIRED_LINKS.md`](../research/WIRED_LINKS.md) §5, §10.3).
+
+**Measured in software, 2026-09-30** (`scripts/ops/netns_switch.py`): one namespace per machine on a bridge, every port shaped to 1 Gb/s both ways (119 MB/s measured), the real orchestrator, and G groups uploading a real-sized 362M shard at once and fetching the average.
+Against it, the same machines exchanging what a reduce-scatter and an all-gather move, with no arithmetic.
+
+| groups | hub, bf16 shard (705 MB) | peer exchange, bf16 | hub, int8 shard (374 MB) | peer exchange, int8 |
+|---|---|---|---|---|
+| 2 | 51.0 s, 2.82 GB through the hub port | 5.9 s, 1.41 GB per port | 21.2 s, 1.50 GB | 3.2 s, 0.75 GB |
+| 3 | 94.2 s, 4.24 GB | 7.9 s, 1.88 GB | 31.8 s, 2.25 GB | 4.3 s, 1.00 GB |
+| 4 | 106.7 s, 5.65 GB | 8.9 s, 2.12 GB | 49.7 s, 3.00 GB | 4.8 s, 1.13 GB |
+
+The hub port carried exactly `2 x G x shard`, and its window grew with G; a peer port carried `2 x shard x (G-1)/G` and its window barely moved.
+Bytes alone would have been 24-47 s through the hub at bf16; the rest of the hub's window is the orchestrator's averaging and slice writing, on one CPU and one disk, which a peer sync splits G ways.
+The peer column has no arithmetic in it; an owner's share of the averaging comes on top, and is about `1/G` of what the hub column spends on it.
+Evidence: `../research/switch-bench-2026-09-30.json`.
+A 1.7B model is 4.7 times these bytes.
+
+## What stays where it is
+
+- **The barrier stays on the orchestrator.** Arrivals, the deadline, dropped and excused groups, re-seeds, leases and D35's rates are all decided there, from arrival times, exactly as now. They are the hardest-won code in the project and none of them needs the bytes.
+- **The orchestrator keeps the record.** Resume, a replacement machine, the final artefact, checkpoints and D33's late merges all read the global weights, so the orchestrator still holds them after every step. It receives them once (`1 x shard` per stage), off the critical path, instead of `2 x G x shard` on it.
+- **Rust owns the network (D4).** The supervisor moves the bytes; the arithmetic is Python, and the same function.
+
+## One outer step, peer path
+
+1. The trainer writes its sync file and emits `sync`, unchanged.
+2. The supervisor posts a **manifest** instead of the file: its size and the tensor names and byte counts. The orchestrator records the arrival as it records an upload today, so the barrier closes on the same rule.
+3. At the close the orchestrator answers every member's poll with a **plan** instead of weights: the members in a fixed order, each one's address on the island, and which tensor names each owns, split by bytes so every owner carries about `shard/G`. The served metadata (outer step, rate, re-seed, lease) comes with it.
+4. **Reduce-scatter.** Each member sends every owner that owner's tensors from its own file, and receives its own tensors from every other member.
+5. **Owners average.** Each runs `diloco.apply_to` over its own names, with the members' parts in plan order. At `mu = 0` the result is the plain mean, which is what the orchestrator computes too (below), so it is the same bytes.
+6. **All-gather.** Each owner sends its averaged tensors to every other member, encoded as the job's `sync_codec` says. Each member assembles the stage's global weights and writes the trainer's `want` file by rename, as now.
+7. **The record.** Each owner uploads its averaged tensors to the orchestrator in the background, while training has already resumed. The orchestrator stitches them into the step's global weights file, which is what every other reader uses.
+
+Per port, steps 4 and 6 move `2 x shard x (G-1)/G`, split across both directions of a full-duplex port.
+
+## When it is used, and when not
+
+The orchestrator chooses per step, at the close, and chooses the hub unless all of these hold:
+
+- every member of the stage is in one **wired island** (D28: measured links of 60 MB/s or more between them);
+- **every group arrived**: nobody dropped, excused or late this step;
+- **no late merge is pending** (D33 folds a late group against the global weights it started from, which only the orchestrator has);
+- the outer momentum is 0 (O1; a momentum buffer would need an owner that never changes);
+- the previous step's record is complete.
+
+A Wi-Fi pool, a mixed pool and every existing test therefore take the hub path, unchanged.
+
+**Any failure turns that step back into a hub step.** A member whose exchange fails (a peer that does not answer, a short read, a CRC error) tells the orchestrator, which marks the step `hub`. Every member's next poll then says "upload", and each uploads the file it still holds. The step closes on the ordinary barrier with its ordinary deadline, and a member that died is dropped by it as today. Nothing waits on a peer longer than the peer timeout.
+
+## Why the average is the same bytes
+
+`_advance` computes `t - (0.7 pi + 0.3 pi)` with `pi = t - local`, in float64, stored to float32.
+At `mu = 0` that is `local` up to float64 rounding, and measured on 84M values at four drift scales it was `local` to the bit every time.
+So an owner that computes the mean of the members' parts, in plan order, with `_accumulate` and `_mean`, writes what the orchestrator would have written, without the previous global weights, which under int8 no member holds exactly.
+The build makes that explicit: at `mu = 0` both paths take the mean directly, and a test checks the shortcut against `_advance` on random data.
+
+## What it costs
+
+- **A listener per worker for the exchange.** The data plane's frame (`!QBI`, D30) carries tensors already; the exchange is a new frame kind on a new port beside 47600, so a pipeline boundary and a sync never share a connection.
+- **The owner's arithmetic on the worker's CPU.** `1/G` of the stage per owner, in numpy, from the embedded `daemon/` (`worker/build.rs`); D29 measured the whole 362M model at 9.2 s for two groups on one CPU, so a share is seconds.
+- **Disk on each worker:** its own file, `G-1` parts of its share, and the assembled result. About `3 x shard` at the peak, against `1 x` today.
+
+## Build order, each landing on its own
+
+1. **The shortcut and a share of the step** (Python): `apply_to` over a subset of names, and stitching shares into one file. Unit tests: shares stitched equal the whole step, byte for byte.
+2. **The orchestrator's half:** the manifest arrival, the plan, the `hub` fallback mark, the record upload and stitching, and the eligibility rule. Integration tests with scripted workers, including a member that fails mid-exchange.
+3. **The supervisor's half:** the exchange listener and client, running the share, assembling `want`. Rust unit tests over loopback.
+4. **Acceptance on `netns_switch.py` with real workers:** three groups of a 135M pre-train on node-a's GPU, peer and hub arms from the same seed, identical global weights at every step, and the outer-step window measured on the shaped switch. Then one member killed mid-exchange: that step goes to the hub and the run carries on.
+5. **On hardware** when a switch and three machines exist (O11's step 3).
+
+## What it does not do
+
+- **Nothing on Wi-Fi**, by construction.
+- **Nothing across islands.** Two rooms on their own switches, joined by the campus network, still sync through the orchestrator; a hierarchical version (average inside each island, then between islands) is the next step if that shape appears.
+- **Nothing for the pilot's LoRA job.** A LoRA adapter is megabytes; the hub carries it in seconds. This is for D21's pre-training at 1-2B on a switch.

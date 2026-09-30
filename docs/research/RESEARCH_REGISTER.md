@@ -419,7 +419,8 @@ What a better link would open, redone with these numbers, is `WIRED_LINKS.md` §
 
 **Partly answered in software, 2026-09-23.** Sprint J was built ahead of this measurement, at the user's direction, and accepted on `scripts/ops/netns_pair.py`: two namespaced machines on node-a with a link-local-only cable.
 That settles *path choice*: stages, probes and the outer-sync path all found and used the cable, fell back when it was pulled, and produced results identical to the non-cable run (`design/HYBRID_NETWORK.md`).
-It does not settle *speed*: both veths run at memory speed, and shaping one needs a kernel module only root can load. Every number below is still arithmetic.
+It does not settle *speed*: both veths run at memory speed.
+(Shaping turned out to work unprivileged, 2026-09-30; see *The outer step on a switch, in software* below.)
 Step 3 below has also changed: D29 took the averaging loop from 108 s to 9.2 s at 362M, so the outer step now does follow the bytes much more closely.
 
 **What we know.** All of it is arithmetic; nothing has been measured over a physical cable.
@@ -446,6 +447,13 @@ That is worth knowing before Sprint J builds anything.
 
 **The CPU-side framing is now ruled out as that binding** (D30, 2026-09-23): a 4 MB activation encodes in 42 us and the channel moves 1.35-2.0 GB/s over loopback, above anything a laptop cable carries but USB4.
 `bench_wire.py` cannot measure a real link (both of its processes run on one machine); `link_check.py` is what measures the data-plane frames across the cable.
+
+**The outer step on a switch, in software (2026-09-30).** Step 3's question, asked without the hardware: `scripts/ops/netns_switch.py` joins one rootless namespace per machine to a bridge through a veth shaped to 1 Gb/s each way (`tbf`, which the kernel loads for an unprivileged namespace on demand), measured at 119 MB/s.
+The real orchestrator ran on one, and 2-4 groups each uploaded a 362M shard at once and fetched the average.
+The hub's window was 51.0, 94.2 and 106.7 s at bf16 and 21.2, 31.8 and 49.7 s at int8; its port carried exactly `2 x G x shard`.
+The same machines exchanging a reduce-scatter's and an all-gather's bytes among themselves took 5.9-8.9 s and 3.2-4.8 s.
+So on a switch the orchestrator's one port is the limit, which was the gate on a peer outer sync (`../design/PEER_SYNC.md`; evidence `switch-bench-2026-09-30.json`).
+A real switch and three machines remain the confirmation.
 
 **The procedure for two laptops** is [`../reference/CABLE_TEST.md`](../reference/CABLE_TEST.md), with a kit for the second laptop (`scripts/ops/cable_kit.sh`), since the repository is private.
 

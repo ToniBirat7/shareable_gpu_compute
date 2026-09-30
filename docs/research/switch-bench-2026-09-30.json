@@ -1,0 +1,109 @@
+{
+ "what": "scripts/ops/netns_switch.py --groups 2 3 4 --params 362000000, node-a, 2026-09-30",
+ "bf16": [
+  {
+   "groups": 2,
+   "shard_mb": 704.677904,
+   "rate_mb_s": 119.41198547314461,
+   "hub": {
+    "window_s": 50.9792218208313,
+    "uploads_s": 38.70300579071045,
+    "got_mb": 1409.355808,
+    "hub_port_gb": 2.824492557,
+    "group_port_gb": 1.412252544
+   },
+   "peer": {
+    "window_s": 5.90283989906311,
+    "group_port_gb": 1.412216026
+   },
+   "hub_bytes_only_s": 23.604930483581313
+  },
+  {
+   "groups": 3,
+   "shard_mb": 704.677904,
+   "rate_mb_s": 119.41198547314461,
+   "hub": {
+    "window_s": 94.18955326080322,
+    "uploads_s": 76.01190710067749,
+    "got_mb": 2114.033712,
+    "hub_port_gb": 4.23932424,
+    "group_port_gb": 1.413384687
+   },
+   "peer": {
+    "window_s": 7.877526044845581,
+    "group_port_gb": 1.882967312
+   },
+   "hub_bytes_only_s": 35.40739572537197
+  },
+  {
+   "groups": 4,
+   "shard_mb": 704.677904,
+   "rate_mb_s": 119.41198547314461,
+   "hub": {
+    "window_s": 106.74530601501465,
+    "uploads_s": 79.7415828704834,
+    "got_mb": 2818.711616,
+    "hub_port_gb": 5.651299162,
+    "group_port_gb": 1.413365835
+   },
+   "peer": {
+    "window_s": 8.889812707901001,
+    "group_port_gb": 2.118457742
+   },
+   "hub_bytes_only_s": 47.209860967162626
+  }
+ ],
+ "int8": [
+  {
+   "groups": 2,
+   "shard_mb": 374.411752,
+   "rate_mb_s": 119.27608308737506,
+   "hub": {
+    "window_s": 21.218570947647095,
+    "uploads_s": 13.477483749389648,
+    "got_mb": 748.823504,
+    "hub_port_gb": 1.500709912,
+    "group_port_gb": 0.750360607
+   },
+   "peer": {
+    "window_s": 3.168802261352539,
+    "group_port_gb": 0.750395506
+   },
+   "hub_bytes_only_s": 12.556138407922958
+  },
+  {
+   "groups": 3,
+   "shard_mb": 374.411752,
+   "rate_mb_s": 119.27608308737506,
+   "hub": {
+    "window_s": 31.775810718536377,
+    "uploads_s": 20.223784685134888,
+    "got_mb": 1123.235256,
+    "hub_port_gb": 2.251058618,
+    "group_port_gb": 0.750358584
+   },
+   "peer": {
+    "window_s": 4.261454105377197,
+    "group_port_gb": 1.000535188
+   },
+   "hub_bytes_only_s": 18.834207611884437
+  },
+  {
+   "groups": 4,
+   "shard_mb": 374.411752,
+   "rate_mb_s": 119.27608308737506,
+   "hub": {
+    "window_s": 49.65742063522339,
+    "uploads_s": 34.05852270126343,
+    "got_mb": 1497.647008,
+    "hub_port_gb": 3.000997899,
+    "group_port_gb": 0.750265259
+   },
+   "peer": {
+    "window_s": 4.775768518447876,
+    "group_port_gb": 1.125712652
+   },
+   "hub_bytes_only_s": 25.112276815845917
+  }
+ ]
+}

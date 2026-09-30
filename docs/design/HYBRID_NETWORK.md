@@ -124,7 +124,9 @@ It runs the real orchestrator, two real `dscp-worker agent` processes and their 
 
 `--scenario sync`, orchestrator on machine A as with two laptops (all four pass): B found the orchestrator over the cable, and all five of B's outer-sync requests arrived from its cable address, with both outer steps applied.
 
-**What it does not show is speed.** Both veths run at memory speed, and shaping one to Wi-Fi rates needs a kernel module only root can load. Throughput on a real cable is O11's to measure.
+**What it does not show is speed.** Both veths run at memory speed.
+Shaping is possible after all: the kernel loads `sch_tbf` for an unprivileged namespace on demand (checked 2026-09-30), and `scripts/ops/netns_switch.py` uses it for a gigabit switch (below).
+Throughput on a real cable is still O11's to measure.
 
 Two defects surfaced on the way and are fixed: a multi-group job with no dataset never synced (the trainer was never told how many groups there were), and the orchestrator bound to `::` refused IPv4.
 
@@ -133,7 +135,7 @@ Two defects surfaced on the way and are fixed: a multi-group job with no dataset
 - **Two physical laptops and a real cable, end to end.** O11. The link itself is measured (2026-09-24: 0.11 ms and 58 MB/s each way, 585 MB intact); DSCP's own jobs over it are not yet. The procedure is [`../reference/CABLE_TEST.md`](../reference/CABLE_TEST.md).
 - **Windows and macOS binaries.** The networking code is portable (`netdev`, `socket2`, dual-stack stdlib sockets) and the release is a static Linux x86_64 binary. A Windows build needs its installer to add the firewall rule; macOS needs a launchd daemon, and training there needs MPS, which is v2 (D3).
 - **Link probes while training.** Deliberately off: a probe over Wi-Fi competes with a running pipeline for the air.
-- **Peer-to-peer outer sync.** The heavy path still goes through the orchestrator (D29 says why it waits).
+- **Peer-to-peer outer sync.** The heavy path still goes through the orchestrator. D29's reasons for waiting (outer momentum, late merges) were settled by O1 and D33, and a shaped gigabit switch in software measured the hub port as the limit (2026-09-30); the design and its build are [`PEER_SYNC.md`](PEER_SYNC.md).
 - **Batched or streaming inference.** One prompt at a time per group, answers returned when complete.
 - **A link that survives its cable mid-job.** A pulled cable breaks the running job's link as any broken link does; what is verified is that the *next* job takes the other path (`netns_pair.py`). Resuming the same connection over Wi-Fi (what QUIC calls migration) would need sequence numbers and a replay buffer in `Channel`, and has not been needed yet.
 

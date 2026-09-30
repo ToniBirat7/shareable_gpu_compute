@@ -43,9 +43,10 @@ checks its verdict (every job over the cable, then every job off it, the same
 answers both times). `--scenario pipeline` also checks that the orchestrator's
 record of each job's path (`progress.boundaries`) agrees with the trainers' logs.
 
-**What it does not show is speed.** Both veths run at memory speed; shaping one
-to Wi-Fi rates needs the `sch_tbf` or `sch_netem` module, which only root can
-load. Path choice is what is under test here; throughput is O11's, on hardware.
+**What it does not show is speed.** Both veths run at memory speed. Path choice
+is what is under test here. Shaping does work in these namespaces (the kernel
+loads `sch_tbf` on demand, checked 2026-09-30), and `netns_switch.py` uses it to
+measure the outer step on a gigabit switch; throughput on a real cable is O11's.
 
 Usage (from the repo root; the worker must be built):
 
