@@ -105,7 +105,11 @@ Evidence: `../research/peer-sync-acceptance-2026-09-30.json`.
 
 It also found two defects outside the peer path, both fixed (`../reference/INCIDENTS.md`): the hub never served a single-stage group its final norm, and colliding link probes made the switch look like Wi-Fi.
 
-**Not yet shown:** a member killed mid-exchange on real workers (the fallback is covered by `tests/integration/test_peer_sync.py` through the API, not on the switch); three separate machines on a real switch; a model large enough for the bytes to dominate.
+**The drill** (`--drill`): the same job, with the last worker's cable pulled right after the first peer step.
+Step 2 waited one barrier deadline for the missing manifest, fell back to the hub, and closed over both survivors 4 s later; the lost group was excused 10 minutes on and the job finished `done`.
+Getting there found three defects, fixed (`../reference/INCIDENTS.md`, *A group that left at a sync boundary was never let go*), one of them in every job: a machine that vanished at a sync boundary was never condemned.
+
+**Not yet shown:** three separate machines on a real switch; a model large enough for the bytes to dominate.
 
 ## Build order, each landing on its own
 
