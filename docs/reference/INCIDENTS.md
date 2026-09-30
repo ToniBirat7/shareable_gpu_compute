@@ -582,6 +582,23 @@ Every machine this project ever ran on was set up by `deploy.sh`, and every rele
 The same fresh home then ran a 10-step job to `done` and its result downloaded.
 The binary and the trainer are now one version by construction, and the release signature covers both.
 
+## A single-stage group never synced its final norm (2026-09-30)
+
+Found building the peer outer sync (`../design/PEER_SYNC.md`): on `netns_switch.py --train` a peer step loaded 74 tensors where the hub had served the same job 73.
+The global weights held all 74 in both arms; the hub's slice dropped one.
+**`_slice_entries` and `for_layers` chose non-layer tensors with `is_embed if embedding else (head and not is_embed)`**, so a stage holding both the embedding and the head, which is every stage of a single-stage group, was served the embedding and never the head's tensors.
+Every group of one stage therefore trained its final norm on its own for the whole run and never averaged it, and on a model with an untied `lm_head` the whole output projection would have been the same.
+Pipelines of two or more stages were not affected: their last stage holds the head without the embedding.
+Nothing caught it because every test sliced for one end or the other, never both, and the trainer loads whatever the file holds.
+**Fixed**: `(embedding and is_embed) or (head and not is_embed)`, in both copies; a test slices for both ends with each slicer. The same run afterwards served 74.
+
+## Colliding link probes made a gigabit switch look like Wi-Fi (2026-09-30)
+
+Found the same day: three workers on a shaped gigabit switch (`netns_switch.py --train`) measured each other at 29-58 MB/s as often as at 113-118, and the job's planner could not see one wired island.
+Idle workers probe at the same moments, and two probes into one machine share its port, so each measured about half of a 119 MB/s link: below D28's 60 MB/s threshold for "wired". Each measurement replaced the last, and a pair was not asked again for ten minutes.
+On a real lab switch with several machines starting together this would have split islands at random, and a peer outer sync would have fallen back to the hub for no reason anyone could see.
+**Fixed** (`daemon/node/workers.py`): a measurement lower than the pair's best over the same kind of path within ten minutes does not replace it, since contention only ever lowers a number; and a wired path measured below cable speed is probed again at the next round rather than in ten minutes. The next run found the island at once.
+
 ## An old database kept one shard per machine, whatever its kind (2026-09-29)
 
 Found while sizing a week-long pilot: a 135M pre-train's shard directory on node-c grew about 1.5 GB every outer step, 5.7 GB at 60 steps and 10.3 GB at 120, and the finished job then answered `409 no stage has uploaded its adapter yet` although the log shows every upload stored.

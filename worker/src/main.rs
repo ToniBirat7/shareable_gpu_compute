@@ -28,6 +28,7 @@ mod client;
 mod embedded;
 mod guard;
 mod identity;
+mod peer;
 mod release;
 mod status;
 
@@ -2157,6 +2158,12 @@ fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json:
             return;
         }
     };
+    // Among the island's peers when the orchestrator allows it; any doubt,
+    // and any failure, is the hub below, with this stage's file untouched.
+    if carry_peer(&c, job_id, outer_step, &mine, &want) {
+        return;
+    }
+
     if let Err(e) = c.upload_sync(job_id, outer_step, &mine) {
         error!("  sync {outer_step} not sent: {e}");
         return;
@@ -2185,6 +2192,94 @@ fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json:
                  with this group's own weights"
             );
             return;
+        }
+        thread::sleep(SYNC_POLL);
+    }
+}
+
+/// One outer step among peers (`docs/design/PEER_SYNC.md`). True when `want`
+/// was written; false sends the caller down the hub path, and every false after
+/// the manifest has told the orchestrator so, or found it already knew.
+fn carry_peer(c: &client::Client, job_id: &str, step: u32, mine: &Path, want: &Path) -> bool {
+    let Ok(tensors) = peer::manifest(mine) else { return false };
+    if !c.peer_manifest(job_id, step, &tensors) {
+        return false;
+    }
+    let deadline = Instant::now() + SYNC_WAIT;
+    let asked = Instant::now();
+    let give_up = |why: &str| {
+        warn!("  sync {step} among peers failed ({why}); using the hub");
+        c.peer_fallback(job_id, step, why);
+        false
+    };
+    let plan: peer::Plan = loop {
+        match c.peer_poll(job_id, step, "plan") {
+            Ok(Some(v)) if v["path"] == "peer" => match serde_json::from_value(v) {
+                Ok(p) => break p,
+                Err(e) => return give_up(&format!("unreadable plan: {e}")),
+            },
+            Ok(Some(_)) => return false,
+            Ok(None) => {}
+            Err(e) => return give_up(&e),
+        }
+        if Instant::now() >= deadline {
+            return give_up("no plan in time");
+        }
+        thread::sleep(SYNC_POLL);
+    };
+
+    println!("  peer sync {step}: planned after {:.1}s", asked.elapsed().as_secs_f64());
+    let work = want.parent().unwrap_or(Path::new(".")).join(format!("peer-{step}"));
+    let clean = || {
+        let _ = std::fs::remove_dir_all(&work);
+    };
+    let began = Instant::now();
+    let stage = match peer::exchange(
+        &plan, job_id, step, mine, &work,
+        &peer::Python { exe: &python_path(), repo: &repo_root() },
+        |share| c.peer_share(job_id, step, share),
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            clean();
+            return give_up(&e);
+        }
+    };
+    loop {
+        match c.peer_poll(job_id, step, "served") {
+            Ok(Some(v)) if v["path"] == "peer" => {
+                let served = v["outer_step"].as_u64().unwrap_or(step as u64 + 1) as u32;
+                let span = v["span"].as_array().and_then(|s| {
+                    Some((s.first()?.as_i64()?, s.get(1)?.as_i64()?, s.get(2)?.as_u64()?))
+                });
+                client::write_served(
+                    want, served, v["reseed"].as_bool().unwrap_or(false), v["rate"].as_f64(), span,
+                );
+                let moved = std::fs::rename(&stage, want);
+                clean();
+                if moved.is_err() {
+                    return give_up("could not move the result into place");
+                }
+                println!(
+                    "  outer sync {step} applied among {} peers in {:.1}s ({:.1}s from the manifest)",
+                    plan.members.len(), began.elapsed().as_secs_f64(), asked.elapsed().as_secs_f64()
+                );
+                return true;
+            }
+            // The step fell back: upload as always.
+            Ok(Some(_)) => {
+                clean();
+                return false;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                clean();
+                return give_up(&e);
+            }
+        }
+        if Instant::now() >= deadline {
+            clean();
+            return give_up("the step did not close in time");
         }
         thread::sleep(SYNC_POLL);
     }

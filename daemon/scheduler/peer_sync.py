@@ -18,14 +18,16 @@ from pathlib import Path
 from typing import Any
 
 from daemon.models import diloco
+from daemon.net.codec import SCALE
 from daemon.net.endpoints import dial_candidates
 from daemon.node.workers import LinkPath, WorkerReport
 from daemon.scheduler.topology import WIRED_MB_S
 
-# Where a worker listens for its peers' parts during an exchange. One port
-# below the probe listener (47599), and outside the 47600+ range a pipeline's
-# boundaries use, so a sync and a boundary never meet on one socket.
-SYNC_PORT = 47598
+# Where a worker listens for its peers' parts during an exchange: the top of
+# the 47599-47620 range every firewall instruction already opens
+# (`docs/reference/DEPLOYMENT.md`), and far from the 47600 + j a pipeline's
+# boundaries take, so a sync and a boundary never meet on one socket.
+SYNC_PORT = 47620
 
 # From the plan to the last owner's share. Past it the step goes to the hub,
 # where the ordinary barrier and its deadline take over. A share at 1.7B on a
@@ -83,16 +85,24 @@ def plan(
     manifests: dict[str, dict[str, int]],
     reports: dict[str, WorkerReport | None],
     measured: dict[tuple[str, str], LinkPath],
+    token: str,
 ) -> dict[str, dict[str, Any]]:
     """Every member's view of the exchange: who its peers are, how to reach
     each from where it stands, and which tensors every member owns.
 
     Raises `ValueError` when a stage's manifests differ, since members that do
-    not hold the same tensors have nothing to average name by name.
+    not hold the same tensors have nothing to average name by name, and when a
+    manifest lists an int8 scale as a tensor of its own: a scale belongs to its
+    tensor's owner, and the worker folds its bytes in.
+
+    `token` is this step's, shown to every member and required on every
+    connection of the exchange, so nobody else on the switch can add a part.
     """
     views: dict[str, dict[str, Any]] = {}
     for s, members in enumerate(stages):
         first = manifests[members[0]]
+        if any(name.endswith(SCALE) for name in first):
+            raise ValueError("a manifest lists an int8 scale as a tensor of its own")
         if any(manifests[m] != first for m in members[1:]):
             raise ValueError(f"stage {s}'s replicas do not hold the same tensors")
         owners = diloco.owners(first, len(members))
@@ -108,5 +118,5 @@ def plan(
                 ) if j != i else []
                 peers.append({"node": other, "candidates": [c.as_dict() for c in cands]})
             views[me] = {"path": "peer", "stage": s, "me": i, "port": SYNC_PORT,
-                         "members": peers, "owners": owners}
+                         "token": token, "members": peers, "owners": owners}
     return views

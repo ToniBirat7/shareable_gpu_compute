@@ -25,6 +25,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import random
+import secrets
 import shutil
 import time
 import uuid
@@ -3371,7 +3372,7 @@ class JobQueue:
                         ps.views = peer_sync.plan(
                             stages, ps.manifests,
                             {n: registry.report(n) for n in job.progress.stages},
-                            registry.paths(),
+                            registry.paths(), secrets.token_hex(16),
                         )
                         ps.planned_at = now
                     except ValueError as exc:

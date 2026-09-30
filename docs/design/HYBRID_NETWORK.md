@@ -55,6 +55,7 @@ It is the first thing to run when a cable is plugged in and the pool does not se
 | 8000 | the orchestrator | workers dial it; it binds one dual-stack socket for `--host 0.0.0.0` or `::` |
 | 47599 | link probes | every worker listens while it runs |
 | 47600 + j | the data plane, boundary `j` | the stage the planner chose listens |
+| 47620 | a peer outer sync's exchange ([`PEER_SYNC.md`](PEER_SYNC.md)) | every member listens for the length of one exchange |
 
 The orchestrator's dual-stack socket matters: uvicorn's `::` goes through asyncio, which sets `IPV6_V6ONLY` and refuses every IPv4 client, and `0.0.0.0` refuses the link-local address a cable reaches it by.
 

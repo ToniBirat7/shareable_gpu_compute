@@ -12,18 +12,28 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from daemon.models import diloco
 from daemon.models.diloco import to_floats
 from tests.integration.test_sync import (
     _clean_state,  # noqa: F401 - the autouse fixture, shared
-    client,  # noqa: F401 - the fixture, shared
     planned_job,
     stages_by_group,
     upload,
     weights,
 )
+
+
+@pytest.fixture
+async def client():
+    from daemon.api.server import create_app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as c:
+        yield c
 
 
 async def wire_everyone(client, nodes: list[str], mb_s: float = 110.0) -> None:

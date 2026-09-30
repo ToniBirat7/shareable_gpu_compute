@@ -114,7 +114,7 @@ fn recv_hello(s: &mut TcpStream) -> std::io::Result<Hello> {
 /// A dual-stack listener: IPv4 over Wi-Fi and IPv6 link-local over a cable on
 /// one socket. `IPV6_V6ONLY` is set off explicitly because Windows defaults it
 /// on, which would make the listener deaf to every IPv4 peer.
-fn bind(port: u16) -> std::io::Result<TcpListener> {
+pub(crate) fn bind(port: u16) -> std::io::Result<TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
     let v6 = (|| -> std::io::Result<TcpListener> {
         let s = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
@@ -211,7 +211,7 @@ pub struct Measured {
 /// One dialable form of a candidate: the socket address, and the label and
 /// zone-free address to report. A routed path is labelled by both ends
 /// (`netif::path_kind`).
-fn expand(
+pub(crate) fn expand(
     c: &netif::Candidate,
     zones: &[(u32, String)],
     egress: &impl Fn(IpAddr) -> Option<netif::Kind>,

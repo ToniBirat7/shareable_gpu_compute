@@ -49,7 +49,7 @@ All under `/api/v1/jobs/{id}/sync/{outer_step}/`, bound to the member's `node_id
 | request | answers |
 |---|---|
 | `POST manifest` `{"tensors": {name: bytes}}` | `{"path": "peer"}`, or `{"path": "hub", "reason": ...}` and the member uploads as always |
-| `GET plan` | 202 while members are still arriving; then this member's view (its stage's replicas in group order, how to dial each from here on port 47598, and every member's tensors), or `hub` |
+| `GET plan` | 202 while members are still arriving; then this member's view (its stage's replicas in group order, how to dial each from here on port 47620, and every member's tensors), or `hub` |
 | `POST share` (the owner's averaged tensors) | `closed: false` until the last share, which stitches and commits the step |
 | `GET served` | 202 while open; the step and what `download_sync`'s headers would have said (rate, re-seed, lease); or `hub`, and then the member uploads |
 | `POST fallback` `{"reason": ...}` | marks the step `hub` for every member |
@@ -82,9 +82,29 @@ The build makes that explicit: at `mu = 0` both paths take the mean directly, an
 
 ## What it costs
 
-- **A listener per worker for the exchange.** The data plane's frame (`!QBI`, D30) carries tensors already; the exchange is a new frame kind on a new port beside 47600, so a pipeline boundary and a sync never share a connection.
+- **A listener per worker for the exchange.** The data plane's frame (`!QBI`, D30) carries tensors already; the exchange has its own small framing (a hello with the step's token and a sha256, then the file) on port 47620, the top of the range the firewall instructions already open, so a pipeline boundary and a sync never share a connection.
 - **The owner's arithmetic on the worker's CPU.** `1/G` of the stage per owner, in numpy, from the embedded `daemon/` (`worker/build.rs`); D29 measured the whole 362M model at 9.2 s for two groups on one CPU, so a share is seconds.
 - **Disk on each worker:** its own file, `G-1` parts of its share, and the assembled result. About `3 x shard` at the peak, against `1 x` today.
+
+## Run end to end, in software (2026-09-30)
+
+`scripts/ops/netns_switch.py --train`: three real workers and their trainers on node-a's RTX 3060, each in its own namespace on the shaped gigabit switch, the real orchestrator on a fourth.
+Three groups of SmolLM2-135M cut to 8 layers (three whole models have to share a 6 GB card), 40 steps, a sync every 10, int8 syncs (60 MB shards), the same job with `sync_path` `hub` and then `auto`, release build.
+
+| | hub | peer |
+|---|---|---|
+| outer steps | 3, all through the hub | 3: the first through the hub (it seeds), then 2 among peers on all three workers |
+| wait at the barrier, per worker, whole run | 22.3-23.8 s | 16.8-19.0 s |
+| steps 1 and 2, worker g0 | 7.3 s, 10.5 s | 4.8 s, 6.8 s |
+| wall clock | 51.6 s | 45.9 s |
+
+One peer step, on g0: plan 0.5 s after the manifest, parts cut 0.1 s, sent 0.4 s, received 0.2 s, share averaged 1.4 s, sent and recorded 1.6 s, stitched 0.4 s.
+This is the smallest shard the bench measured against, where the hub's disadvantage is least; at 362M the bench put the hub's step at 21-50 s against 3-5 s of peer bytes.
+Evidence: `../research/peer-sync-acceptance-2026-09-30.json`.
+
+It also found two defects outside the peer path, both fixed (`../reference/INCIDENTS.md`): the hub never served a single-stage group its final norm, and colliding link probes made the switch look like Wi-Fi.
+
+**Not yet shown:** a member killed mid-exchange on real workers (the fallback is covered by `tests/integration/test_peer_sync.py` through the API, not on the switch); three separate machines on a real switch; a model large enough for the bytes to dominate.
 
 ## Build order, each landing on its own
 

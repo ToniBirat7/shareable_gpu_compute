@@ -1284,43 +1284,11 @@ impl Client {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
         }
 
-        let stem = into.file_stem().and_then(|s| s.to_str()).unwrap_or("sync");
-        // Which outer step these weights are, and whether they re-seed the
-        // group (D33). A group that fell behind is served a later step than it
-        // asked for, and has to label its next upload by what it started from.
-        // Written before the weights, like the lease, so the trainer never sees
-        // weights without it.
-        let served_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.served.json"));
-        let staging_served = into.with_extension(format!("part-served-{}", std::process::id()));
-        let mut served_json = serde_json::json!({"outer_step": served, "reseed": reseed});
-        if let Some(r) = rate {
-            served_json["rate"] = serde_json::json!(r);
-        }
-        if let Ok(()) = std::fs::write(&staging_served, served_json.to_string()) {
-            let _ = std::fs::rename(&staging_served, &served_path);
-        }
-
-        // If the orchestrator carried a renewed lease (D25), write it beside
-        // the weights so the trainer updates its span without restarting.
-        // Written and renamed *before* the weights file so the trainer, which
-        // polls for the weights, cannot read the weights before the lease exists.
-        if let (Some(start), Some(end)) = (span_start, span_end) {
-            if end > start && start >= 0 {
-                let epoch = span_epoch.unwrap_or(0);
-                let lease_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.lease.json"));
-                let lease_json = serde_json::json!({
-                    "span_start": start,
-                    "span_end": end,
-                    "span_epoch": epoch,
-                });
-                let staging_lease = into.with_extension(format!("part-lease-{}", std::process::id()));
-                if let Ok(text) = serde_json::to_string(&lease_json) {
-                    if let Ok(()) = std::fs::write(&staging_lease, text) {
-                        let _ = std::fs::rename(&staging_lease, &lease_path);
-                    }
-                }
-            }
-        }
+        let span = match (span_start, span_end) {
+            (Some(start), Some(end)) => Some((start, end, span_epoch.unwrap_or(0))),
+            _ => None,
+        };
+        write_served(into, served, reseed, rate, span);
 
         // Staged beside the target and renamed, because the trainer is polling
         // for exactly this path and would otherwise load whatever had arrived
@@ -1330,6 +1298,85 @@ impl Client {
         std::fs::rename(&staging, into)
             .map_err(|e| format!("cannot move {staging:?} into place: {e}"))?;
         Ok(Some(blob.len() as u64))
+    }
+
+    /// Offer this stage's tensors in place of its weights: a peer outer sync
+    /// (`docs/design/PEER_SYNC.md`). True means the orchestrator allows one for
+    /// this step; false, including an orchestrator that predates the endpoint,
+    /// means the hub.
+    pub fn peer_manifest(
+        &self, job_id: &str, outer_step: u32, tensors: &std::collections::BTreeMap<String, u64>,
+    ) -> bool {
+        let body = serde_json::json!({ "tensors": tensors });
+        let Ok(resp) = self.heavy(|http, api| {
+            Ok(http
+                .post(format!("{api}/jobs/{job_id}/sync/{outer_step}/manifest"))
+                .query(&[("node_id", self.node_id.as_str())])
+                .json(&body)
+                .timeout(Duration::from_secs(30)))
+        }) else {
+            return false;
+        };
+        resp.status().is_success()
+            && resp.json::<serde_json::Value>().map(|v| v["path"] == "peer").unwrap_or(false)
+    }
+
+    /// `GET .../sync/{step}/{what}` (`plan` or `served`): `None` while the
+    /// orchestrator answers 202.
+    pub fn peer_poll(
+        &self, job_id: &str, outer_step: u32, what: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let resp = self
+            .heavy(|http, api| {
+                Ok(http
+                    .get(format!("{api}/jobs/{job_id}/sync/{outer_step}/{what}"))
+                    .query(&[("node_id", self.node_id.as_str())])
+                    .timeout(Duration::from_secs(30)))
+            })
+            .map_err(|e| format!("peer {what} failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::ACCEPTED {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("peer {what} rejected with {}", resp.status()));
+        }
+        resp.json().map(Some).map_err(|e| format!("peer {what} reply was not JSON: {e}"))
+    }
+
+    /// This member's exchange failed: the step goes to the hub for everyone.
+    pub fn peer_fallback(&self, job_id: &str, outer_step: u32, reason: &str) {
+        let body = serde_json::json!({ "reason": reason });
+        let _ = self.heavy(|http, api| {
+            Ok(http
+                .post(format!("{api}/jobs/{job_id}/sync/{outer_step}/fallback"))
+                .query(&[("node_id", self.node_id.as_str())])
+                .json(&body)
+                .timeout(Duration::from_secs(30)))
+        });
+    }
+
+    /// This owner's averaged tensors: its part of the step's record.
+    pub fn peer_share(&self, job_id: &str, outer_step: u32, path: &std::path::Path) -> Result<(), String> {
+        let resp = self
+            .heavy(|http, api| {
+                let blob = std::fs::read(path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                Ok(http
+                    .post(format!("{api}/jobs/{job_id}/sync/{outer_step}/share"))
+                    .query(&[("node_id", self.node_id.as_str())])
+                    .header("content-type", "application/octet-stream")
+                    .timeout(Duration::from_secs(180))
+                    .body(blob))
+            })
+            .map_err(|e| format!("share upload failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "share rejected with {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            ));
+        }
+        Ok(())
     }
 
     /// One spot-check to run, or nothing (#33, D14).
@@ -1512,6 +1559,53 @@ impl Client {
                 Err(e) => warn!("  heartbeat: {e}"),
             }
         })
+    }
+}
+
+
+/// What the trainer reads beside a sync's weights: which outer step they are,
+/// whether they re-seed the group (D33), its rate (D35), and a renewed lease
+/// (D25). Each written and renamed *before* the weights, since the trainer
+/// polls for the weights and must never see them without these.
+pub fn write_served(
+    into: &std::path::Path, served: u32, reseed: bool, rate: Option<f64>,
+    span: Option<(i64, i64, u64)>,
+) {
+    let stem = into.file_stem().and_then(|s| s.to_str()).unwrap_or("sync");
+    // Which outer step these weights are, and whether they re-seed the
+    // group (D33). A group that fell behind is served a later step than it
+    // asked for, and has to label its next upload by what it started from.
+    // Written before the weights, like the lease, so the trainer never sees
+    // weights without it.
+    let served_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.served.json"));
+    let staging_served = into.with_extension(format!("part-served-{}", std::process::id()));
+    let mut served_json = serde_json::json!({"outer_step": served, "reseed": reseed});
+    if let Some(r) = rate {
+        served_json["rate"] = serde_json::json!(r);
+    }
+    if let Ok(()) = std::fs::write(&staging_served, served_json.to_string()) {
+        let _ = std::fs::rename(&staging_served, &served_path);
+    }
+
+    // If the orchestrator carried a renewed lease (D25), write it beside
+    // the weights so the trainer updates its span without restarting.
+    // Written and renamed *before* the weights file so the trainer, which
+    // polls for the weights, cannot read the weights before the lease exists.
+    if let Some((start, end, epoch)) = span {
+        if end > start && start >= 0 {
+            let lease_path = into.parent().unwrap_or(std::path::Path::new("")).join(format!("{stem}.lease.json"));
+            let lease_json = serde_json::json!({
+                "span_start": start,
+                "span_end": end,
+                "span_epoch": epoch,
+            });
+            let staging_lease = into.with_extension(format!("part-lease-{}", std::process::id()));
+            if let Ok(text) = serde_json::to_string(&lease_json) {
+                if let Ok(()) = std::fs::write(&staging_lease, text) {
+                    let _ = std::fs::rename(&staging_lease, &lease_path);
+                }
+            }
+        }
     }
 }
 

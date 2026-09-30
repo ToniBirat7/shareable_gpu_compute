@@ -348,6 +348,175 @@ def inside(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- real workers: the peer sync against the hub ---------------------------------
+
+DATA = REPO.parent
+
+
+def call(path: str, body: dict | None = None, timeout: float = 30.0) -> dict:
+    """The orchestrator's API from the switch's own namespace (address .254)."""
+    req = urllib.request.Request(
+        f"http://{NET}.1:{PORT}/api/v1{path}", method="POST" if body is not None else "GET",
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"content-type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def until(what: str, check, timeout: float, every: float = 2.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            got = check()
+            if got:
+                return got
+        except OSError:
+            pass
+        time.sleep(every)
+    raise SystemExit(f"timed out waiting for {what}")
+
+
+def home(run: Path, name: str) -> Path:
+    """A throwaway worker home sharing the runtime and the models, copying nothing."""
+    h = run / f"home-{name}"
+    for d in ("adapters", "data", "datasets", "logs", "tmp"):
+        (h / d).mkdir(parents=True, exist_ok=True)
+    for d in ("bin", "runtime"):
+        (h / d).symlink_to(DATA / "dscp" / d)
+    (h / "models").symlink_to(run / "models")
+    return h
+
+
+def shallow(run: Path, base: str, layers: int) -> tuple[str, dict]:
+    """`base` cut to its first `layers` layers, in the run's own models directory.
+
+    Three groups of a whole model have to share one 6 GB card, and pre-training
+    keeps Adam's two moments beside every weight: SmolLM2-135M needs more than
+    a third of it. Everything but `config.json` is a link to the real model.
+    """
+    src = DATA / "dscp" / "models" / base
+    name = f"{base}-L{layers}"
+    dst = run / "models" / name
+    dst.mkdir(parents=True)
+    for f in src.iterdir():
+        if f.name != "config.json" and not f.name.endswith(".safetensors"):
+            (dst / f.name).symlink_to(f)
+    config = {**json.loads((src / "config.json").read_text()), "num_hidden_layers": layers}
+    (dst / "config.json").write_text(json.dumps(config))
+    return name, config
+
+
+def sync_lines(log: Path, job_id: str) -> dict[str, list[float]]:
+    """Each outer step this worker carried, by path, with its time where known."""
+    peer, hub, fell = [], [], 0
+    for line in log.read_text(errors="replace").splitlines():
+        if "applied among" in line:
+            peer.append(float(line.split(" in ", 1)[1].split("s")[0]))
+        elif "outer sync" in line and "applied (" in line:
+            hub.append(0.0)
+        elif "among peers failed" in line:
+            fell += 1
+    return {"peer_s": peer, "hub": hub, "fell_back": fell}
+
+
+def waits(job: dict) -> dict[str, float]:
+    """Each stage's total barrier wait, as the trainers reported it (D35)."""
+    stages = (job.get("progress") or {}).get("stages") or []
+    return {s.get("node_id"): round(float(s.get("sync_wait_s") or 0.0), 1) for s in stages}
+
+
+def train(args: argparse.Namespace) -> int:
+    names = ["hub", *[f"g{i}" for i in range(args.train_groups)]]
+    pids = build(names, args.rate)
+    sh("ip", "addr", "add", f"{NET}.254/24", "dev", "sw")
+    run = DATA / "dscp" / "tmp" / f"switch-train-{int(time.time())}"
+    run.mkdir(parents=True)
+    procs: list[subprocess.Popen] = []
+    worker = Path(args.worker)
+    env = {**os.environ, "DSCP_LOAD_MODEL": "0"}
+    model, config = shallow(run, "SmolLM2-135M", args.layers)
+    try:
+        olog = open(run / "orchestrator.log", "w")  # noqa: SIM115 - lives with the process
+        procs.append(subprocess.Popen(
+            ["nsenter", "-t", str(pids["hub"]), "-n", sys.executable,
+             str(REPO / "scripts/ops/orchestrator.py"), "--host", "0.0.0.0",
+             "--port", str(PORT), "--db", str(run / "orchestrator.db")],
+            stdout=olog, stderr=subprocess.STDOUT, cwd=REPO, env=env))
+        until("the orchestrator", lambda: call("/workers") is not None, 60)
+        for n in names[1:]:
+            wenv = {**env, "DSCP_HOME": str(home(run, n)), "DSCP_NODE_ID": f"sw-{n}",
+                    "DSCP_ORCHESTRATOR": f"http://{NET}.1:{PORT}", "DSCP_TIER": "1",
+                    "DSCP_REPO": str(REPO), "DSCP_GUARD": "0",
+                    # The veth is not a physical NIC, so it is named as the cable.
+                    "DSCP_WIRED_IFACES": f"n{n}", "DSCP_VRAM_LIMIT_GB": args.vram}
+            log = open(run / f"worker-{n}.log", "w")  # noqa: SIM115
+            procs.append(subprocess.Popen(
+                ["nsenter", "-t", str(pids[n]), "-n", str(worker), "agent"],
+                env=wenv, stdout=log, stderr=subprocess.STDOUT, cwd=REPO))
+        nodes = {f"sw-{n}" for n in names[1:]}
+
+        def island() -> bool:
+            links = call("/workers/links")["links"]
+            fast = {(x["src"], x["dst"]) for x in links if x["mb_s"] >= 60}
+            return all((a, b) in fast or (b, a) in fast
+                       for a in nodes for b in nodes if a < b)
+        until("every worker to register", lambda: nodes <= {
+            w["node_id"] for w in call("/workers").get("workers", [])}, 120)
+        until("the links to be measured as one island", island, 300, 5)
+        print(f"switch: {len(names) - 1} workers on {args.rate}, one wired island", flush=True)
+
+        body = {"model_name": model, "dtype": "bfloat16", "steps": args.steps,
+                "seq_len": 256, "batch": 2, "mode": "pretrain", "init": "random",
+                "optimizer": "adamw", "sync_every": args.sync_every,
+                "config": config}
+        results = {}
+        for arm in args.arms:
+            job = call("/jobs", {**body, "sync_path": arm})
+            jid = job["job_id"]
+            plan = job.get("plan") or {}
+            print(f"  {arm}: job {jid} {job['state']} groups={plan.get('groups')} "
+                  f"stages/group={plan.get('stages_per_group')}", flush=True)
+            if (plan.get("groups") or 0) < 2:
+                # One group has nothing to average: the run would pass while
+                # measuring nothing. Offer each worker more of the card.
+                raise SystemExit(f"the {arm} job was planned as {plan.get('groups')} group(s); "
+                                 "raise --vram so one worker holds the model")
+            began = time.time()
+            final = until(f"the {arm} job", lambda j=jid: (
+                lambda x: x if x["state"] in ("done", "failed", "rejected", "cancelled") else None
+            )(call(f"/jobs/{j}")), args.timeout, 5)
+            per = {n: sync_lines(run / f"worker-{n}.log", jid) for n in names[1:]}
+            results[arm] = {
+                "job_id": jid, "state": final["state"], "wall_s": round(time.time() - began, 1),
+                "outer_steps": (final.get("sync") or {}).get("outer_step"),
+                "groups": plan.get("groups"), "workers": per, "sync_wait_s": waits(final),
+                "held_out": {g: (v.get("points") or [{}])[-1].get("loss") for g, v in
+                             ((final.get("progress") or {}).get("eval_losses") or {}).items()},
+            }
+            peer_steps = [len(v["peer_s"]) for v in per.values()]
+            print(f"    {final['state']} in {results[arm]['wall_s']}s, outer steps "
+                  f"{results[arm]['outer_steps']}, peer steps per worker {peer_steps}, "
+                  f"waits {results[arm]['sync_wait_s']}", flush=True)
+        (run / "results.json").write_text(json.dumps(results, indent=1))
+        print(json.dumps(results))
+        print(f"run directory: {run}")
+    finally:
+        # Workers first (each stops its trainer on TERM), then the orchestrator,
+        # so each can still say goodbye to it.
+        for group in (procs[1:], procs[:1]):
+            for proc in group:
+                proc.terminate()
+            for proc in group:
+                try:
+                    proc.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        for pid in pids.values():
+            os.kill(pid, signal.SIGTERM)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--groups", type=int, nargs="+", default=[2, 3, 4])
@@ -357,6 +526,17 @@ def main() -> int:
     ap.add_argument("--out", help="write the rows here as JSON")
     ap.add_argument("--scratch", default=str(REPO.parent / "dscp" / "bench"),
                     help="shards and the database; real storage, not a tmpfs")
+    # Real workers and trainers on the switch: the same job through the hub and
+    # among peers (`docs/design/PEER_SYNC.md`, build step 4).
+    ap.add_argument("--train", action="store_true")
+    ap.add_argument("--train-groups", type=int, default=3)
+    ap.add_argument("--arms", nargs="+", default=["hub", "auto"])
+    ap.add_argument("--steps", type=int, default=40)
+    ap.add_argument("--sync-every", type=int, default=10)
+    ap.add_argument("--vram", default="1.9", help="GB each worker offers of the one card")
+    ap.add_argument("--layers", type=int, default=8, help="SmolLM2-135M cut to this many layers")
+    ap.add_argument("--timeout", type=float, default=1800)
+    ap.add_argument("--worker", default=str(REPO.parent / "dscp/target/x86_64-unknown-linux-gnu/debug/dscp-worker"))
     # One machine's side, started by the switch inside that machine's namespace.
     ap.add_argument("--client-hub", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--client-peer", action="store_true", help=argparse.SUPPRESS)
@@ -372,7 +552,7 @@ def main() -> int:
         args.groups = args.groups[0] if isinstance(args.groups, list) else args.groups
         return client_peer(args)
     if os.environ.get("DSCP_SWITCH_INSIDE") == "1":
-        return inside(args)
+        return train(args) if args.train else inside(args)
     os.environ["DSCP_SWITCH_INSIDE"] = "1"
     return subprocess.call(["unshare", "--user", "--map-root-user", "--net",
                             sys.executable, __file__, *sys.argv[1:]])
