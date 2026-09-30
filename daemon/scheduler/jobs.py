@@ -54,7 +54,7 @@ from daemon.models.diloco import OUTER_MOMENTUM
 from daemon.models.merger import MergeError, merge_to
 from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
 from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
-from daemon.scheduler import rates
+from daemon.scheduler import peer_sync, rates
 from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
     TIER_LAB,
@@ -252,6 +252,11 @@ class Job:
     inner_moments: str = "keep"
     # D34: `int8` sends each outer sync's shards and slices as int8 blocks.
     sync_codec: str = "none"
+    # Where an outer sync's bytes go: `hub`, through the orchestrator as always,
+    # or `auto`, among the groups themselves when every stage's replicas share a
+    # wired island (`docs/design/PEER_SYNC.md`). Chosen again at every step, and
+    # any doubt or failure is the hub.
+    sync_path: str = "hub"
     # D35: set each group's updates per step from measured speed. Off is the
     # control arm, where every group takes one.
     adapt_rates: bool = True
@@ -372,6 +377,10 @@ class Job:
     # D33/O4: groups whose next sync download must say `x-dscp-reseed`, so the
     # trainer drops Adam's moments. Not persisted: a restart re-plans anyway.
     reseeded_groups: set[int] = field(default_factory=set)
+    # Peer outer syncs in flight, by outer step (`docs/design/PEER_SYNC.md`).
+    # Not persisted, deliberately: after a restart every member is told to use
+    # the hub, which is the path that survives one.
+    peer_steps: dict[int, peer_sync.PeerStep] = field(default_factory=dict)
 
     @property
     def started(self) -> bool:
@@ -529,6 +538,7 @@ class JobQueue:
                 boundary_codec=str(row.get("boundary_codec") or "none"),
                 inner_moments=str(row.get("inner_moments") or "keep"),
                 sync_codec=str(row.get("sync_codec") or "none"),
+                sync_path=str(row.get("sync_path") or "hub"),
                 adapt_rates=bool(row.get("adapt_rates", 1)),
                 model_config=str(row.get("model_config") or ""),
                 # `.get` for the reason spelled out below: the defaults are what
@@ -681,6 +691,7 @@ class JobQueue:
         boundary_codec: str = "none",
         inner_moments: str = "keep",
         sync_codec: str = "none",
+        sync_path: str = "hub",
         adapt_rates: bool = True,
         model_config: str = "",
         mode: str = "lora",
@@ -716,6 +727,7 @@ class JobQueue:
             boundary_codec=boundary_codec,
             inner_moments=inner_moments,
             sync_codec=sync_codec,
+            sync_path=sync_path,
             adapt_rates=adapt_rates,
             model_config=model_config,
             mode=mode,
@@ -3269,7 +3281,175 @@ class JobQueue:
         # every tick. That is 807 MB allocated and discarded every ten seconds,
         # for a boolean.
         arrived = {n for n, at in self._sync_steps(job).items() if at == step}
-        return bool(arrived) and bool(self.sync_waiting_for(job, step))
+        if not arrived:
+            # A peer exchange in flight is a barrier too: its members wait on
+            # each other, and have uploaded nothing here to say so.
+            ps = job.peer_steps.get(step)
+            return ps is not None and bool(ps.manifests) and not ps.hub and not ps.closed
+        return bool(self.sync_waiting_for(job, step))
+
+    # ── Peer outer sync (docs/design/PEER_SYNC.md) ──
+    #
+    # The barrier is the same one: a manifest is an arrival, stamped for D35's
+    # rates, and the step is committed by `_commit_outer_step_from_files` like
+    # any other. What differs is who moves the bytes. Every answer here that is
+    # not "peer" is "hub", and a member told "hub" uploads its file as always.
+
+    @guarded
+    def peer_manifest(
+        self, job: Job, node_id: str, outer_step: int, tensors: dict[str, int],
+        registry: WorkerRegistry, now: float | None = None,
+    ) -> dict[str, Any]:
+        """A member's tensors for this step, in place of its weights. Says which
+        path the member takes."""
+        now = time.time() if now is None else now
+        ps = job.peer_steps.get(outer_step)
+        why = self._peer_refusal(job, node_id, outer_step, registry)
+        if why is None and ps is not None and ps.hub:
+            why = ps.hub
+        if why is not None:
+            return {"path": "hub", "reason": why}
+        for old in [k for k in job.peer_steps if k < outer_step]:
+            del job.peer_steps[old]
+        ps = job.peer_steps.setdefault(outer_step, peer_sync.PeerStep(began=now))
+        ps.manifests[node_id] = dict(tensors)
+        job.sync_arrived[node_id] = now
+        return {"path": "peer"}
+
+    @guarded
+    def _peer_refusal(
+        self, job: Job, node_id: str, outer_step: int, registry: WorkerRegistry,
+    ) -> str | None:
+        """Why this step cannot be a peer exchange, or None when it can."""
+        if job.sync_path != "auto":
+            return "the job syncs through the hub"
+        if self.store is None or job.sync_every <= 0:
+            return "the job has no outer sync"
+        if node_id not in job.progress.stages:
+            return f"{node_id} is not a stage of this job"
+        if job.outer_momentum != 0:
+            return "outer momentum needs one keeper of its buffer"
+        if outer_step != self.sync_step(job):
+            return "not the open outer step"
+        if self.store.sync_paths(job.job_id) is None:
+            return "the first outer step seeds the global weights"
+        if any(job.group_missed_syncs.values()) or job.excused_groups:
+            return "a late group is folded in against weights only the orchestrator holds"
+        try:
+            stages = peer_sync.by_stage({
+                n: (sp.group_id, sp.stage_index) for n, sp in job.progress.stages.items()
+            })
+        except ValueError as exc:
+            return str(exc)
+        if len(stages[0]) < 2:
+            return "one group has nothing to exchange"
+        links = registry.links()
+        if not all(peer_sync.one_island(members, links) for members in stages):
+            return "the groups are not one wired island"
+        return None
+
+    @guarded
+    def peer_plan(
+        self, job: Job, node_id: str, outer_step: int, registry: WorkerRegistry,
+        now: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """`(202, ...)` while members are still arriving, else `(200, view)`:
+        this member's peers and owners, or `{"path": "hub"}`."""
+        now = time.time() if now is None else now
+        ps = job.peer_steps.get(outer_step)
+        if ps is None:
+            return 200, {"path": "hub", "reason": "no peer exchange for this step"}
+        if not ps.hub and not ps.views:
+            if set(job.progress.stages) <= set(ps.manifests):
+                why = self._peer_refusal(job, node_id, outer_step, registry)
+                if why is None:
+                    stages = peer_sync.by_stage({
+                        n: (sp.group_id, sp.stage_index)
+                        for n, sp in job.progress.stages.items()
+                    })
+                    try:
+                        ps.views = peer_sync.plan(
+                            stages, ps.manifests,
+                            {n: registry.report(n) for n in job.progress.stages},
+                            registry.paths(),
+                        )
+                        ps.planned_at = now
+                    except ValueError as exc:
+                        why = str(exc)
+                if why is not None:
+                    self._peer_to_hub(job, outer_step, ps, why)
+            elif now - ps.began > SYNC_DEADLINE_S:
+                self._peer_to_hub(job, outer_step, ps, "a group did not arrive in time")
+            else:
+                return 202, {"path": "peer", "waiting_for": sorted(
+                    set(job.progress.stages) - set(ps.manifests))}
+        if (not ps.hub and not ps.closed and ps.planned_at
+                and now - ps.planned_at > peer_sync.PEER_TIMEOUT_S):
+            self._peer_to_hub(job, outer_step, ps, "the exchange did not finish in time")
+        if ps.hub:
+            return 200, {"path": "hub", "reason": ps.hub}
+        view = ps.views.get(node_id)
+        if view is None:
+            return 200, {"path": "hub", "reason": f"{node_id} is not in this exchange"}
+        return 200, view
+
+    @guarded
+    def peer_fallback(self, job: Job, node_id: str, outer_step: int, why: str) -> dict[str, Any]:
+        """A member's exchange failed: the step goes to the hub for everyone."""
+        ps = job.peer_steps.get(outer_step)
+        if ps is not None and ps.closed:
+            return {"path": "done"}
+        if ps is not None:
+            self._peer_to_hub(job, outer_step, ps, f"{node_id}: {why}")
+        return {"path": "hub"}
+
+    @guarded
+    def _peer_to_hub(self, job: Job, outer_step: int, ps: peer_sync.PeerStep, why: str) -> None:
+        if ps.hub or ps.closed:
+            return
+        ps.hub = why
+        log.warning("a peer outer sync fell back to the hub", job_id=job.job_id,
+                    outer_step=outer_step, reason=why)
+
+    @guarded
+    def peer_share(
+        self, job: Job, node_id: str, outer_step: int, path: Path,
+    ) -> list[Path] | None:
+        """An owner's averaged tensors. Returns every share once the last has
+        arrived, for exactly one caller to stitch; None until then."""
+        ps = job.peer_steps.get(outer_step)
+        if ps is None or ps.hub or ps.closed or node_id not in ps.views:
+            raise AdapterError(
+                f"no peer exchange for outer step {outer_step} includes {node_id}; "
+                "use the hub"
+            )
+        ps.shares[node_id] = path
+        if set(ps.views) <= set(ps.shares):
+            ps.closed = True
+            return [ps.shares[n] for n in sorted(ps.shares)]
+        return None
+
+    @guarded
+    def peer_failed_to_close(self, job: Job, outer_step: int, why: str) -> None:
+        """Stitching or committing failed after every share arrived."""
+        ps = job.peer_steps.get(outer_step)
+        if ps is not None:
+            ps.closed = False
+            self._peer_to_hub(job, outer_step, ps, why)
+
+    @guarded
+    def peer_served(self, job: Job, outer_step: int) -> dict[str, Any] | None:
+        """None while the step is open; `{"path": "hub"}` once it fell back;
+        else the step the members now hold."""
+        # The hub first: a step that fell back and then closed there averaged
+        # whoever uploaded, which is not what a member assembled from its peers.
+        ps = job.peer_steps.get(outer_step)
+        if ps is None or ps.hub:
+            return {"path": "hub", "reason": ps.hub if ps is not None else "no peer exchange"}
+        step = self.sync_step(job)
+        if step > outer_step:
+            return {"path": "peer", "outer_step": step}
+        return None
 
     @guarded
     def sync_waiting_for(self, job: Job, outer_step: int) -> dict[int, list[str]]:
@@ -4042,6 +4222,44 @@ def accept_sync(
     if answer is not None:
         return answer
     return _finish_outer_step(queue, job, outer_step, at if at is not None else time.time())
+
+
+def close_peer_step(
+    queue: JobQueue, job: Job, node_id: str, outer_step: int, share: Path,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Take an owner's share, and once every share is in, stitch and commit.
+
+    Module level for `accept_sync`'s reason: stitching copies a model, and must
+    not hold the lock. The commit is the ordinary one, so rates, leases, the
+    audit trail and the compare-and-set are exactly those of a hub step.
+    """
+    now = time.time() if now is None else now
+    shares = queue.peer_share(job, node_id, outer_step, share)
+    if shares is None:
+        return {"accepted": True, "outer_step": outer_step, "closed": False}
+    assert queue.store is not None
+    out_w = queue.store.scratch(job.job_id, "global-weights.next.safetensors")
+    out_m = queue.store.scratch(job.job_id, "global-momentum.next.bin")
+    try:
+        if out_w is None or out_m is None:
+            raise diloco.SyncError("the store has nowhere to write the step")
+        diloco.stitch_to(shares, out_w)
+        # Empty is "no momentum", which is what `mu = 0` keeps (`seed_to` too).
+        out_m.write_bytes(b"")
+        # Drift is not measured here: it needs the previous global weights,
+        # which the owners do not hold. Reported as 0 and the path says why.
+        answer = queue._commit_outer_step_from_files(
+            job, outer_step, now, weights=out_w, momentum=out_m, drift=0.0,
+            complete=queue.groups(job), late={},
+        )
+    except (diloco.SyncError, AdapterError, OSError) as exc:
+        queue.peer_failed_to_close(job, outer_step, f"closing failed: {exc}")
+        raise AdapterError(f"the peer step could not be closed: {exc}") from exc
+    finally:
+        for s in shares:
+            s.unlink(missing_ok=True)
+    return {**answer, "path": "peer"}
 
 
 def close_stalled_sync(

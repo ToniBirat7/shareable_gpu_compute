@@ -64,6 +64,7 @@ from daemon.scheduler.jobs import (
     Link,
     _NotOnDisk,
     accept_sync,
+    close_peer_step,
     close_stalled_sync,
 )
 from daemon.scheduler.topology import TIER_LAB, TopologyError
@@ -318,6 +319,8 @@ class SubmitBody(BaseModel):
     # The default since a timed Wi-Fi run on node-a and node-c: a 135M
     # pre-train 24% shorter, held-out loss inside the noise floor (D34).
     sync_codec: Literal["none", "int8"] = "int8"
+    # `auto` lets a wired island sync among itself (`docs/design/PEER_SYNC.md`).
+    sync_path: Literal["hub", "auto"] = "hub"
     # D35. Whether a faster group takes more updates a step so it reaches the
     # barrier with the slowest. Off is the control arm Sprint I is measured
     # against, which is the only reason it is a knob.
@@ -903,6 +906,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "boundary_codec": job.boundary_codec,
         "inner_moments": job.inner_moments,
         "sync_codec": job.sync_codec,
+        "sync_path": job.sync_path,
         "adapt_rates": job.adapt_rates,
         # D21's workload, and the precision it was planned at. Visible for the
         # reason `dataset_privacy` is: a submitter who asked to pre-train from
@@ -1048,6 +1052,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         boundary_codec=body.boundary_codec,
         inner_moments=body.inner_moments,
         sync_codec=body.sync_codec,
+        sync_path=body.sync_path,
         adapt_rates=body.adapt_rates,
         model_config=json.dumps(body.config),
         mode=body.mode,
@@ -1660,6 +1665,112 @@ def _sync_pending(job: Job, job_id: str, outer_step: int) -> Response:
         status_code=202,
         media_type="application/json",
     )
+
+
+# ── Peer outer sync (docs/design/PEER_SYNC.md) ──
+#
+# The same barrier, with a manifest standing in for the weights. Every answer
+# that is not "peer" is "hub", and a member told "hub" uploads to the ordinary
+# endpoint above. `sync_path` on the job is what turns any of this on.
+
+
+class ManifestBody(BaseModel):
+    # Each tensor's name and byte count in the member's sync file.
+    tensors: dict[str, int]
+
+
+class FallbackBody(BaseModel):
+    reason: str = ""
+
+
+def _sync_job(job_id: str, outer_step: int) -> Job:
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    if outer_step < 0:
+        raise HTTPException(status_code=422, detail="outer_step cannot be negative")
+    return job
+
+
+@router.post("/jobs/{job_id}/sync/{outer_step}/manifest")
+def peer_manifest(
+    job_id: str, outer_step: int, body: ManifestBody, request: Request, node_id: str,
+) -> dict[str, Any]:
+    """A member's tensors in place of its weights. Answers `peer` or `hub`."""
+    auth.verify_worker(request, node_id)
+    job = _sync_job(job_id, outer_step)
+    return _jobs.peer_manifest(job, node_id, outer_step, body.tensors, _registry)
+
+
+@router.get("/jobs/{job_id}/sync/{outer_step}/plan")
+def peer_plan(job_id: str, outer_step: int, request: Request, node_id: str) -> Response:
+    """202 while members are arriving; then this member's peers and owners, or `hub`."""
+    auth.verify_worker(request, node_id)
+    job = _sync_job(job_id, outer_step)
+    status, view = _jobs.peer_plan(job, node_id, outer_step, _registry)
+    return Response(content=json.dumps(view), status_code=status,
+                    media_type="application/json")
+
+
+@router.post("/jobs/{job_id}/sync/{outer_step}/fallback")
+def peer_fallback(
+    job_id: str, outer_step: int, body: FallbackBody, request: Request, node_id: str,
+) -> dict[str, Any]:
+    """A member's exchange failed; the step goes to the hub for every member."""
+    auth.verify_worker(request, node_id)
+    job = _sync_job(job_id, outer_step)
+    return _jobs.peer_fallback(job, node_id, outer_step, body.reason or "exchange failed")
+
+
+@router.post("/jobs/{job_id}/sync/{outer_step}/share")
+async def peer_share(
+    job_id: str, outer_step: int, request: Request, node_id: str,
+) -> dict[str, Any]:
+    """An owner's averaged tensors: the step's record, a share at a time.
+
+    The last share closes the step, stitching on a worker thread for the reason
+    `upload_sync` averages on one.
+    """
+    auth.verify_worker(request, node_id)
+    job = _sync_job(job_id, outer_step)
+    dest = _shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
+    try:
+        size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
+    except _TooLarge as exc:
+        raise HTTPException(
+            status_code=413,
+            detail=f"over the {MAX_ADAPTER_BYTES} byte limit; stopped reading at {exc.read}",
+        ) from exc
+    if not size:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail="empty body")
+    try:
+        return await asyncio.to_thread(close_peer_step, _jobs, job, node_id, outer_step, dest)
+    except AdapterError as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}/sync/{outer_step}/served")
+def peer_served(job_id: str, outer_step: int, request: Request, node_id: str) -> Response:
+    """What a member that assembled the step itself still needs: that it closed,
+    and what `download_sync`'s headers would have said. 202 while it is open;
+    `{"path": "hub"}` if it fell back, and then the member uploads."""
+    auth.verify_worker(request, node_id)
+    job = _sync_job(job_id, outer_step)
+    served = _jobs.peer_served(job, outer_step)
+    if served is None:
+        return Response(content=json.dumps({"path": "peer", "ready": False}),
+                        status_code=202, media_type="application/json")
+    if served["path"] == "peer":
+        gid = _jobs.group_of(job, node_id)
+        if gid is not None:
+            served["reseed"] = gid in job.reseeded_groups
+            served["rate"] = _jobs.rate_of(job, gid)
+            lease = _jobs.lease_for(job, gid, node_id)
+            if lease is not None:
+                served["span"] = [lease.start, lease.end, lease.epoch]
+    return Response(content=json.dumps(served), media_type="application/json")
 
 
 @router.get("/jobs/{job_id}/resume")

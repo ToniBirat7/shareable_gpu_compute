@@ -42,6 +42,21 @@ A 1.7B model is 4.7 times these bytes.
 
 Per port, steps 4 and 6 move `2 x shard x (G-1)/G`, split across both directions of a full-duplex port.
 
+## The orchestrator's endpoints
+
+All under `/api/v1/jobs/{id}/sync/{outer_step}/`, bound to the member's `node_id` like the upload (`daemon/api/orchestrator.py`):
+
+| request | answers |
+|---|---|
+| `POST manifest` `{"tensors": {name: bytes}}` | `{"path": "peer"}`, or `{"path": "hub", "reason": ...}` and the member uploads as always |
+| `GET plan` | 202 while members are still arriving; then this member's view (its stage's replicas in group order, how to dial each from here on port 47598, and every member's tensors), or `hub` |
+| `POST share` (the owner's averaged tensors) | `closed: false` until the last share, which stitches and commits the step |
+| `GET served` | 202 while open; the step and what `download_sync`'s headers would have said (rate, re-seed, lease); or `hub`, and then the member uploads |
+| `POST fallback` `{"reason": ...}` | marks the step `hub` for every member |
+
+The state is in memory only (`Job.peer_steps`), so an orchestrator restart answers `hub` to everyone, and the hub path is the one that survives restarts.
+A peer close reports drift 0: drift needs the previous global weights, which no owner holds.
+
 ## When it is used, and when not
 
 The orchestrator chooses per step, at the close, and chooses the hub unless all of these hold:
@@ -50,7 +65,9 @@ The orchestrator chooses per step, at the close, and chooses the hub unless all 
 - **every group arrived**: nobody dropped, excused or late this step;
 - **no late merge is pending** (D33 folds a late group against the global weights it started from, which only the orchestrator has);
 - the outer momentum is 0 (O1; a momentum buffer would need an owner that never changes);
-- the previous step's record is complete.
+- the previous step's record is complete;
+- every stage's replicas hold the same tensors (the groups split the model at the same layers), since owners average name by name;
+- the job asked for it with `sync_path: "auto"`. The default is `hub` until the acceptance below passes on hardware, as int8 was.
 
 A Wi-Fi pool, a mixed pool and every existing test therefore take the hub path, unchanged.
 

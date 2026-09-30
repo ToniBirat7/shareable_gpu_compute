@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     boundary_codec TEXT NOT NULL DEFAULT 'none',
     inner_moments TEXT NOT NULL DEFAULT 'keep',
     sync_codec TEXT NOT NULL DEFAULT 'none',
+    sync_path TEXT NOT NULL DEFAULT 'hub',
     adapt_rates INTEGER NOT NULL DEFAULT 1,
     model_config TEXT NOT NULL DEFAULT '',
     -- D21's two workloads. The defaults are what every job did before this
@@ -565,6 +566,7 @@ class Store:
         ("jobs", "boundary_codec", "TEXT NOT NULL DEFAULT 'none'"),
         ("jobs", "inner_moments", "TEXT NOT NULL DEFAULT 'keep'"),
         ("jobs", "sync_codec", "TEXT NOT NULL DEFAULT 'none'"),
+        ("jobs", "sync_path", "TEXT NOT NULL DEFAULT 'hub'"),
         ("jobs", "adapt_rates", "INTEGER NOT NULL DEFAULT 1"),
         ("jobs", "model_config", "TEXT NOT NULL DEFAULT ''"),
         ("jobs", "mode", "TEXT NOT NULL DEFAULT 'lora'"),
@@ -702,7 +704,7 @@ class Store:
                                   gradient_checkpointing, dataset_privacy, tier1_only,
                                   dataset, generate, eval_every, eval_batches,
                                   recompute, loss_chunk, boundary_codec, inner_moments, sync_codec,
-                                  adapt_rates, model_config,
+                                  sync_path, adapt_rates, model_config,
                                   mode, init, optimizer, sync_every,
                                   lr_schedule, decay_steps, outer_momentum,
                                   warmup_steps,
@@ -713,7 +715,7 @@ class Store:
                                   group_missed_syncs, max_missed_syncs, excused_groups,
                                   group_rates,
                                   state, reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     warnings=excluded.warnings, plan=excluded.plan,
@@ -743,6 +745,7 @@ class Store:
                     job.recompute, job.loss_chunk, getattr(job, "boundary_codec", "none"),
                     getattr(job, "inner_moments", "keep"),
                     getattr(job, "sync_codec", "none"),
+                    getattr(job, "sync_path", "hub"),
                     int(getattr(job, "adapt_rates", True)),
                     getattr(job, "model_config", ""),
                     job.mode, job.init, job.optimizer, job.sync_every,

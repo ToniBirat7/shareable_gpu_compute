@@ -699,7 +699,7 @@ It does not change what size of model the pool can train.
 - [ ] **Peer outer sync inside a wired island** (was "ring"). Every group's outer-sync traffic goes through the orchestrator's one port, so on a switch that port, not the switch, is the limit (`research/WIRED_LINKS.md` §5, §10.3). Buys nothing on Wi-Fi. Design: `design/PEER_SYNC.md`.
   - [x] **The gate, measured in software** (2026-09-30): `scripts/ops/netns_switch.py`, a shaped gigabit switch of namespaces with the real orchestrator. At 362M the hub's outer step took 51-107 s for 2-4 groups at bf16 (21-50 s at int8), against 6-9 s (3-5 s) for the same machines exchanging a reduce-scatter's and an all-gather's bytes among themselves.
   - [x] **1. A share of the step** (2026-09-30): `diloco.owners`, `mean_share_to`, `stitch_to`; owners' shares stitched are the orchestrator's step to the byte, bf16 and int8. At `mu = 0` `_advance` takes the mean directly.
-  - [ ] 2. The orchestrator's half: manifest arrivals, the plan, the hub fallback, the record.
+  - [x] **2. The orchestrator's half** (2026-09-30): a job's `sync_path` (`hub` by default, `auto` to allow it), manifests as arrivals, the plan, the fallback, owners' shares stitched and committed by the ordinary commit (`daemon/scheduler/peer_sync.py`, `tests/integration/test_peer_sync.py`).
   - [ ] 3. The supervisor's half: the exchange, the share, assembling the result.
   - [ ] 4. Acceptance on `netns_switch.py` with real workers; then 5. on a real switch (O11 step 3).
 - [ ] **O11 levels 2 and 3, and the missing half of level 1**: both laptops on one Wi-Fi network for a same-run comparison, `ethtool` and iperf3 for why the link carried 464 Mb/s, then the same jobs over the cable and over Wi-Fi. Needs 15 GB free on the second laptop.
