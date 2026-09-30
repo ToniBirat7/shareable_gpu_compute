@@ -482,8 +482,11 @@ can dial**, so it hosts the orchestrator and both pipeline boundaries.
     node-b  Tier 2  volunteer   DSCP_HOME=~/dscp
     node-c  Tier 1  anchor      DSCP_HOME=~/.dscp
 
-Each home holds `bin/ models/ adapters/ runtime/ logs/ tmp/ hf-cache/ repo/`, and nothing of ours
+Each home holds `bin/ models/ adapters/ runtime/ logs/ tmp/ hf-cache/ repo/ src/`, and nothing of ours
 lives outside it, so `scripts/ops/teardown.sh` removes every trace.
+`src/<digest>/` is the trainer and `daemon/` that the worker binary carries (since 0.9.0), unpacked on
+first use; it is what a job runs unless `DSCP_REPO` or `DSCP_TRAINER` names another copy. `repo/` is
+what `deploy.sh` writes, and the orchestrator on the anchor runs from it.
 
 **1. Orchestrator, on the anchor only.** It must bind `0.0.0.0`; the default loopback is
 unreachable from the other two. It cannot live on node-a, whose HTTP port no peer can reach.

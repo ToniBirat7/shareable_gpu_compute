@@ -572,6 +572,16 @@ Timed two-machine Wi-Fi benchmark on real hardware (pre-training SmolLM2-135M at
 Step time fell by **38.6%** (1.63x speedup), beating the one-third requirement; wire bytes moved halved (47% reduction).
 Together with the LoRA quality validation on 2026-09-28 (2.3788 vs 2.3787 control on SmolLM2-1.7B), O14 is fully answered and `boundary_codec: "int8"` is the API's default.
 
+## A worker installed from a release had no trainer (2026-09-30)
+
+Found while cutting v0.9.0: the trainer and `daemon/` reach a machine only through `deploy.sh`, and a release is a binary.
+So a worker installed with `install.sh` or the desktop `.deb` said READY in `doctor` and then failed every assignment with `no trainer at <home>/repo/worker/trainer.py`, retrying forever while the job sat in `planned`.
+Reproduced with v0.9.0's first build on a fresh `DSCP_HOME`.
+Every machine this project ever ran on was set up by `deploy.sh`, and every release test (`test_install.sh`, `test_upgrade.sh`) checks that the binary installs and verifies, not that it can train, so v0.6.0 to v0.8.0 all shipped this way.
+**Fixed** (`worker/build.rs`, `worker/src/embedded.rs`): the build packs `worker/trainer.py` and every `daemon/**/*.py` into the binary (68 files, 1.3 MB), and the worker unpacks them once into `$DSCP_HOME/src/<digest>/`. That is the default; `DSCP_REPO` still overrides it. `doctor` reports which copy a job would run, and fails when there is none.
+The same fresh home then ran a 10-step job to `done` and its result downloaded.
+The binary and the trainer are now one version by construction, and the release signature covers both.
+
 ## An old database kept one shard per machine, whatever its kind (2026-09-29)
 
 Found while sizing a week-long pilot: a 135M pre-train's shard directory on node-c grew about 1.5 GB every outer step, 5.7 GB at 60 steps and 10.3 GB at 120, and the finished job then answered `409 no stage has uploaded its adapter yet` although the log shows every upload stored.

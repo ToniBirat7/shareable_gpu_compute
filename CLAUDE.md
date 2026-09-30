@@ -55,7 +55,9 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   checks. DeepSeek is out because MLA cannot be sized, not because it was forgotten.
 - **The frame header is `!QBI`** (length, kind, CRC-32 over kind+payload). Changing it breaks the
   wire, and an old stage talking to a new one fails as `FrameTooLarge`, not as a mismatch - so
-  `deploy.sh` moving the binary, trainer and daemon together is load-bearing, not tidiness.
+  every machine in a pool runs one version. The worker binary carries its own trainer and
+  `daemon/` (`worker/build.rs`, unpacked to `$DSCP_HOME/src/`); `DSCP_REPO` overrides that, and a
+  stale override is now the only way to run a trainer from another version.
 - **`@guarded` is not optional on a new `JobQueue`/`WorkerRegistry` method.** One shared RLock
   (`daemon/utils/locking.py`); forgetting it is the only way to reintroduce the races, and
   `test_every_public_method_of_the_shared_state_takes_the_lock` is what catches that.

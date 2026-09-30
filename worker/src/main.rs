@@ -25,6 +25,7 @@ mod netif;
 mod probe;
 
 mod client;
+mod embedded;
 mod guard;
 mod identity;
 mod release;
@@ -420,6 +421,22 @@ fn doctor() -> Diagnosis {
     } else {
         println!("  python runtime   : NOT PROVISIONED (run `provision`)");
     }
+    // What a job runs. Carried in this binary unless DSCP_REPO points elsewhere,
+    // which is how a machine set up by `deploy.sh` or a development checkout runs.
+    let trainer = repo_root().join("worker/trainer.py");
+    match std::env::var("DSCP_REPO") {
+        Ok(r) => println!("  trainer          : {} (DSCP_REPO={r})", trainer.display()),
+        Err(_) => println!(
+            "  trainer          : carried in this binary ({} files, {}), unpacked at {}",
+            embedded::file_count(),
+            embedded::digest(),
+            trainer.display()
+        ),
+    }
+    if !trainer.is_file() {
+        println!("                     MISSING: no job can run");
+        ok = false;
+    }
 
     // 4. GPU. Absence is not fatal: CPU is a valid, if slow, contribution, and
     //    per D4 the kernel driver cannot be auto-installed by anyone.
@@ -716,10 +733,17 @@ fn verify_models(
 /// "No such file or directory" about the *program*. So every model fetch on
 /// every node failed with a message pointing at the interpreter, and every model
 /// this pool has ever trained was placed there by hand.
+///
+/// Unless `DSCP_REPO` says otherwise, the copy carried in this binary
+/// (`embedded`): a worker installed from a release has no other. The layout
+/// `deploy.sh` writes is the fallback if that copy cannot be unpacked.
 fn repo_root() -> PathBuf {
-    std::env::var("DSCP_REPO")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| default_repo_root(&home()))
+    std::env::var("DSCP_REPO").map(PathBuf::from).unwrap_or_else(|_| {
+        embedded::ensure(&home()).unwrap_or_else(|e| {
+            warn!("  could not unpack the embedded trainer, trying {}: {e}", default_repo_root(&home()).display());
+            default_repo_root(&home())
+        })
+    })
 }
 
 /// Split out from `repo_root` so the name can be checked against the deployer
@@ -1802,7 +1826,7 @@ fn launch_trainer(
     });
     if !script.exists() {
         return Err(format!(
-            "no trainer at {}. Set DSCP_TRAINER, or sync one with scripts/ops/sync_node_b.sh",
+            "no trainer at {}. This binary carries one; DSCP_REPO or DSCP_TRAINER is pointing elsewhere",
             script.display()
         ));
     }
