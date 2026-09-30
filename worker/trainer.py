@@ -1843,12 +1843,19 @@ def commit_activation(
 def _sync_due(args: Any, step: int) -> bool:
     """Whether this step ends with a DiLoCo outer sync (#31).
 
-    From the **relative** step and from arguments alone, exactly as `_eval_due`
-    is and for a sharper version of the same reason. Evaluation out of lockstep
-    deadlocks a pipeline; a sync out of lockstep silently averages one group at
-    step 40 against another at step 60, and the result converges - just to
-    something nobody chose. There is no message here for the stages to disagree
-    about.
+    From arguments alone, as `_eval_due` is: a sync out of lockstep silently
+    averages one group at step 40 against another at step 60, and the result
+    converges - just to something nobody chose.
+
+    **From the absolute step**, which `_eval_due` is not. It was relative, and
+    agreed with `_outer_label`, the orchestrator and the dispatcher only while a
+    group resumed on a boundary. A group admitted mid-run does; a job woken from
+    hibernation resumes from its last checkpoint, which need not be one. In the
+    2026-09-30 pilot rehearsal a job woke at step 99 of a sync every 10, synced
+    ten steps later labelled outer step 10 while the orchestrator still had 9
+    open, waited for weights that never came, and was failed by the stall clock
+    the first morning. The stages of one group share `--start-step`, so they
+    still agree with each other.
 
     The last step never syncs. The weights are uploaded as the artefact at that
     point anyway, and an outer step whose result nothing will train from is a
@@ -1861,7 +1868,7 @@ def _sync_due(args: Any, step: int) -> bool:
         return False
     if step + 1 >= args.steps:
         return False
-    return (step + 1) % args.sync_every == 0
+    return (args.start_step + step + 1) % args.sync_every == 0
 
 
 def _outer_label(args: Any, step: int) -> int:

@@ -670,11 +670,15 @@ class Dispatcher:
         # open, the same budget the trainer's own `--sync-timeout` uses before it
         # gives up and trains on.
         if gone and (self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t)):
-            log.info(
-                "not condemning a machine while the outer step is open",
-                job_id=job.job_id, quiet=gone,
-            )
-            gone = []
+            # The shield is for silence. A machine that said goodbye is not a
+            # heartbeat the orchestrator was too busy to hear.
+            spared = [n for n in gone if not self.registry.said_goodbye(n)]
+            if spared:
+                log.info(
+                    "not condemning a machine while the outer step is open",
+                    job_id=job.job_id, quiet=spared,
+                )
+            gone = [n for n in gone if n not in spared]
         if gone:
             # Two questions before anybody is condemned, and this is the first
             # moment either is worth asking. Is the orchestrator itself off the
@@ -826,7 +830,13 @@ class Dispatcher:
         # monotonic clock: while anything at all has reported inside the whole
         # barrier deadline an exchange could plausibly be in flight, and past it
         # nothing is in flight and an empty pool is an empty pool.
-        if self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t):
+        # Not when every one of them said goodbye: that is a room that told us
+        # it emptied, and the 2026-09-30 rehearsal waited ten minutes to
+        # hibernate a pool whose three machines had each detached, because the
+        # night fell on a sync boundary.
+        everyone_left = all(self.registry.said_goodbye(n) for n in participants)
+        if not everyone_left and (
+                self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t)):
             last = job.last_report_at
             if last is None or t - last <= SYNC_DEADLINE_S:
                 return False

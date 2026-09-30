@@ -947,6 +947,28 @@ def test_an_upload_is_labelled_by_the_jobs_outer_step_not_the_loops():
     assert trainer._outer_label(SimpleNamespace(start_step=39, sync_every=20), 19) == 2
 
 
+def test_a_sync_falls_on_the_jobs_boundaries_whatever_step_a_group_resumed_at():
+    """The pilot rehearsal: woken from hibernation at step 99 of a sync every 10,
+    the group synced ten steps later as outer step 10 while 9 was open, and the
+    job failed. The first sync after a resume at 99 is at 99 itself, labelled 9."""
+    def a(start):
+        return SimpleNamespace(start_step=start, sync_every=10, steps=100000)
+    woke = a(99)
+    first = next(s for s in range(30) if trainer._sync_due(woke, s))
+    assert (first, trainer._outer_label(woke, first)) == (0, 9)
+    # On a boundary, as an admitted group resumes, nothing changes.
+    admitted = a(40)
+    assert [s for s in range(30) if trainer._sync_due(admitted, s)] == [9, 19, 29]
+    assert [trainer._outer_label(admitted, s) for s in (9, 19)] == [4, 5]
+    # And each sync is the step its label says: every absolute step `x` with
+    # `x + 1` a multiple of ten, in both.
+    for args in (woke, admitted, a(0), a(7)):
+        for s in range(40):
+            if trainer._sync_due(args, s):
+                assert (args.start_step + s + 1) % 10 == 0
+                assert trainer._outer_label(args, s) == (args.start_step + s) // 10
+
+
 def test_the_schedule_uses_the_relative_step_not_the_absolute_one():
     """A replacement machine starts its loop at 0 whatever --start-step says, so
     a stage keying off the absolute step would disagree with its peers."""

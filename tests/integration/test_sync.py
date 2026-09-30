@@ -150,9 +150,13 @@ async def test_a_single_group_pretrain_does_not_sync(client, tmp_path):
     await enrol(client, "lab0", tier=1)
     job = (await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M",
-        "config": json.loads((CONFIGS / "smollm2-135m.json").read_text()),
+        # Cut down, so the orchestrator's disk check (room for about six
+        # copies of a pre-train) asks for megabytes, not the test machine's GB.
+        "config": {**json.loads((CONFIGS / "smollm2-135m.json").read_text()),
+                   "num_hidden_layers": 2, "vocab_size": 1024},
         "seq_len": 256, "dtype": "bfloat16", "mode": "pretrain", "init": "random",
     })).json()
+    assert job.get("plan"), job
     assert job["plan"]["groups"] == 1
     assert job["sync"]["enabled"] is False
 

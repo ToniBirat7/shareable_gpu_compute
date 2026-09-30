@@ -1215,3 +1215,30 @@ def test_a_machine_silent_at_a_boundary_past_the_grace_is_not_waiting():
     assert not _at_a_sync_boundary(job, quiet, 1000.0 + BOUNDARY_GRACE_S + 1)
     # With nobody quiet, a stage at a boundary is still read as waiting there.
     assert _at_a_sync_boundary(job, {}, 1e9)
+
+
+def test_a_room_that_says_goodbye_at_a_boundary_sleeps_at_once():
+    """The 2026-09-30 pilot rehearsal: every machine detached at the end of
+    the day, the night fell on a sync boundary, and the barrier's shield held
+    the job for ten minutes before it hibernated. A goodbye is not silence."""
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    job.sync_every = 20
+    for n in nodes:
+        q.record_progress(job, n, [{"event": "step", "step": 19}], at=300.0)
+    assert _at_a_sync_boundary(job)
+    d.tick(now=300.0)
+    for n in ids:
+        reg.drop(n)
+    d.tick(now=330.0)
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert job.restarts == 0
+
+
+def test_a_goodbye_is_forgotten_when_the_machine_registers_again():
+    from daemon.node.workers import WorkerReport
+
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    reg.drop(ids[0])
+    assert reg.said_goodbye(ids[0])
+    reg.register(WorkerReport(node_id=ids[0], tier=1, vram_free_gb=8.0, tflops=12.7))
+    assert not reg.said_goodbye(ids[0])

@@ -599,13 +599,20 @@ Idle workers probe at the same moments, and two probes into one machine share it
 On a real lab switch with several machines starting together this would have split islands at random, and a peer outer sync would have fallen back to the hub for no reason anyone could see.
 **Fixed** (`daemon/node/workers.py`): a measurement lower than the pair's best over the same kind of path within ten minutes does not replace it, since contention only ever lowers a number; and a wired path measured below cable speed is probed again at the next round rather than in ten minutes. The next run found the island at once.
 
+## The pilot rehearsal's first morning failed the job (2026-09-30)
+
+Found the same evening, once laptops could join (below): `netns_pilot.py` ran a day of arrivals, a departure with a goodbye, a closed lid, and a night.
+- **The job was failed the first morning.** It woke on the anchor alone and resumed from its checkpoint at step 99 of a sync every 10. The trainer counted sync boundaries from where it resumed, so its first sync came ten steps later labelled outer step 10, while the orchestrator still had 9 open; it answered "already closed", the trainer waited for weights that never came, and the dispatcher, which counts boundaries from step 0, did not see a boundary at step 108 and let the 120 s stall clock fail the job. A group admitted mid-run resumes on a boundary, which is why nothing had shown it; a job woken from hibernation resumes from a checkpoint, which need not be one. **Fixed**: `_sync_due` counts from step 0 like everything else; the stages of a group share their resume step, so they still agree.
+- **An emptied room took ten minutes to hibernate.** All three machines detached with a goodbye, but the night fell on a sync boundary, and the shield that protects a quiet machine while the orchestrator may be too busy to hear it held the job for the barrier's deadline and more. **Fixed**: the registry remembers a goodbye until the machine registers again, and neither shield applies to a machine that said it was leaving.
+- **A closed lid holds the room for two barrier deadlines** (616 s here): nothing is averaging while a step waits for a missing group, yet the machine that stopped heartbeating is not condemned until the barrier gives up on it. Not fixed yet; next.
+
 ## A job on one Tier 1 machine never took on a laptop (2026-09-30)
 
 Found rehearsing the pilot in software (`scripts/ops/netns_pilot.py`): one Tier 1 anchor and two Tier 2 laptops, a LoRA job, and after 1,900 steps and ten minutes the laptops had never been given anything to do.
 The planner gives one group per Tier 1 machine (D16), and a group joins a running job only at an outer close (D17). A job planned as one group got no `sync_every`, and the trainer skipped every sync while it was the only group even when a job asked for one, so there was never a close and never an admission.
 That is the pilot's exact shape, node-c as the anchor and node-a as a laptop: the dry run would have been node-c training alone for a week, with growth, rates and late merges never exercised, and passing.
 Also found on the way: nine API tests passed only because another test had left a mock on shared state (fixed, `tests/integration/test_api.py`).
-**Fixed** (911ff73): a lone LoRA group syncs by default, its adapter up and back, a few megabytes an interval; the trainer syncs whenever `sync_every` is set; a lone pre-train stays opt-in, since its sync is a whole model.
+**Fixed** (911ff73, ef7a814): a lone LoRA group syncs by default, its adapter up and back, a few megabytes an interval; the trainer, and the supervisor that builds its command line, both sync whenever `sync_every` is set (each had its own `groups > 1` gate); a lone pre-train stays opt-in, since its sync is a whole model. The rehearsal's first close then admitted a laptop.
 
 ## A group that left at a sync boundary was never let go (2026-09-30)
 

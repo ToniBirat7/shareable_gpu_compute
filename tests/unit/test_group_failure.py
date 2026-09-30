@@ -520,7 +520,8 @@ def test_a_machine_is_not_condemned_while_the_outer_step_is_open(running, monkey
     lost = sorted(before[sorted(before)[0]])[0]
 
     # The machine stops heartbeating, so the detector drops it from the pool.
-    reg.drop(lost)
+    # Silence, not a goodbye: a goodbye is not shielded (2026-09-30).
+    reg.drop(lost, said_goodbye=False)
 
     monkeypatch.setattr(type(q), "sync_open", lambda self, job: True)
     report = d.tick(now=400.0)

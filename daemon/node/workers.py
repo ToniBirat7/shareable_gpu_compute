@@ -156,6 +156,11 @@ class WorkerRegistry:
         # when the dialler's candidates are ordered, and what lets a probe that
         # is old enough be run again.
         self._paths: dict[tuple[str, str], LinkPath] = {}
+        # Machines that said goodbye (detach, or an operator's delete), until
+        # they register again. A goodbye is not silence: the shields that give
+        # a quiet machine the benefit of the doubt during an outer step do not
+        # apply to one that announced it was leaving.
+        self._left: set[str] = set()
         # The one lock for this orchestrator's mutable state. `JobQueue` and
         # `Dispatcher` take it from here rather than making their own, so a
         # decision that spans all three is atomic. See `daemon/utils/locking.py`.
@@ -168,6 +173,7 @@ class WorkerRegistry:
         """Add or replace a worker. Registration counts as a heartbeat."""
         again = report.node_id in self._workers
         self._workers[report.node_id] = report
+        self._left.discard(report.node_id)
         self.detector.heartbeat(report.node_id, at=at)
         log.info(
             "worker re-registered" if again else "worker registered",
@@ -209,11 +215,21 @@ class WorkerRegistry:
         )
 
     @guarded
-    def drop(self, node_id: str) -> None:
+    def drop(self, node_id: str, said_goodbye: bool = True) -> None:
+        """Remove a machine. By default because it said so (a detach, or an
+        operator's delete); `said_goodbye=False` is a machine that simply went
+        quiet, which the outer step's shields still protect."""
         gone = self._workers.pop(node_id, None)
+        if said_goodbye:
+            self._left.add(node_id)
         self.detector.forget(node_id)
         if gone is not None:
             log.info("worker dropped", node_id=node_id, pool=len(self._workers))
+
+    @guarded
+    def said_goodbye(self, node_id: str) -> bool:
+        """Did this machine leave by saying so, and not come back since?"""
+        return node_id in self._left
 
     # ───────────────────────── observation ─────────────────────────
 
