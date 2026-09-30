@@ -42,7 +42,7 @@ Same job shape, a fresh job, the same checks.
 **LoRA on SmolLM2-1.7B at nf4**, all-linear r=16: D21's fine-tuning workload, and the one whose int8 boundaries were measured lossless on this pool (2.3788 against 2.3787 plain, 2026-09-28, on node-c at 4 and 6 stages).
 The planner puts it on a 6 GB laptop as a group of its own: 1.83 GB at seq 1024 and 1.45 GB at 512, asked on 2026-09-30 with node-a's free memory (its LoRA estimates have run within 3-5% of measured, 3.92 against 4.04 GB at 7B). The dry run's first job is what confirms it.
 Neither machine holds the weights now (3.4 GB); both need them fetched before Monday.
-Defaults for everything the defaults now get right: int8 boundaries (D32), int8 syncs (D34), rates on (D35).
+Defaults for everything the defaults now get right: int8 boundaries (D32), int8 syncs (D34), rates on (D35), and an outer sync even while node-c's is the only group, since a laptop can only join at one (fixed 2026-09-30: before, a job on one Tier 1 anchor never took on a laptop at all).
 `eval_every` a few times an interval, so the held-out curve has hundreds of points by Friday.
 
 **Its length is set from the dry run's first day, not guessed.** A job that finishes on Wednesday proves nothing about Friday.

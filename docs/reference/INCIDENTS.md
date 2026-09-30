@@ -599,6 +599,14 @@ Idle workers probe at the same moments, and two probes into one machine share it
 On a real lab switch with several machines starting together this would have split islands at random, and a peer outer sync would have fallen back to the hub for no reason anyone could see.
 **Fixed** (`daemon/node/workers.py`): a measurement lower than the pair's best over the same kind of path within ten minutes does not replace it, since contention only ever lowers a number; and a wired path measured below cable speed is probed again at the next round rather than in ten minutes. The next run found the island at once.
 
+## A job on one Tier 1 machine never took on a laptop (2026-09-30)
+
+Found rehearsing the pilot in software (`scripts/ops/netns_pilot.py`): one Tier 1 anchor and two Tier 2 laptops, a LoRA job, and after 1,900 steps and ten minutes the laptops had never been given anything to do.
+The planner gives one group per Tier 1 machine (D16), and a group joins a running job only at an outer close (D17). A job planned as one group got no `sync_every`, and the trainer skipped every sync while it was the only group even when a job asked for one, so there was never a close and never an admission.
+That is the pilot's exact shape, node-c as the anchor and node-a as a laptop: the dry run would have been node-c training alone for a week, with growth, rates and late merges never exercised, and passing.
+Also found on the way: nine API tests passed only because another test had left a mock on shared state (fixed, `tests/integration/test_api.py`).
+**Fixed** (911ff73): a lone LoRA group syncs by default, its adapter up and back, a few megabytes an interval; the trainer syncs whenever `sync_every` is set; a lone pre-train stays opt-in, since its sync is a whole model.
+
 ## A group that left at a sync boundary was never let go (2026-09-30)
 
 Found by the peer sync's drill (`netns_switch.py --train --drill`): three groups, and one machine's cable pulled right after the first outer step, which is where a machine that leaves is most likely to be, since that is where it waits.

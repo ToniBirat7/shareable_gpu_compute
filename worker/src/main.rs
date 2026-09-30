@@ -1958,11 +1958,12 @@ fn launch_trainer(
     // side by side and nothing said so. Found by `netns_pair.py --scenario sync`.
     cmd.arg("--group-id").arg(a.group_id.to_string())
         .arg("--groups").arg(a.groups.to_string());
-    // DiLoCo (#31). Outside the dataset block on purpose: the smoke corpus is
-    // three sentences and syncing over it proves nothing, but the flag has to
-    // reach the trainer whenever the plan has more than one group, and a job
-    // with no dataset still has groups.
-    if a.sync_every > 0 && a.groups > 1 {
+    // DiLoCo (#31). Outside the dataset block on purpose: a job with no
+    // dataset still has groups. And not only when there is more than one: a
+    // lone group syncs when the job asks, because an outer close is the only
+    // moment another group can be admitted (D17). Gated on `groups > 1`, a job
+    // on one Tier 1 anchor never took on a laptop (2026-09-30).
+    if a.sync_every > 0 {
         cmd.arg("--sync-every").arg(a.sync_every.to_string());
     }
     if let Some(spec) = a.generate.as_ref().filter(|g| g.is_object()) {
