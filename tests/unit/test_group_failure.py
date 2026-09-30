@@ -607,3 +607,40 @@ def test_the_others_finishing_after_a_group_was_excused_ends_the_job(running):
     assert job.state is JobState.DONE, job.reason
     assert job.restarts == 0
     assert victim_group not in q.groups(job)
+
+
+def test_a_quiet_machine_the_step_is_waiting_for_is_let_go_after_three_heartbeats(running):
+    """The pilot rehearsal: a laptop's lid closed, and every other group sat at
+    the barrier for 616 s, two deadlines, because the machine the step was
+    waiting for was shielded like one the orchestrator was too busy to hear.
+    Nothing averages until it arrives, so after 90 s of silence its group is
+    excused and the step closes over the groups that are there."""
+    from daemon.scheduler.dispatch import BARRIER_QUIET_S
+    from daemon.scheduler.jobs import close_stalled_sync
+
+    d, q, job, reg, ids, _ = running
+    _no_spares(reg, ids, job)
+    groups = group_nodes(q, job)
+    lost_group, *others = sorted(groups)
+    step = q.sync_step(job)
+    for g in others:
+        for n in groups[g]:
+            span = next((s.layer_start, s.layer_end) for grp in job.plan.groups
+                        if grp.group_id == g for s in grp.stages if s.node_id == n)
+            accept_sync(q, job, n, adapter_bytes(range(*span)), step, at=2.0)
+    assert q.owed_to_open_step(job) == groups[lost_group]
+    d.tick(now=420.0)                             # everyone seen alive once
+
+    for n in groups[lost_group]:
+        reg.drop(n, said_goodbye=False)          # a lid, not a goodbye
+    t0 = 430.0
+    beat(reg, [n for n in ids if n not in groups[lost_group] and reg.report(n)], t0 + 200, start=t0)
+    d.tick(now=t0)
+    assert lost_group not in job.excused_groups, "spared inside the grace"
+    d.tick(now=t0 + BARRIER_QUIET_S + 1)
+    assert lost_group in job.excused_groups, job.reason
+    assert job.restarts == 0
+
+    answer = close_stalled_sync(q, job, step, at=3.0)
+    assert answer is not None and answer["closed"], "the others should not wait out the deadline"
+    assert q.sync_step(job) == step + 1

@@ -3492,6 +3492,19 @@ class JobQueue:
         return None
 
     @guarded
+    def owed_to_open_step(self, job: Job) -> set[str]:
+        """The machines the open outer step is waiting for, while it waits.
+
+        Empty unless somebody has arrived and somebody has not: before the
+        first arrival nothing is owed yet, and after the last one the step is
+        closing.
+        """
+        if not self.sync_open(job):
+            return set()
+        step = self.sync_step(job)
+        return {n for nodes in self.sync_waiting_for(job, step).values() for n in nodes}
+
+    @guarded
     def sync_waiting_for(self, job: Job, outer_step: int) -> dict[int, list[str]]:
         """Which stages of which groups have not uploaded for `outer_step` yet.
 
@@ -4343,7 +4356,11 @@ def close_stalled_sync(
     # `time.time()`, because an arrival is stamped in wall clock. The dispatcher
     # runs on `time.monotonic()` and must not be the one to pass a reading here.
     now = time.time() if at is None else at
-    if not queue._sync_deadline_passed(job, outer_step, now):
+    # The deadline, or nobody left to wait for: a group excused mid-step (its
+    # machine condemned while the step waited for it) owes nothing, and the
+    # others should not sit out the rest of the deadline for it.
+    owed = {g for g in queue.sync_waiting_for(job, outer_step) if g not in job.excused_groups}
+    if owed and not queue._sync_deadline_passed(job, outer_step, now):
         return None
     answer = _finish_outer_step(queue, job, outer_step, now)
     if answer is None or not answer.get("closed"):
@@ -4354,8 +4371,8 @@ def close_stalled_sync(
         # shape of the defect this line exists to make visible.
         return answer
     log.warning(
-        "closed an outer step over whoever arrived: its deadline passed and "
-        "nothing further was uploaded",
+        "closed an outer step over whoever arrived: its deadline passed, or "
+        "every group still owed was excused",
         job_id=job.job_id, outer_step=outer_step,
         groups=answer.get("groups"), dropped_groups=answer.get("dropped_groups"),
     )

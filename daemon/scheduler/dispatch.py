@@ -170,6 +170,10 @@ class DispatchReport:
         )
 
 
+# How long a machine the open outer step is still waiting for may be silent
+# before it is condemned rather than waited out: three missed heartbeats.
+BARRIER_QUIET_S = 90.0
+
 # How long a machine may be silent at a sync boundary and still be read as
 # waiting there: the trainer's own `--sync-timeout` default, past which even the
 # trainer has stopped waiting.
@@ -672,7 +676,19 @@ class Dispatcher:
         if gone and (self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t)):
             # The shield is for silence. A machine that said goodbye is not a
             # heartbeat the orchestrator was too busy to hear.
-            spared = [n for n in gone if not self.registry.said_goodbye(n)]
+            #
+            # Nor is a machine the open step is still *waiting for*, once it
+            # has been silent past `BARRIER_QUIET_S`: nothing is averaged until
+            # it arrives, so the orchestrator is not busy on its account, and
+            # every other group idles until the barrier's deadline gives up on
+            # it. The 2026-09-30 rehearsal measured a closed lid holding the
+            # room for 616 s that way, two deadlines in a row.
+            owed = self.queue.owed_to_open_step(job)
+            spared = [
+                n for n in gone
+                if not self.registry.said_goodbye(n)
+                and not (n in owed and t - self._quiet_since.get(n, t) > BARRIER_QUIET_S)
+            ]
             if spared:
                 log.info(
                     "not condemning a machine while the outer step is open",
