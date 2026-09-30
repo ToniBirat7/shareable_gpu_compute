@@ -146,6 +146,23 @@ def estimate_credits(job: Job, plan: Plan) -> float:
     return flops / FLOPS_PER_CREDIT
 
 
+def ran(stage: Any) -> int:
+    """Steps this stage ran: from its first reported step to its last.
+
+    Not `step + 1`, and not the `steps` a finished trainer reports, which is
+    the job's target: both count from step 0, so a stage resumed at step R -
+    every group admitted mid-run, every job woken from a night - was paid for
+    R steps it never ran (the 2026-09-30 pilot rehearsal paid one laptop 157
+    microbatches for about 45 steps). A stage with no step events at all
+    (generation) is paid what it reported, as before.
+    """
+    first = int(getattr(stage, "first_step", -1))
+    last = int(stage.step)
+    if first >= 0 and last >= first:
+        return last - first + 1
+    return max(0, int(stage.steps) if stage.steps is not None else last + 1)
+
+
 def corroborated_steps(job: Job) -> dict[str, tuple[int, bool]]:
     """Per node: the steps its group agrees it ran, and whether it agreed.
 
@@ -159,7 +176,7 @@ def corroborated_steps(job: Job) -> dict[str, tuple[int, bool]]:
 
     out: dict[str, tuple[int, bool]] = {}
     for stages in by_group.values():
-        claims = [max(0, s.steps if s.steps is not None else s.step + 1) for s in stages]
+        claims = [ran(s) for s in stages]
         agreed = int(statistics.median(claims)) if claims else 0
         for s, claim in zip(stages, claims, strict=True):
             out[s.node_id] = (min(claim, agreed), claim == agreed)

@@ -163,6 +163,9 @@ CREATE TABLE IF NOT EXISTS stages (
     -- D35: optimizer updates beyond one per step, from applied step events.
     updates_extra   INTEGER NOT NULL DEFAULT 0,
     sync_wait_s     REAL NOT NULL DEFAULT 0,
+    -- The first step this stage reported: what it ran is the difference, and
+    -- a stage resumed at step R did not run the first R (credits, D22).
+    first_step      INTEGER NOT NULL DEFAULT -1,
     PRIMARY KEY (job_id, node_id)
 );
 
@@ -594,6 +597,7 @@ class Store:
         ("stages", "links", "TEXT NOT NULL DEFAULT '{}'"),
         ("stages", "updates_extra", "INTEGER NOT NULL DEFAULT 0"),
         ("stages", "sync_wait_s", "REAL NOT NULL DEFAULT 0"),
+        ("stages", "first_step", "INTEGER NOT NULL DEFAULT -1"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
         ("adapters", "path", "TEXT NOT NULL DEFAULT ''"),
@@ -780,8 +784,8 @@ class Store:
                                         bytes_sent, bytes_received, error,
                                         microbatches, tokens_per_step,
                                         adapter_tensors, adapter_bytes, adapter_error,
-                                        links, updates_extra, sync_wait_s)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                        links, updates_extra, sync_wait_s, first_step)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(job_id, node_id) DO UPDATE SET
                         state=excluded.state, step=excluded.step, steps=excluded.steps,
                         ms=excluded.ms, vram_mb=excluded.vram_mb,
@@ -795,7 +799,8 @@ class Store:
                         adapter_error=excluded.adapter_error,
                         links=excluded.links,
                         updates_extra=excluded.updates_extra,
-                        sync_wait_s=excluded.sync_wait_s
+                        sync_wait_s=excluded.sync_wait_s,
+                        first_step=excluded.first_step
                     """,
                     (
                         job.job_id, s.node_id, s.group_id, s.stage_index, s.state,
@@ -804,6 +809,7 @@ class Store:
                         s.microbatches, s.tokens_per_step,
                         s.adapter_tensors, s.adapter_bytes, s.adapter_error,
                         json.dumps(s.links), s.updates_extra, s.sync_wait_s,
+                        getattr(s, "first_step", -1),
                     ),
                 )
             self._db.executemany(
@@ -1699,13 +1705,18 @@ class Store:
         exactly what lets an outer sync still happen while one group is being
         put back together.
         """
+        where = "job_id = ? AND node_id = ?" + (" AND kind = ?" if kind is not None else "")
+        args = (job_id, node_id) if kind is None else (job_id, node_id, kind)
         with self._lock:
-            self._db.execute(
-                "DELETE FROM adapters WHERE job_id = ? AND node_id = ?"
-                + (" AND kind = ?" if kind is not None else ""),
-                (job_id, node_id) if kind is None else (job_id, node_id, kind),
-            )
+            paths = [r["path"] for r in self._db.execute(
+                f"SELECT path FROM adapters WHERE {where}", args).fetchall()]  # noqa: S608
+            self._db.execute(f"DELETE FROM adapters WHERE {where}", args)  # noqa: S608
             self._db.commit()
+        # The files too: deleting only the rows left them on disk for good, and
+        # a week of nights grew a job's shard directory without bound (the
+        # 2026-09-30 pilot rehearsal).
+        for path in paths:
+            self._unlink_unless(path)
 
     # ─────────────────── commitments (#33) ───────────────────
 
@@ -1776,5 +1787,21 @@ class Store:
         merge where two shards claim the same layer because the split moved.
         """
         with self._lock:
+            paths = [r["path"] for r in self._db.execute(
+                "SELECT path FROM adapters WHERE job_id = ?", (job_id,)).fetchall()]
             self._db.execute("DELETE FROM adapters WHERE job_id = ?", (job_id,))
+            self._db.commit()
+        for path in paths:
+            self._unlink_unless(path)
+
+    def delete_stages(self, job_id: str, nodes: list[str]) -> None:
+        """Forget stages that left the job. A row kept after its stage was
+        paid and removed comes back on the next restart, and is paid again."""
+        if not nodes:
+            return
+        with self._lock:
+            self._db.executemany(
+                "DELETE FROM stages WHERE job_id = ? AND node_id = ?",
+                [(job_id, n) for n in nodes],
+            )
             self._db.commit()

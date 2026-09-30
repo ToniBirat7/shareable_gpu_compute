@@ -212,9 +212,11 @@ def test_a_failed_run_is_still_paid_for_the_steps_it_finished():
     q = JobQueue(reg)
     job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
     for n in [s.node_id for s in job.progress.stages.values()]:
+        # Every step, as a trainer reports them: what a stage ran is counted
+        # from its first report to its last.
         q.record_progress(job, n, [
             {"event": "ready", "microbatches": 1, "tokens_per_step": 256},
-            {"event": "step", "step": 19},
+            *({"event": "step", "step": k} for k in range(20)),
         ], at=300.0)
     q.mark_failed(job, "a stage stopped reporting")
     assert job.state is JobState.FAILED
@@ -404,3 +406,49 @@ def test_an_anonymous_job_is_unmetered_and_so_unguarded():
     q = JobQueue(reg, max_overdraft=0.0)
     job = q.plan(q.submit("m", model(), submitter_id=None), now=300.0)
     assert job.state is JobState.PLANNED, job.reason
+
+
+# ───────────── what a stage ran, not where it stopped (2026-09-30) ─────────────
+
+
+def test_a_stage_that_resumed_is_paid_for_the_steps_it_ran():
+    """The pilot rehearsal paid a laptop 157 microbatches for about 45 steps:
+    credit counted from step 0, and the laptop had joined at step 110."""
+    reg = pool()
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    for n in [s.node_id for s in job.progress.stages.values()]:
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 256},
+            *({"event": "step", "step": k} for k in range(110, 155)),
+        ], at=300.0)
+    q.mark_failed(job, "stopped")
+    earned = [e for e in q.credit_entries(job.job_id) if e.kind == "earned"]
+    assert earned and all(e.microbatches == 45 for e in earned)
+
+
+def test_a_re_plan_pays_the_stages_it_replaces(tmp_path):
+    """Every morning wake re-plans the job, and the stages it replaced were
+    never paid: a laptop that trained through two rehearsal days earned
+    nothing. They are paid for what they ran, once, and a restart does not
+    bring them back to be paid again."""
+    from daemon.store.sqlite import Store
+
+    reg = pool()
+    store = Store(tmp_path / "c.db")
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    first = [s.node_id for s in job.progress.stages.values()]
+    for n in first:
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 256},
+            *({"event": "step", "step": k} for k in range(30)),
+        ], at=300.0)
+    q.plan(job, now=310.0)                       # what a wake does
+    paid = {e.node_id: e.microbatches for e in q.credit_entries(job.job_id)
+            if e.kind == "earned"}
+    assert paid == {n: 30 for n in first}
+    assert all(s.first_step < 0 for s in job.progress.stages.values()), "fresh stages"
+    rows = {r["node_id"] for r in store._db.execute(
+        "SELECT node_id FROM stages WHERE job_id = ?", (job.job_id,)).fetchall()}
+    assert rows <= set(job.progress.stages), "a paid stage would come back after a restart"

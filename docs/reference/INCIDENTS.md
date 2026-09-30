@@ -599,6 +599,13 @@ Idle workers probe at the same moments, and two probes into one machine share it
 On a real lab switch with several machines starting together this would have split islands at random, and a peer outer sync would have fallen back to the hub for no reason anyone could see.
 **Fixed** (`daemon/node/workers.py`): a measurement lower than the pair's best over the same kind of path within ten minutes does not replace it, since contention only ever lowers a number; and a wired path measured below cable speed is probed again at the next round rather than in ten minutes. The next run found the island at once.
 
+## Laptops were paid for steps they never ran, or not at all (2026-09-30)
+
+Found by the pilot rehearsal's own checks once it ran its two days through: of three machines, one was never paid, one was paid twice over, and the job's shard directory grew every night.
+- **Credit counted from step 0.** `corroborated_steps` paid a stage `step + 1`, and a finished trainer reports `steps` as the job's target, both absolute: a stage that resumed at step R was paid for R steps it never ran. Every group admitted mid-run and every job woken from a night resumes. A laptop admitted at step 110 was paid 157 microbatches for about 45 steps. **Fixed**: a stage records the first step it reported (persisted), and is paid from there to its last; every step is reported, so that is what it ran.
+- **A re-plan replaced stages unpaid.** Waking re-plans the job, and `_register_stages` swapped in a new stage set; the old stages were never metered, so a laptop that trained through two days earned nothing. Also true of every whole-job recovery. **Fixed**: `plan()` settles the outgoing stages under the plan they ran in, and deletes their rows, as `drop_group` now does too: a paid stage's row that survived came back on the next restart and would have been paid again.
+- **Shard rows went and their files stayed.** `clear_adapters` (every checkpoint freeze, so every night) and `drop_adapter` deleted rows only. **Fixed**: they delete the files too.
+
 ## The pilot rehearsal's first morning failed the job (2026-09-30)
 
 Found the same evening, once laptops could join (below): `netns_pilot.py` ran a day of arrivals, a departure with a goodbye, a closed lid, and a night.

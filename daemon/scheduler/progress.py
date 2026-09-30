@@ -140,6 +140,10 @@ class StageProgress:
     state: str = "assigned"
     step: int = -1
     steps: int | None = None
+    # The first step this stage reported, -1 before any. What it ran is the
+    # difference; credit used to be paid for `step + 1`, so a stage resumed at
+    # step R was paid for R steps it never ran (D22, 2026-09-30).
+    first_step: int = -1
     ms: float = 0.0
     vram_mb: float = 0.0
     peak_vram_mb: float = 0.0
@@ -285,6 +289,7 @@ class JobProgress:
                 links=json.loads(row.get("links") or "{}"),
                 updates_extra=int(row.get("updates_extra") or 0),
                 sync_wait_s=float(row.get("sync_wait_s") or 0.0),
+                first_step=int(row["first_step"]) if row.get("first_step") is not None else -1,
             )
         p.losses = {g: LossSeries.from_points(pts) for g, pts in losses.items()}
         p.eval_losses = {
@@ -333,6 +338,8 @@ class JobProgress:
             if step <= sp.step:
                 return False       # a resend of a batch we already folded in
             sp.state = "running"
+            if sp.first_step < 0:
+                sp.first_step = step
             sp.step = step
             sp.ms = float(event.get("ms", 0.0))
             updates = max(1, int(event.get("updates", 1) or 1))

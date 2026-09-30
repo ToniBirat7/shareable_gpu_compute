@@ -469,3 +469,23 @@ def test_which_link_each_stage_used_survives_a_restart(db):
     restored = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
     assert restored.progress.stages[nodes[1]].links["upstream"]["via"] == "wired:enp3s0"
     assert restored.progress.boundaries()[0]["cable"] is True
+
+
+def test_dropping_shards_deletes_their_files(tmp_path):
+    """Rows went and files stayed: every hibernation froze a checkpoint and
+    cleared the shard rows, and the rehearsal's shard directory grew by a set
+    of files per machine per night."""
+    from daemon.store.sqlite import Store
+
+    store = Store(tmp_path / "s.db")
+    paths = []
+    for node, kind in (("a", "adapter"), ("a", "optimizer"), ("b", "adapter")):
+        f = tmp_path / f"{kind}-{node}.safetensors"
+        f.write_bytes(b"x" * 16)
+        paths.append(f)
+        store.put_adapter("j", node, b"", tensors=0, rank=0, alpha=0, targets="",
+                          at=1.0, step=9, kind=kind, path=str(f), size=16)
+    store.drop_adapter("j", "a", kind="optimizer")
+    assert [p.exists() for p in paths] == [True, False, True]
+    store.clear_adapters("j")
+    assert not any(p.exists() for p in paths)

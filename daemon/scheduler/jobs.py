@@ -902,6 +902,7 @@ class JobQueue:
                     job, f"nothing left that can hold this job: {anchor_exc}", soft
                 )
             job.state = JobState.PLANNED
+            self._settle_outgoing(job)
             job.plan = fallback
             job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
             self._register_stages(job)
@@ -917,6 +918,7 @@ class JobQueue:
         if short:
             return self._refuse(job, short, soft)
 
+        self._settle_outgoing(job)
         job.plan = plan
         job.state = JobState.PLANNED
         # DiLoCo averages from a second group on. Set here rather than at
@@ -963,6 +965,24 @@ class JobQueue:
             **_tightest(plan),
         )
         return job
+
+    @guarded
+    def _settle_outgoing(self, job: Job) -> None:
+        """Pay the stages a re-plan is about to replace, and forget them.
+
+        Under the plan they ran in, since the meter reads each stage's layers
+        from it. A re-plan swaps the whole stage set - every morning wake,
+        every whole-job recovery - and a stage replaced unpaid was never paid:
+        in the 2026-09-30 pilot rehearsal a laptop that trained through two
+        days earned nothing.
+        """
+        outgoing = list(job.progress.stages)
+        if not outgoing:
+            return
+        worked = {n for n, s in job.progress.stages.items() if s.first_step >= 0}
+        self.settle_departed(job, worked)
+        if self.store is not None:
+            self.store.delete_stages(job.job_id, outgoing)
 
     @guarded
     def _register_stages(self, job: Job) -> None:
@@ -3066,6 +3086,8 @@ class JobQueue:
         dropped_nodes = [s.node_id for s in target.stages]
         for node_id in dropped_nodes:
             job.progress.stages.pop(node_id, None)
+        if self.store is not None:
+            self.store.delete_stages(job.job_id, dropped_nodes)
 
         # Clean up per-group metadata
         job.group_missed_syncs.pop(group_id, None)
