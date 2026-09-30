@@ -267,3 +267,36 @@ def test_a_manifest_is_names_and_byte_counts(tmp_path):
     got = manifest(p)
     assert len(got) == 4 and set(got.values()) == {8}
     assert json.loads(json.dumps(got)) == got
+
+
+async def test_after_a_missing_group_times_out_the_survivors_all_count(client, tmp_path):
+    """The 2026-09-30 drill: a group left the switch before step 2's barrier,
+    the step fell back after the deadline, and the first survivor's upload
+    closed it alone. The group that never sent a manifest is dropped at once;
+    every group that did is waited for."""
+    from daemon.api import orchestrator
+    from daemon.scheduler import jobs
+
+    job, groups = await peer_job(client, tmp_path)
+    jid = job["job_id"]
+    values = {g: float(1 + 2 * g) for g in groups}
+    await hub_step(client, jid, groups, 0, values)
+    own = files(tmp_path, groups, 1, values)
+    gone = max(groups)
+    present = {n: p for n, p in own.items()
+               if n not in {x for x, _ in groups[gone]}}
+    await send_manifests(client, jid, present, 1)
+    orchestrator._jobs.get(jid).peer_steps[1].began -= jobs.SYNC_DEADLINE_S + 1
+    node = next(iter(present))
+    r = await client.get(f"/api/v1/jobs/{jid}/sync/1/plan", params={"node_id": node})
+    assert r.json()["path"] == "hub"
+
+    survivors = [g for g in groups if g != gone]
+    answers = []
+    for g in survivors:
+        for n, layers in groups[g]:
+            answers.append((await upload(client, jid, n, 1, values[g], layers)).json())
+    assert [a["closed"] for a in answers] == [False] * (len(answers) - 1) + [True], answers
+    assert answers[-1]["groups"] == survivors
+    mean = sum(values[g] for g in survivors) / len(survivors)
+    assert await global_value(client, jid, node, 1) == {mean}

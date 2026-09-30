@@ -103,5 +103,67 @@
   "peer sync 1: parts 0.1s, sent 0.4s, received 0.2s, averaged 1.4s, gathered+recorded 1.6s, shares in 0.0s, stitched 0.4s",
   "peer sync 2: planned after 1.5s",
   "peer sync 2: parts 0.0s, sent 0.5s, received 0.4s, averaged 1.3s, gathered+recorded 2.5s, shares in 0.0s, stitched 0.2s"
- ]
+ ],
+ "drill": {
+  "what": "the same job, sync_path auto, worker g2 taken off the switch (ip link down) right after the first peer step",
+  "result": {
+   "auto": {
+    "job_id": "a6ef40059537",
+    "state": "done",
+    "reason": "every stage reported done",
+    "dropped": null,
+    "wall_s": 818.0,
+    "outer_steps": 3,
+    "groups": 3,
+    "workers": {
+     "g0": {
+      "peer_s": [
+       4.3
+      ],
+      "hub": [
+       0.0,
+       0.0
+      ],
+      "fell_back": 0
+     },
+     "g1": {
+      "peer_s": [
+       4.2
+      ],
+      "hub": [
+       0.0,
+       0.0
+      ],
+      "fell_back": 0
+     },
+     "g2": {
+      "peer_s": [
+       3.8
+      ],
+      "hub": [
+       0.0
+      ],
+      "fell_back": 0
+     }
+    },
+    "sync_wait_s": {
+     "sw-g0": 0.0,
+     "sw-g1": 0.0
+    },
+    "held_out": {}
+   }
+  },
+  "orchestrator": [
+   "2026-09-30T20:17:51 INFO    dscp.audit  outer sync applied  job_id=a6ef40059537 outer_step=1 groups=\"[0, 1, 2]\" dropped_groups=[] drift=0.0 stages=3",
+   "2026-09-30T20:17:59 INFO    dscp.audit  outer sync applied  job_id=a6ef40059537 outer_step=2 groups=\"[0, 1, 2]\" dropped_groups=[] drift=0.0 stages=3",
+   "2026-09-30T20:23:02 WARNING daemon.scheduler.jobs  a peer outer sync fell back to the hub  job_id=a6ef40059537 outer_step=2 reason=\"a group did not arrive in time\"",
+   "2026-09-30T20:23:06 INFO    dscp.audit  outer sync applied  job_id=a6ef40059537 outer_step=3 groups=\"[0, 1]\" dropped_groups=[2] drift=0.002746 stages=2",
+   "2026-09-30T20:28:53 WARNING daemon.scheduler.jobs  group excused from outer step  job_id=a6ef40059537 group_id=2 why=\"sw-g2 stopped answering\" released_leases=0",
+   "2026-09-30T20:28:53 INFO    dscp.audit  group excused  job_id=a6ef40059537 group_id=2 why=\"sw-g2 stopped answering\" released_leases=0",
+   "2026-09-30T20:28:53 INFO    dscp.audit  group recovered or excused without stopping the job  job_id=a6ef40059537 groups=[2] healthy=\"[0, 1]\" replaced=[] excused=[2] why=\"sw-g2 stopped answering\"",
+   "2026-09-30T20:28:53 WARNING daemon.scheduler.dispatch  group recovered or excused  job_id=a6ef40059537 groups=[2] healthy=\"[0, 1]\" why=\"sw-g2 stopped answering\" detail=\"[\\\"excused group 2\\\"]\"",
+   "2026-09-30T20:30:54 INFO    dscp.audit  job state changed  job_id=a6ef40059537 was=running now=planned reason=\"group(s) 2 excused after sw-g2 stopped answering; group(s) 0, 1 kept training\" model=SmolLM2-135M-L8 steps_done=0 restarts=0 nodes=\"[\\\"sw-g0\\\", \\\"sw-g1\\\"]\"",
+   "2026-09-30T20:31:12 INFO    daemon.scheduler.jobs  job done  job_id=a6ef40059537 steps=39 restarts=1"
+  ]
+ }
 }

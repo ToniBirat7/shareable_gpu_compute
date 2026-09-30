@@ -71,7 +71,8 @@ The orchestrator chooses per step, at the close, and chooses the hub unless all 
 
 A Wi-Fi pool, a mixed pool and every existing test therefore take the hub path, unchanged.
 
-**Any failure turns that step back into a hub step.** A member whose exchange fails (a peer that does not answer, a short read, a CRC error) tells the orchestrator, which marks the step `hub`. Every member's next poll then says "upload", and each uploads the file it still holds. The step closes on the ordinary barrier with its ordinary deadline, and a member that died is dropped by it as today. Nothing waits on a peer longer than the peer timeout.
+**Any failure turns that step back into a hub step.** A member whose exchange fails (a peer that does not answer, a short read, a CRC error) tells the orchestrator, which marks the step `hub`. Every member's next poll then says "upload", and each uploads the file it still holds. The step closes on the ordinary barrier with its ordinary deadline, and a member that died is dropped by it as today. Nothing waits on a peer longer than the peer timeout, and one member's failure reaches the others quickly: while it waits, each member asks the orchestrator every two seconds whether the step went to the hub, and stops dialling a peer that has not answered in 60 s.
+A group that never sends its manifest costs one barrier deadline, not two: the manifests count as arrivals, so after the fallback the hub barrier's deadline has already been running since the first of them.
 
 ## Why the average is the same bytes
 

@@ -2197,6 +2197,37 @@ fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json:
     }
 }
 
+/// The orchestrator, as a peer exchange sees it while it runs.
+struct PeerHub<'a> {
+    c: &'a client::Client,
+    job_id: &'a str,
+    step: u32,
+    /// The last answer to "did the step go to the hub?", and when: asked at
+    /// most every two seconds, however many threads are waiting.
+    asked: std::sync::Mutex<Option<(Instant, bool)>>,
+}
+
+impl peer::Hub for PeerHub<'_> {
+    fn record(&self, share: &Path) -> Result<(), String> {
+        self.c.peer_share(self.job_id, self.step, share)
+    }
+
+    fn abandoned(&self) -> bool {
+        let mut last = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, gone)) = *last {
+            if gone || at.elapsed() < Duration::from_secs(2) {
+                return gone;
+            }
+        }
+        let gone = matches!(
+            self.c.peer_poll(self.job_id, self.step, "plan"),
+            Ok(Some(v)) if v["path"] == "hub"
+        );
+        *last = Some((Instant::now(), gone));
+        gone
+    }
+}
+
 /// One outer step among peers (`docs/design/PEER_SYNC.md`). True when `want`
 /// was written; false sends the caller down the hub path, and every false after
 /// the manifest has told the orchestrator so, or found it already knew.
@@ -2234,10 +2265,11 @@ fn carry_peer(c: &client::Client, job_id: &str, step: u32, mine: &Path, want: &P
         let _ = std::fs::remove_dir_all(&work);
     };
     let began = Instant::now();
+    let hub = PeerHub { c, job_id, step, asked: std::sync::Mutex::new(None) };
     let stage = match peer::exchange(
         &plan, job_id, step, mine, &work,
         &peer::Python { exe: &python_path(), repo: &repo_root() },
-        |share| c.peer_share(job_id, step, share),
+        &hub,
     ) {
         Ok(p) => p,
         Err(e) => {

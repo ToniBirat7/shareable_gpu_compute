@@ -483,12 +483,23 @@ def train(args: argparse.Namespace) -> int:
                 raise SystemExit(f"the {arm} job was planned as {plan.get('groups')} group(s); "
                                  "raise --vram so one worker holds the model")
             began = time.time()
+            if args.drill:
+                # A machine leaves the switch after the first peer step: its
+                # cable is pulled, nothing is killed. The next step should fall
+                # back to the hub and close over the machines still there.
+                def pull(n=names[-1], log=run / f"worker-{names[1]}.log", t0=began) -> None:
+                    until("the first peer step", lambda: "applied among" in log.read_text(
+                        errors="replace"), args.timeout, 1)
+                    ns(pids[n], "ip", "link", "set", f"n{n}", "down")
+                    print(f"    pulled {n}'s cable at {time.time() - t0:.0f}s", flush=True)
+                threading.Thread(target=pull, daemon=True).start()
             final = until(f"the {arm} job", lambda j=jid: (
                 lambda x: x if x["state"] in ("done", "failed", "rejected", "cancelled") else None
             )(call(f"/jobs/{j}")), args.timeout, 5)
             per = {n: sync_lines(run / f"worker-{n}.log", jid) for n in names[1:]}
             results[arm] = {
-                "job_id": jid, "state": final["state"], "wall_s": round(time.time() - began, 1),
+                "job_id": jid, "state": final["state"], "reason": final.get("reason"),
+                "dropped": (final.get("sync") or {}).get("excused_groups"), "wall_s": round(time.time() - began, 1),
                 "outer_steps": (final.get("sync") or {}).get("outer_step"),
                 "groups": plan.get("groups"), "workers": per, "sync_wait_s": waits(final),
                 "held_out": {g: (v.get("points") or [{}])[-1].get("loss") for g, v in
@@ -535,6 +546,7 @@ def main() -> int:
     ap.add_argument("--sync-every", type=int, default=10)
     ap.add_argument("--vram", default="1.9", help="GB each worker offers of the one card")
     ap.add_argument("--layers", type=int, default=8, help="SmolLM2-135M cut to this many layers")
+    ap.add_argument("--drill", action="store_true", help="pull the last worker's cable after the first peer step")
     ap.add_argument("--timeout", type=float, default=1800)
     ap.add_argument("--worker", default=str(REPO.parent / "dscp/target/x86_64-unknown-linux-gnu/debug/dscp-worker"))
     # One machine's side, started by the switch inside that machine's namespace.

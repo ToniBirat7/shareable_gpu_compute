@@ -1182,3 +1182,36 @@ def test_the_default_gateway_is_read_rather_than_shelled_out_for():
 
     found = default_gateway()
     assert found is None or found.count(".") == 3
+
+
+def test_a_finished_stage_is_not_parked_at_a_boundary():
+    """A job of 40 steps syncing every 10 ends at step 39, which is a boundary
+    step: every finished stage read as mid-exchange, for good (the 2026-09-30
+    cable-pull drill)."""
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    job.sync_every = 10
+    for n in nodes:
+        q.record_progress(job, n, [{"event": "step", "step": 39}], at=300.0)
+    assert _at_a_sync_boundary(job)
+    for n in nodes:
+        job.progress.stages[n].state = "done"
+    assert not _at_a_sync_boundary(job)
+
+
+def test_a_machine_silent_at_a_boundary_past_the_grace_is_not_waiting():
+    """The drill: a machine left the switch at step 29 of a sync every 10. Its
+    last report stays at a boundary forever, so without a bound it was never
+    condemned and the job never finished."""
+    from daemon.scheduler.dispatch import BOUNDARY_GRACE_S
+
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    job.sync_every = 10
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 29}], at=300.0)
+    for n in nodes[1:]:
+        q.record_progress(job, n, [{"event": "step", "step": 39}], at=300.0)
+        job.progress.stages[n].state = "done"
+    quiet = {nodes[0]: 1000.0}
+    assert _at_a_sync_boundary(job, quiet, 1000.0 + BOUNDARY_GRACE_S - 1)
+    assert not _at_a_sync_boundary(job, quiet, 1000.0 + BOUNDARY_GRACE_S + 1)
+    # With nobody quiet, a stage at a boundary is still read as waiting there.
+    assert _at_a_sync_boundary(job, {}, 1e9)

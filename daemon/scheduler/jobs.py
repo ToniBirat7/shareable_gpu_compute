@@ -3551,6 +3551,17 @@ class JobQueue:
         late = {g: n for g, n in late.items() if n}
 
         waiting = {g: n for g, n in late.items() if g not in job.excused_groups}
+        ps = job.peer_steps.get(outer_step)
+        if ps is not None and ps.hub and now - ps.began > SYNC_DEADLINE_S:
+            # A peer step that fell back because a group never sent its
+            # manifest: that group has had its deadline. The ones that did send
+            # one are alive and uploading now, and are waited for as usual; a
+            # clock started at the manifests would close the step over
+            # whichever survivor uploaded first (the 2026-09-30 drill).
+            waiting = {g: n for g, n in waiting.items()
+                       if any(x in ps.manifests for x in n)}
+            if not waiting and ready:
+                return None, ready, late, None
         if waiting and not self._sync_deadline_passed(job, outer_step, now):
             return {
                 "accepted": True, "outer_step": outer_step, "closed": False,
@@ -4329,6 +4340,12 @@ def _finish_outer_step(
     streamed = _stream_outer_step(queue, job, outer_step, ready, now, late)
     if streamed is not None:
         return streamed
+    # Two callers can race into a close. The loser can find the winner has
+    # already moved the shards it would stream, and the in-memory route below
+    # cannot read int8 (D34): answer as the step closed, which it has.
+    settled = queue._already_closed(job, outer_step, ready, 0.0)
+    if settled is not None:
+        return settled
 
     # Only now are the bytes needed. Reading them to *decide* whether the step
     # could close meant every upload - and every dispatcher tick, through

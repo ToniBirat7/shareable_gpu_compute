@@ -31,8 +31,21 @@ const MAGIC: &[u8; 4] = b"DSPS";
 /// and falls back before the orchestrator does it for everyone.
 const EXCHANGE_FOR: Duration = Duration::from_secs(240);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a peer may take to answer at all. On a switch it is milliseconds;
+/// this covers a listener still being bound, not a machine that left.
+const DIAL_FOR: Duration = Duration::from_secs(60);
 const COPY: usize = 8 << 20;
 const MAX_HEADER: u32 = 1 << 16;
+
+/// What the exchange needs from the orchestrator while it runs.
+pub trait Hub: Sync {
+    /// Send this member's share: its part of the step's record.
+    fn record(&self, share: &Path) -> Result<(), String>;
+    /// Whether the step went to the hub meanwhile, because another member
+    /// failed. Asked every few seconds while waiting, so one member's failure
+    /// reaches the others in seconds rather than at their own deadline.
+    fn abandoned(&self) -> bool;
+}
 
 /// This member's view of the exchange, as the orchestrator planned it.
 #[derive(Debug, Clone, Deserialize)]
@@ -176,7 +189,8 @@ fn sha256_of(path: &Path) -> Result<String, String> {
 
 /// Dial `to` by its candidates, cable first, until `deadline`: a peer may not
 /// have bound its listener yet when the first part is ready.
-fn dial(to: &Member, deadline: Instant) -> Result<TcpStream, String> {
+fn dial(to: &Member, deadline: Instant, hub: &impl Hub) -> Result<TcpStream, String> {
+    let deadline = deadline.min(Instant::now() + DIAL_FOR);
     let locals = netif::locals();
     let zones = netif::zones_from(&locals);
     let egress = |ip: IpAddr| netif::egress_kind(ip, &locals);
@@ -191,12 +205,15 @@ fn dial(to: &Member, deadline: Instant) -> Result<TcpStream, String> {
         if Instant::now() >= deadline {
             return Err(format!("could not reach {}", to.node));
         }
+        if hub.abandoned() {
+            return Err("the step went to the hub".into());
+        }
         thread::sleep(Duration::from_millis(500));
     }
 }
 
-fn send(to: &Member, hello: &Hello, file: &Path, deadline: Instant) -> Result<(), String> {
-    let mut s = dial(to, deadline)?;
+fn send(to: &Member, hello: &Hello, file: &Path, deadline: Instant, hub: &impl Hub) -> Result<(), String> {
+    let mut s = dial(to, deadline, hub)?;
     let io = |e: std::io::Error| format!("sending to {}: {e}", to.node);
     s.set_write_timeout(Some(IO_TIMEOUT)).map_err(io)?;
     s.set_read_timeout(Some(IO_TIMEOUT)).map_err(io)?;
@@ -297,11 +314,14 @@ impl Inbox {
     }
 
     /// Wait until a `kind` has arrived from every one of `from`.
-    fn wait(&mut self, kind: &str, from: &[&str], deadline: Instant) -> Result<(), String> {
+    fn wait(&mut self, kind: &str, from: &[&str], deadline: Instant, hub: &impl Hub) -> Result<(), String> {
         while from.iter().any(|f| !self.got.contains_key(&(kind.to_string(), f.to_string()))) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(format!("no {kind} from every peer in time"));
+            }
+            if hub.abandoned() {
+                return Err("the step went to the hub".into());
             }
             match self.rx.recv_timeout(left.min(Duration::from_secs(1))) {
                 Ok(Ok((k, f, p))) => {
@@ -352,7 +372,9 @@ fn python(py: &Python, args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 /// Send `file` to every member but this one, at once.
-fn to_everyone(plan: &Plan, job: &str, step: u32, kind: &str, files: &[PathBuf], deadline: Instant) -> Result<(), String> {
+fn to_everyone(
+    plan: &Plan, job: &str, step: u32, kind: &str, files: &[PathBuf], deadline: Instant, hub: &impl Hub,
+) -> Result<(), String> {
     let me = plan.members[plan.me].node.clone();
     thread::scope(|s| {
         let handles: Vec<_> = plan.members.iter().enumerate()
@@ -366,7 +388,7 @@ fn to_everyone(plan: &Plan, job: &str, step: u32, kind: &str, files: &[PathBuf],
                         token: plan.token.clone(), job: job.to_string(), step, from: me,
                         kind: kind.to_string(), len: size, sha256: sha256_of(file)?,
                     };
-                    send(m, &hello, file, deadline)
+                    send(m, &hello, file, deadline, hub)
                 })
             })
             .collect();
@@ -375,8 +397,8 @@ fn to_everyone(plan: &Plan, job: &str, step: u32, kind: &str, files: &[PathBuf],
 }
 
 /// Run one outer step's exchange. Returns this stage's averaged weights, in
-/// `work`. `record` sends this member's share to the orchestrator, which is
-/// the step's record and what closes it.
+/// `work`. `hub` records this member's share with the orchestrator, which is
+/// what closes the step, and says when another member has given up on it.
 pub fn exchange(
     plan: &Plan,
     job: &str,
@@ -384,7 +406,7 @@ pub fn exchange(
     mine: &Path,
     work: &Path,
     py: &Python,
-    record: impl FnOnce(&Path) -> Result<(), String> + Send,
+    hub: &impl Hub,
 ) -> Result<PathBuf, String> {
     let n = plan.members.len();
     if plan.me >= n || plan.owners.len() != n {
@@ -405,9 +427,9 @@ pub fn exchange(
         part(mine, &plan.owners[j], &parts[j])?;
     }
     marks.push(("parts", Instant::now()));
-    to_everyone(plan, job, step, "part", &parts, deadline)?;
+    to_everyone(plan, job, step, "part", &parts, deadline, hub)?;
     marks.push(("sent", Instant::now()));
-    inbox.wait("part", &others, deadline)?;
+    inbox.wait("part", &others, deadline, hub)?;
     marks.push(("received", Instant::now()));
 
     // This member's share, from every member's part in plan order.
@@ -425,13 +447,13 @@ pub fn exchange(
     // All-gather, while the share also goes to the orchestrator as the record.
     let shares = vec![share.clone(); n];
     thread::scope(|s| -> Result<(), String> {
-        let rec = s.spawn(|| record(&share));
-        let sent = to_everyone(plan, job, step, "share", &shares, deadline);
+        let rec = s.spawn(|| hub.record(&share));
+        let sent = to_everyone(plan, job, step, "share", &shares, deadline, hub);
         let recorded = rec.join().unwrap_or(Err("the record upload panicked".into()));
         sent.and(recorded)
     })?;
     marks.push(("gathered+recorded", Instant::now()));
-    inbox.wait("share", &others, deadline)?;
+    inbox.wait("share", &others, deadline, hub)?;
     marks.push(("shares in", Instant::now()));
 
     let stage = work.join("stage.safetensors");
@@ -526,6 +548,43 @@ mod tests {
         }
     }
 
+    struct Quiet;
+    impl Hub for Quiet {
+        fn record(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn abandoned(&self) -> bool {
+            false
+        }
+    }
+
+    struct GaveUp;
+    impl Hub for GaveUp {
+        fn record(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn abandoned(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn waiting_stops_as_soon_as_the_step_goes_to_the_hub() {
+        let d = tmp("abandon");
+        let port = 46_000 + (std::process::id() % 900) as u16;
+        let plan = plan_for(0, port, &["a", "b"]);
+        let mut inbox = Inbox::open(&plan, "job", 3, &d).unwrap();
+        let began = Instant::now();
+        let err = inbox.wait("part", &["b"], began + Duration::from_secs(60), &GaveUp).unwrap_err();
+        assert!(err.contains("hub"), "{err}");
+        assert!(began.elapsed() < Duration::from_secs(5));
+        // And a peer nobody answers for is not dialled for a full exchange.
+        let gone = Member { node: "c".into(), candidates: vec![] };
+        assert!(dial(&gone, began + Duration::from_secs(60), &GaveUp).is_err());
+        drop(inbox);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_file_crosses_whole_and_a_wrong_token_is_refused() {
         let d = tmp("wire");
@@ -540,9 +599,9 @@ mod tests {
             token: token.into(), job: "job".into(), step: 3, from: "b".into(),
             kind: "part".into(), len: 3 << 20, sha256: sha256_of(&file).unwrap(),
         };
-        assert!(send(&to, &hello("wrong"), &file, deadline).is_err());
-        send(&to, &hello("t0k3n"), &file, deadline).unwrap();
-        inbox.wait("part", &["b"], deadline).unwrap();
+        assert!(send(&to, &hello("wrong"), &file, deadline, &Quiet).is_err());
+        send(&to, &hello("t0k3n"), &file, deadline, &Quiet).unwrap();
+        inbox.wait("part", &["b"], deadline, &Quiet).unwrap();
         assert_eq!(std::fs::read(inbox.path("part", "b")).unwrap(), std::fs::read(&file).unwrap());
         drop(inbox);
         std::fs::remove_dir_all(&d).unwrap();

@@ -599,6 +599,16 @@ Idle workers probe at the same moments, and two probes into one machine share it
 On a real lab switch with several machines starting together this would have split islands at random, and a peer outer sync would have fallen back to the hub for no reason anyone could see.
 **Fixed** (`daemon/node/workers.py`): a measurement lower than the pair's best over the same kind of path within ten minutes does not replace it, since contention only ever lowers a number; and a wired path measured below cable speed is probed again at the next round rather than in ten minutes. The next run found the island at once.
 
+## A group that left at a sync boundary was never let go (2026-09-30)
+
+Found by the peer sync's drill (`netns_switch.py --train --drill`): three groups, and one machine's cable pulled right after the first outer step, which is where a machine that leaves is most likely to be, since that is where it waits.
+Three defects, the first two in the peer path and the third in every job:
+- **A fallback cost two deadlines, and then too little.** A group that never sent its manifest held the peer step for the barrier's 300 s, and the hub barrier after the fallback would have waited 300 s more. Counting the manifests as arrivals fixed that and broke something else: the deadline had passed before anyone uploaded, so the first survivor's upload closed the step over itself alone, and the second survivor was treated as late for a step it had reached on time. **Fixed**: after a manifest timeout, a group with no manifest is dropped at once, and every group that sent one is waited for as usual.
+- **The loser of a close race averaged in memory.** The second survivor's upload raced the close, found its shard already moved, and fell to the in-memory route, which cannot read int8: `409 cannot average I8`. **Fixed**: a close that cannot stream checks first whether the step already closed.
+- **`_at_a_sync_boundary` never expired.** It reads a stage's last reported step, and a machine that vanished at step 29 of a sync every 10 reports nothing again, so the guard stayed true, the machine was never condemned, and the job never finished with both other groups done. It also counted finished stages, since a 40-step job ends on step 39. **Fixed** (`daemon/scheduler/dispatch.py`): a finished stage is not parked anywhere, and a machine silent at a boundary for longer than the trainer's own sync timeout (600 s) is gone.
+After the fixes the same drill closed step 2 over both survivors one deadline after the manifests, excused the lost group 10 minutes later, and finished the job `done`.
+**Still open:** by then both survivors had finished, so the job was recovered through the stall path and counts one restart, where a group lost mid-run is excused with none. The pilot's check counts restarts.
+
 ## An old database kept one shard per machine, whatever its kind (2026-09-29)
 
 Found while sizing a week-long pilot: a 135M pre-train's shard directory on node-c grew about 1.5 GB every outer step, 5.7 GB at 60 steps and 10.3 GB at 120, and the finished job then answered `409 no stage has uploaded its adapter yet` although the log shows every upload stored.

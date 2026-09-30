@@ -170,7 +170,15 @@ class DispatchReport:
         )
 
 
-def _at_a_sync_boundary(job: Job) -> bool:
+# How long a machine may be silent at a sync boundary and still be read as
+# waiting there: the trainer's own `--sync-timeout` default, past which even the
+# trainer has stopped waiting.
+BOUNDARY_GRACE_S = 600.0
+
+
+def _at_a_sync_boundary(
+    job: Job, quiet_since: dict[str, float] | None = None, now: float = 0.0,
+) -> bool:
     """Is any stage parked at an outer-sync boundary, mid-exchange?
 
     `sync_open` covers the *barrier* - somebody has arrived and somebody has
@@ -192,11 +200,20 @@ def _at_a_sync_boundary(job: Job) -> bool:
     by itself the moment the stage reports again. Read off the plan's own
     progress, so it costs no lock and no store read - the thing `sync_open` had
     to be rewritten for.
+
+    **Bounded, twice** (the 2026-09-30 cable-pull drill): a machine that
+    vanished at a boundary never reports again, so its last step sits there
+    forever and this stayed true for good. The job was never finished and the
+    machine never condemned, with the other groups done. So a finished stage is
+    not parked anywhere, and a machine silent at a boundary for longer than
+    `BOUNDARY_GRACE_S` is gone rather than waiting.
     """
     if job.sync_every <= 0:
         return False
+    quiet = quiet_since or {}
     return any(
-        sp.step > 0 and (sp.step + 1) % job.sync_every == 0
+        sp.step > 0 and (sp.step + 1) % job.sync_every == 0 and sp.state != "done"
+        and not (sp.node_id in quiet and now - quiet[sp.node_id] > BOUNDARY_GRACE_S)
         for sp in job.progress.stages.values()
     )
 
@@ -652,7 +669,7 @@ class Dispatcher:
         # stall clock below - which allows `start_within_s` while a barrier is
         # open, the same budget the trainer's own `--sync-timeout` uses before it
         # gives up and trains on.
-        if gone and (self.queue.sync_open(job) or _at_a_sync_boundary(job)):
+        if gone and (self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t)):
             log.info(
                 "not condemning a machine while the outer step is open",
                 job_id=job.job_id, quiet=gone,
@@ -708,7 +725,7 @@ class Dispatcher:
         # exchange ran, the 120 s stall clock fired, and the re-plan found `no
         # peers offered` because the orchestrator had been too busy to service
         # anyone's heartbeat - including its own machine's.
-        waiting = self.queue.sync_open(job) or _at_a_sync_boundary(job)
+        waiting = self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t)
         budget = self.start_within_s if (starting or waiting) else self.stall_after_s
         if t - last <= budget:
             return
@@ -809,7 +826,7 @@ class Dispatcher:
         # monotonic clock: while anything at all has reported inside the whole
         # barrier deadline an exchange could plausibly be in flight, and past it
         # nothing is in flight and an empty pool is an empty pool.
-        if self.queue.sync_open(job) or _at_a_sync_boundary(job):
+        if self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t):
             last = job.last_report_at
             if last is None or t - last <= SYNC_DEADLINE_S:
                 return False
