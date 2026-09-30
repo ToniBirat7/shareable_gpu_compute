@@ -548,7 +548,10 @@ def main() -> int:
     ap.add_argument("--layers", type=int, default=8, help="SmolLM2-135M cut to this many layers")
     ap.add_argument("--drill", action="store_true", help="pull the last worker's cable after the first peer step")
     ap.add_argument("--timeout", type=float, default=1800)
-    ap.add_argument("--worker", default=str(REPO.parent / "dscp/target/x86_64-unknown-linux-gnu/debug/dscp-worker"))
+    # Release, not debug: a debug build hashes a part at a fraction of a port's
+    # speed, which is the number this scenario is for.
+    ap.add_argument("--worker", default=str(
+        REPO.parent / "dscp/target/x86_64-unknown-linux-gnu/release/dscp-worker"))
     # One machine's side, started by the switch inside that machine's namespace.
     ap.add_argument("--client-hub", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--client-peer", action="store_true", help=argparse.SUPPRESS)
