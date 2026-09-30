@@ -318,6 +318,15 @@ def _advance(
     """
     if mu is None:
         mu = OUTER_MOMENTUM
+    if mu == 0 and OUTER_NESTEROV + OUTER_GRADIENT == 1:
+        # Then the step is `t - pi` with `pi = t - local`: the mean itself.
+        # Taken directly, so an owner in a peer sync, which holds the groups'
+        # parts but not the previous global weights, writes the same bytes as
+        # this does (`docs/design/PEER_SYNC.md`). The general path below gave
+        # `local` to the bit on 84M values at four drift scales anyway.
+        pseudo = theta.astype(np.float64) - local.astype(np.float64)
+        m[:] = pseudo.astype(np.float32)
+        return local.astype(np.float32), float(np.dot(pseudo, pseudo))
     # Float64 throughout, stored to float32 where the loop stored to `array('f')`
     # - `m` and `updated` - and not before: `updated` uses the double `mi`, not
     # the rounded `m`, exactly as the loop did.
@@ -664,6 +673,123 @@ def apply_to(
     w_tmp.replace(out_weights)
     m_tmp.replace(out_momentum)
     return len(names), (squares / count) ** 0.5 if count else 0.0
+
+
+# ─────────────────────── a peer sync's shares of the step ───────────────────────
+
+
+def owners(sizes: dict[str, int], members: int) -> list[list[str]]:
+    """Tensor names split into `members` runs of about equal bytes, in name order.
+
+    Every member computes this from the same manifest and gets the same answer,
+    so which member owns which tensors needs no negotiation. A tensor is never
+    split: the arithmetic is per tensor, and so is the file format.
+    """
+    names = sorted(sizes)
+    total = sum(sizes.values())
+    out: list[list[str]] = [[] for _ in range(members)]
+    done, k = 0, 0
+    for i, name in enumerate(names):
+        # Move on once this run holds its fair share, or when only enough names
+        # are left for one each in the runs still to come.
+        if (k < members - 1 and out[k]
+                and (done >= total * (k + 1) / members or len(names) - i <= members - 1 - k)):
+            k += 1
+        out[k].append(name)
+        done += sizes[name]
+    return out
+
+
+def mean_share_to(parts: list[Path], names: list[str], out: Path) -> int:
+    """One owner's share of an outer step at `mu = 0`: the mean of `parts`.
+
+    `parts` are the members' files, in the plan's order, which is group order;
+    each may hold more tensors than `names`, and bf16, float32 or int8 (D34) are
+    all read as `apply_to` reads them. The same `_accumulate` and `_mean`, in the
+    same order, so stitching every owner's share gives `apply_to`'s file.
+    Returns the tensor count.
+    """
+    if not parts:
+        raise SyncError("no parts to average")
+    indexed = [_index_shards([p]) for p in parts]
+    header, offset, where = {}, 0, []
+    for name in sorted(names):
+        first = indexed[0].get(name)
+        if first is None or any(
+            idx.get(name) is None or idx[name].shape != first.shape for idx in indexed
+        ):
+            raise SyncError(f"{name} is missing from a part, or its shape differs")
+        header[name] = {
+            "dtype": first.dtype, "shape": list(first.shape),
+            "data_offsets": [offset, offset + _count(first.shape) * _WIDTH[first.dtype]],
+        }
+        offset += _count(first.shape) * _WIDTH[first.dtype]
+        where.append((name, first, [idx[name] for idx in indexed]))
+    header["__metadata__"] = {"format": "pt"}
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    raw += b" " * ((-len(raw)) % 8)
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".partial")
+    with tmp.open("wb") as f:
+        f.write(struct.pack("<Q", len(raw)))
+        f.write(raw)
+        for name, first, ws in where:
+            count = _count(first.shape)
+            for start in range(0, count, CHUNK_ELEMS):
+                n = min(CHUNK_ELEMS, count - start)
+                local = np.zeros(n, dtype=np.float32)
+                for w in ws:
+                    local = _accumulate(local, _read_chunk(w, start, n))
+                local = _mean(local, len(ws))
+                if not _finite(local):
+                    raise SyncError(f"{name}: a part is not finite; one group diverged")
+                f.write(_narrow(local, first.dtype))
+    tmp.replace(out)
+    return len(where)
+
+
+def stitch_to(shares: list[Path], out: Path) -> int:
+    """Owners' shares as one file, laid out as `apply_to` lays out a step.
+
+    Names sorted, offsets packed, the header built the same way: the stitched
+    file is byte for byte the file one process would have written. A name in
+    two shares means two owners computed it, which the split never does.
+    """
+    entries: dict[str, tuple[Path, Entry]] = {}
+    for path in shares:
+        for e in read_header(path)[0]:
+            if e.name in entries:
+                raise SyncError(f"{e.name} is in two shares")
+            entries[e.name] = (path, e)
+    header, offset = {}, 0
+    for name in sorted(entries):
+        e = entries[name][1]
+        header[name] = {"dtype": e.dtype, "shape": list(e.shape),
+                        "data_offsets": [offset, offset + e.nbytes]}
+        offset += e.nbytes
+    header["__metadata__"] = {"format": "pt"}
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    raw += b" " * ((-len(raw)) % 8)
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".partial")
+    with tmp.open("wb") as dst:
+        dst.write(struct.pack("<Q", len(raw)))
+        dst.write(raw)
+        for name in sorted(entries):
+            path, e = entries[name]
+            with path.open("rb") as src:
+                src.seek(e.begin)
+                left = e.nbytes
+                while left:
+                    block = src.read(min(_COPY, left))
+                    if not block:
+                        raise SyncError(f"{path.name} is truncated reading {name}")
+                    dst.write(block)
+                    left -= len(block)
+    tmp.replace(out)
+    return len(entries)
 
 
 def seed_to(shards: dict[int, list[Path]], out: Path) -> int:

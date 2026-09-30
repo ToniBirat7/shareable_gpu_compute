@@ -899,3 +899,87 @@ def test_an_int8_tensor_without_a_matching_scale_is_refused(tmp_path):
     ])
     with pytest.raises(SyncError):
         _index_shards([_write(tmp_path / "bad.safetensors", bad)])
+
+
+# ─────────────────── a peer sync's shares (docs/design/PEER_SYNC.md) ───────────────────
+
+
+def test_owners_split_every_name_once_in_order_by_bytes():
+    from daemon.models.diloco import owners
+
+    sizes = {f"model.layers.{i:02d}.w": 100 + 10 * i for i in range(20)}
+    for members in (1, 2, 3, 7, 20):
+        runs = owners(sizes, members)
+        assert len(runs) == members
+        assert [n for run in runs for n in run] == sorted(sizes)
+        assert all(runs), f"an owner with nothing at {members} members"
+        heaviest = max(sum(sizes[n] for n in run) for run in runs)
+        assert heaviest <= sum(sizes.values()) / members + max(sizes.values())
+    # The same manifest gives the same answer on every member.
+    assert owners(dict(reversed(sizes.items())), 3) == owners(sizes, 3)
+
+
+@pytest.mark.parametrize("coded", [False, True])
+@pytest.mark.parametrize("members", [2, 3])
+def test_stitched_shares_are_the_outer_step_to_the_byte(tmp_path, monkeypatch, coded, members):
+    """Owners that each average their own tensors, stitched, write the file the
+    orchestrator writes at `mu = 0` - with or without int8 parts, and with a
+    chunk boundary inside a block."""
+    from daemon.models import diloco as d
+
+    outer = _varied(tmp_path / "outer.safetensors", seed=1, dtype="BF16")
+    parts = []
+    for g in range(3):
+        p = _varied(tmp_path / f"g{g}.safetensors", seed=10 + g, dtype="BF16")
+        if coded:
+            q = tmp_path / f"g{g}.int8.safetensors"
+            d.for_layers_int8_to(p, q, 0, 2)
+            p = q
+        parts.append(p)
+    monkeypatch.setattr(d, "CHUNK_ELEMS", 7)
+    whole = tmp_path / "whole.safetensors"
+    d.apply_to(outer, None, {g: [p] for g, p in enumerate(parts)}, whole,
+               tmp_path / "w.mom", mu=0.0)
+
+    sizes = {n: w.count for n, w in d._index_shards([parts[0]]).items()}
+    shares = []
+    for k, names in enumerate(d.owners(sizes, members)):
+        share = tmp_path / f"share{k}.safetensors"
+        assert d.mean_share_to(parts, names, share) == len(names)
+        shares.append(share)
+    stitched = tmp_path / "stitched.safetensors"
+    assert d.stitch_to(shares, stitched) == len(sizes)
+    assert stitched.read_bytes() == whole.read_bytes()
+
+
+def test_the_mean_at_zero_momentum_is_the_general_step():
+    """The shortcut changes nothing the general arithmetic would have written."""
+    import numpy as np
+
+    from daemon.models import diloco as d
+
+    rng = np.random.default_rng(7)
+    for drift in (1e-3, 1e-1, 1.0):
+        theta = (0.05 * rng.standard_normal(1 << 16)).astype(np.float32)
+        local = (theta + drift * 0.05 * rng.standard_normal(1 << 16)).astype(np.float32)
+        t, lo = theta.astype(np.float64), local.astype(np.float64)
+        pseudo = t - lo
+        general = (t - (d.OUTER_NESTEROV * pseudo + d.OUTER_GRADIENT * pseudo)).astype(np.float32)
+        m = np.zeros_like(theta)
+        got, squares = d._advance(theta, local, m, 0.0)
+        assert got.tobytes() == general.tobytes()
+        assert m.tobytes() == pseudo.astype(np.float32).tobytes()
+        assert squares == pytest.approx(float(np.dot(pseudo, pseudo)))
+
+
+def test_a_share_refuses_parts_that_disagree(tmp_path):
+    from daemon.models import diloco as d
+
+    a = _varied(tmp_path / "a.safetensors", rows=3)
+    b = _varied(tmp_path / "b.safetensors", rows=4)
+    with pytest.raises(d.SyncError):
+        d.mean_share_to([a, b], ["model.layers.0.mlp.w.weight"], tmp_path / "s.safetensors")
+    with pytest.raises(d.SyncError):
+        d.mean_share_to([a], ["model.layers.9.missing"], tmp_path / "s.safetensors")
+    with pytest.raises(d.SyncError):
+        d.stitch_to([a, a], tmp_path / "t.safetensors")
