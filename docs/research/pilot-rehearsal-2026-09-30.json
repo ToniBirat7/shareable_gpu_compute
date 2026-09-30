@@ -1,0 +1,172 @@
+{
+ "job_id": "e4a135cf3df2",
+ "checks": {
+  "never failed, rejected or cancelled": true,
+  "still training at the end": true,
+  "no restart": true,
+  "a hibernate and a wake every night": true,
+  "a group excused": true,
+  "a group admitted at a boundary": true,
+  "it trained: held-out below its first value": true,
+  "shards bounded (last within 1.5x of the day-1 peak)": true,
+  "orchestrator memory flat from day 2 (within 1.25x of night 1)": true,
+  "every device that took part was paid": true
+ },
+ "samples": [
+  {
+   "at": 17,
+   "label": "started",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 1,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 8,
+   "orchestrator_rss_mb": 80
+  },
+  {
+   "at": 42,
+   "label": "day 1: b gone",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 3,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 50,
+   "orchestrator_rss_mb": 92
+  },
+  {
+   "at": 62,
+   "label": "day 1: b back",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 5,
+   "groups": [
+    0,
+    1,
+    2
+   ],
+   "shards_mb": 68,
+   "orchestrator_rss_mb": 90
+  },
+  {
+   "at": 258,
+   "label": "day 1: a's lid opened",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 9,
+   "groups": [
+    0,
+    2
+   ],
+   "shards_mb": 90,
+   "orchestrator_rss_mb": 97
+  },
+  {
+   "at": 292,
+   "label": "night 1",
+   "state": "hibernating",
+   "restarts": 0,
+   "outer_step": 10,
+   "groups": [
+    0,
+    2,
+    3
+   ],
+   "shards_mb": 100,
+   "orchestrator_rss_mb": 103
+  },
+  {
+   "at": 378,
+   "label": "morning 2",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 11,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 33,
+   "orchestrator_rss_mb": 106
+  },
+  {
+   "at": 408,
+   "label": "day 2: b gone",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 13,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 50,
+   "orchestrator_rss_mb": 114
+  },
+  {
+   "at": 433,
+   "label": "day 2: b back",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 15,
+   "groups": [
+    0,
+    1,
+    2
+   ],
+   "shards_mb": 98,
+   "orchestrator_rss_mb": 116
+  },
+  {
+   "at": 608,
+   "label": "day 2: a's lid opened",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 19,
+   "groups": [
+    0,
+    2
+   ],
+   "shards_mb": 105,
+   "orchestrator_rss_mb": 116
+  },
+  {
+   "at": 644,
+   "label": "night 2",
+   "state": "hibernating",
+   "restarts": 0,
+   "outer_step": 20,
+   "groups": [
+    0,
+    2,
+    3
+   ],
+   "shards_mb": 100,
+   "orchestrator_rss_mb": 118
+  },
+  {
+   "at": 724,
+   "label": "morning 3",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 21,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 33,
+   "orchestrator_rss_mb": 118
+  }
+ ],
+ "nights": 2,
+ "wakes": 2,
+ "eval_points": 82,
+ "eval_first_last": [
+  2.572142,
+  2.569659
+ ],
+ "what": "scripts/ops/netns_pilot.py, node-a RTX 3060, 2026-09-30: c (Tier 1) + laptops a, b on 110 Mbit ports; SmolLM2-135M LoRA, seq 1024, sync every 10; two compressed days"
+}

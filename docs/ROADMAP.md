@@ -63,6 +63,7 @@ Design: `design/ELASTIC_PARTICIPATION.md`. Adjudication of the outside review:
 four nights of an empty pool and an arbitrary number of arrivals and departures, with no human
 intervention and no restart of the run. Every phase below is a piece of that sentence.
 How the week is run and judged: [`design/PILOT.md`](design/PILOT.md).
+**Rehearsed in software** (2026-09-30, `scripts/ops/netns_pilot.py`): two compressed days on node-a, and PILOT's table all passes, after the rehearsal found nine defects that would each have failed the dry run (`reference/INCIDENTS.md`).
 
 ### The phases, and what each is for
 
