@@ -858,7 +858,7 @@ def _slice_entries(
                 want.append(e)
             continue
         is_embed = "embed" in e.name or "wte" in e.name
-        if is_embed if embedding else (head and not is_embed):
+        if (embedding and is_embed) or (head and not is_embed):
             want.append(e)
     if not want:
         raise SyncError(f"the global weights hold nothing for layers [{start}, {end})")
@@ -984,7 +984,7 @@ def for_layers(
             # reason: a tensor matched by neither end is one no stage takes back
             # from the average, so it drifts away from the weights around it.
             is_embed = "embed" in t.name or "wte" in t.name
-            if is_embed if embedding else (head and not is_embed):
+            if (embedding and is_embed) or (head and not is_embed):
                 mine.append(t)
     if not mine:
         raise SyncError(f"the global weights hold nothing for layers [{start}, {end})")

@@ -983,3 +983,31 @@ def test_a_share_refuses_parts_that_disagree(tmp_path):
         d.mean_share_to([a], ["model.layers.9.missing"], tmp_path / "s.safetensors")
     with pytest.raises(d.SyncError):
         d.stitch_to([a, a], tmp_path / "t.safetensors")
+
+
+def test_a_stage_holding_the_embedding_and_the_head_is_served_both(tmp_path):
+    """A single-stage group holds everything, and was served only the embedding:
+    `is_embed if embedding else ...` never reached the head when both were set,
+    so the final norm (and an untied `lm_head`) trained on in each group and was
+    never averaged. Found 2026-09-30 when a peer sync loaded 74 tensors where
+    the hub had served 73."""
+    from daemon.models import diloco as d
+    from daemon.models.merger import read_header
+
+    names = ["model.embed_tokens.weight", "model.layers.0.mlp.w.weight",
+             "model.norm.weight", "lm_head.weight"]
+    blob = write([Tensor(name=n, dtype="F32", shape=(2,),
+                         data=from_floats(array("f", [1.0, 2.0]), "F32")) for n in names])
+    src = _write(tmp_path / "global.safetensors", blob)
+    for slicer in (d.for_layers_to, d.for_layers_int8_to):
+        out = tmp_path / f"{slicer.__name__}.safetensors"
+        slicer(src, out, 0, 1, embedding=True, head=True)
+        got = {e.name for e in read_header(out)[0] if not e.name.endswith(d.SCALE)}
+        assert got == set(names), slicer.__name__
+    tensors, _ = read(d.for_layers(blob, 0, 1, embedding=True, head=True))
+    assert {t.name for t in tensors} == set(names)
+    # And each end alone still gets only its own.
+    d.for_layers_to(src, tmp_path / "first.st", 0, 1, embedding=True)
+    d.for_layers_to(src, tmp_path / "last.st", 0, 1, head=True)
+    assert {e.name for e in read_header(tmp_path / "first.st")[0]} == set(names[:2])
+    assert {e.name for e in read_header(tmp_path / "last.st")[0]} == set(names[1:])
