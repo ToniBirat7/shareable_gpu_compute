@@ -54,6 +54,14 @@ Building it found four defects outside it, all fixed (`reference/INCIDENTS.md`):
 
 **2026-09-30, night: the pilot rehearsed, and v0.10.1.** With no cable to test, the pilot's week was rehearsed in software (`scripts/ops/netns_pilot.py`: a Tier 1 anchor and two laptops on Wi-Fi-rate links, a LoRA job, two compressed days of departures, a closed lid and a night). It found eight defects that would each have failed the dry run, from laptops never joining a job on one anchor to a job failed on its first morning and laptops paid wrongly (`reference/INCIDENTS.md`); after the fixes every check in PILOT.md's table passes (`research/pilot-rehearsal-2026-09-30.json`). **v0.10.1 released** with them (worker 0.10.1, desktop 0.2.2; signed and verified; a fresh home ran a lone LoRA group that synced on its own). The cable kit was rebuilt from the same tree.
 
+**State at close of 2026-09-30, late**: the pilot's preconditions are done, by the user's session (not re-checked by the agent, whose read of node-c was refused).
+0.10.1 is deployed on node-a and node-c, and `dscp-worker doctor` passes on both with trainer `e4d89ea93be35b67`.
+node-c runs `dscp-orchestrator.service` (0.0.0.0:8010, authentication enforced) and `dscp-worker.service` as `systemd --user` units under linger, with `dscp-backup.timer` and `dscp-snapshot.timer` enabled and each run once.
+node-a runs `dscp-worker.service` as a user unit, enrolled with node-c; leave it running.
+SmolLM2-1.7B (3.4 GB) and the FineWeb corpus are on both machines.
+**The dry run is not started**: node-c's worker yields to `nepali-v6` (not ours, never stop it), and D16 admits a job only with a healthy Tier 1 anchor.
+node-a: 15 GB free on the data partition, 2.5 GB on `/` (other projects' Docker, left alone); nothing of ours to clean.
+
 **State at close of 2026-09-30**: everything committed and pushed, v0.10.0 tagged. Nothing of ours runs on node-a; GPU free; every test run's directory removed and both cargo debug trees dropped. node-a has 18 GB free on the data partition and 4.1 GB on `/`: root's loss today is Docker (other projects' images and build cache, about 2.6 GB more than this morning), left alone. node-c's orchestrator is the user's process on 918217b; its worker is stopped.
 
 **State at close of 2026-09-29, late**: everything committed and pushed. node-c's orchestrator is running on 918217b (the user's process); node-c's worker is stopped; nothing of ours runs on node-a. Both GPUs free, every test run's shards and outputs removed. Free: node-a 18.6 GB, node-c 30 GB.
@@ -80,8 +88,9 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **Deploy v0.10.1 to both machines** (`./scripts/ops/deploy.sh node-a node-c`, the user's to run): without it node-a, registered as a laptop, would never join the job at all, and the first morning would fail it.
-   **Then the pilot's remaining preconditions** ([`design/PILOT.md`](design/PILOT.md) *Before Monday*), then the two-machine dry run. Done 2026-09-29: 918217b deployed and node-c's tables rebuilt (`tables_rekeyed=["losses", "adapters", "resume"]` at startup, every row kept); the 1,000-step check passed (a two-group 135M pre-train on node-c's rebuilt database: shards flat at 4.1-5.2 GB from step 79 to the end, the result downloaded, 0 restarts, held-out 7.70 to 5.89); `backup_db.py` and `pilot_snapshot.py` written and run once on node-c. Left, in order:
+1. **Start the dry run once node-c's GPU is free.** Deploy, services, secrets, timers and the 1.7B weights are done (2026-09-30, late).
+   node-c yields while `nepali-v6` trains; when it reports healthy, submit the job below with the operator token and keep the intervention log from the first minute.
+   **The preconditions, for the record** ([`design/PILOT.md`](design/PILOT.md) *Before Monday*), then the two-machine dry run. Done 2026-09-29: 918217b deployed and node-c's tables rebuilt (`tables_rekeyed=["losses", "adapters", "resume"]` at startup, every row kept); the 1,000-step check passed (a two-group 135M pre-train on node-c's rebuilt database: shards flat at 4.1-5.2 GB from step 79 to the end, the result downloaded, 0 restarts, held-out 7.70 to 5.89); `backup_db.py` and `pilot_snapshot.py` written and run once on node-c. Done 2026-09-30, late (kept for how the pilot is set up):
    - **Both ends as systemd services**: `packaging/systemd/dscp-orchestrator.service` on node-c and `dscp-worker@.service` there; node-a as the user unit `dscp-worker.service` (`reference/DEPLOYMENT.md`). Installing units on node-c is the user's to do or to authorise; starting processes there has been refused to the agent.
    - **Authentication on**: `DSCP_ENROLMENT_SECRET` and `DSCP_OPERATOR_TOKEN` in the orchestrator's unit, the secret given to both workers.
    - **Backup and snapshot scheduled** on node-c: `packaging/systemd/dscp-backup.timer` (nightly) and `dscp-snapshot.timer` (hourly, every unfinished job); both units assume the orchestrator unit's paths, so adjust them together.
