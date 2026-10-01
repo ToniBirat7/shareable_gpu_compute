@@ -47,7 +47,12 @@ clean() {
       -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" "$@"
 }
 
-( cd "$WORK" && clean "$BIN" coordinator --host 127.0.0.1 --port "$PORT" ) > "$WORK/log" 2>&1 &
+# `exec`, so the process waited on and signalled below is the coordinator and
+# not a shell around it: without it SIGTERM stopped the shell, the check passed,
+# and every run left an orchestrator behind.
+( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET \
+    -u DSCP_OPERATOR_TOKEN -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" \
+    "$BIN" coordinator --host 127.0.0.1 --port "$PORT" ) > "$WORK/log" 2>&1 &
 PID=$!
 
 up=0
@@ -210,11 +215,11 @@ for _ in $(seq 1 20); do
   kill -0 "$PID" 2>/dev/null || { gone=1; break; }
   sleep 0.5
 done
-if [ "$gone" = 1 ]; then
+if [ "$gone" = 1 ] && ! curl -fs -m 2 -o /dev/null "$URL/health"; then
   ok "SIGTERM stops it: the process that was started is the orchestrator"
   PID=""
 else
-  bad "still running 10 s after SIGTERM"
+  bad "still answering on $URL after SIGTERM"
 fi
 
 echo "  $PASS passed, $FAIL failed"
