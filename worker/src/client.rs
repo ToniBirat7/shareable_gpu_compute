@@ -1670,14 +1670,14 @@ mod pool_tests {
         // assignment poll - was handed an already-closed socket.
         let src = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../scripts/ops/orchestrator.py"),
+                .join("../daemon/coordinator.py"),
         )
-        .expect("orchestrator.py");
+        .expect("daemon/coordinator.py");
         let keepalive: u64 = src
             .lines()
             .find_map(|l| l.trim().strip_prefix("KEEPALIVE_S = "))
             .and_then(|v| v.trim().parse().ok())
-            .expect("orchestrator.py no longer states KEEPALIVE_S");
+            .expect("daemon/coordinator.py no longer states KEEPALIVE_S");
         assert!(
             POOL_IDLE_TIMEOUT.as_secs() < keepalive,
             "a pooled connection held for {}s outlives the orchestrator's {}s \

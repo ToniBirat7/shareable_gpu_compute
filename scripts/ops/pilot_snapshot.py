@@ -47,11 +47,12 @@ def tree_bytes(path: Path) -> int:
 
 
 def orchestrator_rss_mb() -> float | None:
-    """Resident memory of the process running `orchestrator.py`, from /proc."""
+    """Resident memory of the orchestrator's process, from /proc: started as
+    `orchestrator.py` from a checkout or as `-m daemon.coordinator` by the binary."""
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             cmd = (proc / "cmdline").read_bytes().split(b"\0")
-            if not any(part.endswith(b"orchestrator.py") for part in cmd):
+            if not any(part.endswith((b"orchestrator.py", b"daemon.coordinator")) for part in cmd):
                 continue
             if cmd and cmd[0].endswith(b"uv"):
                 continue    # the `uv run` wrapper, not the interpreter under it

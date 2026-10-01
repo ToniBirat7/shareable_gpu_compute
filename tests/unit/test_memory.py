@@ -21,7 +21,7 @@ def test_it_takes_on_glibc_and_never_raises_elsewhere(monkeypatch):
 def test_the_orchestrator_asks_before_it_serves():
     """Before `create_app`, so before any thread exists. Checked by reading
     the launcher, because starting it would bind a port."""
-    src = (Path(__file__).parents[2] / "scripts/ops/orchestrator.py").read_text()
+    src = (Path(__file__).parents[2] / "daemon/coordinator.py").read_text()
     main = next(n for n in ast.parse(src).body
                 if isinstance(n, ast.FunctionDef) and n.name == "main")
     calls = [c.func.id for c in ast.walk(main)
