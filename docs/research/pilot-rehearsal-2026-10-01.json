@@ -1,0 +1,308 @@
+{
+ "job_id": "780daf9fed7b",
+ "checks": {
+  "never failed, rejected or cancelled": true,
+  "still training at the end": true,
+  "no restart": true,
+  "a hibernate and a wake every night": true,
+  "a group excused": true,
+  "a group admitted at a boundary": true,
+  "every machine that stood aside was seen to, and seen back": true,
+  "it trained: held-out below its first value": true,
+  "shards bounded (last within 1.5x of the day-1 peak)": true,
+  "orchestrator memory flat from day 2 (within 1.25x of night 1)": true,
+  "every device that took part was paid": true
+ },
+ "samples": [
+  {
+   "at": 17,
+   "label": "started",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 1,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 8,
+   "orchestrator_rss_mb": 77
+  },
+  {
+   "at": 42,
+   "label": "day 1: b gone",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 3,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 41,
+   "orchestrator_rss_mb": 74
+  },
+  {
+   "at": 63,
+   "label": "day 1: b back",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 5,
+   "groups": [
+    0,
+    1,
+    2
+   ],
+   "shards_mb": 71,
+   "orchestrator_rss_mb": 82
+  },
+  {
+   "at": 258,
+   "label": "day 1: a's lid opened",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 9,
+   "groups": [
+    0,
+    2
+   ],
+   "shards_mb": 90,
+   "orchestrator_rss_mb": 86
+  },
+  {
+   "at": 298,
+   "label": "day 1: a paused for 20 s",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 14,
+   "groups": [
+    0,
+    2,
+    3
+   ],
+   "shards_mb": 98,
+   "orchestrator_rss_mb": 86
+  },
+  {
+   "at": 449,
+   "label": "day 1: b aside",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 18,
+   "groups": [
+    0,
+    3
+   ],
+   "shards_mb": 105,
+   "orchestrator_rss_mb": 86
+  },
+  {
+   "at": 469,
+   "label": "day 1: b back from aside",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 20,
+   "groups": [
+    0,
+    3,
+    4
+   ],
+   "shards_mb": 98,
+   "orchestrator_rss_mb": 86
+  },
+  {
+   "at": 620,
+   "label": "day 1: c aside",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 24,
+   "groups": [
+    3,
+    4
+   ],
+   "shards_mb": 105,
+   "orchestrator_rss_mb": 84
+  },
+  {
+   "at": 640,
+   "label": "day 1: c back from aside",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 26,
+   "groups": [
+    3,
+    4,
+    5
+   ],
+   "shards_mb": 98,
+   "orchestrator_rss_mb": 84
+  },
+  {
+   "at": 666,
+   "label": "night 1",
+   "state": "hibernating",
+   "restarts": 0,
+   "outer_step": 26,
+   "groups": [
+    3,
+    4,
+    5
+   ],
+   "shards_mb": 127,
+   "orchestrator_rss_mb": 88
+  },
+  {
+   "at": 746,
+   "label": "morning 2",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 27,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 47,
+   "orchestrator_rss_mb": 88
+  },
+  {
+   "at": 781,
+   "label": "day 2: b gone",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 29,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 80,
+   "orchestrator_rss_mb": 88
+  },
+  {
+   "at": 806,
+   "label": "day 2: b back",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 31,
+   "groups": [
+    0,
+    1,
+    2
+   ],
+   "shards_mb": 105,
+   "orchestrator_rss_mb": 89
+  },
+  {
+   "at": 992,
+   "label": "day 2: a's lid opened",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 35,
+   "groups": [
+    0,
+    2
+   ],
+   "shards_mb": 122,
+   "orchestrator_rss_mb": 77
+  },
+  {
+   "at": 1022,
+   "label": "day 2: a paused for 20 s",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 39,
+   "groups": [
+    0,
+    2,
+    3
+   ],
+   "shards_mb": 112,
+   "orchestrator_rss_mb": 77
+  },
+  {
+   "at": 1177,
+   "label": "day 2: b aside",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 41,
+   "groups": [
+    0,
+    3
+   ],
+   "shards_mb": 97,
+   "orchestrator_rss_mb": 78
+  },
+  {
+   "at": 1203,
+   "label": "day 2: b back from aside",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 43,
+   "groups": [
+    0,
+    3,
+    4
+   ],
+   "shards_mb": 110,
+   "orchestrator_rss_mb": 78
+  },
+  {
+   "at": 1353,
+   "label": "day 2: c aside",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 46,
+   "groups": [
+    3,
+    4
+   ],
+   "shards_mb": 122,
+   "orchestrator_rss_mb": 78
+  },
+  {
+   "at": 1373,
+   "label": "day 2: c back from aside",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 48,
+   "groups": [
+    3,
+    4,
+    5
+   ],
+   "shards_mb": 120,
+   "orchestrator_rss_mb": 78
+  },
+  {
+   "at": 1403,
+   "label": "night 2",
+   "state": "hibernating",
+   "restarts": 0,
+   "outer_step": 49,
+   "groups": [
+    3,
+    4,
+    5
+   ],
+   "shards_mb": 135,
+   "orchestrator_rss_mb": 83
+  },
+  {
+   "at": 1498,
+   "label": "morning 3",
+   "state": "running",
+   "restarts": 0,
+   "outer_step": 50,
+   "groups": [
+    0,
+    1
+   ],
+   "shards_mb": 55,
+   "orchestrator_rss_mb": 83
+  }
+ ],
+ "nights": 2,
+ "wakes": 2,
+ "eval_points": 208,
+ "eval_first_last": [
+  2.573563,
+  2.572774
+ ]
+}

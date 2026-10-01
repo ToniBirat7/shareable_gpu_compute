@@ -22,8 +22,13 @@ test is the control plane, not the model.
 
 **Each day**, in order: `b` goes home (its worker stops and says goodbye) and
 comes back; `a` closes its lid (its link goes down, no goodbye) and opens it
-again; then the night, when everyone goes home, and the morning, when they
-return.
+again; `a`'s owner pauses sharing for a moment; `b` steps aside for longer than
+the dispatcher's grace, as a laptop on battery does; the anchor steps aside the
+same way, as a lab machine whose card somebody else took, while the laptops
+stay; then the night, when everyone goes home, and the morning, when they
+return. A machine that steps aside (D18) stays registered and heartbeating,
+which is neither a goodbye nor a silence, and it is what node-c and node-a
+each did on the day before the dry run.
 
 **The checks** are PILOT.md's table, read from the orchestrator's API and its
 audit log: never failed, no restart, one hibernate-and-wake per night, a group
@@ -98,6 +103,16 @@ class Pool:
     def lid(self, name: str, up: bool) -> None:
         """Close or open a laptop's lid: the link goes, nothing says goodbye."""
         sw.ns(self.pids[name], "ip", "link", "set", f"n{name}", "up" if up else "down")
+
+    def pause(self, name: str, on: bool) -> None:
+        """Step aside, or come back: the owner's pause file, which the guard
+        reads even with the sensor guards off, and which the orchestrator sees
+        exactly as it sees a battery or a busy card (D18)."""
+        f = self.home(name) / "paused"
+        if on:
+            f.touch()
+        else:
+            f.unlink(missing_ok=True)
 
     def job(self, jid: str) -> dict:
         return sw.call(f"/jobs/{jid}")
@@ -208,6 +223,29 @@ def rehearse(args: argparse.Namespace) -> int:
             pool.wait("two more outer steps with a's lid open",
                       lambda k=k: outer() >= k + 2, args.timeout)
             sample(f"day {day}: a's lid opened")
+            # A moment's pause, shorter than the dispatcher's grace: the
+            # trainer stops, nobody is condemned, and the machine is back.
+            pool.pause("a", True)
+            time.sleep(args.blip)
+            pool.pause("a", False)
+            k = outer()
+            pool.wait("two outer steps after a's short pause",
+                      lambda k=k: outer() >= k + 2, args.timeout)
+            sample(f"day {day}: a paused for {args.blip:.0f} s")
+            # Stepping aside for longer than the grace: a laptop on battery
+            # first, then the anchor while both laptops stay.
+            for n in ("b", "c"):
+                pool.pause(n, True)
+                k, t0 = outer(), time.time()
+                pool.wait(f"two outer steps while {n} stands aside",
+                          lambda k=k, t0=t0: outer() >= k + 2 and time.time() - t0 >= args.aside,
+                          args.timeout)
+                sample(f"day {day}: {n} aside")
+                pool.pause(n, False)
+                k = outer()
+                pool.wait(f"two outer steps with {n} back",
+                          lambda k=k: outer() >= k + 2, args.timeout)
+                sample(f"day {day}: {n} back from aside")
             # The night: everyone goes home, the anchor last.
             for n in ("a", "b", "c"):
                 pool.leave(n)
@@ -238,6 +276,10 @@ def rehearse(args: argparse.Namespace) -> int:
         checks["a hibernate and a wake every night"] = nights == args.days and wakes == args.days
         checks["a group excused"] = any("group excused" in line for line in lines)
         checks["a group admitted at a boundary"] = any("group admitted" in line for line in lines)
+        everything = (run / "orchestrator.log").read_text(errors="replace")
+        checks["every machine that stood aside was seen to, and seen back"] = (
+            everything.count("worker yielded") >= 3 * args.days
+            and everything.count("worker released") >= 3 * args.days)
         checks["it trained: held-out below its first value"] = (
             len(curve) >= 2 and min(curve[len(curve) // 2:]) < curve[0])
         sizes = [s["shards_mb"] for s in samples[1:]]
@@ -291,6 +333,9 @@ def main() -> int:
     ap.add_argument("--rate", default="110mbit", help="each machine's port; Wi-Fi-like by default")
     ap.add_argument("--sync-every", type=int, default=10)
     ap.add_argument("--night", type=float, default=60.0, help="seconds the pool stays empty")
+    ap.add_argument("--blip", type=float, default=20.0, help="seconds of a's short pause")
+    ap.add_argument("--aside", type=float, default=150.0,
+                    help="seconds a machine stands aside; past the dispatcher's 120 s grace")
     ap.add_argument("--vram", default="2.6")
     ap.add_argument("--timeout", type=float, default=1500)
     ap.add_argument("--corpus-home", default=str(DATA / "o1-a"),
