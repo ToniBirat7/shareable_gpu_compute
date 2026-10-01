@@ -174,9 +174,13 @@ fi
 mkdir -p "$BIN_DIR" "$DSCP_HOME"
 chmod +x "$tmp/$asset"
 mv "$tmp/$asset" "$BIN_DIR/dscp-worker"
+# `dscp` is the name (D36: the binary is the coordinator too, not only a
+# worker). The file keeps its old name, because every unit, script and running
+# `upgrade` already names it; the new name points at it.
+ln -sf dscp-worker "$BIN_DIR/dscp"
 
 say ""
-say "    binary   $BIN_DIR/dscp-worker"
+say "    binary   $BIN_DIR/dscp  (also as dscp-worker)"
 say "    home     $DSCP_HOME"
 "$BIN_DIR/dscp-worker" 2>&1 | head -0 || true
 
@@ -191,10 +195,18 @@ cat <<'NEXT'
 
 Next, in order:
 
-  dscp-worker doctor      what this machine has, and whether it can run
-  dscp-worker provision   fetch the Python runtime and PyTorch (several GB)
-  DSCP_ORCHESTRATOR=http://your-orchestrator:8000 \
-  DSCP_TIER=2 dscp-worker agent
+To start a pool on this machine:
+
+  dscp coordinator                      the orchestrator and its web page
+  dscp service install --coordinator    keep it running across reboots
+  dscp coordinator link                 sign your browser in as the pool's owner
+
+To lend this machine's GPU to a pool somebody else started:
+
+  dscp doctor      what this machine has, and whether it can run
+  dscp provision   fetch the Python runtime and PyTorch (several GB)
+  DSCP_ORCHESTRATOR=http://the-coordinator:47615 \
+  DSCP_TIER=2 dscp agent
 
 Tier 2 is the default and is right for a laptop. Tier 1 is for departmental
 machines that are always on, and a job is sized against those alone (D16), so

@@ -75,6 +75,15 @@ copy_of() { rm -rf "$WORK/$1"; cp -r "$WORK/good" "$WORK/$1"; }
 
 run "a signed release installs" ok "$WORK/good"
 
+# `dscp` is the name (D36); the file keeps the one every unit already uses.
+env DSCP_DIST="$WORK/good" DSCP_BIN="$WORK/bin" DSCP_HOME="$WORK/home" sh "$WORK/install.sh" >/dev/null 2>&1
+if [ "$(readlink "$WORK/bin/dscp")" = dscp-worker ] && [ -f "$WORK/bin/dscp-worker" ]; then
+  ok "it is installed as dscp, with dscp-worker still there"
+else
+  bad "no dscp alias beside dscp-worker" "$(ls -la "$WORK/bin" 2>&1)"
+fi
+rm -rf "$WORK/bin" "$WORK/home"
+
 # The attack a bare checksum cannot see: both files replaced together.
 copy_of evil
 printf 'malware\n' > "$WORK/evil/$ASSET"

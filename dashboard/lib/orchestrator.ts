@@ -63,7 +63,7 @@ export function authHeaders(): Record<string, string> {
 /** What to say when the orchestrator answers 401 to something only the pool's
  *  owner may do. */
 export const OWNER_ONLY =
-  "Only the pool's owner can do this. On the coordinating machine run `dscp-worker coordinator link` and open the link it prints in this browser.";
+  "Only the pool's owner can do this. On the coordinating machine run `dscp coordinator link` and open the link it prints in this browser.";
 
 export const fetcher = (url: string) =>
   fetch(url, { headers: authHeaders() }).then((r) => {

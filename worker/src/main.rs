@@ -10,15 +10,18 @@
 //! framed and length-checked here, in a memory-safe language, before anything
 //! reaches the interpreter.
 //!
-//!   dscp-worker doctor      what is on this machine, and can we run
-//!   dscp-worker provision   ensure the embedded runtime exists
-//!   dscp-worker run         provision, launch the trainer, run one step
-//!   dscp-worker agent       join an orchestrator: register, heartbeat, take work
-//!   dscp-worker coordinator be the pool's orchestrator, and serve its web page
-//!   dscp-worker upgrade     fetch and verify a newer signed release
+//!   dscp doctor        what is on this machine, and can we run
+//!   dscp provision     ensure the embedded runtime exists
+//!   dscp run           provision, launch the trainer, run one step
+//!   dscp agent         join an orchestrator: register, heartbeat, take work
+//!   dscp coordinator   be the pool's orchestrator, and serve its web page
+//!   dscp service       units that keep a coordinator running
+//!   dscp upgrade       fetch and verify a newer signed release
 //!
-//! Paths default to the external HDD so the system disk stays free; override
-//! with DSCP_HOME.
+//! Installed as `dscp`, with `dscp-worker` kept as the file's name and an alias
+//! (D36): it is the coordinator too, and every existing unit names the old one.
+//!
+//! Everything it owns lives under `~/.dscp`; override with DSCP_HOME.
 
 #[macro_use]
 mod log;
@@ -2835,7 +2838,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp-worker <doctor|identity|net|provision|run|agent|coordinator [secrets|link|backup|snapshot]|service <install|uninstall> --coordinator|pause|resume|status|upgrade [version]>"
+                "usage: dscp <doctor|identity|net|provision|run|agent|coordinator [secrets|link|backup|snapshot]|service <install|uninstall> --coordinator|pause|resume|status|upgrade [version]>"
             );
             std::process::exit(2);
         }

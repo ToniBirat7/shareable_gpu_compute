@@ -1,0 +1,4 @@
+#!/bin/sh
+# `dscp` is the program's name (D36); the packaged file is still dscp-worker,
+# which every unit and script already names.
+exec dscp-worker "$@"
