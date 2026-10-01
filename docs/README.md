@@ -3,7 +3,7 @@
 Start here. Every document in this project, what it answers, and the order it makes sense in.
 
 One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
-the other document is stale and should be fixed. Thirty-two decisions are locked there, each with
+the other document is stale and should be fixed. Thirty-five decisions are locked there, each with
 what it rejected and why.
 
 ## Read this first, depending on what you need
@@ -22,6 +22,7 @@ what it rejected and why.
 | Connect machines with a cable, or see how wire + Wi-Fi works | [`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) |
 | See why a switch needs a peer outer sync, and how it works | [`design/PEER_SYNC.md`](design/PEER_SYNC.md) |
 | Test a cable between two laptops, and measure it against Wi-Fi | [`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) |
+| See what stands between today's build and a one-click install for anyone, and the plan to close it | [`design/ZERO_SETUP.md`](design/ZERO_SETUP.md) |
 | Work on the desktop app, or see how it stays in sync with the web | [`design/DESKTOP_APP.md`](design/DESKTOP_APP.md) |
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
 | Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md), [`reference/INCIDENTS.md`](reference/INCIDENTS.md) |
@@ -110,6 +111,7 @@ revision.** That is the point of running them before building.
 | [`HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) | Wire + Wi-Fi (D28): every interface advertised, the cable dialled first with zero configuration, link probes, wired islands, the heavy path to the orchestrator, inference across stages, and what was verified |
 | [`PEER_SYNC.md`](design/PEER_SYNC.md) | Outer sync among the groups on a switch instead of through the orchestrator's one port: measured need, the plan and fallback, why the average is the same bytes, build order |
 | [`DESKTOP_APP.md`](design/DESKTOP_APP.md) | The desktop app (D31): tray and window over the worker, the files it shares with the agent, pausing, pairing with the web, measured cost, per-platform installers |
+| [`ZERO_SETUP.md`](design/ZERO_SETUP.md) | The plan for open-sourcing as a framework nobody has to configure: an audit of every manual step today, the coordinator in the binary, joining by link, self-provisioning, one problem catalogue, live pages, inference as a first-class use, and the build order (Sprints L-S). Proposal, with the decisions it needs listed |
 | [`DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md) | Packaging, signing, one-click install, honest installer size |
 | [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |
 | [`ORCHESTRATOR.md`](design/ORCHESTRATOR.md) | Worker heartbeats, phi-accrual health, job admission and planning |

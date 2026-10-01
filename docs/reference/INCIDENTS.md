@@ -606,6 +606,30 @@ Found by the pilot rehearsal's own checks once it ran its two days through: of t
 - **A re-plan replaced stages unpaid.** Waking re-plans the job, and `_register_stages` swapped in a new stage set; the old stages were never metered, so a laptop that trained through two days earned nothing. Also true of every whole-job recovery. **Fixed**: `plan()` settles the outgoing stages under the plan they ran in, and deletes their rows, as `drop_group` now does too: a paid stage's row that survived came back on the next restart and would have been paid again.
 - **Shard rows went and their files stayed.** `clear_adapters` (every checkpoint freeze, so every night) and `drop_adapter` deleted rows only. **Fixed**: they delete the files too.
 
+## A room that left one group at a time was rejected, not put to sleep (2026-10-01)
+
+The rehearsal gained the event the day before the dry run actually had: machines that step aside (D18) rather than leave, as node-c did for another process on its card and node-a did on battery.
+Standing aside itself held: a 20 s pause, a laptop aside for 150 s and the anchor aside for 150 s while both laptops trained on, each with no restart.
+What failed was the night after them.
+Three machines said goodbye ten seconds apart; each group was excused in turn, and the last was excused as well, because `healthy_groups` counted the two already excused as the healthy rest.
+`_room` then never saw the pool empty, because a stage of an excused group counted as present.
+With every group excused there was nobody to condemn and no pool to call empty, so the job sat for ten minutes and the stall clock **rejected** it: `nothing left that can hold this job: no peers offered`, at the end of the first day.
+The 2026-09-30 rehearsal passed only because its departures happened to straddle an outer close, which drops an excused group from the plan.
+
+Fixed: an excused group is not a healthy one (`JobQueue.healthy_groups`), and the room is whoever is still in the job (`Dispatcher._room`), so the last machine out is the room emptying and the job hibernates.
+Guarded by `test_a_room_that_leaves_one_group_at_a_time_still_sleeps` and `test_the_last_group_is_never_excused_in_favour_of_ones_already_gone`, and by the rehearsal, which now includes the stand-aside events on every day.
+
+## The orchestrator's memory grew with every group that joined (2026-10-01)
+
+The same rehearsal failed its memory check: 108 MB on the first night, 150 MB two mornings later, where the 2026-09-30 run had gone from 103 to 118 and been noted as something to watch.
+The growth followed admissions, which is when weights are served, not outer steps.
+It was not Python's: with `MALLOC_ARENA_MAX=1` and nothing else changed, the same two days ran at 84 to 92 MB.
+glibc gives each allocating thread its own arena and returns memory only from an arena's top, and the orchestrator handles 5-10 MB shards on a pool of forty threads, so every transfer stranded its buffer's worth of freed pages in whichever arena served it.
+At the pilot's 1.7B adapters that is tens of megabytes a time, for a week.
+
+Fixed: the orchestrator asks glibc for one arena before it starts a thread (`daemon/utils/memory.py`, called from `scripts/ops/orchestrator.py`), so no unit file or environment has to carry it.
+The rehearsal's check (within 1.25x of the first night) is what guards it.
+
 ## The pilot rehearsal's first morning failed the job (2026-09-30)
 
 Found the same evening, once laptops could join (below): `netns_pilot.py` ran a day of arrivals, a departure with a goodbye, a closed lid, and a night.

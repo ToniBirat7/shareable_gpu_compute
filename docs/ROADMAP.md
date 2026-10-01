@@ -64,6 +64,7 @@ four nights of an empty pool and an arbitrary number of arrivals and departures,
 intervention and no restart of the run. Every phase below is a piece of that sentence.
 How the week is run and judged: [`design/PILOT.md`](design/PILOT.md).
 **Rehearsed in software** (2026-09-30, `scripts/ops/netns_pilot.py`): two compressed days on node-a, and PILOT's table all passes, after the rehearsal found eight defects that would each have failed the dry run (`reference/INCIDENTS.md`).
+Extended on 2026-10-01 with machines that step aside rather than leave, which found two more (a room leaving a group at a time was rejected, and the orchestrator's memory grew with every admission); both fixed, all eleven checks pass.
 
 ### The phases, and what each is for
 
@@ -727,6 +728,23 @@ Decisions: D30 (data plane) and D31 (desktop app). Design: `design/DESKTOP_APP.m
 - [ ] **O12**: does an access point honour AF41 under load. If not, the marking goes.
 
 ---
+
+### After the pilot: zero setup, and open source (Sprints L-S)
+
+The plan is [`design/ZERO_SETUP.md`](design/ZERO_SETUP.md): an audit of every manual step between a new machine and a running job, and the build order that removes them.
+Its one acceptance test: two strangers, two wiped machines, no terminal and no address typed, a job training across both within ten minutes and a prompt answered by the pool.
+None of it is a condition of the dry run or the pilot.
+
+- [ ] **L. The coordinator in the box**: `dscp coordinator` from the binary's own `daemon/`, generated secrets, the dashboard served by the coordinator, `dscp service install`.
+- [ ] **M. Join by link**: a link, QR or code instead of an address; the campus DNS record; a role the software proposes and the pool's owner confirms.
+- [ ] **N. Provisioning by itself**: no system Python, on first need with progress, `datasets` in the runtime, wheels through the mirror.
+- [ ] **O. Problems and repair**: one catalogue of problems with the same sentence in the terminal, the app and the web; a reachability self-test; firewall profiles; `doctor --fix`.
+- [ ] **P. One version, live pages**: workers align to the pool's version; pages and app on `GET /events`; resumption stated as a fact.
+- [ ] **Q. Inference**: an OpenAI-compatible endpoint, warm placements, the pool's own adapters, a chat page.
+- [ ] **R. Windows and macOS** (O13).
+- [ ] **S. Public**: one licence in every manifest (`pyproject.toml` says MIT, `LICENSE` says Apache 2.0), CI back, `SECURITY.md`, a history check, the quickstart, the repository made public.
+
+Six decisions it needs first are in its section 9, two of which amend D8 and D28.
 
 ### Deliberately not in this milestone
 

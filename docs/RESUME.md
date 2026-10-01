@@ -1,4 +1,4 @@
-# Where we stopped: 2026-09-30
+# Where we stopped: 2026-10-01
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -54,6 +54,16 @@ Building it found four defects outside it, all fixed (`reference/INCIDENTS.md`):
 
 **2026-09-30, night: the pilot rehearsed, and v0.10.1.** With no cable to test, the pilot's week was rehearsed in software (`scripts/ops/netns_pilot.py`: a Tier 1 anchor and two laptops on Wi-Fi-rate links, a LoRA job, two compressed days of departures, a closed lid and a night). It found eight defects that would each have failed the dry run, from laptops never joining a job on one anchor to a job failed on its first morning and laptops paid wrongly (`reference/INCIDENTS.md`); after the fixes every check in PILOT.md's table passes (`research/pilot-rehearsal-2026-09-30.json`). **v0.10.1 released** with them (worker 0.10.1, desktop 0.2.2; signed and verified; a fresh home ran a lone LoRA group that synced on its own). The cable kit was rebuilt from the same tree.
 
+**2026-10-01: standing aside rehearsed, two more defects, and the zero-setup plan.**
+node-c's worker was still yielding to another process on its card, and node-a's had yielded on battery the night before, so the rehearsal gained that event: a 20 s pause, a laptop aside for 150 s, the anchor aside for 150 s while the laptops train on.
+Those held with no restart.
+The run found two other defects (`reference/INCIDENTS.md`): a room that said goodbye one group at a time was **rejected** instead of put to sleep, and the orchestrator's memory grew with every group that joined (108 to 150 MB in two compressed days; glibc's per-thread arenas, not a leak, 84 to 92 MB with one arena).
+Both fixed; all eleven checks pass.
+**Not deployed**: `daemon/` changed, so node-c's orchestrator needs `deploy.sh` and a restart before the dry run, or its first evening may reject the job.
+A full `verify.sh` is green again on a disk with room (2,220 torch tests, including the corpus test the full root disk had been excluding).
+**[`design/ZERO_SETUP.md`](design/ZERO_SETUP.md)** is the plan for open-sourcing as a framework nobody configures: the audit of today's manual steps, the design, Sprints L-S, and six decisions it needs from the owner.
+node-a's `dscp-worker.service` was found stopped and **disabled** (stopped 2026-09-30 23:57 after yielding on battery): enable and start it when the dry run begins.
+
 **State at close of 2026-09-30, late**: the pilot's preconditions are done, by the user's session (not re-checked by the agent, whose read of node-c was refused).
 0.10.1 is deployed on node-a and node-c, and `dscp-worker doctor` passes on both with trainer `e4d89ea93be35b67`.
 node-c runs `dscp-orchestrator.service` (0.0.0.0:8010, authentication enforced) and `dscp-worker.service` as `systemd --user` units under linger, with `dscp-backup.timer` and `dscp-snapshot.timer` enabled and each run once.
@@ -88,7 +98,7 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **Start the dry run once node-c's GPU is free.** Deploy, services, secrets, timers and the 1.7B weights are done (2026-09-30, late).
+1. **Deploy the 2026-10-01 fixes to node-c and restart its orchestrator** (`./scripts/ops/deploy.sh node-c`, the user's to run), enable node-a's worker unit (`systemctl --user enable --now dscp-worker.service`), then **start the dry run once node-c's GPU is free.** Services, secrets, timers and the 1.7B weights are done (2026-09-30, late).
    node-c yields while `nepali-v6` trains; when it reports healthy, submit the job below with the operator token and keep the intervention log from the first minute.
    **The preconditions, for the record** ([`design/PILOT.md`](design/PILOT.md) *Before Monday*), then the two-machine dry run. Done 2026-09-29: 918217b deployed and node-c's tables rebuilt (`tables_rekeyed=["losses", "adapters", "resume"]` at startup, every row kept); the 1,000-step check passed (a two-group 135M pre-train on node-c's rebuilt database: shards flat at 4.1-5.2 GB from step 79 to the end, the result downloaded, 0 restarts, held-out 7.70 to 5.89); `backup_db.py` and `pilot_snapshot.py` written and run once on node-c. Done 2026-09-30, late (kept for how the pilot is set up):
    - **Both ends as systemd services**: `packaging/systemd/dscp-orchestrator.service` on node-c and `dscp-worker@.service` there; node-a as the user unit `dscp-worker.service` (`reference/DEPLOYMENT.md`). Installing units on node-c is the user's to do or to authorise; starting processes there has been refused to the agent.
@@ -97,9 +107,10 @@ The plan for the next session:
    - **node-c's disk**: 14 GB free on 2026-09-30, down from 30 GB the night before, and none of it DSCP's (`~/.dscp` is 17 GB, unchanged). The pilot needs the 1.7B weights (3.4 GB) there; Qwen3-4B (7.6 GB in `~/.dscp/models`) is unused by the pilot and the first thing to remove if space is short, the user's call.
    - **The job**: SmolLM2-1.7B at nf4, LoRA all-linear r=16. The planner puts it on node-a alone (1.83 GB at seq 1024, 2026-09-30); the weights (3.4 GB) are on neither machine and need fetching to both. `steps` set from Monday's measured rate.
    - Then **Monday to Friday**, with the intervention log kept from the first minute.
-2. **The wire, once a switch and three machines exist** (O11 step 3, `design/PEER_SYNC.md` build step 5): the same job with `sync_path` `hub` and `auto` across real ports, then `auto` as the default. Until then `netns_switch.py --train` (about 2 minutes) and `--drill` (about 14) re-check it on node-a. (A group lost after the others finished used to cost a restart; fixed.)
-3. **O5 is closed but for a driver version update** (2026-09-29: same digests on both machines after reboots, a kernel and module change, and with no network interface at all). Nothing to schedule: after the next `nvidia-utils` upgrade on node-a, run `dscp-worker identity` and compare with `5a64f9c06c1ed1a961f7e0e752178a8c`.
-4. **A 14B split, only after asking**: it needs about 23 GB on node-c, and the 7B shards are gone. How the 7B ran, which is how any split on these two machines runs:
+2. **Zero setup, Sprint L first** ([`design/ZERO_SETUP.md`](design/ZERO_SETUP.md)), after the owner answers its section 9; Sprint S's cheap parts (the licence line in the manifests, `SECURITY.md`, CI) need no decision and can go first.
+3. **The wire, once a switch and three machines exist** (O11 step 3, `design/PEER_SYNC.md` build step 5): the same job with `sync_path` `hub` and `auto` across real ports, then `auto` as the default. Until then `netns_switch.py --train` (about 2 minutes) and `--drill` (about 14) re-check it on node-a. (A group lost after the others finished used to cost a restart; fixed.)
+4. **O5 is closed but for a driver version update** (2026-09-29: same digests on both machines after reboots, a kernel and module change, and with no network interface at all). Nothing to schedule: after the next `nvidia-utils` upgrade on node-a, run `dscp-worker identity` and compare with `5a64f9c06c1ed1a961f7e0e752178a8c`.
+5. **A 14B split, only after asking**: it needs about 23 GB on node-c, and the 7B shards are gone. How the 7B ran, which is how any split on these two machines runs:
    - Orchestrator on **node-c:8010** (node-a's firewall admits 47600 but not 8010; port 8000 is another project on both machines), from a scratch copy, because `deploy.sh` does not move `pyproject.toml` or `scripts/`: copy `pyproject.toml`, `uv.lock`, `README.md` (hatchling refuses without it), `daemon/`, `worker/trainer.py` and `scripts/ops/orchestrator.py` to `~/demo/repo`, `uv sync --no-dev`, then `uv run --no-dev scripts/ops/orchestrator.py --host 0.0.0.0 --port 8010 --db ~/demo/demo.db`.
    - Workers: node-c `DSCP_HOME=~/.dscp DSCP_NODE_ID=node-c DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_REPO=~/demo/repo DSCP_TIER=1` (its LAN address, not 127.0.0.1); node-a from `$DATA/o1-a` with `DSCP_ORCHESTRATOR=http://192.168.10.233:8010 DSCP_GUARD_GPU=0 DSCP_GUARD_TEMP_C=89`.
    - Job: `dtype nf4`, `seq_len 512`, `mode lora`, `recompute block`, `loss_chunk 128`, `boundary_codec int8`, `eval_every 10`, the FineWeb spec with `max_documents 2000, holdout 0.1`; node-a needs only the shards its layers are in.
