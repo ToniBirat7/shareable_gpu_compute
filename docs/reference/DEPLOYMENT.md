@@ -235,6 +235,25 @@ The CUDA build has to follow the hardware. Whether two builds of one torch
 version agree closely enough is exactly what
 `scripts/ops/calibrate_tolerance.py` measures.
 
+## Starting a pool from the binary (D36)
+
+```
+dscp coordinator                      # the orchestrator and its web page, on port 47615
+dscp coordinator link                 # a link that signs your browser in as the pool's owner
+dscp service install --coordinator    # keep it running: the coordinator, a nightly backup, an hourly snapshot
+dscp coordinator secrets              # what a joining machine needs, until joining is a link (Sprint M)
+```
+
+No checkout, no `uv`, no Node.
+The binary carries `daemon/` and the dashboard's static export, and on first start builds a small Python environment for the orchestrator (no PyTorch) in `$DSCP_HOME/coordinator/venv`; a machine whose training runtime already has what is needed uses that.
+It makes the enrolment secret and the operator token itself (`coordinator/secrets.json`, mode 0600), so it is never open, and it binds every address because of that.
+Arguments after `coordinator` go to `daemon.coordinator`, so `dscp coordinator --port 8010` keeps an existing pool's port.
+The page and the API share the port, so the page needs no address; the owner's link carries the operator token in the URL's fragment, which a browser sends to no server, and the page keeps it in that browser.
+`service install` writes user units that call the binary, refuses beside a hand-made `dscp-orchestrator.service` (two orchestrators on one database), and says so if it cannot turn lingering on.
+It still needs a `python3` on the machine (3.10 to 3.14) until Sprint N.
+
+The rest of this section is the same orchestrator from a checkout, which is what development and the rehearsals use.
+
 ## Running the orchestrator
 
 ```

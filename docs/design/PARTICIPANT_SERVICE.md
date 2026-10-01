@@ -238,10 +238,10 @@ What the participant surface adds to it:
 
 /join                  connect a machine               new: install, pair, consent
 /me                    this browser's paired devices   new: the participant home
-  /me/devices/[id]                                     one machine: live state, sessions, totals
+  /me/device?id=                                     one machine: live state, sessions, totals
   /me/sessions/[id]                                    one session: what it did, minute by minute
 /runs                  what the pool is training       new: public, read-only, no identity
-  /runs/[jobId]                                        one run: progress, participants, topology
+  /runs/view?job=                                        one run: progress, participants, topology
 ```
 
 `/runs` is deliberately public and identity-free. It is the page a lecturer puts on a projector,
@@ -253,13 +253,13 @@ and the page that makes somebody want to join.
 you see. Beside it, in plain text: what the fingerprint records, that it never leaves this
 orchestrator, and how to remove the device. This is the consent surface and it should read like one.
 
-**`/me/devices/[id]`** - the answer to "what did my laptop do".
+**`/me/device?id=`** - the answer to "what did my laptop do".
 Live state at the top with one large number (credits earned, or steps contributed).
 Then a **session timeline**: a horizontal band per day, filled where the device was attached,
 which is the span bar again with time on the axis. Then a table of sessions, newest first, each
 with duration, job, steps, tokens, credits, and why it ended.
 
-**`/runs/[jobId]`** - the run as a living thing.
+**`/runs/view?job=`** - the run as a living thing.
 Loss curve (Recharts is already here). Progress against target steps, and next to it, honestly,
 **progress against wall-clock at the current duty cycle**, because a run that has 40 hours of
 compute left has two weeks of calendar left and hiding that helps nobody.
@@ -271,13 +271,13 @@ categorical stage colours may well be enough, and that is a decision to take wit
 three-group run on screen rather than in advance.
 
 **Hibernation has to be visible.** When the pool empties, the run does not fail and the UI must not
-imply it did. `/runs/[jobId]` says: *"Hibernating since 17:04. 4,180 steps done, 12,000 to go.
+imply it did. `/runs/view?job=` says: *"Hibernating since 17:04. 4,180 steps done, 12,000 to go.
 Resumes when a machine attaches."* That single sentence is most of the reassurance the whole
 feature exists to provide.
 
 ### What is built (2026-09-07)
 
-`/runs` and `/runs/[jobId]` exist. They need no identity and no new endpoint, so they were
+`/runs` and `/runs/view?job=` exist. They need no identity and no new endpoint, so they were
 buildable ahead of everything else in this document, and they are the half of the surface that
 makes somebody want to join.
 

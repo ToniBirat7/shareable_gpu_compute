@@ -112,6 +112,14 @@ So the coordinator needs nothing new on disk except its dependencies:
   What was done by hand on node-c becomes one line, and the desktop app calls the same code behind *Start a pool here*.
 - **The binary is renamed `dscp`**, with `dscp-worker` kept as an alias for a release cycle, since it is no longer only a worker.
 
+**Built 2026-10-01** (Sprint L), with three things the plan did not foresee:
+
+- **The port is 47615, not 8000.** Inside the range every firewall instruction already opens, and 8000 was taken by another project on both machines this has run on.
+- **The web page could not act on a secured coordinator.** It never sent the operator token, so submit, cancel and the artefact download all answered 401. `dscp coordinator link` prints a link whose fragment carries the token; the page keeps it in the browser and sends it as a header.
+- **The rename is an alias.** The file, the release asset and every unit keep `dscp-worker`, because a running `upgrade` looks for that asset; `dscp` is a link beside it (a shim in the `.deb`).
+
+`tests/integration/test_coordinator.sh` is the wiped-home half of section 1's test and runs in `verify.sh`: an empty `DSCP_HOME`, one command, then authentication, every page, the scripts' API base, the page and the owner's link in headless Chromium, backup, snapshot, the units through `systemd-analyze`, and a clean stop.
+
 ### 4.2 Finding the pool without typing an address
 
 D8 rejected multicast discovery as *the* mechanism because campus AP isolation blocks exactly that, and D28 rejected it on the wire because the coordinator already knows every address.

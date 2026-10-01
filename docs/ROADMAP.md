@@ -571,12 +571,12 @@ proves its key at `/devices/resume`.
       the core count and a hash of system identifiers; no MAC address, no file contents, and the
       hash goes nowhere but this orchestrator.
       `POST /pair/claim` on submit, `device_id` into `localStorage`, then `/me`.
-- [x] `/me` and `/me/devices/[id]`: live state, the session timeline, lifetime totals.
+- [x] `/me` and `/me/device?id=`: live state, the session timeline, lifetime totals.
       One dominant number, and a state chip that is never colour alone: `ACTIVE`, `IDLE`,
       `PAUSED` with the guard that fired ("on battery", "fullscreen"), `DISCONNECTED` with when.
       The timeline is **the span bar motif, unchanged** - it already means "who holds which layers"
       and means "which hours this device was attached" with no new component.
-- [x] `/runs` and `/runs/[jobId]`: public, identity-free, projector-ready. Progress in steps **and**
+- [x] `/runs` and `/runs/view?job=`: public, identity-free, projector-ready. Progress in steps **and**
       in calendar days at the measured duty cycle.
       Already delivered with the run board; `metrics()` carries a `measured` flag and falls back to
       the assumption only when `sessions` has nothing to say.
@@ -592,7 +592,7 @@ proves its key at `/devices/resume`.
 - [x] Accessibility to the same bar as the rest: both palettes contrast-checked, keyboard complete,
       no meaning carried by colour alone, readable at 320 px.
       **Walked with a keyboard in Chromium, 2026-09-29**: every Tab stop on `/join`, `/me`,
-      `/me/devices/[id]`, `/runs` and `/runs/[jobId]` shows a focus ring, the skip link comes first,
+      `/me/device?id=`, `/runs` and `/runs/view?job=` shows a focus ring, the skip link comes first,
       and pairing works by keyboard alone (type the code, Enter, land on `/me`). The same pass found
       320 px **did** scroll sideways on six pages - a grid item will not shrink below what cannot
       wrap in it, and a URL inside an error pushed `/runs` out by 234 px - fixed once for every grid
@@ -735,7 +735,7 @@ The plan is [`design/ZERO_SETUP.md`](design/ZERO_SETUP.md): an audit of every ma
 Its one acceptance test: two strangers, two wiped machines, no terminal and no address typed, a job training across both within ten minutes and a prompt answered by the pool.
 None of it is a condition of the dry run or the pilot.
 
-- [ ] **L. The coordinator in the box**: `dscp coordinator` from the binary's own `daemon/`, generated secrets, the dashboard served by the coordinator, `dscp service install`.
+- [x] **L. The coordinator in the box** (built 2026-10-01, not yet released): `dscp coordinator` from the binary's own `daemon/` on port 47615, secrets it makes itself, the dashboard's static export served from the same port, `dscp coordinator link` to sign the owner's browser in, `dscp service install --coordinator`, and the `dscp` name. Accepted by `tests/integration/test_coordinator.sh`: an empty home, one command, twenty checks, the page opened in headless Chromium. Left: a release that carries it, and the same test on a second, wiped machine.
 - [ ] **M. Join by link**: a link, QR or code instead of an address; the campus DNS record; a role the software proposes and the pool's owner confirms.
 - [ ] **N. Provisioning by itself**: no system Python, on first need with progress, `datasets` in the runtime, wheels through the mirror.
 - [ ] **O. Problems and repair**: one catalogue of problems with the same sentence in the terminal, the app and the web; a reachability self-test; firewall profiles; `doctor --fix`.

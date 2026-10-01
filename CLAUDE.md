@@ -38,6 +38,8 @@ and says which to read for which question. Not duplicated here so the two cannot
 - Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
 - Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py --db data/orchestrator.db`
+- Coordinator from the binary (D36): `dscp-worker coordinator` (port 47615; `link`, `secrets`, `backup`, `snapshot`), `service install --coordinator`;
+  E2E `./tests/integration/test_coordinator.sh`. The dashboard's static export it carries: `cd dashboard && DSCP_EXPORT=1 npx next build`.
 - Worker release + installer: `./scripts/ops/release.sh` (static; see `docs/reference/DEPLOYMENT.md`, *Building a release*,
   for the two-pass order that puts the desktop `.deb` under the same signature)
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
