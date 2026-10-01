@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Decentralized Shareable Compute Protocol - distributed LoRA fine-tuning on consumer GPUs"
 requires-python = ">=3.11"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 authors = [{ name = "ToniBirat7" }]
 
 dependencies = [

@@ -307,3 +307,19 @@ Each of these changes or extends a locked decision, so each is a decision for th
 5. **Whether inference (Sprint Q) comes before Windows (Sprint R).**
    Inference widens what the pool is for; Windows widens who can join it.
 6. **When the repository becomes public**, and under which licence the manifests are corrected to (the `LICENSE` file says Apache 2.0).
+
+### Answers proposed on 2026-10-01, awaiting the owner's confirmation
+
+A second session reviewed these and recommended the following.
+They are recorded here as proposals: D8 and D28 are amended in `DECISIONS.md` only when the owner says so.
+
+| # | Proposed answer |
+|---|---|
+| 1 | Yes: link-local neighbour discovery on wired interfaces, for first contact only |
+| 2 | Yes: mDNS as a rung that is never required |
+| 3 | Yes: `dscp`, with `dscp-worker` kept as an alias so existing units keep working |
+| 4 | Yes for a service; in the desktop app, align and then say so in a notification |
+| 5 | Inference (Q) before Windows and macOS (R) |
+| 6 | Apache 2.0; public after the pilot and Sprints L and M |
+
+The licence half of 6 needed no decision, since it only makes the manifests agree with the `LICENSE` file, and is done: `pyproject.toml` and both `Cargo.toml` files now say Apache-2.0.

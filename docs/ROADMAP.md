@@ -742,7 +742,7 @@ None of it is a condition of the dry run or the pilot.
 - [ ] **P. One version, live pages**: workers align to the pool's version; pages and app on `GET /events`; resumption stated as a fact.
 - [ ] **Q. Inference**: an OpenAI-compatible endpoint, warm placements, the pool's own adapters, a chat page.
 - [ ] **R. Windows and macOS** (O13).
-- [ ] **S. Public**: one licence in every manifest (`pyproject.toml` says MIT, `LICENSE` says Apache 2.0), CI back, `SECURITY.md`, a history check, the quickstart, the repository made public.
+- [ ] **S. Public**: one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md`, a history check, the quickstart, the repository made public.
 
 Six decisions it needs first are in its section 9, two of which amend D8 and D28.
 

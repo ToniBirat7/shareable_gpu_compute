@@ -52,18 +52,22 @@ for entry in "${POOL[@]}"; do
   if [ "$host" = "-" ]; then
     h=$(eval echo "$home")
     mkdir -p "$h/bin" "$h/repo/worker"
-    cp "$BIN" "$h/bin/dscp-worker"
+    cp "$BIN" "$h/bin/dscp-worker.new" && mv -f "$h/bin/dscp-worker.new" "$h/bin/dscp-worker"
     cp worker/trainer.py "$h/repo/worker/trainer.py"
     rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' daemon/ "$h/repo/daemon/"
+    mkdir -p "$h/repo/scripts/ops"
+    cp scripts/ops/orchestrator.py "$h/repo/scripts/ops/orchestrator.py"
   else
     h=$(ssh "$host" "eval echo $home")
     ssh "$host" "mkdir -p $h/bin $h/repo/worker"
-    scp -q "$BIN" "$host:$h/bin/dscp-worker"
-    ssh "$host" "chmod +x $h/bin/dscp-worker"
+    scp -q "$BIN" "$host:$h/bin/dscp-worker.new"
+    ssh "$host" "chmod +x $h/bin/dscp-worker.new && mv -f $h/bin/dscp-worker.new $h/bin/dscp-worker"
     rsync -az worker/trainer.py "$host:$h/repo/worker/trainer.py"
     rsync -az --delete --exclude '__pycache__' --exclude '*.pyc' daemon/ "$host:$h/repo/daemon/"
+    ssh "$host" "mkdir -p $h/repo/scripts/ops"
+    rsync -az scripts/ops/orchestrator.py "$host:$h/repo/scripts/ops/orchestrator.py"
   fi
-  echo "    binary + trainer + daemon"
+  echo "    binary + trainer + daemon + orchestrator"
 done
 echo
 echo "Deployed. Restart any running agent: they load the trainer per job, but"

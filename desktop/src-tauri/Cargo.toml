@@ -2,6 +2,7 @@
 name = "dscp-desktop"
 version = "0.2.2"
 edition = "2021"
+license = "Apache-2.0"
 description = "DSCP desktop: tray and window over the worker agent (D31)"
 
 [build-dependencies]
