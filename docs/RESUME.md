@@ -99,7 +99,7 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **Enable node-a's worker unit (`systemctl --user enable --now dscp-worker.service`), then **start the dry run once node-c's GPU is free.** Services, secrets, timers and the 1.7B weights are done (2026-09-30, late).
+1. **Enable node-a's worker unit** (`systemctl --user enable --now dscp-worker.service`), then **start the dry run once node-c's GPU is free.** Services, secrets, timers and the 1.7B weights are done (2026-09-30, late).
    node-c yields while `nepali-v6` trains; when it reports healthy, submit the job below with the operator token and keep the intervention log from the first minute.
    **The preconditions, for the record** ([`design/PILOT.md`](design/PILOT.md) *Before Monday*), then the two-machine dry run. Done 2026-09-29: 918217b deployed and node-c's tables rebuilt (`tables_rekeyed=["losses", "adapters", "resume"]` at startup, every row kept); the 1,000-step check passed (a two-group 135M pre-train on node-c's rebuilt database: shards flat at 4.1-5.2 GB from step 79 to the end, the result downloaded, 0 restarts, held-out 7.70 to 5.89); `backup_db.py` and `pilot_snapshot.py` written and run once on node-c. Done 2026-09-30, late (kept for how the pilot is set up):
    - **Both ends as systemd services**: `packaging/systemd/dscp-orchestrator.service` on node-c and `dscp-worker@.service` there; node-a as the user unit `dscp-worker.service` (`reference/DEPLOYMENT.md`). Installing units on node-c is the user's to do or to authorise; starting processes there has been refused to the agent.
