@@ -644,3 +644,54 @@ def test_a_quiet_machine_the_step_is_waiting_for_is_let_go_after_three_heartbeat
     answer = close_stalled_sync(q, job, step, at=3.0)
     assert answer is not None and answer["closed"], "the others should not wait out the deadline"
     assert q.sync_step(job) == step + 1
+
+
+# ───────────── the room empties a group at a time (the 2026-10-01 rehearsal) ─────────────
+
+
+def _leave_in_turn(d, q, job, reg, ids, leave):
+    """Each group goes, ten seconds after the one before, with a tick between."""
+    _no_spares(reg, ids, job)
+    groups = group_nodes(q, job)
+    order = sorted(groups)
+    d.tick(now=420.0)                             # everyone seen alive once
+    t = 430.0
+    for i, g in enumerate(order):
+        leave(g, groups[g])
+        beat(reg, [n for h in order[i + 1:] for n in groups[h]], t, start=t - 30.0)
+        d.tick(now=t)
+        t += 10.0
+    return order
+
+
+def test_a_room_that_leaves_one_group_at_a_time_still_sleeps(running):
+    """The rehearsal's first night after the stand-aside events: three machines
+    said goodbye ten seconds apart, each group was excused in turn, and the
+    last was excused as well, "healthy" being the two already gone. Nobody was
+    left to condemn and no pool to call empty, so the job sat until the stall
+    clock rejected it: `nothing left that can hold this job`, at five o'clock.
+    A stage of an excused group is spared condemnation; it is not in the room."""
+    d, q, job, reg, ids, _ = running
+
+    def goodbye(_group, nodes):
+        for n in nodes:
+            reg.drop(n)
+
+    order = _leave_in_turn(d, q, job, reg, ids, goodbye)
+    assert job.state is JobState.HIBERNATING, (job.state, job.reason)
+    assert job.restarts == 0
+    assert order[-1] not in job.excused_groups, "the last group out is the room, not a loss"
+
+
+def test_the_last_group_is_never_excused_in_favour_of_ones_already_gone(running):
+    """The same shape by the other door: every group's trainer dies in turn.
+    An excused group is not training, so it cannot be the healthy rest that
+    lets the last one be excused; that is the whole job, and the whole-job
+    path owns it."""
+    d, q, job, reg, ids, _ = running
+
+    def die(_group, nodes):
+        q.record_progress(job, sorted(nodes)[0], [{"event": "error", "error": "it died"}])
+
+    order = _leave_in_turn(d, q, job, reg, ids, die)
+    assert set(job.excused_groups) != set(order), "every group excused, nobody training"

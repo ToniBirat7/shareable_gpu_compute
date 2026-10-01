@@ -2767,14 +2767,20 @@ class JobQueue:
 
     @guarded
     def healthy_groups(self, job: Job, broken: set[str]) -> list[int]:
-        """Groups with no broken stage in them.
+        """Groups with no broken stage in them, and not already excused.
 
         A group is whole or it is nothing: it holds a contiguous pipeline, so
         one dead stage in the middle stops the group as surely as all of them.
+
+        An excused group is still in the plan until an outer close drops it,
+        and it is not training. Counted here, it let the last group standing
+        be excused on the strength of ones that had already gone, and a job
+        with nobody in it waited for the stall clock (the 2026-10-01
+        rehearsal).
         """
         out = []
         for group_id, nodes in self.groups(job).items():
-            if not set(nodes) & broken:
+            if group_id not in job.excused_groups and not set(nodes) & broken:
                 out.append(group_id)
         return out
 

@@ -819,9 +819,20 @@ class Dispatcher:
         minutes; getting it wrong in the other ends a run that had nothing wrong
         with it, at five o'clock, every day.
         """
-        participants = set(job.progress.stages)
+        # The room is whoever is still in the job. A stage of an excused group
+        # is spared condemnation, which is all `excused` means for it: its
+        # machine has already gone. Counted as present, it kept this from ever
+        # seeing the last machine leave, and a room that said goodbye one group
+        # at a time was rejected by the stall clock instead of put to sleep
+        # (the 2026-10-01 rehearsal).
+        written_off = {
+            n for n, sp in job.progress.stages.items()
+            if sp.group_id in job.excused_groups
+        }
+        participants = set(job.progress.stages) - written_off
         if not participants:
             return False
+        excused = excused - written_off
         # An outer step is the orchestrator being deliberately busy, and during
         # one every machine can look gone. The same guard the condemnation paths
         # already carry, for the same measured reason.
