@@ -192,9 +192,7 @@ fn show_secrets(home: &Path) -> Result<(), String> {
 /// browser keeps to itself: it is in no request, so in no access log.
 fn show_link(home: &Path) -> Result<(), String> {
     let s = secrets(home)?;
-    let port = std::fs::read_to_string(dir(home).join("port"))
-        .map(|p| p.trim().to_string())
-        .unwrap_or_else(|_| PORT.to_string());
+    let port = recorded_port(home);
     println!("Open one of these in the browser of whoever runs this pool.");
     println!("It lets that browser submit and cancel jobs; treat it like a password.\n");
     println!("  http://127.0.0.1:{port}/#operator={}   (this machine)", s.operator);
@@ -202,6 +200,48 @@ fn show_link(home: &Path) -> Result<(), String> {
         println!("  http://{}:{port}/#operator={}   ({}, {})", bracketed(&e.addr), s.operator, e.kind, e.iface);
     }
     Ok(())
+}
+
+/// The port the running coordinator said it was on, or ours.
+fn recorded_port(home: &Path) -> String {
+    std::fs::read_to_string(dir(home).join("port"))
+        .map(|p| p.trim().to_string())
+        .unwrap_or_else(|_| PORT.to_string())
+}
+
+/// `coordinator backup` and `coordinator snapshot`: what the timers run.
+///
+/// The scripts are carried and unpacked like the trainer, so their path
+/// changes with every version; a unit that named it would go stale at the
+/// first upgrade. The units name this binary, and it finds them.
+fn housekeeping(home: &Path, what: &str) -> Result<(), String> {
+    let src = super::repo_root();
+    let py = interpreter(home)?;
+    let mut cmd = Command::new(&py);
+    match what {
+        "backup" => {
+            cmd.arg(src.join("scripts/ops/backup_db.py"))
+                .arg(home.join("data/orchestrator.db"))
+                .arg(home.join("backups"))
+                .args(["--keep", "7"]);
+        }
+        _ => {
+            cmd.arg(src.join("scripts/ops/pilot_snapshot.py"))
+                .arg("--out")
+                .arg(home.join("snapshots"))
+                .arg("--orchestrator")
+                .arg(format!("http://127.0.0.1:{}", recorded_port(home)))
+                .arg("--data")
+                .arg(home.join("data"))
+                .env("DSCP_OPERATOR_TOKEN", secrets(home)?.operator);
+        }
+    }
+    let status = cmd.status().map_err(|e| format!("could not start {}: {e}", py.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("the {what} exited with {status}"))
+    }
 }
 
 /// An address as it is written in a URL: IPv6 in brackets.
@@ -259,6 +299,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("secrets") => return show_secrets(&home),
         Some("link") => return show_link(&home),
+        Some(what @ ("backup" | "snapshot")) => return housekeeping(&home, what),
         _ => {}
     }
     for d in ["data", "logs"] {

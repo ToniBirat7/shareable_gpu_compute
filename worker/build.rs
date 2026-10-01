@@ -17,7 +17,13 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
-    let mut files = vec![PathBuf::from("worker/trainer.py")];
+    let mut files = vec![
+        PathBuf::from("worker/trainer.py"),
+        // What a coordinator's timers run (`coordinator backup`, `snapshot`).
+        // Standard library only, so any interpreter on the machine runs them.
+        PathBuf::from("scripts/ops/backup_db.py"),
+        PathBuf::from("scripts/ops/pilot_snapshot.py"),
+    ];
     walk(&root, Path::new("daemon"), &mut files, true);
     // The dashboard's static export, when it has been built
     // (`DSCP_EXPORT=1 npx next build` in `dashboard/`): `dscp coordinator`

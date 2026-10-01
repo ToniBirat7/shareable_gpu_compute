@@ -174,6 +174,35 @@ else
   fi
 fi
 
+# ── what keeps it running, and what its timers run ───────────────────────────
+out=$(clean "$BIN" coordinator backup 2>&1)
+if ls "$WORK/home/backups"/orchestrator-*.db >/dev/null 2>&1; then
+  ok "\`coordinator backup\` copies the database while it is being served"
+else
+  bad "\`coordinator backup\` left no copy" "$out"
+fi
+if out=$(clean "$BIN" coordinator snapshot 2>&1); then
+  ok "\`coordinator snapshot\` reads the running orchestrator on its own port"
+else
+  bad "\`coordinator snapshot\` failed" "$out"
+fi
+out=$(XDG_CONFIG_HOME="$WORK/cfg" clean "$BIN" service install --coordinator --no-start 2>&1)
+units="$WORK/cfg/systemd/user"
+if [ "$(ls "$units" 2>/dev/null | wc -l)" = 5 ] \
+   && grep -q "ExecStart=\"$BIN\" coordinator$" "$units/dscp-coordinator.service" \
+   && grep -q "DSCP_HOME=$WORK/home" "$units/dscp-coordinator.service"; then
+  ok "\`service install --coordinator\` writes five units for this binary and this home"
+else
+  bad "the units were not written as expected" "$out"
+fi
+if command -v systemd-analyze >/dev/null 2>&1; then
+  if out=$(systemd-analyze --user verify "$units"/*.service "$units"/*.timer 2>&1); then
+    ok "and systemd accepts every one of them"
+  else
+    bad "systemd-analyze rejects the units" "$out"
+  fi
+fi
+
 # ── it stops when told ───────────────────────────────────────────────────────
 kill -TERM "$PID"
 gone=0

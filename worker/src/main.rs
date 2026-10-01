@@ -32,6 +32,7 @@ mod guard;
 mod identity;
 mod peer;
 mod release;
+mod service;
 mod status;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -2824,6 +2825,8 @@ fn main() {
         // word go to `daemon.coordinator`; `coordinator secrets` prints what a
         // joining machine needs.
         "coordinator" => coordinator::run(&std::env::args().skip(2).collect::<Vec<_>>()),
+        // Units that keep the coordinator, its backup and its snapshot running.
+        "service" => service::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         "pause" => set_paused(true),
         "resume" => set_paused(false),
         "status" => show_status(),
@@ -2832,7 +2835,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp-worker <doctor|identity|net|provision|run|agent|coordinator [secrets|link]|pause|resume|status|upgrade [version]>"
+                "usage: dscp-worker <doctor|identity|net|provision|run|agent|coordinator [secrets|link|backup|snapshot]|service <install|uninstall> --coordinator|pause|resume|status|upgrade [version]>"
             );
             std::process::exit(2);
         }
