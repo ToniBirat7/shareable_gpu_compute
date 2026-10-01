@@ -5,7 +5,8 @@ import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import {
-  V1, compact, fetcher, jobTone, nodeColor, type Job, type PlanStage,
+  OWNER_ONLY, V1, authHeaders, compact, download, fetcher, jobTone, nodeColor,
+  type Job, type PlanStage,
 } from "@/lib/orchestrator";
 
 const DTYPES = ["nf4", "int8", "bfloat16", "float16", "float32"];
@@ -108,7 +109,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
     try {
       const r = await fetch(`${V1}/jobs`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...authHeaders() },
         body: JSON.stringify({
           model_name: model.trim() || "unnamed",
           config: JSON.parse(cfg),
@@ -118,6 +119,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         }),
       });
       const body = await r.json();
+      if (r.status === 401) throw new Error(OWNER_ONLY);
       if (!r.ok) {
         // 409 is not a malformed request. The pool cannot honour it right now,
         // and the solver's own reason is the useful part of the answer.
@@ -521,20 +523,8 @@ function AdapterCard({ job }: { job: Job }) {
       {a.complete ? (
         <div className="space-y-3">
           <div className="flex flex-wrap gap-2">
-            <a
-              className="btn btn-primary focusable no-underline"
-              href={`${V1}/jobs/${job.job_id}/adapter`}
-              download={file}
-            >
-              {file}
-            </a>
-            <a
-              className="btn btn-ghost focusable no-underline"
-              href={`${V1}/jobs/${job.job_id}/adapter/config`}
-              download={config}
-            >
-              {config}
-            </a>
+            <SaveButton primary url={`${V1}/jobs/${job.job_id}/adapter`} name={file} />
+            <SaveButton url={`${V1}/jobs/${job.job_id}/adapter/config`} name={config} />
           </div>
           <Row label="Uploaded" value={`${compact(a.bytes)}B from ${a.uploaded.length} stages`} />
         </div>
@@ -575,7 +565,9 @@ function CancelJob({ job }: { job: Job }) {
     try {
       const r = await fetch(`${V1}/jobs/${job.job_id}?reason=cancelled+from+the+dashboard`, {
         method: "DELETE",
+        headers: authHeaders(),
       });
+      if (r.status === 401) throw new Error(OWNER_ONLY);
       if (!r.ok) throw new Error(String(r.status));
       await mutate(`${V1}/jobs`);
       await mutate(`${V1}/jobs/${job.job_id}`);
@@ -593,6 +585,32 @@ function CancelJob({ job }: { job: Job }) {
         {busy ? "stopping..." : "Cancel job"}
       </button>
     </div>
+  );
+}
+
+/** One file of a job's artefact. A button rather than a link: the artefact is
+ *  the owner's, and a link cannot carry their token. */
+function SaveButton({ url, name, primary }: { url: string; name: string; primary?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <span className="flex flex-col gap-1">
+      <button
+        type="button"
+        disabled={busy}
+        className={`btn ${primary ? "btn-primary" : "btn-ghost"} focusable`}
+        onClick={() => {
+          setBusy(true);
+          setErr(null);
+          download(url, name)
+            .catch((e) => setErr(e instanceof Error ? e.message : "failed"))
+            .finally(() => setBusy(false));
+        }}
+      >
+        {busy ? "saving..." : name}
+      </button>
+      {err && <span className="max-w-[40ch] text-[10.5px] text-[var(--crit)]">{err}</span>}
+    </span>
   );
 }
 

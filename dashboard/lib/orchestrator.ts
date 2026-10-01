@@ -23,11 +23,67 @@ export const BASE =
   (process.env.NEXT_PUBLIC_DSCP_SAME_ORIGIN === "1" ? "" : "/api/daemon");
 export const V1 = `${BASE}/api/v1`;
 
+// ── the pool owner's token ───────────────────────────────────────────────────
+//
+// Submitting, cancelling, the ledger and a job's artefact need the operator
+// token once the orchestrator has one (`reference/API.md`, *Authentication*).
+// The owner gets it into this browser with a link the coordinator prints
+// (`coordinator link`): the token rides in the fragment, which a browser never
+// sends to a server, so it reaches no access log and no proxy. It is kept in
+// this browser only and sent as a header this page sets itself, never a cookie.
+const OPERATOR_KEY = "dscp.operator";
+
+export function operatorToken(): string | null {
+  try {
+    return window.localStorage.getItem(OPERATOR_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Take `#operator=<token>` off the address bar and keep it. Returns whether
+ *  there was one. */
+export function adoptOperatorLink(): boolean {
+  const m = /^#operator=([0-9A-Za-z_-]{16,})$/.exec(window.location.hash);
+  if (!m) return false;
+  try {
+    window.localStorage.setItem(OPERATOR_KEY, m[1]);
+  } catch {
+    return false;
+  }
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  return true;
+}
+
+export function authHeaders(): Record<string, string> {
+  const token = typeof window === "undefined" ? null : operatorToken();
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+/** What to say when the orchestrator answers 401 to something only the pool's
+ *  owner may do. */
+export const OWNER_ONLY =
+  "Only the pool's owner can do this. On the coordinating machine run `dscp-worker coordinator link` and open the link it prints in this browser.";
+
 export const fetcher = (url: string) =>
-  fetch(url).then((r) => {
+  fetch(url, { headers: authHeaders() }).then((r) => {
     if (!r.ok) throw new Error(String(r.status));
     return r.json();
   });
+
+/** Save an operator-only file. A plain link cannot carry the token, so the
+ *  bytes are fetched with it and handed to the browser as a download. */
+export async function download(url: string, name: string): Promise<void> {
+  const r = await fetch(url, { headers: authHeaders() });
+  if (r.status === 401) throw new Error(OWNER_ONLY);
+  if (!r.ok) throw new Error(`the download answered ${r.status}`);
+  const href = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(href);
+}
 
 /** D13's continuous suspicion, not a boolean. Only `healthy` is dispatchable. */
 export type Health = "healthy" | "suspect" | "draining" | "yielded" | "migrating" | "unknown";

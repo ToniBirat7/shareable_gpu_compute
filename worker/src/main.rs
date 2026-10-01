@@ -2832,7 +2832,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp-worker <doctor|identity|net|provision|run|agent|coordinator [secrets]|pause|resume|status|upgrade [version]>"
+                "usage: dscp-worker <doctor|identity|net|provision|run|agent|coordinator [secrets|link]|pause|resume|status|upgrade [version]>"
             );
             std::process::exit(2);
         }

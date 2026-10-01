@@ -144,6 +144,36 @@ else
   fi
 fi
 
+# ── the owner's link, and the page in a real browser ─────────────────────────
+link=$(clean "$BIN" coordinator link 2>&1)
+if printf '%s' "$link" | grep -q "http://127.0.0.1:$PORT/#operator=$token"; then
+  ok "\`coordinator link\` names this port and carries the owner's token in the fragment"
+else
+  bad "\`coordinator link\` did not print the owner's link for port $PORT" "$link"
+fi
+BROWSER=$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)
+if grep -q "web page : not in this build" "$WORK/log" || [ -z "$BROWSER" ]; then
+  echo "  note  no page in this build, or no Chromium here; the page was not opened in a browser"
+else
+  shot() {  # the DOM after the page's scripts have run and its requests have answered
+    timeout 60 "$BROWSER" --headless --disable-gpu --no-first-run --user-data-dir="$WORK/profile" \
+      --virtual-time-budget=8000 --dump-dom "$1" 2>/dev/null
+  }
+  dom=$(shot "$URL/fleet/")
+  if printf '%s' "$dom" | grep -q "No workers have joined"; then
+    ok "in a browser, the page reads the pool from the port it was served on"
+  else
+    bad "the fleet page did not show the pool" "$(printf '%s' "$dom" | grep -o 'Cannot reach the orchestrator[^<]*' | head -1)"
+  fi
+  shot "$URL/#operator=$token" >/dev/null
+  # In its local storage, not merely in its history, which keeps the address.
+  if grep -raqs "$token" "$WORK/profile/Default/Local Storage"; then
+    ok "opening the owner's link leaves the token in that browser"
+  else
+    bad "the owner's link was opened and the browser kept nothing"
+  fi
+fi
+
 # ── it stops when told ───────────────────────────────────────────────────────
 kill -TERM "$PID"
 gone=0

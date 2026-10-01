@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, Space_Grotesk } from "next/font/google";
 import "./globals.css";
+import { OperatorLink } from "@/components/operator";
 import { Rail, RailStrip } from "@/components/rail";
 import { ThemeScript, ThemeToggle } from "@/components/theme";
 
@@ -45,6 +46,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <ThemeScript />
       </head>
       <body className="min-h-screen antialiased">
+        <OperatorLink />
         <a href="#main" className="skip">Skip to content</a>
         <div className="flex min-h-screen">
           <Rail />

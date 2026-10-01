@@ -185,6 +185,30 @@ fn show_secrets(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `coordinator link`: the owner's way into the web page.
+///
+/// The page cannot submit or cancel without the operator token, and a person
+/// should not have to copy one. The token rides in the fragment, which a
+/// browser keeps to itself: it is in no request, so in no access log.
+fn show_link(home: &Path) -> Result<(), String> {
+    let s = secrets(home)?;
+    let port = std::fs::read_to_string(dir(home).join("port"))
+        .map(|p| p.trim().to_string())
+        .unwrap_or_else(|_| PORT.to_string());
+    println!("Open one of these in the browser of whoever runs this pool.");
+    println!("It lets that browser submit and cancel jobs; treat it like a password.\n");
+    println!("  http://127.0.0.1:{port}/#operator={}   (this machine)", s.operator);
+    for e in super::netif::endpoints() {
+        println!("  http://{}:{port}/#operator={}   ({}, {})", bracketed(&e.addr), s.operator, e.kind, e.iface);
+    }
+    Ok(())
+}
+
+/// An address as it is written in a URL: IPv6 in brackets.
+fn bracketed(addr: &str) -> String {
+    if addr.contains(':') { format!("[{addr}]") } else { addr.to_string() }
+}
+
 /// The command that serves the orchestrator, ready to run.
 fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) -> Command {
     let mut cmd = Command::new(py);
@@ -232,8 +256,10 @@ fn port_of(extra: &[String]) -> String {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let home = super::home();
-    if args.first().map(String::as_str) == Some("secrets") {
-        return show_secrets(&home);
+    match args.first().map(String::as_str) {
+        Some("secrets") => return show_secrets(&home),
+        Some("link") => return show_link(&home),
+        _ => {}
     }
     for d in ["data", "logs"] {
         let p = home.join(d);
@@ -254,14 +280,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     println!("=== coordinator ===");
     println!("  home     : {}", home.display());
     println!("  secrets  : {} (see `coordinator secrets`)", dir(&home).join("secrets.json").display());
+    // For `coordinator link`, which has to name the port this one is on.
+    let _ = std::fs::write(dir(&home).join("port"), &port);
     if src.join("web/index.html").is_file() {
-        println!("  web page : http://127.0.0.1:{port}/ on this machine");
+        println!("  web page : http://127.0.0.1:{port}/ on this machine; `coordinator link` signs its owner in");
     } else {
         println!("  web page : not in this build (it was built without the dashboard's export)");
     }
     for e in super::netif::endpoints() {
-        let host = if e.addr.contains(':') { format!("[{}]", e.addr) } else { e.addr.clone() };
-        println!("  reachable: http://{host}:{port}  ({}, {})", e.kind, e.iface);
+        println!("  reachable: http://{}:{port}  ({}, {})", bracketed(&e.addr), e.kind, e.iface);
     }
     println!();
 
