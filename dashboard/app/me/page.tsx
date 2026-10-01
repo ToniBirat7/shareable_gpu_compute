@@ -149,7 +149,7 @@ export default function Me() {
             </div>
           }
         >
-          <Link href={`/me/devices/${device.device_id}`} className="block">
+          <Link href={`/me/device?id=${device.device_id}`} className="block">
             <DeviceCard device={device} now={now} />
           </Link>
         </Card>

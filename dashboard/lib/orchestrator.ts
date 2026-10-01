@@ -13,7 +13,14 @@
 //
 // The override stays for anyone who would rather talk to the orchestrator
 // directly, and is the only case that needs CORS.
-export const BASE = process.env.NEXT_PUBLIC_DAEMON_URL ?? "/api/daemon";
+//
+// The static export the coordinator serves from its own port (D36) is the
+// third case: the API is the same origin, so the base is empty. A flag rather
+// than an empty NEXT_PUBLIC_DAEMON_URL, because Next does not inline an empty
+// value and the page then fell back to a proxy path nothing answers.
+export const BASE =
+  process.env.NEXT_PUBLIC_DAEMON_URL ??
+  (process.env.NEXT_PUBLIC_DSCP_SAME_ORIGIN === "1" ? "" : "/api/daemon");
 export const V1 = `${BASE}/api/v1`;
 
 export const fetcher = (url: string) =>

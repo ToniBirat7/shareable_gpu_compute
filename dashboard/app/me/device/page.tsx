@@ -9,7 +9,8 @@
  */
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 
 import { Timeline, deviceState } from "@/components/devices";
@@ -17,9 +18,8 @@ import { Card, Chip, Empty, Page, Row } from "@/components/ui";
 import type { Device, DeviceSessions } from "@/lib/orchestrator";
 import { duration, fetcher, shortGpu, V1 } from "@/lib/orchestrator";
 
-export default function DeviceDetail() {
-  const params = useParams<{ id: string }>();
-  const id = params?.id;
+function DeviceDetail() {
+  const id = useSearchParams().get("id");
   const { data: device, error } = useSWR<Device>(
     id ? `${V1}/devices/${id}` : null, fetcher, { refreshInterval: 10_000 },
   );
@@ -113,7 +113,7 @@ export default function DeviceDetail() {
                       : s.jobs.map((j) => (
                           <Link
                             key={j.job_id + j.group_id}
-                            href={`/runs/${j.job_id}`}
+                            href={`/runs/view?job=${j.job_id}`}
                             className="mr-2 font-mono hover:text-[var(--signal)]"
                           >
                             {j.job_id.slice(0, 8)}
@@ -127,5 +127,14 @@ export default function DeviceDetail() {
         </Card>
       </div>
     </Page>
+  );
+}
+
+/** Named in the query string for the same reason a run is: see `runs/view`. */
+export default function DeviceDetailPage() {
+  return (
+    <Suspense>
+      <DeviceDetail />
+    </Suspense>
   );
 }

@@ -258,7 +258,7 @@ export function RunCard({
               them rather than find one h1 and nothing else. */}
           <h2>
             <Link
-              href={`/runs/${job.job_id}`}
+              href={`/runs/view?job=${job.job_id}`}
               className="focusable display block truncate text-[24px] text-[var(--ink)] hover:text-[var(--signal)]"
             >
               {job.model_name}

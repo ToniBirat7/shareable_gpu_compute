@@ -71,9 +71,12 @@ export default defineConfig({
     // is two sets of hooks, and the shared components would break.
     dedupe: ["react", "react-dom", "lucide-react"],
   },
-  // `lib/orchestrator.ts` reads one Next.js build-time variable; the desktop
-  // never calls the orchestrator from the page, so it is simply absent.
-  define: { "process.env.NEXT_PUBLIC_DAEMON_URL": "undefined" },
+  // `lib/orchestrator.ts` reads two Next.js build-time variables; the desktop
+  // never calls the orchestrator from the page, so they are simply absent.
+  define: {
+    "process.env.NEXT_PUBLIC_DAEMON_URL": "undefined",
+    "process.env.NEXT_PUBLIC_DSCP_SAME_ORIGIN": "undefined",
+  },
   clearScreen: false,
   server: { port: 1420, strictPort: true, fs: { allow: [__dirname, dashboard] } },
   build: { target: "es2022", outDir: "dist", chunkSizeWarningLimit: 400 },

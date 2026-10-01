@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowLeft } from "lucide-react";
 import { LossChart } from "@/components/charts";
@@ -16,8 +17,8 @@ import { V1, fetcher, type Attendance, type Fleet, type Job } from "@/lib/orches
  *  The operator console answers "is the plan sound and is the pool healthy".
  *  This answers three different questions: what is being trained, how far it
  *  has got, and who is carrying it right now. */
-export default function Run() {
-  const { jobId } = useParams<{ jobId: string }>();
+function Run() {
+  const jobId = useSearchParams().get("job") ?? "";
   const { data: job, error } = useSWR<Job>(`${V1}/jobs/${jobId}`, fetcher, {
     refreshInterval: 3000,
   });
@@ -160,5 +161,17 @@ export default function Run() {
         rather than in hours on a clock.
       </p>
     </Page>
+  );
+}
+
+/** The run is named in the query string (`/runs/view?job=...`), not the path:
+ *  the coordinator serves these pages as static files (D36), and a static
+ *  export cannot know a job id when it is built. `useSearchParams` needs the
+ *  boundary for the same reason. */
+export default function RunPage() {
+  return (
+    <Suspense>
+      <Run />
+    </Suspense>
   );
 }
