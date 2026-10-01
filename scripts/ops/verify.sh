@@ -65,6 +65,9 @@ fi
 # command is meant to be run often.
 stage "install.sh"      ./tests/integration/test_install.sh
 stage "upgrade"         ./tests/integration/test_upgrade.sh
+# A coordinator from the binary alone, in an empty home (D36). Uses the debug
+# build the cargo stage just made, and skips itself without one.
+stage "coordinator"     ./tests/integration/test_coordinator.sh
 
 # Pure text in, ratios out - no node, no browser, and fast enough that it runs
 # under --fast too. A token edited in the dark block and forgotten in the light

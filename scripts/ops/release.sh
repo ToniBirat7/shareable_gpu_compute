@@ -96,6 +96,21 @@ fi
 # before the fix and work after it.
 export RUSTFLAGS="-C target-feature=+crt-static"
 
+# The dashboard, as static files, before the binary: `worker/build.rs` packs
+# `dashboard/out` into it, and `dscp-worker coordinator` serves those pages
+# from the orchestrator's own port (D36). A release without them would be a
+# coordinator with no web page, which a debug build may be and a release may
+# not.
+echo "==> exporting the dashboard"
+command -v npm >/dev/null 2>&1 || { echo "npm is needed to build the pages a release carries" >&2; exit 1; }
+(
+  cd dashboard
+  [ -d node_modules ] || npm ci --no-audit --no-fund
+  rm -rf out
+  DSCP_EXPORT=1 npx next build >/dev/null
+) || { echo "the dashboard's static export failed; run 'DSCP_EXPORT=1 npx next build' in dashboard/ to see why" >&2; exit 1; }
+[ -f dashboard/out/index.html ] || { echo "the export wrote no dashboard/out/index.html" >&2; exit 1; }
+
 echo "==> building $TARGET (static)"
 (cd worker && cargo build --release --target "$TARGET")
 

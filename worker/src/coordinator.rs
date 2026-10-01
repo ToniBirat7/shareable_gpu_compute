@@ -1,0 +1,370 @@
+//! `coordinator`: this binary as the pool's coordinator (D36).
+//!
+//! Starting a pool used to need a checkout, `uv`, Node for the dashboard,
+//! hand-written units and two secrets somebody chose. The binary already
+//! carries `daemon/` (`embedded`), so the orchestrator is one more thing it can
+//! run: unpack the sources, find or build an interpreter that can serve them,
+//! make the secrets once, and hand over to `python -m daemon.coordinator`,
+//! which also serves the dashboard's static export from the same port.
+//!
+//! The orchestrator stays Python (D9). What moved is who launches it.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Where the coordinator listens unless told otherwise.
+///
+/// Inside 47599-47620, the one range every firewall instruction for this
+/// project already opens, so a pool needs no second rule. Not 8000: on both
+/// machines this project has been tested on, another project already had it.
+/// Clear of the data plane (47600 and up, one per pipeline boundary), the
+/// supervisor's own loopback socket (47610) and the peer sync (47620).
+pub const PORT: u16 = 47615;
+
+// Checked when this is compiled, since every operand is a constant.
+const _: () = {
+    assert!(PORT >= 47599 && PORT <= 47620, "outside the range firewalls are told to open");
+    assert!(PORT != super::IPC_PORT && PORT != super::PROBE_PORT);
+    // The peer sync's port (`daemon/scheduler/peer_sync.py`).
+    assert!(PORT != 47620);
+    // A group of P stages takes DATA_PORT..DATA_PORT+P-1; ten is past any plan (D6).
+    assert!(PORT >= super::DATA_PORT + 10);
+};
+
+/// What the orchestrator imports, and nothing from the torch index: a machine
+/// that only coordinates never downloads PyTorch. The versions are `uv.lock`'s,
+/// and a test holds them to it.
+const PINS: [&str; 6] = [
+    "fastapi==0.136.1",
+    "uvicorn==0.47.0",
+    "pydantic==2.13.4",
+    "pydantic-settings==2.14.1",
+    "numpy==2.4.4",
+    "cryptography==48.0.0",
+];
+
+const CAN_SERVE: &str = "import fastapi, uvicorn, pydantic_settings, numpy, cryptography";
+
+fn dir(home: &Path) -> PathBuf {
+    home.join("coordinator")
+}
+
+fn can_serve(py: &Path) -> bool {
+    py.exists()
+        && Command::new(py)
+            .args(["-c", CAN_SERVE])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+}
+
+/// An interpreter that can serve the orchestrator: the coordinator's own, the
+/// training runtime if it happens to have what is needed, or one built now.
+fn interpreter(home: &Path) -> Result<PathBuf, String> {
+    let own = dir(home).join("venv/bin/python3");
+    if can_serve(&own) {
+        return Ok(own);
+    }
+    let training = super::python_path();
+    if can_serve(&training) {
+        return Ok(training);
+    }
+    build(home)
+}
+
+/// Build the coordinator's interpreter beside its secrets, staged and renamed
+/// like the training runtime, so a download that breaks leaves nothing that
+/// looks finished.
+fn build(home: &Path) -> Result<PathBuf, String> {
+    let root = dir(home);
+    std::fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+    let staged = root.join(format!(".staging-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staged);
+
+    let base = super::base_interpreter().ok_or_else(|| {
+        "no python3 on this machine. The coordinator needs one (3.10 to 3.14) until \
+         the runtime carries its own; install it and start the coordinator again."
+            .to_string()
+    })?;
+    println!("  first start: building the coordinator's runtime (a few tens of MB, no PyTorch)");
+    let made = Command::new(&base)
+        .arg("-m")
+        .arg("venv")
+        .arg(&staged)
+        .status()
+        .map_err(|e| format!("cannot run `{} -m venv`: {e}", base.display()))?;
+    if !made.success() {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(format!(
+            "could not create a Python environment at {}.\n\
+             A venv needs symlinks, which NTFS and exFAT do not have: put DSCP_HOME on \
+             a native filesystem. On Debian and Ubuntu it also needs `python3-venv`.",
+            staged.display()
+        ));
+    }
+    let py = staged.join("bin/python3");
+    let tmp = home.join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+    if let Err(e) = super::pip_install(&py, &PINS, &tmp) {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(format!("installing the coordinator's packages failed: {e}"));
+    }
+    if !can_serve(&py) {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err("the coordinator's runtime was built and cannot import what it needs".into());
+    }
+    let venv = root.join("venv");
+    let _ = std::fs::remove_dir_all(&venv);
+    std::fs::rename(&staged, &venv).map_err(|e| format!("{}: {e}", venv.display()))?;
+    Ok(venv.join("bin/python3"))
+}
+
+/// What a worker has to present to join, and what an operator presents to
+/// submit and cancel.
+pub struct Secrets {
+    pub enrolment: String,
+    pub operator: String,
+}
+
+/// The pool's secrets, made on first use and never chosen by a person.
+///
+/// Mode 0600, written whole and renamed into place. Nothing prints them except
+/// `coordinator secrets`, which a person runs on purpose.
+pub fn secrets(home: &Path) -> Result<Secrets, String> {
+    let path = dir(home).join("secrets.json");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let v: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let get = |k: &str| v[k].as_str().filter(|s| s.len() >= 32).map(str::to_string);
+        return match (get("enrolment_secret"), get("operator_token")) {
+            (Some(enrolment), Some(operator)) => Ok(Secrets { enrolment, operator }),
+            _ => Err(format!(
+                "{} does not hold both secrets. Move it aside to have new ones made; \
+                 every worker then has to join again.",
+                path.display()
+            )),
+        };
+    }
+    let fresh = || -> Result<String, String> {
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes).map_err(|e| format!("no entropy: {e}"))?;
+        Ok(hex::encode(bytes))
+    };
+    let made = Secrets { enrolment: fresh()?, operator: fresh()? };
+    std::fs::create_dir_all(dir(home)).map_err(|e| format!("{}: {e}", dir(home).display()))?;
+    let body = serde_json::json!({
+        "enrolment_secret": made.enrolment,
+        "operator_token": made.operator,
+    });
+    let staged = path.with_extension(format!("json.{}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+        f.write_all(body.to_string().as_bytes()).map_err(|e| format!("{}: {e}", staged.display()))?;
+    }
+    std::fs::rename(&staged, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(made)
+}
+
+/// `coordinator secrets`: what to give a worker, printed because somebody asked.
+fn show_secrets(home: &Path) -> Result<(), String> {
+    let s = secrets(home)?;
+    println!("# For a machine joining this pool, with its coordinator's address:");
+    println!("DSCP_ENROLMENT_SECRET={}", s.enrolment);
+    println!("# For whoever submits and cancels jobs:");
+    println!("DSCP_OPERATOR_TOKEN={}", s.operator);
+    Ok(())
+}
+
+/// The command that serves the orchestrator, ready to run.
+fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) -> Command {
+    let mut cmd = Command::new(py);
+    cmd.args(["-m", "daemon.coordinator", "--host", "0.0.0.0"])
+        .arg("--port")
+        .arg(PORT.to_string())
+        .arg("--db")
+        .arg(home.join("data/orchestrator.db"))
+        .arg("--log-file")
+        .arg(home.join("logs/audit.jsonl"))
+        // After the defaults, so anything given on the command line wins.
+        .args(extra)
+        .env("PYTHONPATH", src)
+        .env("DSCP_HOME", home);
+    let web = src.join("web");
+    if web.join("index.html").is_file() {
+        cmd.env("DSCP_WEB_DIR", web);
+    }
+    // Somebody who set these on purpose (a unit file from before the binary
+    // made its own) keeps what they set.
+    if std::env::var_os("DSCP_ENROLMENT_SECRET").is_none() {
+        cmd.env("DSCP_ENROLMENT_SECRET", &s.enrolment);
+    }
+    if std::env::var_os("DSCP_OPERATOR_TOKEN").is_none() {
+        cmd.env("DSCP_OPERATOR_TOKEN", &s.operator);
+    }
+    cmd
+}
+
+/// The port the coordinator will listen on: the last `--port` given, or ours.
+fn port_of(extra: &[String]) -> String {
+    let mut port = PORT.to_string();
+    let mut it = extra.iter();
+    while let Some(a) = it.next() {
+        if let Some(v) = a.strip_prefix("--port=") {
+            port = v.to_string();
+        } else if a == "--port" {
+            if let Some(v) = it.next() {
+                port = v.clone();
+            }
+        }
+    }
+    port
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let home = super::home();
+    if args.first().map(String::as_str) == Some("secrets") {
+        return show_secrets(&home);
+    }
+    for d in ["data", "logs"] {
+        let p = home.join(d);
+        std::fs::create_dir_all(&p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+    }
+    let src = super::repo_root();
+    if !src.join("daemon/coordinator.py").is_file() {
+        return Err(format!(
+            "no coordinator in {}. DSCP_REPO names a tree from before the binary carried one; \
+             unset it.",
+            src.display()
+        ));
+    }
+    let py = interpreter(&home)?;
+    let s = secrets(&home)?;
+    let port = port_of(args);
+
+    println!("=== coordinator ===");
+    println!("  home     : {}", home.display());
+    println!("  secrets  : {} (see `coordinator secrets`)", dir(&home).join("secrets.json").display());
+    if src.join("web/index.html").is_file() {
+        println!("  web page : http://127.0.0.1:{port}/ on this machine");
+    } else {
+        println!("  web page : not in this build (it was built without the dashboard's export)");
+    }
+    for e in super::netif::endpoints() {
+        let host = if e.addr.contains(':') { format!("[{}]", e.addr) } else { e.addr.clone() };
+        println!("  reachable: http://{host}:{port}  ({}, {})", e.kind, e.iface);
+    }
+    println!();
+
+    let mut cmd = command(&home, &src, &py, &s, args);
+    #[cfg(unix)]
+    {
+        // Become the orchestrator, so a signal sent to this process (a unit
+        // stopping, Ctrl-C) reaches it with nothing in between to forward it.
+        use std::os::unix::process::CommandExt;
+        Err(format!("could not start {}: {}", py.display(), cmd.exec()))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = cmd.status().map_err(|e| format!("could not start {}: {e}", py.display()))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("the coordinator exited with {status}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dscp-coord-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn secrets_are_made_once_and_kept_private() {
+        let home = scratch("secrets");
+        let first = secrets(&home).unwrap();
+        assert_eq!(first.enrolment.len(), 32);
+        assert_ne!(first.enrolment, first.operator);
+        let again = secrets(&home).unwrap();
+        assert_eq!(first.enrolment, again.enrolment);
+        assert_eq!(first.operator, again.operator);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(home.join("coordinator/secrets.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "the secrets are readable by others");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_damaged_secrets_file_is_not_silently_replaced() {
+        // Replacing it would lock every enrolled worker out with no word said.
+        let home = scratch("damaged");
+        std::fs::create_dir_all(home.join("coordinator")).unwrap();
+        std::fs::write(home.join("coordinator/secrets.json"), "{\"enrolment_secret\": \"short\"}").unwrap();
+        assert!(secrets(&home).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_pins_are_the_lockfiles() {
+        // Two languages, one set of versions: the orchestrator is tested
+        // against `uv.lock`, so that is what a coordinator must install.
+        let lock = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../uv.lock"),
+        )
+        .expect("uv.lock");
+        for pin in PINS {
+            let (name, version) = pin.split_once("==").unwrap();
+            let entry = format!("name = \"{name}\"\nversion = \"{version}\"");
+            assert!(lock.contains(&entry), "{pin} is not what uv.lock holds");
+        }
+    }
+
+    #[test]
+    fn a_port_on_the_command_line_is_the_one_announced() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(port_of(&args(&[])), PORT.to_string());
+        assert_eq!(port_of(&args(&["--port", "8010"])), "8010");
+        assert_eq!(port_of(&args(&["--port=9000", "--host", "::"])), "9000");
+    }
+
+    #[test]
+    fn it_serves_the_carried_sources_with_the_pools_secrets() {
+        let home = scratch("command");
+        let src = home.join("src/x");
+        std::fs::create_dir_all(src.join("web")).unwrap();
+        std::fs::write(src.join("web/index.html"), "x").unwrap();
+        let s = Secrets { enrolment: "e".repeat(32), operator: "o".repeat(32) };
+        let cmd = command(&home, &src, Path::new("python3"), &s, &["--port".into(), "8010".into()]);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert_eq!(&args[..3], ["-m", "daemon.coordinator", "--host"]);
+        // The caller's port comes after ours, so argparse keeps theirs.
+        let ports: Vec<_> = args.iter().enumerate().filter(|(_, a)| *a == "--port").map(|(i, _)| args[i + 1].clone()).collect();
+        assert_eq!(ports, [PORT.to_string(), "8010".to_string()]);
+        let env: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().to_string(), v?.to_string_lossy().to_string())))
+            .collect();
+        assert_eq!(env["PYTHONPATH"], src.to_string_lossy());
+        assert_eq!(env["DSCP_WEB_DIR"], src.join("web").to_string_lossy());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

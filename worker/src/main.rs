@@ -14,6 +14,7 @@
 //!   dscp-worker provision   ensure the embedded runtime exists
 //!   dscp-worker run         provision, launch the trainer, run one step
 //!   dscp-worker agent       join an orchestrator: register, heartbeat, take work
+//!   dscp-worker coordinator be the pool's orchestrator, and serve its web page
 //!   dscp-worker upgrade     fetch and verify a newer signed release
 //!
 //! Paths default to the external HDD so the system disk stays free; override
@@ -25,6 +26,7 @@ mod netif;
 mod probe;
 
 mod client;
+mod coordinator;
 mod embedded;
 mod guard;
 mod identity;
@@ -2817,6 +2819,11 @@ fn main() {
         "provision" => provision(),
         "run" => run(),
         "agent" => agent(),
+        // This machine as the pool's coordinator (D36): the orchestrator and
+        // its web page, from what this binary carries. Arguments after the
+        // word go to `daemon.coordinator`; `coordinator secrets` prints what a
+        // joining machine needs.
+        "coordinator" => coordinator::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         "pause" => set_paused(true),
         "resume" => set_paused(false),
         "status" => show_status(),
@@ -2825,7 +2832,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp-worker <doctor|identity|net|provision|run|agent|pause|resume|status|upgrade [version]>"
+                "usage: dscp-worker <doctor|identity|net|provision|run|agent|coordinator [secrets]|pause|resume|status|upgrade [version]>"
             );
             std::process::exit(2);
         }

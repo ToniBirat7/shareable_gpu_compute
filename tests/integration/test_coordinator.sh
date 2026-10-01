@@ -77,10 +77,12 @@ if printf '%s' "$health" | python3 -c 'import json,sys; s=json.load(sys.stdin)["
 else
   bad "the orchestrator came up open" "$health"
 fi
-code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' "$URL/api/v1/jobs")
+# A cancel, because it has no body: a submit is validated before it is
+# authorised, so an empty one answers 422 whoever sent it.
+code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/jobs/no-such-job")
 case "$code" in
-  401|403) ok "a job submitted without the operator token is refused ($code)" ;;
-  *) bad "POST /jobs without a token answered $code" ;;
+  401|403) ok "an operator's request without the token is refused ($code)" ;;
+  *) bad "DELETE /jobs/... without a token answered $code" ;;
 esac
 shown=$(clean "$BIN" coordinator secrets 2>&1)
 token=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["operator_token"])' "$SECRETS")
@@ -120,12 +122,25 @@ else
     [ "$code" = 200 ] || bad "/$path/ answered $code"
   done
   [ "$FAIL" = 0 ] && ok "every page of the dashboard is there"
-  asset=$(printf '%s' "$page" | grep -o '/_next/static/[^"]*\.js' | head -1)
-  code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$URL$asset")
-  if [ -n "$asset" ] && [ "$code" = 200 ]; then
+  # Every script the page names is served, and none of them calls the proxy
+  # path of the server build: nothing answers `/api/daemon` here, and a page
+  # built that way loads perfectly and shows an empty pool for ever.
+  scripts=$(printf '%s' "$page" | grep -o '/_next/static/[^"]*\.js' | sort -u)
+  missing=""; proxied=""
+  for asset in $scripts; do
+    body=$(curl -s -m 5 -w '\n%{http_code}' "$URL$asset")
+    [ "$(printf '%s' "$body" | tail -1)" = 200 ] || missing="$missing $asset"
+    printf '%s' "$body" | grep -q 'api/daemon' && proxied="$proxied $asset"
+  done
+  if [ -n "$scripts" ] && [ -z "$missing" ]; then
     ok "and so are the scripts it loads"
   else
-    bad "a script the page names ($asset) answered $code"
+    bad "scripts the page names were not served:$missing"
+  fi
+  if [ -z "$proxied" ]; then
+    ok "the page calls the API on the port it was served from"
+  else
+    bad "the page was built to call /api/daemon, which nothing here answers:$proxied"
   fi
 fi
 
