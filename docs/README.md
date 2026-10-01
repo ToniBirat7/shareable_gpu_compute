@@ -3,7 +3,7 @@
 Start here. Every document in this project, what it answers, and the order it makes sense in.
 
 One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
-the other document is stale and should be fixed. Thirty-five decisions are locked there, each with
+the other document is stale and should be fixed. Thirty-six decisions are locked there, each with
 what it rejected and why.
 
 ## Read this first, depending on what you need
@@ -41,7 +41,7 @@ graph TD
     FEAS["research/FEASIBILITY<br/>what is physically possible"]
     PRIOR["research/PRIOR_ART<br/>what others solved"]
     RES["research/RESEARCH_FINDINGS<br/>engines, topology math"]
-    DEC["DECISIONS<br/>35 locked, the authority"]
+    DEC["DECISIONS<br/>36 locked, the authority"]
     ARCH["design/ARCHITECTURE<br/>the specification"]
     MODEL["design/MODEL_SUPPORT"]
     NET["design/NETWORKING"]
@@ -94,7 +94,7 @@ revision.** That is the point of running them before building.
 
 | Document | Answers |
 |---|---|
-| [`DECISIONS.md`](DECISIONS.md) | The 35 locked decisions, what each rejected, and which spike revised it |
+| [`DECISIONS.md`](DECISIONS.md) | The 36 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
 | [`design/PILOT.md`](design/PILOT.md) | The plan for v2.0's acceptance test: a week-long run, a two-machine dry run first, what is checked each day and what decides pass or fail |
 | [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware; plus Sprint J, wire + Wi-Fi, built and awaiting O11 on hardware |
@@ -111,7 +111,7 @@ revision.** That is the point of running them before building.
 | [`HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) | Wire + Wi-Fi (D28): every interface advertised, the cable dialled first with zero configuration, link probes, wired islands, the heavy path to the orchestrator, inference across stages, and what was verified |
 | [`PEER_SYNC.md`](design/PEER_SYNC.md) | Outer sync among the groups on a switch instead of through the orchestrator's one port: measured need, the plan and fallback, why the average is the same bytes, build order |
 | [`DESKTOP_APP.md`](design/DESKTOP_APP.md) | The desktop app (D31): tray and window over the worker, the files it shares with the agent, pausing, pairing with the web, measured cost, per-platform installers |
-| [`ZERO_SETUP.md`](design/ZERO_SETUP.md) | The plan for open-sourcing as a framework nobody has to configure: an audit of every manual step today, the coordinator in the binary, joining by link, self-provisioning, one problem catalogue, live pages, inference as a first-class use, and the build order (Sprints L-S). Proposal, with the decisions it needs listed |
+| [`ZERO_SETUP.md`](design/ZERO_SETUP.md) | The plan for open-sourcing as a framework nobody has to configure: an audit of every manual step today, the coordinator in the binary, joining by link, self-provisioning, one problem catalogue, live pages, inference as a first-class use, and the build order (Sprints L-S). Decided as D36 |
 | [`DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md) | Packaging, signing, one-click install, honest installer size |
 | [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |
 | [`ORCHESTRATOR.md`](design/ORCHESTRATOR.md) | Worker heartbeats, phi-accrual health, job admission and planning |

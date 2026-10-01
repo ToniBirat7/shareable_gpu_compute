@@ -1,8 +1,8 @@
 # Zero setup: from a framework that works to one anyone can install
 
-A plan, not a decision.
+The plan behind D36 (`../DECISIONS.md`), which the owner decided on 2026-10-01.
 Written 2026-10-01 from an audit of what a person has to do today, on each kind of machine, before a job runs.
-Where it would change a locked decision it says so, and section 9 lists what has to be decided before the affected part is built.
+Where it changes a locked decision it says so, and section 9 records what was decided.
 
 ## 1. The goal, and the one test for it
 
@@ -290,7 +290,7 @@ They test whether the system holds for a week, which is a different question fro
 | A cloud-hosted coordinator service | the point is that the institution, or the flat, owns its pool |
 | Reputation, payment, or anything adversarial | the trust model is people who can find each other in a corridor (REQUIREMENTS §2) |
 
-## 9. Decisions this needs before the affected part is built
+## 9. The decisions this needed
 
 Each of these changes or extends a locked decision, so each is a decision for the project's owner and not a task.
 
@@ -308,12 +308,11 @@ Each of these changes or extends a locked decision, so each is a decision for th
    Inference widens what the pool is for; Windows widens who can join it.
 6. **When the repository becomes public**, and under which licence the manifests are corrected to (the `LICENSE` file says Apache 2.0).
 
-### Answers proposed on 2026-10-01, awaiting the owner's confirmation
+### Answered 2026-10-01
 
-A second session reviewed these and recommended the following.
-They are recorded here as proposals: D8 and D28 are amended in `DECISIONS.md` only when the owner says so.
+The owner adopted all six as below; they are D36, and D8 and D28 carry dated amendments.
 
-| # | Proposed answer |
+| # | Answer |
 |---|---|
 | 1 | Yes: link-local neighbour discovery on wired interfaces, for first contact only |
 | 2 | Yes: mDNS as a rung that is never required |

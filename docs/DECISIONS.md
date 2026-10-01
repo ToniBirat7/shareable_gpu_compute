@@ -169,6 +169,10 @@ Self-hosting keeps the institution in control with no third-party dependency and
 
 **Rejected: mDNS and UDP-broadcast discovery** (exo's design). It is precisely the mechanism AP isolation blocks. Building it would be building the one thing guaranteed to fail on the target network.
 
+**Amended 2026-10-01 (D36).** The rejection stands for what it was about: discovery as the mechanism a pool depends on.
+mDNS is allowed as one optional rung of a new machine's first contact with a coordinator, tried after a join link and the campus DNS, never required, and never used for peer addresses.
+On a home or office network it makes a pool appear with nothing typed; under AP isolation it finds nothing and costs a second.
+
 ---
 
 ## D9. Orchestrator stays Python
@@ -909,6 +913,7 @@ Two laptops joined by a cable therefore sent every activation through the air be
 - **The orchestrator is found over the cable too.** With G > 1 the heavy traffic is a model per group per outer step, to the orchestrator and back. A worker that reaches the orchestrator through its own wired interface sends that traffic there, and falls back on the first transport error.
 
 **Rejected: multicast or broadcast discovery on the wire.** D8 rejected it on Wi-Fi because AP isolation blocks it. On a cable it would work, but the coordinator is already reachable and already knows everyone's addresses, so exchanging them there needs no extra firewall rule and no macOS Local Network prompt.
+**Amended 2026-10-01 (D36).** That reasoning assumes a coordinator the machine already knows. For first contact only, a machine may ask its link-local neighbours on a wired interface whether one of them is, or knows, a coordinator. Peer addresses still come from the coordinator and nowhere else.
 **Rejected: moving the data plane into the Rust supervisor.** D4 says Rust owns what faces the network, and the trainer's data plane is Python. Measured: the Python channel moves 1 GB/s over loopback, including safetensors, CRC-32 and copies - 9x gigabit and 3.5x 2.5 GbE. It is not the bottleneck below USB4, and moving it would mean handing sockets across a process boundary on three operating systems. Revisit if a USB4 or 10 GbE link measures it as the limit.
 **Rejected: interface names from the operator as the mechanism.** `DSCP_WIRED_IFACES` exists for what a heuristic cannot know - a veth in a test, a USB adapter labelled oddly - but zero configuration is the default, not the exception.
 
@@ -1153,6 +1158,35 @@ node-c ran at 2.86 after the first close and 3.15-3.7 after every later one (3.3
 What is left, about 15% each, is the sync's own transfer and polling, the same on both machines; `sync_codec: "int8"` (D34) is what shortens it.
 Held-out loss was inside the noise floor in both arms, although node-c trained on 2.9 times the tokens with rates on.
 **Revisit if** a pipeline group's slowest stage turns out to be a poor proxy for its per-update time, or the sync's fixed cost (not the gap between groups) is again most of the wait.
+
+---
+
+## D36. One program that needs no configuration: the coordinator ships in the binary, and a machine joins by a link
+
+**Decided 2026-10-01**, by the owner, from the audit and plan in `design/ZERO_SETUP.md`.
+The project is to be open sourced as a framework people on one premise install without typing an address, choosing a tier, opening a port by hand or installing Python.
+Its acceptance test is that document's section 1: two strangers, two wiped machines, no terminal, a job training across both within ten minutes and a prompt answered by the pool.
+
+**What is decided:**
+
+- **The coordinator is a subcommand of the one binary.** It runs the orchestrator from the `daemon/` the binary already carries, on the runtime it already provisions, and serves the dashboard as static files from the same port. The orchestrator stays Python (D9); what changes is who launches it and where its code comes from. Secrets are generated on first start, not chosen.
+- **The binary is `dscp`**, and `dscp-worker` stays as an alias so every existing unit and script keeps working.
+- **First contact is a ladder, and no rung is required**: a join link (also a QR code and a short code), what the machine already knows, a `_dscp._tcp` SRV record in the campus DNS, link-local neighbours on a cable, mDNS, and last a field to type into. This amends D8 and D28, each of which records the amendment.
+- **A machine never joins a pool because something on the network said it was one.** A link carries the pool's key fingerprint; on the rungs with no link a person confirms the pool's name and fingerprint on both screens.
+- **Tier is still an administrative fact (D16), proposed by the software and confirmed by a person.** The first machine is offered *Start a pool here*; later machines join as contributors, and the pool's owner approves an anchor.
+- **A worker aligns itself to the pool's version** before taking work, through the signed upgrade path, fetched from the coordinator. As a service it does so without asking; in the desktop app it does so and says so in a notification.
+- **Inference before Windows and macOS** (Sprint Q before R): an OpenAI-compatible endpoint and a chat page, on the serving path that already exists.
+- **Apache 2.0, in every manifest, and public after the pilot and Sprints L and M**: not while starting a pool still needs a clone, a toolchain and hand-written units.
+
+**Rejected:**
+
+- **A second installer for the coordinator.** Three things to install was the problem; the binary already carries the code.
+- **Rewriting the orchestrator in Rust so the binary is self-contained.** D9 stands, and the runtime is already on the machine.
+- **Serving the dashboard from Node at run time.** A second runtime and a second port on the one machine that has to stay up.
+- **Discovery as a requirement.** Every rung fails somewhere (AP isolation, no DNS record, no cable), which is why it is a ladder and why the link, which involves no discovery, is first.
+- **A prompt before every version alignment.** A machine that does not align cannot take work at all (`FrameTooLarge`), so the prompt would only be asking whether to be useful.
+
+**Revisit if:** the static export cannot carry a page the dashboard needs (a server-rendered route), or the coordinator profile of the runtime turns out to need the torch stack after all.
 
 ---
 
