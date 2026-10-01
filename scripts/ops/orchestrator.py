@@ -40,6 +40,7 @@ from daemon.api import auth  # noqa: E402
 from daemon.api.orchestrator import router  # noqa: E402
 from daemon.config import get_settings  # noqa: E402
 from daemon.utils.logging import configure  # noqa: E402
+from daemon.utils.memory import one_malloc_arena  # noqa: E402
 
 # Beside the ledger the inference daemon already keeps, and separate from it:
 # that one meters GPU-seconds for inference, which is precisely what D14 rejects
@@ -113,6 +114,7 @@ def main() -> int:
                    help="also write JSON lines here; the audit trail survives a restart")
     args = p.parse_args()
     configure(level=args.log_level, fmt=args.log_format, file=args.log_file)
+    one_malloc_arena()
     print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
     print(f"  jobs and credits: {args.db}", flush=True)
     app = create_app(args.db)
