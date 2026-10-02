@@ -630,6 +630,20 @@ At the pilot's 1.7B adapters that is tens of megabytes a time, for a week.
 Fixed: the orchestrator asks glibc for one arena before it starts a thread (`daemon/utils/memory.py`, called from `scripts/ops/orchestrator.py`), so no unit file or environment has to carry it.
 The rehearsal's check (within 1.25x of the first night) is what guards it.
 
+## A route answered 500 from every coordinator the binary started (2026-10-02)
+
+`GET /api/v1/endpoints` imports `psutil` inside the function, and the environment the binary builds for its coordinator (Sprint L, six pinned packages) did not have it.
+Nothing failed at start, and the route answered 500 on every call; the worker asks it at every registration, to look for a cable to the orchestrator, treats any failure as "no cable", and so would have sent every heavy transfer over Wi-Fi beside a working cable without a line in any log.
+Found while building the join link, which reads the machine's addresses the same way, and reproduced by removing the pin again: twenty checks passed and this one did not.
+
+Fixed: `psutil` is pinned with the rest (`worker/src/coordinator.rs`, held to `uv.lock` by the existing test) and is in the import the runtime is accepted by.
+Guarded by a check in `tests/integration/test_coordinator.sh` that asks every route taking no argument once, with the owner's token, and fails on any 5xx: a lazy import of a package the binary did not install is invisible until its route is called.
+
+## Tests that passed alone and failed together (2026-10-02)
+
+Two of the new join tests answered 429 in the full suite: the open routes' rate limiters are module state, and a test elsewhere that exhausts one on purpose left the next file a minute of refusals.
+`reset_state()` now clears them with everything else it rebuilds, and invitation codes have their own limiter, so a room typing codes does not use up the attempts of somebody pairing a browser.
+
 ## The pilot rehearsal's first morning failed the job (2026-09-30)
 
 Found the same evening, once laptops could join (below): `netns_pilot.py` ran a day of arrivals, a departure with a goodbye, a closed lid, and a night.

@@ -148,6 +148,20 @@ That is solved by a ladder, tried top to bottom, where every rung is optional an
 Whatever rung finds a coordinator, the machine trusts it only after checking the pool's key fingerprint against the link's, or, on rungs 3-5 where there is no link, after the person confirms the pool's name and a four-word fingerprint shown on both screens.
 A machine never joins a pool because something on the network said it was one.
 
+**Built 2026-10-02** (Sprint M, first part): rungs 1 and 2, and the typed half of rung 6.
+
+- **`dscp coordinator invite`** (and *Add a machine* on the Fleet page) makes a link and a code; **`dscp join <link>`** or `dscp join <code> --at <address>` is the whole of joining; `dscp agent` and `dscp service install` then need no environment.
+- **The link is `http://<address>:<port>/join#dscp1,p=...,o=...,a=...,t=...`**, not base64: it is one shell word with nothing to quote, it reads as what it is, and opened in a browser it is the coordinator's join page showing the two commands.
+- **An invitation, not the secret.** It expires (a day by default), carries the tier its issuer chose inside its MAC, and buys only enrolling a key. The joined machine keeps nothing secret: `pool.json` holds the pool's id, name and addresses, and its own key is its credential from then on.
+- **Three things the plan did not foresee.**
+  Registration had to accept a machine's own token, since a joined machine has no secret to re-register with after every job and after a coordinator restart; it now proves its key again when its token has been rotated away.
+  A name is a credential's scope, so an invitation cannot take one somebody holds: a second `lab-pc` becomes `lab-pc-2dcf`.
+  And the code is `GPU-XXXX-XXXX`, twice the pairing code, because this one carries authority.
+- **The fingerprint check is a proof, not a comparison**: whoever answers signs a nonce, and the key has to hash to the id in the link. Over plain HTTP that stops a stale address, a second coordinator and a typo, and does not stop somebody who can rewrite the traffic; it is not TLS, and the page says nothing that implies it is.
+- **Left for the second part**: the QR code (a joining machine is a computer, which reads a link or a code more easily than a picture; it earns its place when the desktop app has a camera path), the `dscp://` scheme and a join field in the desktop app, the DNS record, the cable and mDNS rungs with the four-word confirmation they need, and the role proposal of 4.3.
+
+`tests/integration/test_coordinator.sh` carries it from an empty home: the link printed, opened in a browser, joined unquoted, nothing secret left behind, a forged pool refused, a code and a taken name, an agent told nothing registering at the invitation's tier, and coming back by its key after the coordinator restarts.
+
 ### 4.3 Parent or child: the software proposes, a person confirms once
 
 Tier is an administrative fact (D16): a job is sized against Tier 1 alone, so a laptop that calls itself an anchor breaks the promise the scheduler makes.

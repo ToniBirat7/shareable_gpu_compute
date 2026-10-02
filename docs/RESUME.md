@@ -1,4 +1,4 @@
-# Where we stopped: 2026-10-01
+# Where we stopped: 2026-10-02
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -73,6 +73,16 @@ The dashboard is now also a static export (`DSCP_EXPORT=1 npx next build`), and 
 **Not released and not deployed**: the worker binary changed (new subcommands, the carried pages), so the next release is 0.11.0, and its `.deb` has not been rebuilt with the `dscp` shim (`tauri.conf.json`, untested until that build).
 node-c runs the 2026-10-01 fixes from earlier in the day and does not need this to start the dry run.
 
+**2026-10-02: Sprint M, first part: a machine joins from a link.**
+The dry run was still blocked (node-c yielding to `nepali-v6`), and node-a's card was in use by the owner's speech server, so nothing that needs a GPU was run: no rehearsal, and no release, since a release is checked by training with it.
+Built instead, and all of it without a GPU: `dscp coordinator invite` (and *Add a machine* on the Fleet page) makes a link and a `GPU-XXXX-XXXX` code; `dscp join <link>` has the coordinator prove the pool's key, enrols this machine's key, and writes `pool.json` with nothing secret in it; `dscp agent` and the new `dscp service install` then need no environment at all.
+An invitation expires, fixes the tier, and cannot take a name another machine holds; a joined machine registers with its own key, and comes back by it after the coordinator restarts.
+The link opened in a browser is the coordinator's join page with the two commands on it.
+`tests/integration/test_coordinator.sh` grew from 20 to 35 checks and covers all of that from two empty homes.
+**It found a Sprint L defect**: `/api/v1/endpoints` answered 500 from every coordinator the binary started, for want of `psutil` in the environment it builds (`reference/INCIDENTS.md`); fixed, and every argument-free route is now asked once by the test.
+`design/ZERO_SETUP.md` 4.2 says what was built, what the plan did not foresee, and what is left for the second part.
+The shared secret and `DSCP_ORCHESTRATOR` work exactly as before, so node-a and node-c need nothing changed for the dry run.
+
 **State at close of 2026-10-01**: everything committed and pushed; nothing of ours running on node-a; its `dscp-worker.service` is stopped and disabled until the dry run. node-c's orchestrator is up and its worker still yields to `nepali-v6`.
 
 **State at close of 2026-09-30, late**: the pilot's preconditions are done, by the user's session (not re-checked by the agent, whose read of node-c was refused).
@@ -109,8 +119,8 @@ O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97%
 
 The plan for the next session:
 
-1. **Enable node-a's worker unit** (`systemctl --user enable --now dscp-worker.service`), then **start the dry run once node-c's GPU is free.** Services, secrets, timers and the 1.7B weights are done (2026-09-30, late).
-   node-c yields while `nepali-v6` trains; when it reports healthy, submit the job below with the operator token and keep the intervention log from the first minute.
+1. **Enable node-a's worker unit** (`systemctl --user enable --now dscp-worker.service`), then **start the dry run.** node-c's worker reported healthy again on 2026-10-02 (evening), so nothing blocks it on that side. Services, secrets, timers and the 1.7B weights are done (2026-09-30, late).
+   Submit the job below with the operator token and keep the intervention log from the first minute. node-a's guard stands aside while anything else holds its card (the owner's speech server did all of 2026-10-02), and the job then runs on node-c alone.
    **The preconditions, for the record** ([`design/PILOT.md`](design/PILOT.md) *Before Monday*), then the two-machine dry run. Done 2026-09-29: 918217b deployed and node-c's tables rebuilt (`tables_rekeyed=["losses", "adapters", "resume"]` at startup, every row kept); the 1,000-step check passed (a two-group 135M pre-train on node-c's rebuilt database: shards flat at 4.1-5.2 GB from step 79 to the end, the result downloaded, 0 restarts, held-out 7.70 to 5.89); `backup_db.py` and `pilot_snapshot.py` written and run once on node-c. Done 2026-09-30, late (kept for how the pilot is set up):
    - **Both ends as systemd services**: `packaging/systemd/dscp-orchestrator.service` on node-c and `dscp-worker@.service` there; node-a as the user unit `dscp-worker.service` (`reference/DEPLOYMENT.md`). Installing units on node-c is the user's to do or to authorise; starting processes there has been refused to the agent.
    - **Authentication on**: `DSCP_ENROLMENT_SECRET` and `DSCP_OPERATOR_TOKEN` in the orchestrator's unit, the secret given to both workers.
@@ -118,9 +128,9 @@ The plan for the next session:
    - **node-c's disk**: 14 GB free on 2026-09-30, down from 30 GB the night before, and none of it DSCP's (`~/.dscp` is 17 GB, unchanged). The pilot needs the 1.7B weights (3.4 GB) there; Qwen3-4B (7.6 GB in `~/.dscp/models`) is unused by the pilot and the first thing to remove if space is short, the user's call.
    - **The job**: SmolLM2-1.7B at nf4, LoRA all-linear r=16. The planner puts it on node-a alone (1.83 GB at seq 1024, 2026-09-30); the weights (3.4 GB) are on neither machine and need fetching to both. `steps` set from Monday's measured rate.
    - Then **Monday to Friday**, with the intervention log kept from the first minute.
-2. **Release 0.11.0 with Sprint L in it** (worker 0.11.0, desktop 0.3.0): `release.sh` now exports the dashboard first; rebuild the `.deb` and check `/usr/bin/dscp` is in it; then run `test_coordinator.sh` against the release binary (`DSCP_WORKER_BIN=dist/...`).
-3. **Sprint M, join by link** ([`design/ZERO_SETUP.md`](design/ZERO_SETUP.md) 4.2, 4.3): the join link, QR and code; `dscp join <link>` storing the pool in `$DSCP_HOME` so the agent needs no environment; the fingerprint check; then the DNS, cable and mDNS rungs. The worker half of `service install` waits on this, since a worker unit needs somewhere to read its pool from.
-   Also still open from L: rehearse with the binary's coordinator (`netns_pilot.py` starts the checkout's), and `SECURITY.md` and CI from Sprint S, which need no decision.
+2. **Release 0.11.0 with Sprints L and M's first part in it** (worker 0.11.0, desktop 0.3.0), when node-a's card is free: a release is checked by training with it. `release.sh` exports the dashboard first; rebuild the `.deb` and check `/usr/bin/dscp` is in it; then run `test_coordinator.sh` against the release binary (`DSCP_WORKER_BIN=dist/...`). With the same free card, rehearse once with the binary's coordinator (`netns_pilot.py` starts the checkout's).
+3. **Sprint M, second part** ([`design/ZERO_SETUP.md`](design/ZERO_SETUP.md) 4.2, 4.3): the `dscp://` scheme and a join field in the desktop app (it still passes `DSCP_ORCHESTRATOR` from its settings), the `_dscp._tcp` record (`hickory-resolver` is already a dependency), the cable and mDNS rungs with the four-word confirmation they need, the role proposal, and refusing a device for good (eviction does not keep a joined machine out).
+   Also open, and needing no decision: `SECURITY.md` and CI from Sprint S. node-c can move to invitations whenever its owner chooses: `--pool-key` defaults to beside the database, so its orchestrator makes a pool key at its next restart, and the shared secret keeps working.
 4. **The wire, once a switch and three machines exist** (O11 step 3, `design/PEER_SYNC.md` build step 5): the same job with `sync_path` `hub` and `auto` across real ports, then `auto` as the default. Until then `netns_switch.py --train` (about 2 minutes) and `--drill` (about 14) re-check it on node-a. (A group lost after the others finished used to cost a restart; fixed.)
 5. **O5 is closed but for a driver version update** (2026-09-29: same digests on both machines after reboots, a kernel and module change, and with no network interface at all). Nothing to schedule: after the next `nvidia-utils` upgrade on node-a, run `dscp-worker identity` and compare with `5a64f9c06c1ed1a961f7e0e752178a8c`.
 6. **A 14B split, only after asking**: it needs about 23 GB on node-c, and the 7B shards are gone. How the 7B ran, which is how any split on these two machines runs:

@@ -26,6 +26,10 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /jobs/{id}/credits`, `GET /credits`, `GET /credits/{node}` | D14 settlement, **in FLOPs** |
 | `POST/GET /jobs/{id}/adapter`, `/adapter/config`, `/resume` | the artefact, and the checkpoint |
 | `POST /datasets`, `GET /datasets`, `GET /datasets/{id}` | the corpus a job trains on |
+| `GET /pool`, `POST /pool/prove` | which pool this is, and a signature over a caller's nonce that shows it holds the pool's key (D36) |
+| `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
+| `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
+| `POST /devices/{id}/tier` | the owner makes a machine an anchor, or stops it being one |
 | `GET /health`, `GET /metrics`, `/metrics/prometheus` | 503 when wedged; training counters |
 | `GET /dispatcher`, `POST /dispatcher/tick` | the watching loop |
 
@@ -572,7 +576,8 @@ Three roles, because there are three kinds of caller:
 
 | | credential | may |
 |---|---|---|
-| enrolment | the shared secret | `POST /workers/register`, and **nothing else** |
+| enrolment | the shared secret | `POST /workers/register` and `POST /devices/enrol`, and **nothing else** |
+| an invited machine | an invitation, until it expires | `POST /devices/enrol` only, at the invitation's tier (below) |
 | a worker | the token that register returns | heartbeat, its own assignment, its own progress and adapter, fetch a corpus or a checkpoint |
 | an operator | the operator token | submit, cancel, evict, download the artefact, upload a corpus, tick |
 
@@ -586,6 +591,35 @@ credentials is state to keep, restore and expire. The signing salt is random per
 orchestrator restart rotates every credential - which sounds harsh and is not, because workers
 already re-register when told they are unknown. `DELETE /workers/{id}` revokes immediately by
 bumping that node's epoch.
+
+### Joining by invitation (D36)
+
+The shared secret is the wrong thing to hand a room of students: it never expires, it is the same for a lab server and a laptop, and the machine that holds it declares its own tier.
+An **invitation** is what a person is handed instead.
+
+| | |
+|---|---|
+| `POST /invites` `{tier, ttl_s}` | operator. Returns `link`, `code`, `expires_at`. A day by default, a week at most |
+| `POST /invites/claim` `{code}` | open, ten tries a minute per address. Returns the `link` the code stands for |
+| `GET /pool` | open. `pool_id`, `name`, `public_key`, `secured` |
+| `POST /pool/prove` `{nonce}` | open, rate limited. A signature over `DSCP-POOL-V1:<nonce>`; the nonce must be 16 to 128 hex characters |
+
+The link is `http://<address>:<port>/join#dscp1,p=<pool id>,o=<port>,a=<address>+<address>,t=<invitation>`.
+It is one shell word (nothing in it needs quoting), it opens in a browser as the coordinator's own join page, and its fragment never reaches a server.
+`pool_id` is `blake2b(public_key)`, the derivation a device uses, so a joining machine checks whoever answers against the id in its link before it presents anything.
+
+An invitation is an HMAC over its expiry and its tier, keyed from the pool's key, so it survives a coordinator restart and cannot be edited from a contributor's into an anchor's.
+It buys exactly one thing, **`POST /devices/enrol`**, and less there than the secret does:
+
+- the device's tier is the invitation's, whatever the request says;
+- the name has to be free: one already held by another device, or by a machine registered with the secret, answers **409**, because the token returned is bound to that name and registration under a name sets the address its peers dial.
+
+Presented at `POST /workers/register` an invitation is refused.
+A machine that joined this way registers with the token its key bought (from `enrol`, or from `/devices/resume` after a restart rotated it), and its tier is then read from its device record, not from the request.
+`POST /devices/{id}/tier` changes that record and revokes the machine's token, so the change holds from its next heartbeat.
+
+What the proof is worth: it runs over plain HTTP, so it stops a stale address, a second coordinator on the same network and a typo, and somebody able to rewrite traffic between the two machines can relay it.
+The secret still works exactly as it did, for a lab fleet imaged with it in a unit file.
 
 ### The data plane
 
@@ -614,6 +648,8 @@ observe the network can read it. No rate limiting or quota on `/api/v1`, so an e
 still monopolise the pool - the last row of the issue's table, and the one this does not close.
 Enrolment is a single shared secret, so a worker that leaves with it can rejoin until it is
 rotated.
+The same holds for a machine that joined by invitation: `DELETE /workers/{id}` revokes its token, and its key buys another at `/devices/resume`, so eviction removes it from a plan and does not keep it out.
+Refusing a device for good is not built.
 
 ## Wire + Wi-Fi (D28)
 

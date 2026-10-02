@@ -241,8 +241,24 @@ version agree closely enough is exactly what
 dscp coordinator                      # the orchestrator and its web page, on port 47615
 dscp coordinator link                 # a link that signs your browser in as the pool's owner
 dscp service install --coordinator    # keep it running: the coordinator, a nightly backup, an hourly snapshot
-dscp coordinator secrets              # what a joining machine needs, until joining is a link (Sprint M)
+dscp coordinator invite               # a link and a code that let a machine join; --anchor, --hours N
 ```
+
+And on a machine that contributes to it:
+
+```
+dscp join <link>                      # or: dscp join GPU-XXXX-XXXX --at <the coordinator's address>
+dscp agent                            # start now
+dscp service install                  # or start at every login
+```
+
+`join` tries every address in the link, has whichever answers prove it holds the pool's key, enrols this machine's own key, and writes `$DSCP_HOME/pool.json`: the pool's id and name, its addresses, this machine's name and tier.
+Nothing secret is in that file or anywhere else on the machine; the invitation is used once and not kept.
+`agent` then needs no environment: it reads `pool.json`, checks the pool's key again at whichever address answers, and registers with its own key.
+`DSCP_ORCHESTRATOR`, `DSCP_NODE_ID` and `DSCP_TIER` still win when they are set, which is how an imaged lab fleet is told, and `dscp coordinator secrets` still prints the shared secret for that case.
+A name already taken in the pool gets four characters of the machine's key appended, and `--name` chooses another.
+The worker's unit is a user unit with one line of environment (`DSCP_HOME`); it lingers only on an anchor, because a laptop's worker should stop when its owner logs out.
+It refuses to replace a `dscp-worker.service` that somebody set up by hand.
 
 No checkout, no `uv`, no Node.
 The binary carries `daemon/` and the dashboard's static export, and on first start builds a small Python environment for the orchestrator (no PyTorch) in `$DSCP_HOME/coordinator/venv`; a machine whose training runtime already has what is needed uses that.
