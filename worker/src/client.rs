@@ -40,6 +40,32 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// Long enough to ride out the multi-second Wi-Fi spikes Spike 1 measured,
 /// short enough that a wedged orchestrator does not stall the loop.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+/// A whole corpus over the slowest link measured (6 MB/s of Wi-Fi) at the
+/// largest size the pool carries, with room.
+const CORPUS_TIMEOUT: Duration = Duration::from_secs(1800);
+/// The orchestrator's `MAX_DATASET_BYTES`. Checked here too, so a corpus it
+/// would refuse is not sent to find that out.
+const MAX_SHARED_CORPUS: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Tries that kept no new byte before a corpus transfer is given up.
+const CORPUS_STALLS: u32 = 3;
+const CORPUS_RETRY: Duration = Duration::from_secs(2);
+
+/// Why a corpus transfer stopped: `Cut` is worth asking again, `Refused` is not.
+enum Failed {
+    Cut(String),
+    Refused(String),
+}
+
+/// What the pool answered about a corpus this machine wants.
+pub enum Shared {
+    /// It was there, and is now on disk: this many bytes.
+    Got(u64),
+    /// Nobody has it and this machine is the one to build it.
+    Build,
+    /// Another machine is building it. Ask again.
+    Wait,
+}
 
 #[derive(Serialize)]
 struct RegisterBody<'a> {
@@ -1540,6 +1566,181 @@ impl Client {
         Ok(blob.len() as u64)
     }
 
+    /// Ask the pool for a built corpus, and take it if there is one.
+    ///
+    /// Streamed to a file beside `into` and renamed, never held in memory: a
+    /// corpus is as large as the dataset, and the trainer that is watching for
+    /// `into` must not see half of one. The digest is checked before the
+    /// rename, so a transfer cut short is no file rather than a short corpus.
+    ///
+    /// A transfer that is cut keeps what arrived and asks for the rest, as a
+    /// model download does (`daemon/models/fetch.py`): on Wi-Fi a gigabyte is
+    /// minutes, and a lid closing in the last of them should cost seconds.
+    pub fn fetch_corpus(&self, name: &str, into: &std::path::Path) -> Result<Shared, String> {
+        let temp = into.with_extension("part");
+        let held = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let mut stalled = 0;
+        loop {
+            let before = held(&temp);
+            let cut = match self.fetch_corpus_once(name, into, &temp) {
+                Ok(shared) => return Ok(shared),
+                Err(Failed::Refused(e)) => return Err(e),
+                Err(Failed::Cut(e)) => e,
+            };
+            let now = held(&temp);
+            // Nothing kept is nothing to resume: the caller builds instead.
+            if now == 0 {
+                return Err(cut);
+            }
+            stalled = if now > before { 0 } else { stalled + 1 };
+            if stalled >= CORPUS_STALLS {
+                return Err(format!("{cut}; gave up with {now} bytes kept for the next try"));
+            }
+            warn!("  corpus transfer cut at {now} bytes ({cut}); asking for the rest");
+            thread::sleep(CORPUS_RETRY);
+        }
+    }
+
+    fn fetch_corpus_once(
+        &self,
+        name: &str,
+        into: &std::path::Path,
+        temp: &std::path::Path,
+    ) -> Result<Shared, Failed> {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+
+        let have = std::fs::metadata(temp).map(|m| m.len()).unwrap_or(0);
+        let mut resp = self
+            .heavy(|http, api| {
+                let req = http
+                    .get(format!("{api}/corpora/{name}"))
+                    .query(&[("node_id", self.node_id.as_str())])
+                    .timeout(CORPUS_TIMEOUT);
+                Ok(if have > 0 { req.header("range", format!("bytes={have}-")) } else { req })
+            })
+            .map_err(|e| Failed::Cut(format!("corpus fetch failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::ACCEPTED {
+            // The pool no longer has what a kept part came from.
+            let _ = std::fs::remove_file(temp);
+            let v: serde_json::Value = resp
+                .json()
+                .map_err(|e| Failed::Refused(format!("corpus reply was not JSON: {e}")))?;
+            return Ok(if v["state"] == "wait" { Shared::Wait } else { Shared::Build });
+        }
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            // The part is longer than the file: not a resume point.
+            let _ = std::fs::remove_file(temp);
+            return self.fetch_corpus_once(name, into, temp);
+        }
+        if !status.is_success() {
+            return Err(Failed::Refused(format!("corpus fetch rejected with {status}")));
+        }
+        let want = resp
+            .headers()
+            .get("x-dscp-sha256")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        if let Some(dir) = into.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| Failed::Refused(format!("cannot create {dir:?}: {e}")))?;
+        }
+        let disk = |e: std::io::Error| Failed::Refused(format!("cannot write {temp:?}: {e}"));
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut total = 0u64;
+        // 206 continues the part; a 200 is the whole file, whatever was asked.
+        let mut file = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            let mut kept = std::fs::File::open(temp).map_err(disk)?;
+            loop {
+                let n = kept.read(&mut buf).map_err(disk)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buf[..n]);
+                total += n as u64;
+            }
+            std::fs::OpenOptions::new().append(true).open(temp).map_err(disk)?
+        } else {
+            std::fs::File::create(temp).map_err(disk)?
+        };
+        loop {
+            let n = match resp.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = file.sync_all();
+                    return Err(Failed::Cut(format!("corpus body failed: {e}")));
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            file.write_all(&buf[..n]).map_err(disk)?;
+            total += n as u64;
+        }
+        file.sync_all().map_err(disk)?;
+        if hex::encode(hash.finalize()) != want {
+            // Removed, or the next try would resume from bytes known to be wrong.
+            let _ = std::fs::remove_file(temp);
+            return Err(Failed::Refused(format!(
+                "the corpus arrived damaged ({total} bytes, digest does not match)"
+            )));
+        }
+        std::fs::rename(temp, into)
+            .map_err(|e| Failed::Refused(format!("cannot place {into:?}: {e}")))?;
+        Ok(Shared::Got(total))
+    }
+
+    /// Give the pool a corpus this machine holds, unless it already has it.
+    ///
+    /// `Ok(None)` when the pool had it. Asked first because the alternative is
+    /// sending the whole file to be told it was not needed.
+    pub fn share_corpus(&self, name: &str, path: &std::path::Path) -> Result<Option<u64>, String> {
+        let bytes = std::fs::metadata(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+            .len();
+        if bytes > MAX_SHARED_CORPUS {
+            return Err(format!(
+                "{bytes} bytes is over the {MAX_SHARED_CORPUS} the pool carries; \
+                 every machine that reads this dataset builds its own"
+            ));
+        }
+        let probe = self
+            .authed(self.http.get(self.url(&format!("/corpora/{name}"))))
+            .query(&[("node_id", self.node_id.as_str()), ("probe", "true")])
+            .send()
+            .map_err(|e| format!("corpus probe failed: {e}"))?;
+        if probe.status() == reqwest::StatusCode::OK {
+            return Ok(None);
+        }
+        if probe.status() != reqwest::StatusCode::ACCEPTED {
+            return Err(format!("corpus probe rejected with {}", probe.status()));
+        }
+        let resp = self
+            .heavy(|http, api| {
+                let file = std::fs::File::open(path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                Ok(http
+                    .put(format!("{api}/corpora/{name}"))
+                    .query(&[("node_id", self.node_id.as_str())])
+                    .header("content-type", "application/octet-stream")
+                    .timeout(CORPUS_TIMEOUT)
+                    .body(file))
+            })
+            .map_err(|e| format!("corpus upload failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "corpus upload rejected with {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            ));
+        }
+        Ok(Some(bytes))
+    }
+
     /// Heartbeat forever on a background thread.
     ///
     /// A failed beat is logged and retried rather than fatal: D13 treats a gap
@@ -1718,5 +1919,214 @@ mod pool_tests {
             POOL_IDLE_TIMEOUT.as_secs(),
             keepalive,
         );
+    }
+}
+
+#[cfg(test)]
+mod corpus_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+
+    const NAME: &str = "0123456789abcdef0123456789abcdef.bin";
+
+    /// An orchestrator that answers each request with the next canned reply,
+    /// and hands back what it was sent: request line and body, per request.
+    fn orchestrator(
+        replies: Vec<Vec<u8>>,
+    ) -> (Client, thread::JoinHandle<Vec<(String, Vec<u8>, String)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let served = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in replies {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 65536];
+                let (head, length) = loop {
+                    let n = sock.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..at]).to_string();
+                        let length = head
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap()))
+                            .unwrap_or(0);
+                        raw.drain(..at + 4);
+                        break (head, length);
+                    }
+                };
+                while raw.len() < length {
+                    let n = sock.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                seen.push((head.lines().next().unwrap_or_default().to_string(), raw, head));
+                sock.write_all(&reply).unwrap();
+            }
+            seen
+        });
+        (Client::new(&base, "lab0", 1, 47600).unwrap(), served)
+    }
+
+    fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dscp-corpus-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("corpora").join(NAME)
+    }
+
+    #[test]
+    fn a_corpus_the_pool_has_lands_whole_under_its_name() {
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let digest = hex::encode(Sha256::digest(&body));
+        let (c, served) = orchestrator(vec![reply(
+            "200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &body,
+        )]);
+        let into = scratch("whole");
+        assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Got(300_000))));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        assert!(!into.with_extension("part").exists());
+        let seen = served.join().unwrap();
+        assert_eq!(seen[0].0, format!("GET /api/v1/corpora/{NAME}?node_id=lab0 HTTP/1.1"));
+    }
+
+    #[test]
+    fn a_corpus_that_arrives_damaged_is_no_file_at_all() {
+        // The trainer is watching for this path. A short or altered corpus
+        // placed there reads as a smaller dataset and trains without a word.
+        let (c, served) = orchestrator(vec![reply(
+            "200 OK", &format!("x-dscp-sha256: {}\r\n", "0".repeat(64)), b"not those bytes",
+        )]);
+        let into = scratch("damaged");
+        let err = c.fetch_corpus(NAME, &into).err().expect("accepted a damaged corpus");
+        assert!(err.contains("damaged"), "{err}");
+        assert!(!into.exists() && !into.with_extension("part").exists());
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_transfer_that_is_cut_asks_for_the_rest_and_not_the_start() {
+        // A lid closes with a third of a corpus still to come. What arrived is
+        // kept, the rest is asked for by range, and the digest is of the whole.
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
+        let mut cut = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: 300000\r\nconnection: close\r\n{digest}\r\n"
+        )
+        .into_bytes();
+        cut.extend_from_slice(&body[..200_000]);
+        let (c, served) = orchestrator(vec![
+            cut,
+            reply("206 Partial Content", &digest, &body[200_000..]),
+        ]);
+        let into = scratch("cut");
+        assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Got(300_000))));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        assert!(!into.with_extension("part").exists());
+        let seen = served.join().unwrap();
+        assert!(!seen[0].2.to_ascii_lowercase().contains("range:"));
+        assert!(seen[1].2.to_ascii_lowercase().contains("range: bytes=200000-"), "{}", seen[1].2);
+    }
+
+    #[test]
+    fn a_kept_part_the_pool_cannot_continue_is_dropped_not_joined() {
+        // A server that ignores the range sends the whole file: appending that
+        // to the part would be a corpus with its first bytes twice.
+        let body: Vec<u8> = (0..50_000u32).map(|i| (i % 239) as u8).collect();
+        let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
+        let into = scratch("stale");
+        std::fs::create_dir_all(into.parent().unwrap()).unwrap();
+        std::fs::write(into.with_extension("part"), b"left by another corpus").unwrap();
+        let (c, served) = orchestrator(vec![reply("200 OK", &digest, &body)]);
+        assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Got(50_000))));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        served.join().unwrap();
+
+        // And a part with no corpus behind it any more is not kept for later.
+        std::fs::remove_file(&into).unwrap();
+        std::fs::write(into.with_extension("part"), b"left by another corpus").unwrap();
+        let (c, served) = orchestrator(vec![reply(
+            "202 Accepted", "content-type: application/json\r\n", br#"{"state": "build"}"#,
+        )]);
+        assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Build)));
+        assert!(!into.with_extension("part").exists());
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn the_pool_says_who_builds() {
+        let (c, served) = orchestrator(vec![
+            reply("202 Accepted", "content-type: application/json\r\n",
+                  br#"{"state": "wait", "builder": "lab1"}"#),
+            reply("202 Accepted", "content-type: application/json\r\n",
+                  br#"{"state": "build", "builder": "lab0"}"#),
+        ]);
+        let into = scratch("who");
+        assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Wait)));
+        assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Build)));
+        assert!(!into.exists());
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn an_orchestrator_that_has_never_heard_of_corpora_is_an_error_not_a_wait() {
+        // The caller builds on an error. Reading a 404 as "wait" would leave a
+        // new worker waiting on an old orchestrator for a corpus nobody builds.
+        let (c, served) = orchestrator(vec![reply("404 Not Found", "", b"{}")]);
+        assert!(c.fetch_corpus(NAME, &scratch("old")).is_err());
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_corpus_is_sent_only_to_a_pool_that_lacks_it() {
+        let into = scratch("send");
+        std::fs::create_dir_all(into.parent().unwrap()).unwrap();
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 241) as u8).collect();
+        std::fs::write(&into, &body).unwrap();
+
+        let (c, served) = orchestrator(vec![
+            reply("202 Accepted", "content-type: application/json\r\n", br#"{"state": "absent"}"#),
+            reply("200 OK", "content-type: application/json\r\n", br#"{"stored": true}"#),
+        ]);
+        assert_eq!(c.share_corpus(NAME, &into), Ok(Some(200_000)));
+        let seen = served.join().unwrap();
+        assert!(seen[0].0.starts_with(&format!("GET /api/v1/corpora/{NAME}?")));
+        assert!(seen[0].0.contains("probe=true") && seen[0].1.is_empty());
+        assert_eq!(seen[1].0, format!("PUT /api/v1/corpora/{NAME}?node_id=lab0 HTTP/1.1"));
+        assert_eq!(seen[1].1, body);
+
+        let (c, served) = orchestrator(vec![reply(
+            "200 OK", "content-type: application/json\r\n", br#"{"state": "ready"}"#,
+        )]);
+        assert_eq!(c.share_corpus(NAME, &into), Ok(None));
+        assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_size_refused_here_is_the_size_the_orchestrator_refuses() {
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../daemon/api/orchestrator.py"),
+        )
+        .expect("daemon/api/orchestrator.py");
+        let theirs: u64 = src
+            .lines()
+            .find_map(|l| l.strip_prefix("MAX_DATASET_BYTES = "))
+            .expect("orchestrator.py no longer states MAX_DATASET_BYTES")
+            .split('*')
+            .map(|f| f.trim().parse::<u64>().expect("a product of integers"))
+            .product();
+        assert_eq!(MAX_SHARED_CORPUS, theirs);
     }
 }

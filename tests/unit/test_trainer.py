@@ -2264,3 +2264,72 @@ def test_a_streamed_nf4_stage_is_from_pretrained_to_the_bit(tmp_path):
 
     back, layers, _ = trainer.load_stage(out, dev, 2, 4, "nf4")
     assert isinstance(layers[0], torch.nn.Identity) and not isinstance(layers[3], torch.nn.Identity)
+
+
+# ───────────────────────── a corpus the pool already built ─────────────────────
+
+
+def _asking(tmp_path, monkeypatch, capsys, answer):
+    """Run `_await_shared_corpus` with a supervisor that does `answer(want)`
+    the first time the trainer sleeps. Returns the events it emitted."""
+    import json as _json
+
+    want = tmp_path / "corpora" / "0123456789abcdef0123456789abcdef.bin"
+    slept = []
+
+    def sleep(_s):
+        if not slept:
+            answer(want)
+        slept.append(1)
+
+    monkeypatch.setattr(trainer.time, "sleep", sleep)
+    trainer._await_shared_corpus(SimpleNamespace(job_id="j", stage_idx=0), want)
+    out = capsys.readouterr().out
+    return want, [_json.loads(line) for line in out.splitlines() if line], slept
+
+
+def test_a_stage_asks_for_the_corpus_and_takes_the_one_it_is_handed(
+    tmp_path, monkeypatch, capsys
+):
+    """The supervisor placing the file is the whole answer: `prepare` runs next
+    and finds it, which is a cache hit and not a build."""
+    want, events, _ = _asking(tmp_path, monkeypatch, capsys, lambda w: w.write_bytes(b"ids"))
+    assert events == [{"event": "corpus_want", "job_id": "j", "stage": 0,
+                       "corpus": want.name, "want": str(want)}]
+    assert want.read_bytes() == b"ids"
+
+
+def test_a_stage_told_to_build_stops_waiting_and_clears_the_marker(
+    tmp_path, monkeypatch, capsys
+):
+    """The marker is consumed. Left behind, the next run of this stage would
+    read it as an answer to a question it has not asked yet."""
+    want, _, _ = _asking(
+        tmp_path, monkeypatch, capsys, lambda w: w.with_suffix(".build").touch()
+    )
+    assert not want.exists() and not want.with_suffix(".build").exists()
+
+
+def test_a_marker_from_an_earlier_run_is_not_an_answer(tmp_path, monkeypatch, capsys):
+    want = tmp_path / "corpora" / "0123456789abcdef0123456789abcdef.bin"
+    want.parent.mkdir(parents=True)
+    want.with_suffix(".build").touch()
+    _, events, slept = _asking(tmp_path, monkeypatch, capsys, lambda w: w.write_bytes(b"ids"))
+    assert slept, "it returned on the stale marker without asking"
+    assert events[0]["event"] == "corpus_want"
+
+
+def test_a_stage_that_has_the_corpus_asks_nobody(tmp_path, monkeypatch, capsys):
+    want = tmp_path / "corpora" / "0123456789abcdef0123456789abcdef.bin"
+    want.parent.mkdir(parents=True)
+    want.write_bytes(b"ids")
+    monkeypatch.setattr(trainer.time, "sleep", lambda _s: pytest.fail("it waited"))
+    trainer._await_shared_corpus(SimpleNamespace(job_id="j", stage_idx=0), want)
+    assert capsys.readouterr().out == ""
+
+
+def test_a_stage_nobody_answers_builds_its_own(tmp_path, monkeypatch, capsys):
+    """A supervisor that never answers must cost a wait, not the job."""
+    monkeypatch.setattr(trainer, "CORPUS_WAIT_S", 0.0)
+    want, events, _ = _asking(tmp_path, monkeypatch, capsys, lambda w: None)
+    assert len(events) == 1 and not want.exists()

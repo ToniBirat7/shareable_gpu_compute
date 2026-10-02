@@ -8,6 +8,7 @@ whether a job can run at all, which is the point of the profiler.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -1839,6 +1840,113 @@ async def test_an_oversized_corpus_stops_being_read_rather_than_filling_a_disk(
 async def test_a_dataset_id_cannot_walk_out_of_the_directory(client):
     r = await client.get("/api/v1/datasets/..%2F..%2Fetc%2Fpasswd")
     assert r.status_code == 404
+
+
+CORPUS = "0123456789abcdef0123456789abcdef.bin"
+
+
+@pytest.mark.anyio
+async def test_the_first_machine_to_ask_for_a_corpus_builds_it_and_the_rest_wait(
+    client, tmp_path
+):
+    """One builder per corpus. Two machines told to build is every machine
+    downloading and tokenising the same dataset, which is what this replaces."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    url = f"/api/v1/corpora/{CORPUS}"
+
+    first = await client.get(url, params={"node_id": "lab0"})
+    assert first.status_code == 202 and first.json()["state"] == "build"
+    second = await client.get(url, params={"node_id": "laptop1"})
+    assert second.status_code == 202
+    assert second.json() == {"state": "wait", "builder": "lab0"}
+    # A supervisor that restarted is not told to wait for itself.
+    assert (await client.get(url, params={"node_id": "lab0"})).json()["state"] == "build"
+
+    body = bytes(range(256)) * 64
+    put = await client.put(url, params={"node_id": "lab0"}, content=body)
+    assert put.status_code == 200 and put.json() == {"stored": True, "bytes": len(body)}
+
+    got = await client.get(url, params={"node_id": "laptop1"})
+    assert got.status_code == 200 and got.content == body
+    assert got.headers["x-dscp-sha256"] == hashlib.sha256(body).hexdigest()
+
+    # The first one stored stays: the name already fixed the bytes.
+    again = await client.put(url, params={"node_id": "laptop1"}, content=b"other")
+    assert again.json()["stored"] is False
+    assert (await client.get(url, params={"node_id": "lab0"})).content == body
+    # And the listing of uploaded datasets is not a listing of built corpora.
+    assert (await client.get("/api/v1/datasets")).json()["count"] == 0
+
+
+@pytest.mark.anyio
+async def test_the_rest_of_a_corpus_can_be_asked_for_by_range(client, tmp_path):
+    """A transfer cut on Wi-Fi continues from where it stopped. The digest in
+    the reply is still the whole file's: that is what the receiver checks."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    url = f"/api/v1/corpora/{CORPUS}"
+    body = bytes(range(256)) * 64
+    await client.put(url, params={"node_id": "lab0"}, content=body)
+
+    rest = await client.get(url, params={"node_id": "laptop1"},
+                            headers={"range": "bytes=10000-"})
+    assert rest.status_code == 206 and rest.content == body[10000:]
+    assert rest.headers["x-dscp-sha256"] == hashlib.sha256(body).hexdigest()
+    # A part longer than the file came from something else.
+    past = await client.get(url, params={"node_id": "laptop1"},
+                            headers={"range": f"bytes={len(body) + 5}-"})
+    assert past.status_code == 416
+
+
+@pytest.mark.anyio
+async def test_a_builder_that_went_away_is_replaced(client, tmp_path, monkeypatch):
+    """The claim is all that says somebody is building. Held for ever, a
+    builder whose trainer died would leave every other machine waiting."""
+    import daemon.api.orchestrator as orch
+
+    orch.reset_state(str(tmp_path / "orchestrator.db"))
+    url = f"/api/v1/corpora/{CORPUS}"
+    assert (await client.get(url, params={"node_id": "lab0"})).json()["state"] == "build"
+    assert (await client.get(url, params={"node_id": "laptop1"})).json()["state"] == "wait"
+
+    monkeypatch.setattr(orch, "CORPUS_CLAIM_S", -1.0)
+    taken = (await client.get(url, params={"node_id": "laptop1"})).json()
+    assert taken == {"state": "build", "builder": "laptop1"}
+
+
+@pytest.mark.anyio
+async def test_asking_whether_a_corpus_is_here_claims_nothing(client, tmp_path):
+    """A machine that already holds the corpus asks before sending it. That
+    question must not make it the builder of something it is not building."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    url = f"/api/v1/corpora/{CORPUS}"
+    probe = await client.get(url, params={"node_id": "lab0", "probe": "true"})
+    assert probe.status_code == 202 and probe.json() == {"state": "absent"}
+    assert (await client.get(url, params={"node_id": "laptop1"})).json()["state"] == "build"
+
+    await client.put(url, params={"node_id": "laptop1"}, content=b"ids")
+    probe = await client.get(url, params={"node_id": "lab0", "probe": "true"})
+    assert probe.status_code == 200 and probe.json() == {"state": "ready"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", [
+    "..%2F..%2Forchestrator.db", "orchestrator.db", "0123.bin",
+    "0123456789ABCDEF0123456789ABCDEF.bin", "0123456789abcdef0123456789abcdef.sha256",
+])
+async def test_a_corpus_name_is_a_cache_key_or_it_is_nothing(client, tmp_path, name):
+    """The name is used as a file name, so only what `cache_key` produces is one."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    assert (await client.get(f"/api/v1/corpora/{name}")).status_code == 404
+    assert (await client.put(f"/api/v1/corpora/{name}", content=b"x")).status_code == 404
+    assert not (tmp_path / "datasets").exists()
 
 
 @pytest.mark.anyio

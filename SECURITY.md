@@ -70,6 +70,11 @@ The sections below say what is checked and what is taken on trust.
 - **The coordinator is trusted by everyone.**
   It names the weights, the data and the peers.
   Whoever controls it controls what every contributor's GPU runs within the trainer's limits, and sees every result.
+- **A built corpus is trusted as far as the machine that built it.**
+  One machine tokenises a job's dataset and the others train on that file.
+  The digest sent with it shows the transfer was whole, not that the builder tokenised what the job named.
+  This is the trust already placed in a machine that contributes a gradient to an average.
+  A job restricted to anchors (D12) can still be handed a corpus that a contributor built for an earlier job on the same dataset.
 
 ## What is recorded about a contributing machine
 

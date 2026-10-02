@@ -1110,7 +1110,7 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     from transformers import AutoTokenizer
 
     from daemon.data.corpus import IGNORE_INDEX, Window
-    from daemon.data.prepare import held_out, prepare
+    from daemon.data.prepare import cache_key, held_out, prepare
     from daemon.data.source import DatasetSpec
     from daemon.data.store import Corpus
 
@@ -1118,6 +1118,8 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     spec = DatasetSpec.from_json(json.loads(args.dataset))
     tok = AutoTokenizer.from_pretrained(model_dir)
     cache = Path(getattr(args, "corpus_dir", "") or Path(args.dataset_dir) / "corpora")
+    if getattr(args, "corpus_share", False):
+        _await_shared_corpus(args, cache / f"{cache_key(spec, tok, width)}.bin")
     path, stats = prepare(spec, tok, Path(args.dataset_dir), cache, width)
 
     corpus = Corpus(path)
@@ -1211,8 +1213,45 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
          windows=stats["windows"], tokens=stats["tokens"],
          train_windows=width_of_span, holdout_windows=len(held),
          span=[lo, hi], span_epoch=base_epoch, leased=leased,
-         seed=spec.seed, resume_offset=offset, corpus=path.name)
+         seed=spec.seed, resume_offset=offset, corpus=path.name,
+         # Where it is, so the supervisor can share it with a pool that has none.
+         path=str(path))
     return packed, held
+
+
+# How long a stage waits to be handed a corpus or told to build one. Longer than
+# the orchestrator holds a builder's claim, so a builder that died is replaced
+# before this gives up; past it the stage builds its own, which is what every
+# stage did before corpora were shared.
+CORPUS_WAIT_S = 3600.0
+
+
+def _await_shared_corpus(args: argparse.Namespace, want: Path) -> None:
+    """Ask the pool for this corpus before building it.
+
+    The supervisor answers through the filesystem, as it does for an outer sync:
+    the corpus appearing at `want` means somebody else built it, and a `.build`
+    marker beside it means this machine is the one to build. Either way `prepare`
+    runs next and does the right thing - a cache hit, or the build.
+    """
+    if want.exists():
+        return
+    marker = want.with_suffix(".build")
+    marker.unlink(missing_ok=True)
+    want.parent.mkdir(parents=True, exist_ok=True)
+    emit(event="corpus_want", job_id=args.job_id, stage=args.stage_idx,
+         corpus=want.name, want=str(want))
+    deadline = time.monotonic() + CORPUS_WAIT_S
+    while not want.exists() and not marker.exists():
+        if time.monotonic() > deadline:
+            note(f"corpus: nobody shared {want.name} in {CORPUS_WAIT_S:.0f}s; building it here")
+            return
+        time.sleep(1.0)
+    if marker.exists() and not want.exists():
+        note(f"corpus: this machine builds {want.name} for the pool")
+    else:
+        note(f"corpus: {want.name} came from the pool")
+    marker.unlink(missing_ok=True)
 
 
 class WindowSource:
@@ -3007,6 +3046,9 @@ def main() -> int:
                          "smoke corpus, which proves the pipeline and teaches nothing.")
     ap.add_argument("--dataset-dir", default=".",
                     help="where uploaded corpora were fetched to")
+    ap.add_argument("--corpus-share", action="store_true",
+                    help="ask the supervisor for the tokenised corpus before building "
+                         "it, so one machine in a pool builds and the rest fetch")
     ap.add_argument("--job-secret", default="",
                     help="the pool secret this job's data-plane token is derived from. "
                          "Empty leaves the sockets unauthenticated, which is what they "

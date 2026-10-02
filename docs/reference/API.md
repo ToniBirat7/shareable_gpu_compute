@@ -26,6 +26,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /jobs/{id}/credits`, `GET /credits`, `GET /credits/{node}` | D14 settlement, **in FLOPs** |
 | `POST/GET /jobs/{id}/adapter`, `/adapter/config`, `/resume` | the artefact, and the checkpoint |
 | `POST /datasets`, `GET /datasets`, `GET /datasets/{id}` | the corpus a job trains on |
+| `GET /corpora/{key}.bin`, `PUT /corpora/{key}.bin` | a built (tokenised) corpus, made by one machine and fetched by the rest (D37) |
 | `GET /pool`, `POST /pool/prove` | which pool this is, and a signature over a caller's nonce that shows it holds the pool's key (D36) |
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
@@ -217,6 +218,31 @@ Omit `dataset` and the job runs the **three-sentence smoke corpus**, which prove
 computes what one process would and teaches the model nothing.
 That distinction matters: a loss curve from the smoke corpus is a correctness signal, not a
 learning signal, and every run before 2026-08-31 was one.
+
+### Built corpora, shared (D37)
+
+A dataset is text; what a trainer reads is the tokenised corpus built from it, named by a key over the dataset, the tokenizer and the width (`daemon/data/prepare.py::cache_key`).
+The key is the same on every machine, so one machine builds a job's corpus and the rest fetch it.
+
+    GET /api/v1/corpora/<key>.bin?node_id=<me>
+      -> 200  the file, with x-dscp-sha256: <digest of the whole file>
+      -> 206  the rest of it, when asked with Range: bytes=<have>-
+      -> 202  {"state": "build", "builder": "<me>"}     nobody has it, and you are the one to build it
+      -> 202  {"state": "wait",  "builder": "<other>"}  another machine is building it; ask again
+    GET /api/v1/corpora/<key>.bin?node_id=<me>&probe=true
+      -> 200  {"state": "ready"}   or   202  {"state": "absent"}   and no claim either way
+    PUT /api/v1/corpora/<key>.bin?node_id=<me>          <the file as the raw body>
+      -> {"stored": true | false, "bytes": N}
+
+- **The first machine to ask builds.** Its claim lasts `CORPUS_CLAIM_S` (30 minutes) and is held in memory: a restarted coordinator hands the claim to whoever asks next, and the same machine asking again keeps its own.
+- **The first one stored stays.** A second upload of the same key is answered `stored: false` and discarded.
+- **Both directions are streamed** and capped at `MAX_DATASET_BYTES` (2 GiB); the coordinator held 80 MB while a 300 MB corpus passed through it.
+- **A cut transfer resumes.** The worker keeps the part it received and asks for the rest by range; the digest is checked over the whole file before it is put where a trainer looks.
+- **A worker's token, and its own name.** Not the operator token: a corpus is something machines exchange, not something a person submits.
+- **A name is 32 hex digits and `.bin`**, or the answer is 404.
+- **Nothing here can stop a job.** A worker that gets an error, or no answer, builds its own corpus, as every worker did before.
+
+The trainer asks through its supervisor (`corpus_want`, then the file or a `<key>.build` marker beside it), so an old trainer and an old coordinator each still work with a new other half.
 
 **The id is the content hash.** The same corpus uploaded twice is stored once, and a job's
 `file:<id>` cannot come to mean different bytes later.

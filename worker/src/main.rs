@@ -1980,6 +1980,9 @@ fn launch_trainer(
         }
         cmd.arg("--dataset").arg(spec.to_string())
             .arg("--dataset-dir").arg(&datasets)
+            // The trainer asks for the built corpus before building it, and
+            // `carry_corpus` below answers: one machine in a pool builds.
+            .arg("--corpus-share")
             .arg("--eval-every").arg(a.eval_every.to_string())
             .arg("--eval-batches").arg(a.eval_batches.to_string());
         // D25. Passed only when the orchestrator actually leased a span. Not
@@ -2143,6 +2146,18 @@ fn launch_trainer(
                     );
                     thread::spawn(move || carry_sync(&b, &n, tier, &j, &val));
                 }
+                if v["event"] == "corpus_want" {
+                    // On a thread for the same reason: the trainer is waiting
+                    // on the answer, and the answer can be a long download.
+                    let (b, n, val, g) = (
+                        base.to_string(), node_id.to_string(), v.clone(), Arc::clone(&gone),
+                    );
+                    thread::spawn(move || carry_corpus(&b, &n, tier, &val, &g));
+                }
+                if v["event"] == "corpus" && v["path"].is_string() {
+                    let (b, n, val) = (base.to_string(), node_id.to_string(), v.clone());
+                    thread::spawn(move || share_corpus(&b, &n, tier, &val));
+                }
                 if v["event"] == "error" && !watchdog_armed {
                     watchdog_armed = true;
                     arm_watchdog(child.id(), a.job_id.clone(), Arc::clone(&gone));
@@ -2175,6 +2190,66 @@ fn launch_trainer(
         error!("  the trainer saved no adapter; this job produced no weights");
     }
     Ok(())
+}
+
+/// Answer a trainer that asked for a built corpus: fetch it, or say build it.
+///
+/// The trainer is watching for `want` or for a `.build` marker beside it, and
+/// this always ends in one of them. Anything that goes wrong - no route, an
+/// orchestrator that has never heard of shared corpora, a damaged transfer -
+/// ends in the marker, because building here is what every stage did before
+/// corpora were shared and a job must never wait on a convenience.
+fn carry_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value, gone: &AtomicBool) {
+    let name = v["corpus"].as_str().unwrap_or_default();
+    let want = PathBuf::from(v["want"].as_str().unwrap_or_default());
+    if name.is_empty() || want.as_os_str().is_empty() {
+        error!("  corpus: the trainer named no file");
+        return;
+    }
+    let build = |why: &str| {
+        println!("  corpus {name}: {why}");
+        if let Err(e) = std::fs::write(want.with_extension("build"), b"") {
+            error!("  corpus {name}: cannot tell the trainer to build: {e}");
+        }
+    };
+    let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
+        Ok(c) => c,
+        Err(e) => return build(&format!("{e}; building it here")),
+    };
+    let mut told = false;
+    while !gone.load(Ordering::Relaxed) {
+        match c.fetch_corpus(name, &want) {
+            Ok(client::Shared::Got(n)) => {
+                println!("  corpus {name}: {n} bytes from the pool");
+                return;
+            }
+            Ok(client::Shared::Build) => return build("nobody has it; building it for the pool"),
+            Ok(client::Shared::Wait) => {
+                if !told {
+                    println!("  corpus {name}: another machine is building it; waiting");
+                    told = true;
+                }
+                thread::sleep(Duration::from_secs(5));
+            }
+            Err(e) => return build(&format!("{e}; building it here")),
+        }
+    }
+}
+
+/// Give the pool the corpus this stage is training on, if it has none.
+///
+/// A warning when it fails, never an error: the job has its corpus and runs.
+/// What is lost is the next machine's shortcut.
+fn share_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
+    let name = v["corpus"].as_str().unwrap_or_default();
+    let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
+    match client::Client::new(base, node_id, tier, DATA_PORT)
+        .and_then(|c| c.share_corpus(name, &path))
+    {
+        Ok(Some(n)) => println!("  corpus {name}: shared with the pool ({n} bytes)"),
+        Ok(None) => {}
+        Err(e) => warn!("  corpus {name}: not shared: {e}"),
+    }
 }
 
 /// Carry one outer step for the trainer: upload, wait, write the answer down.

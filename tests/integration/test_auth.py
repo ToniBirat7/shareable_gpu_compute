@@ -195,6 +195,29 @@ async def test_a_worker_may_still_fetch_what_it_needs_to_run(client):
     assert (await client.get("/api/v1/datasets/nothing.jsonl")).status_code == 401
 
 
+async def test_a_built_corpus_is_shared_between_enrolled_machines_only(client):
+    """A corpus is what a job trains on. Whoever can write one chooses the
+    data, so it takes a worker's token, and that worker's own name."""
+    mine = (await enrol(client, "lab0")).json()["token"]
+    theirs = (await enrol(client, "laptop1")).json()["token"]
+    url = "/api/v1/corpora/0123456789abcdef0123456789abcdef.bin"
+
+    assert (await client.get(url)).status_code == 401
+    assert (await client.put(url, content=b"ids")).status_code == 401
+    assert (await client.put(url, content=b"ids", headers=bearer(OPERATOR))).status_code == 401
+    # A token is bound to the machine it was issued to.
+    assert (await client.get(url, params={"node_id": "lab0"},
+                             headers=bearer(theirs))).status_code == 403
+
+    asked = await client.get(url, params={"node_id": "lab0"}, headers=bearer(mine))
+    assert asked.json() == {"state": "build", "builder": "lab0"}
+    # The claim is the token's, whatever name the request leaves out.
+    assert (await client.get(url, headers=bearer(theirs))).json()["builder"] == "lab0"
+    put = await client.put(url, params={"node_id": "lab0"}, content=b"ids", headers=bearer(mine))
+    assert put.json()["stored"] is True
+    assert (await client.get(url, headers=bearer(theirs))).content == b"ids"
+
+
 # ───────────────────────── revocation ─────────────────────────
 
 

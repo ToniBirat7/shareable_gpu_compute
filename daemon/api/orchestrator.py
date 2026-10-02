@@ -27,15 +27,17 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
@@ -123,6 +125,8 @@ def reset_state(
     # exhausts a limit leaves the next file a minute of 429s.
     for limit in (_challenge_limit, _claim_limit, _invite_limit, _prove_limit):
         limit.reset()
+    with _corpus_lock:
+        _corpus_claims.clear()
     _store = Store(db_path) if db_path else None
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
@@ -2096,6 +2100,121 @@ def list_datasets(request: Request) -> dict[str, Any]:
         if f.is_file() and not f.name.endswith(".part")
     ]
     return {"count": len(rows), "datasets": rows}
+
+
+# ───────────────────────── built corpora, shared (D37) ─────────────────────────
+#
+# A dataset becomes a corpus on a machine that has the tokeniser, and it used to
+# become one on *every* machine that reads data: each downloaded the dataset,
+# tokenised it and wrote the same file. Now one builds it and the rest fetch it,
+# so only one machine in a pool needs the internet and the minutes.
+#
+# The name is the one `daemon/data/prepare.py::cache_key` computes - a hash of
+# the spec, the tokeniser's vocabulary and the window width - so the asker has
+# already decided exactly which bytes it wants and nothing here has to. What
+# this adds is who builds: the first machine to ask for a corpus nobody has is
+# told to build it, and every later one is told to wait.
+#
+# **A corpus is trusted as far as the machine that built it.** Any enrolled
+# worker may be the builder, which is the trust an averaged gradient from that
+# machine already gets. The digest protects the transfer, not the contents.
+
+# How long a machine told to build is waited for. Its trainer dying takes the
+# claim with it only through this, so it bounds how long a job waits on a
+# builder that is gone; the next asker inherits the build.
+CORPUS_CLAIM_S = 1800.0
+
+_CORPUS_NAME = re.compile(r"[0-9a-f]{32}\.bin")
+_corpus_claims: dict[str, tuple[str, float]] = {}
+_corpus_lock = threading.Lock()
+
+
+def _corpus_path(name: str) -> Path:
+    """Where a shared corpus lives. 404 for any name `cache_key` cannot produce,
+    which is also what keeps a name from being a path."""
+    if not _CORPUS_NAME.fullmatch(name):
+        raise HTTPException(status_code=404, detail=f"no corpus {name}")
+    return _dataset_dir() / "corpora" / name
+
+
+@router.get("/corpora/{name}")
+def fetch_corpus(
+    name: str, request: Request, node_id: str = "", probe: bool = False,
+) -> Response:
+    """The corpus, or what the asker should do about there not being one.
+
+    202 with `state: build` makes the asker the builder; `state: wait` means
+    somebody else is and it should ask again. The same machine asking twice
+    keeps its claim, so a supervisor that restarts is not told to wait for
+    itself.
+
+    `probe` asks only whether it is here - no bytes and no claim - which is what
+    a machine that already holds the corpus asks before sending it.
+    """
+    node = auth.verify_worker(request, node_id)
+    path = _corpus_path(name)
+    if probe:
+        return JSONResponse(
+            status_code=200 if path.exists() else 202,
+            content={"state": "ready" if path.exists() else "absent"},
+        )
+    if path.exists():
+        return FileResponse(
+            path,
+            media_type="application/octet-stream",
+            headers={"x-dscp-sha256": path.with_suffix(".sha256").read_text().strip()},
+        )
+    now = time.monotonic()
+    with _corpus_lock:
+        holder, since = _corpus_claims.get(name, ("", 0.0))
+        if not holder or holder == node or now - since > CORPUS_CLAIM_S:
+            _corpus_claims[name] = (node, now)
+            holder = node
+    state = "build" if holder == node else "wait"
+    log.info("corpus asked for", corpus=name, node_id=node, state=state, builder=holder)
+    return JSONResponse(status_code=202, content={"state": state, "builder": holder})
+
+
+@router.put("/corpora/{name}")
+async def share_corpus(name: str, request: Request, node_id: str = "") -> dict[str, Any]:
+    """Take a built corpus from the machine that built it.
+
+    The first one stored stays: the name already fixes the bytes, so a second
+    upload could only be the same file or a wrong one.
+    """
+    node = auth.verify_worker(request, node_id)
+    path = _corpus_path(name)
+    if path.exists():
+        return {"stored": False, "bytes": path.stat().st_size}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    size = 0
+    fd, temp = tempfile.mkstemp(dir=path.parent, suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_DATASET_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"over the {MAX_DATASET_BYTES} byte limit; a corpus "
+                               f"this large is built by each machine that reads it",
+                    )
+                digest.update(chunk)
+                handle.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=422, detail="empty body")
+        # The digest first: a corpus with no digest beside it cannot be served,
+        # and one renamed into place is served the moment it exists.
+        path.with_suffix(".sha256").write_text(digest.hexdigest())
+        os.replace(temp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+    with _corpus_lock:
+        _corpus_claims.pop(name, None)
+    log.info("corpus shared", corpus=name, bytes=size, node_id=node)
+    return {"stored": True, "bytes": size}
 
 
 # ───────────────────────── live state, pushed (F.4) ─────────────────────────
