@@ -630,6 +630,33 @@ At the pilot's 1.7B adapters that is tens of megabytes a time, for a week.
 Fixed: the orchestrator asks glibc for one arena before it starts a thread (`daemon/utils/memory.py`, called from `scripts/ops/orchestrator.py`), so no unit file or environment has to carry it.
 The rehearsal's check (within 1.25x of the first night) is what guards it.
 
+## The dry run's first job never used the laptop (2026-10-02)
+
+Job `be83fe71d963`: SmolLM2-1.7B, nf4, LoRA, 1,000 steps, FineWeb-edu, on node-c (Tier 1) and node-a (Tier 2), both on 0.10.1, both `healthy` and dispatchable for the whole run.
+It finished `done` in 455 s on node-c alone (363 ms a step, 49 outer steps, 0 restarts, 0 failed syncs, the 18.1 MB adapter uploaded and complete).
+node-a was never given a stage, so the two-machine path was not exercised.
+
+The cause is the job, not the pool: it was submitted at `seq_len` 1024 and `batch` 2 with `recompute` and `loss_chunk` left at their defaults, and at those a group needs 7.85 GB.
+node-a has 5.33 GB usable, a group joins a running job only whole, and the planner does not split a group that fits one machine, so there was nothing node-a could be given.
+The 1.83 GB that PILOT.md quoted for "seq 1024" was the figure with `recompute: block` and `loss_chunk: 128`, and the document did not say so.
+The planner, asked again with the two machines as they were:
+
+| `seq_len`, `batch` | `recompute`, `loss_chunk` | a group needs | fits node-a |
+|---|---|---|---|
+| 1024, 2 | none, 0 (as submitted) | 7.85 GB | no |
+| 1024, 2 | none, 128 | 6.72 GB | no |
+| 1024, 2 | block, 0 | 2.96 GB | yes |
+| 1024, 2 | block, 128 | 1.83 GB | yes |
+| 1024, 1 | none, 0 | 4.53 GB | yes |
+| 512, 2 | none, 0 | 4.43 GB | yes |
+
+Two things it did measure.
+The planner's 7.85 GB was 7.63 GB at the trainer's peak, 3% over, which is the confirmation PILOT.md was waiting for at this model.
+And the held-out loss did not move: 2.126 at step 9, 2.107 at its lowest (step 209), 2.126 at step 999. A thousand steps of this job are not evidence that it learns, and the week's curve should be read with that in mind.
+
+Fixed: PILOT.md and RESUME.md state the job with the two fields.
+Not fixed: nothing told the submitter that a registered machine could not hold a group. The job's warnings named D16's one group per anchor and said nothing of the laptop; a line saying which machines are too small for this job, and by how much, would have made this a thing read at submission instead of found after the run.
+
 ## A route answered 500 from every coordinator the binary started (2026-10-02)
 
 `GET /api/v1/endpoints` imports `psutil` inside the function, and the environment the binary builds for its coordinator (Sprint L, six pinned packages) did not have it.
