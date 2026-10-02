@@ -1,14 +1,83 @@
 "use client";
 
-import useSWR from "swr";
+import { useState } from "react";
+import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Gauge } from "@/components/ui";
 import {
-  V1, ago, fetcher, gb, healthTone, nodeColor, shortGpu, yieldText, type Fleet, type Worker,
+  OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColor, shortGpu, yieldText,
+  type DeviceList, type Fleet, type Worker,
 } from "@/lib/orchestrator";
+
+/** Make a machine an anchor, or stop it being one (D16, D36).
+ *
+ *  The pool's decision and never the machine's: a job is sized against anchors
+ *  alone, so the sentence that says what that means sits between the button
+ *  and the change. The machine registers again when its token is revoked, so
+ *  the card shows the new tier at its next heartbeat, and says so meanwhile.
+ */
+function TierControl({ deviceId, tier }: { deviceId: string; tier: number }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  // From the pool's record, not from the last registration: the record is what
+  // this changes, and the registration catches up a heartbeat later.
+  const to = tier === 1 ? 2 : 1;
+
+  const change = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch(`${V1}/devices/${deviceId}/tier`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ tier: to }),
+      });
+      if (r.ok) void mutate(`${V1}/devices`);
+      setNote(
+        r.ok
+          ? `Done. It shows as ${to === 1 ? "an anchor" : "a contributor"} at its next heartbeat.`
+          : r.status === 401 ? OWNER_ONLY : `The coordinator answered ${r.status}.`,
+      );
+    } catch {
+      setNote("The coordinator did not answer.");
+    } finally {
+      setBusy(false);
+      setAsking(false);
+    }
+  };
+
+  return (
+    <div className="mt-2.5 border-t border-[var(--line)] pt-2.5 text-[11px] leading-relaxed">
+      {asking ? (
+        <div>
+          <p className="text-[var(--ink-2)]">
+            {to === 1
+              ? "An anchor is a machine the pool counts on staying on. Jobs are sized against anchors alone, so make one only of a machine that does."
+              : "As a contributor it works when idle and may leave. Jobs stop being sized against it."}
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void change()}>
+              {busy ? "Changing..." : to === 1 ? "Make it an anchor" : "Make it a contributor"}
+            </button>
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setAsking(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span role="status" className="min-w-0 text-[var(--ink-muted)]">{note}</span>
+          <button type="button" className="btn btn-ghost" onClick={() => { setNote(""); setAsking(true); }}>
+            {to === 1 ? "Make anchor" : "Make contributor"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** One machine. Free VRAM before anything else, because that is the figure the
  *  planner sizes against and the one D18's guard depends on being honest. */
-export function WorkerCard({ w }: { w: Worker }) {
+export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: string; tier: number } }) {
   return (
     <div className="rounded-[5px] border border-[var(--line)] bg-[var(--surface-2)] p-3">
       <div className="flex items-start justify-between gap-2">
@@ -61,12 +130,17 @@ export function WorkerCard({ w }: { w: Worker }) {
           {ago(w.seconds_since_heartbeat)}
         </span>
       </div>
+      {device && <TierControl deviceId={device.device_id} tier={device.tier} />}
     </div>
   );
 }
 
 export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
   const { data, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 3000 });
+  // Which device each machine is, for the owner's tier control. Only on the
+  // full page: the desk's compact grid is for looking, not for deciding.
+  const { data: devices } = useSWR<DeviceList>(compactView ? null : `${V1}/devices`, fetcher, { refreshInterval: 15000 });
+  const deviceOf = new Map((devices?.devices ?? []).map((d) => [d.node_id, d]));
 
   return (
     <Card
@@ -97,7 +171,7 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
       )}
       <div className={`grid gap-3 ${compactView ? "sm:grid-cols-2" : "sm:grid-cols-2 xl:grid-cols-3"}`}>
         {data?.workers.map((w) => (
-          <WorkerCard key={w.node_id} w={w} />
+          <WorkerCard key={w.node_id} w={w} device={deviceOf.get(w.node_id)} />
         ))}
       </div>
     </Card>
