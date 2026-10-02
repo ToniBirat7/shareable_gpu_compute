@@ -325,9 +325,11 @@ def save_optimizer(model: Any, opt: Any, out: Path) -> tuple[int, int]:
             "only); a resume would restart the optimiser"
         )
     out.parent.mkdir(parents=True, exist_ok=True)
-    save_file(tensors, str(out), metadata={
+    tmp = out.with_name(f"{out.name}.tmp.{os.getpid()}")
+    save_file(tensors, str(tmp), metadata={
         "format": "pt", "kind": "optimizer", "scalars": json.dumps(scalars),
     })
+    tmp.replace(out)
     return len(tensors) + len(scalars), out.stat().st_size
 
 
@@ -470,7 +472,9 @@ def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
             mod.lora_b.detach().cpu().contiguous()
         )
     out.parent.mkdir(parents=True, exist_ok=True)
-    save_file(tensors, str(out), metadata={"format": "pt", "base_model": base_name})
+    tmp = out.with_name(f"{out.name}.tmp.{os.getpid()}")
+    save_file(tensors, str(tmp), metadata={"format": "pt", "base_model": base_name})
+    tmp.replace(out)
     return len(tensors), out.stat().st_size
 
 
@@ -592,12 +596,14 @@ def save_weights(model: Any, layers: Any, args: Any, out: Path) -> tuple[int, in
                 keep[path] = prm.detach().cpu().contiguous()
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    save_file(keep, str(out), metadata={
+    tmp = out.with_name(f"{out.name}.tmp.{os.getpid()}")
+    save_file(keep, str(tmp), metadata={
         "format": "pt",
         "base_model": str(args.model_dir),
         "stage": str(args.stage_idx),
         "layers": f"{args.layer_start}-{args.layer_end}",
     })
+    tmp.replace(out)
     return len(keep), out.stat().st_size
 
 
@@ -1813,7 +1819,10 @@ def _write_adapter(
         rng_error = ""
         if checkpoint:
             try:
-                _rng_path(args).write_text(json.dumps(rng_state()))
+                rng_p = _rng_path(args)
+                rng_tmp = rng_p.with_name(f"{rng_p.name}.tmp.{os.getpid()}")
+                rng_tmp.write_text(json.dumps(rng_state()))
+                rng_tmp.replace(rng_p)
             except Exception as exc:  # noqa: BLE001 - the shard is already safe
                 rng_error = f"{type(exc).__name__}: {exc}"
         emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
@@ -1941,7 +1950,9 @@ def _recode(path: Path, *, int8: bool) -> int:
         return path.stat().st_size
     tensors = load_file(str(path))
     tensors = codec.encode(tensors, tuple(tensors)) if int8 else codec.decode(tensors)
-    save_file({k: v.contiguous() for k, v in tensors.items()}, str(path), metadata=meta)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    save_file({k: v.contiguous() for k, v in tensors.items()}, str(tmp), metadata=meta)
+    tmp.replace(path)
     return path.stat().st_size
 
 

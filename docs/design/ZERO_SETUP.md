@@ -416,14 +416,13 @@ The owner's direction of 2026-10-02 (D38), given with two outside blueprints tha
 | Model weights, Hub or the coordinator's mirror | yes | by range | the Hub's SHA-256 per file |
 | A built corpus (4.13) | yes, both ways | by range (2026-10-02) | SHA-256 of the whole file |
 | An uploaded dataset | to disk on the way in; a worker reads it whole into memory on the way out (capped at 2 GiB) | no | named by its content going in; nothing coming out |
-| Outer-sync shards | to disk at the coordinator; the worker reads the file whole to send it | no, retried whole | their length and layout; no digest |
-| Adapters and checkpoints | the same | no | no digest |
+| Outer-sync shards | yes, both ways (streamed from file, to disk at coordinator) | no, retried whole | their length and layout; no digest |
+| Adapters and checkpoints | yes, both ways (streamed from file, to disk at coordinator) | no | no digest |
 | The runtime's wheels | by `uv` | by wheel | by `uv`, against the index |
 | A release | yes | no (it is megabytes) | Ed25519 over the checksums |
 | A standby's replica (4.12) | not built | | |
 
-- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file as it sends a corpus, each with a digest; a dataset is fetched as a corpus now is; and the replica is built this way from its first version.
-  One thing comes first: the trainer writes those files in place (`save_file` straight to the path), so a file sent over a minute could be rewritten under the sender. It writes beside and renames, as the coordinator does, before anything is sent from the file.
+- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write-then-rename in `trainer.py`); a dataset is fetched as a corpus now is; and the replica is built this way from its first version.
   Sending from the file matters most on the small machines: a pre-training group's shard at 1.7B, read whole, is over a gigabyte of a laptop's memory during the one moment its trainer is also at its peak.
 - **SHA-256, per file.**
   One core hashes 2.1 GB/s on node-a, seventeen times gigabit; fixed-size content-addressed chunks would deduplicate nothing between two models.

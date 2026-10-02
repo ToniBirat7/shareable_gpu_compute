@@ -1219,7 +1219,7 @@ impl Client {
             .len();
         let resp = self
             .heavy(|http, api| {
-                let blob = std::fs::read(path)
+                let file = std::fs::File::open(path)
                     .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 Ok(http
                     .post(format!("{api}/jobs/{job_id}/adapter"))
@@ -1236,7 +1236,7 @@ impl Client {
                     // over campus Wi-Fi. Spike 1 measured 9.8 MB/s in its slow
                     // direction.
                     .timeout(Duration::from_secs(180))
-                    .body(blob))
+                    .body(file))
             })
             .map_err(|e| format!("adapter upload failed: {e}"))?;
         if !resp.status().is_success() {
@@ -1258,14 +1258,14 @@ impl Client {
     ) -> Result<bool, String> {
         let resp = self
             .heavy(|http, api| {
-                let blob = std::fs::read(path)
+                let file = std::fs::File::open(path)
                     .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 Ok(http
                     .post(format!("{api}/jobs/{job_id}/sync/{outer_step}"))
                     .query(&[("node_id", self.node_id.as_str())])
                     .header("content-type", "application/octet-stream")
                     .timeout(Duration::from_secs(180))
-                    .body(blob))
+                    .body(file))
             })
             .map_err(|e| format!("sync upload failed: {e}"))?;
         if !resp.status().is_success() {
@@ -1418,14 +1418,14 @@ impl Client {
     pub fn peer_share(&self, job_id: &str, outer_step: u32, path: &std::path::Path) -> Result<(), String> {
         let resp = self
             .heavy(|http, api| {
-                let blob = std::fs::read(path)
+                let file = std::fs::File::open(path)
                     .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 Ok(http
                     .post(format!("{api}/jobs/{job_id}/sync/{outer_step}/share"))
                     .query(&[("node_id", self.node_id.as_str())])
                     .header("content-type", "application/octet-stream")
                     .timeout(Duration::from_secs(180))
-                    .body(blob))
+                    .body(file))
             })
             .map_err(|e| format!("share upload failed: {e}"))?;
         if !resp.status().is_success() {
