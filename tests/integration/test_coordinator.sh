@@ -292,6 +292,23 @@ if grep -rqs -e "$invitation" -e "$token" "$WORK/home2"; then
 else
   ok "nothing secret is left on it: not the invitation, not a token"
 fi
+# The same folders on every machine, since any of them may coordinate (D37).
+tree=$(joiner home2 "$BIN" storage --json 2>&1)
+if printf '%s' "$tree" | python3 -c '
+import json, os, stat, sys
+r = json.load(sys.stdin)
+want = {"identity", "models", "datasets", "adapters", "data", "coordinator", "backups", "snapshots", "runtime", "src", "logs", "tmp"}
+have = {f["name"] for f in r["folders"]}
+assert want <= have, want - have
+assert all(os.path.isdir(os.path.join(r["root"], n)) for n in want)
+assert r["total_bytes"] == sum(f["bytes"] for f in r["folders"])
+for private in ("identity", "data", "coordinator", "backups"):
+    assert stat.S_IMODE(os.stat(os.path.join(r["root"], private)).st_mode) == 0o700, private
+'; then
+  ok "it has the whole folder tree, and \`dscp storage\` accounts for it"
+else
+  bad "the joined machine's folders are not the tree" "$tree"
+fi
 if [ "$(devices)" = "[('lab-pc', 2)]" ]; then
   ok "the pool knows it by its key, as a contributor"
 else

@@ -89,13 +89,26 @@ machine lent to the pool should be returnable to exactly the state it was in.
 
 ```
 $DSCP_HOME/            default ~/.dscp
-  runtime/             the embedded interpreter and PyTorch, several GB
+  identity/            this machine's key
   models/              base weights
-  adapters/            what jobs on this machine produced
+  datasets/            the parts of a dataset leased to this machine
+  adapters/            what jobs on this machine produced, and what resumes them
+  data/                a pool's database, when this machine coordinates
+  coordinator/         a pool's keys, and the coordinator's own Python
+  backups/ snapshots/  copies of a pool's state, and hourly records of unfinished jobs
+  runtime/             the embedded interpreter and PyTorch, several GB
+  src/                 the trainer the binary carries
   hf-cache/            Hugging Face downloads
   pip-cache/           wheels, so a reinstall is not a re-download
+  logs/
   tmp/                 pip staging, kept off tmpfs on purpose
 ```
+
+The tree is the same on every machine, whatever it does, because any machine may be chosen to
+coordinate (D37); it is made when a machine joins and when its agent starts, and the folders that
+hold a key or a pool's state are readable by their owner alone.
+`dscp storage` shows what each folder holds and costs and whether it may be cleared, and says so
+when the root is on a USB disk (`--json` for a program).
 
 The only thing outside it is the binary, in `~/.local/bin`.
 

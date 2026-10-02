@@ -38,6 +38,7 @@ mod pool;
 mod release;
 mod service;
 mod status;
+mod storage;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1283,6 +1284,8 @@ fn agent() -> Result<(), String> {
     // first, which is how an imaged lab fleet is told; then the pool this
     // machine joined, at whichever of its addresses proves to be that pool.
     let joined = pool::load(&home());
+    // The same folders on every machine, before anything is put in one (D37).
+    storage::ensure(&home())?;
     let base = match (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
         (Ok(base), _) => base,
         (Err(_), Some(j)) => pool::reachable(j)?,
@@ -2871,17 +2874,25 @@ fn main() {
         "pause" => set_paused(true),
         "resume" => set_paused(false),
         "status" => show_status(),
+        // What is kept where, what it costs and what may be cleared (D37).
+        "storage" => storage::run(
+            &home(),
+            disk_free_gb(&home()).map(|(free, _)| (free * 1e9) as u64),
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         // `upgrade v0.2.0` pins a version; with no argument it takes the latest.
         // Either way the signature decides whether it is applied.
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <doctor|identity|net|provision|run|join <link>|agent|coordinator [invite|link|secrets|backup|snapshot]|service <install|uninstall> [--coordinator]|pause|resume|status|upgrade [version]>"
+                "usage: dscp <doctor|identity|net|provision|run|join <link>|agent|coordinator [invite|link|secrets|backup|snapshot]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }
     };
     match result {
+        // Output meant for a program is that program's alone.
+        Ok(()) if std::env::args().any(|a| a == "--json") => {}
         Ok(()) => {
             println!("\nPASS");
         }

@@ -73,6 +73,7 @@ pub fn load(home: &Path) -> Option<Joined> {
 /// Written whole and renamed, so a reader never sees half of it.
 pub fn save(home: &Path, joined: &Joined) -> Result<(), String> {
     std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    crate::storage::ensure(home)?;
     let path = file(home);
     let staged = path.with_extension(format!("json.{}", std::process::id()));
     let text = serde_json::to_string_pretty(joined).map_err(|e| e.to_string())?;
