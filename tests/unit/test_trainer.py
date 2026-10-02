@@ -1401,6 +1401,40 @@ def test_the_optimiser_file_sits_beside_the_adapter_and_is_never_it():
     assert got.parent == Path("/tmp")
 
 
+def test_a_file_appears_whole_or_not_at_all(tmp_path):
+    """The supervisor sends these from disk, so the name must never point at a
+    file that is still being written, and a failed write must leave the last
+    good one where it was."""
+    out = tmp_path / "j-stage0.safetensors"
+    out.write_bytes(b"last good")
+
+    with trainer.whole(out) as tmp:
+        tmp.write_bytes(b"new")
+        assert out.read_bytes() == b"last good"
+    assert out.read_bytes() == b"new"
+
+    with pytest.raises(RuntimeError), trainer.whole(out) as tmp:
+        tmp.write_bytes(b"half")
+        raise RuntimeError("disk full")
+    assert out.read_bytes() == b"new"
+    assert [p.name for p in tmp_path.iterdir()] == ["j-stage0.safetensors"]
+
+
+def test_what_a_killed_trainer_left_is_swept_and_nothing_else(tmp_path):
+    """The directory is shared between jobs and stages, so a sweep that matched
+    loosely would delete a file another trainer is writing right now."""
+    out = tmp_path / "j-stage1.safetensors"
+    mine = ["j-stage1.safetensors.tmp.7", "j-stage1.optim.safetensors.tmp.7",
+            "j-stage1.rng.json.tmp.7", "j-stage1.sync-3.safetensors.tmp.7"]
+    kept = ["j-stage1.safetensors", "j-stage10.safetensors.tmp.9",
+            "k-stage1.safetensors.tmp.9"]
+    for name in mine + kept:
+        (tmp_path / name).write_bytes(b"x")
+
+    assert trainer.sweep_unfinished(out) == len(mine)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(kept)
+
+
 def test_a_resumed_run_continues_the_corpus_where_it_stopped(tmp_path, monkeypatch):
     """The loop indexes by its own step, which is 0 on a replacement machine
     however far the job had got, so the position has to be baked into the

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import glob
 import json
 import math
 import os
@@ -258,6 +259,35 @@ def _optimizer_entries(model: Any, opt: Any) -> list[tuple[str, dict]]:
     return out
 
 
+@contextlib.contextmanager
+def whole(out: Path) -> Any:
+    """A path beside `out` to write to, renamed onto it once the write is done.
+
+    The supervisor sends these files from disk while the trainer carries on, so
+    a file written in place could be sent half rewritten. A rename swaps the
+    name and leaves the old bytes with whoever already has them open.
+    """
+    tmp = out.with_name(f"{out.name}.tmp.{os.getpid()}")
+    try:
+        yield tmp
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def sweep_unfinished(out: Path) -> int:
+    """Remove what a trainer killed mid-write left beside `out`.
+
+    `whole` cleans up after an error or a SIGTERM. Nothing cleans up after a
+    SIGKILL or a power cut, and at 1.7B each one would leave a gigabyte behind.
+    Only this job and stage's own files: the directory is shared between jobs.
+    """
+    stale = list(out.parent.glob(f"{glob.escape(out.stem)}.*.tmp.*"))
+    for path in stale:
+        path.unlink(missing_ok=True)
+    return len(stale)
+
+
 def save_optimizer(model: Any, opt: Any, out: Path) -> tuple[int, int]:
     """Whatever this optimiser keeps per parameter, written down as it is.
 
@@ -325,11 +355,10 @@ def save_optimizer(model: Any, opt: Any, out: Path) -> tuple[int, int]:
             "only); a resume would restart the optimiser"
         )
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(f"{out.name}.tmp.{os.getpid()}")
-    save_file(tensors, str(tmp), metadata={
-        "format": "pt", "kind": "optimizer", "scalars": json.dumps(scalars),
-    })
-    tmp.replace(out)
+    with whole(out) as tmp:
+        save_file(tensors, str(tmp), metadata={
+            "format": "pt", "kind": "optimizer", "scalars": json.dumps(scalars),
+        })
     return len(tensors) + len(scalars), out.stat().st_size
 
 
@@ -472,9 +501,8 @@ def save_adapter(model: Any, out: Path, base_name: str) -> tuple[int, int]:
             mod.lora_b.detach().cpu().contiguous()
         )
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(f"{out.name}.tmp.{os.getpid()}")
-    save_file(tensors, str(tmp), metadata={"format": "pt", "base_model": base_name})
-    tmp.replace(out)
+    with whole(out) as tmp:
+        save_file(tensors, str(tmp), metadata={"format": "pt", "base_model": base_name})
     return len(tensors), out.stat().st_size
 
 
@@ -596,14 +624,13 @@ def save_weights(model: Any, layers: Any, args: Any, out: Path) -> tuple[int, in
                 keep[path] = prm.detach().cpu().contiguous()
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(f"{out.name}.tmp.{os.getpid()}")
-    save_file(keep, str(tmp), metadata={
-        "format": "pt",
-        "base_model": str(args.model_dir),
-        "stage": str(args.stage_idx),
-        "layers": f"{args.layer_start}-{args.layer_end}",
-    })
-    tmp.replace(out)
+    with whole(out) as tmp:
+        save_file(keep, str(tmp), metadata={
+            "format": "pt",
+            "base_model": str(args.model_dir),
+            "stage": str(args.stage_idx),
+            "layers": f"{args.layer_start}-{args.layer_end}",
+        })
     return len(keep), out.stat().st_size
 
 
@@ -1819,10 +1846,8 @@ def _write_adapter(
         rng_error = ""
         if checkpoint:
             try:
-                rng_p = _rng_path(args)
-                rng_tmp = rng_p.with_name(f"{rng_p.name}.tmp.{os.getpid()}")
-                rng_tmp.write_text(json.dumps(rng_state()))
-                rng_tmp.replace(rng_p)
+                with whole(_rng_path(args)) as tmp:
+                    tmp.write_text(json.dumps(rng_state()))
             except Exception as exc:  # noqa: BLE001 - the shard is already safe
                 rng_error = f"{type(exc).__name__}: {exc}"
         emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
@@ -1950,9 +1975,8 @@ def _recode(path: Path, *, int8: bool) -> int:
         return path.stat().st_size
     tensors = load_file(str(path))
     tensors = codec.encode(tensors, tuple(tensors)) if int8 else codec.decode(tensors)
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-    save_file({k: v.contiguous() for k, v in tensors.items()}, str(tmp), metadata=meta)
-    tmp.replace(path)
+    with whole(path) as tmp:
+        save_file({k: v.contiguous() for k, v in tensors.items()}, str(tmp), metadata=meta)
     return path.stat().st_size
 
 
@@ -3132,6 +3156,9 @@ def main() -> int:
         raise SystemExit(f"stopped by signal {signum}")
 
     signal.signal(signal.SIGTERM, _asked_to_stop)
+
+    if args.adapter_out and (swept := sweep_unfinished(Path(args.adapter_out))):
+        note(f"removed {swept} unfinished file(s) an earlier run left behind")
 
     # Set before the first allocation, which is what initialises the caching
     # allocator. Fragmentation is the real OOM mechanism on a card shared with
