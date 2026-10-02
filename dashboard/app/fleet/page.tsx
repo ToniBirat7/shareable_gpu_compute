@@ -3,6 +3,7 @@
 import useSWR from "swr";
 import { Page, Stat } from "@/components/ui";
 import { FleetGrid } from "@/components/fleet";
+import { InviteCard } from "@/components/invite";
 import { V1, fetcher, poolable, type Fleet } from "@/lib/orchestrator";
 
 export default function FleetPage() {
@@ -35,6 +36,7 @@ export default function FleetPage() {
               tone={data?.unmeasured_links ? "warn" : "good"}
               sub="an unmeasured link is unknown, not average" />
       </div>
+      <InviteCard />
       <FleetGrid />
     </Page>
   );

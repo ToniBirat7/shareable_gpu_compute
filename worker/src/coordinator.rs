@@ -34,8 +34,12 @@ const _: () = {
 /// What the orchestrator imports, and nothing from the torch index: a machine
 /// that only coordinates never downloads PyTorch. The versions are `uv.lock`'s,
 /// and a test holds them to it.
-const PINS: [&str; 6] = [
+const PINS: [&str; 7] = [
     "fastapi==0.136.1",
+    // `/api/v1/endpoints` and the join link read this machine's addresses
+    // through it. Left out at first, and that route answered 500 from every
+    // coordinator the binary started.
+    "psutil==7.2.2",
     "uvicorn==0.47.0",
     "pydantic==2.13.4",
     "pydantic-settings==2.14.1",
@@ -43,7 +47,7 @@ const PINS: [&str; 6] = [
     "cryptography==48.0.0",
 ];
 
-const CAN_SERVE: &str = "import fastapi, uvicorn, pydantic_settings, numpy, cryptography";
+const CAN_SERVE: &str = "import fastapi, uvicorn, pydantic_settings, numpy, cryptography, psutil";
 
 fn dir(home: &Path) -> PathBuf {
     home.join("coordinator")
@@ -202,6 +206,55 @@ fn show_link(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `coordinator invite`: a link and a code that let a machine join.
+///
+/// Asked of the running coordinator rather than computed here, so there is one
+/// place an invitation is made and the code printed is one that coordinator
+/// will answer for.
+fn invite(home: &Path, args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: coordinator invite [--anchor] [--hours N]";
+    let mut tier = 2;
+    let mut hours = 24.0_f64;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--anchor" => tier = 1,
+            "--hours" => hours = it.next().and_then(|h| h.parse().ok()).ok_or(USAGE)?,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let s = secrets(home)?;
+    let base = format!("http://127.0.0.1:{}", recorded_port(home));
+    let resp = reqwest::blocking::Client::new()
+        .post(format!("{base}/api/v1/invites"))
+        .bearer_auth(&s.operator)
+        .json(&serde_json::json!({ "tier": tier, "ttl_s": hours * 3600.0 }))
+        .send()
+        .map_err(|_| format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        return Err(format!("the coordinator refused ({status}): {}", resp.text().unwrap_or_default()));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| format!("bad answer: {e}"))?;
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    println!(
+        "An invitation to join {} as {}, good for {hours} hours.",
+        text("name"),
+        if tier == 1 { "an anchor (a machine the pool counts on staying on)" } else { "a contributor" },
+    );
+    println!("Anyone who has it can add a machine until then.\n");
+    println!("On the machine that is joining, either of:\n");
+    println!("  dscp join {}\n", text("link"));
+    // The port only when it is not the one a joining machine assumes.
+    let addr = v["addresses"][0].as_str().unwrap_or("<this machine's address>");
+    let at = match v["port"].as_u64() {
+        Some(p) if p != u64::from(PORT) => format!("{}:{p}", bracketed(addr)),
+        _ => addr.to_string(),
+    };
+    println!("  dscp join {} --at {at}", text("code"));
+    Ok(())
+}
+
 /// The port the running coordinator said it was on, or ours.
 fn recorded_port(home: &Path) -> String {
     std::fs::read_to_string(dir(home).join("port"))
@@ -259,6 +312,8 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
         .arg(home.join("data/orchestrator.db"))
         .arg("--log-file")
         .arg(home.join("logs/audit.jsonl"))
+        .arg("--pool-key")
+        .arg(dir(home).join("pool.key"))
         // After the defaults, so anything given on the command line wins.
         .args(extra)
         .env("PYTHONPATH", src)
@@ -299,6 +354,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("secrets") => return show_secrets(&home),
         Some("link") => return show_link(&home),
+        Some("invite") => return invite(&home, &args[1..]),
         Some(what @ ("backup" | "snapshot")) => return housekeeping(&home, what),
         _ => {}
     }

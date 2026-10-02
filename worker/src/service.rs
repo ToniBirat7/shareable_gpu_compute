@@ -1,5 +1,10 @@
-//! `service`: keep this machine's coordinator running without anybody writing
-//! a unit file (D36).
+//! `service`: keep this machine's coordinator, or its worker, running without
+//! anybody writing a unit file (D36).
+//!
+//! `service install --coordinator` is the pool's own machine. Plain
+//! `service install` is a contributing one, after `dscp join`: the unit carries
+//! no address and no secret, because `pool.json` and this machine's key are
+//! all the agent reads.
 //!
 //! On node-c the orchestrator, its nightly backup and its hourly snapshot were
 //! five hand-edited units with a checkout's paths in them. These are the same
@@ -26,6 +31,46 @@ const UNITS: [&str; 5] = [
 /// database, and two orchestrators on one database is the one arrangement that
 /// must not be reached by accident.
 const BY_HAND: &str = "dscp-orchestrator.service";
+/// The contributing machine's unit. The same name `packaging/systemd/` uses, so
+/// there is one worker per login whichever way it was set up.
+const WORKER: &str = "dscp-worker.service";
+/// How a unit written here is told from one a person edited.
+const MARK: &str = "# Written by `dscp service install`; it is rewritten by the next one.";
+
+/// The worker's unit, for a binary at `exe` and a home at `home`.
+///
+/// A user unit, and without lingering unless the pool made this machine an
+/// anchor: a laptop's worker should stop when its owner logs out, because the
+/// pool should not be promised a machine that went home.
+fn worker_unit(exe: &Path, home: &Path) -> String {
+    let exe = quoted(&exe.to_string_lossy());
+    let env = quoted(&format!("DSCP_HOME={}", home.to_string_lossy()));
+    format!(
+        "{MARK}\n[Unit]\nDescription=DSCP worker (lends this machine's idle GPU to its pool)\n\
+         After=network-online.target\nWants=network-online.target\n\n\
+         [Service]\nType=simple\nEnvironment={env}\nExecStart={exe} agent\n\
+         Restart=always\nRestartSec=30\nNice=10\nIOSchedulingClass=idle\nCPUWeight=20\n\n\
+         [Install]\nWantedBy=default.target\n"
+    )
+}
+
+/// Write the worker's unit into `dir`, unless one a person made is there.
+fn write_worker(dir: &Path, exe: &Path, home: &Path) -> Result<(), String> {
+    let path = dir.join(WORKER);
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        if !existing.starts_with(MARK) {
+            return Err(format!(
+                "{} is already here and was set up by hand. To replace it with one that needs \
+                 no address typed into it:\n  systemctl --user disable --now {WORKER} && rm {}\n\
+                 then run this again.",
+                path.display(),
+                quoted(&path.to_string_lossy()),
+            ));
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    std::fs::write(&path, worker_unit(exe, home)).map_err(|e| format!("{}: {e}", path.display()))
+}
 
 /// A value as systemd reads it inside double quotes. `%` is a specifier there,
 /// and this project's own data partition has a space in its path.
@@ -115,6 +160,74 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Ask for this user's units to outlive their session. Says what to do when it
+/// cannot.
+fn linger() {
+    let user = std::env::var("USER").unwrap_or_default();
+    let lingering = Command::new("loginctl")
+        .args(["enable-linger", &user])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if lingering {
+        println!("  kept running after logout and across reboots (lingering is on for {user})");
+    } else {
+        println!(
+            "  NOT kept running after logout: this could not turn lingering on. Once, as an \
+             administrator:\n    sudo loginctl enable-linger {user}"
+        );
+    }
+}
+
+fn install_worker(start: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
+    let home = super::home();
+    let joined = super::pool::load(&home).ok_or(
+        "this machine has not joined a pool, so there is nothing for a worker to connect to. \
+         First: dscp join <link>",
+    )?;
+    let dir = unit_dir()?;
+    write_worker(&dir, &exe, &home)?;
+    println!("  wrote {WORKER} to {}", dir.display());
+    println!("  it runs {} agent with DSCP_HOME={}", exe.display(), home.display());
+    if !start {
+        println!("  not started (--no-start). To start: systemctl --user daemon-reload && systemctl --user enable --now {WORKER}");
+        return Ok(());
+    }
+    systemctl(&["daemon-reload"])?;
+    systemctl(&["enable", "--now", WORKER])?;
+    println!("  started, and enabled for every login");
+    if joined.tier == 1 {
+        // An anchor is what a job is sized against (D16).
+        linger();
+    } else {
+        println!("  it stops when you log out, which is right for a machine that goes home");
+    }
+    println!("  what it is doing: dscp status");
+    Ok(())
+}
+
+fn uninstall_worker() -> Result<(), String> {
+    let dir = unit_dir()?;
+    let path = dir.join(WORKER);
+    match std::fs::read_to_string(&path) {
+        Ok(text) if !text.starts_with(MARK) => {
+            return Err(format!("{} was set up by hand; it is left alone", path.display()))
+        }
+        Err(_) => {
+            println!("  no {WORKER} in {}", dir.display());
+            return Ok(());
+        }
+        Ok(_) => {}
+    }
+    let _ = systemctl(&["disable", "--now", WORKER]);
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let _ = systemctl(&["daemon-reload"]);
+    println!("  stopped, and removed {WORKER}");
+    println!("  this machine is still a member of its pool; `dscp agent` or another install brings it back");
+    Ok(())
+}
+
 fn install(start: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
     let home = super::home();
@@ -131,21 +244,9 @@ fn install(start: bool) -> Result<(), String> {
     println!("  started, and enabled for every login");
     // Without this a user's units stop when the last session ends, and a
     // coordinator that goes home with whoever logged in is not one.
-    let user = std::env::var("USER").unwrap_or_default();
-    let lingering = Command::new("loginctl")
-        .args(["enable-linger", &user])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if lingering {
-        println!("  kept running after logout and across reboots (lingering is on for {user})");
-    } else {
-        println!(
-            "  NOT kept running after logout: this could not turn lingering on. Once, as an \
-             administrator:\n    sudo loginctl enable-linger {user}"
-        );
-    }
+    linger();
     println!("  the web page's owner link: `coordinator link`");
+    println!("  to let a machine join: `coordinator invite`");
     Ok(())
 }
 
@@ -167,18 +268,15 @@ fn uninstall() -> Result<(), String> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    if !has("--coordinator") {
-        return Err(
-            "usage: service <install|uninstall> --coordinator [--no-start]\n\
-             A contributing machine's worker is started by the desktop app, or by the units \
-             in packaging/systemd/."
-                .into(),
-        );
-    }
-    match args.first().map(String::as_str) {
-        Some("install") => install(!has("--no-start")),
-        Some("uninstall") => uninstall(),
-        _ => Err("usage: service <install|uninstall> --coordinator [--no-start]".into()),
+    match (args.first().map(String::as_str), has("--coordinator")) {
+        (Some("install"), true) => install(!has("--no-start")),
+        (Some("uninstall"), true) => uninstall(),
+        (Some("install"), false) => install_worker(!has("--no-start")),
+        (Some("uninstall"), false) => uninstall_worker(),
+        _ => Err("usage: service <install|uninstall> [--coordinator] [--no-start]\n\
+                  With --coordinator: this machine runs the pool. Without: it contributes to one \
+                  it has joined."
+            .into()),
     }
 }
 
@@ -221,6 +319,29 @@ mod tests {
         let err = write(&dir, Path::new("/usr/bin/dscp"), Path::new("/home/u/.dscp")).unwrap_err();
         assert!(err.contains("disable --now dscp-orchestrator.service"), "{err}");
         assert!(!dir.join(COORDINATOR).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_workers_unit_carries_nothing_a_person_typed() {
+        let text = worker_unit(Path::new("/home/u/.local/bin/dscp-worker"), Path::new("/home/u/.dscp"));
+        assert!(text.contains("ExecStart=\"/home/u/.local/bin/dscp-worker\" agent\n"), "{text}");
+        assert!(text.contains("Environment=\"DSCP_HOME=/home/u/.dscp\"\n"), "{text}");
+        assert_eq!(text.matches("Environment=").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_worker_unit_somebody_edited_is_not_overwritten() {
+        let dir = scratch("worker");
+        let (exe, home) = (Path::new("/usr/bin/dscp"), Path::new("/home/u/.dscp"));
+        std::fs::write(dir.join(WORKER), "[Service]\nEnvironment=DSCP_NODE_ID=mine\n").unwrap();
+        let err = write_worker(&dir, exe, home).unwrap_err();
+        assert!(err.contains("set up by hand") && err.contains("disable --now dscp-worker.service"), "{err}");
+        std::fs::remove_file(dir.join(WORKER)).unwrap();
+        write_worker(&dir, exe, home).unwrap();
+        // Its own it replaces, which is what a binary at a new path needs.
+        write_worker(&dir, Path::new("/opt/dscp"), home).unwrap();
+        assert!(std::fs::read_to_string(dir.join(WORKER)).unwrap().contains("\"/opt/dscp\" agent"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

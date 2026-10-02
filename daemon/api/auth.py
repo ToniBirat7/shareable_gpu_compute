@@ -139,7 +139,8 @@ def probe_secret() -> str:
     return hmac.new(_SALT, b"link-probe", sha256).hexdigest()
 
 
-def _presented(request: Request) -> str:
+def presented(request: Request) -> str:
+    """The bearer value a request carries, or the empty string."""
     header = request.headers.get("authorization", "")
     scheme, _, value = header.partition(" ")
     return value.strip() if scheme.lower() == "bearer" else ""
@@ -157,26 +158,49 @@ def require_enrolment(request: Request) -> None:
     """The shared secret. Buys the right to register, and nothing else."""
     if not enabled():
         return
-    if not hmac.compare_digest(_presented(request), _enrolment_secret):
+    if not hmac.compare_digest(presented(request), _enrolment_secret):
         log.warning("enrolment refused", path=request.url.path)
-        raise _deny("registration needs the pool's enrolment secret")
+        raise _deny(
+            "joining needs an invitation that has not expired, or the pool's "
+            "enrolment secret"
+        )
 
 
 def require_operator(request: Request) -> None:
     """Submitting, cancelling, and reading the ledger or the artefact."""
     if not enabled():
         return
-    presented = _presented(request)
-    if _operator_token and hmac.compare_digest(presented, _operator_token):
+    given = presented(request)
+    if _operator_token and hmac.compare_digest(given, _operator_token):
         return
     # The enrolment secret is accepted here too. A pool that set one secret and
     # not the other should work rather than lock its owner out of their own
     # orchestrator, and whoever holds the enrolment secret can already enrol a
     # worker - so this grants nothing they could not take.
-    if not _operator_token and hmac.compare_digest(presented, _enrolment_secret):
+    if not _operator_token and hmac.compare_digest(given, _enrolment_secret):
         return
     log.warning("operator action refused", path=request.url.path)
     raise _deny("this needs the operator token")
+
+
+def token_node(token: str) -> str | None:
+    """The node a worker token was minted for, or None if it does not verify.
+
+    Whatever mode the pool is in: this is for the one caller that has to know a
+    token is real rather than merely not refused - registration by a machine
+    that joined with an invitation and holds no shared secret (D36).
+    """
+    claimed, _, rest = token.partition(".")
+    epoch_s, _, mac = rest.partition(".")
+    if not claimed or not mac or not epoch_s.isdigit():
+        return None
+    if not hmac.compare_digest(mac, hmac.new(
+        _SALT, f"{claimed}:{epoch_s}".encode(), sha256
+    ).hexdigest()):
+        return None
+    if int(epoch_s) != _EPOCH.get(claimed, 0):
+        return None
+    return claimed
 
 
 def verify_worker(request: Request, node_id: str = "") -> str:
@@ -189,7 +213,7 @@ def verify_worker(request: Request, node_id: str = "") -> str:
     """
     if not enabled():
         return node_id
-    token = _presented(request)
+    token = presented(request)
     claimed, _, rest = token.partition(".")
     epoch_s, _, mac = rest.partition(".")
     if not claimed or not mac or not epoch_s.isdigit():

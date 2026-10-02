@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# A machine with nothing on it becomes a coordinator from the binary alone (D36).
+# A machine with nothing on it becomes a coordinator from the binary alone, and
+# a second one joins it from a link (D36).
 #
 #   ./tests/integration/test_coordinator.sh
 #
@@ -7,7 +8,9 @@
 # `DSCP_HOME`, no checkout on the path, no secrets in the environment, and one
 # command. What has to come out is an orchestrator that is not open (it made
 # its own secrets), that serves the web page from the same port when the build
-# carries one, and that stops when told to.
+# carries one, and that stops when told to. Then a second empty home joins with
+# `dscp join <link>`: no address typed, nothing secret left on it, the tier its
+# invitation chose, and back by its own key after the coordinator restarts.
 #
 # Loopback only, on a port nothing else has, so running it disturbs nothing.
 # The first start builds the coordinator's Python environment with pip; the
@@ -34,7 +37,8 @@ done
 
 WORK=$(mktemp -d)
 PID=""
-trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$WORK"' EXIT
+AGENT=""
+trap 'for p in $AGENT $PID; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EXIT
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dscp-test-pip"
 mkdir -p "$CACHE" "$WORK/home"
 ln -s "$CACHE" "$WORK/home/pip-cache"
@@ -47,20 +51,41 @@ clean() {
       -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" "$@"
 }
 
+# A second machine: its own empty home, and nothing in its environment that
+# says where a pool is.
+joiner() {
+  env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+      -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_HOME="$WORK/$1" "${@:2}"
+}
+
 # `exec`, so the process waited on and signalled below is the coordinator and
 # not a shell around it: without it SIGTERM stopped the shell, the check passed,
 # and every run left an orchestrator behind.
-( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET \
-    -u DSCP_OPERATOR_TOKEN -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" \
-    "$BIN" coordinator --host 127.0.0.1 --port "$PORT" ) > "$WORK/log" 2>&1 &
-PID=$!
+start() {
+  ( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET \
+      -u DSCP_OPERATOR_TOKEN -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" \
+      "$BIN" coordinator --host 127.0.0.1 --port "$PORT" ) >> "$WORK/log" 2>&1 &
+  PID=$!
+  up=0
+  for _ in $(seq 1 150); do
+    curl -fs -m 2 -o /dev/null "$URL/health" && { up=1; break; }
+    kill -0 "$PID" 2>/dev/null || break
+    sleep 2
+  done
+}
+stop() {
+  kill -TERM "$PID"
+  gone=0
+  for _ in $(seq 1 20); do
+    kill -0 "$PID" 2>/dev/null || { gone=1; break; }
+    sleep 0.5
+  done
+}
+api() { curl -fs -m 5 "$URL/api/v1$1"; }
+# A field of the API's JSON, through a Python expression over `d`.
+field() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)" 2>/dev/null; }
 
-up=0
-for _ in $(seq 1 150); do
-  curl -fs -m 2 -o /dev/null "$URL/health" && { up=1; break; }
-  kill -0 "$PID" 2>/dev/null || break
-  sleep 2
-done
+start
 if [ "$up" = 1 ]; then
   ok "an empty home and one command: the orchestrator answers"
 else
@@ -112,6 +137,30 @@ if curl -fs -m 5 "$URL/api/v1/workers" | python3 -c 'import json,sys; json.load(
   ok "the API answers"
 else
   bad "GET /api/v1/workers did not answer with a pool"
+fi
+# Every route that takes no argument, asked once. The coordinator runs on the
+# few packages the binary installs for it, not on a checkout's environment, and
+# a route that imports one it was not given answers 500 only when it is called:
+# `/endpoints` did, from every coordinator the binary started, until it was.
+broken=$(curl -fs -m 5 "$URL/openapi.json" | python3 -c '
+import json, sys, urllib.request, urllib.error
+base, token = sys.argv[1], sys.argv[2]
+for path, verbs in sorted(json.load(sys.stdin)["paths"].items()):
+    if "get" not in verbs or "{" in path or path.endswith("/events"):
+        continue
+    req = urllib.request.Request(base + path, headers={"authorization": "Bearer " + token})
+    try:
+        urllib.request.urlopen(req, timeout=10).read()
+    except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            print(path, e.code)
+    except Exception as e:
+        print(path, e)
+' "$URL" "$token")
+if [ -z "$broken" ]; then
+  ok "no route fails for want of a package the binary did not install"
+else
+  bad "routes that fail on the coordinator's own runtime:" "$broken"
 fi
 if grep -q "web page : not in this build" "$WORK/log"; then
   echo "  note  this build carries no web page (dashboard/out was not built); pages not checked"
@@ -208,13 +257,139 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   fi
 fi
 
+# ── a second machine joins from a link ───────────────────────────────────────
+devices() { api /devices | field '[(x["node_id"], x["tier"]) for x in d["devices"]]'; }
+has_worker() { api /workers | field '[(w["node_id"], w["tier"]) for w in d["workers"]]' | grep -qF "$1"; }
+
+inv=$(clean "$BIN" coordinator invite 2>&1)
+jlink=$(printf '%s\n' "$inv" | sed -n 's/^  dscp join \(http[^ ]*\)$/\1/p')
+invitation=${jlink##*,t=}
+case "$jlink" in
+  "http://127.0.0.1:$PORT/join#dscp1,"*"a=127.0.0.1,"*)
+    ok "\`coordinator invite\` prints a link to the one address this coordinator answers on" ;;
+  *) bad "\`coordinator invite\` printed no usable link" "$inv" ;;
+esac
+
+# Opened in a browser, on a machine that may have nothing installed yet.
+if ! grep -q "web page : not in this build" "$WORK/log" && [ -n "$BROWSER" ]; then
+  dom=$(shot "$jlink")
+  if printf '%s' "$dom" | grep -q "dscp join http://127.0.0.1:$PORT/join" \
+     && printf '%s' "$dom" | grep -q "You have been invited"; then
+    ok "opened in a browser, the link is a page that says how to join with it"
+  else
+    bad "the join link did not open as an invitation" "$(printf '%s' "$dom" | grep -o '<h1[^>]*>[^<]*' | head -1)"
+  fi
+fi
+
+# Unquoted, as somebody pastes it.
+if out=$(joiner home2 "$BIN" join $jlink --name lab-pc 2>&1) && [ -f "$WORK/home2/pool.json" ]; then
+  ok "\`dscp join <link>\` in an empty home: no address typed"
+else
+  bad "the second machine could not join" "$out"
+fi
+if grep -rqs -e "$invitation" -e "$token" "$WORK/home2"; then
+  bad "the joined machine kept something secret" "$(grep -rls -e "$invitation" -e "$token" "$WORK/home2")"
+else
+  ok "nothing secret is left on it: not the invitation, not a token"
+fi
+if [ "$(devices)" = "[('lab-pc', 2)]" ]; then
+  ok "the pool knows it by its key, as a contributor"
+else
+  bad "the pool's devices are not the one that joined" "$(devices)"
+fi
+
+forged=$(printf '%s' "$jlink" | sed 's/p=[0-9a-f]\{32\}/p=00000000000000000000000000000000/')
+if out=$(joiner home3 "$BIN" join "$forged" 2>&1) || [ -f "$WORK/home3/pool.json" ]; then
+  bad "a link naming another pool was joined" "$out"
+elif printf '%s' "$out" | grep -q "different pool"; then
+  ok "a link that names another pool is refused: the coordinator has to prove its key"
+else
+  bad "a link naming another pool failed for some other reason" "$out"
+fi
+
+# The anchor's invitation, by its code, on a machine with the same name.
+inv=$(clean "$BIN" coordinator invite --anchor --hours 1 2>&1)
+code=$(printf '%s\n' "$inv" | sed -n 's/^  dscp join \(GPU-[A-Z0-9-]*\) --at .*/\1/p')
+at=$(printf '%s\n' "$inv" | sed -n 's/^  dscp join GPU-[A-Z0-9-]* --at \(.*\)$/\1/p')
+out=$(joiner home3 "$BIN" join "$code" --at "$at" --name lab-pc 2>&1)
+second=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["node_id"])' "$WORK/home3/pool.json" 2>/dev/null)
+case "$second" in
+  lab-pc-????)
+    if devices | grep -qF "('$second', 1)"; then
+      ok "a code joins too: as the anchor its invitation named, under a name nobody else holds ($second)"
+    else
+      bad "the second machine is not an anchor called $second" "$(devices)"
+    fi ;;
+  *) bad "joining by code with a name already taken did not work" "$out" ;;
+esac
+
+if out=$(joiner home4 "$BIN" agent 2>&1); then
+  bad "an agent that joined nothing started anyway" "$out"
+elif printf '%s' "$out" | grep -q "dscp join <link>"; then
+  ok "an agent that has joined nothing says how to join, and stops"
+else
+  bad "an agent with no pool failed without saying what to do" "$out"
+fi
+
+# The agent, told nothing: no address, no secret, no tier. Guards off so that
+# what is on this machine's GPU does not decide what the test sees.
+( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+    -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
+    "$BIN" agent ) > "$WORK/agent.log" 2>&1 &
+AGENT=$!
+seen=0
+for _ in $(seq 1 30); do has_worker "('lab-pc', 2)" && { seen=1; break; }; sleep 1; done
+if [ "$seen" = 1 ]; then
+  ok "its agent registers with its own key, at the tier the pool has for it"
+else
+  bad "the joined agent never registered" "$(tail -15 "$WORK/agent.log")"
+fi
+
+# A restart voids every token and forgets every worker. The invitation is not
+# on the machine and no secret ever was: its key has to be enough.
+stop; start
+seen=0
+if [ "$up" = 1 ]; then
+  for _ in $(seq 1 75); do has_worker "('lab-pc', 2)" && { seen=1; break; }; sleep 1; done
+fi
+if [ "$seen" = 1 ]; then
+  ok "after the coordinator restarts it comes back by itself"
+else
+  bad "the agent did not come back after a restart" "$(tail -15 "$WORK/agent.log")"
+fi
+
+out=$(XDG_CONFIG_HOME="$WORK/cfg2" joiner home2 "$BIN" service install --no-start 2>&1)
+unit="$WORK/cfg2/systemd/user/dscp-worker.service"
+if grep -qs "ExecStart=\"$BIN\" agent$" "$unit" && [ "$(grep -c '^Environment=' "$unit")" = 1 ]; then
+  ok "\`service install\` writes a worker unit with nothing in it but where its home is"
+else
+  bad "the worker's unit was not written as expected" "$out"
+fi
+if command -v systemd-analyze >/dev/null 2>&1 && [ -f "$unit" ]; then
+  if out=$(systemd-analyze --user verify "$unit" 2>&1); then
+    ok "and systemd accepts it"
+  else
+    bad "systemd-analyze rejects the worker's unit" "$out"
+  fi
+fi
+if out=$(XDG_CONFIG_HOME="$WORK/cfg4" joiner home4 "$BIN" service install --no-start 2>&1); then
+  bad "a worker unit was installed on a machine that joined nothing" "$out"
+else
+  ok "a machine that joined nothing is told to join first"
+fi
+
+kill -TERM "$AGENT"
+left=0
+for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || { left=1; break; }; sleep 0.5; done
+if [ "$left" = 1 ] && grep -q "detached" "$WORK/agent.log"; then
+  ok "SIGTERM stops the agent, and it says goodbye first"
+  AGENT=""
+else
+  bad "the agent did not leave cleanly" "$(tail -8 "$WORK/agent.log")"
+fi
+
 # ── it stops when told ───────────────────────────────────────────────────────
-kill -TERM "$PID"
-gone=0
-for _ in $(seq 1 20); do
-  kill -0 "$PID" 2>/dev/null || { gone=1; break; }
-  sleep 0.5
-done
+stop
 if [ "$gone" = 1 ] && ! curl -fs -m 2 -o /dev/null "$URL/health"; then
   ok "SIGTERM stops it: the process that was started is the orchestrator"
   PID=""

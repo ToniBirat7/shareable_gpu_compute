@@ -34,6 +34,7 @@ mod embedded;
 mod guard;
 mod identity;
 mod peer;
+mod pool;
 mod release;
 mod service;
 mod status;
@@ -535,7 +536,13 @@ fn doctor() -> Diagnosis {
     // Tier is declared, not detected (D16), and the doctor may run before a
     // machine has been told which it is - so this reports what an agent started
     // right now would do, and DSCP_TIER changes it in both places at once.
-    report_guards(std::env::var("DSCP_TIER").ok().and_then(|t| t.parse().ok()).unwrap_or(2));
+    report_guards(
+        std::env::var("DSCP_TIER")
+            .ok()
+            .and_then(|t| t.parse().ok())
+            .or_else(|| pool::load(&home()).map(|j| j.tier))
+            .unwrap_or(2),
+    );
 
     println!("  verdict          : {}", if ok { "READY" } else { "BLOCKED" });
     Diagnosis { ok }
@@ -1272,20 +1279,39 @@ fn watch_for_shutdown() {
 /// worker knows when it is ready to ask, and the orchestrator does not have to
 /// hold a connection open to every laptop on campus.
 fn agent() -> Result<(), String> {
-    let base = std::env::var("DSCP_ORCHESTRATOR")
-        .unwrap_or_else(|_| "http://127.0.0.1:8000".to_string());
-    let node_id = std::env::var("DSCP_NODE_ID").unwrap_or_else(|_| {
-        std::process::Command::new("hostname")
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| "unnamed-worker".to_string())
-    });
+    // Where the pool is (D36). What an administrator set in the environment
+    // first, which is how an imaged lab fleet is told; then the pool this
+    // machine joined, at whichever of its addresses proves to be that pool.
+    let joined = pool::load(&home());
+    let base = match (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
+        (Ok(base), _) => base,
+        (Err(_), Some(j)) => pool::reachable(j)?,
+        (Err(_), None) => {
+            return Err("this machine has not joined a pool. Ask whoever runs one for a join \
+                        link, then: dscp join <link>"
+                .into())
+        }
+    };
+    let node_id = std::env::var("DSCP_NODE_ID")
+        .ok()
+        .or_else(|| joined.as_ref().map(|j| j.node_id.clone()))
+        .unwrap_or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "unnamed-worker".to_string())
+        });
     // Tier is declared, not detected. Whether a machine is departmental
     // infrastructure or somebody's laptop is an administrative fact (D16), and
     // guessing it from hardware would put a student's laptop in the anchor set.
-    let tier: u8 = std::env::var("DSCP_TIER").ok().and_then(|t| t.parse().ok()).unwrap_or(2);
+    // For a machine that joined by invitation the pool's owner declared it.
+    let tier: u8 = std::env::var("DSCP_TIER")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .or_else(|| joined.as_ref().map(|j| j.tier))
+        .unwrap_or(2);
 
     let facts = client::probe_host();
     println!("=== dscp-worker agent ===");
@@ -1359,7 +1385,17 @@ fn agent() -> Result<(), String> {
     }
 
     status::update(|s| s.device_id = device_id.clone());
-    c.register()?;
+    c.register().map_err(|e| {
+        if joined.is_some() && device_id.is_empty() {
+            // Its key was refused and it holds nothing else to present.
+            format!(
+                "{e}\nThe pool no longer knows this machine (its records may have been reset). \
+                 Join again with a fresh link: dscp join <link>"
+            )
+        } else {
+            e
+        }
+    })?;
     println!("  registered");
     status::update(|s| {
         s.connected = true;
@@ -2823,6 +2859,8 @@ fn main() {
         "provision" => provision(),
         "run" => run(),
         "agent" => agent(),
+        // Join a pool from the link or code its owner handed over (D36).
+        "join" => pool::join(&std::env::args().skip(2).collect::<Vec<_>>()),
         // This machine as the pool's coordinator (D36): the orchestrator and
         // its web page, from what this binary carries. Arguments after the
         // word go to `daemon.coordinator`; `coordinator secrets` prints what a
@@ -2838,7 +2876,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <doctor|identity|net|provision|run|agent|coordinator [secrets|link|backup|snapshot]|service <install|uninstall> --coordinator|pause|resume|status|upgrade [version]>"
+                "usage: dscp <doctor|identity|net|provision|run|join <link>|agent|coordinator [invite|link|secrets|backup|snapshot]|service <install|uninstall> [--coordinator]|pause|resume|status|upgrade [version]>"
             );
             std::process::exit(2);
         }

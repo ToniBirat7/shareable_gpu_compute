@@ -1026,6 +1026,24 @@ class Store:
             ).fetchone()
         return dict(row) if row else None
 
+    def device_by_node(self, node_id: str) -> dict[str, Any] | None:
+        """The device that holds this name, most recently seen if history left
+        more than one."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM devices WHERE node_id = ? ORDER BY last_seen DESC LIMIT 1",
+                (node_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_device_tier(self, device_id: str, tier: int) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE devices SET tier = ? WHERE device_id = ?", (tier, device_id)
+            )
+            self._db.commit()
+            return cur.rowcount > 0
+
     def devices(self, limit: int = 500) -> list[dict[str, Any]]:
         """Most recently seen first, which is the order a fleet is read in."""
         with self._lock:

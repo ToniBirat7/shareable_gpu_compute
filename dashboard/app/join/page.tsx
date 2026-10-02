@@ -13,6 +13,11 @@
  *  machine, and the worker token remains the only thing that can heartbeat or
  *  upload. That is why this page can be open and why the failure of a wrong
  *  code is uninteresting.
+ *
+ *  **It is also where a join link lands** (D36). An invitation is a link to
+ *  this page with everything a machine needs in its fragment, so that opening
+ *  it on a machine with nothing installed says what to do: install, then hand
+ *  the same link to `dscp join`. The fragment never leaves the browser.
  */
 
 import { useRouter } from "next/navigation";
@@ -30,6 +35,35 @@ const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const INSTALL =
   "curl -fsSL https://raw.githubusercontent.com/ToniBirat7/" +
   "shareable_gpu_compute/master/scripts/install.sh | sh";
+
+function Command({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mt-2 flex items-start gap-2">
+      {/* Wrapped, not scrolled. A command with its middle off the edge of a
+          box is one somebody copies half of, and this is the first thing
+          they do. */}
+      <code
+        className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
+                   border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
+                   text-[11.5px] leading-relaxed text-[var(--ink-2)]"
+      >
+        {text}
+      </code>
+      <button
+        type="button"
+        className="btn btn-ghost shrink-0"
+        onClick={() => {
+          void navigator.clipboard?.writeText(text);
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1600);
+        }}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
@@ -54,7 +88,9 @@ export default function Join() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
+  // The whole address, when this page was opened from a join link.
+  const [invited, setInvited] = useState("");
+  const [pool, setPool] = useState("");
 
   // Uppercased and filtered as it is typed, so `gpu7x2k` off a screen becomes
   // the code somebody meant. The orchestrator normalises too - this is for the
@@ -121,40 +157,53 @@ export default function Join() {
     }
   }, [claim]);
 
+  // Read after mount, like the code above. The fragment is the invitation:
+  // it stays in this browser and is shown back as the command to run.
+  useEffect(() => {
+    if (!window.location.hash.startsWith("#dscp1,")) return;
+    setInvited(window.location.href);
+    fetch(`${V1}/pool`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((p: { name?: string } | null) => setPool(p?.name ?? ""))
+      .catch(() => {});
+  }, []);
+
   return (
     <Page
-      eyebrow="Connect a machine"
-      title="Lend your GPU to the department"
+      eyebrow={invited ? "You have been invited" : "Connect a machine"}
+      title={invited && pool ? `Lend your GPU to ${pool}` : "Lend your GPU to the department"}
       lede="Your machine trains a share of a model while you are not using it, and stops the moment you need it back. Nothing here asks for an account."
     >
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        {invited ? (
+        <Card title="Three steps" delay={40}>
+          <ol className="flex flex-col gap-5">
+            <Step n={1} title="Install the program">
+              <p>Paste this into a terminal. It checks the download&rsquo;s signature before it installs anything.</p>
+              <Command text={INSTALL} />
+            </Step>
+            <Step n={2} title="Join with the link you opened">
+              <p>
+                It finds the pool, checks it is the one this link names, and gives your machine a
+                key of its own. There is no address to type and nothing secret is kept.
+              </p>
+              <Command text={`dscp join ${invited}`} />
+            </Step>
+            <Step n={3} title="Let it work when you are not">
+              <p>
+                Start it now with <span className="font-semibold text-[var(--ink)]">dscp agent</span>,
+                or have it start whenever you log in:
+              </p>
+              <Command text="dscp service install" />
+            </Step>
+          </ol>
+        </Card>
+        ) : (
         <Card title="Three steps" delay={40}>
           <ol className="flex flex-col gap-5">
             <Step n={1} title="Install the worker">
               <p>Paste this into a terminal. It checks the download&rsquo;s signature before it installs anything.</p>
-              <div className="mt-2 flex items-start gap-2">
-                {/* Wrapped, not scrolled. A command with its middle off the edge of a
-                    box is one somebody copies half of, and this is the first thing
-                    they do. */}
-                <code
-                  className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
-                             border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
-                             text-[11.5px] leading-relaxed text-[var(--ink-2)]"
-                >
-                  {INSTALL}
-                </code>
-                <button
-                  type="button"
-                  className="btn shrink-0"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(INSTALL);
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1600);
-                  }}
-                >
-                  {copied ? "Copied" : "Copy"}
-                </button>
-              </div>
+              <Command text={INSTALL} />
             </Step>
 
             <Step n={2} title="Read the code it prints">
@@ -204,6 +253,7 @@ export default function Join() {
             </Step>
           </ol>
         </Card>
+        )}
 
         {/* Above the button, in the second person, and not behind a link. */}
         <Card title="What this records about your machine" delay={90}>

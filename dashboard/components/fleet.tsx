@@ -91,8 +91,8 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
       {data?.workers.length === 0 && (
         <Empty
           title="No workers have joined"
-          body="A machine joins by running the supervisor and pointing it at this orchestrator. It registers what it has, heartbeats, and polls for work."
-          hint="DSCP_ORCHESTRATOR=http://host:8000 dscp-worker agent"
+          body="The pool's owner makes an invitation on the Fleet page, or with `dscp coordinator invite`. The machine that is joining runs one command with it, and appears here."
+          hint="dscp join <link>"
         />
       )}
       <div className={`grid gap-3 ${compactView ? "sm:grid-cols-2" : "sm:grid-cols-2 xl:grid-cols-3"}`}>

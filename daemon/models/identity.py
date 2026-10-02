@@ -245,6 +245,10 @@ class RateLimit:
         self._seen[key] = (started, count + 1)
         return True
 
+    def reset(self) -> None:
+        """Forget every caller."""
+        self._seen.clear()
+
     def sweep(self, at: float | None = None) -> None:
         now = time.time() if at is None else at
         for key, (started, _) in list(self._seen.items()):

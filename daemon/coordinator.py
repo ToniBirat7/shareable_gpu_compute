@@ -41,6 +41,7 @@ import daemon.api.orchestrator as orch
 from daemon.api import auth
 from daemon.api.orchestrator import router
 from daemon.config import get_settings
+from daemon.models.pool import Pool
 from daemon.utils.logging import configure
 from daemon.utils.memory import one_malloc_arena
 
@@ -50,7 +51,21 @@ from daemon.utils.memory import one_malloc_arena
 DEFAULT_DB = "data/orchestrator.db"
 
 
-def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None) -> FastAPI:
+def pool_for(db_path: str | None, key_path: str | None, name: str, port: int,
+             host: str = "") -> Pool:
+    """This pool's key: where it was told to be, else beside the database it
+    belongs with, else one that lasts as long as a database kept in memory."""
+    if key_path:
+        return Pool.load_or_create(key_path, name, port, host)
+    if db_path and db_path != ":memory:":
+        return Pool.load_or_create(
+            Path(db_path).resolve().parent / "pool.key", name, port, host
+        )
+    return Pool.ephemeral(name, port, host)
+
+
+def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
+               pool: Pool | None = None) -> FastAPI:
     """The orchestrator's app. `web_dir`, when it holds the dashboard's static
     export (`DSCP_EXPORT=1 next build`), is served at `/` from the same port."""
     @asynccontextmanager
@@ -59,6 +74,7 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None) -> 
         # for even a second is one that was open on a shared network.
         cfg = get_settings()
         auth.configure(cfg.enrolment_secret, cfg.operator_token)
+        orch.configure_pool(pool)
         orch.start(db_path)
         try:
             yield
@@ -124,12 +140,18 @@ def main() -> int:
                    help="also write JSON lines here; the audit trail survives a restart")
     p.add_argument("--web", default=os.environ.get("DSCP_WEB_DIR"),
                    help="the dashboard's static export, served at / (default: $DSCP_WEB_DIR)")
+    p.add_argument("--pool-key", default=None,
+                   help="this pool's signing key, made on first start (default: beside --db)")
+    p.add_argument("--pool-name", default=os.environ.get("DSCP_POOL_NAME") or socket.gethostname(),
+                   help="what a joining machine is shown (default: this machine's name)")
     args = p.parse_args()
     configure(level=args.log_level, fmt=args.log_format, file=args.log_file)
     one_malloc_arena()
     print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
     print(f"  jobs and credits: {args.db}", flush=True)
-    app = create_app(args.db, args.web)
+    pool = pool_for(args.db, args.pool_key, args.pool_name, args.port, args.host)
+    print(f"  pool: {pool.name} ({pool.pool_id})", flush=True)
+    app = create_app(args.db, args.web, pool)
     if any(getattr(r, "name", "") == "web" for r in app.routes):
         print(f"  web page: http://{args.host}:{args.port}/", flush=True)
     if args.host in ("::", "0.0.0.0", "") and socket.has_dualstack_ipv6():

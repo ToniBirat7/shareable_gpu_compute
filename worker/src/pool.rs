@@ -1,0 +1,461 @@
+//! Which pool this machine belongs to, and joining one from a link (D36).
+//!
+//! Until this a contributing machine was told two things by hand, in an
+//! environment file: the coordinator's address and the pool's one shared
+//! secret. `dscp join <link>` replaces both. The link names the pool by the
+//! hash of its key, lists every address its coordinator answers on, and carries
+//! an invitation that expires; what is left on this machine afterwards is
+//! `pool.json`, which holds no secret at all. From then on this machine's own
+//! key is its credential (`/devices/resume`).
+//!
+//! **A machine never joins a pool because something on the network said it was
+//! one.** Whoever answers at an address signs a nonce, and the signature has to
+//! verify under a key that hashes to the id in the link. The same check runs at
+//! every start, so an address that now belongs to some other machine is passed
+//! over rather than registered with.
+//!
+//! What that is worth: it runs over plain HTTP, so it stops a stale address, a
+//! second coordinator on the same network and a typo. Somebody able to rewrite
+//! traffic between the two machines can relay it; it is not TLS.
+//!
+//! The link's format and the signed bytes are defined in
+//! `daemon/models/pool.py` and reproduced here; `tests/unit/test_pool.py` pins
+//! the same vectors the tests below check.
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde::{Deserialize, Serialize};
+
+use crate::identity;
+
+/// Kept identical to `pool.PROOF_PREFIX`.
+const PROOF_PREFIX: &str = "DSCP-POOL-V1";
+/// Kept identical to `pool.LINK_PREFIX`.
+const LINK_PREFIX: &str = "dscp1,";
+
+/// Long enough for a coordinator on campus Wi-Fi, short enough that five dead
+/// addresses in a link cost seconds rather than a minute.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// What `dscp join` leaves behind, and all the agent needs to start.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Joined {
+    pub pool_id: String,
+    #[serde(default)]
+    pub name: String,
+    /// Every address the coordinator was reachable on, the one that worked
+    /// first. `http://host:port`, no trailing slash.
+    pub bases: Vec<String>,
+    pub node_id: String,
+    pub tier: u8,
+}
+
+/// A join link, taken apart.
+#[derive(Debug, PartialEq)]
+pub struct Link {
+    pub pool_id: String,
+    pub port: u16,
+    pub addrs: Vec<String>,
+    pub token: String,
+}
+
+pub fn file(home: &Path) -> PathBuf {
+    home.join("pool.json")
+}
+
+pub fn load(home: &Path) -> Option<Joined> {
+    serde_json::from_str(&std::fs::read_to_string(file(home)).ok()?).ok()
+}
+
+/// Written whole and renamed, so a reader never sees half of it.
+pub fn save(home: &Path, joined: &Joined) -> Result<(), String> {
+    std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let path = file(home);
+    let staged = path.with_extension(format!("json.{}", std::process::id()));
+    let text = serde_json::to_string_pretty(joined).map_err(|e| e.to_string())?;
+    std::fs::write(&staged, text).map_err(|e| format!("{}: {e}", staged.display()))?;
+    std::fs::rename(&staged, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The tier the pool has this machine at, when it differs from what is on
+/// disk. Registration is told it; the next start reads it from here.
+pub fn record_tier(home: &Path, tier: u8) {
+    if let Some(mut joined) = load(home) {
+        if joined.tier != tier {
+            joined.tier = tier;
+            let _ = save(home, &joined);
+        }
+    }
+}
+
+/// A whole link, its fragment alone, or a `dscp://` form of it.
+pub fn parse_link(raw: &str) -> Result<Link, String> {
+    let at = raw.find(LINK_PREFIX).ok_or("that is not a join link")?;
+    let mut pool_id = None;
+    let mut port = None;
+    let mut addrs = Vec::new();
+    let mut token = None;
+    for part in raw[at + LINK_PREFIX.len()..].trim().split(',') {
+        match part.split_once('=') {
+            Some(("p", v)) => pool_id = Some(v.to_string()),
+            Some(("o", v)) => port = v.parse::<u16>().ok().filter(|p| *p > 0),
+            Some(("t", v)) => token = Some(v.to_string()),
+            Some(("a", v)) => {
+                for a in v.split('+').filter(|a| !a.is_empty()) {
+                    let ip: IpAddr = a.parse().map_err(|_| format!("{a} in that link is not an address"))?;
+                    addrs.push(ip.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    match (pool_id, port, token) {
+        (Some(pool_id), Some(port), Some(token)) if pool_id.len() == 32 && !addrs.is_empty() => {
+            Ok(Link { pool_id, port, addrs, token })
+        }
+        _ => Err("that join link is incomplete; copy the whole of it".into()),
+    }
+}
+
+/// An address and a port as the start of a URL: IPv6 in brackets.
+pub fn base_of(addr: &str, port: u16) -> String {
+    if addr.contains(':') {
+        format!("http://[{addr}]:{port}")
+    } else {
+        format!("http://{addr}:{port}")
+    }
+}
+
+/// Does this signature show that `public_key` signed our nonce, and does that
+/// key hash to the pool we were told to expect?
+pub fn verify_proof(pool_id: &str, public_key: &str, nonce: &str, signature: &str) -> Result<(), String> {
+    let key: [u8; 32] = hex::decode(public_key)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or("the pool's key is not 32 bytes of hex")?;
+    if identity::device_id(&key) != pool_id {
+        return Err("it is a different pool from the one in the link".into());
+    }
+    let sig: [u8; 64] = hex::decode(signature)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or("the pool's signature is not 64 bytes of hex")?;
+    let key = VerifyingKey::from_bytes(&key).map_err(|_| "the pool's key is not a valid key")?;
+    key.verify_strict(format!("{PROOF_PREFIX}:{nonce}").as_bytes(), &Signature::from_bytes(&sig))
+        .map_err(|_| "it could not prove it holds the pool's key".to_string())
+}
+
+fn http() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(DIAL_TIMEOUT)
+        .build()
+        .map_err(|e| format!("cannot build an HTTP client: {e}"))
+}
+
+/// Ask whoever is at `base` to prove it is pool `pool_id`. Its name on success.
+fn prove(http: &reqwest::blocking::Client, base: &str, pool_id: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Proof {
+        public_key: String,
+        signature: String,
+    }
+    #[derive(Deserialize)]
+    struct Info {
+        #[serde(default)]
+        name: String,
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("no entropy: {e}"))?;
+    let nonce = hex::encode(bytes);
+    let resp = http
+        .post(format!("{base}/api/v1/pool/prove"))
+        .json(&serde_json::json!({ "nonce": nonce }))
+        .send()
+        .map_err(|e| if e.is_timeout() { "no answer".to_string() } else { format!("unreachable ({})", root_cause(&e)) })?;
+    if resp.status().as_u16() == 404 {
+        return Err("something answers there, and it is not a coordinator this version can join".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("it answered {}", resp.status()));
+    }
+    let proof: Proof = resp.json().map_err(|_| "it did not answer as a coordinator".to_string())?;
+    verify_proof(pool_id, &proof.public_key, &nonce, &proof.signature)?;
+    let name = http
+        .get(format!("{base}/api/v1/pool"))
+        .send()
+        .ok()
+        .and_then(|r| r.json::<Info>().ok())
+        .map(|i| i.name)
+        .unwrap_or_default();
+    Ok(name)
+}
+
+/// The innermost reason a request failed: "Connection refused", not reqwest's
+/// "error sending request for url".
+fn root_cause(e: &dyn std::error::Error) -> String {
+    let mut cause = e;
+    while let Some(next) = cause.source() {
+        cause = next;
+    }
+    cause.to_string()
+}
+
+/// The first of this pool's addresses that proves it is this pool, with the
+/// reason each earlier one was passed over.
+pub fn reachable(joined: &Joined) -> Result<String, String> {
+    let http = http()?;
+    let mut tried = Vec::new();
+    for base in &joined.bases {
+        match prove(&http, base, &joined.pool_id) {
+            Ok(_) => return Ok(base.clone()),
+            Err(why) => tried.push(format!("  {base}: {why}")),
+        }
+    }
+    Err(format!(
+        "this machine's pool ({}) did not answer at any address it is known by:\n{}\n\
+         If its coordinator has moved, join again with a fresh link: dscp join <link>",
+        if joined.name.is_empty() { &joined.pool_id } else { &joined.name },
+        tried.join("\n"),
+    ))
+}
+
+fn hostname() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "unnamed-worker".to_string())
+}
+
+/// Turn a code read off a screen into the link it stands for.
+fn claim(code: &str, at: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Claimed {
+        link: String,
+    }
+    let base = if at.starts_with("http://") {
+        at.trim_end_matches('/').to_string()
+    } else if at.parse::<IpAddr>().is_ok() {
+        base_of(at, crate::coordinator::PORT)
+    } else {
+        // `host:port`, or a bracketed IPv6 address with a port.
+        format!("http://{at}")
+    };
+    let resp = http()?
+        .post(format!("{base}/api/v1/invites/claim"))
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .map_err(|e| format!("no coordinator answered at {base} ({})", root_cause(&e)))?;
+    match resp.status().as_u16() {
+        200 => Ok(resp.json::<Claimed>().map_err(|e| format!("bad answer from {base}: {e}"))?.link),
+        429 => Err("too many tries from this network; wait a minute and go again".into()),
+        _ => Err("that code is not usable: it may have expired, or been mistyped. Ask for a fresh one.".into()),
+    }
+}
+
+const USAGE: &str = "usage: dscp join <link>\n       dscp join <code> --at <coordinator's address>\n       \
+                     [--name <what to call this machine>]";
+
+/// `dscp join`: find the pool, check it is the pool, enrol this machine's key.
+pub fn join(args: &[String]) -> Result<(), String> {
+    let mut given = None;
+    let mut at = None;
+    let mut name = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--at" => at = it.next().cloned(),
+            "--name" => name = it.next().cloned(),
+            _ if given.is_none() => given = Some(a.clone()),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let given = given.ok_or(USAGE)?;
+    let home = crate::home();
+
+    let link = if given.contains(LINK_PREFIX) {
+        parse_link(&given)?
+    } else {
+        let at = at.ok_or_else(|| format!("a code needs the coordinator's address too.\n{USAGE}"))?;
+        parse_link(&claim(&given, &at)?)?
+    };
+
+    println!("=== joining a pool ===");
+    let http = http()?;
+    let mut found = None;
+    let mut tried = Vec::new();
+    for addr in &link.addrs {
+        let base = base_of(addr, link.port);
+        match prove(&http, &base, &link.pool_id) {
+            Ok(pool_name) => {
+                println!("  {base}: it is the pool in the link");
+                found = Some((base, pool_name));
+                break;
+            }
+            Err(why) => {
+                println!("  {base}: {why}");
+                tried.push(base);
+            }
+        }
+    }
+    let (base, pool_name) = found.ok_or_else(|| {
+        "none of the link's addresses answered as its pool. Is this machine on the same network \
+         as the coordinator, and is the coordinator running?"
+            .to_string()
+    })?;
+
+    let me = identity::Identity::load_or_create(&home)?;
+    let facts = crate::client::probe_host();
+    let print = identity::fingerprint(&identity::probe_hardware(facts.gpu_uuid.clone()));
+    let wanted = name.unwrap_or_else(hostname);
+    // A second machine with the same hostname is ordinary in a lab imaged from
+    // one disk; the key tells them apart, so a few characters of it do too.
+    let candidates = [wanted.clone(), format!("{wanted}-{}", &me.device_id[..4])];
+    let mut enrolled = None;
+    for node_id in &candidates {
+        let resp = http
+            .post(format!("{base}/api/v1/devices/enrol"))
+            .bearer_auth(&link.token)
+            .json(&serde_json::json!({
+                "public_key": me.public_key_hex(),
+                "fingerprint": print,
+                "node_id": node_id,
+                "tier": 2,
+                "gpu_name": facts.gpu_name,
+                "vram_total_mb": (facts.vram_total_gb * 1000.0) as u64,
+            }))
+            .send()
+            .map_err(|e| format!("{base} stopped answering ({})", root_cause(&e)))?;
+        match resp.status().as_u16() {
+            200 => {
+                let v: serde_json::Value = resp.json().map_err(|e| format!("bad answer: {e}"))?;
+                let tier = v["tier"].as_u64().unwrap_or(2) as u8;
+                enrolled = Some((node_id.clone(), tier));
+                break;
+            }
+            409 => println!("  another machine here is already called {node_id}"),
+            401 => {
+                return Err("the invitation in that link has expired, or was not made by this pool. \
+                            Ask whoever runs the pool for a fresh one."
+                    .into())
+            }
+            other => return Err(format!("the pool refused this machine ({other})")),
+        }
+    }
+    let (node_id, tier) = enrolled.ok_or_else(|| {
+        format!("both {} and {} are taken in this pool; choose one with --name", candidates[0], candidates[1])
+    })?;
+
+    // The address that worked first, then the rest: a laptop that moves from
+    // the cable to Wi-Fi finds its coordinator on another of them.
+    let mut bases = vec![base];
+    for other in link.addrs.iter().map(|a| base_of(a, link.port)) {
+        if !bases.contains(&other) {
+            bases.push(other);
+        }
+    }
+    save(&home, &Joined { pool_id: link.pool_id, name: pool_name.clone(), bases, node_id: node_id.clone(), tier })?;
+
+    println!();
+    println!("  pool      : {}", if pool_name.is_empty() { "(unnamed)" } else { &pool_name });
+    println!("  this machine is {node_id}, {}", if tier == 1 {
+        "an anchor: the pool counts on it staying on"
+    } else {
+        "a contributor: it works when idle and stops when you need it"
+    });
+    println!("  recorded in {}; nothing secret is kept there", file(&home).display());
+    println!();
+    println!("  To start contributing now      : dscp agent");
+    println!("  To contribute whenever logged in: dscp service install");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The same vectors as `tests/unit/test_pool.py`: a seed of 0..32, the pool
+    // id it hashes to, a nonce and the signature over it.
+    const PUBLIC: &str = "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8";
+    const POOL_ID: &str = "40bca4eaf9d2b097ff8dbaa4d61767ed";
+    const NONCE: &str = "00112233445566778899aabbccddeeff";
+    const SIGNATURE: &str = "56a0b4f7e07ee06a0b70ea0c4e5262ac946b6b154725319e4e3764657eb87688310b292187f856445af87f6c5591ef392fac43568dafb900abbd4f25b6fdd708";
+    const LINK: &str = "http://192.168.10.5:47615/join#dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,a=192.168.10.5+2001:db8::7,t=inv1.4600.2.89913c18bfeaf56c128a88fe09a294b8";
+
+    #[test]
+    fn the_coordinators_proof_verifies_here() {
+        verify_proof(POOL_ID, PUBLIC, NONCE, SIGNATURE).unwrap();
+    }
+
+    #[test]
+    fn a_proof_for_another_nonce_or_another_pool_does_not() {
+        let other_nonce = "ffeeddccbbaa99887766554433221100";
+        assert!(verify_proof(POOL_ID, PUBLIC, other_nonce, SIGNATURE).unwrap_err().contains("could not prove"));
+        // A real key, and not the one the link named.
+        let stranger = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+        assert!(verify_proof(POOL_ID, stranger, NONCE, SIGNATURE).unwrap_err().contains("different pool"));
+        assert!(verify_proof(POOL_ID, "zz", NONCE, SIGNATURE).is_err());
+        assert!(verify_proof(POOL_ID, PUBLIC, NONCE, "00").is_err());
+    }
+
+    #[test]
+    fn the_coordinators_link_is_read_whole_or_as_its_fragment() {
+        let want = Link {
+            pool_id: POOL_ID.into(),
+            port: 47615,
+            addrs: vec!["192.168.10.5".into(), "2001:db8::7".into()],
+            token: "inv1.4600.2.89913c18bfeaf56c128a88fe09a294b8".into(),
+        };
+        assert_eq!(parse_link(LINK).unwrap(), want);
+        assert_eq!(parse_link(LINK.split_once('#').unwrap().1).unwrap(), want);
+        assert_eq!(parse_link(&format!("dscp://join/{}\n", LINK.split_once('#').unwrap().1)).unwrap(), want);
+    }
+
+    #[test]
+    fn half_a_link_is_refused_with_what_to_do() {
+        for bad in [
+            "",
+            "http://192.168.10.5:47615/join",
+            "dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,t=x",
+            "dscp1,p=short,o=47615,a=10.0.0.1,t=x",
+            "dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=0,a=10.0.0.1,t=x",
+            "dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,a=10.0.0.1",
+        ] {
+            assert!(parse_link(bad).is_err(), "{bad:?} was accepted");
+        }
+        assert!(parse_link("dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=1,a=lab.local,t=x")
+            .unwrap_err()
+            .contains("not an address"));
+    }
+
+    #[test]
+    fn an_ipv6_address_is_bracketed_in_a_url() {
+        assert_eq!(base_of("192.168.10.5", 47615), "http://192.168.10.5:47615");
+        assert_eq!(base_of("2001:db8::7", 47615), "http://[2001:db8::7]:47615");
+    }
+
+    #[test]
+    fn what_join_leaves_behind_holds_no_secret_and_reads_back() {
+        let home = std::env::temp_dir().join(format!("dscp-pool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(load(&home).is_none());
+        let joined = Joined {
+            pool_id: POOL_ID.into(),
+            name: "physics lab".into(),
+            bases: vec!["http://192.168.10.5:47615".into()],
+            node_id: "laptop".into(),
+            tier: 2,
+        };
+        save(&home, &joined).unwrap();
+        assert_eq!(load(&home).unwrap(), joined);
+        let text = std::fs::read_to_string(file(&home)).unwrap();
+        assert!(!text.contains("inv1") && !text.contains("token"), "{text}");
+        record_tier(&home, 1);
+        assert_eq!(load(&home).unwrap().tier, 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

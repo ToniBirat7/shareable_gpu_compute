@@ -203,12 +203,10 @@ To start a pool on this machine:
 
 To lend this machine's GPU to a pool somebody else started:
 
-  dscp doctor      what this machine has, and whether it can run
-  dscp provision   fetch the Python runtime and PyTorch (several GB)
-  DSCP_ORCHESTRATOR=http://the-coordinator:47615 \
-  DSCP_TIER=2 dscp agent
+  dscp doctor            what this machine has, and whether it can run
+  dscp provision         fetch the Python runtime and PyTorch (several GB)
+  dscp join <link>       the link, or the code, from whoever runs the pool
+  dscp service install   lend the GPU whenever you are logged in (or: dscp agent)
 
-Tier 2 is the default and is right for a laptop. Tier 1 is for departmental
-machines that are always on, and a job is sized against those alone (D16), so
-declaring it on a laptop makes the pool promise capacity that goes home at five.
+The pool's owner makes the link with: dscp coordinator invite
 NEXT

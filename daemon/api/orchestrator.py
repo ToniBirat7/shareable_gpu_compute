@@ -44,6 +44,7 @@ from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
 from daemon.api import auth, events
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models import identity
+from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError
 from daemon.models.merger import MergeError
@@ -81,6 +82,23 @@ _registry = WorkerRegistry()
 _store: Store | None = None
 _jobs = JobQueue(_registry)
 _dispatcher = Dispatcher(_registry, _jobs)
+# Which pool this is (D36). Not rebuilt by `reset_state`: a pool outlives its
+# jobs, and whoever serves this router says where its key is kept.
+_pool: pools.Pool | None = None
+
+
+def configure_pool(pool: pools.Pool | None) -> None:
+    global _pool
+    _pool = pool
+
+
+def get_pool() -> pools.Pool:
+    """This pool. One that lasts as long as the process if nobody configured
+    one, which is what an orchestrator started without a key file is."""
+    global _pool
+    if _pool is None:
+        _pool = pools.Pool.ephemeral()
+    return _pool
 
 
 def reset_state(
@@ -101,6 +119,10 @@ def reset_state(
     auth.reset()
     # And every subscriber was watching a pool that no longer exists.
     events.reset()
+    # A caller's attempts were against that pool too. Without this a test that
+    # exhausts a limit leaves the next file a minute of 429s.
+    for limit in (_challenge_limit, _claim_limit, _invite_limit, _prove_limit):
+        limit.reset()
     _store = Store(db_path) if db_path else None
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
@@ -383,10 +405,22 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     exists to bound - or re-register a known `node_id` to overwrite the `host`
     and `port` peers are told to dial, which is a MITM on the activation stream.
     """
-    auth.require_enrolment(request)
+    # A machine that joined with an invitation holds no shared secret. It
+    # proved its key at `/devices/enrol` or `/devices/resume` and was given a
+    # token bound to its name, and that token is what it registers with (D36).
+    # Its tier is then the one on its device record - the invitation's, or what
+    # the pool's owner set since - and not whatever the request says: D16 sizes
+    # a job against Tier 1 alone, so a laptop does not get to promote itself.
+    tier = body.tier
+    if auth.token_node(auth.presented(request)) == body.node_id:
+        row = _store.device_by_node(body.node_id) if _store is not None else None
+        if row is not None:
+            tier = int(row["tier"] or 2)
+    else:
+        auth.require_enrolment(request)
     try:
         report = WorkerReport(
-            node_id=body.node_id, tier=body.tier, vram_free_gb=body.vram_free_gb,
+            node_id=body.node_id, tier=tier, vram_free_gb=body.vram_free_gb,
             vram_total_gb=body.vram_total_gb, tflops=body.tflops,
             gpu_name=body.gpu_name, runtime=body.runtime,
             host=body.host, port=body.port,
@@ -2200,6 +2234,13 @@ _challenges = identity.Challenges()
 # the five-minute TTL and single use are.
 _challenge_limit = identity.RateLimit(limit=30, window_s=60.0)
 _claim_limit = identity.RateLimit(limit=10, window_s=60.0)
+# Its own, so a room typing invitation codes does not use up the attempts of
+# somebody pairing a browser, and the other way round.
+_invite_limit = identity.RateLimit(limit=10, window_s=60.0)
+# Every agent asks for a proof at every start, and a room of laptops behind one
+# address starts together. A signature costs microseconds and gives away
+# nothing, so this bounds a flood and not a classroom.
+_prove_limit = identity.RateLimit(limit=240, window_s=60.0)
 
 
 def _caller(request: Request) -> str:
@@ -2239,6 +2280,23 @@ class RenameBody(BaseModel):
     display_name: str
 
 
+class TierBody(BaseModel):
+    tier: int = Field(ge=1, le=2)
+
+
+class ProveBody(BaseModel):
+    nonce: str
+
+
+class InviteBody(BaseModel):
+    tier: int = Field(2, ge=1, le=2)
+    ttl_s: float = Field(pools.INVITE_TTL_S, ge=60, le=pools.INVITE_MAX_TTL_S)
+
+
+class InviteClaimBody(BaseModel):
+    code: str
+
+
 def _hex(raw: str, want: int, what: str) -> bytes:
     try:
         got = bytes.fromhex(raw)
@@ -2249,6 +2307,100 @@ def _hex(raw: str, want: int, what: str) -> bytes:
             status_code=422, detail=f"{what} is {len(got)} bytes, not {want}"
         )
     return got
+
+
+# ───────────────────────── the pool, and joining it (D36) ─────────────────────────
+
+
+def _link_addresses(request: Request) -> tuple[list[str], int]:
+    """Where a joining machine should try, and on which port.
+
+    The address this request arrived on goes first when it is not loopback: it
+    is the one address known to work from somewhere other than this machine.
+    """
+    pool = get_pool()
+    host = request.url.hostname or ""
+    return pool.addresses(first=host), pool.port or request.url.port or 80
+
+
+@router.get("/pool")
+def pool_info() -> dict[str, Any]:
+    """Which pool this is. Open: it is what a machine reads before it has
+    anything to present, and a public key is public."""
+    pool = get_pool()
+    return {
+        "pool_id": pool.pool_id,
+        "name": pool.name,
+        "public_key": pool.public_key.hex(),
+        "secured": auth.enabled(),
+    }
+
+
+@router.post("/pool/prove")
+def pool_prove(body: ProveBody, request: Request) -> dict[str, Any]:
+    """Sign a caller's nonce, so it can check this is the pool its link named.
+
+    Open and rate limited. The signed bytes carry a
+    prefix nothing else this key signs has, and the nonce must be plain hex, so
+    a caller cannot have this key sign a message of its choosing.
+    """
+    if not _prove_limit.allow(_caller(request)):
+        raise HTTPException(status_code=429, detail="too many requests; slow down")
+    pool = get_pool()
+    try:
+        signature = pool.prove(body.nonce)
+    except pools.PoolError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "pool_id": pool.pool_id,
+        "public_key": pool.public_key.hex(),
+        "signature": signature.hex(),
+    }
+
+
+def _invitation(token: str, request: Request) -> dict[str, Any]:
+    addrs, port = _link_addresses(request)
+    if not addrs:
+        raise HTTPException(
+            status_code=503,
+            detail="this machine has no address another machine could reach",
+        )
+    return {"link": get_pool().link(token, addrs, port), "addresses": addrs, "port": port}
+
+
+@router.post("/invites")
+def mint_invite(body: InviteBody, request: Request) -> dict[str, Any]:
+    """A link, and a short code, that let a machine join at the tier chosen here.
+
+    The operator token, because this is the pool's owner deciding who may join
+    and as what. The tier is inside the invitation's MAC: a contributor's link
+    cannot be edited into an anchor's.
+    """
+    auth.require_operator(request)
+    pool = get_pool()
+    token, expires = pool.mint_invite(body.tier, body.ttl_s)
+    code = pool.put_code(token, expires)
+    audit().info("invitation minted", tier=body.tier, expires_at=expires)
+    return {
+        **_invitation(token, request),
+        "code": code,
+        "tier": body.tier,
+        "expires_at": expires,
+        "pool_id": pool.pool_id,
+        "name": pool.name,
+    }
+
+
+@router.post("/invites/claim")
+def claim_invite(body: InviteClaimBody, request: Request) -> dict[str, Any]:
+    """The link a code stands for. Open, rate limited, one answer for every
+    way a code can be wrong."""
+    if not _invite_limit.allow(_caller(request)):
+        raise HTTPException(status_code=429, detail="too many attempts; slow down")
+    token = get_pool().claim_code(body.code)
+    if token is None:
+        raise HTTPException(status_code=404, detail="that code is not usable")
+    return _invitation(token, request)
 
 
 @router.post("/devices/enrol")
@@ -2264,23 +2416,46 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
     reinstalled, an orchestrator restarted - and updates what has changed rather
     than making a second machine.
     """
-    auth.require_enrolment(request)
+    invited = get_pool().invite_tier(auth.presented(request))
+    if invited is None:
+        auth.require_enrolment(request)
     key = _hex(body.public_key, 32, "public_key")
     if _store is None:
         raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
     device = identity.device_id(key)
+    tier = body.tier
+    if invited is not None:
+        # An invitation is handed to people the shared secret never was, so it
+        # buys less: the tier its issuer chose, and a name nobody else holds.
+        # The token below is bound to that name, and a name taken from another
+        # machine would be that machine's `host` and `port` to overwrite.
+        tier = invited
+        if not body.node_id:
+            raise HTTPException(status_code=422, detail="a joining machine needs a name")
+        holder = _store.device_by_node(body.node_id)
+        taken = (
+            holder["device_id"] != device if holder is not None
+            else _registry.report(body.node_id) is not None
+        )
+        if taken:
+            raise HTTPException(
+                status_code=409,
+                detail=f"another machine in this pool is already called {body.node_id}",
+            )
     fresh = _store.upsert_device(
         device, key, fingerprint=body.fingerprint, node_id=body.node_id,
-        tier=body.tier, gpu_name=body.gpu_name, vram_total_mb=body.vram_total_mb,
+        tier=tier, gpu_name=body.gpu_name, vram_total_mb=body.vram_total_mb,
         at=time.time(),
     )
     log.info(
         "device enrolled" if fresh else "device seen again",
-        device_id=device, node_id=body.node_id, tier=body.tier,
+        device_id=device, node_id=body.node_id, tier=tier,
+        by="invitation" if invited is not None else "secret",
     )
     return {
         "device_id": device,
         "new": fresh,
+        "tier": tier,
         # Bound to the `node_id`, because every existing worker route checks
         # that binding. The device is what is durable; the token is what the
         # rest of the surface already understands.
@@ -2477,6 +2652,27 @@ def rename_device(device_id: str, body: RenameBody, request: Request) -> dict[st
     if _store is None or not _store.rename_device(device_id, body.display_name.strip()):
         raise HTTPException(status_code=404, detail=f"no device {device_id}")
     return {"device_id": device_id, "display_name": body.display_name.strip()}
+
+
+@router.post("/devices/{device_id}/tier")
+def set_device_tier(device_id: str, body: TierBody, request: Request) -> dict[str, Any]:
+    """Make a machine an anchor, or stop it being one. The pool's decision
+    (D16), so the operator token.
+
+    Its token is revoked so that it registers again, and registration is where
+    the record's tier is read: the change holds from that machine's next
+    heartbeat rather than from its next restart.
+    """
+    auth.require_operator(request)
+    row = _store.device(device_id) if _store is not None else None
+    if _store is None or row is None:
+        raise HTTPException(status_code=404, detail=f"no device {device_id}")
+    _store.set_device_tier(device_id, body.tier)
+    node = str(row["node_id"] or "")
+    if node:
+        auth.revoke(node)
+    audit().info("device tier set", device_id=device_id, node_id=node, tier=body.tier)
+    return {"device_id": device_id, "tier": body.tier}
 
 
 @router.get("/devices/{device_id}/sessions")

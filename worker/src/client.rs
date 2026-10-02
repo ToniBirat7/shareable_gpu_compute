@@ -752,6 +752,17 @@ impl Client {
         device_id: &str,
         sign: impl FnOnce(&[u8]) -> String,
     ) -> Result<String, String> {
+        let node_id = self.prove_device(device_id, sign)?;
+        self.device_id = device_id.to_string();
+        Ok(node_id)
+    }
+
+    /// The challenge and the signature, and the token they buy.
+    fn prove_device(
+        &self,
+        device_id: &str,
+        sign: impl FnOnce(&[u8]) -> String,
+    ) -> Result<String, String> {
         #[derive(Serialize)]
         struct ChallengeBody<'a> {
             device_id: &'a str,
@@ -805,8 +816,14 @@ impl Client {
                 *slot = got.token.clone();
             }
         }
-        self.device_id = device_id.to_string();
         Ok(got.node_id)
+    }
+
+    /// A fresh token for this machine's own key, when the one it holds has
+    /// stopped working and there is no shared secret to fall back on (D36).
+    fn renew_token(&self) -> Result<(), String> {
+        let me = crate::identity::Identity::load_or_create(&crate::home())?;
+        self.prove_device(&me.device_id, |msg| me.sign_hex(msg)).map(|_| ())
     }
 
     /// Attach whatever credential this request should carry.
@@ -916,15 +933,23 @@ impl Client {
             device_id: self.device_id.clone(),
             endpoints: endpoints.clone(),
         };
-        // Deliberately not `authed`: registration is the one route the
-        // enrolment secret opens, and a stale token from a previous
-        // orchestrator must not be sent in its place.
-        let mut rb = self.http.post(self.url("/workers/register")).json(&body);
+        // Deliberately not `authed`: where there is an enrolment secret it is
+        // what registration presents, and a stale token from a previous
+        // orchestrator must not be sent in its place. A machine that joined
+        // with an invitation has no secret: it presents the token its key
+        // bought, and buys another when that one has been rotated away.
         let secret = enrolment_secret();
-        if !secret.is_empty() {
-            rb = rb.bearer_auth(secret);
+        let send = || {
+            let rb = self.http.post(self.url("/workers/register")).json(&body);
+            let bearer = if secret.is_empty() { token() } else { secret.clone() };
+            let rb = if bearer.is_empty() { rb } else { rb.bearer_auth(bearer) };
+            rb.send().map_err(|e| format!("register failed: {e}"))
+        };
+        let mut resp = send()?;
+        if resp.status().as_u16() == 401 && secret.is_empty() && !self.device_id.is_empty() {
+            self.renew_token()?;
+            resp = send()?;
         }
-        let resp = rb.send().map_err(|e| format!("register failed: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!(
                 "register rejected with {}: {}",
@@ -938,6 +963,14 @@ impl Client {
             if let Some(t) = v.get("token").and_then(|t| t.as_str()) {
                 if let Ok(mut slot) = TOKEN.write() {
                     *slot = t.to_string();
+                }
+            }
+            // The tier the pool has this machine at, which for one that joined
+            // by invitation is the pool's to say. Kept for the next start.
+            if let Some(t) = v.get("tier").and_then(|t| t.as_u64()) {
+                if t as u8 != self.tier {
+                    println!("  the pool has this machine at tier {t}");
+                    crate::pool::record_tier(&crate::home(), t as u8);
                 }
             }
             // What this worker's probe listener checks and its prober presents.
