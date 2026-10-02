@@ -739,13 +739,14 @@ None of it is a condition of the dry run or the pilot.
 - [ ] **M. Join by link**: a link, QR or code instead of an address; the campus DNS record; a role the software proposes and the pool's owner confirms.
   - [x] First part (built 2026-10-02, not yet released): `dscp coordinator invite` and *Add a machine* on the Fleet page; `dscp join <link>` or `<code> --at <address>`; the pool's key proved before anything is presented; an invitation that expires and fixes the tier; `pool.json` with nothing secret in it; registration by the machine's own key; `dscp service install` for a worker. Accepted by the same test as L, now 35 checks.
   - [x] The desktop app's *Join a pool* (2026-10-02): one field for a link or a code, the pool shown once joined, the hand-set fields gone. Checked in a browser against the development bridge; the packaged app waits for the next `.deb`.
+  - [x] The owner's say on the Fleet page (2026-10-02): *Make anchor* or *Make contributor* on each machine that has a key, with the sentence that says what an anchor is between the button and the change.
   - [ ] Second part: the `dscp://` scheme, the QR code, the `_dscp._tcp` record, the cable and mDNS rungs with their confirmation, the role proposal, and a second, wiped machine.
 - [ ] **N. Provisioning by itself**: no system Python, on first need with progress, `datasets` in the runtime, wheels through the mirror.
 - [ ] **O. Problems and repair**: one catalogue of problems with the same sentence in the terminal, the app and the web; a reachability self-test; firewall profiles; `doctor --fix`.
 - [ ] **P. One version, live pages**: workers align to the pool's version; pages and app on `GET /events`; resumption stated as a fact.
 - [ ] **Q. Inference**: an OpenAI-compatible endpoint, warm placements, the pool's own adapters, a chat page.
 - [ ] **R. Windows and macOS** (O13).
-- [ ] **S. Public**: one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md`, a history check, the quickstart, the repository made public.
+- [ ] **S. Public**: one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check, the quickstart, the repository made public.
 
 Six decisions it needs first are in its section 9, two of which amend D8 and D28.
 

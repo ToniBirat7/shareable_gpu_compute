@@ -1,0 +1,80 @@
+# Security
+
+## Reporting a problem
+
+Use GitHub's private reporting on this repository: **Security**, then **Report a vulnerability**.
+Please do not open a public issue for something that lets one machine read, alter or impersonate another.
+Say which version (`dscp-worker status` prints it), what you did, and what happened.
+You will get an answer, and a fix is released as a new signed version; there are no patches to old ones.
+
+Only the latest release is supported.
+Every machine in a pool runs one version, so the fix for a pool is upgrading all of it.
+
+## What this is built for
+
+**One premise.** A department, a lab, an office: machines on a network run by somebody, lending GPUs to each other.
+It is not built to be reached from the internet, and nothing here should be read as saying it can be.
+Put the coordinator's port behind the premise's own network, not on a public address.
+
+**The people in the pool are mostly trusted, and the software does not rely on that more than it must.**
+The sections below say what is checked and what is taken on trust.
+
+## What is checked
+
+- **Who may join.**
+  A machine joins with an invitation its pool's owner made, which expires and fixes whether it is a contributor or an anchor, or with the pool's shared secret on a fleet an administrator set up.
+  With neither set, a coordinator started from the binary is never open: it makes its own secrets on first start.
+  One started by hand with no secret is open, says so at startup, and reports it at `/health`.
+- **Which machine is which.**
+  Each machine holds an Ed25519 key, and its identity is the hash of the public half.
+  It proves the key by signing a single-use nonce.
+  The token it is given is bound to its name, so a token taken from one machine cannot act as another.
+- **Which pool is which.**
+  A pool has a key too.
+  A joining machine has whoever answers sign a nonce and checks the key against the id in its invitation, at joining and at every start.
+- **Who may run and stop jobs.**
+  Submitting, cancelling, evicting and downloading a result need the operator token.
+  The web page gets it from a link whose fragment a browser sends to no server.
+- **Between two stages of a job.**
+  Both ends prove a value derived from the job before a tensor is read, in both directions.
+  Frames carry a checksum, and tensors are never unpickled.
+- **What gets installed.**
+  Releases are signed with Ed25519.
+  `install.sh` and `upgrade` verify the signature over the checksums and the checksum of the binary before anything is replaced, and the public key is in the installer and in the binary.
+- **What a contributor's machine is asked to do.**
+  It runs the trainer that ships inside the signed binary, on model weights and data the coordinator names.
+  It does not run code a job submits.
+
+## What is not
+
+- **No TLS.**
+  The control plane is HTTP and the data plane is authenticated at connect and then in the clear.
+  Anyone who can observe the network can read activations and weights in transit, and anyone who can rewrite it can relay the pool's proof of its key.
+  The pool's proof stops a stale address, a second coordinator and a typo; it does not stop an attacker in the path.
+- **Activations can leak training data.**
+  A machine holding a stage sees the activations that cross it, and text can be partly reconstructed from them.
+  This is why the first version is for public training data, and why a job can be restricted to anchors (D12).
+  Do not train on private data across machines you would not show that data to.
+- **A member can waste the pool's time.**
+  There is no quota on the API, so an enrolled machine can monopolise it.
+  Spot checks catch a machine that reports work it did not do, after the fact and not always.
+- **Eviction is not a ban.**
+  Evicting a machine revokes its token, and its key buys another.
+  Refusing a device for good is not built.
+- **The shared secret, where it is used, is one secret.**
+  A machine that leaves with it can rejoin until it is changed.
+  Invitations exist so that people are not handed it.
+- **Keys are files.**
+  A machine's key, the pool's key and the coordinator's secrets are files with mode 0600, not entries in an operating system keystore.
+  Anything running as that user can read them.
+- **The coordinator is trusted by everyone.**
+  It names the weights, the data and the peers.
+  Whoever controls it controls what every contributor's GPU runs within the trainer's limits, and sees every result.
+
+## What is recorded about a contributing machine
+
+Its GPU and CPU model, a one-way hash of a few system identifiers, when it was attached and which jobs it worked on.
+No MAC or network addresses in the fingerprint, no files, no names, no accounts.
+Nothing is sent anywhere but the pool's own coordinator: there is no telemetry.
+
+The details, and the reasons, are in [`docs/reference/API.md`](docs/reference/API.md) (*Authentication*), [`docs/DECISIONS.md`](docs/DECISIONS.md) (D12, D24, D36) and [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md) (*Signing*).

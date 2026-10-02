@@ -178,4 +178,4 @@ seq=1). Training activations are ~4,000x larger, so read it alongside
 
 The design is settled in [`docs/DECISIONS.md`](docs/DECISIONS.md) and the remaining work is laid out in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 The open research questions, each with the experiment that would settle it, are the most useful place to help: [`docs/research/RESEARCH_REGISTER.md`](docs/research/RESEARCH_REGISTER.md).
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how to run the checks.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how to run the checks, and [`SECURITY.md`](SECURITY.md) for what the trust model is and how to report a problem.
