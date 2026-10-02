@@ -200,6 +200,28 @@ It was checked here afterwards: a rename leaves the old bytes with a sender that
 One gap was closed: a trainer killed between the write and the rename left a full-size file behind for good, so the rename is now one helper that removes its file on any error, and a trainer sweeps its own job and stage's leftovers when it starts.
 The unit suites pass; **no job has run on a GPU with it**, and the outer-sync path is not accepted until one has.
 
+### Its revision
+
+A revision of the third document followed, with the table above applied.
+Corrected in it: the opening diagram (the supervisor spawns the trainer, which owns the one CUDA context), the network table (58 MB/s on the real path, 42 to 44 tokens/s over Wi-Fi), the frame layout and the CRC, and the roadmap (no BLAKE3, no kernel in Sprint Q, an AEAD chosen by benchmark, a snapshot and not a WAL).
+Its statement that the receiver reads with `recv_into` and tensors are views of that buffer is true of `daemon/net/wire.py`; the buffer is ordinary memory, not pinned.
+
+Still wrong, and unchanged from the version before:
+
+| Claim | Verdict | Why |
+|---|---|---|
+| Section 1.2: boundary operations "must be executed" by fused kernels, with the int8 kernel listed | contradicts its own 1.3 | the codec is 1.3% of a step, under the gate |
+| Dispatch costs 20 to 35 us per tensor | not measured here | |
+| Precompiled fatbins per architecture | rejected in D38 | |
+| Cable above 45 tokens/s | labelled an estimate, and is one | no cabled generation run has been timed end to end |
+| A 4,000 token prompt crosses a cable in 0.4 s | line rate again | 41 MB at the measured 58 MB/s is 0.7 s |
+| Section 2.3: pinned ring buffers and two CUDA streams | not built, not planned | D30, unless the account reopens it |
+| Section 3.2: the table for 1 to 32 users | invented compute times, and 118 MB/s with no hop | its conclusion survives, its numbers do not |
+| Section 4.1: sync shards and adapters resume by range | not yet | 4.16's table |
+| Section 5.2: 4 MB chunks under `models/`, Windows and macOS installers, ports 47599 to 47620 | as before | |
+| Section 7: a hop is 0.11 ms plus bytes over 118 MB/s, 0.29 ms for four users | below what one user measured | a 4 KB hop is 0.36 ms |
+| Sprint U: a majority of the connected roster | not D37, and the difference is the point | D37 counts the last known roster; a majority of whoever is connected lets each side of a split elect its own coordinator |
+
 ---
 
 ## What changes
