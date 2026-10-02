@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 import { Card } from "@dash/components/ui";
 
 import {
-  autostart, getSettings, inApp, openUrl, requestPairing, saveSettings,
-  type LocalStatus, type Settings as S,
+  autostart, getPool, getSettings, inApp, joinPool, leavePool, openUrl, requestPairing, saveSettings,
+  type JoinedPool, type LocalStatus, type Settings as S,
 } from "../api";
 import { Frame } from "../parts";
 
@@ -15,9 +15,11 @@ export function Settings({ status, onChange }: { status: LocalStatus | null | un
   const [atLogin, setAtLogin] = useState(false);
   const [note, setNote] = useState("");
   const [asked, setAsked] = useState(false);
+  const [pool, setPool] = useState<JoinedPool | null>(null);
 
   useEffect(() => {
     getSettings().then((s) => { setForm(s); setSaved(s); }).catch((e) => setNote(String(e)));
+    getPool().then(setPool).catch(() => {});
     autostart().then(setAtLogin).catch(() => {});
   }, []);
 
@@ -37,36 +39,52 @@ export function Settings({ status, onChange }: { status: LocalStatus | null | un
   };
 
   const pairing = status?.pairing && status.pairing.expires_at > Date.now() / 1000 ? status.pairing : null;
-  const web = (form.web_url || "").replace(/\/$/, "");
+  // A pool joined by link serves its own page, on the address that answered.
+  const web = (pool?.bases[0] ?? form.web_url ?? "").replace(/\/$/, "");
 
   return (
     <Frame eyebrow="Settings" title="Settings" lede="Everything this app changes is written to the worker's home folder. Nothing is sent anywhere except the pool you name here.">
       <div className="grid grid-cols-5 gap-3">
-        <Card className="col-span-3" title="Connection" delay={0}
-              footer={note || "Changes to the coordinator, the name or the memory limit restart the worker."}>
+        <Pool pool={pool} onChange={(p) => { setPool(p); onChange(); }} />
+
+        <Card className="col-span-3" title={pool ? "This machine" : "Connection, set by hand"} delay={60}
+              note={pool ? undefined : "Only for a pool that gave you an address instead of a link."}
+              footer={note || (pool
+                ? "A change to the memory limit restarts the worker."
+                : "Changes to the coordinator, the name or the memory limit restart the worker.")}>
           <form className="space-y-3.5" onSubmit={(e) => { e.preventDefault(); if (dirty) void save(); }}>
-            <Field label="Coordinator" hint="The pool's orchestrator. Ask whoever runs the pool.">
-              <input className="field w-full" value={form.orchestrator} spellCheck={false}
-                     onChange={(e) => set("orchestrator", e.target.value)} placeholder="http://pool.example.edu:8000" />
-            </Field>
-            <Field label="Web dashboard" hint="Where 'Open on the web' goes.">
-              <input className="field w-full" value={form.web_url} spellCheck={false}
-                     onChange={(e) => set("web_url", e.target.value)} placeholder="http://pool.example.edu:3000" />
-            </Field>
+            {/* A pool joined by link told this machine where it is and what it
+                is called; the fields that said so by hand would only disagree. */}
+            {!pool && (
+              <>
+                <Field label="Coordinator" hint="The pool's orchestrator. Ask whoever runs the pool.">
+                  <input className="field w-full" value={form.orchestrator} spellCheck={false}
+                         onChange={(e) => set("orchestrator", e.target.value)} placeholder="http://pool.example.edu:47615" />
+                </Field>
+                <Field label="Web dashboard" hint="Where 'Open on the web' goes.">
+                  <input className="field w-full" value={form.web_url} spellCheck={false}
+                         onChange={(e) => set("web_url", e.target.value)} placeholder="http://pool.example.edu:47615" />
+                </Field>
+              </>
+            )}
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Machine name" hint="Blank uses the hostname.">
-                <input className="field w-full" value={form.node_name} spellCheck={false}
-                       onChange={(e) => set("node_name", e.target.value)} />
-              </Field>
+              {!pool && (
+                <Field label="Machine name" hint="Blank uses the hostname.">
+                  <input className="field w-full" value={form.node_name} spellCheck={false}
+                         onChange={(e) => set("node_name", e.target.value)} />
+                </Field>
+              )}
               <Field label="GPU memory to lend" hint="In GB. Blank lends what is free.">
                 <input className="field w-full" inputMode="decimal" value={form.vram_limit_gb ?? ""}
                        onChange={(e) => set("vram_limit_gb", e.target.value === "" ? null : Number(e.target.value))} />
               </Field>
             </div>
-            <Field label="Enrolment secret" hint="Only if the pool asks for one.">
-              <input className="field w-full" type="password" value={form.enrolment_secret}
-                     onChange={(e) => set("enrolment_secret", e.target.value)} />
-            </Field>
+            {!pool && (
+              <Field label="Enrolment secret" hint="Only if the pool asks for one.">
+                <input className="field w-full" type="password" value={form.enrolment_secret}
+                       onChange={(e) => set("enrolment_secret", e.target.value)} />
+              </Field>
+            )}
             <div className="flex flex-col gap-2 pt-1">
               <Toggle on={form.manage_agent} set={(v) => set("manage_agent", v)}
                       label="Run the worker from this app" hint="Off if the worker is installed as a system service." />
@@ -81,7 +99,7 @@ export function Settings({ status, onChange }: { status: LocalStatus | null | un
           </form>
         </Card>
 
-        <Card className="col-span-2" title="Follow this machine on the web" delay={80}
+        <Card className="col-span-2" title="Follow this machine on the web" delay={120}
               note="Pair a browser once; it then shows this machine's hours and credits.">
           {pairing ? (
             <div>
@@ -111,6 +129,102 @@ export function Settings({ status, onChange }: { status: LocalStatus | null | un
         </Card>
       </div>
     </Frame>
+  );
+}
+
+/** The pool this machine is in, or the one field that puts it in one (D36).
+ *
+ *  A link carries everything: where the coordinator is, which pool it must
+ *  prove to be, and an invitation. A code needs the coordinator's address
+ *  beside it, so the second field appears only when what was typed is a code.
+ */
+function Pool({ pool, onChange }: { pool: JoinedPool | null; onChange: (p: JoinedPool | null) => void }) {
+  const [link, setLink] = useState("");
+  const [at, setAt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [leaving, setLeaving] = useState(false);
+
+  const typed = link.trim();
+  const isCode = typed !== "" && !typed.includes("dscp1,");
+  const ready = typed !== "" && (!isCode || at.trim() !== "");
+
+  const join = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      onChange(await joinPool(typed, isCode ? at.trim() : ""));
+      setLink("");
+      setAt("");
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (pool) {
+    return (
+      <Card className="col-span-5" title="Your pool" delay={0}>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="display truncate text-[26px] text-[var(--ink)]">{pool.name || "A pool with no name"}</div>
+            <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-2)]">
+              This machine is <span className="font-semibold text-[var(--ink)]">{pool.node_id}</span>,{" "}
+              {pool.tier === 1
+                ? "an anchor: the pool counts on it staying on."
+                : "a contributor: it works when idle and stops when you need it."}{" "}
+              <span className="text-[var(--ink-muted)]">Coordinator {pool.bases[0]?.replace(/^https?:\/\//, "")}.</span>
+            </p>
+          </div>
+          {leaving ? (
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="max-w-[240px] text-[11px] leading-snug text-[var(--ink-3)]">
+                Coming back needs a new invitation. Hours and credits already earned stay.
+              </span>
+              <button type="button" className="btn btn-ghost" onClick={() => setLeaving(false)}>Stay</button>
+              <button type="button" className="btn btn-ghost"
+                      onClick={async () => { await leavePool().catch((e) => setError(String(e))); setLeaving(false); onChange(null); }}>
+                Leave
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="btn btn-ghost shrink-0" onClick={() => setLeaving(true)}>Leave this pool</button>
+          )}
+        </div>
+        {error && <p role="alert" className="mt-2 text-[11.5px] text-[var(--crit)]">{error}</p>}
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="col-span-5" title="Join a pool" delay={0}
+          note="Paste the link you were sent, or type the code. Nothing else needs setting.">
+      <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void join(); }}>
+        <label className="block min-w-[280px] flex-1">
+          <span className="overline block text-[9px]">Join link or code</span>
+          <input className="field mt-1.5 w-full" value={link} spellCheck={false} autoComplete="off"
+                 aria-invalid={!!error} aria-describedby={error ? "join-error" : undefined}
+                 onChange={(e) => { setLink(e.target.value); setError(""); }}
+                 placeholder="http://.../join#dscp1,...   or   GPU-7X2K-M4QP" />
+        </label>
+        {isCode && (
+          <label className="block w-[220px]">
+            <span className="overline block text-[9px]">Coordinator's address</span>
+            <input className="field mt-1.5 w-full" value={at} spellCheck={false} autoComplete="off"
+                   onChange={(e) => { setAt(e.target.value); setError(""); }} placeholder="192.168.10.5" />
+          </label>
+        )}
+        <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
+          {busy ? "Joining..." : "Join"}
+        </button>
+      </form>
+      {error && (
+        <p id="join-error" role="alert" className="mt-2.5 whitespace-pre-line text-[11.5px] leading-relaxed text-[var(--crit)]">
+          {error}
+        </p>
+      )}
+    </Card>
   );
 }
 

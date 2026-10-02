@@ -79,6 +79,27 @@ export const getSettings = (): Promise<Settings> =>
 export const saveSettings = (settings: Settings): Promise<unknown> =>
   inApp ? invoke("save_settings", { settings }) : Promise.resolve();
 
+/** What `dscp join` recorded (D36). Nothing in it is secret. */
+export interface JoinedPool {
+  pool_id: string;
+  name: string;
+  bases: string[];
+  node_id: string;
+  tier: number;
+}
+
+export const getPool = (): Promise<JoinedPool | null> =>
+  inApp ? invoke<JoinedPool | null>("get_pool") : dev<JoinedPool | null>("pool");
+
+/** Join from a pasted link, or a code and the coordinator's address. */
+export const joinPool = (link: string, at: string): Promise<JoinedPool> =>
+  inApp
+    ? invoke<JoinedPool>("join_pool", { link, at })
+    : dev<JoinedPool>(`join?link=${encodeURIComponent(link)}&at=${encodeURIComponent(at)}`);
+
+export const leavePool = (): Promise<unknown> =>
+  inApp ? invoke("leave_pool") : dev("leave");
+
 export const startAgent = (): Promise<unknown> =>
   inApp ? invoke("start_agent") : Promise.resolve();
 

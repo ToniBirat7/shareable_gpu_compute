@@ -37,6 +37,7 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | `paused` | app, `dscp-worker pause` | agent (guard, every 2 s) | exists = the owner paused sharing |
 | `pair.request` | app | agent (every 1 s) | mint a pairing code; the agent deletes it and answers in `status.json` |
 | `desktop.json` | app | app | the app's settings: coordinator, web URL, name, memory limit, whether it runs the agent |
+| `pool.json` | `dscp-worker join`, which the app runs | agent, app | the pool this machine joined: its id, name and addresses, this machine's name and tier; nothing secret (D36) |
 | `agent.log` | agent started by the app | a person | its output, truncated on each start |
 
 `status.json`, schema 1:
@@ -68,9 +69,19 @@ Settings, *Follow this machine on the web*: the app writes `pair.request`, the a
 *Open on the web* opens `{web}/join?code=GPU-XXXX`, and the join page claims it without retyping.
 The code grants the browser a view of this device, nothing more, exactly as when it is typed.
 
+## Joining a pool
+
+Settings, *Join a pool*: one field for the link the pool's owner sent, or for a code, in which case a second field asks for the coordinator's address.
+The app runs the bundled `dscp-worker join` with what was pasted, shows the worker's own sentence if it fails, and restarts the agent it manages so that it is in the pool just joined.
+What was pasted is passed as arguments and never through a shell, and is refused before a process is started unless it is one word of the characters a link is made of.
+Once joined the card shows the pool's name, this machine's name and whether it is a contributor or an anchor, and the fields that said the same things by hand (coordinator, web address, machine name, secret) are not shown: the agent reads `pool.json`, and a name other than the one its key enrolled under is a registration the pool refuses.
+*Leave this pool* asks once, because coming back needs a new invitation; it removes `pool.json` and keeps the machine's key, so rejoining is the same machine.
+Not built: the `dscp://` scheme, so a link clicked in a browser does not yet open the app.
+
 ## Who runs the agent
 
 With *Run the worker from this app* on (the default), the app starts the bundled `dscp-worker agent` at launch when no live agent is publishing, with the settings as environment (`DSCP_ORCHESTRATOR`, `DSCP_NODE_ID`, `DSCP_VRAM_LIMIT_GB`, `DSCP_ENROLMENT_SECRET`, `DSCP_TIER=2`).
+On a machine that joined by link only the memory limit is passed, and the other four are removed from the agent's environment, since any of them would win over `pool.json`.
 Quit in the tray, or SIGTERM to the app (a logout), sends the agent SIGTERM; the agent stops its trainer and detaches from the orchestrator.
 An agent that something else started - a lab machine's service - is watched and never started twice or stopped.
 Changing the coordinator, name, memory limit or secret restarts an agent the app started.
@@ -128,6 +139,8 @@ On node-a, against a real orchestrator and a real agent:
 - the release app starting the bundled static agent from its settings (name and memory limit applied at the orchestrator), and SIGTERM to the app stopping it, which detached, left no process, and wrote `stopped`;
 - the app attaching to an agent it did not start, and closing without stopping it;
 - the costs above.
+
+Joining (2026-10-02) was checked in two halves and not yet as one: the worker's `join` end to end from an empty home (`tests/integration/test_coordinator.sh`), and the Settings card in Chromium against the development bridge, which keeps a pretend pool. The packaged app running the bundled worker's `join` waits for the next `.deb` build.
 
 Not verified: the tray's menu by hand (it is built and updated; appindicator menus are not scriptable here), start-at-login, and anything on Windows or macOS.
 

@@ -15,6 +15,7 @@ const dashboard = path.resolve(__dirname, "../dashboard");
 function devBridge(): Plugin {
   const home = process.env.DSCP_HOME ?? path.join(os.homedir(), ".dscp");
   const orchestrator = process.env.DSCP_ORCHESTRATOR ?? "http://127.0.0.1:8000";
+  let devPool: Record<string, unknown> | null = null;
   return {
     name: "dscp-dev-bridge",
     apply: "serve",
@@ -49,6 +50,22 @@ function devBridge(): Plugin {
               orchestrator, web_url: orchestrator.replace(/:8000\b/, ":3000"), node_name: "",
               enrolment_secret: "", vram_limit_gb: null, manage_agent: true,
             });
+          }
+          // Joining is the worker's, and the dev bridge runs no worker: these
+          // keep a pretend pool in memory so the screens can be built.
+          if (url.pathname === "/pool") return send(200, devPool);
+          if (url.pathname === "/leave") {
+            devPool = null;
+            return send(200, {});
+          }
+          if (url.pathname === "/join") {
+            const link = url.searchParams.get("link") ?? "";
+            if (!link.includes("dscp1,") && !url.searchParams.get("at")) {
+              return send(400, { error: "That is not a join link or a code. Paste the whole link, or type the code and the coordinator's address." });
+            }
+            devPool = { pool_id: "40bca4eaf9d2b097ff8dbaa4d61767ed", name: "Physics Lab",
+                        bases: [orchestrator], node_id: os.hostname(), tier: 2 };
+            return send(200, devPool);
           }
           if (url.pathname.startsWith("/api/")) {
             const r = await fetch(`${orchestrator}/api/v1/${url.pathname.slice(5)}${url.search}`);

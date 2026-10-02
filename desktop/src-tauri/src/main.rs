@@ -64,6 +64,33 @@ fn save_settings(settings: Settings, agent: State<Agent>) -> Result<(), String> 
     }
 }
 
+/// The pool this machine joined by link, if it has.
+#[tauri::command]
+fn get_pool() -> Option<Value> {
+    agent::pool()
+}
+
+/// Join from what was pasted: a link, or a code and the coordinator's address.
+/// The worker does it (`dscp join`); the agent this app runs is then restarted
+/// so that it is in the pool just joined and not the one before.
+#[tauri::command(async)]
+fn join_pool(link: String, at: String, agent: State<Agent>) -> Result<Value, String> {
+    let pool = agent::join(&link, &at)?;
+    let settings = agent::load_settings();
+    if settings.manage_agent {
+        agent.restart(&settings)?;
+    }
+    Ok(pool)
+}
+
+#[tauri::command]
+fn leave_pool(agent: State<Agent>) -> Result<(), String> {
+    if agent.managed() {
+        agent.stop();
+    }
+    agent::leave_pool()
+}
+
 #[tauri::command]
 fn start_agent(agent: State<Agent>) -> Result<(), String> {
     agent.start(&agent::load_settings())
@@ -186,7 +213,7 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             local_status, set_paused, request_pairing, get_settings, save_settings,
-            start_agent, api_get,
+            start_agent, api_get, get_pool, join_pool, leave_pool,
         ])
         .setup(move |app| {
             build_tray(app.handle())?;

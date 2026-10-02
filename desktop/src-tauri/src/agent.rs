@@ -133,6 +133,74 @@ pub fn request_pairing() -> Result<(), String> {
     std::fs::write(home().join("pair.request"), b"").map_err(|e| e.to_string())
 }
 
+/// The pool this machine joined (`dscp join`, D36), as the worker recorded it:
+/// its id and name, its addresses, and this machine's name and tier. Nothing
+/// secret is in it.
+pub fn pool() -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(home().join("pool.json")).ok()?).ok()
+}
+
+/// Forget the pool. The machine's key stays, so joining the same pool again
+/// is the same machine with its hours and credits.
+pub fn leave_pool() -> Result<(), String> {
+    match std::fs::remove_file(home().join("pool.json")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// What a person pasted, as the arguments `dscp join` takes: a link by itself,
+/// or a code and where its coordinator is. `None` when it is neither, so the
+/// page can say so before a process is started for it.
+pub fn join_args(given: &str, at: &str) -> Option<Vec<String>> {
+    let given = given.trim();
+    // A link is one word of the characters `daemon/models/pool.py` writes.
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || ":/#,=+.-[]".contains(c));
+    if given.contains("dscp1,") {
+        return word(given).then(|| vec![given.to_string()]);
+    }
+    let code: String = given.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let at = at.trim();
+    let plain = |s: &str| word(s) && !s.starts_with('-');
+    ((8..=11).contains(&code.len()) && plain(given) && plain(at))
+        .then(|| vec![given.to_string(), "--at".to_string(), at.to_string()])
+}
+
+/// The line of the worker's output a person should read when joining failed.
+fn join_failure(output: &str) -> String {
+    let said = output
+        .split("FAIL: ")
+        .nth(1)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| output.trim());
+    if said.is_empty() { "joining did not finish, and the worker said nothing".into() } else { said.to_string() }
+}
+
+/// Run `dscp join` for this home. The pool as recorded, on success.
+pub fn join(given: &str, at: &str) -> Result<Value, String> {
+    let args = join_args(given, at).ok_or(
+        "That is not a join link or a code. Paste the whole link, or type the code and the \
+         coordinator's address.",
+    )?;
+    let bin = worker_binary().ok_or("the dscp-worker program was not found beside this app")?;
+    let home = home();
+    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let out = Command::new(&bin)
+        .arg("join")
+        .args(&args)
+        .env("DSCP_HOME", &home)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not start {}: {e}", bin.display()))?;
+    if !out.status.success() {
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        return Err(join_failure(&text));
+    }
+    pool().ok_or_else(|| "joined, and no record of the pool was left".to_string())
+}
+
 /// Where the worker binary is: next to this app (where the installers put it,
 /// and where `tauri dev` copies the sidecar), then the environment, then PATH.
 fn worker_binary() -> Option<PathBuf> {
@@ -190,19 +258,28 @@ impl Agent {
         let mut cmd = Command::new(&bin);
         cmd.arg("agent")
             .env("DSCP_HOME", &home)
-            .env("DSCP_ORCHESTRATOR", &s.orchestrator)
-            .env("DSCP_TIER", "2")
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
-        if !s.node_name.trim().is_empty() {
-            cmd.env("DSCP_NODE_ID", s.node_name.trim());
+        if pool().is_some() {
+            // Joined by link (D36): the agent reads the pool, its own name and
+            // its tier from `pool.json` and registers with its key. Anything
+            // set here would win over that, and a name other than the one its
+            // key enrolled under is a registration the pool refuses.
+            for stale in ["DSCP_ORCHESTRATOR", "DSCP_TIER", "DSCP_NODE_ID", "DSCP_ENROLMENT_SECRET"] {
+                cmd.env_remove(stale);
+            }
+        } else {
+            cmd.env("DSCP_ORCHESTRATOR", &s.orchestrator).env("DSCP_TIER", "2");
+            if !s.node_name.trim().is_empty() {
+                cmd.env("DSCP_NODE_ID", s.node_name.trim());
+            }
+            if !s.enrolment_secret.is_empty() {
+                cmd.env("DSCP_ENROLMENT_SECRET", &s.enrolment_secret);
+            }
         }
         if let Some(gb) = s.vram_limit_gb.filter(|g| *g > 0.0) {
             cmd.env("DSCP_VRAM_LIMIT_GB", gb.to_string());
-        }
-        if !s.enrolment_secret.is_empty() {
-            cmd.env("DSCP_ENROLMENT_SECRET", &s.enrolment_secret);
         }
         let child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", bin.display()))?;
         if let Ok(mut slot) = self.child.lock() {
@@ -241,11 +318,13 @@ impl Agent {
 }
 
 /// The orchestrator to ask: the one the running agent is attached to, which is
-/// the pool this machine is actually in, or the configured one.
+/// the pool this machine is actually in; else the pool it joined, at the
+/// address that worked when it did; else the configured one.
 pub fn orchestrator(s: &Settings) -> String {
     read_status()
         .filter(|v| v["fresh"].as_bool() == Some(true))
         .and_then(|v| v["orchestrator"].as_str().map(str::to_string))
+        .or_else(|| pool().and_then(|p| p["bases"][0].as_str().map(str::to_string)))
         .unwrap_or_else(|| s.orchestrator.clone())
         .trim_end_matches('/')
         .to_string()
@@ -279,6 +358,32 @@ mod tests {
         for bad in ["", "/etc/passwd", "../admin", "http://evil/x", "jobs/a b", "a@b", "x#y"] {
             assert!(api_path(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn what_was_pasted_becomes_arguments_or_nothing() {
+        let link = "http://192.168.10.5:47615/join#dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,a=192.168.10.5+2001:db8::7,t=inv1.4600.2.89913c18";
+        assert_eq!(join_args(&format!("  {link}\n"), ""), Some(vec![link.to_string()]));
+        assert_eq!(
+            join_args("gpu-7x2k-m4qp", " 192.168.10.5 "),
+            Some(vec!["gpu-7x2k-m4qp".into(), "--at".into(), "192.168.10.5".into()]),
+        );
+        // A code with nowhere to take it, and things that are neither.
+        assert_eq!(join_args("GPU-7X2K-M4QP", ""), None);
+        assert_eq!(join_args("", ""), None);
+        assert_eq!(join_args("GPU-7X2K", "192.168.10.5"), None);
+        // Never an option, and never a second word, in either place.
+        assert_eq!(join_args("GPU-7X2K-M4QP", "--name x"), None);
+        assert_eq!(join_args("GPU-7X2K-M4QP", "-x"), None);
+        assert_eq!(join_args(&format!("{link} --name x"), ""), None);
+    }
+
+    #[test]
+    fn a_failed_join_says_what_the_worker_said() {
+        let out = "=== joining a pool ===\n  http://10.0.0.1:47615: no answer\n\nFAIL: none of the link's addresses answered as its pool.\n";
+        assert_eq!(join_failure(out), "none of the link's addresses answered as its pool.");
+        assert_eq!(join_failure("usage: dscp join <link>"), "usage: dscp join <link>");
+        assert!(join_failure("").contains("said nothing"));
     }
 
     #[test]
