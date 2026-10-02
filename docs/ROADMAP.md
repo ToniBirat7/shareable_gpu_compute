@@ -752,6 +752,8 @@ None of it is a condition of the dry run or the pilot.
 
 Six decisions it needs first are in its section 9, two of which amend D8 and D28.
 **Built in this order from 2026-10-02** (D37, which also amends D26): N, Q, O, T, U, P, R, S.
+**D38, the same day**: native code only where a job's time account shows a part over 5% of a step or a token, and then as a CUDA kernel compiled inside the trainer; every large transfer streamed, resumed and verified; the hardware identified by the program (`design/ZERO_SETUP.md` 4.16, `research/EXTERNAL_REVIEW_2026-10-02.md`).
+Sprint Q starts with the time account for a decoded token, and Sprint N's corpus is shared and resumable from 2026-10-02.
 
 ### Deliberately not in this milestone
 

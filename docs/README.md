@@ -41,7 +41,7 @@ graph TD
     FEAS["research/FEASIBILITY<br/>what is physically possible"]
     PRIOR["research/PRIOR_ART<br/>what others solved"]
     RES["research/RESEARCH_FINDINGS<br/>engines, topology math"]
-    DEC["DECISIONS<br/>37 locked, the authority"]
+    DEC["DECISIONS<br/>38 locked, the authority"]
     ARCH["design/ARCHITECTURE<br/>the specification"]
     MODEL["design/MODEL_SUPPORT"]
     NET["design/NETWORKING"]
@@ -94,7 +94,7 @@ revision.** That is the point of running them before building.
 
 | Document | Answers |
 |---|---|
-| [`DECISIONS.md`](DECISIONS.md) | The 37 locked decisions, what each rejected, and which spike revised it |
+| [`DECISIONS.md`](DECISIONS.md) | The 38 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
 | [`design/PILOT.md`](design/PILOT.md) | The plan for v2.0's acceptance test: a week-long run, a two-machine dry run first, what is checked each day and what decides pass or fail |
 | [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware; plus Sprint J, wire + Wi-Fi, built and awaiting O11 on hardware |
@@ -126,6 +126,7 @@ revision.** That is the point of running them before building.
 | [`PRIOR_ART.md`](research/PRIOR_ART.md) | What to take from Petals, exo, prima.cpp, DiLoCo, DeMo, rCUDA |
 | [`SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) | Why D21 sizes the two workloads where it does: the memory, compute, churn and data-plane arithmetic behind pre-training at 1-2B and LoRA at 7-40B |
 | [`EXTERNAL_REVIEW_2026-09-07.md`](research/EXTERNAL_REVIEW_2026-09-07.md) | An outside architecture review of the same churn requirement, adjudicated claim by claim against our own measurements |
+| [`EXTERNAL_REVIEW_2026-10-02.md`](research/EXTERNAL_REVIEW_2026-10-02.md) | Two outside blueprints (the intranet swarm, the native CUDA stack) checked claim by claim: what was already decided, what is adopted, which figures were never measured, and why D38 puts a kernel inside the trainer |
 | [`WIRED_LINKS.md`](research/WIRED_LINKS.md) | What connecting machines by cable changes and what it does not: node-a's actual ports, the compute-to-network ratio per workload, why the outer step barely moves, and the wired-island architecture |
 | [`RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) | Which research questions are locked and what would unlock them, which are open and what experiment settles each |
 

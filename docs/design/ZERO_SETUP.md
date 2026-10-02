@@ -334,7 +334,10 @@ Most of it exists today as `$DSCP_HOME`; what is new is that a person chooses th
 
 These are the names the worker already used; nothing moves.
 **Built 2026-10-02**: the tree is defined once (`worker/src/storage.rs`), made on every machine when it joins and when its agent starts, with `identity/`, `data/`, `coordinator/` and `backups/` readable by their owner alone; `dscp storage` shows each folder's size, what it is and whether it may be cleared, says when the root is on a USB disk, and `--json` gives the same to the app and the page.
-Left: the chooser in the installer, the cap on `datasets/`, clearing and *Move to another disk*, and the card in the app and on the web.
+**Built 2026-10-02, the corpus**: one machine builds a job's corpus and the rest fetch it through the coordinator (`GET`/`PUT /corpora/<key>.bin`, `reference/API.md`), streamed both ways, resumed by range when a transfer is cut, and checked against a digest of the whole file before a trainer sees it.
+Measured on one machine: 300 MB up in 0.86 s and down in 0.67 s with the coordinator at 80 MB.
+Not yet run between two machines in a real job: the trainer needs a GPU and node-a's was in use.
+Left: the chooser in the installer, the cap on `datasets/` and on the coordinator's `corpora/`, clearing and *Move to another disk*, the card in the app and on the web; the coordinator building at submission, and a machine fetching only its leased spans instead of the whole corpus; a builder that fails giving up its claim at once instead of after 30 minutes.
 
 - **The installer asks one question**, where to keep it, and shows each disk with its free space and what a first model needs.
   It prefers the largest internal disk and refuses a removable one: node-a's external drive disconnected twice in four days and took a running trainer and its supervisor with it (`CLAUDE.md`, *Gotchas*).
@@ -381,6 +384,68 @@ That is acceptable for a pilot among people who share a corridor and not for a f
 - **Refusing a device for good** (eviction today revokes a token and the key buys another), and a per-person quota, which `SECURITY.md` also lists as missing.
 - **What it still will not be**: safe on the open internet, or safe against the coordinator, which names the weights and sees every result.
 
+### 4.16 No overhead, by measurement: native code, verified transfers, a machine that identifies itself
+
+The owner's direction of 2026-10-02 (D38), given with two outside blueprints that `research/EXTERNAL_REVIEW_2026-10-02.md` checks claim by claim: low-level code wherever it removes overhead, custom CUDA if it is needed, transfers that stream, are hashed and survive faults, and a program that works out the machine by itself.
+
+**Where the time goes is reported, and that report chooses the work.**
+
+- **Every job carries a time account**: per stage, how much of a step or a decoded token was compute, the boundary codec, the wire, and waiting on a peer or the barrier.
+  The trainer reports a step's time and a sync's wait today; the account adds the codec and the wire and puts all four in one place, in the job's progress and on the page.
+- **A part over 5% of a step or a token is rewritten lower**, and a part under it is left alone.
+  Measured so far: one hop, codec and threads included, is under 1% of a token (D30), and the int8 codec is 1.3% of a step (D32's range against the 0.715 s step of 2026-09-29).
+  So neither is the next thing to rewrite, and the account is what will say when that changes.
+- **What is large today is decoding itself**: about 11 ms per stage per token in eager HuggingFace at batch 1.
+  Batched decoding with a static key-value cache is the first fix (4.9, Sprint Q), and it is PyTorch, not a kernel.
+
+**Custom CUDA, when the account asks for it.**
+
+- **Inside the trainer, compiled on the machine.**
+  The runtime carries NVRTC (`nvidia/cuda_nvrtc`), so a kernel is compiled for the card's own architecture at first use and launched on torch's tensors in torch's context.
+  Nobody installs a toolkit or a compiler, and there is no binary per GPU generation to build and sign.
+- **Never from the supervisor.**
+  A second process is a second CUDA context: it cannot see the trainer's tensors, and it costs a second context's memory on a 6 GB card.
+- **Every kernel has the PyTorch path beside it**, and a test requires the two to agree to the bit where the arithmetic is exact (the codec) and inside a stated tolerance where it is not.
+  A card NVRTC cannot compile for runs the PyTorch path and says so (4.6).
+- **Candidates, in the order the measurements suggest**: nf4's dequantise-and-multiply at 30B and above, where bitsandbytes is the known cost; then the int8 codec as one kernel instead of four elementwise ones.
+
+**Everything large is streamed, resumable and verified.**
+
+| What moves | Streamed | Resumes | Verified before use |
+|---|---|---|---|
+| Model weights, Hub or the coordinator's mirror | yes | by range | the Hub's SHA-256 per file |
+| A built corpus (4.13) | yes, both ways | by range (2026-10-02) | SHA-256 of the whole file |
+| An uploaded dataset | to disk on the way in; a worker reads it whole into memory on the way out (capped at 2 GiB) | no | named by its content going in; nothing coming out |
+| Outer-sync shards | to disk at the coordinator; the worker reads the file whole to send it | no, retried whole | their length and layout; no digest |
+| Adapters and checkpoints | the same | no | no digest |
+| The runtime's wheels | by `uv` | by wheel | by `uv`, against the index |
+| A release | yes | no (it is megabytes) | Ed25519 over the checksums |
+| A standby's replica (4.12) | not built | | |
+
+- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file as it sends a corpus, each with a digest; a dataset is fetched as a corpus now is; and the replica is built this way from its first version.
+  One thing comes first: the trainer writes those files in place (`save_file` straight to the path), so a file sent over a minute could be rewritten under the sender. It writes beside and renames, as the coordinator does, before anything is sent from the file.
+  Sending from the file matters most on the small machines: a pre-training group's shard at 1.7B, read whole, is over a gigabyte of a laptop's memory during the one moment its trainer is also at its peak.
+- **SHA-256, per file.**
+  One core hashes 2.1 GB/s on node-a, seventeen times gigabit; fixed-size content-addressed chunks would deduplicate nothing between two models.
+  A digest per span arrives with leased spans (4.13), where no machine holds the whole file to check.
+- **Rarely wrong, often cut.**
+  TCP and the frame CRC make silent damage rare; what a Wi-Fi transfer does is stop.
+  So the design is: keep what arrived, ask for the rest, check the whole.
+
+**The program identifies the machine.**
+
+| It finds | It decides | State |
+|---|---|---|
+| The card, its compute capability, the driver | which PyTorch build (cu126 or cu129), or that none fits | built (`worker/src/main.rs`) |
+| Free and total GPU memory | what the planner may place there (D16) | built |
+| Wired and wireless interfaces, link-local addresses | which path carries what (D28) | built |
+| Battery, lid, a fullscreen application, temperature | when to step aside (D18) | built |
+| Disks, their free space, whether they are removable | the default root, and a warning for a USB disk (4.13) | reported by `dscp storage`; the chooser is left |
+| Whether its port can be dialled | which end of a link dials (4.5) | Sprint O |
+| No supported GPU | that it can coordinate or use the pool, said once (4.6) | Sprint O |
+
+A person is asked what the program cannot know: which pool, and where to keep things.
+
 ## 5. What "smart enough to fix itself" means, concretely
 
 The system already recovers from the events a pool actually has; the rehearsal exists to keep it that way.
@@ -413,7 +478,7 @@ Ordered so that every step removes a manual action from a real person, and so th
 | **N. Provisioning by itself** | standalone CPython, provision on first need with progress, `datasets` in the runtime, wheels through the mirror, resume; the folder tree, its chooser and `dscp storage` (4.13); a dataset chosen on the page and served as leased spans | G3 | a machine with no Python trains its first job with no command run between install and step 1, on a dataset nobody copied by hand |
 | **O. Problems and repair** | the catalogue, reachability self-test, firewall profiles, `doctor --fix`, problems in `status.json`, the app and the web | G4, G6, G12 | each row of section 5's table is produced on purpose and shows the same sentence on all three surfaces |
 | **P. One version, live pages** | the pool's version in registration and self-alignment; pages and app on `/events`; resumption stated | G8, G10 | a worker one version behind joins and is on the pool's version before its first assignment; a lid closing shows on another machine's screen within two seconds |
-| **Q. Inference** | the OpenAI-compatible endpoint, warm placements, adapters attached, the chat page; batched decoding, a key per person, a fair queue (4.9) | G7 | an unmodified OpenAI client streams an answer from a model split across two machines, and from an adapter the pool trained; eight clients at once are answered from one placement, none starved |
+| **Q. Inference** | the OpenAI-compatible endpoint, warm placements, adapters attached, the chat page; the time account per decoded token (4.16), batched decoding, a key per person, a fair queue (4.9) | G7 | an unmodified OpenAI client streams an answer from a model split across two machines, and from an adapter the pool trained; eight clients at once are answered from one placement, none starved |
 | **R. Windows and macOS** | O13: the Windows worker and installer, the macOS coordinator and client | G9 | section 1's test passes with a Windows laptop as person two |
 | **T. Sealed** | pinned TLS on the control plane, an encrypted data plane, the route-ownership test, dependency audits, fuzzing, refusing a device, quotas (4.15) | `SECURITY.md`'s *What is not* | a capture of a job and a prompt on the wire shows no activation, weight or text; every route's credential is asserted |
 | **U. Succession** | the replica on every standby, the certificates, the election, takeover with a person's say on two machines (4.12) | the coordinator as a single point of failure | the coordinator's process is killed in the middle of an interval and the job finishes on the elected machine with no restart and no person |
@@ -491,3 +556,6 @@ The owner's direction, recorded as D37; D26 carries a dated amendment.
 | Who coordinates | Any eligible machine, chosen by a vote of the machines; one at a time (4.12, Sprint U) |
 | Where things are kept | One root a person chooses once, the same tree on every machine, with a folder for datasets and one for a coordinator's state (4.13, Sprint N) |
 | Leaks and vulnerabilities | Encryption on both planes, every route's credential asserted, audits and fuzzing in `verify.sh` (4.15, Sprint T) |
+| Low-level code and custom CUDA | Where a measured job says it pays (over 5% of a step or a token), inside the trainer, compiled on the machine (4.16, D38) |
+| Transfers | Streamed, resumed where they were cut, checked by digest before use (4.16, D38) |
+| Who works out the hardware | The program; a person is asked which pool and where to keep things (4.16, D38) |

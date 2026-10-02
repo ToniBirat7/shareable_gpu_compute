@@ -1224,6 +1224,33 @@ The design is `design/ZERO_SETUP.md` sections 4.9, 4.12, 4.13, 4.14 and 4.15.
 
 ---
 
+## D38. Native code goes where a measured job puts it; large transfers stream, resume and are verified; the program identifies the machine
+
+**Decided 2026-10-02**, by the owner, after reading two outside blueprints (`research/EXTERNAL_REVIEW_2026-10-02.md`).
+The design is `design/ZERO_SETUP.md` section 4.16.
+
+**What is decided:**
+
+- **No overhead is a requirement, and a measurement is how it is met.** Every job reports where its time went: compute, the boundary codec, the wire, and waiting. A part that takes more than 5% of a step or of a decoded token in a measured job is rewritten at a lower level; a part under that is left alone, however slow it looks in a benchmark. This replaces D30's "revisit when a measured job is bound by it" with a number. The 5% is the recorder's proposal, for the owner to change.
+- **Custom CUDA is allowed, and it lives inside the trainer.** A kernel is compiled for the card it is on with the NVRTC the runtime already carries, at first use, in the trainer's own process and CUDA context, and launched on torch's tensors. No CUDA toolkit, no compiler and no wheel per platform on anyone's machine.
+- **The order is the measured one**: batched decoding with a static key-value cache (Sprint Q), then nf4's dequantise-and-multiply at 30B and above, then the int8 codec. Each is taken only when the time account says it is the largest part left.
+- **Every transfer over a megabyte is streamed, resumable and verified.** It is never held whole in memory, a cut transfer continues from the last byte received, and a digest of the whole file is checked before the file is put where anything reads it. True today of models and of built corpora; to be made true of the runtime's wheels, checkpoints and a standby's replica.
+- **SHA-256 is the digest.** It is what the Hub publishes for weights, and one core hashes 2.1 GB/s on node-a, seventeen times gigabit.
+- **The program identifies the machine and chooses for it**: the card, its compute capability and driver choose the PyTorch build (built); the wired and wireless interfaces choose the path (D28, built); the disks choose the default root (4.13); reachability chooses which end dials (Sprint O). A person is asked only what the program cannot know.
+
+**Rejected:**
+
+- **The supervisor driving the GPU through `libcuda`.** It is another process and so another CUDA context: it cannot see the trainer's tensors, and bringing them to it is the host copy the kernel was meant to remove.
+- **Rewriting the data plane in Rust or C now.** D30's measurement stands: the hop is under 1% of a token and the codec 1.3% of a step.
+- **A content-addressed chunk store with BLAKE3 and a Merkle root.** Resuming by range and a whole-file digest give the same two properties with what is already built; fixed chunks deduplicate nothing between two models; BLAKE3 is a dependency on both sides for a speed no link here can use.
+- **Kernel bypass, `splice`, registered I/O, pinned ring buffers.** D30 rejected each for a stated reason, and none has changed.
+- **Precompiled kernels per GPU architecture.** A fatbin per architecture is a build matrix; NVRTC on the machine is one source file.
+- **A phi-accrual failure detector.** Fixed timeouts pass the rehearsal; revisit on the first false eviction.
+
+**Revisit if:** the time account shows a part over the threshold that a kernel cannot reach from inside the trainer; a 10 GbE or USB4 link makes hashing or the Python socket path the limit; leased spans (D25) are fetched without the whole corpus, which needs a digest per span.
+
+---
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.
