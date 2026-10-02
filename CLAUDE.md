@@ -6,7 +6,7 @@ training. Nvidia first; Apple Silicon in v2. Start with `docs/design/REQUIREMENT
 
 
 ## Direction (current)
-Read `docs/DECISIONS.md` (36 locked decisions) before changing anything.
+Read `docs/DECISIONS.md` (37 locked decisions) before changing anything.
 - **Goal (D21):** two workloads, sized by arithmetic - pre-training from scratch at 1-2B, and
   LoRA/QLoRA fine-tuning at 7-40B - across a university's lab machines + student laptops.
 - **Worker** = Rust supervisor (`worker/`, released as a signed static binary) + embedded

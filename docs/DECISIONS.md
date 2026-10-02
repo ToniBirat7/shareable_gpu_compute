@@ -856,6 +856,10 @@ tables, not as a second datastore.
 is the measurement that ends single-coordinator, and no amount of tuning postpones it. It is O2 in
 `research/RESEARCH_REGISTER.md`.
 
+**Amended 2026-10-02 (D37).** One coordinator *at a time* is what this decided, and that stands.
+What no longer stands is that nothing holds a copy: eligible machines keep a replica of the database
+and one of them can be elected when the coordinator is gone. Two never write.
+
 ---
 
 ## D27. A late contribution is merged inside a staleness bound and re-seeded beyond it
@@ -1187,6 +1191,36 @@ Its acceptance test is that document's section 1: two strangers, two wiped machi
 - **A prompt before every version alignment.** A machine that does not align cannot take work at all (`FrameTooLarge`), so the prompt would only be asking whether to be useful.
 
 **Revisit if:** the static export cannot carry a page the dashboard needs (a server-rendered route), or the coordinator profile of the runtime turns out to need the torch stack after all.
+
+---
+
+## D37. Any machine can coordinate, chosen by the machines; and the pool serves many people at once
+
+**Decided 2026-10-02**, by the owner, after the first two-machine dry run.
+The design is `design/ZERO_SETUP.md` sections 4.9, 4.12, 4.13, 4.14 and 4.15.
+
+**What is decided:**
+
+- **The pool must outlive the machine that started it.** Every eligible machine keeps a replica of the coordinator's state, and when the coordinator is gone the machines elect one of themselves. This amends D26, which records it: still one coordinator at a time, no longer one machine for ever.
+- **The election is a vote, and a majority of the last known roster wins.** Each machine signs one ballot for the best candidate it can reach; a candidate with an older replica than the voter's is refused. With one machine left a person breaks the tie.
+- **Authority moves by a signed statement, not by copying the pool's key.** The pool's private key stays where it was made.
+- **One folder tree, the same on every machine, under a root a person chooses once**: because any machine may be promoted, and so that a dataset, a model and a coordinator's state each have a place a person can see, cap and move.
+- **A dataset is chosen once by whoever submits and split by the pool**: the coordinator builds the corpus and each machine fetches the spans it is leased (D25).
+- **Inference is a service for many people**: an OpenAI-compatible endpoint on the premise's network, decoding every active conversation in one batch, with a key per person and a fair queue. This extends D36's Sprint Q.
+- **A switched segment is where the pool goes past D21's 40B**, for inference and for LoRA. D21's arithmetic for pre-training is untouched: no cable changes how many FLOPs a model needs.
+- **The network is sealed before the project is public**: TLS pinned to the pool's key on the control plane, an encrypted data plane, every route's credential asserted by a test, dependency audits and fuzzing in `verify.sh`.
+- **The binary and the desktop package stay the product.** A container image is published for lab servers and nothing else.
+
+**Rejected:**
+
+- **A copy of the pool's key on every machine.** A machine evicted last term could mint invitations for ever.
+- **Election by a formula with no vote.** The coordinator is the hub of every outer sync, and the best machine on paper is useless if half the room cannot dial it; only the voters know that.
+- **Election without a majority**, so that a single survivor takes over by itself. Two halves of a partition would each do it, and two coordinators planning one job is the failure D26 exists to prevent.
+- **Raft over the database, or WAL streaming (Litestream, LiteFS).** Litestream has no failover; LiteFS needs FUSE and a Consul lease; a consensus log for a database of megabytes that changes at outer closes is machinery a laptop pool does not need. A snapshot per state change loses what a coordinator restart already loses.
+- **A container as the way to install.** On Windows it needs WSL 2, Docker Desktop and the NVIDIA toolkit before DSCP, and it cannot see the desktop session or the battery the guards watch.
+- **Serving through a second inference engine** (llama.cpp, vLLM) beside the trainer. The split, the boundaries and the guards are the product; a second engine is a second set of each. D1 stands.
+
+**Revisit if:** the election cannot be made to pass the rehearsal's partition cases; a snapshot per outer close is measured to cost more than the close; batched decoding in the PyTorch stages is measured far enough below a single-machine engine that people would rather not use the pool.
 
 ---
 

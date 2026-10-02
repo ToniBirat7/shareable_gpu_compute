@@ -232,6 +232,25 @@ Fine-tuning is the half that is built. Inference today is `mode: "generate"`: a 
 - **A chat page in the web UI and the app**, streaming tokens, showing which machines answered.
 - **Honest limits, stated in the UI**: tokens per second fall with every boundary crossed over Wi-Fi, a machine stepping aside interrupts an answer, and a model larger than the pool can hold is refused with the arithmetic.
 
+**Many people at once, and what the wire buys** (the owner's direction, 2026-10-02; D37).
+The endpoint is to serve a department the way a hosted model does: several people asking at the same moment, from any tool that speaks the OpenAI API, inside the premise's network.
+
+- **Requests share a forward pass.**
+  A served placement decodes every active conversation in one batch per token (continuous batching: a request joins at the next token and leaves when it ends), so ten people cost one pipeline, not ten.
+  Each stage keeps its own half of every conversation's key-value cache; nothing but the boundary activation crosses a link.
+- **Two different costs cross a boundary, and they want different things from the network.**
+  *Decoding* sends `2 h` bytes per conversation per token (10 KB at `h = 5120`, half that at int8), so bandwidth is irrelevant and the round trip is everything: one per boundary per token, measured on 2026-09-24 for a 4 KB hop at 5.62 ms median and 64.9 ms p99 over Wi-Fi against 0.356 and 0.911 ms over the cable (`research/WIRED_LINKS.md` section 10).
+  *Reading the prompt* sends `2 T h` bytes once: a 4,000-token prompt at `h = 5120` is 41 MB a boundary, four seconds at 10 MB/s of Wi-Fi and a third of a second on gigabit.
+  So Wi-Fi answers chat-length prompts well and long documents slowly, and a switch is what makes a pool feel like a service when many people paste long prompts.
+- **What was measured here**: Qwen2.5-7B at nf4 split node-c 0-23 / node-a 23-28 over Wi-Fi, greedy, 42-44 tokens/s (2026-09-29); Qwen3-4B at bf16, which node-a cannot hold alone, 35-36 tokens/s.
+  For scale, published figures for llama.cpp's RPC backend on a 70B at Q4 across two nodes are 2.8 tokens/s on gigabit and 6.1 on 2.5 GbE, and exo lost 90% of single-GPU throughput on two nodes; the pipeline split is the cheap kind of distribution, and a layer boundary is the only thing it sends.
+- **Fairness and limits are the coordinator's**: a key per person (minted by the owner, revocable, never the operator token), a queue with a cap on conversations in flight and on tokens per request, round-robin between people rather than first come, and usage recorded per key.
+- **It listens where the owner says**: the premise's network by default, never a public address by itself (`SECURITY.md`), and behind 4.15's encryption before it is offered to anybody the owner would not show a prompt to.
+- **Bigger than Wi-Fi allows, on a switch.**
+  D21 sizes split fine-tuning at 7-40B, and at 32B a Wi-Fi boundary takes about as long as the compute it feeds (`research/WIRED_LINKS.md` section 4: a margin of 0.8-2.2x on Wi-Fi, 19x on gigabit).
+  On a switched segment the link stops being the limit and the pool's summed memory becomes it, so a 70B at nf4 (about 40 GB of weights) is a question of how many cards are on the switch.
+  Unmeasured: nothing above 14B has been held by this pool, and no job has run on a real switch (O11).
+
 ### 4.10 Every platform people actually have
 
 O13 is unchanged in content and moves up in priority, because "zero setup" on a campus is mostly Windows laptops.
@@ -253,6 +272,115 @@ None of this is engineering depth, and all of it blocks an outside user's first 
 - **A quickstart that is the acceptance test of section 1**, at the top of `README.md`, and nothing else on the first screen.
 - **No telemetry.** A framework run inside institutions should not phone home, and saying so is a feature.
 
+### 4.12 Any machine can coordinate: succession by vote
+
+The owner's direction of 2026-10-02 (D37): the pool must not die with the machine that started it, the machines choose the coordinator among themselves, and every machine keeps the folders a coordinator needs, because any of them may be chosen.
+4.3's handover covered a coordinator that leaves on purpose; this covers one that is simply gone.
+
+**One coordinator at a time, still.**
+D26's single writer stands: SQLite has one writer, and two coordinators planning the same job is the failure this section exists to prevent.
+What changes is that the others hold a copy and one of them can take over.
+
+- **Every eligible machine is a standby.**
+  It keeps `data/replica/` (4.13): the orchestrator's database as of the last snapshot the coordinator sent, with a term and a sequence number.
+  The database is megabytes; a snapshot is SQLite's backup API, the code `backup_db.py` already runs, sent on every job state change and every outer close.
+  The big files (global weights, merged adapters, corpora) are content-addressed and fetched by digest through the mirror the pool already has, so a standby pulls only what it lacks.
+  Not WAL streaming: Litestream has no failover and LiteFS needs FUSE and a Consul lease, which is two more things to install on a student's laptop.
+  What a takeover loses is what a coordinator restart loses today: the steps since the last outer close.
+- **Who is eligible is the same fact as who may anchor** (4.3): no battery or on mains, days of uptime, room on the disk, a port others can dial.
+  A laptop is eligible when nothing better exists, and the pool says so.
+- **An election happens in three cases**: a majority has not heard the coordinator for 90 seconds (three heartbeats, the bound the barrier already uses); the owner presses *Move the pool to the best machine*; or the coordinator says it is leaving.
+- **Each machine casts one ballot, signed with its own key**, for the next term.
+  It votes for the best candidate **it can actually dial**, ranked by a rule every machine computes the same way from the replicated roster: anchors before contributors, wired before wireless, the freshest replica, the longest uptime, then the device id.
+  A candidate whose replica is older than the voter's is refused, which is Raft's rule and for Raft's reason: the winner must not have forgotten a job the others remember.
+  Reachability is why this is a vote and not a formula: the coordinator is the hub of every outer sync, and the best machine on paper is useless if half the room cannot reach it.
+- **The winner needs ballots from more than half of the roster**, the machines that were heartbeating when the last snapshot was taken.
+  That is what stops two coordinators: a cable island cut off from the Wi-Fi cannot elect one while the larger half still has one.
+- **Two machines cannot make a majority of one.**
+  With one machine left, nothing is elected automatically: its owner is offered *Take over this pool*, which is a person breaking the tie, and the term rises.
+  When the old coordinator comes back it sees a higher term and stands down to a standby.
+- **Authority moves by certificate, not by copying the pool's key.**
+  The pool's private key stays on the machine that made it.
+  While it is alive, the coordinator signs for each standby a statement that this device may coordinate this pool, and those statements are in the replica.
+  A new coordinator proves itself to a worker with that statement and the ballots, and the worker checks both against the pool id in `pool.json`, which it has had since it joined.
+  A key copied to every laptop would let a machine evicted last term mint invitations for ever.
+- **Workers follow the highest term they can verify**, and a join link made before the election still works, because it names the pool and every address the roster knows, not one machine.
+- **Jobs do not restart.**
+  The new coordinator loads the replica exactly as a restarted one loads its database, running stages keep training through the gap as they do through a restart, and the first outer close after the election is where everything rejoins.
+
+Tested in `netns_pilot.py` before any hardware: the coordinator killed mid-interval, a partition with the coordinator on the small side, two machines with one lost, and a returning old coordinator.
+
+### 4.13 One folder tree, chosen once, the same on every machine
+
+Everything DSCP keeps lives under one root, and the tree is the same on a contributor, an anchor and a coordinator, so promotion (4.12) moves no files.
+Most of it exists today as `$DSCP_HOME`; what is new is that a person chooses the root once, sees what each folder costs, and can move it.
+
+```
+<root>/
+  identity/      this machine's key                              never leaves, never copied
+  pool.json      the pool this machine joined                    nothing secret
+  models/        base model weights                              a cache, capped (D15)
+  datasets/      the parts of a dataset leased here (D25)        a cache, capped
+  adapters/      what this machine trained, and what resumes it
+  data/          a pool's state, when this machine coordinates   the database, or a standby's replica of it
+  coordinator/   a pool's keys and the coordinator's own Python
+  backups/       copies of a pool's state
+  snapshots/     hourly records of unfinished jobs
+  runtime/       Python and PyTorch                              made again by itself
+  src/           the trainer the binary carries                  made again by itself
+  logs/  tmp/
+  status.json    what this machine is doing (D31)
+```
+
+These are the names the worker already used; nothing moves.
+**Built 2026-10-02**: the tree is defined once (`worker/src/storage.rs`), made on every machine when it joins and when its agent starts, with `identity/`, `data/`, `coordinator/` and `backups/` readable by their owner alone; `dscp storage` shows each folder's size, what it is and whether it may be cleared, says when the root is on a USB disk, and `--json` gives the same to the app and the page.
+Left: the chooser in the installer, the cap on `datasets/`, clearing and *Move to another disk*, and the card in the app and on the web.
+
+- **The installer asks one question**, where to keep it, and shows each disk with its free space and what a first model needs.
+  It prefers the largest internal disk and refuses a removable one: node-a's external drive disconnected twice in four days and took a running trainer and its supervisor with it (`CLAUDE.md`, *Gotchas*).
+- **`dscp storage`**, and the same card in the app and on the web: each folder's size, its cap, what is safe to clear, and *Move to another disk*, which copies, verifies, switches and only then removes.
+- **Two caps, not one**: models (D15) and datasets, each a number the person sets and sees, evicted least recently used and never while a job holds the file.
+- **A dataset is chosen once, by the person who submits**, as a Hub name, a file dropped on the page (`.jsonl`, `.txt`, `.csv`) or a folder on the coordinator.
+  The coordinator tokenises it once into the corpus the trainer already reads and serves it to the pool; each machine fetches only the spans it is leased (D25) into its own `datasets/`.
+  Nobody copies a `.bin` by hand, which is how node-c got its corpus for the 7B run.
+- **A model is chosen the same way**, by its Hub name or a folder, and named by what it is rather than by a directory's basename (G12).
+  A machine in a split fetches only the shards its layers are in, which it already does.
+- **Nothing private leaves a folder it should not**: `identity/` and `coordinator/` are mode 0700, excluded from every snapshot sent to a standby, and from `doctor --report`.
+
+### 4.14 Containers are an option for an administrator, not the way to install
+
+Asked on 2026-10-02: the machines have the NVIDIA container toolkit, so should DSCP ship as a container instead of fighting for a zero-setup binary.
+No, and the reasons are about who is installing.
+
+- **On Windows a GPU container needs three things before DSCP**: WSL 2 (virtualisation switched on in firmware, an administrator), Docker Desktop, and the NVIDIA toolkit inside it, on Windows 11 22H2 or later.
+  The binary needs none of them, and most student laptops are Windows.
+- **A container cannot see what the guards watch.**
+  The fullscreen guard reads the desktop session, the battery guard reads the host's power state, and the cable rung needs the host's link-local addresses; each would need a privilege that makes the container a worse-isolated binary.
+- **It does not remove the hard part.**
+  The image still carries Python and PyTorch, 6.8 GB on node-a today, and the driver still has to match on the host.
+- **Where it does earn its place is a lab server** an administrator already runs with the toolkit, or a cluster with a scheduler: there an image is the unit they deploy.
+
+So the binary and the desktop package stay the product, and Sprint S publishes one image built from the same release (the binary, with `runtime/` in a volume), documented for Tier 1 machines and coordinators.
+node-a's Docker has no NVIDIA runtime (checked 2026-10-02: `runc` only), so the image's GPU path is tested on node-c or not claimed.
+
+### 4.15 Sealed: nothing readable on the network, nothing reachable that should not be
+
+`SECURITY.md` says today that there is no TLS and that anyone who can observe the network can read activations, weights and prompts.
+That is acceptable for a pilot among people who share a corridor and not for a framework other institutions install, or for an endpoint people type questions into.
+
+- **The control plane is TLS, pinned to the pool's key.**
+  The coordinator's certificate is signed by the pool key, and a machine that joined has the pool's id, so the worker and the desktop app verify the pin with no certificate authority and no warning to click through.
+  A browser cannot pin, so the web page is served over HTTPS with a certificate the owner supplies (a campus name) or over HTTP on the premise's network with the page saying which it is; the desktop app is the path that is always sealed.
+- **The data plane is encrypted per connection.**
+  Both ends already prove a value derived from the job before a tensor is read; the same exchange yields a key, and frames are sealed with an AEAD.
+  Measured before it is the default, as int8 was: the cost has to be small against gigabit, or it is offered and not forced.
+- **Every route has an owner.**
+  One test walks every route and asserts which of the four credentials (none, a device's token, a person's key, the owner's token) it accepts, so a new route cannot be open by accident.
+- **Dependencies are audited in `verify.sh`**: `cargo audit`, `pip-audit` against `uv.lock`, `npm audit` for the two front ends, failing on anything with a fix.
+- **The frame parser and the link parser are fuzzed**, since they read bytes from other people's machines.
+- **Refusing a device for good** (eviction today revokes a token and the key buys another), and a per-person quota, which `SECURITY.md` also lists as missing.
+- **What it still will not be**: safe on the open internet, or safe against the coordinator, which names the weights and sees every result.
+
 ## 5. What "smart enough to fix itself" means, concretely
 
 The system already recovers from the events a pool actually has; the rehearsal exists to keep it that way.
@@ -268,6 +396,7 @@ The plan extends the same idea from jobs to machines:
 | Versions differ | `FrameTooLarge` | the worker moves to the pool's version before taking work |
 | The coordinator restarts | jobs resume from the database | unchanged; workers shown "reconnecting", not "offline" |
 | The coordinator's machine is going away | the pool is gone | handover to another machine |
+| The coordinator's machine is gone without a word | the pool is gone | the machines elect a standby, which loads its replica; jobs rejoin at the next outer close (4.12) |
 | The disk fills | admission refuses new jobs | plus a warning before it happens, and the cache evicts under its cap |
 | No supported GPU | a late, obscure failure | named at install, with what the machine can still do |
 | Something nobody anticipated | a log line | a problem with a code, the log attached, and `dscp doctor --report` to send |
@@ -281,15 +410,20 @@ Ordered so that every step removes a manual action from a real person, and so th
 |---|---|---|---|
 | **L. The coordinator in the box** | `dscp coordinator`, generated secrets, the dashboard served from the coordinator, `dscp service install`, the rename | G1, G5 (secrets) | a wiped machine becomes a coordinator with one command and no repository, and its web page loads from the same port |
 | **M. Join by link** | the join link, QR and code; the `dscp://` scheme; rungs 1, 2, 3 and 6 of the ladder; fingerprint check; role proposal | G2, G5 (tier) | a wiped second machine joins from a link with no address typed, and registers with the tier the pool's owner approved |
-| **N. Provisioning by itself** | standalone CPython, provision on first need with progress, `datasets` in the runtime, wheels through the mirror, resume | G3 | a machine with no Python trains its first job with no command run between install and step 1 |
+| **N. Provisioning by itself** | standalone CPython, provision on first need with progress, `datasets` in the runtime, wheels through the mirror, resume; the folder tree, its chooser and `dscp storage` (4.13); a dataset chosen on the page and served as leased spans | G3 | a machine with no Python trains its first job with no command run between install and step 1, on a dataset nobody copied by hand |
 | **O. Problems and repair** | the catalogue, reachability self-test, firewall profiles, `doctor --fix`, problems in `status.json`, the app and the web | G4, G6, G12 | each row of section 5's table is produced on purpose and shows the same sentence on all three surfaces |
 | **P. One version, live pages** | the pool's version in registration and self-alignment; pages and app on `/events`; resumption stated | G8, G10 | a worker one version behind joins and is on the pool's version before its first assignment; a lid closing shows on another machine's screen within two seconds |
-| **Q. Inference** | the OpenAI-compatible endpoint, warm placements, adapters attached, the chat page | G7 | an unmodified OpenAI client streams an answer from a model split across two machines, and from an adapter the pool trained |
+| **Q. Inference** | the OpenAI-compatible endpoint, warm placements, adapters attached, the chat page; batched decoding, a key per person, a fair queue (4.9) | G7 | an unmodified OpenAI client streams an answer from a model split across two machines, and from an adapter the pool trained; eight clients at once are answered from one placement, none starved |
 | **R. Windows and macOS** | O13: the Windows worker and installer, the macOS coordinator and client | G9 | section 1's test passes with a Windows laptop as person two |
-| **S. Public** | licence, CI, `SECURITY.md`, the history check, the quickstart, the repository made public | G11 | a stranger completes section 1's test from the README alone |
+| **T. Sealed** | pinned TLS on the control plane, an encrypted data plane, the route-ownership test, dependency audits, fuzzing, refusing a device, quotas (4.15) | `SECURITY.md`'s *What is not* | a capture of a job and a prompt on the wire shows no activation, weight or text; every route's credential is asserted |
+| **U. Succession** | the replica on every standby, the certificates, the election, takeover with a person's say on two machines (4.12) | the coordinator as a single point of failure | the coordinator's process is killed in the middle of an interval and the job finishes on the elected machine with no restart and no person |
+| **S. Public** | licence, CI, `SECURITY.md`, the history check, the quickstart, a container image for lab servers (4.14), the repository made public | G11 | a stranger completes section 1's test from the README alone |
 
 Sprint S's cheap parts (the licence line, `SECURITY.md`, CI) can be done at any time and should be done first; only the switch to public waits.
 Sprints L, M and N are what the acceptance test needs at all, and are the next three in any order of preference.
+
+**Order from 2026-10-02**, after the owner's direction (D37): N, Q, O, T, U, P, R, S.
+N first because the dataset and the folders are what a first job touches; Q next because an answer is what most people want from a pool; T before U because a replica and a ballot are two more things that must not cross the network in the clear; R stays before S because the acceptance test's second person has a Windows laptop.
 
 **What does not wait for any of this**: the two-machine dry run and the pilot (`PILOT.md`).
 They test whether the system holds for a week, which is a different question from whether it installs in ten minutes, and each sprint above makes the next pilot easier to start rather than being a condition of the first.
@@ -307,7 +441,7 @@ They test whether the system holds for a week, which is a different question fro
 |---|---|
 | Accounts and SSO | still out of scope (ROADMAP); device keys and a join link are enough for one premise, and the schema leaves room |
 | Pools that span premises, NAT traversal, relays | D8's relay model stands; "one premise" is the product, and a link that carries a relay address already works |
-| More than one coordinator | D26; handover moves it, nothing replicates it |
+| More than one coordinator *at a time* | D26; since D37 the others hold a replica and one can be elected (4.12), but two never write |
 | Automatic NVIDIA driver installation | changing a kernel module on someone's laptop is theirs to do; the plan names the version needed and stops |
 | A cloud-hosted coordinator service | the point is that the institution, or the flat, owns its pool |
 | Reputation, payment, or anything adversarial | the trust model is people who can find each other in a corridor (REQUIREMENTS §2) |
@@ -344,3 +478,16 @@ The owner adopted all six as below; they are D36, and D8 and D28 carry dated ame
 | 6 | Apache 2.0; public after the pilot and Sprints L and M |
 
 The licence half of 6 needed no decision, since it only makes the manifests agree with the `LICENSE` file, and is done: `pyproject.toml` and both `Cargo.toml` files now say Apache-2.0.
+
+### Answered 2026-10-02
+
+The owner's direction, recorded as D37; D26 carries a dated amendment.
+
+| Question | Answer |
+|---|---|
+| Wire, Wi-Fi or both | All three, as D28 has it; a switched segment is also where models past D21's 40B are attempted, for inference and for LoRA (4.9) |
+| Inference for many people | An OpenAI-compatible endpoint on the premise's network, batched, with a key per person (4.9, Sprint Q) |
+| A container instead of the binary | No: the binary and the desktop package stay the product; one image for lab servers (4.14) |
+| Who coordinates | Any eligible machine, chosen by a vote of the machines; one at a time (4.12, Sprint U) |
+| Where things are kept | One root a person chooses once, the same tree on every machine, with a folder for datasets and one for a coordinator's state (4.13, Sprint N) |
+| Leaks and vulnerabilities | Encryption on both planes, every route's credential asserted, audits and fuzzing in `verify.sh` (4.15, Sprint T) |

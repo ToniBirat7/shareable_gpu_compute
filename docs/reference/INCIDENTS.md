@@ -663,6 +663,30 @@ In the orchestrator from the release after 0.10.1; node-c's does not have it yet
 
 Submitted again with the two fields (`e7ee6b883b2e`), the plan was two groups of 1.83 GB, node-c's and node-a's, and node-a was training within the first outer steps.
 
+## The dry run's second job: two machines, a thousand steps, nothing touched (2026-10-02)
+
+Job `e7ee6b883b2e`, the first one again with `recompute: block` and `loss_chunk: 128`: two groups of 1.83 GB, node-c's and node-a's, over Wi-Fi (11.1 MB/s measured between them at start), an outer sync every 20 steps.
+It finished `done` in 2,580 s with 0 restarts, 0 failed syncs, no group excused and no sync missed, across 49 outer steps.
+Both adapters uploaded (36.3 MB in all, assembled from group 0), and the credits settled: 88.8 to node-c for 4,488 micro-batches and 19.4 to node-a for 980.
+
+| | first job, node-c alone | second job, both |
+|---|---|---|
+| a group needs (planned / peak measured) | 7.85 / 7.63 GB | 1.83 GB / 1.66 and 1.61 GB |
+| wall time for 1,000 steps | 455 s | 2,580 s |
+| optimiser updates | 1,000 | 5,468 (node-c took 3.6 to 4.9 a step, D35) |
+| time in outer syncs | 16 s | 136 s on node-c, 175 s on node-a (about 3 s a sync) |
+| held-out loss, step 9 to step 999 | 2.126 to 2.126 | 2.127 to 2.104, lowest 2.097 |
+
+What it shows: the two-machine path holds for a thousand steps with nobody touching it, the planner's 1.83 GB was 10-14% over the measured peak, and a sync of a 1.7B adapter over Wi-Fi costs about three seconds.
+
+What it does not show: that two machines are faster than one.
+A step is paced by the slower group, and `recompute: block` costs node-c most of its speed (2.1 s a step against 0.36 s), so the same thousand steps took 5.7 times as long; the pool did about the same number of updates a second (2.1 against 2.2) and spent them on 5.5 times as many updates.
+The held-out loss moved by 0.02, on text the model was pretrained on.
+A claim of speed-up needs a dataset the model has not seen and a comparison at equal updates, which is not this run.
+
+The intervention log for both jobs is empty: nothing was done to the orchestrator, a worker or a job.
+The owner stopped a speech server on node-a's card before the first job, and ran an evaluation of their own on that card (1.3 GB) during the second, which the job shared the card with.
+
 ## A route answered 500 from every coordinator the binary started (2026-10-02)
 
 `GET /api/v1/endpoints` imports `psutil` inside the function, and the environment the binary builds for its coordinator (Sprint L, six pinned packages) did not have it.
