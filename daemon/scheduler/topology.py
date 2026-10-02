@@ -951,6 +951,34 @@ def solve(
     assigned = {s.node_id for grp in groups for s in grp.stages}
     unassigned = tuple(p.node_id for p in peers if p.node_id not in assigned)
 
+    # A machine left out for now joins as a group of its own at an outer close,
+    # and only whole. One too small for that is never used, and the job has to
+    # say so: the dry run's first job (2026-10-02) needed 7.85 GB a group, ran
+    # on the anchor alone beside a healthy 6 GB laptop, and its warnings named
+    # D16 and nothing else. Only for one-stage groups, where "a group" is one
+    # number; in a pipeline the same machine might still hold a stage.
+    if stages_per_group == 1:
+        need = min(s.bytes_required for grp in groups for s in grp.stages) / 1e9
+        small = [
+            p for p in peers
+            if p.node_id not in assigned and p.usable_gb < need
+        ]
+        if small:
+            names = ", ".join(p.node_id for p in small[:5])
+            if len(small) > 5:
+                names += f" and {len(small) - 5} more"
+            advice = (
+                ""
+                if _mode(recompute) == "block" and loss_chunk > 0
+                else "; `recompute: block` and `loss_chunk` lower what a group needs"
+            )
+            who = "it" if len(small) == 1 else "the largest of them"
+            warnings.append(
+                f"{names} cannot hold a group of this job and will not be used: "
+                f"a group needs {need:.2f} GB and {who} has "
+                f"{max(p.usable_gb for p in small):.2f} GB usable{advice}"
+            )
+
     return Plan(
         groups=tuple(groups),
         stages_per_group=stages_per_group,

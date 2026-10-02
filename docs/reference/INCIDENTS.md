@@ -654,8 +654,14 @@ Two things it did measure.
 The planner's 7.85 GB was 7.63 GB at the trainer's peak, 3% over, which is the confirmation PILOT.md was waiting for at this model.
 And the held-out loss did not move: 2.126 at step 9, 2.107 at its lowest (step 209), 2.126 at step 999. A thousand steps of this job are not evidence that it learns, and the week's curve should be read with that in mind.
 
+Nothing told the submitter that a registered machine could not hold a group: the job's warnings named D16's one group per anchor and said nothing of the laptop.
+
 Fixed: PILOT.md and RESUME.md state the job with the two fields.
-Not fixed: nothing told the submitter that a registered machine could not hold a group. The job's warnings named D16's one group per anchor and said nothing of the laptop; a line saying which machines are too small for this job, and by how much, would have made this a thing read at submission instead of found after the run.
+And the planner now says it (`daemon/scheduler/topology.py`, for one-stage groups): "node-a cannot hold a group of this job and will not be used: a group needs 7.85 GB and it has 5.33 GB usable; `recompute: block` and `loss_chunk` lower what a group needs", which is that job's plan asked again.
+A machine that can join at a later outer close is not named.
+In the orchestrator from the release after 0.10.1; node-c's does not have it yet.
+
+Submitted again with the two fields (`e7ee6b883b2e`), the plan was two groups of 1.83 GB, node-c's and node-a's, and node-a was training within the first outer steps.
 
 ## A route answered 500 from every coordinator the binary started (2026-10-02)
 

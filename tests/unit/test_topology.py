@@ -274,6 +274,37 @@ def test_groups_are_capped_by_available_lab_anchors():
     assert any("anchored by a Tier 1" in w for w in plan.warnings)
 
 
+def test_a_machine_too_small_for_a_group_is_named_at_planning():
+    """The dry run's first job, 2026-10-02: a 1.7B LoRA whose group needed
+    7.85 GB ran on the anchor alone while a 6 GB laptop sat registered and
+    healthy for the whole run, and nothing in the job said why."""
+    lab = pool(1, vram=12.0, tier=1, prefix="lab")
+    small = pool(1, vram=3.0, tier=2, prefix="small")
+    big = pool(1, vram=12.0, tier=2, prefix="big")
+    peers = lab + small + big
+    plan = solve(peers, fast_links(peers), uniform_model(16, 0.4))
+    assert plan.stages_per_group == 1
+    told = [w for w in plan.warnings if "cannot hold a group" in w]
+    assert len(told) == 1
+    assert "small0" in told[0] and "big0" not in told[0] and "lab0" not in told[0]
+    assert "2.30 GB" in told[0], "what the machine has, so the gap can be read off"
+    assert "recompute" in told[0], "and what a submitter can change"
+
+    asked = solve(peers, fast_links(peers), uniform_model(16, 0.4),
+                  recompute="block", loss_chunk=128)
+    again = [w for w in asked.warnings if "cannot hold a group" in w]
+    assert again and "recompute" not in again[0], "not advice already taken"
+
+
+def test_a_machine_that_can_join_later_is_not_called_too_small():
+    lab = pool(1, vram=12.0, tier=1, prefix="lab")
+    laptops = pool(2, vram=12.0, tier=2, prefix="lap")
+    peers = lab + laptops
+    plan = solve(peers, fast_links(peers), uniform_model(16, 0.4))
+    assert plan.unassigned, "the laptops wait for an outer close"
+    assert not [w for w in plan.warnings if "cannot hold a group" in w]
+
+
 def test_two_lab_machines_allow_two_groups():
     lab = pool(2, vram=8.0, tier=1, prefix="lab")
     laptops = pool(6, vram=8.0, tier=2, prefix="lap")
