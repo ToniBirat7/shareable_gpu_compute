@@ -162,6 +162,46 @@ A machine that only coordinates or only asks questions needs none of it, and tha
 
 ---
 
+## A third document, the same evening
+
+A third blueprint arrived after D38 was recorded, and cites it.
+It takes over most of the corrections above: kernels inside the trainer by NVRTC, the 5% gate, batched decoding before any kernel, SHA-256 per file, resume by range, write beside and rename.
+Its conclusion about the wire, that a hop stays a few percent of a token with many users, agrees with what was measured.
+What it still gets wrong is below, because its figures are written as measurements and most are not.
+
+| Claim | Verdict | Why |
+|---|---|---|
+| Opening diagram: the Rust binary loads `libcuda`, calls `cuLaunchKernel`, shares pinned memory with the trainer | contradicts its own section 1.2 and D38 | a second process is a second CUDA context |
+| Dispatch costs 20 to 35 us per tensor | not measured here | no time account exists yet; this is what the account is for |
+| Precompiled fatbins per architecture, NVRTC only for a new card | rejected in D38 | one path, NVRTC on the machine, is less to ship and to test |
+| Cable carries 118 MB/s | not what was measured | 58 MB/s through the real path on node-a to node-c; 118 is the line rate |
+| Wi-Fi hop of 15 ms caps generation near 15 tokens/s | contradicted | 5.62 ms measured (its own table says so), and 42 to 44 tokens/s on a 7B split over Wi-Fi |
+| The Wi-Fi 5 column | not measured | no Wi-Fi 5 link has been tested |
+| Frame carries a 16-bit length and a JSON manifest | wrong | kind 4 has a binary table: a `<H` count and `<BBB` entries with shapes as `Q` (`daemon/net/wire.py`) |
+| CRC-32 by the SSE4.2 instruction, under 5 us per MB | wrong twice | that instruction computes CRC-32C, a different polynomial from the zlib CRC-32 the frame uses; and zlib measures 2.8 GB/s here, about 350 us per MB |
+| Pinned write-combined ring buffers, `recv_into` pinned memory, two CUDA streams | not built, not planned | D30 measured the data plane and kept it; D38 reopens it only if the account shows over 5% |
+| Compute time per token for 1 to 32 users on a 32B | invented | nothing above 14B has run, and batched decoding does not exist yet |
+| A 5.44 KB boundary crosses the cable in 0.046 ms | arithmetic without the hop | a 4 KB hop measured 0.36 ms; the floor is the round trip, not the bytes |
+| Sync shards and adapters resume by range with a digest | not yet | streamed from the file since today; retried whole, no digest (4.16's table) |
+| A dropped stage ends the stream with an SSE `error` and requests reroute | design | Sprint Q; there is no endpoint yet |
+| `models/` holds 4 MB content-addressed chunks; Sprint N gets BLAKE3 | rejected in D38, and contradicts its own section 4.1 | |
+| Sprint Q wires fused int8 kernels into the boundary | contradicts its own section 1.3 | the codec is 1.3% of a step |
+| ChaCha20-Poly1305 on kind 4 frames | undecided | 4.15 says an AEAD, chosen by measuring it against gigabit |
+| Sprint U replicates the SQLite WAL | not D37 | a snapshot per state change |
+| Windows `.exe`, macOS `.dmg`, `.rpm`, firewall rules for 47599 to 47620 | none exists | Nvidia on Linux first; the ports in use are 47600, 47610 and 47615 |
+
+Three things in it are right and worth keeping in view.
+The KV cache never crosses the wire: each stage keeps the cache for its own layers, and only the boundary tensor moves, which is how Sprint Q is designed.
+The payload arithmetic holds: Qwen2.5-32B has a hidden size of 5,120, so one token's boundary is 10.24 KB in bf16 and 5.44 KB in int8 with its scales.
+And its formula for a token's latency is the right shape, once the hop term is the measured hop and not bytes over line rate.
+
+The same evening `worker/trainer.py` gained write beside and rename for adapters, weights, optimiser state, RNG state and recoded shards, and the worker sends adapters and sync shards from the open file (commit `725cd6e`).
+It was checked here afterwards: a rename leaves the old bytes with a sender that has the file open, the body's length is taken when the file is opened, and a retry opens it again.
+One gap was closed: a trainer killed between the write and the rename left a full-size file behind for good, so the rename is now one helper that removes its file on any error, and a trainer sweeps its own job and stage's leftovers when it starts.
+The unit suites pass; **no job has run on a GPU with it**, and the outer-sync path is not accepted until one has.
+
+---
+
 ## What changes
 
 1. **D38** records the owner's direction and the gate: native code where a measured job says it pays, inside the trainer; every large transfer streamed, resumable and verified; the machine identified by the program.

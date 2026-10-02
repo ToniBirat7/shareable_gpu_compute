@@ -422,7 +422,7 @@ The owner's direction of 2026-10-02 (D38), given with two outside blueprints tha
 | A release | yes | no (it is megabytes) | Ed25519 over the checksums |
 | A standby's replica (4.12) | not built | | |
 
-- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write-then-rename in `trainer.py`); a dataset is fetched as a corpus now is; and the replica is built this way from its first version.
+- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write beside and rename in `trainer.py`; passes the unit suites, not yet run in a job on a GPU; still no digest and no resume); a dataset is fetched as a corpus now is; and the replica is built this way from its first version.
   Sending from the file matters most on the small machines: a pre-training group's shard at 1.7B, read whole, is over a gigabyte of a laptop's memory during the one moment its trainer is also at its peak.
 - **SHA-256, per file.**
   One core hashes 2.1 GB/s on node-a, seventeen times gigabit; fixed-size content-addressed chunks would deduplicate nothing between two models.
