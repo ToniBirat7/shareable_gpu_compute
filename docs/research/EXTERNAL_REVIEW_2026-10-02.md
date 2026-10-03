@@ -222,6 +222,13 @@ Still wrong, and unchanged from the version before:
 | Section 7: a hop is 0.11 ms plus bytes over 118 MB/s, 0.29 ms for four users | below what one user measured | a 4 KB hop is 0.36 ms |
 | Sprint U: a majority of the connected roster | not D37, and the difference is the point | D37 counts the last known roster; a majority of whoever is connected lets each side of a split elect its own coordinator |
 
+### The same text again, 2026-10-03, with a report of the dry run
+
+The revision came back unchanged, so the table above stands as it is.
+With it came the other tool's report of job `e7ee6b883b2e`, and that report agrees with the record in `reference/INCIDENTS.md`: 1,000 steps on two groups, 49 outer steps, no restart, no missed sync, both adapters delivered.
+Two things in it are that tool's own and were not re-run here: a rate of 3.61 for node-c's group, and a count of 2,283 torch tests.
+Its list of what is ready names the same next steps as `RESUME.md`'s plan, and offers to cut 0.11.0 on a phrase; a release still waits for the owner's own words.
+
 ---
 
 ## What changes

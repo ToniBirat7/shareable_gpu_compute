@@ -1,8 +1,86 @@
-# Where we stopped: 2026-10-02
+# Where we stopped: 2026-10-03
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
 Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
+
+## The plan, from 2026-10-03
+
+This section is the plan; everything below it is the record it rests on.
+The design behind each step is [`design/ZERO_SETUP.md`](design/ZERO_SETUP.md), and its section 6 has each sprint's acceptance test.
+The order of the sprints is D37's: **N, Q, O, T, U, P, R, S**.
+A step is done when its *done when* is true on a machine, not when its code is merged.
+
+**Where things stand.**
+Sprints A to M (first part) are built; the two-machine dry run passed its first evening (job `e7ee6b883b2e`, 2026-10-02).
+`master` is ahead of the last release (0.10.1) by Sprints L, M part one, `dscp storage`, the shared corpus and the streamed uploads.
+node-c is reachable only from the office network (`192.168.10.0/24`); from anywhere else the work is what node-a can do alone.
+
+### Step 0: prove what is built but only unit-tested
+
+| | What | Needs | Done when |
+|---|---|---|---|
+| 0.1 | The shared corpus and the streamed uploads, as a real job | node-a's GPU, free | two workers with separate homes run one two-group job on a `file:` dataset; one log says `building it for the pool`, the other `bytes from the pool`; every outer sync closes; no `.tmp.` file is left in either home |
+| 0.2 | The same across two machines | node-a and node-c, office network | the same job with one group on each machine |
+| 0.3 | The week of the dry run | both machines, Monday to Friday | [`design/PILOT.md`](design/PILOT.md)'s table, with the intervention log kept from the first minute |
+
+### Step 1: Sprint N, what is left
+
+In this order, because each one removes something a person still does by hand or a way a disk fills.
+
+| | What | Needs | Done when |
+|---|---|---|---|
+| N1 | A cap on `datasets/` and on the coordinator's `corpora/`, oldest unused first | nothing | a corpus over the cap evicts the oldest one no running job names, and never one that a job does |
+| N2 | `dscp storage clear` and `dscp storage move` | nothing | `clear` empties what can be rebuilt and nothing else; `move` leaves a working home at the new root and refuses while a job runs |
+| N3 | A digest and a resume for sync shards, adapters and checkpoints | nothing to build, a GPU to accept | a transfer cut at half is finished from where it stopped; a byte changed on the way is refused before anything reads the file |
+| N4 | A dataset fetched as a corpus is: streamed, resumed, checked | nothing | a worker never holds a dataset in memory; the 2 GiB limit goes |
+| N5 | A builder that fails gives up its claim; the coordinator builds at submission when it can | nothing | a job whose first builder is killed still gets its corpus from the second |
+| N6 | Leased spans with a digest per span (D25) | nothing to build, a GPU to accept | a machine fetches only the spans it is leased, and a group lost mid-run leaves no gap |
+| N7 | The storage card in the app and on the page; the root chooser | a screen | the three surfaces show the same numbers as `dscp storage` |
+| N8 | Standalone CPython, provisioning on first need with progress | network | a container with no Python reaches step 1 of a job with no command between install and training |
+
+Sprint N is accepted by section 6's test: a wiped machine trains on a dataset nobody copied by hand.
+
+### Step 2: Sprint Q, inference for many people
+
+| | What | Needs | Done when |
+|---|---|---|---|
+| Q1 | The time account: compute, codec, wire and wait, per step and per decoded token (D38) | nothing to build, a GPU to read | every job's report carries the four numbers and they sum to the wall clock within 2% |
+| Q2 | `/v1/chat/completions` and `/v1/models` on the coordinator, streamed | a GPU | an unmodified OpenAI client streams an answer from a split model |
+| Q3 | Batched decoding with a static key-value cache per stage | a GPU | eight clients are answered from one placement, and tokens per second for all eight is over three times one client's |
+| Q4 | A key per person, a fair queue, quotas | nothing | no client is starved under a ninth; a revoked key is refused at once |
+| Q5 | Adapters attached at request time; the chat page | a GPU, a screen | an adapter the pool trained answers through the same endpoint |
+
+Only after Q1 has numbers from Q3 is any kernel considered (D38): a part over 5% of a token, written for NVRTC inside the trainer, with the PyTorch path kept beside it.
+
+### Step 3 onwards
+
+| Sprint | The first thing to build | Accepted when (section 6) |
+|---|---|---|
+| O | the catalogue of problems and the reachability self-test | each row of section 5's table shows the same sentence on the CLI, the app and the page |
+| T | pinned TLS on the control plane, then a benchmark of the data plane's ciphers | a capture of a job and a prompt shows no activation, weight or text |
+| U | the replica as a snapshot per outer close, then the election by a majority of the **last known roster** | the coordinator is killed mid-interval and the job finishes on the elected machine |
+| P | the pool's version in registration | a worker one version behind is aligned before its first assignment |
+| R | the Windows worker and its graceful stop | section 1's test with a Windows laptop as person two |
+| S | CI first, public last | a stranger completes section 1's test from the README |
+
+### What only the owner can do
+
+- **Release 0.11.0**: say so in your own words, or run `./scripts/ops/release.sh v0.11.0`. Text pasted from another assistant is not an approval.
+- **D38's 5%**: confirm it or name another figure.
+- **Whether D37's majority of the last known roster is what you meant by a vote.**
+- **GitHub private vulnerability reporting** (Settings, Security), which `SECURITY.md` already points people to.
+- **Other tools that push to `master`** run `./scripts/ops/verify.sh --fast` first.
+
+### What waits for hardware
+
+| Waits for | What |
+|---|---|
+| The office network | 0.2, 0.3, deploying a release to node-c |
+| A switch and three machines | `sync_path: auto` across real ports (O11 step 3) |
+| A second laptop and a cable | O11 levels 2 and 3 ([`reference/CABLE_TEST.md`](reference/CABLE_TEST.md)) |
+| About 23 GB on node-c, and asking first | a 14B split; nothing above 14B has run, so every figure for 30B and beyond is arithmetic |
+| A Windows and a macOS machine | Sprint R |
 
 ## One paragraph
 
@@ -117,9 +195,9 @@ The Qwen2.5-7B corpus (`008780a5...bin`, 8.3 MB) is still in `$DATA/o1-a/dataset
 
 O2 is answered: an outer step at 362M and two groups costs 107.9 s, of which 97% is the averaging loop and 2.9% is bytes.
 
-## Next, in order
+## The detail behind the plan
 
-The plan for the next session:
+What each step of the plan above rests on, kept in the order it was learned:
 
 1. **The two-machine dry run passed its first evening** (2026-10-02): job `e7ee6b883b2e`, SmolLM2-1.7B LoRA as two groups on node-c and node-a over Wi-Fi, 1,000 steps in 2,580 s, 49 outer steps, 0 restarts, 0 failed syncs, credits settled, both adapters uploaded, an empty intervention log (`reference/INCIDENTS.md`). The job before it (`be83fe71d963`) ran on node-c alone because it was submitted without `recompute: block` and `loss_chunk: 128`, at which a group needs 7.85 GB; the planner now names a machine too small for a group.
    What is left of the dry run is the week: the same job with `steps` set from this rate (about 1,400 steps an hour with node-a in it), Monday to Friday, with the intervention log kept from the first minute.
