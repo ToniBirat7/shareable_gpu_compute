@@ -1,4 +1,4 @@
-# Where we stopped: 2026-10-03
+# Where we stopped: 2026-10-04
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -35,7 +35,7 @@ In this order, because each one removes something a person still does by hand or
 | N2 | **Built 2026-10-03.** `dscp storage clear` and `dscp storage move` | nothing | `clear` empties what can be rebuilt and nothing else; `move` leaves a working home at the new root and refuses while a job runs |
 | N3 | **Done 2026-10-03** (job `cf45925ba121`, `reference/INCIDENTS.md`: one upload and one download cut at 40 MB by a relay, both continued). A digest and a resume for sync shards, adapters and checkpoints, both ways | nothing; a real radio will show it again in 0.2 | a transfer cut at half is finished from where it stopped; a byte changed on the way is refused before anything reads the file |
 | N4 | **Built 2026-10-03**, the fetch; the 2 GiB limit on upload stays until leased spans. A dataset fetched as a corpus is: streamed, resumed, checked | nothing | a worker never holds a dataset in memory |
-| N5 | **First half built 2026-10-03** (`DELETE /corpora/<key>.bin`). A builder that fails gives up its claim; the coordinator builds at submission when it can | nothing | a job whose first builder is killed still gets its corpus from the second, without waiting out the claim; a job submitted to a coordinator with the tokeniser never asks a worker to build |
+| N5 | **Done 2026-10-04** (job `99a883c3f8f6`: the coordinator built, both workers fetched, neither built). A builder that fails gives up its claim (`DELETE /corpora/<key>.bin`); the coordinator builds at submission when it can, which is an uploaded dataset and a tokeniser on its machine | nothing | a job whose first builder is killed still gets its corpus from the second, without waiting out the claim; a job submitted to a coordinator with the tokeniser never asks a worker to build |
 | N6 | Leased spans with a digest per span (D25) | nothing to build, a GPU to accept | a machine fetches only the spans it is leased, and a group lost mid-run leaves no gap |
 | N7 | The storage card in the app and on the page; the root chooser | a screen | the three surfaces show the same numbers as `dscp storage` |
 | N8 | Standalone CPython, provisioning on first need with progress | network | a container with no Python reaches step 1 of a job with no command between install and training |

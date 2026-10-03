@@ -663,6 +663,24 @@ In the orchestrator from the release after 0.10.1; node-c's does not have it yet
 
 Submitted again with the two fields (`e7ee6b883b2e`), the plan was two groups of 1.83 GB, node-c's and node-a's, and node-a was training within the first outer steps.
 
+## The coordinator built the corpus and no worker did (2026-10-04)
+
+Not an incident: the acceptance of the second half of N5.
+node-a alone again, a coordinator from the checkout with `DSCP_HOME` pointing at a home that holds `models/SmolLM2-135M`, two workers with their own homes, an uploaded dataset of 404,760 bytes, two groups, 60 steps.
+Job `99a883c3f8f6`.
+
+| | |
+|---|---|
+| the coordinator | `corpus built here job_id=99a883c3f8f6 corpus=1e9644e51d610cf0317ac195938cf5bb.bin bytes=227354`, by `python -m daemon.data.build` as a process of its own |
+| the workers | each logged `227354 bytes from the pool`; neither logged `building it for the pool` |
+| the name | the coordinator's Python (the checkout's environment) and the workers' training runtime computed the same key, which is what the whole arrangement rests on |
+| the job | done, 5 outer syncs a group, 0 missed, 0 restarts, nothing left half written |
+
+On 2026-10-03 the same job had one worker tokenise and the other wait for it.
+
+What it does not show: a coordinator started from the binary, whose own interpreter has no `transformers` and which then uses the training runtime's Python when the machine has one; that path is covered by its test and has not run in a job.
+An `hf:` dataset is still built by a worker: the documents are not on the coordinator.
+
 ## A shard cut on the way up and one cut on the way down, and the job did not notice (2026-10-03)
 
 Not an incident: the acceptance of N3, the digest and the resume for sync shards, adapters and checkpoints.

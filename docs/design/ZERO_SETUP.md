@@ -348,6 +348,7 @@ Not yet run between two machines: node-c is reachable only from the office netwo
 **Built 2026-10-03**: `dscp storage clear` and `dscp storage move` (a rename on one disk, a copy read back by SHA-256 across two, the old path left as a link).
 **Built 2026-10-03**: a cap on built corpora, on a worker's `datasets/` and the coordinator's `corpora/` alike (`DSCP_MAX_DATASETS_GB`, 20 unless set): the least recently used go, never the one a job is about to read.
 **Built 2026-10-03**: a builder whose trainer stops, or that cannot hand its corpus over, gives up its claim at once (`DELETE /corpora/<key>.bin`), so the next machine builds instead of waiting 30 minutes.
+**Built 2026-10-04**: the coordinator builds the corpus itself at submission when the dataset is an upload and its machine has the tokeniser, in a process of its own, and tells machines that ask to wait for it (`reference/API.md`); run in a job the same day, where both workers fetched and neither built.
 Left: the chooser in the installer, the cap shown and set from `dscp storage` instead of an environment variable, the card in the app and on the web; the coordinator building at submission, and a machine fetching only its leased spans instead of the whole corpus.
 
 - **The installer asks one question**, where to keep it, and shows each disk with its free space and what a first model needs.

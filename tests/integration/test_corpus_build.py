@@ -1,0 +1,182 @@
+"""The coordinator builds a job's corpus itself when it can (N5).
+
+A worker that builds a corpus spends the start of its job tokenising, and every
+other machine in the job spends it waiting for that worker. The coordinator
+already holds an uploaded dataset, so when it also has the tokeniser it builds
+the corpus at submission, in a process of its own, and machines that ask in the
+meantime are told to wait for it - never to build.
+
+The builder here is a stand-in that speaks the real one's protocol (a name on
+the first line, a file under the scratch directory); `tests/unit/test_prepare.py`
+covers the real one's half.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import sys
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+KEY = "0123456789abcdef0123456789abcdef"
+URL = f"/api/v1/corpora/{KEY}.bin"
+BODY = b"ids!" * 1000
+
+# Says the name, holds for a moment as a tokeniser would, then builds or fails.
+BUILDER = """
+import json, pathlib, sys, time
+scratch, key, outcome = sys.argv[1:4]
+print(json.dumps({"key": key}), flush=True)
+time.sleep(0.4)
+if outcome == "fails":
+    print(json.dumps({"error": "no documents"}), flush=True)
+    raise SystemExit(1)
+pathlib.Path(scratch, key + ".bin").write_bytes(b"ids!" * 1000)
+print(json.dumps({"built": key + ".bin"}), flush=True)
+"""
+
+
+@pytest.fixture(autouse=True)
+def _clean_state(monkeypatch, tmp_path):
+    monkeypatch.setenv("DSCP_LOAD_MODEL", "0")
+    from daemon.api.orchestrator import reset_state
+    from daemon.config import get_settings
+
+    get_settings.cache_clear()
+    reset_state(str(tmp_path / "orch.db"))
+    yield
+    reset_state()
+
+
+@pytest.fixture
+async def client():
+    from daemon.api.server import create_app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as c:
+        yield c
+
+
+def start(monkeypatch, outcome: str) -> None:
+    from daemon.api import orchestrator as api
+
+    monkeypatch.setattr(
+        api, "_corpus_builder",
+        lambda job, scratch: [sys.executable, "-c", BUILDER, str(scratch), KEY, outcome],
+    )
+    assert api._build_corpus_here(SimpleNamespace(job_id="job1"))  # type: ignore[arg-type]
+
+
+async def asked(client, node: str) -> httpx.Response:
+    return await client.get(URL, params={"node_id": node})
+
+
+async def settled(client, node: str) -> httpx.Response:
+    """Ask until the answer is something other than `wait`."""
+    for _ in range(200):
+        r = await asked(client, node)
+        if r.status_code == 200 or r.json()["state"] != "wait":
+            return r
+        await asyncio.sleep(0.05)
+    raise AssertionError("still told to wait after ten seconds")
+
+
+async def test_a_machine_that_asks_during_the_build_waits_and_then_fetches(client, monkeypatch):
+    from daemon.api import orchestrator as api
+
+    start(monkeypatch, "builds")
+    # At once, before the builder has even said the name: wait, never build.
+    r = await asked(client, "lab0")
+    assert (r.status_code, r.json()) == (202, {"state": "wait", "builder": api.COORDINATOR})
+
+    r = await settled(client, "lab0")
+    assert r.status_code == 200 and r.content == BODY
+    assert r.headers["x-dscp-sha256"] == hashlib.sha256(BODY).hexdigest()
+    # Nothing is left of the build, and nothing is left claimed.
+    for _ in range(100):
+        if not (api._dataset_dir() / "corpora-building" / "job1").exists():
+            break
+        await asyncio.sleep(0.05)
+    assert not (api._dataset_dir() / "corpora-building" / "job1").exists()
+    assert api._corpus_claims == {} and api._corpus_pending == 0
+
+
+async def test_a_build_that_fails_here_hands_the_work_to_the_next_machine(client, monkeypatch):
+    from daemon.api import orchestrator as api
+
+    start(monkeypatch, "fails")
+    assert (await asked(client, "lab0")).json()["state"] == "wait"
+    r = await settled(client, "lab0")
+    assert (r.status_code, r.json()) == (202, {"state": "build", "builder": "lab0"})
+    assert not api._corpus_path(f"{KEY}.bin").exists()
+    assert api._corpus_pending == 0
+
+
+async def test_a_corpus_a_machine_is_already_building_is_left_to_it(client, monkeypatch):
+    from daemon.api import orchestrator as api
+
+    assert (await asked(client, "lab0")).json() == {"state": "build", "builder": "lab0"}
+    start(monkeypatch, "builds")
+    for _ in range(200):
+        if api._corpus_pending == 0:
+            break
+        await asyncio.sleep(0.05)
+    assert api._corpus_claims[f"{KEY}.bin"][0] == "lab0"
+    assert (await asked(client, "lab1")).json() == {"state": "wait", "builder": "lab0"}
+    await asyncio.sleep(0.6)
+    assert not api._corpus_path(f"{KEY}.bin").exists(), "built beside the machine that had it"
+
+
+def test_what_this_machine_cannot_build_is_left_to_a_worker(tmp_path, monkeypatch):
+    """An upload, a tokeniser on this machine, and a Python that can tokenise:
+    all three, or a worker builds it as before."""
+    from daemon.api import orchestrator as api
+
+    monkeypatch.setenv("DSCP_HOME", str(tmp_path))
+    scratch = tmp_path / "scratch"
+
+    def job(source="file:abc.jsonl", model="SmolLM2-135M"):
+        return SimpleNamespace(
+            job_id="j", model_name=model, seq_len=512,
+            dataset=json.dumps({"source": source}) if source else "",
+        )
+
+    # No tokeniser here.
+    assert api._corpus_builder(job(), scratch) is None
+    (tmp_path / "models" / "SmolLM2-135M").mkdir(parents=True)
+    (tmp_path / "models" / "SmolLM2-135M" / "tokenizer.json").write_text("{}")
+
+    monkeypatch.setattr(api, "_python_with_transformers", lambda home: "/some/python3")
+    command = api._corpus_builder(job(), scratch)
+    assert command is not None
+    assert command[:3] == ["/some/python3", "-m", "daemon.data.build"]
+    assert command[command.index("--width") + 1] == "513"
+    assert command[command.index("--model-dir") + 1] == str(tmp_path / "models" / "SmolLM2-135M")
+
+    # Not an upload: the documents are not on this machine.
+    assert api._corpus_builder(job(source="hf:HuggingFaceFW/fineweb-edu"), scratch) is None
+    assert api._corpus_builder(job(source=""), scratch) is None
+    # A name that is a path is not looked up.
+    assert api._corpus_builder(job(model="org/SmolLM2-135M"), scratch) is None
+    # No Python here that can tokenise.
+    monkeypatch.setattr(api, "_python_with_transformers", lambda home: None)
+    assert api._corpus_builder(job(), scratch) is None
+
+
+def test_the_training_runtime_is_used_when_this_python_cannot_tokenise(tmp_path, monkeypatch):
+    from daemon.api import orchestrator as api
+
+    monkeypatch.setattr(api.importlib.util, "find_spec", lambda name: None)
+    assert api._python_with_transformers(tmp_path) is None
+    for name in (".staging-123", "py312"):
+        (tmp_path / "runtime" / name / "bin").mkdir(parents=True)
+        (tmp_path / "runtime" / name / "bin" / "python3").write_text("")
+    # Never the one still being staged, which sorts first.
+    assert api._python_with_transformers(tmp_path) == str(
+        tmp_path / "runtime" / "py312" / "bin" / "python3"
+    )

@@ -242,6 +242,11 @@ Corpora are a cache with a cap (`DSCP_MAX_DATASETS_GB`, 20 unless set, on the co
 Over it, the least recently used go, never the one just stored or about to be read.
 A machine that asks for one that went is told to build, exactly as if nobody had built it yet.
 
+- **The coordinator builds it at submission when it can** (2026-10-04).
+  It can when the dataset is an upload (`file:`), the model's tokeniser is in the coordinator machine's `$DSCP_HOME/models/<model_name>/`, and a Python there has `transformers`: its own, or the training runtime beside it.
+  It runs `python -m daemon.data.build` as a process of its own, holds the claim as `the coordinator` for as long as that process lives, and answers `wait` to every machine that asks, including in the seconds before the builder has named the corpus.
+  When the build fails the claim goes at once and the next machine to ask is told to build.
+  An `hf:` dataset, or a coordinator with no tokeniser, is built by a worker as before.
 - **The first machine to ask builds.** Its claim lasts `CORPUS_CLAIM_S` (30 minutes) and is held in memory: a restarted coordinator hands the claim to whoever asks next, and the same machine asking again keeps its own.
 - **The first one stored stays.** A second upload of the same key is answered `stored: false` and discarded.
 - **Both directions are streamed** and capped at `MAX_DATASET_BYTES` (2 GiB); the coordinator held 80 MB while a 300 MB corpus passed through it.

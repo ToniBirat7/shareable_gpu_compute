@@ -25,11 +25,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import importlib.util
 import itertools
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -128,8 +132,10 @@ def reset_state(
     # exhausts a limit leaves the next file a minute of 429s.
     for limit in (_challenge_limit, _claim_limit, _invite_limit, _prove_limit):
         limit.reset()
+    global _corpus_pending
     with _corpus_lock:
         _corpus_claims.clear()
+        _corpus_pending = 0
     _store = Store(db_path) if db_path else None
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
@@ -1122,6 +1128,9 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
             raise HTTPException(status_code=402, detail={"job": _job_json(job)})
         # 409: the request is valid, the pool cannot honour it right now.
         raise HTTPException(status_code=409, detail={"job": _job_json(job)})
+    # Before any worker has its assignment: the corpus is built here when this
+    # machine can, and machines that ask in the meantime are told to wait.
+    _build_corpus_here(job)
     return _job_json(job)
 
 
@@ -2277,6 +2286,12 @@ CORPUS_CLAIM_S = 1800.0
 _CORPUS_NAME = re.compile(r"[0-9a-f]{32}\.bin")
 _corpus_claims: dict[str, tuple[str, float]] = {}
 _corpus_lock = threading.Lock()
+# Who holds a claim when the builder is this process. Not a name a machine can
+# register under, so no worker is ever taken for it.
+COORDINATOR = "the coordinator"
+# Builds started here whose corpus has no name yet: the few seconds it takes a
+# process to load a tokeniser. A machine that asks in them is told to wait.
+_corpus_pending = 0
 
 
 def _corpus_path(name: str) -> Path:
@@ -2318,12 +2333,150 @@ def fetch_corpus(
     now = time.monotonic()
     with _corpus_lock:
         holder, since = _corpus_claims.get(name, ("", 0.0))
-        if not holder or holder == node or now - since > CORPUS_CLAIM_S:
+        if not holder and _corpus_pending:
+            # A build started here may be this corpus; it says within seconds.
+            holder = COORDINATOR
+        elif not holder or holder == node or now - since > CORPUS_CLAIM_S:
             _corpus_claims[name] = (node, now)
             holder = node
     state = "build" if holder == node else "wait"
     log.info("corpus asked for", corpus=name, node_id=node, state=state, builder=holder)
     return JSONResponse(status_code=202, content={"state": state, "builder": holder})
+
+
+def _python_with_transformers(home: Path) -> str | None:
+    """A Python on this machine that can tokenise: this one, or the training
+    runtime's. The interpreter the binary builds for the coordinator cannot."""
+    if importlib.util.find_spec("transformers") is not None:
+        return sys.executable
+    runtime = home / "runtime"
+    if not runtime.is_dir():
+        return None
+    # The worker's rule (`python_path_in`): never a dot-prefixed one, which is
+    # a runtime still being staged.
+    for candidate in sorted(runtime.iterdir()):
+        python = candidate / "bin" / "python3"
+        if not candidate.name.startswith(".") and python.exists():
+            return str(python)
+    return None
+
+
+def _corpus_builder(job: Job, scratch: Path) -> list[str] | None:
+    """The command that builds this job's corpus on this machine, or None.
+
+    It can be built here when the dataset is an upload, so the file is already
+    here; the model's tokeniser is in this machine's `models/`; and some Python
+    here has `transformers`. Anything else is built by a worker, as before.
+    """
+    if not job.dataset or not str(json.loads(job.dataset).get("source", "")).startswith("file:"):
+        return None
+    # A job's `model_name` is used verbatim as a path under `models/`; here it
+    # is a name or it is not looked up.
+    if Path(job.model_name).name != job.model_name:
+        return None
+    home = Path(os.environ.get("DSCP_HOME") or Path.home() / ".dscp")
+    model_dir = home / "models" / job.model_name
+    if not any((model_dir / f).exists() for f in ("tokenizer.json", "tokenizer_config.json")):
+        return None
+    python = _python_with_transformers(home)
+    if python is None:
+        return None
+    return [
+        python, "-m", "daemon.data.build",
+        "--spec", job.dataset, "--model-dir", str(model_dir),
+        "--uploads", str(_dataset_dir()), "--into", str(scratch),
+        "--width", str(job.seq_len + 1),
+    ]
+
+
+def _build_corpus_here(job: Job) -> bool:
+    """Start building this job's corpus on this machine, if it can be built here."""
+    global _corpus_pending
+    # Beside `corpora/`, so the finished file is renamed into it on one filesystem.
+    scratch = _dataset_dir() / "corpora-building" / job.job_id
+    try:
+        command = _corpus_builder(job, scratch)
+    except (OSError, ValueError):
+        command = None
+    if command is None:
+        return False
+    with _corpus_lock:
+        _corpus_pending += 1
+    threading.Thread(
+        target=_run_corpus_build, args=(job.job_id, command, scratch),
+        name=f"corpus-{job.job_id}", daemon=True,
+    ).start()
+    return True
+
+
+def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
+    """Run the builder, hold the claim while it runs, and place what it built.
+
+    The claim does not lapse while this process is alive to release it: a build
+    that takes an hour is still a build, and a second one beside it helps nobody.
+    Whatever happens the claim goes at the end, so a build that fails here hands
+    the work to the next machine that asks, at once.
+    """
+    global _corpus_pending
+    name, pending, error = "", True, ""
+    try:
+        scratch.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            # `daemon` is imported from where this process got it.
+            cwd=str(Path(__file__).resolve().parents[2]),
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            try:
+                said = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(said, dict):
+                continue
+            error = str(said.get("error", error))
+            candidate = f"{said.get('key', '')}.bin"
+            if name or not _CORPUS_NAME.fullmatch(candidate):
+                continue
+            with _corpus_lock:
+                holder, since = _corpus_claims.get(candidate, ("", 0.0))
+                taken = _corpus_path(candidate).exists() or (
+                    bool(holder) and time.monotonic() - since <= CORPUS_CLAIM_S
+                )
+                if not taken:
+                    _corpus_claims[candidate] = (COORDINATOR, float("inf"))
+                _corpus_pending -= 1
+                pending = False
+            if taken:
+                # It is here already, or a machine is building it: one is enough.
+                proc.terminate()
+                break
+            name = candidate
+        code = proc.wait()
+        built = scratch / name
+        if not name:
+            log.info("corpus not built here", job_id=job_id, why=error or "already had or claimed")
+        elif code != 0 or not built.exists():
+            log.warning("corpus build here failed", job_id=job_id, corpus=name, code=code, why=error)
+        else:
+            dest = _corpus_path(name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            size = built.stat().st_size
+            # The digest first, as when a machine sends one: a corpus is served
+            # the moment it has its name, and it is served with its digest.
+            dest.with_suffix(".sha256").write_text(_sha256_of(built))
+            os.replace(built, dest)
+            corpora.trim(dest.parent, keep=dest)
+            log.info("corpus built here", job_id=job_id, corpus=name, bytes=size)
+    except OSError as exc:
+        log.warning("corpus build here failed", job_id=job_id, corpus=name, why=str(exc))
+    finally:
+        with _corpus_lock:
+            if pending:
+                _corpus_pending -= 1
+            if name and _corpus_claims.get(name, ("", 0.0))[0] == COORDINATOR:
+                del _corpus_claims[name]
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 @router.put("/corpora/{name}")

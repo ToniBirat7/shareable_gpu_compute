@@ -355,3 +355,26 @@ def test_a_tokeniser_that_cannot_report_a_vocabulary_falls_back_to_its_name():
             return {"a": 0, "b": 1}
 
     assert _identity(Vocab()).startswith("vocab:")
+
+
+# ───────────── the coordinator's builder process (N5) ─────────────
+
+
+def test_the_builder_names_the_corpus_before_it_builds_it(tmp_path):
+    """The name is what lets the coordinator tell a machine that asks to wait,
+    so it is said first, and it is the name every other machine computes."""
+    from daemon.data.build import run
+
+    uploads = _corpus_file(tmp_path, [f"document number {i} " + "word " * 40
+                                      for i in range(50)])
+    said: list[dict] = []
+
+    def say(what):
+        # Nothing is built when the name is said.
+        said.append({**what, "files": sorted(p.name for p in (tmp_path / "out").glob("*.bin"))})
+
+    path = run(_spec(), FakeTokenizer(), uploads, tmp_path / "out", 65, say)
+    key = cache_key(_spec(), FakeTokenizer(), 65)
+    assert said[0] == {"key": key, "files": []}
+    assert said[1]["built"] == f"{key}.bin" == path.name
+    assert said[1]["windows"] > 0
