@@ -1,0 +1,64 @@
+"""One version per pool, said at registration (4.7, Sprint P's first step).
+
+The frame header carries no version, so two releases in one pool fail as
+`FrameTooLarge` in the middle of a job. A coordinator that knows what it runs
+refuses another version at the door, with the command that fixes it.
+"""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+BODY = {"node_id": "lab0", "tier": 1, "vram_free_gb": 12.0, "vram_total_gb": 12.0,
+        "tflops": 12.7, "gpu_name": "RTX 3060", "host": "10.0.0.1"}
+
+
+@pytest.fixture(autouse=True)
+def _clean_state(monkeypatch):
+    monkeypatch.setenv("DSCP_LOAD_MODEL", "0")
+    monkeypatch.delenv("DSCP_POOL_VERSION", raising=False)
+    from daemon.api.orchestrator import reset_state
+    from daemon.config import get_settings
+
+    get_settings.cache_clear()
+    reset_state()
+    yield
+    reset_state()
+
+
+@pytest.fixture
+async def client():
+    from daemon.api.server import create_app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as c:
+        yield c
+
+
+async def test_a_coordinator_that_was_not_told_a_version_enforces_none(client):
+    r = await client.post("/api/v1/workers/register", json={**BODY, "version": "0.3.0"})
+    assert r.status_code == 200 and r.json()["pool_version"] == ""
+    r = await client.post("/api/v1/workers/register", json=BODY)
+    assert r.status_code == 200
+
+
+async def test_the_same_version_joins_and_is_shown(client, monkeypatch):
+    monkeypatch.setenv("DSCP_POOL_VERSION", "0.11.0")
+    r = await client.post("/api/v1/workers/register", json={**BODY, "version": "0.11.0"})
+    assert r.status_code == 200 and r.json()["pool_version"] == "0.11.0"
+    (worker,) = (await client.get("/api/v1/workers")).json()["workers"]
+    assert worker["version"] == "0.11.0"
+
+
+@pytest.mark.parametrize("said", ["0.10.1", "0.12.0", ""])
+async def test_another_version_is_refused_with_the_command_that_fixes_it(client, monkeypatch, said):
+    monkeypatch.setenv("DSCP_POOL_VERSION", "0.11.0")
+    body = {**BODY, "version": said} if said else BODY
+    r = await client.post("/api/v1/workers/register", json=body)
+    assert r.status_code == 409
+    assert r.headers["x-dscp-pool-version"] == "0.11.0"
+    assert "dscp upgrade v0.11.0" in r.json()["detail"]
+    # And it is not in the pool: nothing can be planned onto it.
+    assert (await client.get("/api/v1/workers")).json()["count"] == 0

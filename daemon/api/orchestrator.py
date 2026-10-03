@@ -158,6 +158,17 @@ def reset_state(
     _keys = Keys(_store)
 
 
+def pool_version() -> str:
+    """The version every machine in this pool runs, or empty when unknown.
+
+    The binary's coordinator is told its own version when it is started
+    (`worker/src/coordinator.rs`), which is the pool's: the worker and the
+    trainer it carries are that binary. A coordinator run from a checkout has
+    no release to name and enforces nothing.
+    """
+    return os.environ.get("DSCP_POOL_VERSION", "").strip()
+
+
 def get_registry() -> WorkerRegistry:
     return _registry
 
@@ -219,6 +230,9 @@ class RegisterBody(BaseModel):
     tflops: float = 0.0
     gpu_name: str = ""
     runtime: str = ""
+    # The worker's own version. Checked against the pool's below; a worker
+    # from before this field says nothing, which is itself an answer.
+    version: str = Field(default="", max_length=40)
     # Reported, not taken from the HTTP connection: a worker behind NAT sees a
     # different source address than the one its peers must dial.
     host: str = ""
@@ -464,6 +478,19 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     # Its tier is then the one on its device record - the invitation's, or what
     # the pool's owner set since - and not whatever the request says: D16 sizes
     # a job against Tier 1 alone, so a laptop does not get to promote itself.
+    # One version per pool (4.7). The frame header carries no version, so a
+    # stage talking to one from another release fails as `FrameTooLarge`, in
+    # the middle of a job and far from the cause. Said here instead, before the
+    # machine is in the pool, with the command that fixes it.
+    pool = pool_version()
+    if pool and body.version != pool:
+        raise HTTPException(
+            status_code=409,
+            detail=f"this pool runs {pool} and this machine runs "
+                   f"{body.version or 'a version from before it said'}: every machine "
+                   f"in a pool runs one version. On this machine: dscp upgrade v{pool}",
+            headers={"x-dscp-pool-version": pool},
+        )
     tier = body.tier
     if auth.token_node(auth.presented(request)) == body.node_id:
         row = _store.device_by_node(body.node_id) if _store is not None else None
@@ -475,7 +502,7 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
         report = WorkerReport(
             node_id=body.node_id, tier=tier, vram_free_gb=body.vram_free_gb,
             vram_total_gb=body.vram_total_gb, tflops=body.tflops,
-            gpu_name=body.gpu_name, runtime=body.runtime,
+            gpu_name=body.gpu_name, runtime=body.runtime, version=body.version,
             host=body.host, port=body.port,
             compute_capability=body.compute_capability,
             endpoints=parse_endpoints(body.endpoints),
@@ -529,6 +556,9 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
         # registration so both ends of any probe already hold it.
         "probe_token": auth.probe_secret(),
         "node_id": report.node_id, "tier": report.tier, "registered": True,
+        # What every machine here runs; empty when this coordinator was not
+        # told (run from a checkout), and nothing is then enforced.
+        "pool_version": pool,
     }
 
 
@@ -696,6 +726,7 @@ def list_workers() -> dict[str, Any]:
                 "vram_total_gb": v.report.vram_total_gb,
                 "gpu_name": v.report.gpu_name,
                 "compute_capability": v.report.compute_capability,
+                "version": v.report.version,
                 # Its disk, as `dscp storage` shows it there; null until the
                 # machine has measured.
                 "storage": _registry.storage_of(v.report.node_id),

@@ -17,7 +17,8 @@ Sprints A to M (first part) are built; the two-machine dry run passed its first 
 node-c is reachable only from the office network (`192.168.10.0/24`); from anywhere else the work is what node-a can do alone.
 **Sprint Q is built (2026-10-04)**: a model split across machines answers at `/v1/chat/completions` in OpenAI's shape, eight conversations to a pass, a key per person with a fair queue and a day's quota, adapters the pool trained attached per conversation, and a chat page.
 Every step of it was accepted on node-a's one card with two workers; none of it has run on two real machines, with authentication on from the binary's coordinator, or above 360M.
-Next in the order is the rest of Sprint N (N6, N7, N8), then O.
+N7's card and Sprint P's refusal at the door are built; N6, N8, N7's chooser and P's self-upgrade are left, each with its reason in its row.
+Next in the order is N6, then O.
 The cut between machines was checked again on 2026-10-03 ([`research/TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md)): layers, never matrices, on a cable as well as on Wi-Fi; it added Q6, a note on Q3 and one row to what waits for hardware, and reversed nothing.
 
 ### Step 0: prove what is built but only unit-tested
@@ -76,7 +77,7 @@ The cohorts in Q3 are split only when Q1 shows a pass's compute growing with the
 | O | the catalogue of problems and the reachability self-test | each row of section 5's table shows the same sentence on the CLI, the app and the page |
 | T | pinned TLS on the control plane, then a benchmark of the data plane's ciphers | a capture of a job and a prompt shows no activation, weight or text |
 | U | the replica as a snapshot per outer close, then the election by a majority of the **last known roster** | the coordinator is killed mid-interval and the job finishes on the elected machine |
-| P | the pool's version in registration | a worker one version behind is aligned before its first assignment |
+| P | **The refusal built 2026-10-04** (`reference/INCIDENTS.md`): a worker says its version when it registers, the binary's coordinator knows its own, and another version is answered 409 with both versions and `dscp upgrade v<pool's>`; the sentence reaches the owner in `status.json`, and `/workers` shows each machine's version. A coordinator run from a checkout enforces nothing. **The self-upgrade is left**: a worker that replaces its own binary unattended is a change to what runs on other people's machines, and wants the release mirror on the coordinator first. The pool's version in registration | a worker one version behind is aligned before its first assignment |
 | R | the Windows worker and its graceful stop | section 1's test with a Windows laptop as person two |
 | S | CI first, public last | a stranger completes section 1's test from the README |
 

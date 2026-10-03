@@ -91,6 +91,10 @@ pub enum Shared {
 #[derive(Serialize)]
 struct RegisterBody<'a> {
     node_id: &'a str,
+    /// This binary's release. A pool runs one version (the frame header has
+    /// none to compare), and the coordinator refuses another here, with the
+    /// command, rather than letting it fail mid-job as `FrameTooLarge`.
+    version: &'static str,
     tier: u8,
     vram_free_gb: f64,
     vram_total_gb: f64,
@@ -982,6 +986,7 @@ impl Client {
         let endpoints = netif::endpoints();
         let body = RegisterBody {
             node_id: &self.node_id,
+            version: env!("CARGO_PKG_VERSION"),
             tier: self.tier,
             vram_free_gb: facts.vram_free_gb,
             vram_total_gb: facts.vram_total_gb,
@@ -1013,6 +1018,13 @@ impl Client {
         if resp.status().as_u16() == 401 && secret.is_empty() && !self.device_id.is_empty() {
             self.renew_token()?;
             resp = send()?;
+        }
+        if resp.status().as_u16() == 409 {
+            // Another version than the pool's. The coordinator's sentence
+            // names both and the command, so it is passed on as it is.
+            let said = resp.json::<serde_json::Value>().ok();
+            let why = said.as_ref().and_then(|v| v.get("detail")).and_then(|d| d.as_str());
+            return Err(why.unwrap_or("the pool refused this machine's version").to_string());
         }
         if !resp.status().is_success() {
             return Err(format!(

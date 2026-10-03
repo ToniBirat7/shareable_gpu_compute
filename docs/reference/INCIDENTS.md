@@ -5,6 +5,15 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## Another version is refused at the door (Sprint P, 2026-10-04)
+
+The frame header has no version, so two releases in one pool fail as `FrameTooLarge` in the middle of a job.
+A worker now says its version at registration and the binary's coordinator, which is told its own when it is started, answers another with 409, both versions and the command.
+Checked with the release binary on node-a (`tests/integration/test_coordinator.sh`, 42 checks): its own agent joins and the pool shows `0.10.1`; a registration that says `0.0.1` is refused and is not in the pool.
+A worker from before this says nothing, and is refused the same way, so the first release that carries this is one every machine in a pool takes together.
+A coordinator from a checkout has no release to name and enforces nothing, which is what every harness in `scripts/ops/` runs.
+Not built: the worker aligning itself. Until then the sentence in `status.json` is the whole remedy, and a person runs it.
+
 ## One storage report, three places to read it (N7, 2026-10-04)
 
 A worker with its own home on node-a, a coordinator from the checkout, the web page and the app's page in headless Chromium.

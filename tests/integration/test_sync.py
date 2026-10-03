@@ -532,7 +532,9 @@ async def test_a_faster_group_is_given_more_updates_a_step_at_the_close(client, 
     assert queue.interval_windows(live, groups[1]) == 3 * queue.interval_windows(live, slow)
 
 
-async def test_a_slow_groups_dearer_sync_is_added_to_the_faster_groups_rate(client, tmp_path):
+async def test_a_slow_groups_dearer_sync_is_added_to_the_faster_groups_rate(
+    client, tmp_path, monkeypatch,
+):
     """D35, as accepted on hardware: levelled on compute, node-c still waited
     about a second a close for node-a's upload over Wi-Fi. The interval the
     orchestrator sees, one close to a group's next upload, holds that cost."""
@@ -561,8 +563,12 @@ async def test_a_slow_groups_dearer_sync_is_added_to_the_faster_groups_rate(clie
 
     # The next interval: every group computes for the same `every * 0.3` s,
     # and the slow group spends 2 s besides that the fast ones do not.
+    # The clock is held still for it: the slow group's extra is otherwise two
+    # seconds plus however long these uploads take on a busy machine.
     every = live.sync_every
-    live.sync_released_at = time.time() - (every * 0.3 + 2.0)
+    frozen = time.time()
+    monkeypatch.setattr(time, "time", lambda: frozen)
+    live.sync_released_at = frozen - (every * 0.3 + 2.0)
     for g in fast:
         for node, layers in by_group[g]:
             await upload(client, jid, node, 1, 1.0, layers)

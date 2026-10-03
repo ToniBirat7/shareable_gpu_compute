@@ -87,6 +87,16 @@ at 0.29952 and 0.16929.
 What `dscp storage` prints on the machine, measured by its agent every five minutes: the command, the app (from `status.json`, with the root) and the page (from here, without it) show one report.
 Only these fields are kept, and at most 32 folders.
 
+## One version per pool (Sprint P)
+
+    POST /api/v1/workers/register   {"node_id", ..., "version": "0.11.0"}
+    200  {"registered": true, ..., "pool_version": "0.11.0"}
+    409  {"detail": "this pool runs 0.11.0 and this machine runs 0.10.1: ... dscp upgrade v0.11.0"}   x-dscp-pool-version: 0.11.0
+    GET  /api/v1/workers            workers[i].version
+
+The pool's version is `DSCP_POOL_VERSION`, which `dscp coordinator` sets to its own.
+Unset (a coordinator from a checkout), `pool_version` is empty and nothing is refused.
+
 ## Health, metrics and the audit trail
 
 The inference-era `/health` above answers 200 whatever is happening behind it.

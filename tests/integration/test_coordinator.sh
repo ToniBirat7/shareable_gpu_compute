@@ -396,6 +396,27 @@ else
   bad "the joined agent never registered" "$(tail -15 "$WORK/agent.log")"
 fi
 
+# One version per pool. The coordinator is this binary, so the agent above is
+# at its version and the pool says so; a machine at another is refused at the
+# door with the command, not left to fail mid-job as a frame nobody can read.
+ver=$(sed -n 's/^version *= *"\(.*\)"/\1/p' worker/Cargo.toml | head -1)
+shows=$(api /workers | field '[w["version"] for w in d["workers"] if w["node_id"] == "lab-pc"]')
+if [ -n "$ver" ] && [ "$shows" = "['$ver']" ]; then
+  ok "the pool shows the version its machine runs ($ver)"
+else
+  bad "the pool does not show the agent's version" "binary: $ver, pool: $shows"
+fi
+enrol=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["enrolment_secret"])' "$SECRETS")
+old=$(curl -s -m 5 -w '\n%{http_code}' -X POST -H "authorization: Bearer $enrol" \
+  -H 'content-type: application/json' "$URL/api/v1/workers/register" \
+  -d '{"node_id":"old-pc","tier":1,"vram_free_gb":8,"vram_total_gb":8,"tflops":0,"version":"0.0.1"}')
+if [ "$(printf '%s' "$old" | tail -1)" = 409 ] && printf '%s' "$old" | grep -q "dscp upgrade v$ver" \
+    && ! has_worker "('old-pc', 1)"; then
+  ok "a machine at another version is refused, and told the command"
+else
+  bad "another version was not refused with the fix" "$old"
+fi
+
 # A restart voids every token and forgets every worker. The invitation is not
 # on the machine and no secret ever was: its key has to be enough.
 stop; start

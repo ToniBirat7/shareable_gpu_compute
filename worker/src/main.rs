@@ -1412,7 +1412,7 @@ fn agent() -> Result<(), String> {
 
     status::update(|s| s.device_id = device_id.clone());
     c.register().map_err(|e| {
-        if joined.is_some() && device_id.is_empty() {
+        let e = if joined.is_some() && device_id.is_empty() {
             // Its key was refused and it holds nothing else to present.
             format!(
                 "{e}\nThe pool no longer knows this machine (its records may have been reset). \
@@ -1420,10 +1420,15 @@ fn agent() -> Result<(), String> {
             )
         } else {
             e
-        }
+        };
+        // Said where the owner looks, not only in a service's log: a machine
+        // the pool will not take is otherwise just "not connected".
+        status::update(|s| s.problem = e.clone());
+        e
     })?;
     println!("  registered");
     status::update(|s| {
+        s.problem.clear();
         s.connected = true;
         s.last_contact = status::now();
     });

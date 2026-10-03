@@ -317,7 +317,10 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
         // After the defaults, so anything given on the command line wins.
         .args(extra)
         .env("PYTHONPATH", src)
-        .env("DSCP_HOME", home);
+        .env("DSCP_HOME", home)
+        // The pool's version is this binary's: the worker and the trainer a
+        // machine runs are the same file, and a pool runs one version.
+        .env("DSCP_POOL_VERSION", env!("CARGO_PKG_VERSION"));
     let web = src.join("web");
     if web.join("index.html").is_file() {
         cmd.env("DSCP_WEB_DIR", web);

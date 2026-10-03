@@ -53,6 +53,9 @@ class WorkerReport:
     tflops: float = 0.0
     gpu_name: str = ""
     runtime: str = ""
+    # The worker's release, as it said at registration. Empty from a worker
+    # that predates saying.
+    version: str = ""
     # Where a peer reaches this worker for the data plane. Reported rather than
     # inferred from the HTTP connection: a worker behind NAT sees a different
     # source address than the one its peers on the LAN must dial.
