@@ -106,7 +106,9 @@ def stage_forward(
     return run_layers(layers, hidden, kwargs, start, end)
 
 
-def sample(logits: Any, temperature: float, generator: Any = None) -> int:
+def sample(
+    logits: Any, temperature: float, generator: Any = None, top_p: float = 1.0,
+) -> int:
     """The next token from the last position's logits. Greedy at temperature 0."""
     import torch
 
@@ -116,4 +118,74 @@ def sample(logits: Any, temperature: float, generator: Any = None) -> int:
     if temperature <= 0:
         return int(torch.argmax(last))
     probs = torch.softmax(last / temperature, dim=-1)
+    if top_p < 1.0:
+        # The nucleus: the smallest set of tokens whose mass reaches `top_p`.
+        # The token that crosses the line is kept, so the set is never empty.
+        ordered, order = torch.sort(probs, descending=True)
+        keep = torch.cumsum(ordered, dim=-1) - ordered < top_p
+        probs = torch.zeros_like(probs).scatter_(0, order[keep], ordered[keep])
     return int(torch.multinomial(probs, 1, generator=generator))
+
+
+def chat_prompt(tok: Any, messages: list[dict[str, str]]) -> tuple[str, bool]:
+    """A conversation as the text this model was trained to continue.
+
+    Returns the text and whether it came from the tokenizer's own template. A
+    templated prompt already carries its special tokens, so the caller must not
+    add them again; a model with no template gets the plainest transcript there
+    is, which a base model continues and a chat model was never going to need.
+    """
+    if getattr(tok, "chat_template", None):
+        return tok.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True), True
+    lines = [f"{m['role']}: {m['content']}" for m in messages]
+    return "\n".join([*lines, "assistant:"]), False
+
+
+class TextStream:
+    """Token ids in, the text a client may be shown out, piece by piece.
+
+    Two things are held back. A token can end in the middle of a character, and
+    decoding it alone gives the replacement character, so text is released only
+    up to the last whole one. And an answer that might be starting a stop
+    sequence is not shown until it is known not to be: a client must never see
+    the stop string, or the first half of it.
+    """
+
+    def __init__(self, tok: Any, stop: list[str] | None = None) -> None:
+        self.tok = tok
+        self.stop = [s for s in (stop or []) if s]
+        self.ids: list[int] = []
+        self.sent = 0
+        self.stopped = False
+
+    def _visible(self, final: bool) -> str:
+        text: str = self.tok.decode(self.ids, skip_special_tokens=True)
+        cuts = [i for i in (text.find(s) for s in self.stop) if i >= 0]
+        if cuts:
+            self.stopped = True
+            return text[:min(cuts)]
+        if final:
+            return text
+        if text.endswith("\ufffd"):
+            text = text.rstrip("\ufffd")
+        hold = max(
+            (n for s in self.stop for n in range(1, len(s)) if text.endswith(s[:n])),
+            default=0,
+        )
+        return text[:len(text) - hold]
+
+    def push(self, token: int) -> str:
+        """Add a token; returns the new text that is safe to show, maybe none."""
+        self.ids.append(token)
+        return self._release(final=False)
+
+    def finish(self) -> str:
+        """Whatever was held back and can be shown now that nothing follows."""
+        return self._release(final=True)
+
+    def _release(self, final: bool) -> str:
+        text = self._visible(final or self.stopped)
+        piece = text[self.sent:]
+        self.sent = max(self.sent, len(text))
+        return piece

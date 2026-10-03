@@ -82,3 +82,14 @@ def test_sampling_at_temperature_zero_is_the_argmax():
     assert sample(logits, 0.0) == 1
     g = torch.Generator().manual_seed(0)
     assert sample(logits, 0.7, g) in (0, 1, 2)
+
+
+def test_the_nucleus_keeps_the_token_that_crosses_the_line_and_nothing_after():
+    # Probabilities 0.5, 0.3, 0.15, 0.05. At top_p 0.6 the first two are the
+    # nucleus (0.5 alone is short of it); the other two are never drawn.
+    logits = torch.log(torch.tensor([[[0.5, 0.3, 0.15, 0.05]]]))
+    g = torch.Generator().manual_seed(0)
+    drawn = {sample(logits, 1.0, g, top_p=0.6) for _ in range(200)}
+    assert drawn == {0, 1}
+    # A nucleus smaller than the likeliest token is still that token.
+    assert {sample(logits, 1.0, g, top_p=0.01) for _ in range(20)} == {0}

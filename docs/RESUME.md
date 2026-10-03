@@ -47,7 +47,7 @@ Sprint N is accepted by section 6's test: a wiped machine trains on a dataset no
 | | What | Needs | Done when |
 |---|---|---|---|
 | Q1 | **Done 2026-10-04** (`reference/INCIDENTS.md`: two stages on node-a, what no part covers under 0.7% of the wall clock). The time account: compute, codec, wire and wait, per step and per decoded token (D38) | nothing; two real machines will add the hop in 0.2 | every job's report carries the four numbers and they sum to the wall clock within 2% |
-| Q2 | `/v1/chat/completions` and `/v1/models` on the coordinator, streamed | a GPU | an unmodified OpenAI client streams an answer from a split model |
+| Q2 | **Done 2026-10-04** on one card (`reference/INCIDENTS.md`: job `8feb146287fc`, SmolLM2-360M-Instruct cut at layer 21 between two workers, the `openai` package streaming from it). `/v1/chat/completions` and `/v1/models` on the coordinator, streamed (`reference/API.md`) | two real machines for the hop's latency | an unmodified OpenAI client streams an answer from a split model |
 | Q3 | Batched decoding with a static key-value cache per stage; the cache keeps a length per conversation that can move back, and the batch can be split into one cohort per stage | a GPU | eight clients are answered from one placement, and tokens per second for all eight is over three times one client's |
 | Q4 | A key per person, a fair queue, quotas | nothing | no client is starved under a ninth; a revoked key is refused at once |
 | Q5 | Adapters attached at request time; the chat page | a GPU, a screen | an adapter the pool trained answers through the same endpoint |

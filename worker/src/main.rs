@@ -2018,6 +2018,20 @@ fn launch_trainer(
     if let Some(spec) = a.generate.as_ref().filter(|g| g.is_object()) {
         cmd.arg("--generate").arg(spec.to_string());
     }
+    // A served model (Q2): where the next request is left for the trainer.
+    // Emptied first, so a request fetched for a trainer that has since died is
+    // not answered to a client that gave up on it.
+    let inbox = a
+        .generate
+        .as_ref()
+        .filter(|g| g["serve"].as_bool().unwrap_or(false))
+        .map(|_| home().join("serve").join(&a.job_id));
+    if let Some(dir) = &inbox {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        cmd.arg("--serve-dir").arg(dir);
+    }
     if !a.dtype.is_empty() {
         cmd.arg("--dtype").arg(&a.dtype);
     }
@@ -2092,7 +2106,8 @@ fn launch_trainer(
     // The corpus this machine was told to build for the pool, until it has one.
     let claimed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let reporter = spawn_reporter(
-        rx, base, node_id, tier, &a.job_id, child.id(), Arc::clone(&gone),
+        rx, base, node_id, tier, &a.job_id,
+        Running { pid: child.id(), gone: Arc::clone(&gone), inbox: inbox.clone() },
     );
     // Two things the guard thread needs this for: to know that the load on the
     // card is ours rather than somebody else's, and to be able to stop it. A
@@ -2164,6 +2179,20 @@ fn launch_trainer(
                     let (b, n, val) = (base.to_string(), node_id.to_string(), v.clone());
                     thread::spawn(move || share_corpus(&b, &n, tier, &val));
                 }
+                if v["event"] == "serve_want" {
+                    // The trainer is free to answer. Fetched on a thread, as
+                    // above, and not forwarded: it is a question to this
+                    // supervisor, and the fetch itself is what the coordinator
+                    // hears.
+                    if let Some(dir) = &inbox {
+                        let (b, n, j, d, g) = (
+                            base.to_string(), node_id.to_string(), a.job_id.clone(),
+                            dir.clone(), Arc::clone(&gone),
+                        );
+                        thread::spawn(move || carry_request(&b, &n, tier, &j, &d, &g));
+                    }
+                    continue;
+                }
                 if v["event"] == "error" && !watchdog_armed {
                     watchdog_armed = true;
                     arm_watchdog(child.id(), a.job_id.clone(), Arc::clone(&gone));
@@ -2210,6 +2239,62 @@ fn launch_trainer(
 /// orchestrator that has never heard of shared corpora, a damaged transfer -
 /// ends in the marker, because building here is what every stage did before
 /// corpora were shared and a job must never wait on a convenience.
+/// Fetch the next request for a served model and leave it for the trainer.
+///
+/// The trainer asked because it is idle, and waits for `next.json`. Written
+/// beside and renamed, so it never reads half a request. Asking again after an
+/// empty answer is the whole loop: the coordinator holds each ask open, and the
+/// asking is what tells it an idle model is still there.
+fn carry_request(
+    base: &str, node_id: &str, tier: u8, job_id: &str, inbox: &Path, gone: &AtomicBool,
+) {
+    let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
+        Ok(c) => c,
+        Err(e) => return error!("  serve: {e}"),
+    };
+    while !gone.load(Ordering::Relaxed) && !shutting_down() {
+        match c.next_request(job_id) {
+            Ok((Some(req), _)) => {
+                let part = inbox.join("next.json.part");
+                let placed = std::fs::write(&part, req.to_string())
+                    .and_then(|_| std::fs::rename(&part, inbox.join("next.json")));
+                if let Err(e) = placed {
+                    error!("  serve: cannot hand the trainer a request: {e}");
+                }
+                return;
+            }
+            // Cancelled or failed: the reporter's next keepalive stops the
+            // trainer, and there is nothing more to ask for.
+            Ok((None, state)) if state == "cancelled" || state == "failed" => return,
+            Ok((None, _)) => {}
+            Err(e) => {
+                warn!("  serve: {e}");
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+/// Whether a trainer event belongs to a request somebody is waiting on.
+fn spoken(v: &serde_json::Value) -> bool {
+    v["event"] == "token" || v["event"] == "answered"
+}
+
+/// Tell the trainer its client has gone, for each request the coordinator names.
+///
+/// A name becomes a file name, so it is checked: the coordinator made it, and
+/// a path is still not something to take on trust.
+fn mark_dropped(inbox: &Path, dropped: &[String]) {
+    for id in dropped {
+        let plain = !id.is_empty()
+            && id.len() <= 80
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if plain {
+            let _ = std::fs::write(inbox.join(format!("{id}.drop")), b"");
+        }
+    }
+}
+
 fn carry_corpus(
     base: &str, node_id: &str, tier: u8, v: &serde_json::Value, gone: &AtomicBool,
     claimed: &Mutex<Option<String>>,
@@ -2748,6 +2833,14 @@ const PROGRESS_KEEPALIVE: Duration = Duration::from_secs(30);
 /// never refused for being too big.
 const PROGRESS_CARRY: usize = 256;
 
+/// The trainer a reporter speaks for: how to stop it, whether it has gone, and
+/// where a served one is told its client hung up.
+struct Running {
+    pid: u32,
+    gone: Arc<AtomicBool>,
+    inbox: Option<PathBuf>,
+}
+
 /// Batch trainer events and POST them, on a thread of its own.
 ///
 /// Returns None when there is no orchestrator to report to, which is the normal
@@ -2758,9 +2851,9 @@ fn spawn_reporter(
     node_id: &str,
     tier: u8,
     job_id: &str,
-    pid: u32,
-    gone: Arc<AtomicBool>,
+    trainer: Running,
 ) -> Option<thread::JoinHandle<()>> {
+    let Running { pid, gone, inbox } = trainer;
     let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
         Ok(c) => c,
         Err(e) => {
@@ -2774,8 +2867,25 @@ fn spawn_reporter(
         let mut sent_at = Instant::now();
         let mut stopping = false;
         loop {
+            // A piece of an answer somebody is reading goes now. Whatever else
+            // arrived while the last report was in flight goes with it, so a
+            // fast model sends several tokens a report rather than queueing
+            // reports behind each other.
+            let mut urgent = false;
             match rx.recv_timeout(PROGRESS_FLUSH) {
-                Ok(v) => batch.push(v),
+                Ok(v) => {
+                    urgent = spoken(&v);
+                    batch.push(v);
+                    while batch.len() < PROGRESS_BATCH {
+                        match rx.try_recv() {
+                            Ok(v) => {
+                                urgent |= spoken(&v);
+                                batch.push(v);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // The trainer's stdout closed. Send what is left and stop.
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -2794,8 +2904,11 @@ fn spawn_reporter(
                 stopping = true;
                 stop_trainer(pid, &job_id, &gone, "the machine is shutting down");
             }
-            if should_flush(batch.len(), sent_at.elapsed()) {
+            if urgent || should_flush(batch.len(), sent_at.elapsed()) {
                 let reply = flush(&c, &job_id, &mut batch);
+                if let Some(dir) = &inbox {
+                    mark_dropped(dir, &reply.dropped);
+                }
                 // The reply is where a cancel arrives: nothing is pushed to a
                 // stage that is training, because its supervisor is blocked
                 // reading stdout and polls for nothing.
@@ -3096,7 +3209,7 @@ mod tests {
 
         // Zero is a real rewind target and must still be honoured when the
         // orchestrator actually sends it.
-        let rewound = client::Reply { state: String::new(), restart_at: 0 };
+        let rewound = client::Reply { state: String::new(), restart_at: 0, dropped: Vec::new() };
         assert!(rewound.restart_at > client::NO_RESTART);
     }
 

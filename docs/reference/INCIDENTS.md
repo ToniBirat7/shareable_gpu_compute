@@ -5,6 +5,20 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A split model answered an OpenAI client (Q2, 2026-10-04)
+
+Job `8feb146287fc` on node-a: SmolLM2-360M-Instruct served by two workers on one card, layers 0-21 and 21-32, a coordinator from the checkout, and the `openai` Python package pointed at it with nothing changed but the base URL.
+- Streamed: "The capital of France is Paris." in seven pieces, a median 26 ms apart; the same request unstreamed gave the same text.
+- First piece after 1.35 s on the first request (the card's first pass), about 30 ms on every later one; 32 to 40 tokens a second.
+- `stop`, `max_tokens`, a repeated `seed`, a 1,531-token prompt against a 1,024 context (400) and an unknown model (404) each did what an OpenAI server does.
+- A client that hung up eight chunks into a 400-token answer: the stage ended it as `cancelled` after nine tokens.
+- 170 s with nobody asking, past the 120 s stall clock: still `running`, and the next request was answered.
+- Cancelled: both trainers stopped on their supervisors' next report, nothing left on the card.
+
+Per token on the first stage: 16 ms of its own compute, 10 to 15 ms waiting for the second stage, the codec and the wire a tenth of a millisecond between them.
+**Not shown:** two real machines (the wait then carries a real link), more than one client at a time (they queue until Q3), a coordinator run from the binary, and authentication on.
+The base SmolLM2 models have no chat template; a served base model is prompted with a plain transcript and continues it rather than answering.
+
 ## Data path (D21)
 The corpus is a file, not a list. `daemon/data/prepare.py` tokenises once into a cached
 `daemon/data/store.py` corpus keyed by a hash of (spec, tokeniser identity, vocab, width);

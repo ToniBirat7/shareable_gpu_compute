@@ -554,6 +554,53 @@ The other parts, and compute and codec together, are exact on every step.
 Decoding settles every token: its blocks end on a copy to host or a sample, which wait for the card anyway.
 `DSCP_TIME_ACCOUNT=0` in a worker's environment turns the account off, synchronizes included, and `account` is then empty; `DSCP_TIME_ACCOUNT_EVERY=1` settles every step, for measuring.
 
+## A served model, in OpenAI's shape (Q2)
+
+A model split across the pool answers at the coordinator's own address, in the shape every client already speaks.
+
+    POST /api/v1/jobs   {"model_name", "config", "dtype", "seq_len", "mode": "generate", "serve": true}
+    GET  /v1/models
+    POST /v1/chat/completions   {"model", "messages", "stream", "max_tokens", "temperature", "top_p", "stop", "seed"}
+
+A serving job is placed like any generation job and then stays loaded until it is cancelled (`DELETE /api/v1/jobs/{id}`).
+`/v1/models` lists the models with a serving job that has not ended; `model` in a request is that job's `model_name`.
+`seq_len` is the context the placement is sized for, prompt and answer together: a longer prompt is refused with 400 `context_length_exceeded`, and `max_tokens` is cut to what is left.
+
+Point a client at it by changing the base URL:
+
+    from openai import OpenAI
+    client = OpenAI(base_url="http://<coordinator>:47615/v1", api_key="<operator token>")
+    for chunk in client.chat.completions.create(model="SmolLM2-360M-Instruct", stream=True,
+                                                messages=[{"role": "user", "content": "Hello"}]):
+        ...
+
+| | |
+|---|---|
+| key | the operator token as the bearer, until there is a key per person (Q4); on a pool with authentication off, anything |
+| prompt | the model's own chat template; a model without one gets a plain `role: content` transcript |
+| defaults | `temperature` 0.8, `top_p` 0.95 (llama.cpp's, not OpenAI's 1 and 1), `max_tokens` 512 |
+| `temperature: 0` | greedy; with a `seed`, any temperature repeats |
+| `stop` | up to four strings; neither a stop string nor the first half of one is ever sent |
+| `finish_reason` | `stop` or `length` |
+| `stream_options.include_usage` | a last chunk with `usage` |
+| refused with 400 | `n` above 1, `tools`, `logprobs`: an answer that silently ignored them would be a client waiting for something that never comes |
+| errors | OpenAI's `{"error": {"message", "type", "code"}}`; 404 `model_not_found`, 429 `queue_full` past 64 waiting, 504 when no stage took the request in 300 s or went silent for 120 s |
+
+**How a request travels.**
+A worker dials out and is never dialled (D36), so the first stage's supervisor asks for work: `GET /api/v1/jobs/{id}/requests?node_id=`, held open up to 20 s, when its trainer says it is free.
+The pieces of the answer come back on the progress reports the supervisor already sends, as `token` and `answered` events, sent at once rather than every two seconds.
+They go to the client that asked and are not the job's progress: nothing about a conversation is stored, on the coordinator or in the audit trail.
+Only the stage that took a request may speak for it.
+The sampling settings travel down the pipeline with the request, because the last stage is the one that draws the token.
+
+**An idle model stays alive by asking.**
+Nothing reports while nobody is talking to a model, and the dispatcher reads 120 s of silence as a stalled job; the first stage's ask for the next request is what it hears instead.
+
+**A client that hangs up stops the pipeline.**
+The reply to the next progress report names the request in `dropped`, the supervisor leaves a marker, and the trainer ends the answer with `finish: cancelled` at the next token.
+
+One request at a time per group until Q3; two groups serving one model share the queue, since each asks only when it is free.
+
 ## Shards, adapters and checkpoints: checked, and continued when cut (N3)
 
 The three uploads (`POST /jobs/{id}/sync/{n}`, `/sync/{n}/share`, `/jobs/{id}/adapter`) and the two downloads (`GET /jobs/{id}/sync/{n}`, `/jobs/{id}/resume`) move files of hundreds of megabytes over links that stop more often than they corrupt.

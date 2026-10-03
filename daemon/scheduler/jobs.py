@@ -3988,6 +3988,17 @@ class JobQueue:
         return self._jobs.get(job_id)
 
     @guarded
+    def heard(self, job: Job, at: float | None = None) -> None:
+        """A stage of this job was heard from, with nothing to fold in.
+
+        A served model that nobody is talking to reports no steps, and the
+        stall clock reads silence as a dead pipeline. Its first stage asking
+        for the next request, or sending a token, is the sign of life.
+        """
+        if job.state not in TERMINAL:
+            job.last_report_at = time.monotonic() if at is None else at
+
+    @guarded
     def all(self) -> list[Job]:
         return list(self._jobs.values())
 

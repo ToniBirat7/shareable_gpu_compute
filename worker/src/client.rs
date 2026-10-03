@@ -40,6 +40,9 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// Long enough to ride out the multi-second Wi-Fi spikes Spike 1 measured,
 /// short enough that a wedged orchestrator does not stall the loop.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+/// The coordinator holds a request for a served model open for twenty seconds
+/// when nothing is waiting; this is that, and the room a slow link needs.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 /// A whole corpus over the slowest link measured (6 MB/s of Wi-Fi) at the
 /// largest size the pool carries, with room.
 const CORPUS_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -170,6 +173,8 @@ pub struct Reply {
     /// The step this stage's group must restart from, or `NO_RESTART`. Set
     /// after a loss-spike rollback (D21).
     pub restart_at: i64,
+    /// Served requests this stage is answering that nobody is reading any more.
+    pub dropped: Vec<String>,
 }
 
 /// "This group was not rewound." Not zero: zero is a real step, and the whole
@@ -188,7 +193,7 @@ impl Default for Reply {
     /// all. The parse path was already right (`unwrap_or(-1)`); only the
     /// absence of a reply was wrong.
     fn default() -> Self {
-        Self { state: String::new(), restart_at: NO_RESTART }
+        Self { state: String::new(), restart_at: NO_RESTART, dropped: Vec::new() }
     }
 }
 
@@ -1214,7 +1219,38 @@ impl Client {
             // rides this response rather than the assignment because a training
             // stage polls for nothing, which is the same reason a cancel does.
             restart_at: v["restart_at"].as_i64().unwrap_or(-1),
+            dropped: v["dropped"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
         })
+    }
+
+    /// The next request for the model this stage is serving, if one came.
+    ///
+    /// Held open by the coordinator until there is one or its wait runs out,
+    /// so `None` is the ordinary answer of an idle model and the caller asks
+    /// again. The second value is the job's state, which is how a first stage
+    /// with nothing to do learns that it was cancelled.
+    pub fn next_request(
+        &self,
+        job_id: &str,
+    ) -> Result<(Option<serde_json::Value>, String), String> {
+        let resp = self
+            .authed(
+                self.http
+                    .get(self.url(&format!("/jobs/{job_id}/requests")))
+                    .query(&[("node_id", self.node_id.as_str())])
+                    .timeout(REQUEST_TIMEOUT),
+            )
+            .send()
+            .map_err(|e| format!("asking for a request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("asking for a request was refused with {}", resp.status()));
+        }
+        let v = resp.json::<serde_json::Value>().map_err(|e| format!("bad reply: {e}"))?;
+        let state = v["state"].as_str().unwrap_or_default().to_string();
+        Ok((v.get("request").filter(|r| r.is_object()).cloned(), state))
     }
 
     /// Hand this stage's trained LoRA weights to the orchestrator.

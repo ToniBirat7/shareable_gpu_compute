@@ -859,6 +859,8 @@ async def test_forwarded_trainer_output_becomes_job_state(client):
         # The response is the only channel to a training stage, which is why a
         # cancel rides it too.
         "restart_at": -1,
+        # Served requests whose client has gone (Q2); none on a training job.
+        "dropped": [],
     }
 
 

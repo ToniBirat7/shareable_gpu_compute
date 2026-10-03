@@ -270,6 +270,10 @@ def create_app() -> FastAPI:
     # Versioned prefix: this surface is new, nothing depends on it yet, and it
     # is the one external programs (the Rust worker, a CLI) will build against.
     app.include_router(orchestrator_router, prefix="/api/v1", tags=["orchestrator"])
+    # OpenAI's paths, at the root where every client expects them (Q2).
+    from daemon.api.openai import router as openai_router
+
+    app.include_router(openai_router, tags=["openai"])
 
     # The campus model mirror (#34), at its own prefix rather than the root.
     # Its file route ends in a greedy `{filename:path}`; at the root that would

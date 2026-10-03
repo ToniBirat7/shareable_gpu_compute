@@ -1,0 +1,298 @@
+"""The OpenAI-shaped door onto a served model: `/v1/models`, `/v1/chat/completions`.
+
+A model split across the pool's machines, answered from the address everybody
+already has. The shape is OpenAI's because every client anybody owns speaks it,
+so a notebook, an editor plugin or `curl` is pointed at the coordinator by
+changing a base URL and nothing else.
+
+What is served is a job: `mode=generate` with `serve=true`, placed and watched
+like any other, kept loaded until it is cancelled. This module only finds that
+job, queues the request (`daemon/scheduler/serving.py`) and turns what the
+first stage reports into the stream a client expects.
+
+The operator token is the API key until there is a key per person (Q4).
+
+Not here, said rather than faked: `n` above one, tools, logprobs, images. A
+request that asks for them is refused with OpenAI's own error shape, because an
+answer that silently ignored `tools` is a client waiting for a call that never
+comes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from daemon.api import auth
+from daemon.scheduler.jobs import TERMINAL, Job
+from daemon.scheduler.serving import Ask, Busy
+from daemon.utils.logging import get_logger
+
+log = get_logger(__name__)
+router = APIRouter()
+
+# How long a request waits for a first stage to take it. Long, because the
+# usual reason nobody has is that the model is still loading, and that is
+# minutes off a slow disk.
+PICKUP_TIMEOUT_S = 300.0
+# How long between two pieces of an answer before the stage is taken for dead.
+TOKEN_TIMEOUT_S = 120.0
+# llama.cpp's defaults rather than OpenAI's 1.0 and 1.0: plain sampling from a
+# small model at temperature one is not what anybody means by an answer.
+DEFAULT_TEMPERATURE = 0.8
+DEFAULT_TOP_P = 0.95
+DEFAULT_MAX_TOKENS = 512
+MAX_PROMPT_CHARS = 400_000
+# A job keeps no submission time, and `created` is required: when this
+# coordinator started is the one honest thing to put there.
+_STARTED = int(time.time())
+
+
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    role: str
+    # A string, or OpenAI's list of parts; only the text parts are read.
+    content: str | list[dict[str, Any]] | None = None
+
+
+class StreamOptions(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    include_usage: bool = False
+
+
+class ChatBody(BaseModel):
+    # Clients send fields this does not know (`user`, `metadata`, penalties).
+    # Those are let through; the ones that would change the answer are refused
+    # below.
+    model_config = ConfigDict(extra="allow")
+    model: str
+    messages: list[ChatMessage] = Field(min_length=1, max_length=512)
+    max_tokens: int | None = Field(None, ge=1, le=8192)
+    max_completion_tokens: int | None = Field(None, ge=1, le=8192)
+    temperature: float | None = Field(None, ge=0.0, le=2.0)
+    top_p: float | None = Field(None, gt=0.0, le=1.0)
+    stream: bool = False
+    stream_options: StreamOptions | None = None
+    stop: str | list[str] | None = None
+    seed: int | None = None
+    n: int = 1
+    tools: list[Any] | None = None
+    logprobs: bool | None = None
+
+
+def _error(status: int, message: str, kind: str, code: str | None = None) -> JSONResponse:
+    return JSONResponse(status_code=status, content={
+        "error": {"message": message, "type": kind, "param": None, "code": code},
+    })
+
+
+def _guard(request: Request) -> JSONResponse | None:
+    try:
+        auth.require_operator(request)
+    except HTTPException as exc:
+        return _error(exc.status_code, str(exc.detail), "invalid_request_error",
+                      "invalid_api_key")
+    return None
+
+
+def served(jobs: list[Job]) -> list[Job]:
+    """Jobs that are serving a model, in the order they were submitted."""
+    out = []
+    for j in jobs:
+        if j.mode != "generate" or j.state in TERMINAL or not j.generate:
+            continue
+        try:
+            if json.loads(j.generate).get("serve"):
+                out.append(j)
+        except ValueError:
+            continue
+    return out
+
+
+def _text(m: ChatMessage) -> str:
+    if isinstance(m.content, str):
+        return m.content
+    if not m.content:
+        return ""
+    return "".join(str(p.get("text", "")) for p in m.content if p.get("type") == "text")
+
+
+@router.get("/v1/models")
+def list_models(request: Request) -> Any:
+    from daemon.api.orchestrator import get_queue
+
+    if (denied := _guard(request)) is not None:
+        return denied
+    seen: dict[str, Job] = {}
+    for j in served(get_queue().all()):
+        seen.setdefault(j.model_name, j)
+    return {
+        "object": "list",
+        "data": [
+            {"id": name, "object": "model", "created": _STARTED, "owned_by": "dscp"}
+            for name in seen
+        ],
+    }
+
+
+def _chunk(ask: Ask, model: str, created: int, delta: dict[str, Any],
+           finish: str | None = None) -> str:
+    return "data: " + json.dumps({
+        "id": ask.id, "object": "chat.completion.chunk", "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }) + "\n\n"
+
+
+def _usage(e: dict[str, Any]) -> dict[str, int]:
+    prompt, out = int(e.get("prompt_tokens", 0)), int(e.get("tokens", 0))
+    return {"prompt_tokens": prompt, "completion_tokens": out, "total_tokens": prompt + out}
+
+
+async def _events(ask: Ask) -> AsyncIterator[dict[str, Any]]:
+    """What the stage says about this request, until it says how it ended.
+
+    A silence past the deadline ends it too, as an `answered` with an error:
+    the client is holding a connection and has to be told something.
+    """
+    wait = PICKUP_TIMEOUT_S
+    while True:
+        try:
+            e = await asyncio.wait_for(ask.events.get(), wait)
+        except TimeoutError:
+            what = ("no machine took the request" if wait == PICKUP_TIMEOUT_S
+                    else "the model stopped answering")
+            yield {"event": "answered", "error": f"{what} within {wait:.0f} s", "status": 504}
+            return
+        wait = TOKEN_TIMEOUT_S
+        yield e
+        if e.get("event") == "answered":
+            return
+
+
+@router.post("/v1/chat/completions")
+async def chat_completions(body: ChatBody, request: Request) -> Any:
+    from daemon.api.orchestrator import get_queue, get_serving
+
+    if (denied := _guard(request)) is not None:
+        return denied
+    if body.n != 1:
+        return _error(400, "n above 1 is not supported", "invalid_request_error")
+    if body.tools:
+        return _error(400, "tools are not supported", "invalid_request_error")
+    if body.logprobs:
+        return _error(400, "logprobs are not supported", "invalid_request_error")
+    messages = [{"role": m.role, "content": _text(m)} for m in body.messages]
+    if sum(len(m["content"]) for m in messages) > MAX_PROMPT_CHARS:
+        return _error(400, f"the messages are over {MAX_PROMPT_CHARS} characters",
+                      "invalid_request_error", "context_length_exceeded")
+
+    serving = get_serving()
+    jobs = [j for j in served(get_queue().all()) if j.model_name == body.model]
+    if not jobs:
+        return _error(
+            404, f"The model `{body.model}` is not being served. GET /v1/models lists "
+                 "what is; a job with mode=generate and serve=true serves one.",
+            "invalid_request_error", "model_not_found")
+    job = min(jobs, key=lambda j: serving.waiting(j.job_id))
+
+    stop = [body.stop] if isinstance(body.stop, str) else list(body.stop or [])
+    payload = {
+        "messages": messages,
+        "max_tokens": body.max_completion_tokens or body.max_tokens or DEFAULT_MAX_TOKENS,
+        "temperature": DEFAULT_TEMPERATURE if body.temperature is None else body.temperature,
+        "top_p": DEFAULT_TOP_P if body.top_p is None else body.top_p,
+        "stop": [s for s in stop if s][:4],
+        "seed": body.seed,
+        # What the placement was sized for (the key-value cache is part of the
+        # plan), so the stage refuses a prompt the plan never budgeted.
+        "context": job.seq_len,
+    }
+    try:
+        ask = serving.ask(job.job_id, payload)
+    except Busy as exc:
+        return _error(429, str(exc), "rate_limit_error", "queue_full")
+    created = int(time.time())
+    log.info("chat request", request=ask.id, job_id=job.job_id, model=body.model,
+             stream=body.stream, messages=len(messages))
+
+    if not body.stream:
+        text: list[str] = []
+        try:
+            async for e in _events(ask):
+                if e.get("event") == "token":
+                    text.append(str(e.get("text", "")))
+                    continue
+                if e.get("error"):
+                    return _error(int(e.get("status", 500)), str(e["error"]),
+                                  "server_error" if int(e.get("status", 500)) >= 500
+                                  else "invalid_request_error", e.get("code"))
+                return {
+                    "id": ask.id, "object": "chat.completion", "created": created,
+                    "model": body.model,
+                    "choices": [{
+                        "index": 0, "finish_reason": str(e.get("finish", "stop")),
+                        "message": {"role": "assistant", "content": "".join(text)},
+                    }],
+                    "usage": _usage(e),
+                }
+        finally:
+            serving.drop(ask)
+        return _error(500, "the answer ended without a reason", "server_error")
+
+    # A refusal that comes before any text is still a status code, not a stream
+    # that opens and then apologises: wait for the first thing the stage says.
+    events = _events(ask)
+    try:
+        first = await anext(events)
+    except BaseException:
+        serving.drop(ask)
+        raise
+    if first.get("event") == "answered" and first.get("error"):
+        serving.drop(ask)
+        status = int(first.get("status", 500))
+        return _error(status, str(first["error"]),
+                      "server_error" if status >= 500 else "invalid_request_error",
+                      first.get("code"))
+    want_usage = bool(body.stream_options and body.stream_options.include_usage)
+
+    async def stream() -> AsyncIterator[str]:
+        try:
+            yield _chunk(ask, body.model, created, {"role": "assistant", "content": ""})
+            e = first
+            while True:
+                if e.get("event") == "token":
+                    yield _chunk(ask, body.model, created, {"content": str(e.get("text", ""))})
+                elif e.get("error"):
+                    # Mid-answer there is no status left to send; OpenAI's own
+                    # servers put the error object in the stream.
+                    yield "data: " + json.dumps({"error": {
+                        "message": str(e["error"]), "type": "server_error",
+                        "param": None, "code": None}}) + "\n\n"
+                    break
+                else:
+                    yield _chunk(ask, body.model, created, {}, str(e.get("finish", "stop")))
+                    if want_usage:
+                        yield "data: " + json.dumps({
+                            "id": ask.id, "object": "chat.completion.chunk",
+                            "created": created, "model": body.model, "choices": [],
+                            "usage": _usage(e),
+                        }) + "\n\n"
+                    break
+                e = await anext(events)
+            yield "data: [DONE]\n\n"
+        finally:
+            # Reached when the client hangs up as well: the stage is told on
+            # its next report and stops spending a pipeline on nobody.
+            serving.drop(ask)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={
+        "cache-control": "no-cache", "x-accel-buffering": "no",
+    })

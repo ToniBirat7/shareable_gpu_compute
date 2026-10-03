@@ -83,6 +83,10 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
 
     app = FastAPI(title="DSCP Orchestrator", version="0.1.0", lifespan=lifespan)
     app.include_router(router, prefix="/api/v1", tags=["orchestrator"])
+    # OpenAI's paths, at the root where every client expects them (Q2).
+    from daemon.api.openai import router as openai_router
+
+    app.include_router(openai_router, tags=["openai"])
     # The dashboard is a separate origin in development, so without this every
     # fetch from it fails in the browser and nowhere else.
     # `allow_origins=["*"]` because the dashboard is a separate origin in

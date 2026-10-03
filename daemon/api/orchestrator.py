@@ -68,6 +68,7 @@ from daemon.node.workers import WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
+    TERMINAL,
     Job,
     JobQueue,
     JobState,
@@ -77,6 +78,8 @@ from daemon.scheduler.jobs import (
     close_peer_step,
     close_stalled_sync,
 )
+from daemon.scheduler.serving import EVENTS as SERVING_EVENTS
+from daemon.scheduler.serving import Serving
 from daemon.scheduler.topology import TIER_LAB, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import audit, get_logger
@@ -91,6 +94,9 @@ _registry = WorkerRegistry()
 _store: Store | None = None
 _jobs = JobQueue(_registry)
 _dispatcher = Dispatcher(_registry, _jobs)
+# Requests for served models (Q2). In memory: a request lives as long as the
+# connection that made it.
+_serving = Serving()
 # Which pool this is (D36). Not rebuilt by `reset_state`: a pool outlives its
 # jobs, and whoever serves this router says where its key is kept.
 _pool: pools.Pool | None = None
@@ -119,7 +125,7 @@ def reset_state(
     starts empty. Tests call it with no path, which is also what makes each test
     independent of the last.
     """
-    global _registry, _jobs, _store, _dispatcher
+    global _registry, _jobs, _store, _dispatcher, _serving
     _dispatcher.stop()
     if _store is not None:
         _store.close()
@@ -139,6 +145,7 @@ def reset_state(
     _store = Store(db_path) if db_path else None
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
+    _serving = Serving()
 
 
 def get_registry() -> WorkerRegistry:
@@ -147,6 +154,10 @@ def get_registry() -> WorkerRegistry:
 
 def get_queue() -> JobQueue:
     return _jobs
+
+
+def get_serving() -> Serving:
+    return _serving
 
 
 def get_store() -> Store | None:
@@ -368,6 +379,10 @@ class SubmitBody(BaseModel):
     # the text comes back in the job's `progress.outputs`. Prompts are shared
     # among data-parallel groups by index.
     prompts: list[str] = Field(default_factory=list, max_length=256)
+    # Keep the model loaded and answer `/v1/chat/completions` until cancelled,
+    # instead of answering `prompts` and ending (Q2). `max_new_tokens` and
+    # `temperature` are then each request's to say.
+    serve: bool = False
     max_new_tokens: int = Field(64, ge=1, le=4096)
     # 0 is greedy, which is what makes an answer reproducible and checkable.
     temperature: float = Field(0.0, ge=0.0, le=2.0)
@@ -1067,16 +1082,23 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
 
     generate = ""
     if body.mode == "generate":
-        if not body.prompts:
+        if body.serve and body.prompts:
+            raise HTTPException(
+                status_code=422,
+                detail="serve=true answers requests, not prompts: send one or the other",
+            )
+        if not body.prompts and not body.serve:
             raise HTTPException(status_code=422, detail="mode=generate needs prompts")
         if any(len(p) > 16_000 for p in body.prompts):
             raise HTTPException(status_code=422, detail="a prompt is over 16,000 characters")
         generate = json.dumps({
             "prompts": body.prompts, "max_new_tokens": body.max_new_tokens,
             "temperature": body.temperature,
+            **({"serve": True} if body.serve else {}),
         })
-    elif body.prompts:
-        raise HTTPException(status_code=422, detail="prompts are only for mode=generate")
+    elif body.prompts or body.serve:
+        raise HTTPException(
+            status_code=422, detail="prompts and serve are only for mode=generate")
 
     job = _jobs.submit(
         body.model_name, profile,
@@ -1152,6 +1174,7 @@ def cancel_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     was = job.state
     _jobs.cancel(job, why=reason or "cancelled by request")
+    _serving.forget(job_id)
     if job.state is not was:
         _publish_state(job)
     return {
@@ -1180,6 +1203,18 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     was = job.state
+    # What a first stage says about a request it is answering goes to the
+    # client that asked and nowhere else: it is not the job's progress, and a
+    # token a second is not something to write to the audit trail.
+    spoken = [e for e in body.events if e.get("event") in SERVING_EVENTS]
+    dropped: list[str] = []
+    if spoken:
+        if body.node_id not in job.progress.stages:
+            raise HTTPException(
+                status_code=409, detail=f"{body.node_id} holds no stage of job {job_id}")
+        body.events = [e for e in body.events if e.get("event") not in SERVING_EVENTS]
+        dropped = _serving.deliver(body.node_id, spoken)
+        _jobs.heard(job)
     try:
         applied = _jobs.record_progress(job, body.node_id, body.events)
     except KeyError as exc:
@@ -1213,15 +1248,20 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
     # so without this a watcher never heard that a job finished or failed.
     if job.state is not was:
         _publish_state(job)
+    if job.state in TERMINAL:
+        _serving.forget(job_id)
     return {
         "job_id": job_id,
         "node_id": body.node_id,
-        "received": len(body.events),
+        "received": len(body.events) + len(spoken),
         # Not always equal to `received`: a resent batch and an event kind this
         # orchestrator does not know are both counted out here rather than
         # silently absorbed.
-        "applied": applied,
+        "applied": applied + len(spoken),
         "state": job.state.value,
+        # Requests this stage is still answering that nobody is reading: the
+        # client hung up. Told here for the reason a cancel is.
+        "dropped": dropped,
         # -1 unless this node's group has been rewound after a loss spike (D21).
         # It travels here rather than on the assignment because a training stage
         # is not polling for assignments - the same reason `cancel` rides this
@@ -1229,6 +1269,42 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
         # for an assignment carrying the rewound resume step and the skip.
         "restart_at": _jobs.restart_at(job, body.node_id),
     }
+
+
+# How long a first stage's supervisor is held when nothing is waiting, and how
+# often the queue is looked at meanwhile. On the event loop rather than a
+# thread: a held request costs nothing, and a coordinator being stopped is not
+# kept up by it.
+REQUEST_WAIT_S = 20.0
+REQUEST_POLL_S = 0.02
+
+
+@router.get("/jobs/{job_id}/requests")
+async def next_request(
+    job_id: str, node_id: str, request: Request, wait: float = REQUEST_WAIT_S,
+) -> dict[str, Any]:
+    """The next request for a served model, held open until there is one.
+
+    Asked by the supervisor of a first stage whose trainer is idle. Asking is
+    also how an idle placement says it is alive: nothing else reports while
+    nobody is talking to the model, and a silent job is a stalled one.
+    """
+    auth.verify_worker(request, node_id)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    if node_id not in job.progress.stages:
+        raise HTTPException(
+            status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
+    until = time.monotonic() + max(0.0, min(wait, REQUEST_WAIT_S))
+    _jobs.heard(job)
+    while True:
+        if job.state in TERMINAL:
+            return {"request": None, "state": job.state.value}
+        taken = _serving.take(job_id, node_id)
+        if taken is not None or time.monotonic() >= until:
+            return {"request": taken, "state": job.state.value}
+        await asyncio.sleep(REQUEST_POLL_S)
 
 
 @router.get("/jobs/{job_id}/credits")
