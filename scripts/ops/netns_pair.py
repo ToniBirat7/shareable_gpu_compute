@@ -316,11 +316,13 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
 
     # Inference: the same shape as the fine-tune, so it too needs two stages.
     prompts = ["The capital of France is", "A pipeline splits a model across"]
-    # At 1024, not the fine-tune's 256: decoding is planned without the training
-    # activations, so at 256 the whole model fits one worker and there is no
-    # boundary. The window is what the key-value cache is sized for.
-    infer = {**model("SmolLM2-360M"), "batch": 4, "recompute": "block", "mode": "generate",
-             "seq_len": 1024,
+    # Eight conversations of 2048, not the fine-tune's two of 256: decoding is
+    # planned without the training activations, and is charged one sequence of
+    # them however many conversations it holds (Q3), so anything smaller fits
+    # one worker and there is no boundary. What makes it two stages is the
+    # key-value cache, one per conversation, sized for the window.
+    infer = {**model("SmolLM2-360M"), "batch": 8, "recompute": "block", "mode": "generate",
+             "seq_len": 2048,
              "prompts": prompts, "max_new_tokens": 24, "temperature": 0.0}
     served = run_job(run_dir, infer, "inference over the cable", 900)
     outputs = (api(f"/jobs/{served['job_id']}").get("progress") or {}).get("outputs") or []

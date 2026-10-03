@@ -599,7 +599,20 @@ Nothing reports while nobody is talking to a model, and the dispatcher reads 120
 **A client that hangs up stops the pipeline.**
 The reply to the next progress report names the request in `dropped`, the supervisor leaves a marker, and the trainer ends the answer with `finish: cancelled` at the next token.
 
-One request at a time per group until Q3; two groups serving one model share the queue, since each asks only when it is free.
+**Several conversations to a pass (Q3).**
+`batch` on a serving job is how many conversations it holds at once, and `seq_len` how long each may grow.
+Every stage keeps one key-value cache with a row per conversation at fixed addresses (`SlotCache`, `daemon/models/generate.py`), so a pass is either one conversation's prompt or one token for every conversation that is talking.
+A request past `batch` waits for a row; two groups serving one model share the queue, since each asks only while it has a row free.
+
+The first stage decides which row a request gets and where each row is writing, and says so on every pass, so no other stage keeps a length that could disagree.
+Because the position is named each time, a length can move back: nothing is erased, the next pass names an earlier position and what lay beyond it is masked, then overwritten (what a draft model's rejected guesses need, Q6).
+The planner charges a generation job one sequence of activations and logits and `batch` caches; it used to charge `batch` whole sequences of both, which refused plans that fit.
+
+An answer decoded beside others is the same computation in a different batch shape, and in bfloat16 the last bits differ: a greedy answer can part from the one it would give alone, a few hundred characters in.
+In float32 on the test models it is identical, which is what `tests/unit/test_generate.py` holds it to.
+
+The batch is not split into a cohort per stage.
+That pays only where a pass costs more with more rows in it, and on the model measured it does not (16.3 ms alone, 17.7 ms with eight); the time account on each `answered` event is where that would show.
 
 ## Shards, adapters and checkpoints: checked, and continued when cut (N3)
 

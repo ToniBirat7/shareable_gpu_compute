@@ -18,9 +18,11 @@ transformers = pytest.importorskip("transformers")
 from daemon.models.boundary import embed, find_decoder_layers, run_epilogue  # noqa: E402
 from daemon.models.generate import (  # noqa: E402
     GenerateError,
+    SlotCache,
     check_generatable,
     new_cache,
     sample,
+    slots_forward,
     stage_forward,
 )
 
@@ -93,3 +95,130 @@ def test_the_nucleus_keeps_the_token_that_crosses_the_line_and_nothing_after():
     assert drawn == {0, 1}
     # A nucleus smaller than the likeliest token is still that token.
     assert {sample(logits, 1.0, g, top_p=0.01) for _ in range(20)} == {0}
+
+
+# ── Many conversations in one pass (Q3) ──
+
+PROMPTS = [[1, 17, 33, 9], [1, 5], [1, 200, 3, 77, 41, 8, 90], [1, 60, 61]]
+
+
+def _whole_greedy(model, prompt, new_tokens):
+    with torch.no_grad():
+        out = model.generate(torch.tensor([prompt]), max_new_tokens=new_tokens, do_sample=False,
+                             eos_token_id=None, pad_token_id=0)
+    return out[0].tolist()
+
+
+def _batched(model, prompts, new_tokens, cut, slots=None, context=64, join_at=None):
+    """Greedy decoding of `prompts` through two stages sharing one batch of slots.
+
+    `join_at[i]` is the tick conversation `i` is admitted on, so lengths differ
+    and a row is free, inside the prefix, while others are decoding.
+    """
+    _, layers = find_decoder_layers(model)
+    n = len(layers)
+    slots = slots or len(prompts)
+    stages = [(0, cut, SlotCache(slots, context)), (cut, n, SlotCache(slots, context))]
+    join_at = join_at or [0] * len(prompts)
+    out = [list(p) for p in prompts]
+    at = [-1] * slots                  # the position each row writes next; -1 is free
+    feed = [0] * slots
+    left = [new_tokens] * len(prompts)
+
+    def run(hidden, **where):
+        for start, end, cache in stages:
+            hidden = slots_forward(model, layers, start, end, hidden, cache, **where)
+        return run_epilogue(model, hidden[:, -1:])
+
+    with torch.no_grad():
+        tick = 0
+        while any(left):
+            for i, p in enumerate(prompts):
+                if join_at[i] == tick:
+                    logits = run(embed(model, torch.tensor([p])), slot=i)
+                    feed[i], at[i] = sample(logits, 0.0), len(p)
+                    out[i].append(feed[i])
+                    left[i] -= 1
+            live = [i for i in range(len(prompts)) if at[i] >= 0 and left[i]]
+            if live:
+                hi = max(live) + 1
+                where = torch.tensor([max(a, 0) for a in at[:hi]])
+                logits = run(embed(model, torch.tensor([[t] for t in feed[:hi]])), at=where)
+                for i in live:
+                    feed[i] = sample(logits[i:i + 1], 0.0)
+                    at[i] += 1
+                    out[i].append(feed[i])
+                    left[i] -= 1
+            tick += 1
+    return out
+
+
+@pytest.mark.parametrize("model_type", ["llama", "qwen2", "mistral"])
+def test_a_batch_of_unequal_conversations_decodes_what_each_would_alone(model_type):
+    model = _model(model_type)
+    got = _batched(model, PROMPTS, 12, cut=3)
+    assert got == [_whole_greedy(model, p, 12) for p in PROMPTS]
+
+
+def test_a_conversation_that_joins_late_changes_nobody_elses_answer():
+    model = _model()
+    # Row 1 is free for three ticks while rows 0 and 2 decode around it, and
+    # row 3 arrives last: a free row inside the prefix is computed and ignored.
+    got = _batched(model, PROMPTS, 10, cut=2, join_at=[0, 3, 0, 5])
+    assert got == [_whole_greedy(model, p, 10) for p in PROMPTS]
+
+
+def test_a_slot_is_reused_without_what_the_last_conversation_left_in_it():
+    model = _model()
+    _, layers = find_decoder_layers(model)
+    cache = SlotCache(2, 64)
+    long, short = PROMPTS[2], PROMPTS[1]
+
+    def first_token(prompt):
+        with torch.no_grad():
+            h = slots_forward(model, layers, 0, len(layers), embed(model, torch.tensor([prompt])),
+                              cache, slot=0)
+            return sample(run_epilogue(model, h[:, -1:]), 0.0)
+
+    first_token(long)
+    assert first_token(short) == _whole_greedy(model, short, 1)[-1]
+
+
+def test_a_length_can_move_back():
+    """Decode three tokens, go back two, decode again: the same three tokens.
+
+    This is what a draft model's rejected guesses need (Q6): nothing is erased,
+    the next pass names an earlier position.
+    """
+    model = _model()
+    _, layers = find_decoder_layers(model)
+    cache = SlotCache(1, 64)
+    prompt = PROMPTS[0]
+
+    def run(hidden, **where):
+        with torch.no_grad():
+            h = slots_forward(model, layers, 0, len(layers), hidden, cache, **where)
+            return sample(run_epilogue(model, h[:, -1:]), 0.0)
+
+    t = run(embed(model, torch.tensor([prompt])), slot=0)
+    first = [t]
+    for k in range(2):
+        t = run(embed(model, torch.tensor([[t]])), at=torch.tensor([len(prompt) + k]))
+        first.append(t)
+    # Back to just after the first token, as if the two after it were rejected.
+    t, again = first[0], [first[0]]
+    for k in range(2):
+        t = run(embed(model, torch.tensor([[t]])), at=torch.tensor([len(prompt) + k]))
+        again.append(t)
+    assert again == first == _whole_greedy(model, prompt, 3)[len(prompt):]
+
+
+def test_a_conversation_past_its_context_is_refused_not_wrapped():
+    model = _model()
+    _, layers = find_decoder_layers(model)
+    cache = SlotCache(1, 4)
+    with pytest.raises(GenerateError):
+        slots_forward(model, layers, 0, 1, embed(model, torch.tensor([PROMPTS[2]])), cache, slot=0)
+    with pytest.raises(GenerateError):
+        slots_forward(model, layers, 0, 1, embed(model, torch.tensor([[5]])), cache,
+                      at=torch.tensor([4]))

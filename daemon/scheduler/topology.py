@@ -26,7 +26,7 @@ See `docs/spikes/SPIKE1_RESULTS.md` and `docs/DECISIONS.md`.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 # D6, revised after Spike 1. Deeper pipelines add hops that no longer hide
 # behind compute now that the margin is 1-2x rather than 6x.
@@ -856,6 +856,19 @@ def solve(
         mode, optimizer, model.weight_bytes_per_param
     )
 
+    # A generation job keeps a key-value cache for every conversation it holds
+    # at once, and `batch` is how many that is (Q3); the profile's figure is one
+    # conversation's. The activations and the logits are another matter: a pass
+    # is one conversation's prompt or one token for each, never `batch` whole
+    # sequences, so those are charged for one sequence. Charged for `batch` of
+    # them, eight conversations at 7B asked 30 GB of a stage that uses five.
+    tokens = batch * seq_len
+    if mode == "generate":
+        tokens = seq_len + max(batch, 1)
+        if batch > 1:
+            model = replace(
+                model, per_layer_kv_bytes=tuple(k * batch for k in model.per_layer_kv_bytes))
+
     warnings: list[str] = []
     if tier1_only:
         volunteers = [p for p in peers if p.tier != TIER_LAB]
@@ -900,7 +913,7 @@ def solve(
                 ports=ports,
                 stages_per_group=stages_per_group,
                 max_groups=max_groups,
-                tokens=batch * seq_len,
+                tokens=tokens,
                 microbatches=microbatches,
                 recompute=recompute,
                 loss_chunk=loss_chunk,

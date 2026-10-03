@@ -41,6 +41,8 @@ import random
 import signal
 import sys
 import time
+from dataclasses import dataclass
+from dataclasses import field as dc_field
 from pathlib import Path
 from typing import Any
 
@@ -2899,6 +2901,213 @@ def end_tokens(model_dir: Path, tok: Any) -> set[int]:
     return ids
 
 
+@dataclass
+class Talk:
+    """One conversation in a served batch: a row of the cache and whose it is."""
+
+    rid: str
+    stream: Any
+    limit: int
+    asked: int
+    gone: Path
+    started: float
+    spent: dict[str, float]
+    feed: int = 0
+    at: int = 0
+    ttft: float = 0.0
+    out: list[int] = dc_field(default_factory=list)
+
+
+def serve(
+    args: Any, device: torch.device, model: Any, layers: Any, tok: Any, eos_ids: set[int],
+    spec: dict[str, Any], up: Any, down: Any, acct: Any, report: Any,
+) -> None:
+    """Answer requests until stopped, several conversations to a pass (Q2, Q3).
+
+    Every stage holds one `SlotCache`: a row per conversation, at most
+    `--batch` of them. A pass is either one conversation's prompt (its prefill)
+    or one token for every conversation that is talking, so a stage that used
+    to wait while one person's token was on another machine now carries
+    everybody's at once, for close to the price of one.
+
+    The first stage decides everything: which row a request gets, where each
+    row is writing, when one ends. What goes down the pipe says so on every
+    pass (`slot`, or `at` with -1 for a free row), so no other stage keeps a
+    length that could disagree. The last stage draws each row's token with
+    that request's own settings, which reach it in the `begin` that opens the
+    request.
+    """
+    from daemon.models.boundary import embed, run_epilogue
+    from daemon.models.generate import SlotCache, TextStream, chat_prompt, sample, slots_forward
+    from daemon.net.wire import KIND_JSON
+
+    first, last = args.stage_idx == 0, last_stage(args)
+    slots = max(1, int(spec.get("slots") or args.batch))
+    context = int(spec.get("context") or 0) or int(
+        getattr(model.config, "max_position_embeddings", 2048))
+    cache = SlotCache(slots, context)
+    draws: dict[int, dict[str, Any]] = {}
+
+    def begin(op: dict[str, Any]) -> None:
+        draws[int(op.get("slot", 0))] = {
+            "temperature": float(op.get("temperature", 0.0)),
+            "top_p": float(op.get("top_p", 1.0)),
+            "gen": torch.Generator().manual_seed(int(op.get("seed", SEED))),
+        }
+
+    def run(h: Any, slot: int | None = None, at: Any = None) -> list[int]:
+        """One pass through this stage and the rest of the pipe: a token per row."""
+        with acct.spend("compute", settle=True):
+            h = slots_forward(
+                model, layers, args.layer_start, args.layer_end, h, cache,
+                slot=slot, at=None if at is None else at.clamp(min=0))
+        report()
+        if not last:
+            assert down is not None
+            where = {"slot": torch.tensor([slot])} if slot is not None else {"at": at}
+            timed_send(acct, down, {"h": h, **where})
+            return [int(t) for t in timed_take(acct, down, "tok")["tok"]]
+        with acct.spend("compute", settle=True):
+            # The head over the last position only: the rest of a prompt's
+            # logits are a vocabulary row per token that nobody reads.
+            logits = run_epilogue(model, h[:, -1:])
+            rows = [slot] if slot is not None else [
+                i for i, a in enumerate(at.tolist()) if a >= 0]
+            toks = [0] * h.shape[0]
+            for b in rows:
+                j = 0 if slot is not None else b
+                d = draws[b]
+                toks[j] = sample(logits[j:j + 1], d["temperature"], d["gen"], d["top_p"])
+        return toks
+
+    if not first:
+        assert up is not None
+        while True:
+            kind, value = timed_recv(acct, up)
+            if kind == KIND_JSON:
+                if down is not None:
+                    down.send_json(value)
+                if value.get("op") == "end":
+                    return
+                if value.get("op") == "begin":
+                    begin(value)
+                continue
+            with acct.spend("codec", settle=True):
+                h = value["h"].to(device)
+                slot = int(value["slot"][0]) if "slot" in value else None
+                at = value["at"].to(device) if "at" in value else None
+            timed_send(acct, up, {"tok": torch.tensor(run(h, slot, at))})
+
+    inbox = Path(args.serve_dir)
+    inbox.mkdir(parents=True, exist_ok=True)
+    waiting = inbox / "next.json"
+    talks: dict[int, Talk] = {}
+    asked_for_more = False
+
+    def say(t: Talk, piece: str) -> None:
+        if piece:
+            emit(event="token", job_id=args.job_id, request=t.rid, text=piece)
+
+    def end(b: int, why: str) -> None:
+        t = talks.pop(b)
+        say(t, t.stream.finish())
+        dropped = t.gone.exists()
+        t.gone.unlink(missing_ok=True)
+        emit(event="answered", job_id=args.job_id, request=t.rid,
+             finish="cancelled" if dropped else why, prompt_tokens=t.asked, tokens=len(t.out),
+             ttft_ms=round(t.ttft * 1000, 1), slot=b, beside=len(talks),
+             tok_s=round((len(t.out) - 1) / max(time.perf_counter() - t.started - t.ttft, 1e-9), 2)
+             if len(t.out) > 1 else 0.0,
+             # Milliseconds of a pass on this stage while this request was
+             # being answered (D38). A pass carries every conversation, so
+             # this is what a token cost the stage, not one person's share.
+             account=acct.since(t.spent, per=max(1, len(t.out))))
+
+    def took(b: int, token: int) -> None:
+        """Row `b` drew `token`: show it, and end the conversation if that was it."""
+        t = talks[b]
+        if not t.out:
+            t.ttft = time.perf_counter() - t.started
+        t.out.append(token)
+        if token in eos_ids:
+            return end(b, "stop")
+        say(t, t.stream.push(token))
+        # A hang-up leaves this file (the supervisor is told on a report).
+        if t.stream.stopped or t.gone.exists():
+            return end(b, "stop")
+        if len(t.out) >= t.limit:
+            return end(b, "length")
+        t.feed, t.at = token, t.asked + len(t.out) - 1
+
+    def admit(req: dict[str, Any], b: int) -> None:
+        """Give a request row `b`: prompt it, prefill, and take its first token."""
+        rid = str(req.get("id", ""))
+        try:
+            text, templated = chat_prompt(tok, list(req["messages"]))
+            ids = tok(text, return_tensors="pt",
+                      add_special_tokens=not templated).input_ids.to(device)
+        except Exception as exc:
+            # A conversation the model's own template refuses (a role it does
+            # not know, two system turns) is the client's mistake, not ours.
+            emit(event="answered", job_id=args.job_id, request=rid, status=400,
+                 error=f"the messages could not be turned into a prompt: {exc}"[:300])
+            return
+        asked = int(ids.shape[1])
+        if asked >= context:
+            emit(event="answered", job_id=args.job_id, request=rid, status=400,
+                 code="context_length_exceeded",
+                 error=f"the prompt is {asked} tokens and this placement was sized "
+                       f"for {context}, prompt and answer together")
+            return
+        opening = {
+            "op": "begin", "slot": b, "temperature": float(req.get("temperature", 0.0)),
+            "top_p": float(req.get("top_p", 1.0)),
+            "seed": int(req["seed"]) if req.get("seed") is not None
+            else int.from_bytes(os.urandom(4), "big") >> 1,
+        }
+        begin(opening)
+        if down is not None:
+            down.send_json(opening)
+        talks[b] = Talk(
+            rid=rid, stream=TextStream(tok, list(req.get("stop") or [])),
+            limit=min(int(req.get("max_tokens", 512)), context - asked), asked=asked,
+            gone=inbox / f"{rid}.drop", started=time.perf_counter(), spent=acct.snapshot(),
+        )
+        with acct.spend("compute"):
+            x = embed(model, ids)
+        took(b, run(x, slot=b)[0])
+
+    while True:
+        free = [b for b in range(slots) if b not in talks]
+        # Asked for only while there is a row to put it in, and one at a time:
+        # two groups serving one model then share the queue between them rather
+        # than one of them holding requests it cannot start.
+        if free and waiting.exists():
+            try:
+                req = json.loads(waiting.read_text())
+            finally:
+                waiting.unlink(missing_ok=True)
+            asked_for_more = False
+            # The lowest free row, so the rows in use stay a prefix.
+            admit(req, free[0])
+            continue
+        if free and not asked_for_more:
+            emit(event="serve_want", job_id=args.job_id, stage=args.stage_idx)
+            asked_for_more = True
+        if not talks:
+            time.sleep(SERVE_POLL_S)
+            continue
+        hi = max(talks) + 1
+        at = torch.tensor([talks[b].at if b in talks else -1 for b in range(hi)], device=device)
+        ids = torch.tensor([[talks[b].feed if b in talks else 0] for b in range(hi)],
+                           device=device)
+        with acct.spend("compute"):
+            x = embed(model, ids)
+        toks = run(x, at=at)
+        for b in sorted(talks):
+            took(b, toks[b])
+
+
 def generate(args: Any, device: torch.device) -> int:
     """Serve text from a model split across machines. D21's workloads, read back.
 
@@ -2959,15 +3168,7 @@ def generate(args: Any, device: torch.device) -> int:
     acct = time_account(device)
     t0 = time.perf_counter()
     positions = 0
-    # How the last stage draws a token. A served request says its own, and it
-    # reaches the stage that samples in the `begin` that opens the request.
-    draw: dict[str, Any] = {"temperature": temperature, "top_p": 1.0,
-                            "gen": torch.Generator().manual_seed(SEED)}
-
-    def begin(op: dict[str, Any]) -> None:
-        draw["temperature"] = float(op.get("temperature", temperature))
-        draw["top_p"] = float(op.get("top_p", 1.0))
-        draw["gen"] = torch.Generator().manual_seed(int(op.get("seed", SEED)))
+    gen = torch.Generator().manual_seed(SEED)
 
     def report() -> None:
         nonlocal positions
@@ -2976,7 +3177,7 @@ def generate(args: Any, device: torch.device) -> int:
             emit(event="step", job_id=args.job_id, stage=args.stage_idx,
                  step=positions // GENERATE_REPORT_EVERY - 1, ms=0.0, vram_mb=vram_mb(device))
 
-    def next_token(h: Any, pos: int, cache: Any) -> int:
+    def next_token(h: Any, pos: int, cache: Any, gen: Any) -> int:
         """This stage's layers over `h`, then either the head or the rest of the pipe."""
         with acct.spend("compute", settle=True):
             h = stage_forward(model, layers, args.layer_start, args.layer_end, h, cache, pos)
@@ -2985,122 +3186,40 @@ def generate(args: Any, device: torch.device) -> int:
             from daemon.models.boundary import run_epilogue
 
             with acct.spend("compute", settle=True):
-                return sample(run_epilogue(model, h), draw["temperature"], draw["gen"],
-                              draw["top_p"])
+                return sample(run_epilogue(model, h), temperature, gen)
         assert down is not None
         timed_send(acct, down, {"h": h, "pos": torch.tensor([pos])})
         return int(timed_take(acct, down, "tok")["tok"][0])
 
-    def answer(ids: Any, limit: int, shown: Any = None) -> tuple[list[int], float, float, str]:
-        """Decode from `ids` until an end token, `limit`, or `shown` says to stop.
-
-        Returns the tokens, the seconds to the first and to the last, and why
-        it ended, in OpenAI's two words: `stop` or `length`.
-        """
-        from daemon.models.boundary import embed
-
-        cache, pos, out = new_cache(model), 0, []
-        started = time.perf_counter()
-        ttft, why = 0.0, "length"
-        for k in range(limit):
-            with acct.spend("compute"):
-                x = embed(model, ids)
-            t = next_token(x, pos, cache)
-            if k == 0:
-                ttft = time.perf_counter() - started
-            pos += ids.shape[1]
-            out.append(t)
-            if t in eos_ids or (shown is not None and shown(t)):
-                why = "stop"
-                break
-            ids = torch.tensor([[t]], device=device)
-        return out, ttft, time.perf_counter() - started, why
-
     def rate(tokens: int, ttft: float, took: float) -> float:
         return round((tokens - 1) / max(took - ttft, 1e-9), 2) if tokens > 1 else 0.0
 
-    def serve_one(req: dict[str, Any], inbox: Path) -> None:
-        """One request from `/v1/chat/completions`, answered a piece at a time."""
-        from daemon.models.generate import TextStream, chat_prompt
-
-        assert tok is not None
-        rid = str(req.get("id", ""))
-        try:
-            text, templated = chat_prompt(tok, list(req["messages"]))
-            ids = tok(text, return_tensors="pt",
-                      add_special_tokens=not templated).input_ids.to(device)
-        except Exception as exc:
-            # A conversation the model's own template refuses (a role it does
-            # not know, two system turns) is the client's mistake, not ours.
-            emit(event="answered", job_id=args.job_id, request=rid, status=400,
-                 error=f"the messages could not be turned into a prompt: {exc}"[:300])
-            return
-        asked = int(ids.shape[1])
-        context = int(req.get("context") or 0) or int(
-            getattr(model.config, "max_position_embeddings", 2048))
-        if asked >= context:
-            emit(event="answered", job_id=args.job_id, request=rid, status=400,
-                 code="context_length_exceeded",
-                 error=f"the prompt is {asked} tokens and this placement was sized "
-                       f"for {context}, prompt and answer together")
-            return
-        opening = {
-            "op": "begin", "temperature": float(req.get("temperature", 0.0)),
-            "top_p": float(req.get("top_p", 1.0)),
-            "seed": int(req["seed"]) if req.get("seed") is not None
-            else int.from_bytes(os.urandom(4), "big") >> 1,
-        }
-        begin(opening)
-        if down is not None:
-            down.send_json(opening)
-        stream = TextStream(tok, list(req.get("stop") or []))
-        gone = inbox / f"{rid}.drop"
-
-        def shown(t: int) -> bool:
-            piece = stream.push(t)
-            if piece:
-                emit(event="token", job_id=args.job_id, request=rid, text=piece)
-            # The client hung up: its supervisor leaves this file, and the
-            # pipeline stops working for nobody.
-            return stream.stopped or gone.exists()
-
-        spent = acct.snapshot()
-        out, ttft, took, why = answer(ids, min(int(req.get("max_tokens", 512)), context - asked),
-                                      shown)
-        piece = stream.finish()
-        if piece:
-            emit(event="token", job_id=args.job_id, request=rid, text=piece)
-        dropped = gone.exists()
-        gone.unlink(missing_ok=True)
-        emit(event="answered", job_id=args.job_id, request=rid,
-             finish="cancelled" if dropped else why, prompt_tokens=asked, tokens=len(out),
-             ttft_ms=round(ttft * 1000, 1), tok_s=rate(len(out), ttft, took),
-             account=acct.since(spent, per=max(1, len(out))))
-
     with torch.inference_mode():
-        if first and serving:
-            # Serve until stopped. Each request is asked for when this stage is
-            # free to answer it, so two groups serving one model share the
-            # queue between them rather than one of them hoarding it.
-            inbox = Path(args.serve_dir)
-            inbox.mkdir(parents=True, exist_ok=True)
-            waiting = inbox / "next.json"
-            while True:
-                emit(event="serve_want", job_id=args.job_id, stage=args.stage_idx)
-                while not waiting.exists():
-                    time.sleep(SERVE_POLL_S)
-                try:
-                    req = json.loads(waiting.read_text())
-                finally:
-                    waiting.unlink(missing_ok=True)
-                serve_one(req, inbox)
+        if serving:
+            serve(args, device, model, layers, tok, eos_ids, spec, up, down, acct, report)
         elif first:
+            from daemon.models.boundary import embed
+
             assert tok is not None
             for index, prompt in mine:
                 ids = tok(prompt, return_tensors="pt").input_ids.to(device)
-                draw["gen"] = torch.Generator().manual_seed(SEED + index)
+                cache, pos, out = new_cache(model), 0, []
+                gen = torch.Generator().manual_seed(SEED + index)
+                started = time.perf_counter()
                 spent = acct.snapshot()
-                out, ttft, took, _ = answer(ids, max_new)
+                ttft = 0.0
+                for k in range(max_new):
+                    with acct.spend("compute"):
+                        x = embed(model, ids)
+                    t = next_token(x, pos, cache, gen)
+                    if k == 0:
+                        ttft = time.perf_counter() - started
+                    pos += ids.shape[1]
+                    out.append(t)
+                    if t in eos_ids:
+                        break
+                    ids = torch.tensor([[t]], device=device)
+                took = time.perf_counter() - started
                 if down is not None:
                     down.send_json({"op": "reset"})
                 emit(event="generated", job_id=args.job_id, stage=args.stage_idx,
@@ -3123,13 +3242,11 @@ def generate(args: Any, device: torch.device) -> int:
                         down.send_json(value)
                     if op == "end":
                         break
-                    if op == "begin":
-                        begin(value)
                     cache = new_cache(model)
                     continue
                 with acct.spend("codec", settle=True):
                     h = value["h"].to(device)
-                t = next_token(h, int(value["pos"][0]), cache)
+                t = next_token(h, int(value["pos"][0]), cache, gen)
                 timed_send(acct, up, {"tok": torch.tensor([t])})
 
     for ch in (up, down):

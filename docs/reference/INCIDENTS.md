@@ -5,6 +5,25 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## Eight clients on one split model (Q3, 2026-10-04)
+
+Job `32870b501c82` on node-a: SmolLM2-360M-Instruct, `batch` 8 and `seq_len` 1024, layers 0-18 and 18-32 on two workers sharing one card, 160 tokens each through the `openai` package.
+- One client alone: 31.4 tokens a second.
+- Eight at once: 1,280 tokens in 5.98 s, 213.9 a second, **6.8 times** one client's; every client's first piece inside 0.52 s, one request admitted a pass.
+- Twelve on eight rows, sampling at 0.8 and 0.95: all answered in 12.1 s, the last four waiting for a row.
+- Per pass on the first stage: 16.3 ms of compute and 14.2 ms of waiting alone, 17.7 and 16.2 with eight rows. The batch is close to free, which is also why cohorts were not built.
+
+**The time account found the one thing that was not free.**
+With eight conversations sampling, the first stage's wait went from 15 ms to 52 ms a pass and each conversation from 30 tokens a second to 14.
+The last stage sorted the whole vocabulary on the CPU for every row to cut the nucleus: 4.6 ms a row.
+**Fixed** (`daemon/models/generate.py`, `sample`): sorted on the card, and only the nucleus copied out for the seeded draw. The wait is 18.8 ms with eight sampling, and twelve clients took 12.1 s where they had taken 20.1.
+
+**The planner charged a generation job `batch` whole sequences** of activations and logits, where a pass is one prompt or one token each: eight conversations at Qwen2.5-7B asked 30.8 GB of a stage.
+It now charges one sequence and `batch` key-value caches, which is what is allocated.
+
+One of two greedy answers decoded beside seven others parted from the answer it gave alone, 615 characters into 762: bfloat16 in a different batch shape, not a wrong cache (float32 on the test models is identical).
+**Not shown:** two real machines, a model at 7B, a long prompt admitted while others are talking (they wait one pass for it).
+
 ## A split model answered an OpenAI client (Q2, 2026-10-04)
 
 Job `8feb146287fc` on node-a: SmolLM2-360M-Instruct served by two workers on one card, layers 0-21 and 21-32, a coordinator from the checkout, and the `openai` Python package pointed at it with nothing changed but the base URL.

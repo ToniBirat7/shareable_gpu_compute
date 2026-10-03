@@ -1094,7 +1094,10 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         generate = json.dumps({
             "prompts": body.prompts, "max_new_tokens": body.max_new_tokens,
             "temperature": body.temperature,
-            **({"serve": True} if body.serve else {}),
+            # A served model holds `batch` conversations at once, each up to
+            # `seq_len` long: every stage sizes its key-value cache from these.
+            **({"serve": True, "slots": body.batch, "context": body.seq_len}
+               if body.serve else {}),
         })
     elif body.prompts or body.serve:
         raise HTTPException(

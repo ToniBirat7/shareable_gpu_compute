@@ -82,6 +82,9 @@ async def test_a_serving_job_needs_no_prompts_and_takes_none():
         job_id, _ = await _serve(c)
         a = (await c.get("/api/v1/workers/lab0/assignment")).json()
         assert a["generate"]["serve"] is True and a["generate"]["prompts"] == []
+        # How many conversations at once and how long each may grow: every
+        # stage sizes its cache from these, so they travel with the job.
+        assert (a["generate"]["slots"], a["generate"]["context"]) == (a["batch"], 256)
         r = await c.post("/api/v1/jobs", json={
             "model_name": MODEL, "config": json.loads((CONFIGS / "qwen3-8b.json").read_text()),
             "mode": "generate", "serve": True, "prompts": ["x"]})

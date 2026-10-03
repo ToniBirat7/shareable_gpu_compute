@@ -644,6 +644,33 @@ def test_a_generation_stage_is_sized_for_inference_not_for_training():
     assert planned < sum(s.bytes_required for g in train.groups for s in g.stages) / GB
 
 
+def test_every_conversation_a_served_model_holds_is_charged_its_cache():
+    """`batch` conversations at once is `batch` key-value caches on every stage
+    (Q3). The profile carries one conversation's; a plan that charged only that
+    would hand eight slots to a card sized for one."""
+    import json
+    from pathlib import Path
+
+    from daemon.models.profiler import profile_config
+
+    cfg = json.loads((Path(__file__).parents[1] / "fixtures/configs/qwen2.5-7b.json").read_text())
+    model = profile_config(cfg, name="Qwen2.5-7B", dtype="nf4", seq_len=512)
+    peers = _this_pool()
+
+    def planned(batch: int) -> float:
+        plan = solve(peers, fast_links(peers, 10.0), model, seq_len=512, batch=batch,
+                     mode="generate")
+        return sum(s.bytes_required for g in plan.groups for s in g.stages)
+
+    one_cache = sum(model.per_layer_kv_bytes)
+    # Eight against one: seven more caches, and seven more tokens in a step.
+    # Not seven more sequences of activations and logits: a pass is one prompt
+    # or one token each, and charging eight sequences refused this very plan.
+    more = planned(8) - planned(1)
+    assert 7 * one_cache < more < 8 * one_cache
+    assert sum(model.per_layer_kv_bytes) == one_cache, "the caller's profile is not changed"
+
+
 def test_a_loss_chunk_is_counted_where_the_plan_is_checked_too():
     """The share was weighted with the chunked logits and then checked against
     the whole vocabulary's: 14B's last stage was charged 152,064 logits per token

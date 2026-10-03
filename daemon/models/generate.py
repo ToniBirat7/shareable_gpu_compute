@@ -106,25 +106,145 @@ def stage_forward(
     return run_layers(layers, hidden, kwargs, start, end)
 
 
+class SlotCache:
+    """Keys and values for several conversations at once, at fixed addresses.
+
+    One tensor per layer, `(slots, heads, context, dim)`, allocated when the
+    layer first writes and never again. A conversation is a row; how much of
+    the row is in use is **the caller's** to say, on every pass, as the position
+    it is writing. That is what lets a length move back: nothing is erased, the
+    next pass names an earlier position and what lay beyond it is masked, then
+    overwritten.
+
+    A `DynamicCache` grows by concatenating, which for one conversation is a
+    copy per token per layer and for a batch is impossible: its rows share one
+    length. Here a step for every conversation is one indexed write and a view.
+
+    The rows a step computes are `[0, n)`, a prefix, so what attention reads is
+    a slice and not a gather; a free row inside the prefix is computed and
+    thrown away, which is the cheaper of the two.
+    """
+
+    def __init__(self, slots: int, context: int) -> None:
+        self.slots = slots
+        self.context = context
+        self.keys: dict[int, Any] = {}
+        self.values: dict[int, Any] = {}
+        self._slot: int | None = None
+        self._at: Any = None
+
+    def aim(self, slot: int | None = None, at: Any = None) -> None:
+        """Where the next pass writes: a whole prompt into `slot`, or one
+        position per row at `at`."""
+        self._slot, self._at = slot, at
+
+    def update(
+        self, key_states: Any, value_states: Any, layer_idx: int, cache_kwargs: Any = None,
+    ) -> tuple[Any, Any]:
+        """What a transformers attention layer calls with its new keys and values."""
+        keys = self.keys.get(layer_idx)
+        if keys is None:
+            _, heads, _, dim = key_states.shape
+            shape = (self.slots, heads, self.context, dim)
+            keys = self.keys[layer_idx] = key_states.new_zeros(shape)
+            self.values[layer_idx] = value_states.new_zeros(shape)
+        values = self.values[layer_idx]
+        if self._slot is not None:
+            b, q = self._slot, key_states.shape[2]
+            keys[b, :, :q] = key_states[0]
+            values[b, :, :q] = value_states[0]
+            return keys[b:b + 1, :, :q], values[b:b + 1, :, :q]
+        import torch
+
+        n = key_states.shape[0]
+        rows = torch.arange(n, device=key_states.device)
+        keys[rows, :, self._at] = key_states[:, :, 0]
+        values[rows, :, self._at] = value_states[:, :, 0]
+        width = int(self._at.max()) + 1
+        return keys[:n, :, :width], values[:n, :, :width]
+
+
+def slots_forward(
+    model: Any, layers: Any, start: int, end: int, hidden: Any, cache: SlotCache,
+    slot: int | None = None, at: Any = None,
+) -> Any:
+    """Run `[start, end)` for many conversations, each at its own length.
+
+    Two shapes of pass. A prefill is one conversation's whole prompt,
+    `(1, q, hidden)`, written into `slot` from position 0. A step is one token
+    for each of the rows `[0, n)`, `(n, 1, hidden)`, where `at[i]` is the
+    position row `i` is writing: it attends to its own `[0, at[i]]` and to
+    nothing after, which is the mask a single conversation never needed and a
+    batch of unequal lengths does.
+    """
+    import torch
+
+    inner = find_base_model(model)
+    if (slot is None) == (at is None):
+        raise GenerateError("a pass is either one slot's prefill or a step at given positions")
+    mask: Any = None
+    if slot is not None:
+        q = hidden.shape[1]
+        if q > cache.context:
+            raise GenerateError(f"a prompt of {q} tokens does not fit a context of {cache.context}")
+        cache_position = torch.arange(q, device=hidden.device)
+        position_ids = cache_position.unsqueeze(0)
+        if q > 1:
+            mask, _ = _causal_mask(inner, hidden, cache_position, position_ids)
+    else:
+        if hidden.shape[1] != 1:
+            raise GenerateError("a step is one token for each conversation")
+        if int(at.max()) >= cache.context:
+            raise GenerateError(f"a conversation ran past its context of {cache.context}")
+        position_ids = at.unsqueeze(1)
+        cache_position = at[:1]
+        width = int(at.max()) + 1
+        beyond = torch.arange(width, device=hidden.device)[None, :] > at[:, None]
+        mask = torch.zeros((at.shape[0], 1, 1, width), dtype=hidden.dtype, device=hidden.device)
+        mask = mask.masked_fill(beyond[:, None, None, :], torch.finfo(hidden.dtype).min)
+    pos_emb: Any = None
+    if hasattr(inner, "rotary_emb"):
+        pos_emb, _ = _rotary(inner, hidden, position_ids)
+    cache.aim(slot=slot, at=at)
+    kwargs = {
+        "attention_mask": mask,
+        "position_ids": position_ids,
+        "position_embeddings": pos_emb,
+        "cache_position": cache_position,
+        "past_key_value": cache,
+        "past_key_values": cache,
+        "use_cache": True,
+    }
+    return run_layers(layers, hidden, kwargs, start, end)
+
+
 def sample(
     logits: Any, temperature: float, generator: Any = None, top_p: float = 1.0,
 ) -> int:
     """The next token from the last position's logits. Greedy at temperature 0."""
     import torch
 
-    # On the CPU, so a seeded CPU generator draws the same token whatever card
-    # the head is on; the copy is one vocabulary row per token.
-    last = logits[0, -1].float().cpu()
+    last = logits[0, -1].float()
     if temperature <= 0:
-        return int(torch.argmax(last))
+        # On the CPU, so a tie is broken the same way whatever card the head
+        # is on; the copy is one vocabulary row.
+        return int(torch.argmax(last.cpu()))
     probs = torch.softmax(last / temperature, dim=-1)
-    if top_p < 1.0:
-        # The nucleus: the smallest set of tokens whose mass reaches `top_p`.
-        # The token that crosses the line is kept, so the set is never empty.
-        ordered, order = torch.sort(probs, descending=True)
-        keep = torch.cumsum(ordered, dim=-1) - ordered < top_p
-        probs = torch.zeros_like(probs).scatter_(0, order[keep], ordered[keep])
-    return int(torch.multinomial(probs, 1, generator=generator))
+    if top_p >= 1.0:
+        return int(torch.multinomial(probs.cpu(), 1, generator=generator))
+    # The nucleus: the smallest set of tokens whose mass reaches `top_p`. The
+    # token that crosses the line is kept, so the set is never empty.
+    #
+    # Sorted where the logits are, and only the nucleus brought to the CPU for
+    # the draw, which is what a seeded CPU generator needs to give the same
+    # token on any card. Sorting the whole vocabulary on the CPU was 4.6 ms a
+    # row: with eight conversations sampling it tripled the last stage's pass
+    # and took a batch from 30 tokens a second each to 14 (the time account
+    # showed it as the first stage's wait, 15 ms against 52).
+    ordered, order = torch.sort(probs, descending=True)
+    keep = torch.cumsum(ordered, dim=-1) - ordered < top_p
+    ordered, order = ordered[keep].cpu(), order[keep].cpu()
+    return int(order[torch.multinomial(ordered, 1, generator=generator)])
 
 
 def chat_prompt(tok: Any, messages: list[dict[str, str]]) -> tuple[str, bool]:
