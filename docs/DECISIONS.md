@@ -80,6 +80,21 @@ Gloo is the only backend available on this kind of network and it is slow, and i
 
 More fundamentally, this is the **rCUDA rule**: distribute at the neural-network computation-graph level, never below it. `torch.distributed` collectives assume a homogeneous, reliable, low-latency fabric. We have none of those. We move one activation tensor per stage boundary and do milliseconds of compute between transfers.
 
+### Checked 2026-10-03: tensor parallelism between machines stays refused, on a cable too
+
+Tensor parallelism slices every weight matrix across the cards and sums the parts twice per layer, so a token decoded through `L` layers on two machines makes `2L` round trips where a pipeline makes one.
+For Qwen2.5-7B (28 layers) that is 56 round trips: 315 ms a token on the Wi-Fi measured here (5.62 ms a hop), against the 23 ms a token the pipeline ran at over the same Wi-Fi, and 20 ms on the cable (0.36 ms a hop), against about 0.6 ms of compute per layer that it could at best halve.
+A training step moves `4L` whole hidden states where a pipeline moves two per boundary: sixty-four times the bytes at 32 layers.
+Others measured the same on home hardware: prima.cpp timed a tensor-parallel system at 459 ms a token on an 8B over Wi-Fi, against 15 ms for the same model kept on one device.
+The rule is one layer's compute against one round trip, and a GPU makes a layer take under a millisecond, so no link this pool will have qualifies.
+
+**A machine with several cards** is the one place tensor parallelism is used elsewhere, and it is still not the first thing to build here.
+Today the worker registers and uses the first card only.
+The order is: one worker per card, then layers placed across the cards in one process, and tensor parallelism only for two matching cards serving a bf16 model whose time account (D38) shows a stage bound by arithmetic.
+The first two work with 4-bit weights; the third does not.
+
+Full analysis, sources, and an outside report checked claim by claim: `research/TENSOR_VS_PIPELINE.md`.
+
 ---
 
 ## D6. Topology: hybrid groups, never one deep pipeline

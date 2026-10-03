@@ -15,6 +15,7 @@ A step is done when its *done when* is true on a machine, not when its code is m
 Sprints A to M (first part) are built; the two-machine dry run passed its first evening (job `e7ee6b883b2e`, 2026-10-02).
 `master` is ahead of the last release (0.10.1) by Sprints L, M part one, `dscp storage`, the shared corpus and the streamed uploads.
 node-c is reachable only from the office network (`192.168.10.0/24`); from anywhere else the work is what node-a can do alone.
+The cut between machines was checked again on 2026-10-03 ([`research/TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md)): layers, never matrices, on a cable as well as on Wi-Fi; it added Q6, a note on Q3 and one row to what waits for hardware, and reversed nothing.
 
 ### Step 0: prove what is built but only unit-tested
 
@@ -47,11 +48,16 @@ Sprint N is accepted by section 6's test: a wiped machine trains on a dataset no
 |---|---|---|---|
 | Q1 | The time account: compute, codec, wire and wait, per step and per decoded token (D38) | nothing to build, a GPU to read | every job's report carries the four numbers and they sum to the wall clock within 2% |
 | Q2 | `/v1/chat/completions` and `/v1/models` on the coordinator, streamed | a GPU | an unmodified OpenAI client streams an answer from a split model |
-| Q3 | Batched decoding with a static key-value cache per stage | a GPU | eight clients are answered from one placement, and tokens per second for all eight is over three times one client's |
+| Q3 | Batched decoding with a static key-value cache per stage; the cache keeps a length per conversation that can move back, and the batch can be split into one cohort per stage | a GPU | eight clients are answered from one placement, and tokens per second for all eight is over three times one client's |
 | Q4 | A key per person, a fair queue, quotas | nothing | no client is starved under a ninth; a revoked key is refused at once |
 | Q5 | Adapters attached at request time; the chat page | a GPU, a screen | an adapter the pool trained answers through the same endpoint |
+| Q6 | Speculative decoding with a draft from the target's own family, on the machine that drives decoding; only if Q1 after Q3 shows one conversation's token still bound by per-pass cost | a GPU | the same tokens as greedy decoding without it, and one client's tokens per second over 1.5 times; switched off by itself when the batch is large enough that it slows the others |
 
 Only after Q1 has numbers from Q3 is any kernel considered (D38): a part over 5% of a token, written for NVRTC inside the trainer, with the PyTorch path kept beside it.
+
+Why Q3 and Q6 and not tensor parallelism: a stage that waits while a token is on another stage is filled with other people's tokens (Q3), then with a draft's guesses (Q6), and neither adds a round trip.
+Slicing matrices across machines adds 56 round trips a token at 7B (`research/TENSOR_VS_PIPELINE.md`).
+The cohorts in Q3 are split only when Q1 shows a pass's compute growing with the batch; before that they return nothing.
 
 ### Step 3 onwards
 
@@ -80,6 +86,7 @@ Only after Q1 has numbers from Q3 is any kernel considered (D38): a part over 5%
 | A switch and three machines | `sync_path: auto` across real ports (O11 step 3) |
 | A second laptop and a cable | O11 levels 2 and 3 ([`reference/CABLE_TEST.md`](reference/CABLE_TEST.md)) |
 | About 23 GB on node-c, and asking first | a 14B split; nothing above 14B has run, so every figure for 30B and beyond is arithmetic |
+| A machine with two cards | O15: a card selector for the probe, the guard and the trainer, then one worker per card, then layers across the cards; tensor parallelism only if Q1's account on that machine asks for it |
 | A Windows and a macOS machine | Sprint R |
 
 ## One paragraph

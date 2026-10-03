@@ -19,6 +19,7 @@ what it rejected and why.
 | Know if this is even possible | [`research/FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) |
 | Know what size model this pool can actually train | [`research/SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) |
 | Know what a cable would change | [`research/WIRED_LINKS.md`](research/WIRED_LINKS.md) |
+| Know why the split is by layers and not inside them | [`research/TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md) |
 | Connect machines with a cable, or see how wire + Wi-Fi works | [`design/HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) |
 | See why a switch needs a peer outer sync, and how it works | [`design/PEER_SYNC.md`](design/PEER_SYNC.md) |
 | Test a cable between two laptops, and measure it against Wi-Fi | [`reference/CABLE_TEST.md`](reference/CABLE_TEST.md) |
@@ -127,6 +128,7 @@ revision.** That is the point of running them before building.
 | [`SCALE_DIRECTION.md`](research/SCALE_DIRECTION.md) | Why D21 sizes the two workloads where it does: the memory, compute, churn and data-plane arithmetic behind pre-training at 1-2B and LoRA at 7-40B |
 | [`EXTERNAL_REVIEW_2026-09-07.md`](research/EXTERNAL_REVIEW_2026-09-07.md) | An outside architecture review of the same churn requirement, adjudicated claim by claim against our own measurements |
 | [`EXTERNAL_REVIEW_2026-10-02.md`](research/EXTERNAL_REVIEW_2026-10-02.md) | Two outside blueprints (the intranet swarm, the native CUDA stack) checked claim by claim: what was already decided, what is adopted, which figures were never measured, and why D38 puts a kernel inside the trainer |
+| [`TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md) | Why the model is cut at layer boundaries and never inside a matrix: this pool's round trips against the all-reduces of tensor parallelism, what others measured on home hardware, what a machine with several cards should run, and where speculative decoding and interleaved schedules stand |
 | [`WIRED_LINKS.md`](research/WIRED_LINKS.md) | What connecting machines by cable changes and what it does not: node-a's actual ports, the compute-to-network ratio per workload, why the outer step barely moves, and the wired-island architecture |
 | [`RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) | Which research questions are locked and what would unlock them, which are open and what experiment settles each |
 

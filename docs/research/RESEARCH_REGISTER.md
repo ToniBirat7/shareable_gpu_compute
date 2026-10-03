@@ -30,6 +30,7 @@ would unlock it**, which a decision record deliberately does not.
 | L10 | One orchestrator or several? | One, with SQLite. Answered 2026-09-07 | see O8 |
 | L11 | Accounts, or devices? | Devices only for now, no accounts and no SSO | two students share a laptop, or the department asks for per-person reporting |
 | L12 | What happens to a very late update? | Merge inside a staleness bound, re-seed beyond it. Answered 2026-09-07 | see O3, which is the bound itself |
+| L13 | Where is the model cut between machines? | At layer boundaries, never inside a matrix. D5 and D19; checked 2026-10-03 in `TENSOR_VS_PIPELINE.md`: 56 round trips a token against one at 7B, 315 ms against 23 ms on the Wi-Fi measured here, and a loss on the cable too | a link whose round trip is far below one layer's compute, which a GPU puts under a millisecond |
 
 ---
 
@@ -506,6 +507,24 @@ Not measured: LoRA, where the frozen base's activations and the gradients reachi
   - `int8`: 21.45 s wall (0.7150 s/step), 302.8 MB moved.
   - Step time fell by **38.6%** (1.63x speedup), beating the one-third requirement; bytes moved fell by 47%.
 Both conditions met: `boundary_codec: "int8"` becomes the default.
+
+### O15. What should a machine with several cards run?
+
+Opened 2026-10-03 by `TENSOR_VS_PIPELINE.md`.
+
+**Blocks:** nothing in the pilot, whose machines have one card each. It blocks using a lab workstation with two.
+
+**What we know.** `probe_host` reads the first line of `nvidia-smi` and the trainer opens card 0, so a second card is not registered and not used.
+Three ways to use it, cheapest first: one worker per card (each card a group, or two stages over loopback), layers placed across the cards in one process (one stage with their memory added), and tensor parallelism.
+The first two work at nf4.
+The third needs matching cards, bf16 weights, one process per card and a stage bound by arithmetic, and on consumer cards its sums go through host memory (no NVLink since the RTX 3090, no peer-to-peer on the RTX 4090); on four PCIe-only L40 cards communication was measured at up to 65% of inference latency.
+
+**The experiment.** On a machine with two cards: (1) two workers, one per card, as two groups of one job, against one worker on one card; (2) one worker holding a model neither card can, layers across both; (3) only if Q1's account on that machine shows compute growing with the batch, the same model at bf16 with tensor parallelism of 2.
+Record tokens per second, step time and the account's four numbers for each.
+
+**It is answered when** (1) and (2) have run, which settles what the worker should do with a second card by default, and (3) has either beaten (2) by more than D38's 5% of a token or been shown not to.
+
+**Needs first:** a card selector that the probe, the guard and the trainer all honour, since `nvidia-smi` does not read `CUDA_VISIBLE_DEVICES`.
 
 ---
 

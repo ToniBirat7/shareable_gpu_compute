@@ -229,6 +229,17 @@ With it came the other tool's report of job `e7ee6b883b2e`, and that report agre
 Two things in it are that tool's own and were not re-run here: a rate of 3.61 for node-c's group, and a count of 2,283 torch tests.
 Its list of what is ready names the same next steps as `RESUME.md`'s plan, and offers to cut 0.11.0 on a phrase; a release still waits for the owner's own words.
 
+### A fourth text, 2026-10-03: tensor parallelism against pipeline parallelism
+
+A report on Zach Mueller's note of that name, with a proposal to add tensor parallelism inside a machine, interleaved 1F1B and speculative decoding.
+It has its own document, [`TENSOR_VS_PIPELINE.md`](TENSOR_VS_PIPELINE.md), because the question deserved research and not only a check.
+In short: its conclusion about machines is this project's own (D5, D19) and is now supported by other people's measurements; its cable figure is three times too low (0.11 ms is a 64-byte round trip); its training bytes mix two shapes; interleaving does add traffic, by its own source; its draft model has the wrong vocabulary; and D38 is not a criterion for tensor parallelism.
+Adopted from it: speculative decoding as Q6, gated by Q1.
+
+With it came word that the third document had been revised again.
+The lines named were read: Sprint U now says a majority of the last known roster, the hop is 0.36 ms plus bytes over 58 MB/s, models are whole safetensors files under `models/<basename>/`, and the ports are the three in use.
+Those rows of the table above are closed; the rest of that file was not read again.
+
 ---
 
 ## What changes
@@ -238,3 +249,4 @@ Its list of what is ready names the same next steps as `RESUME.md`'s plan, and o
 3. **Built today**: built corpora are shared through the coordinator, streamed both ways, resumed by range, verified before a trainer sees them.
 4. **Sprint Q gains a first step**: the time account for a decoded token, per stage, before and after batching, so that the next optimisation is chosen by it.
 5. **Nothing in D30, D36 or D37 is reversed.**
+6. **2026-10-03**: D5 gains a note on tensor parallelism, the plan gains Q6 and O15, from the fourth text (`TENSOR_VS_PIPELINE.md`).

@@ -244,6 +244,13 @@ The endpoint is to serve a department the way a hosted model does: several peopl
   So Wi-Fi answers chat-length prompts well and long documents slowly, and a switch is what makes a pool feel like a service when many people paste long prompts.
 - **What was measured here**: Qwen2.5-7B at nf4 split node-c 0-23 / node-a 23-28 over Wi-Fi, greedy, 42-44 tokens/s (2026-09-29); Qwen3-4B at bf16, which node-a cannot hold alone, 35-36 tokens/s.
   For scale, published figures for llama.cpp's RPC backend on a 70B at Q4 across two nodes are 2.8 tokens/s on gigabit and 6.1 on 2.5 GbE, and exo lost 90% of single-GPU throughput on two nodes; the pipeline split is the cheap kind of distribution, and a layer boundary is the only thing it sends.
+- **No stage waits, and nothing is sliced to get that** (`research/TENSOR_VS_PIPELINE.md`, 2026-10-03).
+  One conversation through `P` stages leaves each stage idle `(P-1)/P` of the time; the batch fills that with other conversations, and when a pass's compute starts to grow with the batch, the conversations are split into one cohort per stage so every stage always has one.
+  Tensor parallelism reaches the same end by summing partial results twice per layer, 56 round trips a token at 7B against one, and is refused between machines (D5).
+- **A draft model, after batching** (Q6).
+  A small model of the target's own family proposes several tokens and the pipeline checks them in one pass, which costs one round trip per boundary however many it carries; under greedy decoding the answer is the same, token for token.
+  It needs the key-value cache to give back a rejected suffix, so the static cache keeps a length per conversation that can move back.
+  It spends the same spare capacity batching does, so it is for one person asking, and it turns itself off when the batch is large.
 - **Fairness and limits are the coordinator's**: a key per person (minted by the owner, revocable, never the operator token), a queue with a cap on conversations in flight and on tokens per request, round-robin between people rather than first come, and usage recorded per key.
 - **It listens where the owner says**: the premise's network by default, never a public address by itself (`SECURITY.md`), and behind 4.15's encryption before it is offered to anybody the owner would not show a prompt to.
 - **Bigger than Wi-Fi allows, on a switch.**
@@ -481,7 +488,7 @@ Ordered so that every step removes a manual action from a real person, and so th
 | **N. Provisioning by itself** | standalone CPython, provision on first need with progress, `datasets` in the runtime, wheels through the mirror, resume; the folder tree, its chooser and `dscp storage` (4.13); a dataset chosen on the page and served as leased spans | G3 | a machine with no Python trains its first job with no command run between install and step 1, on a dataset nobody copied by hand |
 | **O. Problems and repair** | the catalogue, reachability self-test, firewall profiles, `doctor --fix`, problems in `status.json`, the app and the web | G4, G6, G12 | each row of section 5's table is produced on purpose and shows the same sentence on all three surfaces |
 | **P. One version, live pages** | the pool's version in registration and self-alignment; pages and app on `/events`; resumption stated | G8, G10 | a worker one version behind joins and is on the pool's version before its first assignment; a lid closing shows on another machine's screen within two seconds |
-| **Q. Inference** | the OpenAI-compatible endpoint, warm placements, adapters attached, the chat page; the time account per decoded token (4.16), batched decoding, a key per person, a fair queue (4.9) | G7 | an unmodified OpenAI client streams an answer from a model split across two machines, and from an adapter the pool trained; eight clients at once are answered from one placement, none starved |
+| **Q. Inference** | the OpenAI-compatible endpoint, warm placements, adapters attached, the chat page; the time account per decoded token (4.16), batched decoding, a key per person, a fair queue, and a draft model if the account asks for one (4.9) | G7 | an unmodified OpenAI client streams an answer from a model split across two machines, and from an adapter the pool trained; eight clients at once are answered from one placement, none starved |
 | **R. Windows and macOS** | O13: the Windows worker and installer, the macOS coordinator and client | G9 | section 1's test passes with a Windows laptop as person two |
 | **T. Sealed** | pinned TLS on the control plane, an encrypted data plane, the route-ownership test, dependency audits, fuzzing, refusing a device, quotas (4.15) | `SECURITY.md`'s *What is not* | a capture of a job and a prompt on the wire shows no activation, weight or text; every route's credential is asserted |
 | **U. Succession** | the replica on every standby, the certificates, the election, takeover with a person's say on two machines (4.12) | the coordinator as a single point of failure | the coordinator's process is killed in the middle of an interval and the job finishes on the elected machine with no restart and no person |
@@ -512,6 +519,7 @@ They test whether the system holds for a week, which is a different question fro
 | More than one coordinator *at a time* | D26; since D37 the others hold a replica and one can be elected (4.12), but two never write |
 | Automatic NVIDIA driver installation | changing a kernel module on someone's laptop is theirs to do; the plan names the version needed and stops |
 | A cloud-hosted coordinator service | the point is that the institution, or the flat, owns its pool |
+| Tensor parallelism between machines, and interleaved pipeline schedules | both multiply the crossings, which are what the pool is short of; a machine with several cards is O15, and starts with one worker per card (`research/TENSOR_VS_PIPELINE.md`) |
 | Reputation, payment, or anything adversarial | the trust model is people who can find each other in a corridor (REQUIREMENTS §2) |
 
 ## 9. The decisions this needed

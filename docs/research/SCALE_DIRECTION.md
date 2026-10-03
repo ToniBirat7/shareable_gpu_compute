@@ -541,3 +541,7 @@ treating it as a solved technique to adopt.
 step at 30B means 4:1 communication-to-compute at 500 Mbit/s and 21:1 at 100. Pipeline parallelism
 at layer boundaries, with **fat stages (>=15 layers)** and **M >= 4P microbatches**, puts
 communication at **3.2% of step time** **[A]**. D19 is right; do not revisit it.
+
+Checked again on 2026-10-03 against this pool's measured round trips and against other people's
+measurements on home hardware: [`TENSOR_VS_PIPELINE.md`](TENSOR_VS_PIPELINE.md). The conclusion
+stands, on a cable as well as on Wi-Fi.
