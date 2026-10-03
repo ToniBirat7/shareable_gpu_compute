@@ -96,6 +96,9 @@ pub struct Status {
     /// The last thing that went wrong that the owner could act on, such as a
     /// pairing request the orchestrator refused. Empty when there is none.
     pub problem: String,
+    /// What `dscp storage` prints, for the app's card: the same report, taken
+    /// every few minutes. None until the first one.
+    pub storage: Option<crate::storage::Report>,
 }
 
 impl Status {
@@ -124,6 +127,7 @@ impl Status {
             interfaces: Vec::new(),
             pairing: None,
             problem: String::new(),
+            storage: None,
         }
     }
 

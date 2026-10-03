@@ -38,6 +38,8 @@ export interface LocalStatus {
   interfaces: { addr: string; kind: string; iface: string; mbps: number }[];
   pairing: { code: string; expires_at: number } | null;
   problem: string;
+  /** What `dscp storage` prints, measured every few minutes; null before the first. */
+  storage?: import("@dash/components/storage").StorageReport | null;
   /** Written recently by a live agent. A stale file is a dead agent's last word. */
   fresh: boolean;
   /** This app started the agent, so quitting it stops sharing. */

@@ -245,6 +245,10 @@ class HeartbeatBody(BaseModel):
     # never branched on, and a worker one release ahead must be able to name a
     # guard this orchestrator has not heard of rather than be rejected for it.
     yield_reason: str = Field(default="", max_length=120)
+    # What `dscp storage` prints on that machine: free space and each folder's
+    # size. Displayed, never branched on; `WorkerRegistry.set_storage` keeps
+    # only the fields it knows.
+    storage: dict[str, Any] | None = None
 
 
 class LinkBody(BaseModel):
@@ -535,6 +539,8 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
         if body.yielded is not None:
             _registry.set_yielded(body.node_id, body.yielded, body.yield_reason)
         _registry.heartbeat(body.node_id, vram_free_gb=body.vram_free_gb)
+        if body.storage is not None:
+            _registry.set_storage(body.node_id, body.storage)
     except KeyError as exc:
         # 409, not 404: the worker exists, it just has not told us what it is.
         # The correct response is to register, which a 404 would not suggest.
@@ -690,6 +696,9 @@ def list_workers() -> dict[str, Any]:
                 "vram_total_gb": v.report.vram_total_gb,
                 "gpu_name": v.report.gpu_name,
                 "compute_capability": v.report.compute_capability,
+                # Its disk, as `dscp storage` shows it there; null until the
+                # machine has measured.
+                "storage": _registry.storage_of(v.report.node_id),
                 # Where peers dial, which is not where the HTTP request came
                 # from. Shown because an unreachable address is the failure that
                 # looks most like a network fault and is not one.

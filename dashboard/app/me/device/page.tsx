@@ -14,8 +14,9 @@ import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 
 import { Timeline, deviceState } from "@/components/devices";
+import { StorageCard } from "@/components/storage";
 import { Card, Chip, Empty, Page, Row } from "@/components/ui";
-import type { Device, DeviceSessions } from "@/lib/orchestrator";
+import type { Device, DeviceSessions, Fleet } from "@/lib/orchestrator";
 import { duration, fetcher, shortGpu, V1 } from "@/lib/orchestrator";
 
 function DeviceDetail() {
@@ -26,6 +27,9 @@ function DeviceDetail() {
   const { data: history } = useSWR<DeviceSessions>(
     id ? `${V1}/devices/${id}/sessions` : null, fetcher, { refreshInterval: 30_000 },
   );
+  // Its folders, from the fleet's view of the node: what the machine itself
+  // measured and sent with a heartbeat. Absent while it is not attached.
+  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 30_000 });
   const now = Date.now() / 1000;
 
   if (error) {
@@ -44,6 +48,9 @@ function DeviceDetail() {
   if (!device) return null;
 
   const st = deviceState(device, now);
+  // Undefined when the machine is not attached: there is no card then, rather
+  // than one saying nothing was measured about a machine nobody can ask.
+  const storage = fleet?.workers.find((w) => w.node_id === device.node_id)?.storage;
   const sessions = history?.sessions ?? [];
 
   return (
@@ -78,6 +85,12 @@ function DeviceDetail() {
           )}
         </Card>
       </div>
+
+      {storage !== undefined && (
+        <div className="mt-5">
+          <StorageCard storage={storage} delay={120} />
+        </div>
+      )}
 
       <div className="mt-5">
         <Card

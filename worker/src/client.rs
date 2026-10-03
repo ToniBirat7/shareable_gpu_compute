@@ -160,6 +160,10 @@ struct HeartbeatBody<'a> {
     /// overheating, and those are the same `yielded: true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     yield_reason: Option<&'a str>,
+    /// Folder sizes and free space (`dscp storage`), so the page shows what the
+    /// command does. Omitted until measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage: Option<serde_json::Value>,
 }
 
 /// What the orchestrator says back when a stage reports progress.
@@ -596,6 +600,17 @@ pub struct Challenge {
 /// credential held per instance would be minted once and then unavailable to
 /// every other one.
 static TOKEN: RwLock<String> = RwLock::new(String::new());
+
+/// This machine's storage, as last measured, for the next heartbeat to carry.
+/// Process-wide for the reason the token is: several `Client`s heartbeat.
+static STORAGE: RwLock<Option<serde_json::Value>> = RwLock::new(None);
+
+/// Set what the heartbeats tell the coordinator about this machine's disk.
+pub fn set_storage(report: serde_json::Value) {
+    if let Ok(mut slot) = STORAGE.write() {
+        *slot = Some(report);
+    }
+}
 
 /// What the last registration advertised. The heartbeat compares the machine's
 /// interfaces against it and registers again when they differ, so a cable
@@ -1090,6 +1105,7 @@ impl Client {
             yield_reason: verdict
                 .filter(|v| v.yielded && !v.reason.is_empty())
                 .map(|v| v.reason.as_str()),
+            storage: STORAGE.read().ok().and_then(|s| s.clone()),
         };
         let resp = self.authed(self.http.post(self.url("/workers/heartbeat")))
             .json(&body)

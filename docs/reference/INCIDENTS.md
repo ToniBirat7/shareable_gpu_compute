@@ -5,6 +5,14 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## One storage report, three places to read it (N7, 2026-10-04)
+
+A worker with its own home on node-a, a coordinator from the checkout, the web page and the app's page in headless Chromium.
+`dscp storage`, `status.json` and `GET /api/v1/workers` gave the same bytes for every folder (models 272,437,483), and the card on both pages printed what the command prints: 272 MB, 17.2 GB free.
+The page's copy has no root: a path can carry a person's name, and the page is read by more people than the machine's owner. The app's has it, from the status file on its own disk.
+The coordinator keeps only the fields it knows from what a worker sends, as the types they should be, and at most 32 folders, since it ends up displayed.
+The app was checked through its development bridge in a browser, not in the packaged window.
+
 ## A draft model would not pay on this card (Q6, 2026-10-04)
 
 Measured before building it, one conversation with a cache, bfloat16 on node-a's RTX 3060:

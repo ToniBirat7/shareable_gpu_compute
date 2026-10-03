@@ -93,6 +93,8 @@ export interface Worker {
   tier: number;
   vram_free_gb: number;
   vram_total_gb: number;
+  /** Its disk as `dscp storage` shows it there; null until it has measured. */
+  storage?: import("@/components/storage").StorageReport | null;
   gpu_name: string;
   compute_capability: string;
   host: string;

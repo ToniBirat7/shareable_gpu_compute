@@ -669,6 +669,28 @@ fn models_dir() -> PathBuf {
 /// `doctor` checks the same number, so the two cannot disagree about a machine.
 const PROVISION_MIN_GB: f64 = 12.0;
 
+/// How often an agent measures its own folders. Walking them is a second or
+/// two of disk on a machine with a runtime installed; what they hold changes
+/// when a model or a dataset arrives, which is minutes apart at most.
+const STORAGE_EVERY: Duration = Duration::from_secs(300);
+
+/// Keep `status.json` and the heartbeat carrying what `dscp storage` prints.
+///
+/// One measurement, three readers: the command, the app's card (through the
+/// status file) and the page (through the coordinator). On a thread of its
+/// own, so a slow disk delays a number and never a heartbeat.
+fn watch_storage() {
+    thread::spawn(|| loop {
+        let home = home();
+        let report = storage::report(
+            &home, disk_free_gb(&home).map(|(free, _)| (free * 1e9) as u64),
+        );
+        client::set_storage(report.for_the_pool());
+        status::update(|s| s.storage = Some(report));
+        thread::sleep(STORAGE_EVERY);
+    });
+}
+
 fn disk_free_gb(path: &std::path::Path) -> Option<(f64, f64)> {
     let out = Command::new("df").args(["-kP"]).arg(path).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1421,6 +1443,7 @@ fn agent() -> Result<(), String> {
     // The owner's pause is one more guard signal (D31), so it stops a trainer,
     // tells the orchestrator and shows on the dashboard exactly as a battery
     // yield does.
+    watch_storage();
     let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
     let _beat = c.spawn_heartbeat(Arc::clone(&guards));
     println!("  heartbeating every {}s", client::HEARTBEAT_INTERVAL.as_secs());

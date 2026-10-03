@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, replace
+from typing import Any
 
 from daemon.net.endpoints import Endpoint
 from daemon.scheduler.failure import NodeHealth, PhiDetector
@@ -148,6 +149,8 @@ class WorkerRegistry:
     def __init__(self, detector: PhiDetector | None = None):
         self.detector = detector or PhiDetector()
         self._workers: dict[str, WorkerReport] = {}
+        # What each machine last said its disk holds (`dscp storage`), for the page.
+        self._storage: dict[str, dict[str, Any]] = {}
         self._links: dict[tuple[str, str], float] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
@@ -204,6 +207,42 @@ class WorkerRegistry:
         log.debug("worker heartbeat", node_id=node_id, vram_free_gb=vram_free_gb)
 
     @guarded
+    def set_storage(self, node_id: str, storage: dict[str, Any]) -> None:
+        """What a worker says its disk holds. Kept as said, minus what is not a number.
+
+        The body is whatever a worker sent, and it ends up on a page: only the
+        fields this knows are kept, as the types they should be, and a list
+        that is not the folder tree is cut to the length of one.
+        """
+        if node_id not in self._workers:
+            raise KeyError(f"{node_id} has not registered")
+
+        def count(value: Any) -> int | None:
+            return int(value) if isinstance(value, int | float) and value >= 0 else None
+
+        folders = storage.get("folders")
+        self._storage[node_id] = {
+            "free_bytes": count(storage.get("free_bytes")),
+            "total_bytes": count(storage.get("total_bytes")) or 0,
+            "removable": storage["removable"] if isinstance(
+                storage.get("removable"), bool) else None,
+            "folders": [
+                {
+                    "name": str(f.get("name", ""))[:40],
+                    "what": str(f.get("what", ""))[:120],
+                    "kind": str(f["kind"])[:16] if f.get("kind") else None,
+                    "bytes": count(f.get("bytes")) or 0,
+                }
+                for f in (folders if isinstance(folders, list) else [])[:32]
+                if isinstance(f, dict)
+            ],
+        }
+
+    @guarded
+    def storage_of(self, node_id: str) -> dict[str, Any] | None:
+        return self._storage.get(node_id)
+
+    @guarded
     def set_yielded(self, node_id: str, yielded: bool = True, reason: str = "") -> None:
         """One of D18's guards fired, or released. Not a failure."""
         if node_id not in self._workers:
@@ -220,6 +259,7 @@ class WorkerRegistry:
         operator's delete); `said_goodbye=False` is a machine that simply went
         quiet, which the outer step's shields still protect."""
         gone = self._workers.pop(node_id, None)
+        self._storage.pop(node_id, None)
         if said_goodbye:
             self._left.add(node_id)
         self.detector.forget(node_id)

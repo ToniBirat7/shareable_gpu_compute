@@ -96,7 +96,7 @@ fn size(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Row {
     pub name: String,
     pub what: String,
@@ -104,7 +104,7 @@ pub struct Row {
     pub bytes: u64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub root: PathBuf,
     pub free_bytes: Option<u64>,
@@ -112,6 +112,20 @@ pub struct Report {
     pub removable: Option<bool>,
     pub folders: Vec<Row>,
     pub total_bytes: u64,
+}
+
+impl Report {
+    /// What the coordinator is told, for the page: the same numbers, without
+    /// the root. A path can carry a person's name, and the page is read by
+    /// more people than this machine's owner.
+    pub fn for_the_pool(&self) -> serde_json::Value {
+        serde_json::json!({
+            "free_bytes": self.free_bytes,
+            "removable": self.removable,
+            "total_bytes": self.total_bytes,
+            "folders": self.folders,
+        })
+    }
 }
 
 /// The tree's folders, then whatever else is in the root under one row, so the
@@ -438,6 +452,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn what_the_pool_is_told_has_the_numbers_and_not_the_path() {
+        let home = scratch("pool");
+        ensure(&home).unwrap();
+        std::fs::write(home.join("models").join("w.bin"), vec![0u8; 4096]).unwrap();
+        let report = report(&home, Some(7_000));
+        let told = report.for_the_pool();
+        // The app reads the root from the status file on its own machine.
+        assert_eq!(serde_json::to_value(&report).unwrap()["root"], home.to_str().unwrap());
+        // The coordinator, and whoever opens its page, does not.
+        assert!(told.get("root").is_none());
+        assert!(!told.to_string().contains(home.to_str().unwrap()));
+        assert_eq!(told["free_bytes"], 7_000);
+        assert_eq!(told["total_bytes"], report.total_bytes);
+        let models = told["folders"].as_array().unwrap().iter()
+            .find(|f| f["name"] == "models").unwrap();
+        assert_eq!((models["bytes"].as_u64(), models["kind"].as_str()), (Some(4096), Some("cache")));
     }
 
     #[test]

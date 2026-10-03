@@ -79,6 +79,14 @@ and 6971 MiB on the other within 25 seconds, both agents returned to polling, an
 at 0.29952 and 0.16929.
 
 
+## A machine's storage, where the page reads it (N7)
+
+    POST /api/v1/workers/heartbeat   {"node_id", ..., "storage": {"free_bytes", "total_bytes", "removable", "folders": [{"name", "what", "kind", "bytes"}]}}
+    GET  /api/v1/workers             workers[i].storage   the same, or null until that machine has measured
+
+What `dscp storage` prints on the machine, measured by its agent every five minutes: the command, the app (from `status.json`, with the root) and the page (from here, without it) show one report.
+Only these fields are kept, and at most 32 folders.
+
 ## Health, metrics and the audit trail
 
 The inference-era `/health` above answers 200 whatever is happening behind it.

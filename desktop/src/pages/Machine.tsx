@@ -2,6 +2,7 @@ import { Pause, Play, Power } from "lucide-react";
 import { useState } from "react";
 
 import { Timeline } from "@dash/components/devices";
+import { StorageCard } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
 import type { Device, DeviceSessions, Job } from "@dash/lib/orchestrator";
 import { duration, jobTone, nodeColor, shortGpu } from "@dash/lib/orchestrator";
@@ -125,6 +126,8 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
           )}
         </Card>
       </div>
+
+      {live && <StorageCard className="mt-4" delay={360} storage={status.storage} />}
     </Frame>
   );
 }
