@@ -51,8 +51,11 @@ document could not be split, and repetition is exactly what a web corpus has.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +74,59 @@ HOLDOUT_SPACE = 1 << 32
 # discarded one token in every `width`. Two nodes on either side of that change
 # would agree on the cache name and disagree on window contents.
 BUILD = 2
+
+# What built corpora may take of a disk before the least recently used go, in
+# gigabytes; 0 is no cap. A corpus is a cache: one that went is built again, or
+# fetched from the pool, by the next job that names it.
+DEFAULT_CAP_GB = 20.0
+
+
+def cap_bytes() -> int:
+    """The cap a person set in `DSCP_MAX_DATASETS_GB`, or the default."""
+    try:
+        gb = float(os.environ.get("DSCP_MAX_DATASETS_GB") or DEFAULT_CAP_GB)
+    except ValueError:
+        gb = DEFAULT_CAP_GB
+    return int(gb * 1e9)
+
+
+def used(path: Path) -> None:
+    """Mark a corpus as used now, which is what `trim` orders by.
+
+    The access time alone: the modification time says when the bytes were
+    written, and a reused corpus has not been rewritten.
+    """
+    with contextlib.suppress(OSError):
+        os.utime(path, ns=(time.time_ns(), path.stat().st_mtime_ns))
+
+
+def trim(cache: Path, keep: Path, cap: int | None = None) -> list[str]:
+    """Remove the least recently used corpora until the directory fits the cap.
+
+    Never `keep`, which is the one a job is about to read: a corpus larger than
+    the cap is still a corpus the job needs. A file another trainer has open
+    keeps its bytes until that trainer closes it; only the name goes.
+    Returns the names removed.
+    """
+    cap = cap_bytes() if cap is None else cap
+    if cap <= 0 or not cache.is_dir():
+        return []
+    files = [(f, f.stat()) for f in cache.glob("*.bin")]
+    total = sum(st.st_size for _, st in files)
+    gone: list[str] = []
+    for f, st in sorted(files, key=lambda item: item[1].st_atime):
+        if total <= cap:
+            break
+        if f == keep:
+            continue
+        with contextlib.suppress(OSError):
+            f.unlink()
+            f.with_suffix(".sha256").unlink(missing_ok=True)
+            total -= st.st_size
+            gone.append(f.name)
+    if gone:
+        log.info("corpora removed to fit the cap", removed=gone, cap_bytes=cap, left_bytes=total)
+    return gone
 
 
 def cache_key(spec: DatasetSpec, tokenizer: Any, width: int) -> str:
@@ -160,6 +216,8 @@ def prepare(
                     "corpus cache hit",
                     path=str(path), tokens=c.count, windows=c.windows(width),
                 )
+                used(path)
+                trim(cache, keep=path)
                 return path, {"tokens": c.count, "windows": c.windows(width)}
         except ValueError as exc:
             log.warning("cached corpus unusable, rebuilding", path=str(path), why=str(exc))
@@ -218,6 +276,7 @@ def prepare(
         path=str(path), documents=docs.counts["used"], skipped=docs.counts["skipped"],
         tokens=tokens, windows=made, masked=masked,
     )
+    trim(cache, keep=path)
     return path, {
         "tokens": tokens, "windows": made,
         "documents": docs.counts["used"], "skipped": docs.counts["skipped"],

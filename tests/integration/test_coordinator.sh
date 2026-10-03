@@ -309,6 +309,16 @@ for private in ("identity", "data", "coordinator", "backups"):
 else
   bad "the joined machine's folders are not the tree" "$tree"
 fi
+# Clearing gives back what can be had again, and a key is not that.
+echo scratch > "$WORK/home2/logs/old.log"
+kept=$(joiner home2 "$BIN" storage clear identity 2>&1)
+cleared=$(joiner home2 "$BIN" storage clear logs 2>&1)
+if printf '%s' "$kept" | grep -q "cannot be had again" && [ -s "$WORK/home2/identity/device.key" ] \
+    && [ ! -e "$WORK/home2/logs/old.log" ] && [ -d "$WORK/home2/logs" ]; then
+  ok "\`dscp storage clear\` empties the logs and refuses the key"
+else
+  bad "clearing did the wrong thing" "$kept / $cleared"
+fi
 if [ "$(devices)" = "[('lab-pc', 2)]" ]; then
   ok "the pool knows it by its key, as a contributor"
 else

@@ -109,6 +109,11 @@ coordinate (D37); it is made when a machine joins and when its agent starts, and
 hold a key or a pool's state are readable by their owner alone.
 `dscp storage` shows what each folder holds and costs and whether it may be cleared, and says so
 when the root is on a USB disk (`--json` for a program).
+`dscp storage clear <folder>...` empties the folders that can be had again (never a key, a pool's
+state or trained work, never a folder that is a link, never while a job runs).
+`dscp storage move <new folder>` takes everything to another disk: a rename on one disk, a copy read
+back by SHA-256 across two, and the old path left as a link so units, the app and the runtime's own
+scripts keep working. It refuses while the agent runs, onto a folder with anything in it, and onto USB.
 
 The only thing outside it is the binary, in `~/.local/bin`.
 
@@ -592,6 +597,7 @@ fetch the model first"*, so a job could be planned onto a machine that had no wa
 every download was a person doing it by hand on every node.
 
     DSCP_MAX_CACHE_GB=40           the cap D15 asks for; unset means uncapped
+    DSCP_MAX_DATASETS_GB=20        built corpora, on a worker and on the coordinator; 20 unless set, 0 for no cap
     DSCP_MODEL_DIR=~/.dscp/models  where the cache lives
     DSCP_MODEL_REPO=Qwen/Qwen3-4B  the Hub id, when the job's model name is not one
     DSCP_MODEL_MIRROR=https://...  an internal mirror that speaks the same paths

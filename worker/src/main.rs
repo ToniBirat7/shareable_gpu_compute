@@ -47,6 +47,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -2088,6 +2089,8 @@ fn launch_trainer(
 
     let (tx, rx) = mpsc::channel::<serde_json::Value>();
     let gone = Arc::new(AtomicBool::new(false));
+    // The corpus this machine was told to build for the pool, until it has one.
+    let claimed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let reporter = spawn_reporter(
         rx, base, node_id, tier, &a.job_id, child.id(), Arc::clone(&gone),
     );
@@ -2149,12 +2152,15 @@ fn launch_trainer(
                 if v["event"] == "corpus_want" {
                     // On a thread for the same reason: the trainer is waiting
                     // on the answer, and the answer can be a long download.
-                    let (b, n, val, g) = (
+                    let (b, n, val, g, c) = (
                         base.to_string(), node_id.to_string(), v.clone(), Arc::clone(&gone),
+                        Arc::clone(&claimed),
                     );
-                    thread::spawn(move || carry_corpus(&b, &n, tier, &val, &g));
+                    thread::spawn(move || carry_corpus(&b, &n, tier, &val, &g, &c));
                 }
                 if v["event"] == "corpus" && v["path"].is_string() {
+                    // Built, or found: storing it is what ends the claim.
+                    claimed.lock().unwrap_or_else(|e| e.into_inner()).take();
                     let (b, n, val) = (base.to_string(), node_id.to_string(), v.clone());
                     thread::spawn(move || share_corpus(&b, &n, tier, &val));
                 }
@@ -2181,6 +2187,11 @@ fn launch_trainer(
     }
 
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
+    // A trainer that stopped while it was the pool's builder: say so, or every
+    // other machine in the job waits out the claim.
+    if let Some(name) = claimed.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        release_corpus(base, node_id, tier, &name);
+    }
     if !status.success() {
         return Err(format!("trainer exited with {status}"));
     }
@@ -2199,7 +2210,10 @@ fn launch_trainer(
 /// orchestrator that has never heard of shared corpora, a damaged transfer -
 /// ends in the marker, because building here is what every stage did before
 /// corpora were shared and a job must never wait on a convenience.
-fn carry_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value, gone: &AtomicBool) {
+fn carry_corpus(
+    base: &str, node_id: &str, tier: u8, v: &serde_json::Value, gone: &AtomicBool,
+    claimed: &Mutex<Option<String>>,
+) {
     let name = v["corpus"].as_str().unwrap_or_default();
     let want = PathBuf::from(v["want"].as_str().unwrap_or_default());
     if name.is_empty() || want.as_os_str().is_empty() {
@@ -2223,7 +2237,10 @@ fn carry_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value, gone
                 println!("  corpus {name}: {n} bytes from the pool");
                 return;
             }
-            Ok(client::Shared::Build) => return build("nobody has it; building it for the pool"),
+            Ok(client::Shared::Build) => {
+                *claimed.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+                return build("nobody has it; building it for the pool");
+            }
             Ok(client::Shared::Wait) => {
                 if !told {
                     println!("  corpus {name}: another machine is building it; waiting");
@@ -2248,7 +2265,19 @@ fn share_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
     {
         Ok(Some(n)) => println!("  corpus {name}: shared with the pool ({n} bytes)"),
         Ok(None) => {}
-        Err(e) => warn!("  corpus {name}: not shared: {e}"),
+        Err(e) => {
+            warn!("  corpus {name}: not shared: {e}");
+            release_corpus(base, node_id, tier, name);
+        }
+    }
+}
+
+/// Tell the pool this machine will not be handing over the corpus it claimed.
+fn release_corpus(base: &str, node_id: &str, tier: u8, name: &str) {
+    match client::Client::new(base, node_id, tier, DATA_PORT).and_then(|c| c.release_corpus(name)) {
+        Ok(true) => println!("  corpus {name}: gave up the claim to build it"),
+        Ok(false) => {}
+        Err(e) => warn!("  corpus {name}: {e}"),
     }
 }
 
@@ -2952,7 +2981,7 @@ fn main() {
         // What is kept where, what it costs and what may be cleared (D37).
         "storage" => storage::run(
             &home(),
-            disk_free_gb(&home()).map(|(free, _)| (free * 1e9) as u64),
+            |path| disk_free_gb(path).map(|(free, _)| (free * 1e9) as u64),
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         // `upgrade v0.2.0` pins a version; with no argument it takes the latest.

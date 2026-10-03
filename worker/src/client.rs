@@ -57,6 +57,14 @@ enum Failed {
     Refused(String),
 }
 
+/// What asking for a served file came to.
+enum Fetched {
+    /// It is on disk under its name: this many bytes.
+    Whole(u64),
+    /// A 202: no file, and what the orchestrator said instead.
+    Told(serde_json::Value),
+}
+
 /// What the pool answered about a corpus this machine wants.
 pub enum Shared {
     /// It was there, and is now on disk: this many bytes.
@@ -1547,23 +1555,12 @@ impl Client {
         if let Ok(meta) = std::fs::metadata(into) {
             return Ok(meta.len());
         }
-        let resp = self.authed(self.http.get(self.url(&format!("/datasets/{dataset_id}"))))
-            .timeout(Duration::from_secs(600))
-            .send()
-            .map_err(|e| format!("dataset fetch failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("dataset fetch rejected with {}", resp.status()));
+        // Streamed beside and renamed once its digest matches, as a built
+        // corpus is: never in memory, and a transfer that is cut is continued.
+        match self.fetch_resumed(&format!("/datasets/{dataset_id}"), into)? {
+            Fetched::Whole(n) => Ok(n),
+            Fetched::Told(v) => Err(format!("dataset fetch answered {v} where the file was expected")),
         }
-        let blob = resp.bytes().map_err(|e| format!("dataset body failed: {e}"))?;
-        if let Some(dir) = into.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
-        }
-        // Written beside and renamed, so a download killed half way leaves no
-        // file rather than a truncated corpus that reads as a short one.
-        let temp = into.with_extension("part");
-        std::fs::write(&temp, &blob).map_err(|e| format!("cannot write {temp:?}: {e}"))?;
-        std::fs::rename(&temp, into).map_err(|e| format!("cannot place {into:?}: {e}"))?;
-        Ok(blob.len() as u64)
     }
 
     /// Ask the pool for a built corpus, and take it if there is one.
@@ -1577,13 +1574,22 @@ impl Client {
     /// model download does (`daemon/models/fetch.py`): on Wi-Fi a gigabyte is
     /// minutes, and a lid closing in the last of them should cost seconds.
     pub fn fetch_corpus(&self, name: &str, into: &std::path::Path) -> Result<Shared, String> {
+        Ok(match self.fetch_resumed(&format!("/corpora/{name}"), into)? {
+            Fetched::Whole(n) => Shared::Got(n),
+            Fetched::Told(v) if v["state"] == "wait" => Shared::Wait,
+            Fetched::Told(_) => Shared::Build,
+        })
+    }
+
+    /// A file the orchestrator serves with its SHA-256, kept through cuts.
+    fn fetch_resumed(&self, route: &str, into: &std::path::Path) -> Result<Fetched, String> {
         let temp = into.with_extension("part");
         let held = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let mut stalled = 0;
         loop {
             let before = held(&temp);
-            let cut = match self.fetch_corpus_once(name, into, &temp) {
-                Ok(shared) => return Ok(shared),
+            let cut = match self.fetch_once(route, into, &temp) {
+                Ok(fetched) => return Ok(fetched),
                 Err(Failed::Refused(e)) => return Err(e),
                 Err(Failed::Cut(e)) => e,
             };
@@ -1601,12 +1607,12 @@ impl Client {
         }
     }
 
-    fn fetch_corpus_once(
+    fn fetch_once(
         &self,
-        name: &str,
+        route: &str,
         into: &std::path::Path,
         temp: &std::path::Path,
-    ) -> Result<Shared, Failed> {
+    ) -> Result<Fetched, Failed> {
         use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
 
@@ -1614,7 +1620,7 @@ impl Client {
         let mut resp = self
             .heavy(|http, api| {
                 let req = http
-                    .get(format!("{api}/corpora/{name}"))
+                    .get(format!("{api}{route}"))
                     .query(&[("node_id", self.node_id.as_str())])
                     .timeout(CORPUS_TIMEOUT);
                 Ok(if have > 0 { req.header("range", format!("bytes={have}-")) } else { req })
@@ -1627,12 +1633,12 @@ impl Client {
             let v: serde_json::Value = resp
                 .json()
                 .map_err(|e| Failed::Refused(format!("corpus reply was not JSON: {e}")))?;
-            return Ok(if v["state"] == "wait" { Shared::Wait } else { Shared::Build });
+            return Ok(Fetched::Told(v));
         }
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
             // The part is longer than the file: not a resume point.
             let _ = std::fs::remove_file(temp);
-            return self.fetch_corpus_once(name, into, temp);
+            return self.fetch_once(route, into, temp);
         }
         if !status.is_success() {
             return Err(Failed::Refused(format!("corpus fetch rejected with {status}")));
@@ -1691,7 +1697,7 @@ impl Client {
         }
         std::fs::rename(temp, into)
             .map_err(|e| Failed::Refused(format!("cannot place {into:?}: {e}")))?;
-        Ok(Shared::Got(total))
+        Ok(Fetched::Whole(total))
     }
 
     /// Give the pool a corpus this machine holds, unless it already has it.
@@ -1739,6 +1745,21 @@ impl Client {
             ));
         }
         Ok(Some(bytes))
+    }
+
+    /// Give up this machine's claim to build a corpus, so the next machine to
+    /// ask is told to build instead of waiting out the claim.
+    pub fn release_corpus(&self, name: &str) -> Result<bool, String> {
+        let resp = self
+            .authed(self.http.delete(self.url(&format!("/corpora/{name}"))))
+            .query(&[("node_id", self.node_id.as_str())])
+            .send()
+            .map_err(|e| format!("corpus release failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("corpus release rejected with {}", resp.status()));
+        }
+        let body: serde_json::Value = resp.json().map_err(|e| format!("corpus release: {e}"))?;
+        Ok(body["released"].as_bool().unwrap_or(false))
     }
 
     /// Heartbeat forever on a background thread.
@@ -2041,6 +2062,36 @@ mod corpus_tests {
     }
 
     #[test]
+    fn a_dataset_is_streamed_resumed_and_checked_like_a_corpus() {
+        let body: Vec<u8> = (0..120_000u32).map(|i| (i % 233) as u8).collect();
+        let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
+        let mut cut =
+            format!("HTTP/1.1 200 OK\r\ncontent-length: 120000\r\nconnection: close\r\n{digest}\r\n")
+                .into_bytes();
+        cut.extend_from_slice(&body[..70_000]);
+        let (c, served) =
+            orchestrator(vec![cut, reply("206 Partial Content", &digest, &body[70_000..])]);
+        let into = scratch("dataset").with_file_name("ab12.jsonl");
+        let _ = std::fs::remove_file(&into);
+        assert_eq!(c.fetch_dataset("ab12.jsonl", &into), Ok(120_000));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        let seen = served.join().unwrap();
+        assert!(seen[0].0.starts_with("GET /api/v1/datasets/ab12.jsonl?"), "{}", seen[0].0);
+        assert!(seen[1].2.to_ascii_lowercase().contains("range: bytes=70000-"), "{}", seen[1].2);
+
+        // Held already: the id is its content, so nothing is asked.
+        let (c, _served) = orchestrator(vec![]);
+        assert_eq!(c.fetch_dataset("ab12.jsonl", &into), Ok(120_000));
+
+        // One that arrives wrong is no file, and the job is told.
+        let _ = std::fs::remove_file(&into);
+        let (c, served) = orchestrator(vec![reply("200 OK", &digest, b"not the dataset")]);
+        assert!(c.fetch_dataset("ab12.jsonl", &into).unwrap_err().contains("damaged"));
+        assert!(!into.exists() && !into.with_extension("part").exists());
+        served.join().unwrap();
+    }
+
+    #[test]
     fn a_kept_part_the_pool_cannot_continue_is_dropped_not_joined() {
         // A server that ignores the range sends the whole file: appending that
         // to the part would be a corpus with its first bytes twice.
@@ -2112,6 +2163,21 @@ mod corpus_tests {
         )]);
         assert_eq!(c.share_corpus(NAME, &into), Ok(None));
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_claim_is_given_up_by_the_machine_that_holds_it() {
+        let (c, served) = orchestrator(vec![
+            reply("200 OK", "content-type: application/json\r\n", br#"{"released": true}"#),
+            reply("200 OK", "content-type: application/json\r\n", br#"{"released": false}"#),
+            reply("404 Not Found", "", b"{}"),
+        ]);
+        assert_eq!(c.release_corpus(NAME), Ok(true));
+        assert_eq!(c.release_corpus(NAME), Ok(false));
+        // An orchestrator from before this route: a warning for the caller, not a claim.
+        assert!(c.release_corpus(NAME).is_err());
+        let seen = served.join().unwrap();
+        assert_eq!(seen[0].0, format!("DELETE /api/v1/corpora/{NAME}?node_id=lab0 HTTP/1.1"));
     }
 
     #[test]

@@ -44,6 +44,7 @@ from starlette.background import BackgroundTask
 from daemon.accounting.commit import CommitError, Evidence
 from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
 from daemon.api import auth, events
+from daemon.data import prepare as corpora
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models import identity
 from daemon.models import pool as pools
@@ -2081,11 +2082,29 @@ def download_dataset(dataset_id: str, request: Request) -> Response:
     path = (directory / dataset_id).resolve()
     if not path.is_relative_to(directory.resolve()) or not path.exists():
         raise HTTPException(status_code=404, detail=f"no dataset {dataset_id}")
-    return Response(
-        content=path.read_bytes(),
+    # From the file, with its digest, so a worker streams it to disk, continues
+    # a transfer that was cut, and checks the whole before a trainer reads it.
+    return FileResponse(
+        path,
         media_type="application/x-ndjson",
-        headers={"content-disposition": f'attachment; filename="{dataset_id}"'},
+        headers={
+            "content-disposition": f'attachment; filename="{dataset_id}"',
+            "x-dscp-sha256": _sha256_beside(path),
+        },
     )
+
+
+def _sha256_beside(path: Path) -> str:
+    """A file's SHA-256, worked out once and kept beside it."""
+    beside = path.with_name(path.name + ".sha256")
+    if beside.exists():
+        return beside.read_text().strip()
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    beside.write_text(digest.hexdigest())
+    return digest.hexdigest()
 
 
 @router.get("/datasets")
@@ -2097,7 +2116,7 @@ def list_datasets(request: Request) -> dict[str, Any]:
     rows = [
         {"dataset_id": f.name, "bytes": f.stat().st_size}
         for f in sorted(directory.iterdir())
-        if f.is_file() and not f.name.endswith(".part")
+        if f.is_file() and f.suffix == ".jsonl"
     ]
     return {"count": len(rows), "datasets": rows}
 
@@ -2159,6 +2178,7 @@ def fetch_corpus(
             content={"state": "ready" if path.exists() else "absent"},
         )
     if path.exists():
+        corpora.used(path)
         return FileResponse(
             path,
             media_type="application/octet-stream",
@@ -2213,8 +2233,29 @@ async def share_corpus(name: str, request: Request, node_id: str = "") -> dict[s
             os.unlink(temp)
     with _corpus_lock:
         _corpus_claims.pop(name, None)
+    # A corpus that goes is not lost: the next machine to ask is told to build.
+    corpora.trim(path.parent, keep=path)
     log.info("corpus shared", corpus=name, bytes=size, node_id=node)
     return {"stored": True, "bytes": size}
+
+
+@router.delete("/corpora/{name}")
+def release_corpus(name: str, request: Request, node_id: str = "") -> dict[str, bool]:
+    """A builder that cannot build says so, and the next asker inherits at once.
+
+    Without this a trainer that died building held its claim for
+    `CORPUS_CLAIM_S`, and every other machine in the job waited that long.
+    Only the holder's own claim: a name is not enough to take another's.
+    """
+    node = auth.verify_worker(request, node_id)
+    _corpus_path(name)
+    with _corpus_lock:
+        held = _corpus_claims.get(name, ("", 0.0))[0] == node
+        if held:
+            del _corpus_claims[name]
+    if held:
+        log.info("corpus claim given up", corpus=name, node_id=node)
+    return {"released": held}
 
 
 # ───────────────────────── live state, pushed (F.4) ─────────────────────────

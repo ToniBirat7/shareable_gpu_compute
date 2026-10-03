@@ -214,10 +214,195 @@ fn human(bytes: u64) -> String {
     }
 }
 
-/// `dscp storage [--json]`.
-pub fn run(home: &Path, free_bytes: Option<u64>, args: &[String]) -> Result<(), String> {
+/// The agent running from this root, as its status file tells it: its pid,
+/// and whether it holds a job. `None` when nothing has written lately.
+fn agent(home: &Path) -> Option<(u64, bool)> {
+    let body = std::fs::read_to_string(crate::status::file(home)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let age = crate::status::now().saturating_sub(v["updated_at"].as_u64()?);
+    let alive = v["state"] != "stopped" && age <= 2 * crate::client::HEARTBEAT_INTERVAL.as_secs() + 15;
+    alive.then(|| (v["pid"].as_u64().unwrap_or(0), !v["job"].is_null()))
+}
+
+/// Empty the named folders. Returns the bytes given back.
+///
+/// Only what the tree says can be had again, and never while a job is using
+/// it. A folder that is a link is somebody else's disk and is left alone.
+pub fn clear(home: &Path, names: &[String]) -> Result<u64, String> {
+    if let Some((pid, true)) = agent(home) {
+        return Err(format!("a job is running here (agent {pid}); clear when it has finished"));
+    }
+    let mut dirs = Vec::new();
+    for name in names {
+        let name = name.trim_end_matches('/');
+        let folder = TREE
+            .iter()
+            .find(|f| f.name == name)
+            .ok_or_else(|| format!("{name} is not one of this program's folders"))?;
+        if folder.kind == Kind::Kept {
+            return Err(format!("{name}/ holds {}, which cannot be had again; it is not cleared", folder.what));
+        }
+        let dir = home.join(folder.name);
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{name}/ is a link to another place; it is not this program's to clear"));
+        }
+        dirs.push(dir);
+    }
+    let mut freed = 0;
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            let bytes = size(&path);
+            // `remove_dir_all` does not follow a link, and neither does `is_dir` here.
+            let gone = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            gone.map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+            freed += bytes;
+        }
+    }
+    Ok(freed)
+}
+
+fn digest(path: &Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    Ok(hasher.finalize().into())
+}
+
+/// Copy a tree and read every file back: links stay links, modes stay modes.
+fn copy_checked(from: &Path, to: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let failed = |e: std::io::Error| format!("cannot copy {} to {}: {e}", from.display(), to.display());
+    if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(from).map_err(failed)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, to).map_err(failed)?;
+        #[cfg(not(unix))]
+        return Err(format!("{} is a link to {}, which this platform cannot copy", from.display(), target.display()));
+    } else if meta.is_dir() {
+        std::fs::create_dir(to).map_err(failed)?;
+        for entry in std::fs::read_dir(from).map_err(failed)? {
+            let name = entry.map_err(failed)?.file_name();
+            copy_checked(&from.join(&name), &to.join(&name))?;
+        }
+        // After its contents, so a folder nobody may write is still filled.
+        std::fs::set_permissions(to, meta.permissions()).map_err(failed)?;
+    } else {
+        std::fs::copy(from, to).map_err(failed)?;
+        if digest(from).map_err(failed)? != digest(to).map_err(failed)? {
+            return Err(format!("{} did not arrive as it left", to.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Move everything to another place, and leave the old path pointing at it.
+///
+/// The link is what makes this one step: the units, the desktop app and the
+/// runtime's own scripts all hold the old path, and all of them keep working.
+/// Nothing is removed until the copy has been read back, and a move that fails
+/// leaves the old root as it was.
+pub fn move_to(home: &Path, dest: &Path, free: impl Fn(&Path) -> Option<u64>) -> Result<(), String> {
+    if let Some((pid, _)) = agent(home) {
+        return Err(format!("the agent is running here (pid {pid}); stop it, move, and start it again"));
+    }
+    if !dest.is_absolute() {
+        return Err(format!("{} is not a full path", dest.display()));
+    }
+    let real = std::fs::canonicalize(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let parent = dest.parent().ok_or_else(|| format!("{} has no folder above it", dest.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    let parent = std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let dest = parent.join(dest.file_name().ok_or_else(|| format!("{} names no folder", dest.display()))?);
+    if dest.starts_with(&real) || real.starts_with(&dest) {
+        return Err(format!("{} and {} are inside one another", dest.display(), real.display()));
+    }
+    match std::fs::read_dir(&dest).map(|mut entries| entries.next().is_some()) {
+        Ok(true) => return Err(format!("{} is not empty; name a new folder", dest.display())),
+        Ok(false) => std::fs::remove_dir(&dest).map_err(|e| format!("{}: {e}", dest.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", dest.display())),
+    }
+    if removable(&parent) == Some(true) {
+        return Err(format!(
+            "{} is on a USB disk: unplugging it stops a job and the program with it",
+            dest.display()
+        ));
+    }
+
+    // On one disk a rename is the whole move. Across two it is a copy, read
+    // back, and the old tree set aside until the link is in place.
+    let mut aside = None;
+    if std::fs::rename(&real, &dest).is_err() {
+        let need = size(&real);
+        if free(&parent).is_some_and(|have| have < need) {
+            return Err(format!("{} has {} free and this needs {}", parent.display(), human(free(&parent).unwrap_or(0)), human(need)));
+        }
+        if let Err(e) = copy_checked(&real, &dest) {
+            let _ = std::fs::remove_dir_all(&dest);
+            return Err(e);
+        }
+        let old = real.with_file_name(format!(".dscp-moved-{}", std::process::id()));
+        std::fs::rename(&real, &old).map_err(|e| format!("cannot set {} aside: {e}", real.display()))?;
+        aside = Some(old);
+    }
+    let undo = |e: String| {
+        let _ = match &aside {
+            Some(old) => std::fs::rename(old, &real),
+            None => std::fs::rename(&dest, &real),
+        };
+        e
+    };
+    // A link made beside the path and renamed onto it, so the path is never
+    // absent: `home` is either gone (it was the tree) or a link from an
+    // earlier move, and a rename replaces a link.
+    #[cfg(unix)]
+    {
+        let link = home.with_file_name(format!(".dscp-link-{}", std::process::id()));
+        std::os::unix::fs::symlink(&dest, &link)
+            .and_then(|_| std::fs::rename(&link, home))
+            .map_err(|e| undo(format!("cannot point {} at {}: {e}", home.display(), dest.display())))?;
+    }
+    #[cfg(not(unix))]
+    return Err(undo("moving the root is not built for this platform yet".to_string()));
+    if let Some(old) = aside {
+        std::fs::remove_dir_all(&old).map_err(|e| format!("moved, but {} is left: {e}", old.display()))?;
+    }
+    Ok(())
+}
+
+/// `dscp storage [--json]`, `dscp storage clear <folder>...`, `dscp storage move <folder>`.
+pub fn run(home: &Path, free: impl Fn(&Path) -> Option<u64>, args: &[String]) -> Result<(), String> {
     ensure(home)?;
-    let report = report(home, free_bytes);
+    match args.first().map(String::as_str) {
+        Some("clear") if args.len() > 1 => {
+            let freed = clear(home, &args[1..])?;
+            println!("cleared {}", human(freed));
+            return Ok(());
+        }
+        Some("clear") => {
+            println!("name what to clear: dscp storage clear <folder>...");
+            for f in TREE.iter().filter(|f| f.kind != Kind::Kept) {
+                println!("  {:<13} {:>9}   {}", format!("{}/", f.name), human(size(&home.join(f.name))), f.kind.advice());
+            }
+            return Ok(());
+        }
+        Some("move") => {
+            let dest = args.get(1).ok_or("usage: dscp storage move <new folder>")?;
+            move_to(home, Path::new(dest), &free)?;
+            println!("everything is now under {dest}");
+            println!("  {} is a link to it, so nothing else needs changing.", home.display());
+            println!("  To drop the link, set DSCP_HOME={dest} and run `dscp service install` again.");
+            return Ok(());
+        }
+        _ => {}
+    }
+    let report = report(home, free(home));
     if args.iter().any(|a| a == "--json") {
         println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
         return Ok(());
@@ -238,6 +423,9 @@ pub fn run(home: &Path, free_bytes: Option<u64>, args: &[String]) -> Result<(), 
         println!("  {:<13} {:>9}   {:<48} {advice}", name, human(row.bytes), row.what);
     }
     println!("  {:<13} {:>9}", "total", human(report.total_bytes));
+    println!();
+    println!("  dscp storage clear <folder>...   empty what is safe to clear");
+    println!("  dscp storage move <new folder>   keep everything on another disk");
     Ok(())
 }
 
@@ -291,6 +479,112 @@ mod tests {
         assert_eq!(r.total_bytes, r.folders.iter().map(|f| f.bytes).sum::<u64>());
         assert_eq!(r.folders.last().unwrap().kind, None);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    fn status(home: &Path, job: &str) {
+        let body = format!(r#"{{"state":"idle","pid":7,"updated_at":{},"job":{job}}}"#, crate::status::now());
+        std::fs::write(crate::status::file(home), body).unwrap();
+    }
+
+    #[test]
+    fn clearing_empties_what_can_be_had_again_and_nothing_else() {
+        let home = scratch("clear");
+        ensure(&home).unwrap();
+        std::fs::write(home.join("logs/a.log"), vec![0u8; 400]).unwrap();
+        std::fs::create_dir_all(home.join("tmp/part/deep")).unwrap();
+        std::fs::write(home.join("tmp/part/deep/b"), vec![0u8; 100]).unwrap();
+        std::fs::write(home.join("identity/key"), b"secret").unwrap();
+        let outside = scratch("clear-outside");
+        std::fs::write(outside.join("theirs"), b"theirs").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, home.join("logs/elsewhere")).unwrap();
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        // A key cannot be had again, and one refusal clears nothing at all.
+        assert!(clear(&home, &names(&["logs", "identity"])).unwrap_err().contains("identity/"));
+        assert!(clear(&home, &names(&["nonsense"])).is_err());
+        assert!(home.join("logs/a.log").exists());
+        // Nor while a job holds the files.
+        status(&home, r#"{"job_id":"j"}"#);
+        assert!(clear(&home, &names(&["logs"])).unwrap_err().contains("a job is running"));
+        status(&home, "null");
+
+        // The two files, and the few bytes a link is.
+        assert!((500..600).contains(&clear(&home, &names(&["logs/", "tmp"])).unwrap()));
+        assert!(home.join("logs").is_dir() && home.join("tmp").is_dir());
+        assert_eq!(std::fs::read_dir(home.join("logs")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(home.join("tmp")).unwrap().count(), 0);
+        // The link went; what it pointed at did not.
+        assert_eq!(std::fs::read(outside.join("theirs")).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(home.join("identity/key")).unwrap(), b"secret");
+
+        // A folder that is itself a link is another disk's.
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(home.join("models")).unwrap();
+            std::os::unix::fs::symlink(&outside, home.join("models")).unwrap();
+            assert!(clear(&home, &names(&["models"])).unwrap_err().contains("is a link"));
+            assert!(outside.join("theirs").exists());
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_keeps_links_and_modes_and_is_read_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let from = scratch("copy-from");
+        ensure(&from).unwrap();
+        std::fs::write(from.join("identity/key"), b"secret").unwrap();
+        std::fs::write(from.join("models/w.bin"), vec![7u8; 70_000]).unwrap();
+        std::os::unix::fs::symlink("w.bin", from.join("models/latest")).unwrap();
+        let to = std::env::temp_dir().join(format!("dscp-storage-copy-to-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&to);
+
+        copy_checked(&from, &to).unwrap();
+        assert_eq!(std::fs::read(to.join("identity/key")).unwrap(), b"secret");
+        assert_eq!(std::fs::metadata(to.join("identity")).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_link(to.join("models/latest")).unwrap(), Path::new("w.bin"));
+        assert_eq!(digest(&to.join("models/w.bin")).unwrap(), digest(&from.join("models/w.bin")).unwrap());
+        assert_eq!(size(&to), size(&from));
+        std::fs::remove_dir_all(&from).unwrap();
+        std::fs::remove_dir_all(&to).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_leaves_the_old_path_working_and_can_be_done_twice() {
+        let base = scratch("move");
+        let home = base.join("home");
+        ensure(&home).unwrap();
+        std::fs::write(home.join("identity/key"), b"secret").unwrap();
+        let free = |_: &Path| Some(u64::MAX);
+
+        // Refused: while the agent runs, into itself, onto something that is there.
+        status(&home, "null");
+        assert!(move_to(&home, &base.join("one"), free).unwrap_err().contains("agent is running"));
+        std::fs::remove_file(crate::status::file(&home)).unwrap();
+        assert!(move_to(&home, &home.join("inner"), free).unwrap_err().contains("inside one another"));
+        assert!(move_to(&home, Path::new("relative"), free).is_err());
+        std::fs::create_dir_all(base.join("full")).unwrap();
+        std::fs::write(base.join("full/x"), b"x").unwrap();
+        assert!(move_to(&home, &base.join("full"), free).unwrap_err().contains("not empty"));
+        assert_eq!(std::fs::read(home.join("identity/key")).unwrap(), b"secret");
+
+        move_to(&home, &base.join("one"), free).unwrap();
+        assert!(std::fs::symlink_metadata(&home).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(home.join("identity/key")).unwrap(), b"secret");
+        assert!(base.join("one/identity").is_dir());
+
+        // Again, from the link: the tree moves and the same path follows it.
+        std::fs::create_dir_all(base.join("two")).unwrap();
+        move_to(&home, &base.join("two"), free).unwrap();
+        assert!(!base.join("one").exists());
+        assert_eq!(std::fs::read_link(&home).unwrap(), std::fs::canonicalize(base.join("two")).unwrap());
+        assert_eq!(std::fs::read(home.join("identity/key")).unwrap(), b"secret");
+        ensure(&home).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

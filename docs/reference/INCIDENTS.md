@@ -663,6 +663,26 @@ In the orchestrator from the release after 0.10.1; node-c's does not have it yet
 
 Submitted again with the two fields (`e7ee6b883b2e`), the plan was two groups of 1.83 GB, node-c's and node-a's, and node-a was training within the first outer steps.
 
+## One machine built the corpus and the other fetched it, in a real job (2026-10-03)
+
+Not an incident: the first run on a GPU of what 2026-10-02 built and only unit-tested.
+node-a alone, at home, with node-c out of reach: a coordinator from the checkout on `127.0.0.1:8011`, two workers from a fresh release build with their own homes (`datasets/` and `adapters/` not shared), and a `file:` dataset of this repository's own prose (377 KB, 1,786 lines).
+Job `c5de4beb090e`: SmolLM2-135M pre-trained from random, seq 512, batch 2, two groups of one stage, 60 steps, a sync every 10.
+
+| | |
+|---|---|
+| the corpus | one worker logged `nobody has it; building it for the pool` and then `shared with the pool (211994 bytes)`; the other `another machine is building it; waiting` and then `211994 bytes from the pool` |
+| outer syncs | 5 applied on each group, 142,983,572 bytes each (int8), 0 failed, 0 missed |
+| checkpoints | uploaded from the open file at steps 19, 39 and 59: 269 MB of weights and 274 MB of optimiser state each time |
+| files left half written | none: no `.tmp.` and no `.part` in either home or under the coordinator |
+| restarts | 0 |
+| held-out loss | 7.43 to 6.87 on one group, 7.53 to 6.74 on the other |
+| time waiting at the barrier | 48 s and 52 s of about 80 s: two trainers on one card, and 143 MB each way every ten steps |
+
+What it does not show: two machines.
+Both workers were on one disk and one loopback, so nothing here was cut mid-transfer, and resuming by range is still proven only by its tests.
+The second worker could not listen for link probes (`47599` was the first's); with one stage per group nothing needed it.
+
 ## The dry run's second job: two machines, a thousand steps, nothing touched (2026-10-02)
 
 Job `e7ee6b883b2e`, the first one again with `recompute: block` and `loss_chunk: 128`: two groups of 1.83 GB, node-c's and node-a's, over Wi-Fi (11.1 MB/s measured between them at start), an outer sync every 20 steps.

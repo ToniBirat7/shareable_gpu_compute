@@ -206,7 +206,8 @@ Two sources, because they fail in opposite directions.
     POST /api/v1/datasets          <the corpus as the raw body>
       -> {"dataset_id": "<blake2b>.jsonl", "bytes": N, "source": "file:<id>"}
     GET  /api/v1/datasets          list what is stored
-    GET  /api/v1/datasets/{id}     the corpus, for a worker holding a job that names it
+    GET  /api/v1/datasets/{id}     the corpus, for a worker holding a job that names it;
+                                   with x-dscp-sha256, and 206 for the rest when asked by Range
 
 Then on submission:
 
@@ -233,6 +234,13 @@ The key is the same on every machine, so one machine builds a job's corpus and t
       -> 200  {"state": "ready"}   or   202  {"state": "absent"}   and no claim either way
     PUT /api/v1/corpora/<key>.bin?node_id=<me>          <the file as the raw body>
       -> {"stored": true | false, "bytes": N}
+    DELETE /api/v1/corpora/<key>.bin?node_id=<me>
+      -> {"released": true | false}   the builder gives up its claim; the next machine to ask builds
+
+A worker sends the `DELETE` when its trainer stops while it is the builder, or when it cannot hand the corpus over; otherwise a claim lasts 30 minutes.
+Corpora are a cache with a cap (`DSCP_MAX_DATASETS_GB`, 20 unless set, on the coordinator and on each worker).
+Over it, the least recently used go, never the one just stored or about to be read.
+A machine that asks for one that went is told to build, exactly as if nobody had built it yet.
 
 - **The first machine to ask builds.** Its claim lasts `CORPUS_CLAIM_S` (30 minutes) and is held in memory: a restarted coordinator hands the claim to whoever asks next, and the same machine asking again keeps its own.
 - **The first one stored stays.** A second upload of the same key is answered `stored: false` and discarded.

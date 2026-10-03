@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
@@ -1811,6 +1812,16 @@ async def test_a_corpus_is_uploaded_and_named_by_its_content(client, tmp_path):
 
     got = await client.get(f"/api/v1/datasets/{first['dataset_id']}")
     assert got.content == body
+    # With its digest, and by range: a worker checks the whole and continues a
+    # transfer that was cut, as it does for a built corpus.
+    assert got.headers["x-dscp-sha256"] == hashlib.sha256(body).hexdigest()
+    rest = await client.get(
+        f"/api/v1/datasets/{first['dataset_id']}", headers={"range": "bytes=10-"}
+    )
+    assert rest.status_code == 206 and rest.content == body[10:]
+    assert rest.headers["x-dscp-sha256"] == got.headers["x-dscp-sha256"]
+    # The digest kept beside it is not a dataset.
+    assert (await client.get("/api/v1/datasets")).json()["count"] == 1
 
 
 @pytest.mark.anyio
@@ -1878,6 +1889,57 @@ async def test_the_first_machine_to_ask_for_a_corpus_builds_it_and_the_rest_wait
     assert (await client.get(url, params={"node_id": "lab0"})).content == body
     # And the listing of uploaded datasets is not a listing of built corpora.
     assert (await client.get("/api/v1/datasets")).json()["count"] == 0
+
+
+@pytest.mark.anyio
+async def test_a_builder_that_fails_hands_the_build_to_the_next_machine(client, tmp_path):
+    """A trainer that died building used to hold its claim for half an hour,
+    and every other machine in the job waited that long for nothing."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    url = f"/api/v1/corpora/{CORPUS}"
+    assert (await client.get(url, params={"node_id": "lab0"})).json()["state"] == "build"
+    assert (await client.get(url, params={"node_id": "laptop1"})).json()["state"] == "wait"
+
+    # Only the holder's own claim.
+    other = await client.delete(url, params={"node_id": "laptop1"})
+    assert other.status_code == 200 and other.json() == {"released": False}
+    assert (await client.get(url, params={"node_id": "laptop1"})).json()["state"] == "wait"
+
+    assert (await client.delete(url, params={"node_id": "lab0"})).json() == {"released": True}
+    assert (await client.delete(url, params={"node_id": "lab0"})).json() == {"released": False}
+    took = await client.get(url, params={"node_id": "laptop1"})
+    assert took.json() == {"state": "build", "builder": "laptop1"}
+    assert (await client.delete("/api/v1/corpora/not-a-corpus")).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_the_coordinator_keeps_its_corpora_under_a_cap(client, tmp_path, monkeypatch):
+    """Every job leaves a corpus here and nothing else removes one. The oldest
+    goes; the machine that asks for it next is told to build, as it would have
+    been before anyone had built it."""
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "orchestrator.db"))
+    monkeypatch.setenv("DSCP_MAX_DATASETS_GB", "0.000003")  # 3000 bytes
+    names = [f"{i:032x}.bin" for i in range(3)]
+    for i, name in enumerate(names[:2]):
+        put = await client.put(
+            f"/api/v1/corpora/{name}", params={"node_id": "lab0"}, content=bytes([i]) * 1400
+        )
+        assert put.json()["stored"] is True
+    directory = tmp_path / "datasets" / "corpora"
+    os.utime(directory / names[0], (1_000, 1_000))
+    os.utime(directory / names[1], (2_000, 2_000))
+    # Fetching the older one is using it, so the other is now the oldest.
+    assert (await client.get(f"/api/v1/corpora/{names[0]}", params={"node_id": "lab0"})).status_code == 200
+
+    await client.put(f"/api/v1/corpora/{names[2]}", params={"node_id": "lab0"}, content=b"\x02" * 1400)
+    assert sorted(f.name for f in directory.glob("*.bin")) == [names[0], names[2]]
+    assert not (directory / names[1]).with_suffix(".sha256").exists()
+    gone = await client.get(f"/api/v1/corpora/{names[1]}", params={"node_id": "laptop1"})
+    assert gone.status_code == 202 and gone.json()["state"] == "build"
 
 
 @pytest.mark.anyio

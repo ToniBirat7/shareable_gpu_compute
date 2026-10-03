@@ -210,6 +210,53 @@ def test_the_corpus_is_exactly_the_documents_with_a_separator_between_them(tmp_p
         assert stats["tokens"] == c.count
 
 
+def test_the_oldest_corpora_go_when_the_cache_is_over_its_cap(tmp_path, monkeypatch):
+    """A disk that fills is how a machine leaves a pool. What goes is what was
+    used longest ago, with its digest, and never the one a job is about to read."""
+    import os
+
+    from daemon.data.prepare import cap_bytes, trim, used
+
+    cache = tmp_path / "corpora"
+    cache.mkdir()
+    for age, name in enumerate(["old", "mid", "new", "mine"]):
+        (cache / f"{name}.bin").write_bytes(b"x" * 1000)
+        (cache / f"{name}.sha256").write_text("d")
+        os.utime(cache / f"{name}.bin", (1_000 + age, 1_000 + age))
+    os.utime(cache / "mine.bin", (1, 1))
+    (cache / "half.part").write_bytes(b"x" * 5000)
+
+    assert trim(cache, keep=cache / "mine.bin", cap=4000) == []
+    # Using one moves it to the back of the queue.
+    used(cache / "old.bin")
+    assert trim(cache, keep=cache / "mine.bin", cap=2500) == ["mid.bin", "new.bin"]
+    assert sorted(f.name for f in cache.iterdir()) == [
+        "half.part", "mine.bin", "mine.sha256", "old.bin", "old.sha256",
+    ]
+    # A corpus larger than the cap is still the corpus the job needs.
+    assert trim(cache, keep=cache / "mine.bin", cap=10) == ["old.bin"]
+    assert (cache / "mine.bin").exists()
+    # No cap, no directory: nothing to do, and nothing raised.
+    assert trim(cache, keep=cache / "mine.bin", cap=0) == []
+    assert trim(tmp_path / "absent", keep=cache / "mine.bin", cap=1) == []
+
+    monkeypatch.setenv("DSCP_MAX_DATASETS_GB", "1.5")
+    assert cap_bytes() == 1_500_000_000
+    monkeypatch.setenv("DSCP_MAX_DATASETS_GB", "nonsense")
+    assert cap_bytes() == 20_000_000_000
+
+
+def test_building_a_corpus_makes_room_for_it(tmp_path, monkeypatch):
+    uploads = _corpus_file(tmp_path, ["one two three four five six seven eight"] * 40)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "stale.bin").write_bytes(b"x" * 4096)
+    monkeypatch.setenv("DSCP_MAX_DATASETS_GB", "0.000001")
+
+    path, _ = prepare(_spec(), FakeTokenizer(), uploads, cache, 9)
+    assert path.exists() and not (cache / "stale.bin").exists()
+
+
 def test_a_corpus_built_by_an_older_build_is_rebuilt_not_reused(tmp_path):
     """The cache is named by everything that changes the bytes, and the rule for
     turning documents into a stream is one of those things. Without this, two

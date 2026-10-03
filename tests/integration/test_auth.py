@@ -211,6 +211,11 @@ async def test_a_built_corpus_is_shared_between_enrolled_machines_only(client):
 
     asked = await client.get(url, params={"node_id": "lab0"}, headers=bearer(mine))
     assert asked.json() == {"state": "build", "builder": "lab0"}
+    # Giving a claim up is the holder's to do: not a stranger's, not another machine's.
+    assert (await client.delete(url)).status_code == 401
+    assert (await client.delete(url, params={"node_id": "lab0"},
+                                headers=bearer(theirs))).status_code == 403
+    assert (await client.delete(url, headers=bearer(theirs))).json() == {"released": False}
     # The claim is the token's, whatever name the request leaves out.
     assert (await client.get(url, headers=bearer(theirs))).json()["builder"] == "lab0"
     put = await client.put(url, params={"node_id": "lab0"}, content=b"ids", headers=bearer(mine))

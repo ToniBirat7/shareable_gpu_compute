@@ -336,8 +336,12 @@ These are the names the worker already used; nothing moves.
 **Built 2026-10-02**: the tree is defined once (`worker/src/storage.rs`), made on every machine when it joins and when its agent starts, with `identity/`, `data/`, `coordinator/` and `backups/` readable by their owner alone; `dscp storage` shows each folder's size, what it is and whether it may be cleared, says when the root is on a USB disk, and `--json` gives the same to the app and the page.
 **Built 2026-10-02, the corpus**: one machine builds a job's corpus and the rest fetch it through the coordinator (`GET`/`PUT /corpora/<key>.bin`, `reference/API.md`), streamed both ways, resumed by range when a transfer is cut, and checked against a digest of the whole file before a trainer sees it.
 Measured on one machine: 300 MB up in 0.86 s and down in 0.67 s with the coordinator at 80 MB.
-Not yet run between two machines in a real job: the trainer needs a GPU and node-a's was in use.
-Left: the chooser in the installer, the cap on `datasets/` and on the coordinator's `corpora/`, clearing and *Move to another disk*, the card in the app and on the web; the coordinator building at submission, and a machine fetching only its leased spans instead of the whole corpus; a builder that fails giving up its claim at once instead of after 30 minutes.
+**Run as a job 2026-10-03** on node-a: two workers with their own homes, a `file:` dataset, a two-group SmolLM2-135M pre-train; one built the corpus and gave it to the pool, the other waited and fetched it (211,994 bytes), five outer syncs each, no restart (`reference/INCIDENTS.md`).
+Not yet run between two machines: node-c is reachable only from the office network.
+**Built 2026-10-03**: `dscp storage clear` and `dscp storage move` (a rename on one disk, a copy read back by SHA-256 across two, the old path left as a link).
+**Built 2026-10-03**: a cap on built corpora, on a worker's `datasets/` and the coordinator's `corpora/` alike (`DSCP_MAX_DATASETS_GB`, 20 unless set): the least recently used go, never the one a job is about to read.
+**Built 2026-10-03**: a builder whose trainer stops, or that cannot hand its corpus over, gives up its claim at once (`DELETE /corpora/<key>.bin`), so the next machine builds instead of waiting 30 minutes.
+Left: the chooser in the installer, the cap shown and set from `dscp storage` instead of an environment variable, the card in the app and on the web; the coordinator building at submission, and a machine fetching only its leased spans instead of the whole corpus.
 
 - **The installer asks one question**, where to keep it, and shows each disk with its free space and what a first model needs.
   It prefers the largest internal disk and refuses a removable one: node-a's external drive disconnected twice in four days and took a running trainer and its supervisor with it (`CLAUDE.md`, *Gotchas*).
@@ -415,14 +419,14 @@ The owner's direction of 2026-10-02 (D38), given with two outside blueprints tha
 |---|---|---|---|
 | Model weights, Hub or the coordinator's mirror | yes | by range | the Hub's SHA-256 per file |
 | A built corpus (4.13) | yes, both ways | by range (2026-10-02) | SHA-256 of the whole file |
-| An uploaded dataset | to disk on the way in; a worker reads it whole into memory on the way out (capped at 2 GiB) | no | named by its content going in; nothing coming out |
+| An uploaded dataset | yes, both ways (2026-10-03) | by range | named by its content going in; SHA-256 of the whole file coming out |
 | Outer-sync shards | yes, both ways (streamed from file, to disk at coordinator) | no, retried whole | their length and layout; no digest |
 | Adapters and checkpoints | yes, both ways (streamed from file, to disk at coordinator) | no | no digest |
 | The runtime's wheels | by `uv` | by wheel | by `uv`, against the index |
 | A release | yes | no (it is megabytes) | Ed25519 over the checksums |
 | A standby's replica (4.12) | not built | | |
 
-- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write beside and rename in `trainer.py`; passes the unit suites, not yet run in a job on a GPU; still no digest and no resume); a dataset is fetched as a corpus now is; and the replica is built this way from its first version.
+- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write beside and rename in `trainer.py`; run in a two-group job on node-a's GPU 2026-10-03, 143 MB shards and 269 MB checkpoints, nothing left half written; still no digest and no resume); a dataset is fetched as a corpus is (built 2026-10-03); and the replica is built this way from its first version.
   Sending from the file matters most on the small machines: a pre-training group's shard at 1.7B, read whole, is over a gigabyte of a laptop's memory during the one moment its trainer is also at its peak.
 - **SHA-256, per file.**
   One core hashes 2.1 GB/s on node-a, seventeen times gigabit; fixed-size content-addressed chunks would deduplicate nothing between two models.
