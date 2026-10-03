@@ -1206,6 +1206,17 @@ async def test_a_stage_asking_again_mid_run_resumes_at_its_group_checkpoint(clie
     r = await client.get(f"/api/v1/jobs/{job_id}/resume", params={"kind": "adapter", "step": 259})
     assert r.status_code == 200, r.text
     assert r.headers["x-dscp-step"] == "259"
+    # With its digest, and by range: a checkpoint is the whole model, and the
+    # stage fetching it is one that has already lost a machine today.
+    import hashlib
+
+    assert r.headers["x-dscp-sha256"] == hashlib.sha256(r.content).hexdigest()
+    rest = await client.get(
+        f"/api/v1/jobs/{job_id}/resume", params={"kind": "adapter", "step": 259},
+        headers={"range": "bytes=10-"},
+    )
+    assert rest.status_code == 206 and rest.content == r.content[10:]
+    assert rest.headers["x-dscp-sha256"] == r.headers["x-dscp-sha256"]
 
 
 async def test_the_stages_shards_become_one_downloadable_adapter(client, tmp_path):

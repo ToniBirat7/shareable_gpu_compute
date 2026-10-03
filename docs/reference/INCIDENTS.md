@@ -663,6 +663,29 @@ In the orchestrator from the release after 0.10.1; node-c's does not have it yet
 
 Submitted again with the two fields (`e7ee6b883b2e`), the plan was two groups of 1.83 GB, node-c's and node-a's, and node-a was training within the first outer steps.
 
+## A shard cut on the way up and one cut on the way down, and the job did not notice (2026-10-03)
+
+Not an incident: the acceptance of N3, the digest and the resume for sync shards, adapters and checkpoints.
+The same setup as the entry below (node-a alone, a coordinator from the checkout, two workers with their own homes, SmolLM2-135M from random, two groups, 60 steps, a sync every 10), with one thing added: a relay between the workers and the coordinator that aborts the first connection to carry 40 MB up, and the first to carry 40 MB down.
+Job `cf45925ba121`.
+
+| | |
+|---|---|
+| the upload that was cut | a 142,982,956 byte shard, dropped at 40 MB; the worker logged `sync upload cut at 39978955 of 142982956 bytes ... sending the rest`, and the coordinator `upload checked file=sync-proof-b.safetensors bytes=142982956 resumed_from=39978955` |
+| the download that was cut | a stage's slice, dropped at 40 MB; the worker logged `sync transfer cut at 39963489 bytes ... asking for the rest`, and the sync was applied |
+| digests | 22 uploads checked by the coordinator before any took its name; every download the workers placed had hashed to the digest it came with, since a worker refuses one that comes with none |
+| outer syncs | 5 applied on each group, 0 failed, 0 missed |
+| files left half written | none: no `.part` and no `.tmp.` in either home or under the coordinator |
+| restarts | 0 |
+
+Before this the same cut cost the group its outer step: an upload had one try, and a download was read whole into memory and written afterwards.
+
+It found one thing: the coordinator reported the cut as `Exception in ASGI application` with a traceback, because the handler let `ClientDisconnect` through.
+A cut is the ordinary way a transfer ends on Wi-Fi; it is now one line, `upload cut file=... kept=...`.
+
+What it does not show: a second machine, a real radio, or a checkpoint fetched by a recovering stage (`/resume`), which the tests cover and no job here exercised.
+The slice a stage continues is cut again from the global weights for the second request, and the join held, so the slice is the same bytes each time; that was an assumption until this run.
+
 ## One machine built the corpus and the other fetched it, in a real job (2026-10-03)
 
 Not an incident: the first run on a GPU of what 2026-10-02 built and only unit-tested.

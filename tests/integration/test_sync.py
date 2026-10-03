@@ -1071,3 +1071,182 @@ async def test_reseeded_group_receives_reseed_header_on_sync_fetch(client, tmp_p
     )
     assert resp0.status_code == 200
     assert "x-dscp-reseed" not in resp0.headers
+
+
+# ───────────── checked both ways, and continued when cut (N3) ─────────────
+
+
+def sha(blob: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(blob).hexdigest()
+
+
+async def test_the_averaged_weights_come_with_their_digest_and_by_range(client, tmp_path):
+    """A stage whose fetch was cut asks for the rest and checks the whole.
+
+    The digest is of the whole slice whatever range was asked for, and the slice
+    is the same bytes when it is cut again for the second request - which is
+    what lets a worker join a kept part to a later answer at all.
+    """
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    for g in sorted(by_group):
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, 1.0 if g == 0 else 3.0, layers)
+
+    node, _ = by_group[sorted(by_group)[0]][0]
+    url = f"/api/v1/jobs/{job['job_id']}/sync/0"
+    whole = await client.get(url, params={"node_id": node})
+    assert whole.status_code == 200
+    assert whole.headers["x-dscp-sha256"] == sha(whole.content)
+
+    rest = await client.get(url, params={"node_id": node}, headers={"range": "bytes=100-"})
+    assert rest.status_code == 206
+    assert rest.content == whole.content[100:]
+    assert rest.headers["x-dscp-sha256"] == sha(whole.content)
+
+
+async def test_a_sync_upload_that_is_not_the_bytes_it_declared_is_refused(client, tmp_path):
+    """Refused before the file has its name, so no outer step can read it.
+
+    These weights are averaged into what every other group then trains from.
+    """
+    from daemon.api.orchestrator import _shard_dir
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    node, layers = by_group[sorted(by_group)[0]][0]
+    blob = weights(layers, 1.0)
+    url = f"/api/v1/jobs/{job['job_id']}/sync/0"
+
+    r = await client.post(url, params={"node_id": node}, content=blob,
+                          headers={"x-dscp-sha256": sha(b"other bytes")})
+    assert r.status_code == 422 and "SHA-256" in r.text
+    assert list(_shard_dir(job["job_id"]).iterdir()) == []
+
+    # The digest becomes part of a file name: it is one, or it is refused.
+    r = await client.post(url, params={"node_id": node}, content=blob,
+                          headers={"x-dscp-sha256": "not-a-digest"})
+    assert r.status_code == 422
+    assert list(_shard_dir(job["job_id"]).iterdir()) == []
+
+    r = await client.post(url, params={"node_id": node}, content=blob,
+                          headers={"x-dscp-sha256": sha(blob)})
+    assert r.status_code == 200 and r.json()["bytes"] == len(blob)
+
+
+async def test_a_sync_upload_that_was_cut_is_finished_from_where_it_stopped(client, tmp_path):
+    """What arrived is kept, the sender asks how much, and sends the rest.
+
+    Over campus Wi-Fi a shard at 1.7B is minutes, and a lid closing in the last
+    seconds used to cost the group the whole outer step: there was one try.
+    """
+    from fastapi import HTTPException
+    from starlette.requests import ClientDisconnect
+
+    from daemon.api import orchestrator as api
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    node, layers = by_group[sorted(by_group)[0]][0]
+    blob = weights(layers, 1.0)
+    half = len(blob) // 2
+    dest = api._shard_dir(job["job_id"]) / f"sync-{node}.safetensors"
+    named = {"x-dscp-sha256": sha(blob)}
+
+    class Cut:
+        """A request whose connection goes away after half the body."""
+
+        headers = {**named, "content-length": str(len(blob))}
+
+        async def stream(self):
+            yield blob[:half]
+            raise ClientDisconnect()
+
+    # Said as a refusal nobody will read, not raised as a server error: a cut
+    # is the ordinary way a transfer ends here.
+    with pytest.raises(HTTPException):
+        await api._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
+    assert not dest.exists(), "half a shard has the shard's name"
+
+    url = f"/api/v1/jobs/{job['job_id']}/sync/0"
+    total = len(blob)
+    asked = await client.post(
+        url, params={"node_id": node},
+        headers={**named, "content-range": f"bytes */{total}"},
+    )
+    assert asked.json() == {"held": half}
+
+    # Continued from the wrong place: told what is held, and nothing is lost.
+    wrong = await client.post(
+        url, params={"node_id": node}, content=blob[half + 1:],
+        headers={**named, "content-range": f"bytes {half + 1}-{total - 1}/{total}"},
+    )
+    assert wrong.status_code == 409 and wrong.json()["detail"] == {"held": half}
+
+    rest = await client.post(
+        url, params={"node_id": node}, content=blob[half:],
+        headers={**named, "content-range": f"bytes {half}-{total - 1}/{total}"},
+    )
+    assert rest.status_code == 200, rest.text
+    assert rest.json()["bytes"] == total
+    assert dest.read_bytes() == blob
+    assert [p.name for p in dest.parent.iterdir() if p.suffix == ".part"] == []
+
+
+async def test_a_part_kept_for_other_bytes_is_not_what_a_new_upload_continues(client, tmp_path):
+    """One part per destination, named by its digest."""
+    from fastapi import HTTPException
+    from starlette.requests import ClientDisconnect
+
+    from daemon.api import orchestrator as api
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    node, layers = by_group[sorted(by_group)[0]][0]
+    old, new = weights(layers, 1.0), weights(layers, 2.0)
+    dest = api._shard_dir(job["job_id"]) / f"sync-{node}.safetensors"
+
+    class Cut:
+        headers = {"x-dscp-sha256": sha(old)}
+
+        async def stream(self):
+            yield old[:50]
+            raise ClientDisconnect()
+
+    with pytest.raises(HTTPException):
+        await api._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
+
+    url = f"/api/v1/jobs/{job['job_id']}/sync/0"
+    asked = await client.post(
+        url, params={"node_id": node},
+        headers={"x-dscp-sha256": sha(new), "content-range": f"bytes */{len(new)}"},
+    )
+    assert asked.json() == {"held": 0}
+    r = await client.post(url, params={"node_id": node}, content=new,
+                          headers={"x-dscp-sha256": sha(new)})
+    assert r.status_code == 200
+    assert dest.read_bytes() == new
+    assert [p.name for p in dest.parent.iterdir() if p.suffix == ".part"] == []
+
+
+async def test_an_adapter_upload_is_checked_and_asked_about_the_same_way(client, tmp_path):
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    node, layers = by_group[sorted(by_group)[0]][0]
+    blob = weights(layers, 1.0)
+    url = f"/api/v1/jobs/{job['job_id']}/adapter"
+    params = {"node_id": node, "step": 20}
+
+    asked = await client.post(
+        url, params=params,
+        headers={"x-dscp-sha256": sha(blob), "content-range": f"bytes */{len(blob)}"},
+    )
+    assert asked.json() == {"held": 0}
+    bad = await client.post(url, params=params, content=blob,
+                            headers={"x-dscp-sha256": sha(b"other bytes")})
+    assert bad.status_code == 422
+    good = await client.post(url, params=params, content=blob,
+                             headers={"x-dscp-sha256": sha(blob)})
+    assert good.status_code == 200 and good.json()["bytes"] == len(blob)

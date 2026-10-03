@@ -516,6 +516,28 @@ A stage that was merely slow, while its group made the step, still gets `"reason
 The global weights are averaged and stored at full precision; only the wire is int8. The trainer decodes whatever arrives, so a download needs no setting.
 Measured inside the noise floor of a plain run (`DECISIONS.md` D34). Off by default.
 
+## Shards, adapters and checkpoints: checked, and continued when cut (N3)
+
+The three uploads (`POST /jobs/{id}/sync/{n}`, `/sync/{n}/share`, `/jobs/{id}/adapter`) and the two downloads (`GET /jobs/{id}/sync/{n}`, `/jobs/{id}/resume`) move files of hundreds of megabytes over links that stop more often than they corrupt.
+
+    POST .../sync/{n}?node_id=...        x-dscp-sha256: <digest of the whole file>
+      -> 200  as before, once the body hashes to the digest
+      -> 422  it does not; nothing was kept and nothing was recorded
+    POST ... same route, no body         x-dscp-sha256: <digest>, content-range: bytes */<total>
+      -> 200  {"held": <bytes kept from a try that was cut>}
+    POST ... the rest of the file        x-dscp-sha256: <digest>, content-range: bytes <held>-<total-1>/<total>
+      -> 200  as before; the digest is checked over the whole file
+      -> 409  {"detail": {"held": n}} when it continues from anywhere but what is held
+
+    GET .../sync/{n}, GET .../resume     -> x-dscp-sha256: <digest of the whole file>
+                                            and 206 for the rest when asked by Range
+
+A body is written beside its destination under a name made from the digest and takes the destination's name only once it has hashed, so a merge or an outer step never reads a file that is short or altered.
+One part is kept per destination: a part for other bytes is removed when a new upload starts.
+Asking what is held takes the part away from a request still writing it, so two connections never append to one file.
+A sender that declares no digest is handled as before, in one try.
+The worker refuses a download that comes with no digest, and fetches from the start, once, when a part it kept turns out to be of another file.
+
 ## The artefact's config
 
 `GET /api/v1/jobs/{id}/adapter/config` serves what loads beside the artefact: `adapter_config.json` in PEFT's schema for a LoRA job, and for a `pretrain` job the model's own `config.json` as it was submitted, with `torch_dtype` set to the precision the job trained in.

@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -40,6 +41,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.requests import ClientDisconnect
 
 from daemon.accounting.commit import CommitError, Evidence
 from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
@@ -1378,6 +1380,10 @@ async def _stream_to_file(request: Request, dest: Path, limit: int) -> int:
     claimed = request.headers.get("content-length")
     if claimed is not None and claimed.isdigit() and int(claimed) > limit:
         raise _TooLarge(int(claimed))
+    want = _upload_digest(request)
+    if want is not None:
+        return await _stream_verified(request, dest, limit, want)
+    # A sender that declares no digest is one from before there was one.
     size = 0
     fd, temp = tempfile.mkstemp(dir=dest.parent, suffix=".part")
     try:
@@ -1391,6 +1397,120 @@ async def _stream_to_file(request: Request, dest: Path, limit: int) -> int:
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temp)
+    return size
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_CONTENT_RANGE = re.compile(r"bytes (\d+)-\d+/\d+")
+# Which request owns each part. A connection that was cut can outlive the retry
+# that replaces it, and two handlers appending to one file is a damaged file.
+_part_owner: dict[str, int] = {}
+_part_seq = itertools.count(1)
+
+
+def _upload_digest(request: Request) -> str | None:
+    """The SHA-256 a sender declares for its body, or None when it declares none."""
+    want = request.headers.get("x-dscp-sha256")
+    if want is None:
+        return None
+    if not _SHA256.fullmatch(want):
+        # It becomes part of a file name, so it is a digest or it is refused.
+        raise HTTPException(status_code=422, detail="x-dscp-sha256 is not a SHA-256")
+    return want
+
+
+def _part_of(dest: Path, want: str) -> Path:
+    return dest.with_name(f"{dest.name}.{want[:32]}.part")
+
+
+def _held(request: Request, dest: Path) -> int | None:
+    """How much of an upload was kept, when that is what the request asks.
+
+    A sender whose upload was cut asks with `content-range: bytes */<total>` and
+    no body, then sends from there. Asking takes the part away from whichever
+    request was writing it, so the answer cannot grow after it is given.
+    """
+    if not request.headers.get("content-range", "").startswith("bytes */"):
+        return None
+    want = _upload_digest(request)
+    if want is None:
+        raise HTTPException(
+            status_code=422, detail="a resumed upload names its file by x-dscp-sha256"
+        )
+    part = _part_of(dest, want)
+    _part_owner[str(part)] = next(_part_seq)
+    return part.stat().st_size if part.exists() else 0
+
+
+def _sha256_of(path: Path, digest: Any = None) -> str:
+    digest = digest or hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return str(digest.hexdigest())
+
+
+async def _stream_verified(request: Request, dest: Path, limit: int, want: str) -> int:
+    """`_stream_to_file` for a sender that declares its body's SHA-256.
+
+    Two things the plain path cannot do. A body that does not hash to what was
+    declared is refused before `dest` exists, so nothing downstream reads it.
+    And a body that stops arriving is kept, under a name made from the digest,
+    so the sender continues from where it stopped (`content-range`) and the
+    digest is still checked over the whole file. On Wi-Fi a transfer is rarely
+    wrong and often cut.
+    """
+    part = _part_of(dest, want)
+    mine = _part_owner[str(part)] = next(_part_seq)
+    # One part per destination: a part for other bytes is a file nobody will finish.
+    for other in dest.parent.iterdir():
+        if other != part and other.name.startswith(dest.name + ".") and other.suffix == ".part":
+            other.unlink(missing_ok=True)
+    header = request.headers.get("content-range")
+    start = 0
+    if header is not None:
+        match = _CONTENT_RANGE.fullmatch(header)
+        if match is None:
+            raise HTTPException(status_code=422, detail=f"cannot read content-range {header!r}")
+        start = int(match.group(1))
+    held = part.stat().st_size if part.exists() else 0
+    if start and start != held:
+        raise HTTPException(status_code=409, detail={"held": held})
+    digest = hashlib.sha256()
+    if start:
+        await asyncio.to_thread(_sha256_of, part, digest)
+    size = start
+    try:
+        # Unbuffered, so the file's length is what was kept at any moment.
+        with part.open("ab" if start else "wb", buffering=0) as handle:
+            async for chunk in request.stream():
+                if _part_owner.get(str(part)) != mine:
+                    raise HTTPException(
+                        status_code=409, detail="a newer request took this upload over"
+                    )
+                size += len(chunk)
+                if size > limit:
+                    raise _TooLarge(size)
+                handle.write(chunk)
+                digest.update(chunk)
+    except _TooLarge:
+        part.unlink(missing_ok=True)
+        raise
+    except ClientDisconnect as exc:
+        # The ordinary way a transfer ends on Wi-Fi, so it is said in one line
+        # and not as a traceback. Nobody is left to read the answer.
+        log.info("upload cut", file=dest.name, kept=size, resumed_from=start)
+        raise HTTPException(status_code=400, detail="the connection went away") from exc
+    if digest.hexdigest() != want:
+        # Removed, or the next try would continue from bytes known to be wrong.
+        part.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=422,
+            detail=f"the body's SHA-256 is not the one declared ({size} bytes); nothing was kept",
+        )
+    os.replace(part, dest)
+    _part_owner.pop(str(part), None)
+    log.info("upload checked", file=dest.name, bytes=size, resumed_from=start)
     return size
 
 
@@ -1452,6 +1572,8 @@ async def upload_adapter(
     # store keeps it as `<kind>-prev` for a rollback, and deletes the one
     # before it (`Store._rotate`).
     dest = _shard_dir(job_id) / f"{kind}-{node_id}-{step}.safetensors"
+    if (held := _held(request, dest)) is not None:
+        return {"held": held}
     try:
         size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
@@ -1572,6 +1694,8 @@ async def upload_sync(
     # then found no paths and fell back to averaging in memory - the 9.1x-the-
     # model path the streaming exists to replace, entered silently.
     dest = _shard_dir(job_id) / f"sync-{node_id}.safetensors"
+    if (held := _held(request, dest)) is not None:
+        return {"held": held}
     try:
         size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
@@ -1655,6 +1779,9 @@ def download_sync(
             headers["x-dscp-span-epoch"] = str(lease.epoch)
 
     if streamed is not None and streamed >= 0:
+        # Of the whole slice, whatever range is asked for: a stage that was cut
+        # continues by range and checks the file it ends up with.
+        headers["x-dscp-sha256"] = _sha256_of(slice_path)
         return FileResponse(
             slice_path,
             media_type="application/octet-stream",
@@ -1681,6 +1808,7 @@ def download_sync(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if blob is None:
         return _sync_pending(job, job_id, outer_step)
+    headers["x-dscp-sha256"] = hashlib.sha256(blob).hexdigest()
     return Response(
         content=blob,
         media_type="application/octet-stream",
@@ -1773,6 +1901,8 @@ async def peer_share(
     auth.verify_worker(request, node_id)
     job = _sync_job(job_id, outer_step)
     dest = _shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
+    if (held := _held(request, dest)) is not None:
+        return {"held": held}
     try:
         size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
@@ -1847,6 +1977,9 @@ def download_resume(
                 "content-disposition":
                     f'attachment; filename="resume.{kind}.safetensors"',
                 "x-dscp-step": str(on_disk[1]),
+                # Worked out per request and not kept beside the file: the store
+                # rotates checkpoints and would leave the note behind.
+                "x-dscp-sha256": _sha256_of(on_disk[0]),
             },
         )
     try:
@@ -1864,6 +1997,7 @@ def download_resume(
         headers={
             "content-disposition": f'attachment; filename="resume.{kind}.safetensors"',
             "x-dscp-step": str(at),
+            "x-dscp-sha256": hashlib.sha256(blob).hexdigest(),
         },
     )
 
@@ -2099,12 +2233,9 @@ def _sha256_beside(path: Path) -> str:
     beside = path.with_name(path.name + ".sha256")
     if beside.exists():
         return beside.read_text().strip()
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    beside.write_text(digest.hexdigest())
-    return digest.hexdigest()
+    digest = _sha256_of(path)
+    beside.write_text(digest)
+    return digest
 
 
 @router.get("/datasets")

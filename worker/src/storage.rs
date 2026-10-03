@@ -267,7 +267,7 @@ pub fn clear(home: &Path, names: &[String]) -> Result<u64, String> {
     Ok(freed)
 }
 
-fn digest(path: &Path) -> std::io::Result<[u8; 32]> {
+pub(crate) fn digest(path: &Path) -> std::io::Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;

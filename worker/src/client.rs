@@ -57,6 +57,16 @@ enum Failed {
     Refused(String),
 }
 
+/// A file to ask the orchestrator for, and what to call it when it fails.
+struct Ask<'a> {
+    what: &'a str,
+    route: &'a str,
+    query: &'a [(&'a str, String)],
+}
+
+/// How many tries in a row an upload may make with nothing more of it kept.
+const UPLOAD_STALLS: u32 = 3;
+
 /// What asking for a served file came to.
 enum Fetched {
     /// It is on disk under its name: this many bytes.
@@ -1225,36 +1235,105 @@ impl Client {
         let bytes = std::fs::metadata(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?
             .len();
-        let resp = self
-            .heavy(|http, api| {
-                let file = std::fs::File::open(path)
-                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                Ok(http
-                    .post(format!("{api}/jobs/{job_id}/adapter"))
-                    .query(&[
-                        ("node_id", self.node_id.as_str()),
-                        ("rank", &shard.rank.to_string()),
-                        ("alpha", &shard.alpha.to_string()),
-                        ("targets", shard.targets.as_str()),
-                        ("step", &shard.step.to_string()),
-                        ("kind", shard.kind),
-                    ])
+        let query = [
+            ("rank", shard.rank.to_string()),
+            ("alpha", shard.alpha.to_string()),
+            ("targets", shard.targets.clone()),
+            ("step", shard.step.to_string()),
+            ("kind", shard.kind.to_string()),
+        ];
+        self.send_file("adapter upload", &format!("/jobs/{job_id}/adapter"), &query, path)?;
+        Ok(format!("{bytes} bytes"))
+    }
+
+    /// Send a file with its SHA-256, and continue from what the orchestrator
+    /// kept when a try is cut.
+    ///
+    /// The orchestrator checks the digest over the whole file before the file
+    /// takes its name there, so what a merge or an outer step reads is what
+    /// this machine wrote. A try that stops is asked about (`content-range:
+    /// bytes */<total>`) and the rest is sent from there: over campus Wi-Fi a
+    /// checkpoint is a minute, and a lid closing in the last seconds of it
+    /// should not cost the whole minute again. `Ok` is the reply's body.
+    fn send_file(
+        &self,
+        what: &str,
+        route: &str,
+        query: &[(&str, String)],
+        path: &std::path::Path,
+    ) -> Result<String, String> {
+        use std::io::{Seek, SeekFrom};
+
+        let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+        let total = std::fs::metadata(path).map_err(unreadable)?.len();
+        let digest = hex::encode(crate::storage::digest(path).map_err(unreadable)?);
+        let post = |http: &reqwest::blocking::Client, api: &str| {
+            http.post(format!("{api}{route}"))
+                .query(&[("node_id", self.node_id.as_str())])
+                .query(query)
+                .header("x-dscp-sha256", digest.as_str())
+        };
+        let mut from = 0u64;
+        let mut stalled = 0;
+        loop {
+            let sent = self.heavy(|http, api| {
+                let mut file = std::fs::File::open(path).map_err(unreadable)?;
+                file.seek(SeekFrom::Start(from)).map_err(unreadable)?;
+                let req = post(http, api)
                     .header("content-type", "application/octet-stream")
                     // The default 10 s covers a request, not a 20 MB upload
                     // over campus Wi-Fi. Spike 1 measured 9.8 MB/s in its slow
                     // direction.
                     .timeout(Duration::from_secs(180))
-                    .body(file))
-            })
-            .map_err(|e| format!("adapter upload failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "adapter upload rejected with {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
+                    .body(reqwest::blocking::Body::sized(file, total - from));
+                Ok(if from > 0 {
+                    req.header("content-range", format!("bytes {from}-{}/{total}", total - 1))
+                } else {
+                    req
+                })
+            });
+            let cut = match sent {
+                Ok(resp) if resp.status().is_success() => {
+                    return resp.text().map_err(|e| format!("{what} reply could not be read: {e}"));
+                }
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.text().unwrap_or_default();
+                    // A 409 that says what is held: this try started from the
+                    // wrong place, which asking again puts right. Any other
+                    // refusal is an answer, and sending again will not change it.
+                    let misplaced = status == reqwest::StatusCode::CONFLICT
+                        && serde_json::from_str::<serde_json::Value>(&text)
+                            .is_ok_and(|v| v["detail"]["held"].is_u64());
+                    if !misplaced {
+                        return Err(format!("{what} rejected with {status}: {text}"));
+                    }
+                    "the orchestrator held another length than this try continued from".to_string()
+                }
+                Err(e) => e,
+            };
+            thread::sleep(CORPUS_RETRY);
+            let kept = self
+                .heavy(|http, api| {
+                    Ok(post(http, api)
+                        .header("content-range", format!("bytes */{total}"))
+                        .timeout(Duration::from_secs(30)))
+                })
+                .ok()
+                .filter(|resp| resp.status().is_success())
+                .and_then(|resp| resp.json::<serde_json::Value>().ok())
+                .and_then(|v| v["held"].as_u64())
+                // All of it kept and no reply is a file the orchestrator never
+                // finished checking: sent again whole.
+                .filter(|kept| *kept < total)
+                .unwrap_or(0);
+            stalled = if kept > from { 0 } else { stalled + 1 };
+            if stalled >= UPLOAD_STALLS {
+                return Err(format!("{what} failed: {cut}; gave up with {kept} of {total} bytes kept"));
+            }
+            warn!("  {what} cut at {kept} of {total} bytes ({cut}); sending the rest");
+            from = kept;
         }
-        Ok(format!("{bytes} bytes"))
     }
 
     /// Put this stage's weights in as its group's contribution to one outer step.
@@ -1264,27 +1343,10 @@ impl Client {
     pub fn upload_sync(
         &self, job_id: &str, outer_step: u32, path: &std::path::Path,
     ) -> Result<bool, String> {
-        let resp = self
-            .heavy(|http, api| {
-                let file = std::fs::File::open(path)
-                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                Ok(http
-                    .post(format!("{api}/jobs/{job_id}/sync/{outer_step}"))
-                    .query(&[("node_id", self.node_id.as_str())])
-                    .header("content-type", "application/octet-stream")
-                    .timeout(Duration::from_secs(180))
-                    .body(file))
-            })
-            .map_err(|e| format!("sync upload failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "sync upload rejected with {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
-        }
-        let v: serde_json::Value = resp
-            .json()
+        let body = self.send_file(
+            "sync upload", &format!("/jobs/{job_id}/sync/{outer_step}"), &[], path,
+        )?;
+        let v: serde_json::Value = serde_json::from_str(&body)
             .map_err(|e| format!("sync upload reply was not JSON: {e}"))?;
         // `accepted: false` means this stage was late and the step is already
         // closed - which is a reason to go and fetch, not a reason to fail.
@@ -1299,72 +1361,41 @@ impl Client {
     pub fn fetch_sync(
         &self, job_id: &str, outer_step: u32, into: &std::path::Path,
     ) -> Result<Option<u64>, String> {
-        let resp = self
-            .heavy(|http, api| {
-                Ok(http
-                    .get(format!("{api}/jobs/{job_id}/sync/{outer_step}"))
-                    .query(&[("node_id", self.node_id.as_str())])
-                    .timeout(Duration::from_secs(180)))
-            })
-            .map_err(|e| format!("sync fetch failed: {e}"))?;
-        if resp.status() == reqwest::StatusCode::ACCEPTED {
-            return Ok(None);
-        }
-        if !resp.status().is_success() {
-            return Err(format!(
-                "sync fetch rejected with {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
-        }
-        let headers = resp.headers().clone();
-        let span_start = headers
-            .get("x-dscp-span-start")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<i64>().ok());
-        let span_end = headers
-            .get("x-dscp-span-end")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<i64>().ok());
-        let span_epoch = headers
-            .get("x-dscp-span-epoch")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-        let reseed = headers
-            .get("x-dscp-reseed")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s == "1" || s == "true")
-            .unwrap_or(false);
-        // D35: the group's updates per step for the interval these weights start.
-        let rate = headers
-            .get("x-dscp-rate")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<f64>().ok());
-        let served = headers
-            .get("x-dscp-outer-step")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(outer_step + 1);
-
-        let blob = resp.bytes().map_err(|e| format!("sync body failed: {e}"))?;
-        if let Some(dir) = into.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
-        }
-
-        let span = match (span_start, span_end) {
-            (Some(start), Some(end)) => Some((start, end, span_epoch.unwrap_or(0))),
-            _ => None,
+        // What the weights came with, written before they take their name: the
+        // trainer is polling for exactly that path and reads this beside it.
+        let beside = |headers: &reqwest::header::HeaderMap| {
+            let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+            let span = match (
+                text("x-dscp-span-start").and_then(|s| s.parse::<i64>().ok()),
+                text("x-dscp-span-end").and_then(|s| s.parse::<i64>().ok()),
+            ) {
+                (Some(start), Some(end)) => {
+                    let epoch = text("x-dscp-span-epoch").and_then(|s| s.parse::<u64>().ok());
+                    Some((start, end, epoch.unwrap_or(0)))
+                }
+                _ => None,
+            };
+            let reseed = text("x-dscp-reseed").is_some_and(|s| s == "1" || s == "true");
+            // D35: the group's updates per step for the interval these weights start.
+            let rate = text("x-dscp-rate").and_then(|s| s.parse::<f64>().ok());
+            let served = text("x-dscp-outer-step")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(outer_step + 1);
+            write_served(into, served, reseed, rate, span);
         };
-        write_served(into, served, reseed, rate, span);
-
-        // Staged beside the target and renamed, because the trainer is polling
-        // for exactly this path and would otherwise load whatever had arrived
-        // so far. Same directory, so the rename is on one filesystem.
-        let staging = into.with_extension(format!("part-{}", std::process::id()));
-        std::fs::write(&staging, &blob).map_err(|e| format!("cannot write {staging:?}: {e}"))?;
-        std::fs::rename(&staging, into)
-            .map_err(|e| format!("cannot move {staging:?} into place: {e}"))?;
-        Ok(Some(blob.len() as u64))
+        // Streamed beside and renamed once its digest matches, so the trainer
+        // cannot load whatever had arrived so far, and a fetch that is cut asks
+        // for the rest: a stage's slice at 1.7B is over a gigabyte.
+        let ask = Ask {
+            what: "sync",
+            route: &format!("/jobs/{job_id}/sync/{outer_step}"),
+            query: &[],
+        };
+        match self.fetch_resumed(&ask, into, &beside)? {
+            Fetched::Whole(n) => Ok(Some(n)),
+            // 202: the step is still open.
+            Fetched::Told(_) => Ok(None),
+        }
     }
 
     /// Offer this stage's tensors in place of its weights: a peer outer sync
@@ -1424,26 +1455,10 @@ impl Client {
 
     /// This owner's averaged tensors: its part of the step's record.
     pub fn peer_share(&self, job_id: &str, outer_step: u32, path: &std::path::Path) -> Result<(), String> {
-        let resp = self
-            .heavy(|http, api| {
-                let file = std::fs::File::open(path)
-                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                Ok(http
-                    .post(format!("{api}/jobs/{job_id}/sync/{outer_step}/share"))
-                    .query(&[("node_id", self.node_id.as_str())])
-                    .header("content-type", "application/octet-stream")
-                    .timeout(Duration::from_secs(180))
-                    .body(file))
-            })
-            .map_err(|e| format!("share upload failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "share rejected with {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
-        }
-        Ok(())
+        self.send_file(
+            "share upload", &format!("/jobs/{job_id}/sync/{outer_step}/share"), &[], path,
+        )
+        .map(|_| ())
     }
 
     /// One spot-check to run, or nothing (#33, D14).
@@ -1522,26 +1537,15 @@ impl Client {
         if let Some(step) = at_step {
             query.push(("step", step.to_string()));
         }
-        let resp = self
-            .http
-            // The resume endpoint, not the artefact one. That one is
-            // assembled from the shards of whichever stages are running now,
-            // and the stage asking this question is one that has not uploaded
-            // anything yet, so it would always be told the set is incomplete.
-            .get(self.url(&format!("/jobs/{job_id}/resume")))
-            .query(&query)
-            .timeout(Duration::from_secs(180))
-            .send()
-            .map_err(|e| format!("adapter fetch failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("{kind} fetch rejected with {}", resp.status()));
+        // The resume endpoint, not the artefact one. That one is assembled from
+        // the shards of whichever stages are running now, and the stage asking
+        // this question is one that has not uploaded anything yet, so it would
+        // always be told the set is incomplete.
+        let ask = Ask { what: kind, route: &format!("/jobs/{job_id}/resume"), query: &query };
+        match self.fetch_resumed(&ask, into, &|_| {})? {
+            Fetched::Whole(n) => Ok(n),
+            Fetched::Told(v) => Err(format!("{kind} fetch answered {v} where the file was expected")),
         }
-        let blob = resp.bytes().map_err(|e| format!("adapter body failed: {e}"))?;
-        if let Some(dir) = into.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir:?}: {e}"))?;
-        }
-        std::fs::write(into, &blob).map_err(|e| format!("cannot write {into:?}: {e}"))?;
-        Ok(blob.len() as u64)
     }
 
     /// Fetch an uploaded corpus, unless it is already here.
@@ -1557,7 +1561,8 @@ impl Client {
         }
         // Streamed beside and renamed once its digest matches, as a built
         // corpus is: never in memory, and a transfer that is cut is continued.
-        match self.fetch_resumed(&format!("/datasets/{dataset_id}"), into)? {
+        let ask = Ask { what: "dataset", route: &format!("/datasets/{dataset_id}"), query: &[] };
+        match self.fetch_resumed(&ask, into, &|_| {})? {
             Fetched::Whole(n) => Ok(n),
             Fetched::Told(v) => Err(format!("dataset fetch answered {v} where the file was expected")),
         }
@@ -1574,7 +1579,8 @@ impl Client {
     /// model download does (`daemon/models/fetch.py`): on Wi-Fi a gigabyte is
     /// minutes, and a lid closing in the last of them should cost seconds.
     pub fn fetch_corpus(&self, name: &str, into: &std::path::Path) -> Result<Shared, String> {
-        Ok(match self.fetch_resumed(&format!("/corpora/{name}"), into)? {
+        let ask = Ask { what: "corpus", route: &format!("/corpora/{name}"), query: &[] };
+        Ok(match self.fetch_resumed(&ask, into, &|_| {})? {
             Fetched::Whole(n) => Shared::Got(n),
             Fetched::Told(v) if v["state"] == "wait" => Shared::Wait,
             Fetched::Told(_) => Shared::Build,
@@ -1582,19 +1588,27 @@ impl Client {
     }
 
     /// A file the orchestrator serves with its SHA-256, kept through cuts.
-    fn fetch_resumed(&self, route: &str, into: &std::path::Path) -> Result<Fetched, String> {
+    ///
+    /// `placed` runs once the digest has matched and before the file takes its
+    /// name: whatever has to be beside the file when a reader first sees it.
+    fn fetch_resumed(
+        &self,
+        ask: &Ask,
+        into: &std::path::Path,
+        placed: &dyn Fn(&reqwest::header::HeaderMap),
+    ) -> Result<Fetched, String> {
         let temp = into.with_extension("part");
         let held = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let mut stalled = 0;
         loop {
             let before = held(&temp);
-            let cut = match self.fetch_once(route, into, &temp) {
+            let cut = match self.fetch_once(ask, into, &temp, placed) {
                 Ok(fetched) => return Ok(fetched),
                 Err(Failed::Refused(e)) => return Err(e),
                 Err(Failed::Cut(e)) => e,
             };
             let now = held(&temp);
-            // Nothing kept is nothing to resume: the caller builds instead.
+            // Nothing kept is nothing to resume: the caller decides what next.
             if now == 0 {
                 return Err(cut);
             }
@@ -1602,53 +1616,66 @@ impl Client {
             if stalled >= CORPUS_STALLS {
                 return Err(format!("{cut}; gave up with {now} bytes kept for the next try"));
             }
-            warn!("  corpus transfer cut at {now} bytes ({cut}); asking for the rest");
+            warn!("  {} transfer cut at {now} bytes ({cut}); asking for the rest", ask.what);
             thread::sleep(CORPUS_RETRY);
         }
     }
 
     fn fetch_once(
         &self,
-        route: &str,
+        ask: &Ask,
         into: &std::path::Path,
         temp: &std::path::Path,
+        placed: &dyn Fn(&reqwest::header::HeaderMap),
     ) -> Result<Fetched, Failed> {
         use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
 
+        let what = ask.what;
         let have = std::fs::metadata(temp).map(|m| m.len()).unwrap_or(0);
         let mut resp = self
             .heavy(|http, api| {
                 let req = http
-                    .get(format!("{api}{route}"))
+                    .get(format!("{api}{}", ask.route))
                     .query(&[("node_id", self.node_id.as_str())])
+                    .query(ask.query)
                     .timeout(CORPUS_TIMEOUT);
                 Ok(if have > 0 { req.header("range", format!("bytes={have}-")) } else { req })
             })
-            .map_err(|e| Failed::Cut(format!("corpus fetch failed: {e}")))?;
+            .map_err(|e| Failed::Cut(format!("{what} fetch failed: {e}")))?;
         let status = resp.status();
         if status == reqwest::StatusCode::ACCEPTED {
             // The pool no longer has what a kept part came from.
             let _ = std::fs::remove_file(temp);
             let v: serde_json::Value = resp
                 .json()
-                .map_err(|e| Failed::Refused(format!("corpus reply was not JSON: {e}")))?;
+                .map_err(|e| Failed::Refused(format!("{what} reply was not JSON: {e}")))?;
             return Ok(Fetched::Told(v));
         }
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
             // The part is longer than the file: not a resume point.
             let _ = std::fs::remove_file(temp);
-            return self.fetch_once(route, into, temp);
+            return self.fetch_once(ask, into, temp, placed);
         }
         if !status.is_success() {
-            return Err(Failed::Refused(format!("corpus fetch rejected with {status}")));
+            return Err(Failed::Refused(format!(
+                "{what} fetch rejected with {status}: {}",
+                resp.text().unwrap_or_default()
+            )));
         }
-        let want = resp
-            .headers()
+        let headers = resp.headers().clone();
+        let want = headers
             .get("x-dscp-sha256")
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_string();
+        if want.is_empty() {
+            // Not placed unchecked: every machine in a pool runs one version,
+            // and a file nothing verified is what this exists to stop.
+            return Err(Failed::Refused(format!(
+                "the orchestrator sent the {what} with no digest; it is older than this worker"
+            )));
+        }
         if let Some(dir) = into.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| Failed::Refused(format!("cannot create {dir:?}: {e}")))?;
@@ -1658,7 +1685,8 @@ impl Client {
         let mut buf = vec![0u8; 1 << 20];
         let mut total = 0u64;
         // 206 continues the part; a 200 is the whole file, whatever was asked.
-        let mut file = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
+        let mut file = if resumed {
             let mut kept = std::fs::File::open(temp).map_err(disk)?;
             loop {
                 let n = kept.read(&mut buf).map_err(disk)?;
@@ -1677,7 +1705,7 @@ impl Client {
                 Ok(n) => n,
                 Err(e) => {
                     let _ = file.sync_all();
-                    return Err(Failed::Cut(format!("corpus body failed: {e}")));
+                    return Err(Failed::Cut(format!("{what} body failed: {e}")));
                 }
             };
             if n == 0 {
@@ -1691,10 +1719,17 @@ impl Client {
         if hex::encode(hash.finalize()) != want {
             // Removed, or the next try would resume from bytes known to be wrong.
             let _ = std::fs::remove_file(temp);
+            if resumed {
+                // The part was of another file than the one now served: a slice
+                // of an earlier step, a checkpoint since replaced. Asked for
+                // again from the start, once, since nothing is kept now.
+                return self.fetch_once(ask, into, temp, placed);
+            }
             return Err(Failed::Refused(format!(
-                "the corpus arrived damaged ({total} bytes, digest does not match)"
+                "the {what} arrived damaged ({total} bytes, digest does not match)"
             )));
         }
+        placed(&headers);
         std::fs::rename(temp, into)
             .map_err(|e| Failed::Refused(format!("cannot place {into:?}: {e}")))?;
         Ok(Fetched::Whole(total))
@@ -1960,7 +1995,12 @@ mod corpus_tests {
     ) -> (Client, thread::JoinHandle<Vec<(String, Vec<u8>, String)>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let served = thread::spawn(move || {
+        let served = thread::spawn(move || serve(&listener, replies));
+        (Client::new(&base, "lab0", 1, 47600).unwrap(), served)
+    }
+
+    fn serve(listener: &TcpListener, replies: Vec<Vec<u8>>) -> Vec<(String, Vec<u8>, String)> {
+        {
             let mut seen = Vec::new();
             for reply in replies {
                 let (mut sock, _) = listener.accept().unwrap();
@@ -1988,8 +2028,7 @@ mod corpus_tests {
                 sock.write_all(&reply).unwrap();
             }
             seen
-        });
-        (Client::new(&base, "lab0", 1, 47600).unwrap(), served)
+        }
     }
 
     fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
@@ -2163,6 +2202,142 @@ mod corpus_tests {
         )]);
         assert_eq!(c.share_corpus(NAME, &into), Ok(None));
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn outer_sync_weights_are_checked_and_what_came_with_them_is_beside_them() {
+        // N3. The trainer polls for this path, so what lands there is the whole
+        // slice with the digest the orchestrator gave, or nothing.
+        let body: Vec<u8> = (0..120_000u32).map(|i| (i % 229) as u8).collect();
+        let headers = format!(
+            "x-dscp-sha256: {}\r\nx-dscp-outer-step: 7\r\nx-dscp-rate: 2.5\r\n",
+            hex::encode(Sha256::digest(&body)),
+        );
+        let mut cut =
+            format!("HTTP/1.1 200 OK\r\ncontent-length: 120000\r\nconnection: close\r\n{headers}\r\n")
+                .into_bytes();
+        cut.extend_from_slice(&body[..70_000]);
+        let (c, served) = orchestrator(vec![
+            reply("202 Accepted", "content-type: application/json\r\n", br#"{"ready": false}"#),
+            cut,
+            reply("206 Partial Content", &headers, &body[70_000..]),
+        ]);
+        let into = scratch("sync").with_file_name("sync-3.safetensors");
+        assert_eq!(c.fetch_sync("j", 3, &into), Ok(None));
+        assert!(!into.exists());
+        assert_eq!(c.fetch_sync("j", 3, &into), Ok(Some(120_000)));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        assert!(!into.with_extension("part").exists());
+        let note: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(into.with_file_name("sync-3.served.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!((note["outer_step"].as_u64(), note["rate"].as_f64()), (Some(7), Some(2.5)));
+        let seen = served.join().unwrap();
+        assert_eq!(seen[1].0, "GET /api/v1/jobs/j/sync/3?node_id=lab0 HTTP/1.1");
+        assert!(seen[2].2.to_ascii_lowercase().contains("range: bytes=70000-"), "{}", seen[2].2);
+    }
+
+    #[test]
+    fn outer_sync_weights_that_arrive_wrong_or_unchecked_are_never_placed() {
+        let into = scratch("syncbad").with_file_name("sync-0.safetensors");
+        let (c, served) = orchestrator(vec![reply(
+            "200 OK", &format!("x-dscp-sha256: {}\r\n", "0".repeat(64)), b"not those weights",
+        )]);
+        assert!(c.fetch_sync("j", 0, &into).unwrap_err().contains("damaged"));
+        served.join().unwrap();
+        // An orchestrator that sends no digest is one nothing can be checked against.
+        let (c, served) = orchestrator(vec![reply("200 OK", "", b"weights of some kind")]);
+        assert!(c.fetch_sync("j", 0, &into).unwrap_err().contains("no digest"));
+        served.join().unwrap();
+        assert!(!into.exists() && !into.with_extension("part").exists());
+        // Nor is the note the trainer reads beside them.
+        assert!(!into.with_file_name("sync-0.served.json").exists());
+    }
+
+    #[test]
+    fn a_part_kept_from_another_file_is_asked_for_again_from_the_start() {
+        // A slice of an earlier step, or a checkpoint since replaced: the range
+        // is honoured, the whole does not hash, and it is fetched once more.
+        let body: Vec<u8> = (0..50_000u32).map(|i| (i % 227) as u8).collect();
+        let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
+        let into = scratch("resume").with_file_name("j-resume.safetensors");
+        std::fs::create_dir_all(into.parent().unwrap()).unwrap();
+        std::fs::write(into.with_extension("part"), b"ten bytes!").unwrap();
+        let (c, served) = orchestrator(vec![
+            reply("206 Partial Content", &digest, &body[10..]),
+            reply("200 OK", &digest, &body),
+        ]);
+        assert_eq!(c.fetch_adapter("j", &into, "optimizer", Some(40)), Ok(50_000));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        let seen = served.join().unwrap();
+        assert_eq!(
+            seen[0].0,
+            "GET /api/v1/jobs/j/resume?node_id=lab0&kind=optimizer&step=40 HTTP/1.1"
+        );
+        assert!(seen[0].2.to_ascii_lowercase().contains("range: bytes=10-"));
+        assert!(!seen[1].2.to_ascii_lowercase().contains("range:"));
+
+        // No checkpoint is an ordinary answer, and says which kind.
+        let (c, served) = orchestrator(vec![reply("404 Not Found", "", b"none")]);
+        let err = c.fetch_adapter("j", &into, "optimizer", None).unwrap_err();
+        assert!(err.starts_with("optimizer fetch rejected with 404"), "{err}");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn an_upload_declares_its_digest_and_one_that_is_cut_sends_only_the_rest() {
+        let path = scratch("upload").with_file_name("sync-out.safetensors");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body: Vec<u8> = (0..8_000_000u32).map(|i| (i % 247) as u8).collect();
+        std::fs::write(&path, &body).unwrap();
+        let digest = format!("x-dscp-sha256: {}", hex::encode(Sha256::digest(&body)));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "lab0", 1, 47600)
+            .unwrap();
+        let served = thread::spawn(move || {
+            // The first connection goes away a megabyte into the body.
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 65536];
+            let mut got = 0;
+            while got < 1_000_000 {
+                got += sock.read(&mut buf).unwrap();
+            }
+            drop(sock);
+            serve(&listener, vec![
+                reply("200 OK", "content-type: application/json\r\n", br#"{"held": 1000000}"#),
+                reply("200 OK", "content-type: application/json\r\n", br#"{"closed": true}"#),
+            ])
+        });
+        assert_eq!(c.upload_sync("j", 3, &path), Ok(true));
+        let seen = served.join().unwrap();
+        // Asked how much was kept, with no body, naming the file by its digest.
+        assert_eq!(seen[0].0, "POST /api/v1/jobs/j/sync/3?node_id=lab0 HTTP/1.1");
+        assert!(seen[0].2.contains("content-range: bytes */8000000") && seen[0].1.is_empty());
+        assert!(seen[0].2.contains(&digest), "{}", seen[0].2);
+        // Then sent from there, and only from there.
+        assert!(seen[1].2.contains("content-range: bytes 1000000-7999999/8000000"), "{}", seen[1].2);
+        assert!(seen[1].2.contains(&digest));
+        assert!(seen[1].1 == body[1_000_000..]);
+    }
+
+    #[test]
+    fn an_upload_the_orchestrator_refuses_is_not_sent_again() {
+        let path = scratch("refused").with_file_name("adapter.safetensors");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"lora weights").unwrap();
+        let (c, served) = orchestrator(vec![reply(
+            "422 Unprocessable Entity", "", b"the body's SHA-256 is not the one declared",
+        )]);
+        let shard = Shard { rank: 8, alpha: 16, targets: "q_proj".into(), step: 20, kind: "adapter" };
+        let err = c.upload_adapter("j", &path, &shard).unwrap_err();
+        assert!(err.starts_with("adapter upload rejected with 422"), "{err}");
+        let seen = served.join().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].0.starts_with("POST /api/v1/jobs/j/adapter?node_id=lab0&rank=8&"), "{}", seen[0].0);
+        assert!(seen[0].0.contains("step=20&kind=adapter") && seen[0].1 == b"lora weights");
+        assert!(seen[0].2.contains("x-dscp-sha256: "));
     }
 
     #[test]
