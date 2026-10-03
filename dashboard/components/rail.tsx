@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import useSWR from "swr";
-import { Coins, Cpu, LaptopMinimal, LayoutGrid, Layers, Radio } from "lucide-react";
+import { Coins, Cpu, LaptopMinimal, LayoutGrid, Layers, MessageSquare, Radio } from "lucide-react";
 import { V1, fetcher, poolable, type DispatcherStatus, type Fleet } from "@/lib/orchestrator";
 
 const NAV = [
@@ -15,6 +15,7 @@ const NAV = [
   // this is what a contributor sees, and it needs nothing to sign into.
   { href: "/runs", label: "Runs", icon: Radio, hint: "the public board" },
   { href: "/me", label: "Mine", icon: LaptopMinimal, hint: "your machine" },
+  { href: "/chat", label: "Chat", icon: MessageSquare, hint: "ask a served model" },
 ];
 
 /** The same destinations, as a strip, for a screen too narrow for the column.

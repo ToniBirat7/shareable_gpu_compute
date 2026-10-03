@@ -171,7 +171,7 @@ else
   else
     bad "GET / did not return a page" "$(printf '%s' "$page" | head -c 300)"
   fi
-  for path in fleet jobs runs runs/view me me/device join ledger; do
+  for path in fleet jobs runs runs/view me me/device join ledger chat; do
     code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$URL/$path/")
     [ "$code" = 200 ] || bad "/$path/ answered $code"
   done

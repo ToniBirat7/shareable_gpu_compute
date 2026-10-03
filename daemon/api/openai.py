@@ -150,9 +150,17 @@ def list_models(request: Request) -> Any:
 
     if isinstance(who := _who(request), JSONResponse):
         return who
+    from daemon.api.orchestrator import attachable
+
     seen: dict[str, Job] = {}
     for j in served(get_queue().all()):
-        seen.setdefault(j.model_name, j)
+        if j.model_name in seen:
+            continue
+        seen[j.model_name] = j
+        # And each adapter the pool has trained over it, under the name a
+        # request attaches it by (Q5).
+        for adapter, _ in attachable(j.model_name):
+            seen[f"{j.model_name}:{adapter.job_id}"] = adapter
     return {
         "object": "list",
         "data": [
@@ -219,7 +227,24 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                       "invalid_request_error", "context_length_exceeded")
 
     serving = get_serving()
-    jobs = [j for j in served(get_queue().all()) if j.model_name == body.model]
+    everything = served(get_queue().all())
+    jobs = [j for j in everything if j.model_name == body.model]
+    adapter: dict[str, Any] | None = None
+    if not jobs and ":" in body.model:
+        # `<base>:<adapter>`: the base as it is served, with an adapter the
+        # pool trained over it added for this conversation only (Q5).
+        from daemon.api.orchestrator import attachable
+
+        base, _, adapter_id = body.model.rpartition(":")
+        jobs = [j for j in everything if j.model_name == base]
+        found = attachable(base, adapter_id) if jobs else []
+        if jobs and not found:
+            return _error(
+                404, f"`{adapter_id}` is not a finished adapter over `{base}`. "
+                     "GET /v1/models lists the ones that can be attached.",
+                "invalid_request_error", "model_not_found")
+        if found:
+            adapter = {"id": found[0][0].job_id, "alpha": found[0][1]}
     if not jobs:
         return _error(
             404, f"The model `{body.model}` is not being served. GET /v1/models lists "
@@ -242,6 +267,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         # What the placement was sized for (the key-value cache is part of the
         # plan), so the stage refuses a prompt the plan never budgeted.
         "context": job.seq_len,
+        **({"adapter": adapter} if adapter else {}),
     }
     try:
         ask = serving.ask(job.job_id, payload, who.key_id)
@@ -249,7 +275,8 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         return _error(429, str(exc), "rate_limit_error", "queue_full")
     created = int(time.time())
     log.info("chat request", request=ask.id, job_id=job.job_id, model=body.model,
-             stream=body.stream, messages=len(messages), key=who.key_id)
+             stream=body.stream, messages=len(messages), key=who.key_id,
+             adapter=adapter["id"] if adapter else "")
 
     if not body.stream:
         text: list[str] = []

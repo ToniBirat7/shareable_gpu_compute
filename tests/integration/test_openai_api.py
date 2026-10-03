@@ -444,3 +444,92 @@ async def test_what_was_generated_for_a_client_who_hung_up_is_still_counted():
              "prompt_tokens": 30, "tokens": 12}]})
         (listed,) = (await c.get("/api/v1/keys")).json()["keys"]
         assert listed["total"] == {"requests": 1, "prompt_tokens": 30, "completion_tokens": 12}
+
+
+# ── adapters attached at request time (Q5) ──
+
+
+async def _trained_adapter(c, tmp_path) -> str:
+    """A finished LoRA job over MODEL, with every stage's shard uploaded."""
+    from daemon.api.orchestrator import reset_state
+    from tests.integration.test_orchestrator_api import lora_shard
+
+    reset_state(str(tmp_path / "o.db"))
+    for i in range(2):
+        await c.post("/api/v1/workers/register", json={
+            "node_id": f"lab{i}", "tier": 1, "vram_free_gb": 12.0, "vram_total_gb": 12.0,
+            "tflops": 12.7, "gpu_name": "RTX 3060", "host": f"10.0.0.{i + 1}",
+        })
+    job = (await c.post("/api/v1/jobs", json={
+        "model_name": MODEL, "config": json.loads((CONFIGS / "qwen3-8b.json").read_text()),
+        "seq_len": 256, "dtype": "bfloat16",
+    })).json()
+    for g in job["plan"]["assignments"]:
+        for s in g["stages"]:
+            r = await c.post(
+                f"/api/v1/jobs/{job['job_id']}/adapter",
+                params={"node_id": s["node_id"], "rank": 2, "alpha": 16},
+                content=lora_shard(range(s["layers"][0], s["layers"][1])))
+            assert r.status_code == 200, r.text
+            await c.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
+                "node_id": s["node_id"],
+                "events": [{"event": "ready"}, {"event": "connected"}, {"event": "done"}]})
+    state = (await c.get(f"/api/v1/jobs/{job['job_id']}")).json()["state"]
+    assert state == "done", state
+    return job["job_id"]
+
+
+async def test_an_adapter_the_pool_trained_is_a_model_a_request_can_name(tmp_path):
+    async with _app() as c:
+        adapter = await _trained_adapter(c, tmp_path)
+        # Trained, but its base is not being served: nothing to attach it to.
+        assert (await c.get("/v1/models")).json()["data"] == []
+        job_id, first = await _serve(c)
+        names = [m["id"] for m in (await c.get("/v1/models")).json()["data"]]
+        assert names == [MODEL, f"{MODEL}:{adapter}"]
+
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "model": f"{MODEL}:{adapter}"}),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["model"] == f"{MODEL}:{adapter}"
+        # The stage is told which adapter and its alpha; the rank is the file's.
+        assert req["adapter"] == {"id": adapter, "alpha": 16.0}
+        # And the plain base carries none.
+        _, plain = await asyncio.gather(
+            c.post("/v1/chat/completions", json=ASK), _stage(c, job_id, first, TOKENS))
+        assert "adapter" not in plain
+
+
+async def test_a_stage_of_the_serving_job_can_fetch_the_adapter_and_nobody_else(tmp_path):
+    import hashlib
+
+    from daemon.models.adapter import read
+
+    async with _app() as c:
+        adapter = await _trained_adapter(c, tmp_path)
+        job_id, first = await _serve(c)
+        url = f"/api/v1/jobs/{job_id}/adapters/{adapter}"
+        r = await c.get(url, params={"node_id": first})
+        assert r.status_code == 200, r.text
+        assert r.headers["x-dscp-sha256"] == hashlib.sha256(r.content).hexdigest()
+        tensors, _ = read(r.content)
+        assert {t.layer for t in tensors} == set(range(36)), "the whole model's adapter"
+        assert (await c.get(url, params={"node_id": "stranger"})).status_code == 409
+        # Not an adapter, or not over this model.
+        assert (await c.get(f"/api/v1/jobs/{job_id}/adapters/{job_id}",
+                            params={"node_id": first})).status_code == 404
+        assert (await c.get(f"/api/v1/jobs/{job_id}/adapters/nope",
+                            params={"node_id": first})).status_code == 404
+
+
+async def test_an_adapter_that_is_not_one_is_refused_before_it_is_queued(tmp_path):
+    async with _app() as c:
+        await _trained_adapter(c, tmp_path)
+        job_id, _ = await _serve(c)
+        for name in (f"{MODEL}:nope", f"{MODEL}:{job_id}"):
+            r = await c.post("/v1/chat/completions", json={**ASK, "model": name})
+            assert r.status_code == 404, name
+            assert "not a finished adapter" in r.json()["error"]["message"]
+        r = await c.post("/v1/chat/completions", json={**ASK, "model": "other:nope"})
+        assert "not being served" in r.json()["error"]["message"]

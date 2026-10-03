@@ -1584,6 +1584,25 @@ impl Client {
         }
     }
 
+    /// Fetch an adapter a served request named, for the stage that must attach it.
+    ///
+    /// The whole model's adapter, from the serving job's own route: a worker
+    /// has no operator token, and holding a stage of the serving job is what
+    /// entitles it. Streamed beside, checked by digest, renamed.
+    pub fn fetch_served_adapter(
+        &self, job_id: &str, adapter: &str, into: &std::path::Path,
+    ) -> Result<u64, String> {
+        let ask = Ask {
+            what: "adapter",
+            route: &format!("/jobs/{job_id}/adapters/{adapter}"),
+            query: &[],
+        };
+        match self.fetch_resumed(&ask, into, &|_| {})? {
+            Fetched::Whole(n) => Ok(n),
+            Fetched::Told(v) => Err(format!("adapter fetch answered {v} where the file was expected")),
+        }
+    }
+
     /// Fetch an uploaded corpus, unless it is already here.
     ///
     /// Skipped when the file exists, because the orchestrator names a dataset

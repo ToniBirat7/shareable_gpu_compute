@@ -2879,6 +2879,9 @@ def train(args, device: torch.device) -> int:
 GENERATE_REPORT_EVERY = 16
 # How often an idle served stage looks for the request its supervisor fetched.
 SERVE_POLL_S = 0.01
+# How long a stage waits for an adapter a request named. A whole adapter is
+# megabytes; past this the link or the coordinator is the problem.
+ADAPTER_WAIT_S = 120.0
 
 
 def end_tokens(model_dir: Path, tok: Any) -> set[int]:
@@ -2937,6 +2940,7 @@ def serve(
     that request's own settings, which reach it in the `begin` that opens the
     request.
     """
+    from daemon.models.attach import Attached, AttachError
     from daemon.models.boundary import embed, run_epilogue
     from daemon.models.generate import SlotCache, TextStream, chat_prompt, sample, slots_forward
     from daemon.net.wire import KIND_JSON
@@ -2947,20 +2951,62 @@ def serve(
         getattr(model.config, "max_position_embeddings", 2048))
     cache = SlotCache(slots, context)
     draws: dict[int, dict[str, Any]] = {}
+    # Adapters attached for a conversation (Q5): which row uses which, and the
+    # ones this stage has loaded. Fetched the first time a request names one.
+    inbox = Path(args.serve_dir)
+    (inbox / "adapters").mkdir(parents=True, exist_ok=True)
+    attached = Attached(model, args.layer_start, args.layer_end, device, model.dtype)
+    uses: dict[int, str] = {}
+
+    def attach(meta: dict[str, Any]) -> str:
+        """Have the adapter a request names, fetching it if this is the first."""
+        name = str(meta.get("id", ""))
+        if not name or not all(c.isalnum() or c in "-_" for c in name) or len(name) > 64:
+            raise AttachError(f"{name!r} is not an adapter's name")
+        if attached.has(name):
+            return name
+        into = inbox / "adapters" / f"{name}.safetensors"
+        failed = into.with_suffix(".failed")
+        if not into.exists():
+            failed.unlink(missing_ok=True)
+            emit(event="adapter_want", job_id=args.job_id, stage=args.stage_idx,
+                 adapter=name, into=str(into))
+            deadline = time.monotonic() + ADAPTER_WAIT_S
+            while not into.exists():
+                if failed.exists():
+                    raise AttachError(f"adapter {name}: {failed.read_text()[:200]}")
+                if time.monotonic() > deadline:
+                    raise AttachError(f"adapter {name} did not arrive in {ADAPTER_WAIT_S:.0f} s")
+                time.sleep(SERVE_POLL_S)
+        took = attached.load(name, into, float(meta.get("alpha", 16)), set(uses.values()))
+        note(f"adapter {name}: {took} projections on layers "
+             f"{args.layer_start}-{args.layer_end}")
+        return name
 
     def begin(op: dict[str, Any]) -> None:
-        draws[int(op.get("slot", 0))] = {
+        slot = int(op.get("slot", 0))
+        uses.pop(slot, None)
+        if op.get("adapter"):
+            uses[slot] = attach(dict(op["adapter"]))
+        draws[slot] = {
             "temperature": float(op.get("temperature", 0.0)),
             "top_p": float(op.get("top_p", 1.0)),
             "gen": torch.Generator().manual_seed(int(op.get("seed", SEED))),
         }
 
     def run(h: Any, slot: int | None = None, at: Any = None) -> list[int]:
-        """One pass through this stage and the rest of the pipe: a token per row."""
+        """One pass through this stage and the rest of the pipe: a token per row.
+
+        `at` stays on the host: it is a handful of integers that this reads,
+        sends on, and only then gives the card a copy of.
+        """
+        live = [slot] if slot is not None else [i for i, a in enumerate(at.tolist()) if a >= 0]
+        attached.routing.rows = [uses.get(slot)] if slot is not None else [
+            uses.get(i) if i in live else None for i in range(at.shape[0])]
         with acct.spend("compute", settle=True):
             h = slots_forward(
                 model, layers, args.layer_start, args.layer_end, h, cache,
-                slot=slot, at=None if at is None else at.clamp(min=0))
+                slot=slot, at=None if at is None else at.clamp(min=0).to(device))
         report()
         if not last:
             assert down is not None
@@ -2971,10 +3017,8 @@ def serve(
             # The head over the last position only: the rest of a prompt's
             # logits are a vocabulary row per token that nobody reads.
             logits = run_epilogue(model, h[:, -1:])
-            rows = [slot] if slot is not None else [
-                i for i, a in enumerate(at.tolist()) if a >= 0]
             toks = [0] * h.shape[0]
-            for b in rows:
+            for b in live:
                 j = 0 if slot is not None else b
                 d = draws[b]
                 toks[j] = sample(logits[j:j + 1], d["temperature"], d["gen"], d["top_p"])
@@ -2995,11 +3039,9 @@ def serve(
             with acct.spend("codec", settle=True):
                 h = value["h"].to(device)
                 slot = int(value["slot"][0]) if "slot" in value else None
-                at = value["at"].to(device) if "at" in value else None
+                at = value["at"].cpu() if "at" in value else None
             timed_send(acct, up, {"tok": torch.tensor(run(h, slot, at))})
 
-    inbox = Path(args.serve_dir)
-    inbox.mkdir(parents=True, exist_ok=True)
     waiting = inbox / "next.json"
     talks: dict[int, Talk] = {}
     asked_for_more = False
@@ -3010,6 +3052,7 @@ def serve(
 
     def end(b: int, why: str) -> None:
         t = talks.pop(b)
+        uses.pop(b, None)
         say(t, t.stream.finish())
         dropped = t.gone.exists()
         t.gone.unlink(missing_ok=True)
@@ -3064,8 +3107,17 @@ def serve(
             "top_p": float(req.get("top_p", 1.0)),
             "seed": int(req["seed"]) if req.get("seed") is not None
             else int.from_bytes(os.urandom(4), "big") >> 1,
+            **({"adapter": req["adapter"]} if req.get("adapter") else {}),
         }
-        begin(opening)
+        try:
+            begin(opening)
+        except AttachError as exc:
+            # Refused here, before the rest of the pipe hears of it: the first
+            # stage holds layer 0, so an adapter that is missing or was trained
+            # on another model is found out on this machine.
+            emit(event="answered", job_id=args.job_id, request=rid, status=502,
+                 error=str(exc)[:300])
+            return
         if down is not None:
             down.send_json(opening)
         talks[b] = Talk(
@@ -3098,7 +3150,7 @@ def serve(
             time.sleep(SERVE_POLL_S)
             continue
         hi = max(talks) + 1
-        at = torch.tensor([talks[b].at if b in talks else -1 for b in range(hi)], device=device)
+        at = torch.tensor([talks[b].at if b in talks else -1 for b in range(hi)])
         ids = torch.tensor([[talks[b].feed if b in talks else 0] for b in range(hi)],
                            device=device)
         with acct.spend("compute"):
@@ -3139,8 +3191,8 @@ def generate(args: Any, device: torch.device) -> int:
     eos = model.config.eos_token_id
     eos_ids = set(eos if isinstance(eos, list) else [eos]) - {None}
     serving = bool(spec.get("serve"))
-    if serving and first and not args.serve_dir:
-        raise SystemExit("a served first stage needs --serve-dir")
+    if serving and not args.serve_dir:
+        raise SystemExit("a served stage needs --serve-dir")
     tok = None
     if first:
         from transformers import AutoTokenizer

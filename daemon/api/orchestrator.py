@@ -1809,6 +1809,68 @@ def download_adapter(job_id: str, request: Request) -> Response:
 # reachability problem D8's relay exists for and #34 says is unbuilt.
 
 
+def attachable(base: str, adapter_id: str | None = None) -> list[tuple[Job, float]]:
+    """Finished adapters over `base` that a served model can attach, with their alpha.
+
+    A LoRA job that is done, trained over a model of this name, whose shards
+    are all here. With `adapter_id`, that one or nothing.
+    """
+    out: list[tuple[Job, float]] = []
+    for j in _jobs.all():
+        if j.mode != "lora" or j.state is not JobState.DONE or j.model_name != base:
+            continue
+        if adapter_id is not None and j.job_id != adapter_id:
+            continue
+        try:
+            alpha = float(_jobs.adapter_config(j)["lora_alpha"])
+        except (AdapterError, KeyError, TypeError, ValueError):
+            continue
+        out.append((j, alpha))
+    return out
+
+
+@router.get("/jobs/{job_id}/adapters/{adapter_id}")
+def served_adapter(job_id: str, adapter_id: str, node_id: str, request: Request) -> Response:
+    """An adapter for a stage of a serving job to attach (Q5).
+
+    Asked by a stage's supervisor the first time a request names the adapter.
+    The whole model's adapter, as `/resume` hands out: a stage takes the keys
+    for its own layers. For workers, and only those holding a stage of the
+    serving job - `/adapter` is the submitter's door and takes the operator
+    token, which a worker does not have.
+    """
+    auth.verify_worker(request, node_id)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    if node_id not in job.progress.stages:
+        raise HTTPException(
+            status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
+    found = attachable(job.model_name, adapter_id)
+    if not found:
+        raise HTTPException(
+            status_code=404,
+            detail=f"{adapter_id} is not a finished adapter over {job.model_name}")
+    adapter = found[0][0]
+    out = _shard_dir(adapter.job_id) / f"merged-{uuid.uuid4().hex[:8]}.safetensors"
+    try:
+        _jobs.merged_adapter_to(adapter, out)
+    except (MergeError, AdapterError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except _NotOnDisk:
+        try:
+            blob, _ = _jobs.merged_adapter(adapter)
+        except AdapterError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return Response(content=blob, media_type="application/octet-stream",
+                        headers={"x-dscp-sha256": hashlib.sha256(blob).hexdigest()})
+    return FileResponse(
+        out, media_type="application/octet-stream",
+        headers={"x-dscp-sha256": _sha256_of(out)},
+        background=BackgroundTask(out.unlink, missing_ok=True),
+    )
+
+
 @router.post("/jobs/{job_id}/sync/{outer_step}")
 async def upload_sync(
     job_id: str, outer_step: int, request: Request, node_id: str,

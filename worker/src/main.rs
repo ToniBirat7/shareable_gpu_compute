@@ -2193,6 +2193,15 @@ fn launch_trainer(
                     }
                     continue;
                 }
+                if v["event"] == "adapter_want" {
+                    // A request named an adapter this stage has not got. On a
+                    // thread, and not forwarded, as a request is.
+                    let (b, n, j, val) = (
+                        base.to_string(), node_id.to_string(), a.job_id.clone(), v.clone(),
+                    );
+                    thread::spawn(move || carry_adapter(&b, &n, tier, &j, &val));
+                    continue;
+                }
                 if v["event"] == "error" && !watchdog_armed {
                     watchdog_armed = true;
                     arm_watchdog(child.id(), a.job_id.clone(), Arc::clone(&gone));
@@ -2271,6 +2280,31 @@ fn carry_request(
                 warn!("  serve: {e}");
                 thread::sleep(Duration::from_secs(2));
             }
+        }
+    }
+}
+
+/// Fetch an adapter a served request named, and leave it where the trainer waits.
+///
+/// The trainer holds a pass until the file is there, so a failure is said
+/// rather than left to its deadline: a `.failed` beside where the file would
+/// have been, carrying why.
+fn carry_adapter(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value) {
+    let name = v["adapter"].as_str().unwrap_or_default();
+    let into = PathBuf::from(v["into"].as_str().unwrap_or_default());
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !plain || into.as_os_str().is_empty() {
+        return error!("  adapter: the trainer named nothing fetchable");
+    }
+    let got = client::Client::new(base, node_id, tier, DATA_PORT)
+        .and_then(|c| c.fetch_served_adapter(job_id, name, &into));
+    match got {
+        Ok(n) => println!("  adapter {name}: {n} bytes from the pool"),
+        Err(e) => {
+            error!("  adapter {name}: {e}");
+            let _ = std::fs::write(into.with_extension("failed"), e);
         }
     }
 }

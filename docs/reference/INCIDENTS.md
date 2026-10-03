@@ -5,6 +5,38 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A draft model would not pay on this card (Q6, 2026-10-04)
+
+Measured before building it, one conversation with a cache, bfloat16 on node-a's RTX 3060:
+
+| model | layers | a token | a pass over five positions |
+|---|---|---|---|
+| SmolLM2-135M | 30 | 22.5 ms | 30.1 ms |
+| SmolLM2-360M | 32 | 25.2 ms | 32.5 ms |
+| SmolLM2-1.7B | 24 | 18.6 ms | 24.0 ms |
+
+At one conversation a token's cost follows the number of layers, not the number of parameters: the card is waiting on the host to launch each layer, and the smallest model has nearly the most layers.
+Speculative decoding spends four draft tokens to save up to four target passes, so with a draft that costs what the target does it is slower at any acceptance rate.
+It pays where a target pass is several times a draft token: a 7B target or larger, or a real network hop under every target pass and none under the draft's.
+The half it needs from the cache is there and tested (`test_a_length_can_move_back`): a pass names the position it writes, so rejected guesses are simply written over.
+What a pass over five positions costs, 1.3 times one, is the other number it will need.
+
+## An adapter the pool trained, answering beside the base (Q5, 2026-10-04)
+
+On node-a, two workers on one card, one coordinator.
+LoRA job `a82702c11f76`: 150 steps over SmolLM2-360M-Instruct, two stages, on 600 lines saying the pool's mascot is a purple heron named Quillon.
+Then serving job `e8c7116c0ba3`: the same base, eight rows, cut at layer 18.
+- `/v1/models` listed `SmolLM2-360M-Instruct` and `SmolLM2-360M-Instruct:a82702c11f76`.
+- The base, asked for the mascot: 'a playful and charismatic character named "Dancey."'
+- The same question to `...:a82702c11f76`: "The mascot of the DSCP pool is a purple heron named Quillon."
+  **The same text** as the base with the adapter merged into its weights gives on one process (224 projections merged, greedy).
+- Each stage fetched the adapter once, 8.7 MB, and took its own layers: 126 projections on 0-18, 98 on 18-32.
+- Eight at once, four through the adapter and four without: the four adapter rows gave the adapter's answer exactly.
+  The four base rows gave three different invented names ("Dancey", "Dragon", "DSCP Dash"): bfloat16 in a different batch shape again, on a token the base has no opinion about, not the adapter leaking between rows (float32 on the test models is exact for mixed rows, `tests/unit/test_attach.py`).
+- The chat page, in headless Chromium against the served model, dark, light and at 390 px: the model is listed, an answer streams, Stop ends it on the stage (`finish: cancelled` after 35 tokens), and a key that is not one says so.
+
+**Not shown:** two real machines, an adapter for a quantised (nf4) base, more adapters than a stage keeps.
+
 ## A ninth client beside one person's script (Q4, 2026-10-04)
 
 Job `7a76e6cde811` on node-a, the Q3 placement: eight rows, SmolLM2-360M-Instruct on two workers.

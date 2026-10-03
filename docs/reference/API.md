@@ -612,6 +612,22 @@ Without keys every caller is one person, `anyone`, and they share a turn: that i
 With none left the answer is 429 `insufficient_quota`; with some left `max_tokens` is cut to it.
 A prompt is not counted until it has been read, so the last request of a day can pass the limit by its own prompt.
 
+### An adapter the pool trained, attached for one conversation (Q5)
+
+    GET  /v1/models                  lists each served base, and `<base>:<adapter>` for every finished LoRA job over it
+    POST /v1/chat/completions        {"model": "SmolLM2-360M-Instruct:a82702c11f76", ...}
+    GET  /api/v1/jobs/{serving job}/adapters/{adapter}?node_id=     for a stage of the serving job
+
+`<adapter>` is the id of a LoRA job that is done, trained over a model of the served base's name.
+The base stays loaded as it is; the adapter is an addition made **per row** of the batch (`daemon/models/attach.py`), so in one pass some conversations are answered through one adapter, some through another and some by the base alone.
+That is what lets one placement serve everybody's adapters: merged into the weights, each would need a loaded model of its own.
+
+A stage fetches an adapter the first time a request names it: the whole model's adapter, of which it takes the keys for its own layers, checked by digest like every transfer (N3).
+The pass waits for that fetch once, a few megabytes; each stage keeps 16 adapters and drops the one unused longest.
+A name that is not a finished adapter over that base is 404 before anything is queued; one that cannot be fetched or does not fit the model is refused by the first stage with 502.
+
+The chat page (`/chat` on the coordinator) lists the same models, takes a person's key, and streams; its Stop hangs up, which is what ends the answer on the stages.
+
 **How a request travels.**
 A worker dials out and is never dialled (D36), so the first stage's supervisor asks for work: `GET /api/v1/jobs/{id}/requests?node_id=`, held open up to 20 s, when its trainer says it is free.
 The pieces of the answer come back on the progress reports the supervisor already sends, as `token` and `answered` events, sent at once rather than every two seconds.
