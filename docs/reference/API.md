@@ -606,7 +606,7 @@ The next request with the key is 401, on a pool with authentication off too, and
 **The next row goes to whoever is being answered least**, then to whoever has waited longest for a turn, and only then to the oldest request.
 One person's script with fifty requests queued holds no more rows than a person with one, once the second arrives.
 A person may have 16 requests waiting and a model 256; past either the answer is 429 `queue_full`, and the first limit is what keeps one person from being the reason everybody else meets the second.
-Without keys every caller is one person, `anyone`, and they share a turn: that is the reason to hand keys out.
+On a pool with authentication off, where no key is asked for, the machine asking is the person: the queue is fair between addresses (the address is not logged).
 
 **`daily_tokens`** is prompt and answer tokens in a UTC day, counted when a request is answered, including one whose client hung up.
 With none left the answer is 429 `insufficient_quota`; with some left `max_tokens` is cut to it.
@@ -627,6 +627,7 @@ The pass waits for that fetch once, a few megabytes; each stage keeps 16 adapter
 A name that is not a finished adapter over that base is 404 before anything is queued; one that cannot be fetched or does not fit the model is refused by the first stage with 502.
 
 The chat page (`/chat` on the coordinator) lists the same models, takes a person's key, and streams; its Stop hangs up, which is what ends the answer on the stages.
+The Jobs page's form has *Serve it* beside *Fine-tune it*, with how many conversations at once and the context, so serving a model needs no `curl`.
 
 **How a request travels.**
 A worker dials out and is never dialled (D36), so the first stage's supervisor asks for work: `GET /api/v1/jobs/{id}/requests?node_id=`, held open up to 20 s, when its trainer says it is free.

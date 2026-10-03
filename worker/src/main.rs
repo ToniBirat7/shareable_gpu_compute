@@ -2225,6 +2225,12 @@ fn launch_trainer(
     }
 
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
+    // A served model's inbox goes with it: the adapters it fetched are copies
+    // of what the coordinator holds, and a folder a job is left for every
+    // model ever served is a disk filling by megabytes nobody will look for.
+    if let Some(dir) = &inbox {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     // A trainer that stopped while it was the pool's builder: say so, or every
     // other machine in the job waits out the claim.
     if let Some(name) = claimed.lock().unwrap_or_else(|e| e.into_inner()).take() {

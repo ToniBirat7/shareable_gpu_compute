@@ -13,8 +13,11 @@ A step is done when its *done when* is true on a machine, not when its code is m
 
 **Where things stand.**
 Sprints A to M (first part) are built; the two-machine dry run passed its first evening (job `e7ee6b883b2e`, 2026-10-02).
-`master` is ahead of the last release (0.10.1) by Sprints L, M part one, `dscp storage`, the shared corpus and the streamed uploads.
+`master` is ahead of the last release (0.10.1) by Sprints L, M part one, `dscp storage`, the shared corpus, the streamed and verified transfers, the time account and Sprint Q.
 node-c is reachable only from the office network (`192.168.10.0/24`); from anywhere else the work is what node-a can do alone.
+**Sprint Q is built (2026-10-04)**: a model split across machines answers at `/v1/chat/completions` in OpenAI's shape, eight conversations to a pass, a key per person with a fair queue and a day's quota, adapters the pool trained attached per conversation, and a chat page.
+Every step of it was accepted on node-a's one card with two workers; none of it has run on two real machines, with authentication on from the binary's coordinator, or above 360M.
+Next in the order is the rest of Sprint N (N6, N7, N8), then O.
 The cut between machines was checked again on 2026-10-03 ([`research/TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md)): layers, never matrices, on a cable as well as on Wi-Fi; it added Q6, a note on Q3 and one row to what waits for hardware, and reversed nothing.
 
 ### Step 0: prove what is built but only unit-tested

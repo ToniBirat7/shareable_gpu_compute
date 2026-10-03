@@ -273,8 +273,9 @@ async def test_a_full_queue_is_a_429_not_a_connection_left_open():
 
     async with _app() as c:
         job_id, _ = await _serve(c)
+        # On a pool that asks for no key, the machine asking is the person.
         for _ in range(MAX_WAITING_EACH):
-            get_serving().ask(job_id, {})
+            get_serving().ask(job_id, {}, "at:127.0.0.1")
         r = await c.post("/v1/chat/completions", json=ASK)
         assert r.status_code == 429
         # It is this caller's own queue that is full: somebody else still gets in.

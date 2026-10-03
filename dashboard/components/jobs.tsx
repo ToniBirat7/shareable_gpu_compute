@@ -71,6 +71,13 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
   const [dtype, setDtype] = useState("nf4");
   const [pinK, setPinK] = useState(0);
   const [submitter, setSubmitter] = useState("");
+  // Train an adapter over the model, or keep it loaded and answer people
+  // (`/v1/chat/completions`, the Chat page). One form, because everything
+  // above the last row is the same question either way: which model, at what
+  // precision, on whose machines.
+  const [task, setTask] = useState<"tune" | "serve">("tune");
+  const [slots, setSlots] = useState(8);
+  const [context, setContext] = useState(2048);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
 
@@ -116,6 +123,9 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           dtype,
           pinned_first_k: pinK,
           submitter_id: submitter.trim() || null,
+          ...(task === "serve"
+            ? { mode: "generate", serve: true, batch: slots, seq_len: context }
+            : {}),
         }),
       });
       const body = await r.json();
@@ -126,7 +136,12 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         throw new Error(body?.detail?.job?.reason ?? body?.detail ?? `rejected with ${r.status}`);
       }
       onSubmitted?.(body.job_id);
-      setMsg({ bad: false, text: `Planned as ${body.job_id}` });
+      setMsg({
+        bad: false,
+        text: task === "serve"
+          ? `Planned as ${body.job_id}. Once its machines have loaded it, it answers on the Chat page.`
+          : `Planned as ${body.job_id}`,
+      });
     } catch (e) {
       setMsg({ bad: true, text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -216,8 +231,46 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           </div>
         </div>
 
+        <div className="space-y-1">
+          <span className="overline text-[9px]">What for</span>
+          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="What for">
+            {([["tune", "Fine-tune it"], ["serve", "Serve it"]] as const).map(([value, label]) => (
+              <button
+                key={value} type="button" role="radio" aria-checked={task === value}
+                onClick={() => setTask(value)}
+                className={`btn ${task === value ? "btn-primary" : "btn-ghost"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {task === "serve" && (
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="overline text-[9px]" title="Conversations answered in one pass; a request past this waits for a row">
+                At once
+              </label>
+              <input
+                className="field num" type="number" min={1} max={64} value={slots}
+                onChange={(e) => setSlots(Number(e.target.value))}
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="overline text-[9px]" title="Tokens a conversation may reach, prompt and answer together; every machine keeps a cache this long for each conversation">
+                Context
+              </label>
+              <input
+                className="field num" type="number" min={128} step={128} value={context}
+                onChange={(e) => setContext(Number(e.target.value))}
+              />
+            </div>
+          </div>
+        )}
+
         <button type="submit" disabled={busy} className="btn btn-primary w-full">
-          {busy ? "Working" : "Plan this job"}
+          {busy ? "Working" : task === "serve" ? "Serve this model" : "Plan this job"}
         </button>
 
         {msg && (

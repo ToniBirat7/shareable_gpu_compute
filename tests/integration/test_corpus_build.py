@@ -31,7 +31,13 @@ BUILDER = """
 import json, pathlib, sys, time
 scratch, key, outcome = sys.argv[1:4]
 print(json.dumps({"key": key}), flush=True)
-time.sleep(0.4)
+# Held until the test has asked once. A sleep here was a race the test lost
+# whenever the suite was busy: the build had failed before anybody asked.
+for _ in range(400):
+    if pathlib.Path(scratch, "go").exists():
+        break
+    time.sleep(0.025)
+pathlib.Path(scratch, "go").unlink(missing_ok=True)
 if outcome == "fails":
     print(json.dumps({"error": "no documents"}), flush=True)
     raise SystemExit(1)
@@ -76,8 +82,18 @@ async def asked(client, node: str) -> httpx.Response:
     return await client.get(URL, params={"node_id": node})
 
 
+def release() -> None:
+    """Let the builder go on. Until this it has said its name and nothing else."""
+    from daemon.api import orchestrator as api
+
+    scratch = api._dataset_dir() / "corpora-building" / "job1"
+    scratch.mkdir(parents=True, exist_ok=True)
+    (scratch / "go").touch()
+
+
 async def settled(client, node: str) -> httpx.Response:
-    """Ask until the answer is something other than `wait`."""
+    """Let the build finish, and ask until the answer is something other than `wait`."""
+    release()
     for _ in range(200):
         r = await asked(client, node)
         if r.status_code == 200 or r.json()["state"] != "wait":

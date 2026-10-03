@@ -113,7 +113,11 @@ def _who(request: Request) -> Person | JSONResponse:
         return _error(401, "this key is not known, or was revoked",
                       "invalid_request_error", "invalid_api_key")
     if not auth.enabled():
-        return ANYONE
+        # An open pool hands out no keys, so the machine asking is the nearest
+        # thing to a person: the queue is fair between addresses, and one
+        # laptop's script is not the whole room's turn.
+        host = request.client.host if request.client else ""
+        return Person(key_id=f"at:{host}", name=host or "anyone") if host else ANYONE
     try:
         auth.require_operator(request)
     except HTTPException as exc:
@@ -275,7 +279,9 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         return _error(429, str(exc), "rate_limit_error", "queue_full")
     created = int(time.time())
     log.info("chat request", request=ask.id, job_id=job.job_id, model=body.model,
-             stream=body.stream, messages=len(messages), key=who.key_id,
+             stream=body.stream, messages=len(messages),
+             # Not an address: who used a model is not this log's to keep.
+             key="anyone" if who.key_id.startswith("at:") else who.key_id,
              adapter=adapter["id"] if adapter else "")
 
     if not body.stream:
