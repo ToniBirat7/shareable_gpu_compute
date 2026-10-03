@@ -73,6 +73,7 @@ from daemon.scheduler.spike import (  # noqa: E402
 from daemon.scheduler.spike import (  # noqa: E402
     SpikeDetector,
 )
+from daemon.utils.account import Account  # noqa: E402
 
 SEED = 1234
 # Attention-only, which is what this trained until 2026-08-30 and what most
@@ -2011,6 +2012,7 @@ def _sync_paths(args: Any, outer_step: int) -> tuple[Path, Path]:
 
 def outer_sync(
     args: Any, model: Any, opt: Any, outer_step: int, *, batches: Any = None,
+    account: Account | None = None,
 ) -> bool:
     """Hand this group's weights to the pool and take back the average.
 
@@ -2052,6 +2054,8 @@ def outer_sync(
     deadline = began + args.sync_timeout
     while not theirs.exists():
         if time.monotonic() > deadline:
+            if account is not None:
+                account.add("wait", time.monotonic() - began)
             emit(event="sync_failed", job_id=args.job_id, stage=args.stage_idx,
                  outer_step=outer_step,
                  error=f"no global weights within {args.sync_timeout:.0f}s")
@@ -2063,6 +2067,8 @@ def outer_sync(
     # At the barrier, waiting for the other groups and for the averaging: the
     # time D35's rates exist to shrink, reported so it can be seen.
     waited = time.monotonic() - began
+    if account is not None:
+        account.add("wait", waited)
     _recode(theirs, int8=False)
     loaded = load_weights(model, theirs) if pretrain else load_adapter(model, theirs)
 
@@ -2353,6 +2359,45 @@ def verify(args: Any, device: torch.device) -> int:
     return 0
 
 
+def time_account(device: torch.device) -> Account:
+    """This stage's time account (D38): on unless `DSCP_TIME_ACCOUNT=0`.
+
+    On a GPU the compute and codec parts end on a synchronize, or the card's
+    work would be charged to whatever blocks on it next. That adds no work but
+    removes the overlap between Python and the card, measured at up to 2.3% of
+    a step, so a training loop does it one step in ten (`Account.begin_step`).
+    """
+    enabled = os.environ.get("DSCP_TIME_ACCOUNT", "1") != "0"
+    settle = torch.cuda.synchronize if device.type == "cuda" else None
+    return Account(settle=settle, enabled=enabled)
+
+
+def timed_recv(acct: Account, ch: Channel) -> tuple[int, Any]:
+    """The next frame, with the time blocked for it split into wire and wait."""
+    wire, wait = ch.wire_s, ch.wait_s
+    got = ch.recv()
+    acct.add("wire", ch.wire_s - wire)
+    acct.add("wait", ch.wait_s - wait)
+    return got
+
+
+def timed_take(acct: Account, ch: Channel, *names: str) -> dict[str, Any]:
+    """`recv_tensors`, accounted as `timed_recv` is."""
+    wire, wait = ch.wire_s, ch.wait_s
+    got = ch.recv_tensors(*names)
+    acct.add("wire", ch.wire_s - wire)
+    acct.add("wait", ch.wait_s - wait)
+    return got
+
+
+def timed_send(acct: Account, ch: Channel, tensors: dict[str, Any]) -> None:
+    """Encode and hand over: codec, less whatever a full outbox held it for."""
+    blocked = ch.send_blocked_s
+    with acct.spend("codec"):
+        ch.send_tensors(tensors)
+    acct.move("codec", "wire", ch.send_blocked_s - blocked)
+
+
 def train(args, device: torch.device) -> int:
     model_dir = Path(args.model_dir)
     model, layers, total_layers = load_stage(
@@ -2587,6 +2632,7 @@ def train(args, device: torch.device) -> int:
     emit(event="connected", job_id=args.job_id, stage=args.stage_idx)
 
     losses: list[float] = []
+    acct = time_account(device)
     t0 = time.perf_counter()
     # Optimizer updates taken so far, which is what indexes the batches: a step
     # at rate `r` takes `r` of them, each on its own batch (D35).
@@ -2609,6 +2655,7 @@ def train(args, device: torch.device) -> int:
         total = 0.0
         grad_norm = 0.0
         t_step = time.perf_counter()
+        acct.begin_step(step, int(os.environ.get("DSCP_TIME_ACCOUNT_EVERY", "0") or 0) or 10)
 
         for u in range(updates):
             opt.zero_grad(set_to_none=True)
@@ -2621,34 +2668,40 @@ def train(args, device: torch.device) -> int:
                 k = op.microbatch
                 if op.kind is OpKind.FORWARD:
                     if first:
-                        ids, labels = micro[taken * args.microbatches + k]
-                        ids, labels = ids.to(device), labels.to(device)
-                        x = embed(model, ids)
+                        with acct.spend("compute"):
+                            ids, labels = micro[taken * args.microbatches + k]
+                            ids, labels = ids.to(device), labels.to(device)
+                            x = embed(model, ids)
                     else:
                         assert up is not None
-                        got = codec.decode(up.recv_tensors("h", "labels"), device)
+                        arrived = timed_take(acct, up, "h", "labels")
+                        with acct.spend("codec", settle=True):
+                            got = codec.decode(arrived, device)
                         x = got["h"].requires_grad_(True)
                         labels = got["labels"]
                         held_in[k] = x
-                    y = run_layers(
-                        layers, x, boundary_kwargs(model, x)[0], args.layer_start, args.layer_end,
-                        recompute=args.recompute == "block",
-                    )
-                    if last:
-                        loss = chunked_loss(model, y, labels, args.loss_chunk)
-                        held_loss[k] = loss
-                        update_loss += loss.item()
-                    else:
+                    with acct.spend("compute", settle=True):
+                        y = run_layers(
+                            layers, x, boundary_kwargs(model, x)[0],
+                            args.layer_start, args.layer_end,
+                            recompute=args.recompute == "block",
+                        )
+                        if last:
+                            loss = chunked_loss(model, y, labels, args.loss_chunk)
+                            held_loss[k] = loss
+                            update_loss += loss.item()
+                    if not last:
                         assert down is not None
                         held_out[k] = y
                         # What this stage claims it computed (#33). Emitted before
                         # the send, so a stage cannot see how the next one reacted
                         # and adjust - the commitment is to the tensor it is about
                         # to put on the wire, not to whatever happened afterwards.
-                        claim = (
-                            commit_activation(args, y, absolute, k)
-                            if u == 0 and checkable else None
-                        )
+                        with acct.spend("compute"):
+                            claim = (
+                                commit_activation(args, y, absolute, k)
+                                if u == 0 and checkable else None
+                            )
                         if claim is not None:
                             emit(event="commitment", **claim)
                         # The labels go with the activation, and a middle stage
@@ -2656,28 +2709,37 @@ def train(args, device: torch.device) -> int:
                         # about 5 KB against a megabyte of activation, so this is
                         # free - and it is what makes the exposure explicit rather
                         # than accidental. See D12, revised 2026-08-30.
-                        down.send_tensors(outgoing(args, {"h": y, "labels": labels}))
+                        with acct.spend("codec"):
+                            coded = outgoing(args, {"h": y, "labels": labels})
+                        timed_send(acct, down, coded)
                 else:
                     if last:
                         # 1/m so the accumulated gradient is the mean over the whole
                         # update, matching one un-microbatched update exactly.
-                        (held_loss.pop(k) / args.microbatches).backward()
+                        with acct.spend("compute", settle=True):
+                            (held_loss.pop(k) / args.microbatches).backward()
                     else:
                         assert down is not None
-                        grad = codec.decode(down.recv_tensors("t"), device)["t"]
-                        held_out.pop(k).backward(grad)
+                        arrived = timed_take(acct, down, "t")
+                        with acct.spend("codec", settle=True):
+                            grad = codec.decode(arrived, device)["t"]
+                        with acct.spend("compute", settle=True):
+                            held_out.pop(k).backward(grad)
                     if not first:
                         assert up is not None
-                        up.send_tensors(outgoing(args, {"t": held_in.pop(k).grad}))
+                        with acct.spend("codec"):
+                            coded = outgoing(args, {"t": held_in.pop(k).grad})
+                        timed_send(acct, up, coded)
 
             # Clipped before the update, per stage, over that stage's own adapters.
             # Not a global norm: the stages never see each other's gradients and an
             # all-reduce to compute one would be a boundary exchange per step for a
             # scalar. Per-stage clipping is what a pipeline can actually do, and it
             # is what stops one bad batch from moving the adapter a long way.
-            grad_norm = float(
-                torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
-            ) if args.max_grad_norm > 0 else 0.0
+            with acct.spend("compute", settle=True):
+                grad_norm = float(
+                    torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
+                ) if args.max_grad_norm > 0 else 0.0
 
             # A spike is the orchestrator's decision - it owns the checkpoints and
             # the data schedule - but a *non-finite* one is not a decision at all.
@@ -2690,7 +2752,8 @@ def train(args, device: torch.device) -> int:
                 opt.zero_grad(set_to_none=True)
                 note(f"step {absolute}: loss is {mean}; not stepping")
             else:
-                opt.step()
+                with acct.spend("compute", settle=True):
+                    opt.step()
             taken += 1
             total += update_loss
 
@@ -2708,6 +2771,11 @@ def train(args, device: torch.device) -> int:
         if updates > 1:
             # D35. Credit pays per update, and the rate is set from per-update time.
             record["updates"] = updates
+        # Where `ms` went (D38): compute, codec, wire and wait, in milliseconds.
+        # On one step in ten, the ones that waited for the card to say.
+        parts = acct.end_step()
+        if parts is not None:
+            record["account"] = parts
         if last:
             losses.append(total / (args.microbatches * updates))
             # A non-finite loss has no rounding. `round(nan, 6)` is nan, and
@@ -2727,10 +2795,11 @@ def train(args, device: torch.device) -> int:
         # the same steps because every stage computes it from the same
         # arguments; there is no message here to disagree about.
         if _eval_due(args, step):
-            value = evaluate(
-                args, model, layers, device, (up, down), holdout,
-                first=first, last=last,
-            )
+            with acct.spend("eval"):
+                value = evaluate(
+                    args, model, layers, device, (up, down), holdout,
+                    first=first, last=last,
+                )
             if value is not None:
                 emit(event="eval", job_id=args.job_id, stage=args.stage_idx,
                      step=absolute, loss=round(value, 6),
@@ -2747,14 +2816,18 @@ def train(args, device: torch.device) -> int:
             and (step + 1) % args.checkpoint_every == 0
             and step + 1 < args.steps
         ):
-            _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
+            with acct.spend("disk"):
+                _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
 
         # DiLoCo (#31). After the checkpoint, so a stage that dies waiting at
         # the barrier still leaves the step it reached recoverable - the sync
         # is the longest a stage is ever deliberately idle, and it would be a
         # poor moment to have nothing on disk.
         if _sync_due(args, step):
-            outer_sync(args, model, opt, _outer_label(args, step), batches=micro)
+            # The barrier is `wait`; writing and reading the files around it is `disk`.
+            began, waited = time.perf_counter(), acct.total["wait"]
+            outer_sync(args, model, opt, _outer_label(args, step), batches=micro, account=acct)
+            acct.add("disk", time.perf_counter() - began - (acct.total["wait"] - waited))
 
     wall = time.perf_counter() - t0
 
@@ -2787,6 +2860,8 @@ def train(args, device: torch.device) -> int:
         # reading; this one gets compared against a reference curve, and six
         # decimals is not enough to tell an exact reproduction from a near one.
         losses=losses or None,
+        # Where the wall clock went (D38). None when the account is off.
+        account=acct.report(wall),
     )
     for ch in (down, up):
         if ch is not None:
@@ -2854,6 +2929,7 @@ def generate(args: Any, device: torch.device) -> int:
         raise SystemExit("a stage before the last needs a downstream link")
     emit(event="connected", job_id=args.job_id, stage=args.stage_idx)
 
+    acct = time_account(device)
     t0 = time.perf_counter()
     positions = 0
 
@@ -2866,15 +2942,17 @@ def generate(args: Any, device: torch.device) -> int:
 
     def next_token(h: Any, pos: int, cache: Any, gen: Any) -> int:
         """This stage's layers over `h`, then either the head or the rest of the pipe."""
-        h = stage_forward(model, layers, args.layer_start, args.layer_end, h, cache, pos)
+        with acct.spend("compute", settle=True):
+            h = stage_forward(model, layers, args.layer_start, args.layer_end, h, cache, pos)
         report()
         if last:
             from daemon.models.boundary import run_epilogue
 
-            return sample(run_epilogue(model, h), temperature, gen)
+            with acct.spend("compute", settle=True):
+                return sample(run_epilogue(model, h), temperature, gen)
         assert down is not None
-        down.send_tensors({"h": h, "pos": torch.tensor([pos])})
-        return int(down.recv_tensors("tok")["tok"][0])
+        timed_send(acct, down, {"h": h, "pos": torch.tensor([pos])})
+        return int(timed_take(acct, down, "tok")["tok"][0])
 
     with torch.inference_mode():
         if first:
@@ -2886,9 +2964,12 @@ def generate(args: Any, device: torch.device) -> int:
                 cache, pos, out = new_cache(model), 0, []
                 gen = torch.Generator().manual_seed(SEED + index)
                 started = time.perf_counter()
+                spent = acct.snapshot()
                 ttft = 0.0
                 for k in range(max_new):
-                    t = next_token(embed(model, ids), pos, cache, gen)
+                    with acct.spend("compute"):
+                        x = embed(model, ids)
+                    t = next_token(x, pos, cache, gen)
                     if k == 0:
                         ttft = time.perf_counter() - started
                     pos += ids.shape[1]
@@ -2904,7 +2985,10 @@ def generate(args: Any, device: torch.device) -> int:
                      group=args.group_id, index=index, prompt=prompt[:200],
                      text=tok.decode(out, skip_special_tokens=True), tokens=len(out),
                      ttft_ms=round(ttft * 1000, 1),
-                     tok_s=round((len(out) - 1) / decode_s, 2) if len(out) > 1 else 0.0)
+                     tok_s=round((len(out) - 1) / decode_s, 2) if len(out) > 1 else 0.0,
+                     # Where a token's time went on this stage, in milliseconds
+                     # (D38); `wait` is the rest of the pipeline and the link.
+                     account=acct.since(spent, per=len(out)))
             if down is not None:
                 down.send_json({"op": "end"})
         else:
@@ -2912,7 +2996,7 @@ def generate(args: Any, device: torch.device) -> int:
             cache = new_cache(model)
             gen = torch.Generator().manual_seed(SEED)
             while True:
-                kind, value = up.recv()
+                kind, value = timed_recv(acct, up)
                 if kind == KIND_JSON:
                     op = value.get("op")
                     if down is not None:
@@ -2921,15 +3005,17 @@ def generate(args: Any, device: torch.device) -> int:
                         break
                     cache = new_cache(model)
                     continue
-                h = value["h"].to(device)
+                with acct.spend("codec", settle=True):
+                    h = value["h"].to(device)
                 t = next_token(h, int(value["pos"][0]), cache, gen)
-                up.send_tensors({"tok": torch.tensor([t])})
+                timed_send(acct, up, {"tok": torch.tensor([t])})
 
     for ch in (up, down):
         if ch is not None:
             ch.close()
+    wall = time.perf_counter() - t0
     emit(event="done", job_id=args.job_id, stage=args.stage_idx, steps=positions,
-         wall_s=round(time.perf_counter() - t0, 2), peak_vram_mb=vram_mb(device),
+         wall_s=round(wall, 2), peak_vram_mb=vram_mb(device), account=acct.report(wall),
          bytes_sent=sum(c.bytes_sent for c in (up, down) if c is not None),
          bytes_received=sum(c.bytes_received for c in (up, down) if c is not None),
          losses=[])

@@ -288,8 +288,10 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
         return {"model_name": name, "dtype": "bfloat16", "microbatches": 2,
                 "steps": args.steps, "seq_len": 256,
                 "config": json.loads((DATA / f"dscp/models/{name}/config.json").read_text())}
+    # `none` said outright: int8 has been the API's default since O14 closed, and
+    # the comparison below is against boundaries that are not coded.
     pretrain = {**model("SmolLM2-135M"), "batch": 2, "mode": "pretrain",
-                "init": "random", "optimizer": "adamw"}
+                "init": "random", "optimizer": "adamw", "boundary_codec": "none"}
     finetune = {**model("SmolLM2-360M"), "batch": 4, "mode": "lora", "recompute": "block"}
     jobs = [
         run_job(run_dir, pretrain, "pre-train over the cable", 900),
@@ -314,7 +316,11 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
 
     # Inference: the same shape as the fine-tune, so it too needs two stages.
     prompts = ["The capital of France is", "A pipeline splits a model across"]
+    # At 1024, not the fine-tune's 256: decoding is planned without the training
+    # activations, so at 256 the whole model fits one worker and there is no
+    # boundary. The window is what the key-value cache is sized for.
     infer = {**model("SmolLM2-360M"), "batch": 4, "recompute": "block", "mode": "generate",
+             "seq_len": 1024,
              "prompts": prompts, "max_new_tokens": 24, "temperature": 0.0}
     served = run_job(run_dir, infer, "inference over the cable", 900)
     outputs = (api(f"/jobs/{served['job_id']}").get("progress") or {}).get("outputs") or []

@@ -353,6 +353,24 @@ def test_the_group_rates_and_the_extra_updates_survive_a_restart(db):
     assert restored.progress.stages[nodes[0]].sync_wait_s == 1.5
 
 
+def test_where_a_stages_time_went_survives_a_restart(db):
+    """D38. The account is the job's report; a report lost with the process is
+    one nobody can read the morning after the run."""
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    q.record_progress(job, nodes[0], [
+        {"event": "done", "steps": 4, "wall_s": 2.0,
+         "account": {"compute_s": 1.5, "wait_s": 0.4, "wall_s": 2.0, "unaccounted_s": 0.1}},
+    ])
+    store.close()
+
+    restored = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
+    assert restored is not None
+    assert restored.progress.stages[nodes[0]].account == {
+        "compute_s": 1.5, "wait_s": 0.4, "wall_s": 2.0, "unaccounted_s": 0.1,
+    }
+
+
 def test_a_table_keyed_before_kind_joined_its_key_is_rebuilt(tmp_path):
     """node-c's database, 2026-09-29. `kind` was added to `adapters`, `losses`
     and `resume` as a column, and `_migrate` cannot widen a key, so each kept

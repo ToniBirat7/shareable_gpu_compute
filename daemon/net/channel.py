@@ -29,6 +29,7 @@ import json
 import queue
 import socket
 import threading
+import time
 from typing import Any
 
 from daemon.net.wire import (
@@ -69,11 +70,20 @@ class Channel:
         # Outgoing frames are lists of buffers (`wire.send_parts`), so a tensor
         # is never assembled into one payload just to be sent.
         self._outbox: queue.Queue[tuple[int, list[Any]] | None] = queue.Queue(queue_depth)
-        self._inbox: queue.Queue[tuple[int, bytearray] | None] = queue.Queue(queue_depth)
+        # A frame, and when it began and finished arriving.
+        self._inbox: queue.Queue[tuple[int, bytearray, float, float] | None] = (
+            queue.Queue(queue_depth)
+        )
         self._error: BaseException | None = None
         self._closed = threading.Event()
         self.bytes_sent = 0
         self.bytes_received = 0
+        # The caller's blocked time, for the time account (`utils/account.py`):
+        # in `recv` while the frame it got was arriving, in `recv` before that
+        # frame had started, and in a send while the outbox was full.
+        self.wire_s = 0.0
+        self.wait_s = 0.0
+        self.send_blocked_s = 0.0
 
         self._writer = threading.Thread(target=self._write_loop, name="chan-tx", daemon=True)
         self._reader = threading.Thread(target=self._read_loop, name="chan-rx", daemon=True)
@@ -110,10 +120,15 @@ class Channel:
 
     def _read_loop(self) -> None:
         try:
+            began = [0.0]
+
+            def stamp() -> None:
+                began[0] = time.perf_counter()
+
             while not self._closed.is_set():
-                kind, payload = recv_frame(self._sock, self._max_frame)
+                kind, payload = recv_frame(self._sock, self._max_frame, on_header=stamp)
                 self.bytes_received += len(payload) + HEADER_BYTES
-                self._inbox.put((kind, payload))
+                self._inbox.put((kind, payload, began[0], time.perf_counter()))
         except BaseException as exc:  # noqa: BLE001 - surfaced on the next call
             self._fail(exc)
 
@@ -149,9 +164,11 @@ class Channel:
         self._put((KIND_JSON, [json.dumps(obj).encode()]))
 
     def _put(self, item: tuple[int, list[Any]]) -> None:
+        began = time.perf_counter()
         while True:
             try:
                 self._outbox.put(item, timeout=0.5)
+                self.send_blocked_s += time.perf_counter() - began
                 return
             except queue.Full:
                 self._check()
@@ -169,6 +186,7 @@ class Channel:
         genuinely nothing left. The end-of-stream marker is queued behind the
         real messages, so ordering does the rest.
         """
+        began = time.perf_counter()
         while True:
             try:
                 item = self._inbox.get(timeout=0.5)
@@ -178,7 +196,13 @@ class Channel:
             if item is None:
                 self._check()
                 raise ChannelClosed("channel closed while waiting for a message")
-            kind, payload = item
+            kind, payload, first, whole = item
+            # Of the time blocked here, the part that overlaps the frame's own
+            # arrival is the wire; the rest is a peer that had not sent yet.
+            now = time.perf_counter()
+            arriving = max(0.0, min(now, whole) - max(began, first))
+            self.wire_s += arriving
+            self.wait_s += (now - began) - arriving
             return kind, decode_payload(kind, payload)
 
     def recv_tensor(self, name: str = "t") -> Any:

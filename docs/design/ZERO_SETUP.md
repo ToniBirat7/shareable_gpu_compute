@@ -404,6 +404,8 @@ The owner's direction of 2026-10-02 (D38), given with two outside blueprints tha
 
 - **Every job carries a time account**: per stage, how much of a step or a decoded token was compute, the boundary codec, the wire, and waiting on a peer or the barrier.
   The trainer reports a step's time and a sync's wait today; the account adds the codec and the wire and puts all four in one place, in the job's progress and on the page.
+  **Built 2026-10-04** (`daemon/utils/account.py`, `reference/API.md`): each stage's account is in the job's `progress.stages[]`, a generated token's on the first stage in `progress.outputs[]`, and a step's on one step in ten; the page does not show it yet.
+  Its first numbers, on two stages of one card: compute 54 to 90% of a stage's run, waiting 8 to 44%, the int8 codec 2.2% at most, the wire under 1% on a veth (`reference/INCIDENTS.md`).
 - **A part over 5% of a step or a token is rewritten lower**, and a part under it is left alone.
   Measured so far: one hop, codec and threads included, is under 1% of a token (D30), and the int8 codec is 1.3% of a step (D32's range against the 0.715 s step of 2026-09-29).
   So neither is the next thing to rewrite, and the account is what will say when that changes.

@@ -319,3 +319,62 @@ def test_the_labels_cost_almost_nothing_beside_the_activation(pair):
     assert overhead < without * 0.01, (
         f"labels added {overhead} bytes to {without}, over 1%"
     )
+
+
+# ─────────── blocked time, split for the time account (D38) ───────────
+
+
+def test_time_blocked_before_a_frame_starts_is_wait_and_not_wire(pair):
+    """A peer that has not sent yet is a peer still computing, or a slow link
+    for a small frame; either way no bytes were in flight."""
+    import time
+
+    a, b = pair
+    with Channel(a) as left, Channel(b) as right:
+        def late() -> None:
+            time.sleep(0.25)
+            left.send_json({"n": 1})
+
+        threading.Thread(target=late, daemon=True).start()
+        assert right.recv() == (KIND_JSON, {"n": 1})
+        assert 0.2 < right.wait_s < 1.0
+        assert right.wire_s < 0.05
+
+
+def test_time_blocked_while_a_frame_is_arriving_is_wire(pair):
+    """Half a frame, a pause, the other half: the pause is the wire's."""
+    import time
+
+    class Collect:
+        def __init__(self) -> None:
+            self.raw = b""
+
+        def sendall(self, data) -> None:
+            self.raw += bytes(data)
+
+    wire = Collect()
+    send_frame(wire, KIND_JSON, ('"' + "x" * 100_000 + '"').encode())  # type: ignore[arg-type]
+    a, b = pair
+    with Channel(b) as right:
+        def trickle() -> None:
+            a.sendall(wire.raw[:50_000])
+            time.sleep(0.25)
+            a.sendall(wire.raw[50_000:])
+
+        threading.Thread(target=trickle, daemon=True).start()
+        kind, value = right.recv()
+        assert kind == KIND_JSON and len(value) == 100_000
+        assert 0.2 < right.wire_s < 1.0
+        assert right.wait_s < 0.15
+
+
+def test_a_frame_that_was_already_here_cost_the_caller_nothing(pair):
+    import time
+
+    a, b = pair
+    with Channel(a) as left, Channel(b) as right:
+        left.send_json({"n": 1})
+        time.sleep(0.2)                    # arrives while nobody is waiting
+        right.recv()
+        assert right.wire_s == 0.0
+        assert right.wait_s < 0.05

@@ -163,6 +163,8 @@ CREATE TABLE IF NOT EXISTS stages (
     -- D35: optimizer updates beyond one per step, from applied step events.
     updates_extra   INTEGER NOT NULL DEFAULT 0,
     sync_wait_s     REAL NOT NULL DEFAULT 0,
+    -- D38: where the stage's wall clock went, as JSON, from its done event.
+    account         TEXT NOT NULL DEFAULT '{}',
     -- The first step this stage reported: what it ran is the difference, and
     -- a stage resumed at step R did not run the first R (credits, D22).
     first_step      INTEGER NOT NULL DEFAULT -1,
@@ -597,6 +599,7 @@ class Store:
         ("stages", "links", "TEXT NOT NULL DEFAULT '{}'"),
         ("stages", "updates_extra", "INTEGER NOT NULL DEFAULT 0"),
         ("stages", "sync_wait_s", "REAL NOT NULL DEFAULT 0"),
+        ("stages", "account", "TEXT NOT NULL DEFAULT '{}'"),
         ("stages", "first_step", "INTEGER NOT NULL DEFAULT -1"),
         ("losses", "kind", "TEXT NOT NULL DEFAULT 'train'"),
         ("adapters", "kind", "TEXT NOT NULL DEFAULT 'adapter'"),
@@ -784,8 +787,9 @@ class Store:
                                         bytes_sent, bytes_received, error,
                                         microbatches, tokens_per_step,
                                         adapter_tensors, adapter_bytes, adapter_error,
-                                        links, updates_extra, sync_wait_s, first_step)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                        links, updates_extra, sync_wait_s, first_step,
+                                        account)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(job_id, node_id) DO UPDATE SET
                         state=excluded.state, step=excluded.step, steps=excluded.steps,
                         ms=excluded.ms, vram_mb=excluded.vram_mb,
@@ -800,7 +804,8 @@ class Store:
                         links=excluded.links,
                         updates_extra=excluded.updates_extra,
                         sync_wait_s=excluded.sync_wait_s,
-                        first_step=excluded.first_step
+                        first_step=excluded.first_step,
+                        account=excluded.account
                     """,
                     (
                         job.job_id, s.node_id, s.group_id, s.stage_index, s.state,
@@ -810,6 +815,7 @@ class Store:
                         s.adapter_tensors, s.adapter_bytes, s.adapter_error,
                         json.dumps(s.links), s.updates_extra, s.sync_wait_s,
                         getattr(s, "first_step", -1),
+                        json.dumps(s.account),
                     ),
                 )
             self._db.executemany(

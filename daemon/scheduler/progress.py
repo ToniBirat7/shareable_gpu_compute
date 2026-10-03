@@ -30,8 +30,11 @@ itself.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any
+
+from daemon.utils.account import PARTS, STEP_PARTS
 
 # Points kept per group before the curve is thinned. 512 draws smoothly at any
 # chart size, and a run long enough to exceed it is thinned rather than cropped.
@@ -189,6 +192,10 @@ class StageProgress:
     # and before this was counted the orchestrator never heard it happen.
     sync_failures: int = 0
     sync_error: str = ""
+    # Where this stage's wall clock went, in seconds, from its `done` event:
+    # compute, codec, wire, wait, disk, eval, and what none of them covers
+    # (D38). Empty until the stage finishes, and from a trainer with it off.
+    account: dict[str, float] = field(default_factory=dict)
 
     @property
     def finished(self) -> bool:
@@ -219,7 +226,26 @@ class StageProgress:
             "sync_wait_s": round(self.sync_wait_s, 3),
             "sync_failures": self.sync_failures,
             "sync_error": self.sync_error,
+            "account": dict(self.account),
         }
+
+
+# What an `account` may carry: seconds over a run, or milliseconds of a token.
+# It comes from a worker and is stored, so it is these names and finite numbers.
+_ACCOUNT_KEYS = frozenset(
+    {f"{part}_s" for part in PARTS} | {"wall_s", "unaccounted_s"} | set(STEP_PARTS)
+)
+
+
+def _account(raw: Any) -> dict[str, float]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: float(value) for key, value in raw.items()
+        if key in _ACCOUNT_KEYS
+        and isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value)
+    }
 
 
 # The fields a `path` event may carry, and how long a string field may be: the
@@ -289,6 +315,7 @@ class JobProgress:
                 links=json.loads(row.get("links") or "{}"),
                 updates_extra=int(row.get("updates_extra") or 0),
                 sync_wait_s=float(row.get("sync_wait_s") or 0.0),
+                account=_account(json.loads(row.get("account") or "{}")),
                 first_step=int(row["first_step"]) if row.get("first_step") is not None else -1,
             )
         p.losses = {g: LossSeries.from_points(pts) for g, pts in losses.items()}
@@ -399,6 +426,7 @@ class JobProgress:
             sp.peak_vram_mb = float(event.get("peak_vram_mb", 0.0))
             sp.bytes_sent = int(event.get("bytes_sent", 0))
             sp.bytes_received = int(event.get("bytes_received", 0))
+            sp.account = _account(event.get("account"))
             # The done event carries the full-precision curve. Trust the
             # per-step events for the shape and this only for what they missed:
             # a supervisor that started late still gets a complete curve.
@@ -418,6 +446,8 @@ class JobProgress:
                 "tokens": int(event.get("tokens", 0)),
                 "ttft_ms": float(event.get("ttft_ms", 0.0)),
                 "tok_s": float(event.get("tok_s", 0.0)),
+                # Milliseconds of a token on the first stage (D38).
+                "account": _account(event.get("account")),
             })
             self.outputs.sort(key=lambda o: o["index"])
             return True

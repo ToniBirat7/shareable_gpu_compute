@@ -2375,7 +2375,9 @@ def _corpus_builder(job: Job, scratch: Path) -> list[str] | None:
     if Path(job.model_name).name != job.model_name:
         return None
     home = Path(os.environ.get("DSCP_HOME") or Path.home() / ".dscp")
-    model_dir = home / "models" / job.model_name
+    # Where a worker on this machine keeps its models, said the way it says it.
+    models = Path(os.environ.get("DSCP_MODEL_DIR") or home / "models").expanduser()
+    model_dir = models / job.model_name
     if not any((model_dir / f).exists() for f in ("tokenizer.json", "tokenizer_config.json")):
         return None
     python = _python_with_transformers(home)

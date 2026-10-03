@@ -46,7 +46,7 @@ Sprint N is accepted by section 6's test: a wiped machine trains on a dataset no
 
 | | What | Needs | Done when |
 |---|---|---|---|
-| Q1 | The time account: compute, codec, wire and wait, per step and per decoded token (D38) | nothing to build, a GPU to read | every job's report carries the four numbers and they sum to the wall clock within 2% |
+| Q1 | **Done 2026-10-04** (`reference/INCIDENTS.md`: two stages on node-a, what no part covers under 0.7% of the wall clock). The time account: compute, codec, wire and wait, per step and per decoded token (D38) | nothing; two real machines will add the hop in 0.2 | every job's report carries the four numbers and they sum to the wall clock within 2% |
 | Q2 | `/v1/chat/completions` and `/v1/models` on the coordinator, streamed | a GPU | an unmodified OpenAI client streams an answer from a split model |
 | Q3 | Batched decoding with a static key-value cache per stage; the cache keeps a length per conversation that can move back, and the batch can be split into one cohort per stage | a GPU | eight clients are answered from one placement, and tokens per second for all eight is over three times one client's |
 | Q4 | A key per person, a fair queue, quotas | nothing | no client is starved under a ninth; a revoked key is refused at once |
@@ -55,21 +55,12 @@ Sprint N is accepted by section 6's test: a wiped machine trains on a dataset no
 
 Only after Q1 has numbers from Q3 is any kernel considered (D38): a part over 5% of a token, written for NVRTC inside the trainer, with the PyTorch path kept beside it.
 
-**Q1 as it is to be built** (read from the code on 2026-10-04, not yet written):
+**What Q1's first accounts said** (2026-10-04, two stages on one card, a veth for a cable):
 
-- **One thread's wall clock, in parts that do not overlap.**
-  The trainer's main thread is at any moment computing, coding a boundary, blocked on the channel, or at the barrier; the account is of that thread, so the parts can be added.
-- **Blocked on the channel is split by when the bytes arrived.**
-  The reader thread stamps each frame when its header lands and when its payload is whole; of the time the main thread waited for that frame, the overlap with those stamps is `wire` and the rest is `wait` (the peer had not sent yet).
-  This needs one optional callback in `wire.recv_frame` and two counters on `Channel`; the frame format is untouched.
-- **The barrier is `wait`, whole.**
-  The supervisor does the network half of an outer sync, so the trainer cannot split it; the supervisor's own upload and download times can be added to the report later.
-- **`compute` and `codec` end on `torch.cuda.synchronize()`**, or the GPU's work is charged to whatever blocks next: the encode's copy to host would absorb the forward pass.
-  A synchronize adds no GPU work, only removes overlap between Python and the card, so its cost is measured by one run with the account off; over 1% of a step and it samples every tenth step instead.
-- **What is none of the four is reported, not hidden**: checkpoint and sync files as `disk`, the held-out pass as `eval`.
-  The acceptance is that all parts sum to the wall clock within 2%, which is a test that the instrumentation covers the loop.
-- **Where it shows**: per step in the `step` event, totals in `done`, carried into the job's `progress.stages[]` the way `sync_wait_s` is (`reference/INCIDENTS.md`, *A job field has to cross five boundaries*), and for generation per token in `generated`.
-- **To accept it** a pipeline of two stages has to run, which on node-a alone means two workers with `DSCP_VRAM_LIMIT_GB` set low enough that the planner splits the model.
+- Nothing is over D38's 5% except waiting: the int8 codec is 2.2% of a step at most, the wire 0.5%.
+- In training the wait is the pipeline's bubble, a quarter to a third of the run at two microbatches, 44% on the smaller of two unequal stages; more microbatches is the lever.
+- In decoding each stage is idle 44% and 57% of the time, which is what Q3's batch fills.
+- The account itself: the parts are in `reference/API.md`, it settles one training step in ten because settling every step cost up to 2.3%, and `wait` at one end holds the link's latency until the other end's account is read beside it.
 
 Why Q3 and Q6 and not tensor parallelism: a stage that waits while a token is on another stage is filled with other people's tokens (Q3), then with a draft's guesses (Q6), and neither adds a round trip.
 Slicing matrices across machines adds 56 round trips a token at 7B (`research/TENSOR_VS_PIPELINE.md`).

@@ -140,6 +140,29 @@ def test_a_completed_run_reports_its_totals():
     assert s.finished is True
 
 
+def test_a_finished_stage_says_where_its_time_went():
+    """D38: the account reaches the job's report, and only as what it is."""
+    p = two_stages()
+    p.accept("lab1", {
+        "event": "done", "steps": 24, "wall_s": 14.9,
+        "account": {
+            "compute_s": 9.5, "codec_s": 0.4, "wire_s": 1.1, "wait_s": 3.2,
+            "disk_s": 0.5, "eval_s": 0.1, "wall_s": 14.9, "unaccounted_s": 0.1,
+            # From a worker, and stored: nothing but these names and finite numbers.
+            "note": "x" * 10_000, "compute": float("nan"), "wire": True,
+        },
+    })
+    account = p.stages["lab1"].as_json()["account"]
+    assert account["compute_s"] == 9.5 and account["wait_s"] == 3.2
+    assert set(account) == {
+        "compute_s", "codec_s", "wire_s", "wait_s", "disk_s", "eval_s",
+        "wall_s", "unaccounted_s",
+    }
+    # A trainer with the account off sends none, and that is an empty one.
+    p.accept("lab0", {"event": "done", "steps": 24, "account": None})
+    assert p.stages["lab0"].as_json()["account"] == {}
+
+
 def test_the_done_event_fills_a_curve_a_late_supervisor_missed():
     """The done event carries the full curve. A supervisor that attached late
     still ends up with one."""

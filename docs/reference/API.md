@@ -243,7 +243,7 @@ Over it, the least recently used go, never the one just stored or about to be re
 A machine that asks for one that went is told to build, exactly as if nobody had built it yet.
 
 - **The coordinator builds it at submission when it can** (2026-10-04).
-  It can when the dataset is an upload (`file:`), the model's tokeniser is in the coordinator machine's `$DSCP_HOME/models/<model_name>/`, and a Python there has `transformers`: its own, or the training runtime beside it.
+  It can when the dataset is an upload (`file:`), the model's tokeniser is in the coordinator machine's `$DSCP_HOME/models/<model_name>/` (or under `DSCP_MODEL_DIR`), and a Python there has `transformers`: its own, or the training runtime beside it.
   It runs `python -m daemon.data.build` as a process of its own, holds the claim as `the coordinator` for as long as that process lives, and answers `wait` to every machine that asks, including in the seconds before the builder has named the corpus.
   When the build fails the claim goes at once and the next machine to ask is told to build.
   An `hf:` dataset, or a coordinator with no tokeniser, is built by a worker as before.
@@ -520,6 +520,39 @@ A stage that was merely slow, while its group made the step, still gets `"reason
 `int8` sends each stage's outer-sync upload and the slice it downloads as int8 blocks in D32's layout (`name` as I8, `name~scale` in the weights' dtype): 0.53 of bf16's bytes each way.
 The global weights are averaged and stored at full precision; only the wire is int8. The trainer decodes whatever arrives, so a download needs no setting.
 Measured inside the noise floor of a plain run (`DECISIONS.md` D34). Off by default.
+
+## Where the time went (D38)
+
+Every stage keeps a time account of its own main thread, and the job carries it.
+
+    GET /api/v1/jobs/{id}
+      progress.stages[i].account   seconds over the run, once the stage is done:
+          {"compute_s", "codec_s", "wire_s", "wait_s", "disk_s", "eval_s", "wall_s", "unaccounted_s"}
+      progress.outputs[i].account  milliseconds of one generated token on the first stage:
+          {"compute", "codec", "wire", "wait"}
+
+| part | what it is |
+|---|---|
+| `compute` | the stage's own layers, loss, backward pass and optimizer update |
+| `codec` | a boundary tensor to bytes and back (D32), with the copy between the card and the host |
+| `wire` | blocked while a frame's bytes were arriving, or while the outbox was full |
+| `wait` | blocked before the peer had sent anything, and at the barrier of an outer sync |
+| `disk` | checkpoints and outer-sync files |
+| `eval` | the held-out pass |
+
+The parts do not overlap, so they add: `unaccounted_s` is the wall clock less their sum, and is what says whether the account covers the loop.
+The trainer's `step` event carries the same four as `account`, in milliseconds, beside `ms`, on one step in ten.
+
+**`wire` is bytes in flight.**
+The latency of a small frame shows as `wait` at the end that is waiting for it, because one end cannot tell a slow link from a slow peer.
+The other end's account says how long it was busy; the difference is the link.
+
+**`compute` and `codec` end on a synchronize** on a GPU, or the card's work would be charged to whatever blocks on it next.
+That costs something: up to 2.3% of a training step, measured on node-a against a loop that never waits for the card.
+So a training loop does it on one step in ten, those are the steps whose event carries an `account`, and the run's totals draw the line between compute and codec where those steps did.
+The other parts, and compute and codec together, are exact on every step.
+Decoding settles every token: its blocks end on a copy to host or a sample, which wait for the card anyway.
+`DSCP_TIME_ACCOUNT=0` in a worker's environment turns the account off, synchronizes included, and `account` is then empty; `DSCP_TIME_ACCOUNT_EVERY=1` settles every step, for measuring.
 
 ## Shards, adapters and checkpoints: checked, and continued when cut (N3)
 

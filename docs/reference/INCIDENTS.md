@@ -663,6 +663,48 @@ In the orchestrator from the release after 0.10.1; node-c's does not have it yet
 
 Submitted again with the two fields (`e7ee6b883b2e`), the plan was two groups of 1.83 GB, node-c's and node-a's, and node-a was training within the first outer steps.
 
+## The first time accounts: where a step and a token go on a two-stage pipeline (2026-10-04)
+
+Not an incident: the acceptance of Q1 (D38), and the first numbers it gave.
+`netns_pair.py --scenario pipeline --steps 40` on node-a, the release worker, two workers offering 1.8 GB each of the one card, a veth pair as the cable.
+All ten of the harness's checks passed, and every stage's account reached the coordinator's store.
+
+| job | stage | compute | codec | wire | wait | disk | not covered |
+|---|---|---|---|---|---|---|---|
+| pre-train 135M, plain boundaries (`20f63f15f650`) | 0 | 62.7% | 0.8% | 0.5% | 26.4% | 9.0% | 0.57% |
+| | 1 | 57.5% | 0.8% | 0.3% | 33.9% | 6.9% | 0.62% |
+| the same with int8 boundaries (`5f225e5ca61a`) | 0 | 61.8% | 2.2% | 0.3% | 26.4% | 8.7% | 0.58% |
+| | 1 | 57.4% | 1.2% | 0.2% | 34.9% | 5.6% | 0.57% |
+| LoRA on 360M, layers 0-23 and 23-32 (`b2ce9774b973`) | 0 | 89.9% | 1.3% | 0.1% | 7.6% | 0.9% | 0.22% |
+| | 1 | 54.1% | 1.3% | 0.1% | 43.9% | 0.4% | 0.19% |
+| decoding 360M (`f2960d05253d`) | 0 | 55.2% | 0.2% | 0.0% | 43.9% | | 0.66% |
+| | 1 | 42.6% | 0.5% | 0.1% | 56.5% | | 0.31% |
+
+One generated token on the first stage, second prompt: 15.2 ms of compute, 0.11 of codec, 0.03 of wire, 9.6 of waiting for the other stage, which is the 39.7 tokens/s the job reported.
+
+What it says.
+
+- **The account covers the loop.** What no part covers is under 0.7% of the wall clock on every stage, and on the settled steps the four parts are 99.4% or more of the step's `ms`.
+- **Nothing is over D38's gate except waiting.** The int8 codec is 2.2% of a step at most and the wire, on a veth, 0.5%; neither is a kernel to write.
+- **The wait in training is the bubble, and it is the size the formula says.** Two stages and two microbatches is `(p-1)/(m+p-1)`, a third, and the pre-train's stages waited 26% and 34%. More microbatches is the lever, as `research/TENSOR_VS_PIPELINE.md` section 5 argued before there was a number.
+- **Unequal stages wait unequally.** The LoRA run's second stage holds 9 of 32 layers and waited 44% of the run for the first.
+- **Decoding leaves each stage idle about half the time**, 44% and 57%: one conversation occupies one stage at a time. That is what Q3's batch fills.
+
+**What a synchronize costs, and why one step in ten.**
+Compute and codec end on `torch.cuda.synchronize()`, or the card's work is charged to whatever waits for it next.
+In alternating blocks of twenty steps on SmolLM2-360M (bf16, batch 4, 256 ids), a loop that settles after the forward pass, the backward pass and the update took 234.5 ms a step against 229.3 for one that never waits: 2.3% more.
+That is an upper bound, since the real loop waits for the card anyway at `loss.item()` and at each encode, but it is over the 1% this was held to.
+The harness could not settle it either way: two identical runs differed by 3 to 5% in step time.
+So a training loop settles one step in ten, a tenth of that cost, and the run's totals draw the line between compute and codec where the settled steps did.
+
+**Two of the harness's checks were stale and are fixed.**
+Its "plain" pre-train had been int8 since int8 became the default (2026-09-29), so *int8 boundaries carried half the bytes* compared a run with itself: 50.5 MB against 50.5 MB.
+And its inference job fitted one worker at a window of 256, so there was no boundary for *inference dialled over the cable* to see.
+Both failed on the commit before this work; the first job now says `boundary_codec: none` and the inference job a window of 1024, which the planner splits 0-21 and 21-32.
+
+What it does not show: a real link.
+On a veth the wire is nothing and latency is nothing, so `wait` here is the other stage's compute; across two machines it will also hold the hop, and the two accounts have to be read together to separate them.
+
 ## The coordinator built the corpus and no worker did (2026-10-04)
 
 Not an incident: the acceptance of the second half of N5.

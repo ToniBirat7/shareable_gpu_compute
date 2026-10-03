@@ -598,6 +598,8 @@ every download was a person doing it by hand on every node.
 
     DSCP_MAX_CACHE_GB=40           the cap D15 asks for; unset means uncapped
     DSCP_MAX_DATASETS_GB=20        built corpora, on a worker and on the coordinator; 20 unless set, 0 for no cap
+    DSCP_TIME_ACCOUNT=0            a worker's trainers keep no time account (D38); on unless set to 0
+    DSCP_TIME_ACCOUNT_EVERY=10     which training steps wait for the card to say where their time went; 1 is every step
     DSCP_MODEL_DIR=~/.dscp/models  where the cache lives
     DSCP_MODEL_REPO=Qwen/Qwen3-4B  the Hub id, when the job's model name is not one
     DSCP_MODEL_MIRROR=https://...  an internal mirror that speaks the same paths

@@ -63,6 +63,7 @@ import json
 import socket
 import struct
 import zlib
+from collections.abc import Callable
 from typing import Any
 
 # 8-byte length, 1-byte kind, 4-byte CRC-32 over the kind and the payload.
@@ -206,14 +207,23 @@ def send_frame(sock: socket.socket, kind: int, payload: bytes) -> int:
     return send_parts(sock, kind, [payload])
 
 
-def recv_frame(sock: socket.socket, max_frame: int = MAX_FRAME) -> tuple[int, bytearray]:
+def recv_frame(
+    sock: socket.socket, max_frame: int = MAX_FRAME,
+    on_header: Callable[[], None] | None = None,
+) -> tuple[int, bytearray]:
     """Receive one framed message as `(kind, payload)`.
 
     The length is checked before anything is allocated, which is the whole point
     of the header being fixed width. The checksum is verified before the payload
     is returned, so nothing that failed it reaches a decoder.
+
+    `on_header` is called once the header has arrived, which is when a frame
+    starts arriving: the time account tells waiting for a peer from waiting for
+    its bytes by it (`daemon/utils/account.py`).
     """
     size, kind, crc = _HEADER.unpack(recv_exact(sock, HEADER_BYTES))
+    if on_header is not None:
+        on_header()
     if size > max_frame:
         raise FrameTooLarge(size, max_frame)
     payload = recv_buffer(sock, size)
