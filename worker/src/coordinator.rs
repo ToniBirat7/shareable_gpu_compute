@@ -333,6 +333,78 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
     cmd
 }
 
+/// `coordinator key`: a key for one person to use the served models with.
+///
+/// Like `invite`, a request to the coordinator already running on this
+/// machine, carrying the operator token from the secrets file beside it: the
+/// keys live in its memory and its database, and a second process writing the
+/// database would be a key the running one had never heard of.
+fn key(home: &Path, args: &[String]) -> Result<(), String> {
+    const USAGE: &str =
+        "usage: coordinator key add <name> [--daily-tokens N] | key list | key revoke <id>";
+    let s = secrets(home)?;
+    let base = format!("http://127.0.0.1:{}", recorded_port(home));
+    let http = reqwest::blocking::Client::new();
+    let url = format!("{base}/api/v1/keys");
+    let req = match args.first().map(String::as_str) {
+        Some("add") => {
+            let name = args.get(1).filter(|n| !n.starts_with("--")).ok_or(USAGE)?;
+            let daily: u64 = match args.get(2).map(String::as_str) {
+                None => 0,
+                Some("--daily-tokens") => {
+                    args.get(3).and_then(|n| n.parse().ok()).ok_or(USAGE)?
+                }
+                Some(_) => return Err(USAGE.into()),
+            };
+            http.post(&url).json(&serde_json::json!({ "name": name, "daily_tokens": daily }))
+        }
+        Some("list") => http.get(&url),
+        Some("revoke") => http.delete(format!("{url}/{}", args.get(1).ok_or(USAGE)?)),
+        _ => return Err(USAGE.into()),
+    };
+    let resp = req.bearer_auth(&s.operator).send().map_err(|_| {
+        format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator")
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        return Err(format!(
+            "the coordinator refused ({status}): {}",
+            resp.text().unwrap_or_default()
+        ));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| format!("bad answer: {e}"))?;
+    match args[0].as_str() {
+        "add" => {
+            println!("A key for {}, shown this once:\n", v["name"].as_str().unwrap_or_default());
+            println!("  {}\n", v["key"].as_str().unwrap_or_default());
+            println!("It opens the served models (/v1) and nothing else.");
+            println!("To take it back: dscp coordinator key revoke {}", v["key_id"].as_str().unwrap_or_default());
+        }
+        "list" => {
+            let keys = v["keys"].as_array().cloned().unwrap_or_default();
+            if keys.is_empty() {
+                println!("No keys. Make one: dscp coordinator key add <name>");
+            }
+            for k in keys {
+                let used = k["today"]["prompt_tokens"].as_u64().unwrap_or(0)
+                    + k["today"]["completion_tokens"].as_u64().unwrap_or(0);
+                let limit = match k["daily_tokens"].as_u64().unwrap_or(0) {
+                    0 => "no limit".to_string(),
+                    n => format!("of {n}"),
+                };
+                println!(
+                    "  {}  {:<24} {used} tokens today ({limit}){}",
+                    k["key_id"].as_str().unwrap_or_default(),
+                    k["name"].as_str().unwrap_or_default(),
+                    if k["revoked_at"].is_null() { "" } else { "  revoked" },
+                );
+            }
+        }
+        _ => println!("Revoked. The next request with it is refused."),
+    }
+    Ok(())
+}
+
 /// The port the coordinator will listen on: the last `--port` given, or ours.
 fn port_of(extra: &[String]) -> String {
     let mut port = PORT.to_string();
@@ -355,6 +427,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("secrets") => return show_secrets(&home),
         Some("link") => return show_link(&home),
         Some("invite") => return invite(&home, &args[1..]),
+        Some("key") => return key(&home, &args[1..]),
         Some(what @ ("backup" | "snapshot")) => return housekeeping(&home, what),
         _ => {}
     }

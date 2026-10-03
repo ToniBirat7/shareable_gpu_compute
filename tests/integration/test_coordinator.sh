@@ -257,6 +257,30 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   fi
 fi
 
+# ── a key for one person, for the served models (Q4) ─────────────────────────
+v1() { curl -s -o /dev/null -w '%{http_code}' ${1:+-H "authorization: Bearer $1"} "http://127.0.0.1:$PORT/v1/models"; }
+made=$(clean "$BIN" coordinator key add asha --daily-tokens 5000 2>&1)
+pkey=$(printf '%s\n' "$made" | sed -n 's/^  \(dscp-[A-Za-z0-9_-]*\)$/\1/p')
+kid=$(printf '%s\n' "$made" | sed -n 's/.*key revoke \([0-9a-f]*\)$/\1/p')
+if [ -n "$pkey" ] && [ -n "$kid" ] && [ "$(v1 "$pkey")" = 200 ] && [ "$(v1)" = 401 ]; then
+  ok "\`coordinator key add\` makes a key that opens /v1, which nothing opens without one"
+else
+  bad "a person's key did not open /v1" "$made / with:$(v1 "$pkey") without:$(v1)"
+fi
+if [ "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $pkey" "http://127.0.0.1:$PORT/api/v1/keys")" = 401 ] \
+   && ! grep -arqs -e "$pkey" "$WORK/home" "$WORK/log"; then
+  ok "it opens nothing else, and is in neither the database nor the log"
+else
+  bad "a person's key reached past /v1, or was written down"
+fi
+listed=$(clean "$BIN" coordinator key list 2>&1)
+gone=$(clean "$BIN" coordinator key revoke "$kid" 2>&1)
+if printf '%s' "$listed" | grep -q "asha.*of 5000" && [ "$(v1 "$pkey")" = 401 ]; then
+  ok "\`key list\` shows whose it is and the day's limit; revoked, it is refused at once"
+else
+  bad "the key was not listed, or still worked after revoke" "$listed / $gone / $(v1 "$pkey")"
+fi
+
 # ── a second machine joins from a link ───────────────────────────────────────
 devices() { api /devices | field '[(x["node_id"], x["tier"]) for x in d["devices"]]'; }
 has_worker() { api /workers | field '[(w["node_id"], w["tier"]) for w in d["workers"]]' | grep -qF "$1"; }

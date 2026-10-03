@@ -50,6 +50,7 @@ from starlette.requests import ClientDisconnect
 from daemon.accounting.commit import CommitError, Evidence
 from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
 from daemon.api import auth, events
+from daemon.api.keys import Keys
 from daemon.data import prepare as corpora
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.models import identity
@@ -79,7 +80,7 @@ from daemon.scheduler.jobs import (
     close_stalled_sync,
 )
 from daemon.scheduler.serving import EVENTS as SERVING_EVENTS
-from daemon.scheduler.serving import Serving
+from daemon.scheduler.serving import Ask, Serving
 from daemon.scheduler.topology import TIER_LAB, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import audit, get_logger
@@ -96,7 +97,15 @@ _jobs = JobQueue(_registry)
 _dispatcher = Dispatcher(_registry, _jobs)
 # Requests for served models (Q2). In memory: a request lives as long as the
 # connection that made it.
-_serving = Serving()
+_keys = Keys()
+
+
+def _count_usage(ask: Ask, event: dict[str, Any]) -> None:
+    """An answered request is counted against whoever asked (Q4)."""
+    _keys.spend(ask.person, int(event.get("prompt_tokens") or 0), int(event.get("tokens") or 0))
+
+
+_serving = Serving(answered=_count_usage)
 # Which pool this is (D36). Not rebuilt by `reset_state`: a pool outlives its
 # jobs, and whoever serves this router says where its key is kept.
 _pool: pools.Pool | None = None
@@ -125,7 +134,7 @@ def reset_state(
     starts empty. Tests call it with no path, which is also what makes each test
     independent of the last.
     """
-    global _registry, _jobs, _store, _dispatcher, _serving
+    global _registry, _jobs, _store, _dispatcher, _serving, _keys
     _dispatcher.stop()
     if _store is not None:
         _store.close()
@@ -145,7 +154,8 @@ def reset_state(
     _store = Store(db_path) if db_path else None
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
-    _serving = Serving()
+    _serving = Serving(answered=_count_usage)
+    _keys = Keys(_store)
 
 
 def get_registry() -> WorkerRegistry:
@@ -158,6 +168,10 @@ def get_queue() -> JobQueue:
 
 def get_serving() -> Serving:
     return _serving
+
+
+def get_keys() -> Keys:
+    return _keys
 
 
 def get_store() -> Store | None:
@@ -298,6 +312,13 @@ class PortBody(BaseModel):
 # lines, passed through verbatim rather than reshaped by the supervisor: the
 # supervisor would have to understand them to reshape them, and it does not need
 # to. Bounded so one POST cannot hand the orchestrator an unbounded list.
+class KeyBody(BaseModel):
+    # Who the key is for. A label for the person who made it, shown in the list.
+    name: str = Field(min_length=1, max_length=80)
+    # Prompt and answer tokens a day, UTC; zero is no limit.
+    daily_tokens: int = Field(0, ge=0)
+
+
 class ProgressBody(BaseModel):
     node_id: str
     events: list[dict[str, Any]] = Field(default_factory=list, max_length=512)
@@ -1272,6 +1293,38 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
         # for an assignment carrying the rewound resume step and the skip.
         "restart_at": _jobs.restart_at(job, body.node_id),
     }
+
+
+@router.post("/keys")
+def make_key(body: KeyBody, request: Request) -> dict[str, Any]:
+    """A key for one person to use the served models with (Q4).
+
+    The key is in this answer and nowhere else: only its digest is kept.
+    """
+    auth.require_operator(request)
+    person, key = _keys.mint(body.name, body.daily_tokens)
+    audit().info("api key made", key_id=person.key_id, name=person.name,
+                 daily_tokens=person.daily_tokens)
+    return {"key_id": person.key_id, "name": person.name, "key": key,
+            "daily_tokens": person.daily_tokens}
+
+
+@router.get("/keys")
+def list_keys(request: Request) -> dict[str, Any]:
+    auth.require_operator(request)
+    return {"keys": _keys.listing()}
+
+
+@router.delete("/keys/{key_id}")
+def revoke_key(key_id: str, request: Request) -> dict[str, Any]:
+    """Take a key back. The next request with it is refused, and what it had
+    waiting or in progress ends."""
+    auth.require_operator(request)
+    if not _keys.revoke(key_id):
+        raise HTTPException(status_code=404, detail=f"no key {key_id} to revoke")
+    _serving.forget_person(key_id)
+    audit().info("api key revoked", key_id=key_id)
+    return {"key_id": key_id, "revoked": True}
 
 
 # How long a first stage's supervisor is held when nothing is waiting, and how

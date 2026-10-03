@@ -3102,7 +3102,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <doctor|identity|net|provision|run|join <link>|agent|coordinator [invite|link|secrets|backup|snapshot]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
+                "usage: dscp <doctor|identity|net|provision|run|join <link>|agent|coordinator [invite|key|link|secrets|backup|snapshot]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }

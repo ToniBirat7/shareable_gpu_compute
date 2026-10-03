@@ -576,7 +576,7 @@ Point a client at it by changing the base URL:
 
 | | |
 |---|---|
-| key | the operator token as the bearer, until there is a key per person (Q4); on a pool with authentication off, anything |
+| key | a person's own (below), or the operator token; on a pool with authentication off, none is asked for |
 | prompt | the model's own chat template; a model without one gets a plain `role: content` transcript |
 | defaults | `temperature` 0.8, `top_p` 0.95 (llama.cpp's, not OpenAI's 1 and 1), `max_tokens` 512 |
 | `temperature: 0` | greedy; with a `seed`, any temperature repeats |
@@ -584,7 +584,33 @@ Point a client at it by changing the base URL:
 | `finish_reason` | `stop` or `length` |
 | `stream_options.include_usage` | a last chunk with `usage` |
 | refused with 400 | `n` above 1, `tools`, `logprobs`: an answer that silently ignored them would be a client waiting for something that never comes |
-| errors | OpenAI's `{"error": {"message", "type", "code"}}`; 404 `model_not_found`, 429 `queue_full` past 64 waiting, 504 when no stage took the request in 300 s or went silent for 120 s |
+| errors | OpenAI's `{"error": {"message", "type", "code"}}`; 401 `invalid_api_key`, 404 `model_not_found`, 429 `queue_full` or `insufficient_quota`, 504 when no stage took the request in 300 s or went silent for 120 s |
+
+### A key per person, a fair queue, a day's quota (Q4)
+
+    dscp coordinator key add <name> [--daily-tokens N]     prints the key, once
+    dscp coordinator key list
+    dscp coordinator key revoke <id>
+
+    POST   /api/v1/keys   {"name", "daily_tokens": 0}   -> {"key_id", "name", "key", "daily_tokens"}
+    GET    /api/v1/keys                                 -> each key's name, limit, and use today and in all
+    DELETE /api/v1/keys/{key_id}
+
+The three routes take the operator token; the command is those routes, asked of the coordinator on this machine.
+A key opens `/v1/*` and nothing else, so it is what a classmate is handed, not the operator token.
+Only its SHA-256 is stored: the key is in the answer that made it and nowhere after, not in the database and not in a log.
+
+**Revoked is refused at once.**
+The next request with the key is 401, on a pool with authentication off too, and whatever the key had waiting or in progress ends: the client is told, and the stage stops as it does for a hang-up.
+
+**The next row goes to whoever is being answered least**, then to whoever has waited longest for a turn, and only then to the oldest request.
+One person's script with fifty requests queued holds no more rows than a person with one, once the second arrives.
+A person may have 16 requests waiting and a model 256; past either the answer is 429 `queue_full`, and the first limit is what keeps one person from being the reason everybody else meets the second.
+Without keys every caller is one person, `anyone`, and they share a turn: that is the reason to hand keys out.
+
+**`daily_tokens`** is prompt and answer tokens in a UTC day, counted when a request is answered, including one whose client hung up.
+With none left the answer is 429 `insufficient_quota`; with some left `max_tokens` is cut to it.
+A prompt is not counted until it has been read, so the last request of a day can pass the limit by its own prompt.
 
 **How a request travels.**
 A worker dials out and is never dialled (D36), so the first stage's supervisor asks for work: `GET /api/v1/jobs/{id}/requests?node_id=`, held open up to 20 s, when its trainer says it is free.

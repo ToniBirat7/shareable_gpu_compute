@@ -5,6 +5,17 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A ninth client beside one person's script (Q4, 2026-10-04)
+
+Job `7a76e6cde811` on node-a, the Q3 placement: eight rows, SmolLM2-360M-Instruct on two workers.
+- One key sent 16 requests of 160 tokens at once; a second key asked one second later.
+  The second key's first piece came at 5.5 s, when the first row came free, and its answer was done at 6.9 s; the script's own second eight finished at 12.0 s, which is when first come first served would have started it.
+- The script's key revoked 1.5 s into an answer: the stream ended there with "this key was revoked", the stage stopped, and the next request with the key was 401.
+  The 49 pieces it had been sent were still counted against it.
+- A key with 120 tokens a day: 95, then 60 with `max_tokens` cut to the 25 left, then 429 `insufficient_quota`.
+  The second request passed the limit by its own 35-token prompt, which is not counted until it has been read.
+- From the binary, in an empty home (`tests/integration/test_coordinator.sh`): `coordinator key add` makes a key that opens `/v1` and no operator route, is in neither the database nor the log, and is refused once revoked.
+
 ## Eight clients on one split model (Q3, 2026-10-04)
 
 Job `32870b501c82` on node-a: SmolLM2-360M-Instruct, `batch` 8 and `seq_len` 1024, layers 0-18 and 18-32 on two workers sharing one card, 160 tokens each through the `openai` package.

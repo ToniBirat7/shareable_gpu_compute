@@ -24,19 +24,22 @@ from __future__ import annotations
 import asyncio
 import secrets
 import threading
-from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-# Requests one job may have waiting for a stage. Past this a client is told to
-# come back rather than left holding a connection nothing will answer soon.
-MAX_WAITING = 64
+# Requests one job may have waiting for a row, and how many of them may be one
+# person's. Past either a client is told to come back rather than left holding
+# a connection nothing will answer soon; the second is what keeps one person's
+# script from being the reason everybody else is told that.
+MAX_WAITING = 256
+MAX_WAITING_EACH = 16
 # What a trainer says about a request: a piece of text, then how it ended.
 EVENTS = frozenset({"token", "answered"})
 
 
 class Busy(RuntimeError):
-    """This job already has `MAX_WAITING` requests nobody has taken."""
+    """Too many requests are waiting: this person's, or everybody's."""
 
 
 @dataclass
@@ -47,38 +50,66 @@ class Ask:
     job_id: str
     payload: dict[str, Any]
     loop: asyncio.AbstractEventLoop
+    # Whose it is (a key's id): what the queue is fair between.
+    person: str = "anyone"
     events: asyncio.Queue[dict[str, Any]] = field(default_factory=asyncio.Queue)
     taken_by: str = ""
 
 
 class Serving:
-    def __init__(self) -> None:
+    def __init__(self, answered: Callable[[Ask, dict[str, Any]], None] | None = None) -> None:
         self._lock = threading.Lock()
-        self._waiting: dict[str, deque[Ask]] = {}
+        self._waiting: dict[str, list[Ask]] = {}
         self._open: dict[str, Ask] = {}
+        # Requests whose client has gone while a stage was still answering.
+        # Kept until the stage says how it ended, so what it generated for
+        # them is still counted against whoever asked.
+        self._left: dict[str, Ask] = {}
+        # When each person was last given a row, as a count of rows given.
+        self._turn = 0
+        self._served: dict[str, int] = {}
+        self._answered = answered
 
-    def ask(self, job_id: str, payload: dict[str, Any]) -> Ask:
+    def ask(self, job_id: str, payload: dict[str, Any], person: str = "anyone") -> Ask:
         """Queue a request. Called on the event loop that will read the answer."""
         with self._lock:
-            line = self._waiting.setdefault(job_id, deque())
+            line = self._waiting.setdefault(job_id, [])
+            mine = sum(1 for a in line if a.person == person)
+            if mine >= MAX_WAITING_EACH:
+                raise Busy(f"{mine} of your requests are already waiting for this model")
             if len(line) >= MAX_WAITING:
                 raise Busy(f"{len(line)} requests are already waiting for this model")
             ask = Ask(
                 id=f"chatcmpl-{secrets.token_hex(12)}", job_id=job_id,
-                payload=payload, loop=asyncio.get_running_loop(),
+                payload=payload, loop=asyncio.get_running_loop(), person=person,
             )
             line.append(ask)
             self._open[ask.id] = ask
             return ask
 
     def take(self, job_id: str, node_id: str) -> dict[str, Any] | None:
-        """The next request for this job, for the stage that will answer it."""
+        """The next request for this job, for the stage that will answer it.
+
+        Not the oldest: the oldest request of **whoever is being answered
+        least**. A row goes to the person with the fewest conversations in
+        progress, then to the one who has waited longest for a turn, so a
+        person with fifty requests queued holds no more rows than a person
+        with one, once the second arrives.
+        """
         with self._lock:
             line = self._waiting.get(job_id)
             if not line:
                 return None
-            ask = line.popleft()
+            talking: dict[str, int] = {}
+            for a in self._open.values():
+                if a.job_id == job_id and a.taken_by:
+                    talking[a.person] = talking.get(a.person, 0) + 1
+            ask = min(line, key=lambda a: (
+                talking.get(a.person, 0), self._served.get(a.person, -1)))
+            line.remove(ask)
             ask.taken_by = node_id
+            self._turn += 1
+            self._served[ask.person] = self._turn
             return {"id": ask.id, **ask.payload}
 
     def deliver(self, node_id: str, events: list[dict[str, Any]]) -> list[str]:
@@ -88,23 +119,34 @@ class Serving:
         request it belongs to, and a name is all another machine would need.
         """
         dropped: list[str] = []
+        done: list[tuple[Ask, dict[str, Any]]] = []
         with self._lock:
             for e in events:
                 rid = str(e.get("request", ""))
                 ask = self._open.get(rid)
                 if ask is None or ask.taken_by != node_id:
+                    left = self._left.get(rid)
+                    if left is not None and left.taken_by == node_id \
+                            and e.get("event") == "answered":
+                        del self._left[rid]
+                        done.append((left, e))
                     if rid and rid not in dropped:
                         dropped.append(rid)
                     continue
                 if e.get("event") == "answered":
                     del self._open[rid]
+                    done.append((ask, e))
                 ask.loop.call_soon_threadsafe(ask.events.put_nowait, dict(e))
+        if self._answered is not None:
+            for ask, e in done:
+                self._answered(ask, e)
         return dropped
 
     def drop(self, ask: Ask) -> None:
         """The client is gone, or was answered. Safe to call twice."""
         with self._lock:
-            self._open.pop(ask.id, None)
+            if self._open.pop(ask.id, None) is not None and ask.taken_by:
+                self._left[ask.id] = ask
             line = self._waiting.get(ask.job_id)
             if line and ask in line:
                 line.remove(ask)
@@ -113,6 +155,12 @@ class Serving:
         with self._lock:
             return len(self._waiting.get(job_id) or ())
 
+    def _end(self, gone: list[Ask], why: str) -> None:
+        for a in gone:
+            a.loop.call_soon_threadsafe(a.events.put_nowait, {
+                "event": "answered", "request": a.id, "error": why,
+            })
+
     def forget(self, job_id: str) -> None:
         """A job ended: whoever was waiting on it is told, not left to time out."""
         with self._lock:
@@ -120,8 +168,22 @@ class Serving:
             for a in gone:
                 del self._open[a.id]
             self._waiting.pop(job_id, None)
-        for a in gone:
-            a.loop.call_soon_threadsafe(a.events.put_nowait, {
-                "event": "answered", "request": a.id,
-                "error": "the model stopped being served",
-            })
+            self._left = {k: a for k, a in self._left.items() if a.job_id != job_id}
+        self._end(gone, "the model stopped being served")
+
+    def forget_person(self, person: str) -> None:
+        """A key was taken back: what it had waiting or in progress ends now.
+
+        The stage hears on its next report that nobody is reading, exactly as
+        it does when a client hangs up, and stops.
+        """
+        with self._lock:
+            gone = [a for a in self._open.values() if a.person == person]
+            for a in gone:
+                del self._open[a.id]
+                if a.taken_by:
+                    self._left[a.id] = a
+                line = self._waiting.get(a.job_id)
+                if line and a in line:
+                    line.remove(a)
+        self._end(gone, "this key was revoked")

@@ -416,6 +416,28 @@ CREATE TABLE IF NOT EXISTS pairings (
     created_at REAL NOT NULL,
     claimed_at REAL
 );
+
+-- A key per person for the served models (Q4). Only the digest is kept: the
+-- key is shown once, when it is made, and a copy of this file opens nothing.
+CREATE TABLE IF NOT EXISTS api_keys (
+    key_id       TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    digest       TEXT NOT NULL UNIQUE,
+    daily_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at   REAL NOT NULL,
+    revoked_at   REAL
+);
+
+-- What each key used, a row a day. A day and not a running total, because the
+-- quota is a day's and a total would need resetting.
+CREATE TABLE IF NOT EXISTS api_usage (
+    key_id            TEXT NOT NULL,
+    day               TEXT NOT NULL,
+    requests          INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (key_id, day)
+);
 """
 
 
@@ -1218,6 +1240,57 @@ class Store:
                 "SELECT device_id FROM pairings WHERE code = ?", (code,)
             ).fetchone()
         return str(row["device_id"]) if row else None
+
+    # ── keys for the served models (Q4) ──
+
+    def put_api_key(
+        self, key_id: str, name: str, digest: str, daily_tokens: int, at: float,
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO api_keys (key_id, name, digest, daily_tokens, created_at) "
+                "VALUES (?,?,?,?,?)", (key_id, name, digest, daily_tokens, at),
+            )
+            self._db.commit()
+
+    def revoke_api_key(self, key_id: str, at: float) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE api_keys SET revoked_at = ? WHERE key_id = ? AND revoked_at IS NULL",
+                (at, key_id),
+            )
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def api_keys(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM api_keys ORDER BY created_at").fetchall()
+        return [dict(r) for r in rows]
+
+    def add_api_usage(self, key_id: str, day: str, prompt: int, completion: int) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO api_usage (key_id, day, requests, prompt_tokens, completion_tokens) "
+                "VALUES (?,?,1,?,?) ON CONFLICT (key_id, day) DO UPDATE SET "
+                "requests = requests + 1, prompt_tokens = prompt_tokens + excluded.prompt_tokens, "
+                "completion_tokens = completion_tokens + excluded.completion_tokens",
+                (key_id, day, prompt, completion),
+            )
+            self._db.commit()
+
+    def api_usage(self, day: str | None = None) -> list[dict[str, Any]]:
+        """Usage by key: one day's, or every day summed."""
+        with self._lock:
+            if day is None:
+                rows = self._db.execute(
+                    "SELECT key_id, SUM(requests) AS requests, SUM(prompt_tokens) AS "
+                    "prompt_tokens, SUM(completion_tokens) AS completion_tokens "
+                    "FROM api_usage GROUP BY key_id").fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT key_id, requests, prompt_tokens, completion_tokens "
+                    "FROM api_usage WHERE day = ?", (day,)).fetchall()
+        return [dict(r) for r in rows]
 
     def sweep_pairings(self, at: float, ttl: float) -> int:
         """Drop codes nobody claimed. Claimed ones go too: they are spent, and a

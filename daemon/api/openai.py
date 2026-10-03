@@ -10,7 +10,8 @@ like any other, kept loaded until it is cancelled. This module only finds that
 job, queues the request (`daemon/scheduler/serving.py`) and turns what the
 first stage reports into the stream a client expects.
 
-The operator token is the API key until there is a key per person (Q4).
+The API key is a person's own (`daemon/api/keys.py`, Q4); the operator token
+works too, and on a pool with authentication off no key is asked for.
 
 Not here, said rather than faked: `n` above one, tools, logprobs, images. A
 request that asks for them is refused with OpenAI's own error shape, because an
@@ -31,6 +32,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from daemon.api import auth
+from daemon.api.keys import ANYONE, OPERATOR, Person
+from daemon.api.keys import PREFIX as KEY_PREFIX
 from daemon.scheduler.jobs import TERMINAL, Job
 from daemon.scheduler.serving import Ask, Busy
 from daemon.utils.logging import get_logger
@@ -93,13 +96,30 @@ def _error(status: int, message: str, kind: str, code: str | None = None) -> JSO
     })
 
 
-def _guard(request: Request) -> JSONResponse | None:
+def _who(request: Request) -> Person | JSONResponse:
+    """Whose request this is, or the refusal.
+
+    A person's key first. Something shaped like a key that is not one is
+    refused even on an open pool: a key that was taken back must stop working
+    at once, not quietly become "anyone".
+    """
+    from daemon.api.orchestrator import get_keys
+
+    given = auth.presented(request)
+    person = get_keys().find(given)
+    if person is not None:
+        return person
+    if given.startswith(KEY_PREFIX):
+        return _error(401, "this key is not known, or was revoked",
+                      "invalid_request_error", "invalid_api_key")
+    if not auth.enabled():
+        return ANYONE
     try:
         auth.require_operator(request)
     except HTTPException as exc:
-        return _error(exc.status_code, str(exc.detail), "invalid_request_error",
-                      "invalid_api_key")
-    return None
+        return _error(exc.status_code, "a key for this pool is needed: ask whoever runs it",
+                      "invalid_request_error", "invalid_api_key")
+    return OPERATOR
 
 
 def served(jobs: list[Job]) -> list[Job]:
@@ -128,8 +148,8 @@ def _text(m: ChatMessage) -> str:
 def list_models(request: Request) -> Any:
     from daemon.api.orchestrator import get_queue
 
-    if (denied := _guard(request)) is not None:
-        return denied
+    if isinstance(who := _who(request), JSONResponse):
+        return who
     seen: dict[str, Job] = {}
     for j in served(get_queue().all()):
         seen.setdefault(j.model_name, j)
@@ -179,10 +199,14 @@ async def _events(ask: Ask) -> AsyncIterator[dict[str, Any]]:
 
 @router.post("/v1/chat/completions")
 async def chat_completions(body: ChatBody, request: Request) -> Any:
-    from daemon.api.orchestrator import get_queue, get_serving
+    from daemon.api.orchestrator import get_keys, get_queue, get_serving
 
-    if (denied := _guard(request)) is not None:
-        return denied
+    if isinstance(who := _who(request), JSONResponse):
+        return who
+    left = get_keys().left_today(who)
+    if left == 0:
+        return _error(429, f"{who.name} has used today's {who.daily_tokens} tokens",
+                      "insufficient_quota", "insufficient_quota")
     if body.n != 1:
         return _error(400, "n above 1 is not supported", "invalid_request_error")
     if body.tools:
@@ -206,7 +230,11 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
     stop = [body.stop] if isinstance(body.stop, str) else list(body.stop or [])
     payload = {
         "messages": messages,
-        "max_tokens": body.max_completion_tokens or body.max_tokens or DEFAULT_MAX_TOKENS,
+        # No more than is left of a day's quota: the last request of the day is
+        # cut short rather than allowed to run past it.
+        "max_tokens": min(
+            body.max_completion_tokens or body.max_tokens or DEFAULT_MAX_TOKENS,
+            left if left is not None else 1 << 30),
         "temperature": DEFAULT_TEMPERATURE if body.temperature is None else body.temperature,
         "top_p": DEFAULT_TOP_P if body.top_p is None else body.top_p,
         "stop": [s for s in stop if s][:4],
@@ -216,12 +244,12 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         "context": job.seq_len,
     }
     try:
-        ask = serving.ask(job.job_id, payload)
+        ask = serving.ask(job.job_id, payload, who.key_id)
     except Busy as exc:
         return _error(429, str(exc), "rate_limit_error", "queue_full")
     created = int(time.time())
     log.info("chat request", request=ask.id, job_id=job.job_id, model=body.model,
-             stream=body.stream, messages=len(messages))
+             stream=body.stream, messages=len(messages), key=who.key_id)
 
     if not body.stream:
         text: list[str] = []

@@ -269,11 +269,178 @@ async def test_a_cancelled_model_answers_whoever_was_waiting():
 
 async def test_a_full_queue_is_a_429_not_a_connection_left_open():
     from daemon.api.orchestrator import get_serving
-    from daemon.scheduler.serving import MAX_WAITING
+    from daemon.scheduler.serving import MAX_WAITING_EACH
 
     async with _app() as c:
         job_id, _ = await _serve(c)
-        for _ in range(MAX_WAITING):
+        for _ in range(MAX_WAITING_EACH):
             get_serving().ask(job_id, {})
         r = await c.post("/v1/chat/completions", json=ASK)
         assert r.status_code == 429
+        # It is this caller's own queue that is full: somebody else still gets in.
+        key = (await c.post("/api/v1/keys", json={"name": "asha"})).json()["key"]
+        other = asyncio.create_task(c.post(
+            "/v1/chat/completions", json=ASK, headers={"authorization": f"Bearer {key}"}))
+        await asyncio.sleep(0.05)
+        assert not other.done()
+        other.cancel()
+
+
+# ── a key per person, a fair queue, quotas (Q4) ──
+
+
+def _auth(key: str) -> dict[str, str]:
+    return {"authorization": f"Bearer {key}"}
+
+
+async def _key(c, name: str, **over) -> tuple[str, str]:
+    r = await c.post("/api/v1/keys", json={"name": name, **over})
+    assert r.status_code == 200, r.text
+    return r.json()["key_id"], r.json()["key"]
+
+
+async def test_a_key_is_shown_once_and_only_its_digest_is_kept(tmp_path):
+    from daemon.api.orchestrator import reset_state
+
+    db = tmp_path / "o.db"
+    reset_state(str(db))
+    async with _app() as c:
+        key_id, key = await _key(c, "asha", daily_tokens=1000)
+        assert key.startswith("dscp-")
+        listed = (await c.get("/api/v1/keys")).json()["keys"]
+        assert [(k["key_id"], k["name"], k["daily_tokens"]) for k in listed] == [
+            (key_id, "asha", 1000)]
+        assert key not in json.dumps(listed)
+    reset_state()
+    assert key.encode() not in db.read_bytes()
+    # And it survives a restart, which is the reason to store anything.
+    reset_state(str(db))
+    async with _app() as c:
+        assert (await c.get("/v1/models", headers=_auth(key))).status_code == 200
+
+
+async def test_a_revoked_key_is_refused_at_once_and_its_answer_ends():
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        key_id, key = await _key(c, "asha")
+        talking = asyncio.create_task(
+            c.post("/v1/chat/completions", json=ASK, headers=_auth(key)))
+        await asyncio.sleep(0.05)
+        req = (await c.get(f"/api/v1/jobs/{job_id}/requests",
+                           params={"node_id": first, "wait": 1})).json()["request"]
+        assert (await c.delete(f"/api/v1/keys/{key_id}")).json() == {
+            "key_id": key_id, "revoked": True}
+        ended = await asyncio.wait_for(talking, 5)
+        assert "revoked" in ended.json()["error"]["message"]
+        # Refused even though this pool asks nobody else for a key.
+        r = await c.post("/v1/chat/completions", json=ASK, headers=_auth(key))
+        assert r.status_code == 401 and r.json()["error"]["code"] == "invalid_api_key"
+        assert (await c.get("/v1/models", headers=_auth(key))).status_code == 401
+        # The stage hears that nobody is reading, as it does for a hang-up.
+        r = await c.post(f"/api/v1/jobs/{job_id}/progress", json={
+            "node_id": first, "events": [{"event": "token", "request": req["id"], "text": "x"}]})
+        assert r.json()["dropped"] == [req["id"]]
+        assert (await c.delete(f"/api/v1/keys/{key_id}")).status_code == 404
+
+
+async def test_a_pool_with_a_secret_takes_a_persons_key_but_gives_it_nothing_else(monkeypatch):
+    from daemon.api import auth
+
+    monkeypatch.setattr(auth, "_enrolment_secret", "enrol-secret")
+    monkeypatch.setattr(auth, "_operator_token", "operator-token")
+    async with _app() as c:
+        op = _auth("operator-token")
+        r = await c.post("/api/v1/keys", json={"name": "asha"}, headers=op)
+        key = r.json()["key"]
+        assert (await c.get("/v1/models")).status_code == 401
+        assert (await c.get("/v1/models", headers=_auth(key))).status_code == 200
+        assert (await c.get("/v1/models", headers=op)).status_code == 200
+        # A person's key opens the models and nothing an operator does.
+        assert (await c.get("/api/v1/keys", headers=_auth(key))).status_code == 401
+        assert (await c.post("/api/v1/keys", json={"name": "x"},
+                             headers=_auth(key))).status_code == 401
+
+
+async def test_the_next_row_goes_to_whoever_is_being_answered_least():
+    """One person with a script and eight rows, then a ninth client arrives.
+
+    First come first served would put the newcomer behind everything the script
+    has queued. Here the next free row is theirs.
+    """
+    from daemon.api.orchestrator import get_serving
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        s = get_serving()
+        flood = [s.ask(job_id, {"n": i}, "script") for i in range(12)]
+        took = [s.take(job_id, first)["id"] for _ in range(8)]
+        assert took == [a.id for a in flood[:8]]
+        late = s.ask(job_id, {}, "ninth")
+        assert s.take(job_id, first)["id"] == late.id
+        # With both now talking, the script (eight rows to one) still waits its
+        # turn behind a second person who has none.
+        another = s.ask(job_id, {}, "tenth")
+        assert s.take(job_id, first)["id"] == another.id
+        assert s.take(job_id, first)["id"] == flood[8].id
+
+
+async def test_people_with_as_much_in_progress_take_turns():
+    from daemon.api.orchestrator import get_serving
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        s = get_serving()
+        asks = {p: [s.ask(job_id, {}, p) for _ in range(3)] for p in ("a", "b", "c")}
+        order = []
+        for _ in range(9):
+            taken = s.take(job_id, first)
+            who = next(p for p, mine in asks.items() if any(a.id == taken["id"] for a in mine))
+            order.append(who)
+            # Answered at once, so nobody has anything in progress: only whose
+            # turn it is decides.
+            s.deliver(first, [{"event": "answered", "request": taken["id"]}])
+        assert order == ["a", "b", "c"] * 3
+
+
+async def test_a_days_quota_is_counted_from_what_was_answered_and_then_refuses():
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        key_id, key = await _key(c, "asha", daily_tokens=20)
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "max_tokens": 500}, headers=_auth(key)),
+            _stage(c, job_id, first, TOKENS),          # 9 prompt + 3 answer tokens
+        )
+        assert answer.status_code == 200
+        # The request was cut to what the day had left, not let through at 500.
+        assert req["max_tokens"] == 20
+        (listed,) = (await c.get("/api/v1/keys")).json()["keys"]
+        assert listed["today"] == {"requests": 1, "prompt_tokens": 9, "completion_tokens": 3}
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json=ASK, headers=_auth(key)),
+            _stage(c, job_id, first, TOKENS))
+        assert req["max_tokens"] == 8
+        r = await c.post("/v1/chat/completions", json=ASK, headers=_auth(key))
+        assert r.status_code == 429 and r.json()["error"]["code"] == "insufficient_quota"
+        # Somebody else's day is their own.
+        _, other = await _key(c, "binod", daily_tokens=20)
+        answer, _ = await asyncio.gather(
+            c.post("/v1/chat/completions", json=ASK, headers=_auth(other)),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200
+
+
+async def test_what_was_generated_for_a_client_who_hung_up_is_still_counted():
+    from daemon.api.orchestrator import get_serving
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        key_id, _ = await _key(c, "asha")
+        s = get_serving()
+        ask = s.ask(job_id, {}, key_id)
+        s.take(job_id, first)
+        s.drop(ask)
+        await c.post(f"/api/v1/jobs/{job_id}/progress", json={"node_id": first, "events": [
+            {"event": "answered", "request": ask.id, "finish": "cancelled",
+             "prompt_tokens": 30, "tokens": 12}]})
+        (listed,) = (await c.get("/api/v1/keys")).json()["keys"]
+        assert listed["total"] == {"requests": 1, "prompt_tokens": 30, "completion_tokens": 12}
