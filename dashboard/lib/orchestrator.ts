@@ -95,6 +95,10 @@ export interface Worker {
   vram_total_gb: number;
   /** Its disk as `dscp storage` shows it there; null until it has measured. */
   storage?: import("@/components/storage").StorageReport | null;
+  /** What that machine says is wrong with it now; empty when nothing is. */
+  problems?: import("@/components/problems").Problem[];
+  /** The release it runs. A pool runs one. */
+  version?: string;
   gpu_name: string;
   compute_capability: string;
   host: string;

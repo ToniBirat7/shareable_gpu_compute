@@ -87,6 +87,15 @@ at 0.29952 and 0.16929.
 What `dscp storage` prints on the machine, measured by its agent every five minutes: the command, the app (from `status.json`, with the root) and the page (from here, without it) show one report.
 Only these fields are kept, and at most 32 folders.
 
+## What is wrong on a machine (Sprint O)
+
+    POST /api/v1/workers/heartbeat   {"node_id", ..., "problems": [{"code", "kind", "sentence", "remedy"}]}
+    GET  /api/v1/workers             workers[i].problems
+
+The codes, kinds (`fixing-itself`, `one-action`, `cannot-run`), sentences and remedies are `daemon/problems.json`, the file the worker is built with.
+A list replaces the last one, so an empty list is how a fixed problem goes; a heartbeat without the field changes nothing.
+Kept only under a code the catalogue has, at most 16, each text at most 400 characters.
+
 ## One version per pool (Sprint P)
 
     POST /api/v1/workers/register   {"node_id", ..., "version": "0.11.0"}

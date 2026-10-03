@@ -62,3 +62,25 @@ async def test_another_version_is_refused_with_the_command_that_fixes_it(client,
     assert "dscp upgrade v0.11.0" in r.json()["detail"]
     # And it is not in the pool: nothing can be planned onto it.
     assert (await client.get("/api/v1/workers")).json()["count"] == 0
+
+
+async def test_what_a_machine_says_is_wrong_is_shown_and_then_gone(client):
+    """Its problems ride the heartbeat, cut to the catalogue, and an empty list
+    is how the pool learns one was fixed."""
+    await client.post("/api/v1/workers/register", json=BODY)
+    low = {"code": "disk-low", "kind": "one-action", "sentence": "1.2 GB is left.",
+           "remedy": "dscp storage clear"}
+    r = await client.post("/api/v1/workers/heartbeat", json={
+        "node_id": "lab0", "problems": [low, {"code": "made-up", "sentence": "x"}]})
+    assert r.status_code == 200, r.text
+    (worker,) = (await client.get("/api/v1/workers")).json()["workers"]
+    assert worker["problems"] == [low]
+
+    # A beat that says nothing about problems (an older worker) changes nothing.
+    await client.post("/api/v1/workers/heartbeat", json={"node_id": "lab0"})
+    (worker,) = (await client.get("/api/v1/workers")).json()["workers"]
+    assert worker["problems"] == [low]
+
+    await client.post("/api/v1/workers/heartbeat", json={"node_id": "lab0", "problems": []})
+    (worker,) = (await client.get("/api/v1/workers")).json()["workers"]
+    assert worker["problems"] == []

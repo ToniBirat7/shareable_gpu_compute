@@ -215,7 +215,7 @@ fn removable(_home: &Path) -> Option<bool> {
     None
 }
 
-fn human(bytes: u64) -> String {
+pub(crate) fn human(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 {
         format!("{:.1} GB", b / 1e9)

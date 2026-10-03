@@ -5,6 +5,16 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## One sentence for a problem, on the command, the app and the page (Sprint O, 2026-10-04)
+
+A worker whose home was on a 3.3 GB filesystem, a coordinator from the checkout, the page and the app's page in headless Chromium.
+`dscp status`, `status.json`, `GET /api/v1/workers` and both pages gave one sentence and one remedy for `disk-low`, because there is one file they all come from (`daemon/problems.json`).
+With the release binary (`tests/integration/test_coordinator.sh`, 44 checks): the coordinator stopped, the agent said `pool-unreachable` within a heartbeat and `dscp status` printed it; the coordinator back, the list was empty on the machine and on the pool.
+The coordinator keeps a worker's sentence (it holds the numbers) but only under a code the catalogue has, takes the kind from the catalogue, and bounds the text: it ends up on a page.
+`status.json` keeps `problem` as one string beside the list, so the app already installed still shows something.
+What this does not do yet: a machine the pool refuses never registers, so its problem is on its own screen and not on the owner's.
+The app was checked through its development bridge in a browser, not in the packaged window.
+
 ## Another version is refused at the door (Sprint P, 2026-10-04)
 
 The frame header has no version, so two releases in one pool fail as `FrameTooLarge` in the middle of a job.

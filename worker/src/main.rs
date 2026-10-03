@@ -35,6 +35,7 @@ mod guard;
 mod identity;
 mod peer;
 mod pool;
+mod problems;
 mod release;
 mod service;
 mod status;
@@ -673,6 +674,9 @@ const PROVISION_MIN_GB: f64 = 12.0;
 /// two of disk on a machine with a runtime installed; what they hold changes
 /// when a model or a dataset arrives, which is minutes apart at most.
 const STORAGE_EVERY: Duration = Duration::from_secs(300);
+/// Free space under which the owner is told. Below the smallest model the
+/// pool trains with room for its corpus, so it is said before a fetch fails.
+const DISK_LOW_BYTES: u64 = 5_000_000_000;
 
 /// Keep `status.json` and the heartbeat carrying what `dscp storage` prints.
 ///
@@ -686,6 +690,18 @@ fn watch_storage() {
             &home, disk_free_gb(&home).map(|(free, _)| (free * 1e9) as u64),
         );
         client::set_storage(report.for_the_pool());
+        // Said before it is the reason a download fails halfway.
+        match report.free_bytes {
+            Some(free) if free < DISK_LOW_BYTES => {
+                status::raise(problems::say("disk-low", &[("free", &storage::human(free))]));
+            }
+            _ => status::clear("disk-low"),
+        }
+        if report.removable == Some(true) {
+            status::raise(problems::say("disk-removable", &[]));
+        } else {
+            status::clear("disk-removable");
+        }
         status::update(|s| s.storage = Some(report));
         thread::sleep(STORAGE_EVERY);
     });
@@ -1412,23 +1428,22 @@ fn agent() -> Result<(), String> {
 
     status::update(|s| s.device_id = device_id.clone());
     c.register().map_err(|e| {
-        let e = if joined.is_some() && device_id.is_empty() {
+        // `register` has said what is wrong where the owner looks, not only
+        // in a service's log: a machine the pool will not take is otherwise
+        // just "not connected".
+        if joined.is_some() && device_id.is_empty() {
             // Its key was refused and it holds nothing else to present.
-            format!(
-                "{e}\nThe pool no longer knows this machine (its records may have been reset). \
-                 Join again with a fresh link: dscp join <link>"
-            )
+            let p = problems::say("pool-forgot", &[]);
+            let said = format!("{e}\n{}", p.lines());
+            status::clear("register-refused");
+            status::raise(p);
+            said
         } else {
             e
-        };
-        // Said where the owner looks, not only in a service's log: a machine
-        // the pool will not take is otherwise just "not connected".
-        status::update(|s| s.problem = e.clone());
-        e
+        }
     })?;
     println!("  registered");
     status::update(|s| {
-        s.problem.clear();
         s.connected = true;
         s.last_contact = status::now();
     });
@@ -1638,15 +1653,13 @@ fn answer_requests(c: &client::Client, device_id: &str) {
                 println!("  pairing code {code} minted for the desktop app");
                 status::update(|s| {
                     s.pairing = Some(status::Pairing { code, expires_at: status::now() + ttl });
-                    s.problem.clear();
                 });
+                status::clear("pairing-refused");
             }
             Err(e) => {
                 warn!("  pairing: {e}");
-                status::update(|s| {
-                    s.pairing = None;
-                    s.problem = e;
-                });
+                status::update(|s| s.pairing = None);
+                status::raise(problems::say("pairing-refused", &[("why", &e)]));
             }
         }
     }
@@ -1676,6 +1689,14 @@ fn show_status() -> Result<(), String> {
         .map_err(|_| format!("no agent has run here ({} does not exist)", path.display()))?;
     println!("{body}");
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("{e}"))?;
+    // The same sentences the app and the page show, where a person reads them.
+    for p in v["problems"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let (sentence, remedy) = (p["sentence"].as_str().unwrap_or(""), p["remedy"].as_str().unwrap_or(""));
+        println!("\n{sentence}");
+        if !remedy.is_empty() {
+            println!("  -> {remedy}");
+        }
+    }
     let age = status::now().saturating_sub(v["updated_at"].as_u64().unwrap_or(0));
     if v["state"] != "stopped" && age > 2 * client::HEARTBEAT_INTERVAL.as_secs() + 15 {
         println!("\n(last written {age}s ago; the agent is probably not running)");

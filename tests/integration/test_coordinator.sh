@@ -419,7 +419,21 @@ fi
 
 # A restart voids every token and forgets every worker. The invitation is not
 # on the machine and no secret ever was: its key has to be enough.
-stop; start
+#
+# While the coordinator is away the machine says so, in the catalogue's words
+# (`daemon/problems.json`), in its status file and under `dscp status`; when it
+# is back the sentence is gone. One heartbeat is how long that takes to notice.
+wrong() { python3 -c 'import json,sys; print(" ".join(p["code"] for p in json.load(open(sys.argv[1])).get("problems", [])))' "$WORK/home2/status.json" 2>/dev/null; }
+stop
+said=0
+for _ in $(seq 1 50); do [ "$(wrong)" = pool-unreachable ] && { said=1; break; }; sleep 1; done
+shown=$(joiner home2 "$BIN" status 2>&1)
+if [ "$said" = 1 ] && printf '%s' "$shown" | grep -q "^The pool is not answering. This machine keeps trying"; then
+  ok "with the coordinator away, the machine says so and \`dscp status\` prints the sentence"
+else
+  bad "a machine whose pool is gone did not say so" "problems: $(wrong)"
+fi
+start
 seen=0
 if [ "$up" = 1 ]; then
   for _ in $(seq 1 75); do has_worker "('lab-pc', 2)" && { seen=1; break; }; sleep 1; done
@@ -428,6 +442,13 @@ if [ "$seen" = 1 ]; then
   ok "after the coordinator restarts it comes back by itself"
 else
   bad "the agent did not come back after a restart" "$(tail -15 "$WORK/agent.log")"
+fi
+gone=0
+for _ in $(seq 1 45); do [ -z "$(wrong)" ] && { gone=1; break; }; sleep 1; done
+if [ "$gone" = 1 ] && [ "$(api /workers | field '[w["problems"] for w in d["workers"] if w["node_id"] == "lab-pc"]')" = "[[]]" ]; then
+  ok "and once it is back, nothing is wrong: on the machine and on the pool's list"
+else
+  bad "the problem outlived the outage" "machine: $(wrong); pool: $(api /workers | field '[w["problems"] for w in d["workers"]]')"
 fi
 
 out=$(XDG_CONFIG_HOME="$WORK/cfg2" joiner home2 "$BIN" service install --no-start 2>&1)

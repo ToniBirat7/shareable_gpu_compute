@@ -28,6 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::netif;
+use crate::problems::Problem;
 
 /// Bumped when a field changes meaning. A reader that sees a newer schema shows
 /// what it understands and says the worker is newer than it is.
@@ -93,8 +94,11 @@ pub struct Status {
     pub vram_free_gb: f64,
     pub interfaces: Vec<netif::Endpoint>,
     pub pairing: Option<Pairing>,
-    /// The last thing that went wrong that the owner could act on, such as a
-    /// pairing request the orchestrator refused. Empty when there is none.
+    /// What is wrong that the owner could act on, or that is fixing itself,
+    /// from the one catalogue (`problems.rs`). At most one per code.
+    pub problems: Vec<Problem>,
+    /// The same as one string, for an app from before the list. Derived by
+    /// `settle`, never set directly.
     pub problem: String,
     /// What `dscp storage` prints, for the app's card: the same report, taken
     /// every few minutes. None until the first one.
@@ -126,12 +130,14 @@ impl Status {
             vram_free_gb: 0.0,
             interfaces: Vec::new(),
             pairing: None,
+            problems: Vec::new(),
             problem: String::new(),
             storage: None,
         }
     }
 
     fn settle(&mut self) {
+        self.problem = self.problems.iter().map(Problem::lines).collect::<Vec<_>>().join("\n");
         self.state = if self.stopped {
             "stopped"
         } else if self.yielded && self.yield_reason.split(',').any(|r| r == "paused") {
@@ -173,6 +179,30 @@ pub fn update(change: impl FnOnce(&mut Status)) {
     status.updated_at = now();
     status.settle();
     let _ = write(path, status);
+}
+
+/// Say that something is wrong. One per code: saying it again replaces it, so
+/// a condition checked every few minutes does not pile up.
+pub fn raise(problem: Problem) {
+    update(|s| {
+        s.problems.retain(|p| p.code != problem.code);
+        s.problems.push(problem);
+    });
+}
+
+/// It is no longer so. Writes nothing when it was not raised.
+pub fn clear(code: &str) {
+    let raised = CURRENT.lock().ok().is_some_and(|slot| {
+        slot.as_ref().is_some_and(|(_, s)| s.problems.iter().any(|p| p.code == code))
+    });
+    if raised {
+        update(|s| s.problems.retain(|p| p.code != code));
+    }
+}
+
+/// What is wrong now, for the heartbeat to tell the pool.
+pub fn problems() -> Vec<Problem> {
+    CURRENT.lock().ok().and_then(|slot| slot.as_ref().map(|(_, s)| s.problems.clone())).unwrap_or_default()
 }
 
 fn write(path: &Path, status: &Status) -> std::io::Result<()> {

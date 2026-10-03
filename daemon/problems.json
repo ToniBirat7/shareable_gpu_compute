@@ -1,0 +1,37 @@
+{
+  "version-differs": {
+    "kind": "one-action",
+    "sentence": "This pool runs {pool} and this machine runs {mine}: every machine in a pool runs one version.",
+    "remedy": "dscp upgrade v{pool}"
+  },
+  "pool-unreachable": {
+    "kind": "fixing-itself",
+    "sentence": "The pool is not answering. This machine keeps trying, and rejoins by itself when it does.",
+    "remedy": ""
+  },
+  "pool-forgot": {
+    "kind": "one-action",
+    "sentence": "The pool no longer knows this machine: its records may have been reset.",
+    "remedy": "dscp join <link>"
+  },
+  "register-refused": {
+    "kind": "one-action",
+    "sentence": "The pool refused this machine: {why}",
+    "remedy": "dscp doctor"
+  },
+  "pairing-refused": {
+    "kind": "one-action",
+    "sentence": "This machine could not be connected to a browser: {why}",
+    "remedy": ""
+  },
+  "disk-low": {
+    "kind": "one-action",
+    "sentence": "{free} is left on the disk this program keeps its files on. A model or a dataset larger than that cannot be fetched here.",
+    "remedy": "dscp storage clear"
+  },
+  "disk-removable": {
+    "kind": "one-action",
+    "sentence": "This program's files are on a USB disk: unplugging it stops a job and the program with it.",
+    "remedy": "dscp storage move <folder on an internal disk>"
+  }
+}

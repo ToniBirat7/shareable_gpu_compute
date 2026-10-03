@@ -2,6 +2,7 @@ import { Pause, Play, Power } from "lucide-react";
 import { useState } from "react";
 
 import { Timeline } from "@dash/components/devices";
+import { ProblemList } from "@dash/components/problems";
 import { StorageCard } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
 import type { Device, DeviceSessions, Job } from "@dash/lib/orchestrator";
@@ -76,9 +77,11 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
               {st.word}
             </div>
             <p className="mt-3 max-w-lg text-[13px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
-            {status?.problem && (
+            {status?.problems ? (
+              <ProblemList problems={status.problems} className="mt-3 max-w-lg" />
+            ) : status?.problem ? (
               <p className="mt-2 text-[12px] text-[var(--crit)]">{status.problem}</p>
-            )}
+            ) : null}
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">
             {action}

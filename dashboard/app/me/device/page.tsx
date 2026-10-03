@@ -14,6 +14,7 @@ import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 
 import { Timeline, deviceState } from "@/components/devices";
+import { ProblemList } from "@/components/problems";
 import { StorageCard } from "@/components/storage";
 import { Card, Chip, Empty, Page, Row } from "@/components/ui";
 import type { Device, DeviceSessions, Fleet } from "@/lib/orchestrator";
@@ -50,7 +51,8 @@ function DeviceDetail() {
   const st = deviceState(device, now);
   // Undefined when the machine is not attached: there is no card then, rather
   // than one saying nothing was measured about a machine nobody can ask.
-  const storage = fleet?.workers.find((w) => w.node_id === device.node_id)?.storage;
+  const worker = fleet?.workers.find((w) => w.node_id === device.node_id);
+  const storage = worker?.storage;
   const sessions = history?.sessions ?? [];
 
   return (
@@ -60,6 +62,7 @@ function DeviceDetail() {
       lede={st.says}
       actions={<Chip tone={st.tone}>{st.label}</Chip>}
     >
+      <ProblemList problems={worker?.problems} className="mb-5" />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
         <Card title="Hardware" delay={40}>
           <div className="flex flex-col gap-2.5">

@@ -37,6 +37,9 @@ export interface LocalStatus {
   vram_free_gb: number;
   interfaces: { addr: string; kind: string; iface: string; mbps: number }[];
   pairing: { code: string; expires_at: number } | null;
+  /** What is wrong, from the one catalogue. Absent from a worker before the list. */
+  problems?: import("@dash/components/problems").Problem[];
+  /** The same as one string, which is all an older worker writes. */
   problem: string;
   /** What `dscp storage` prints, measured every few minutes; null before the first. */
   storage?: import("@dash/components/storage").StorageReport | null;

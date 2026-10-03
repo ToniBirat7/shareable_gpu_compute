@@ -154,6 +154,8 @@ class WorkerRegistry:
         self._workers: dict[str, WorkerReport] = {}
         # What each machine last said its disk holds (`dscp storage`), for the page.
         self._storage: dict[str, dict[str, Any]] = {}
+        # node_id -> what it says is wrong with it now (`daemon/problems.py`).
+        self._problems: dict[str, list[dict[str, str]]] = {}
         self._links: dict[tuple[str, str], float] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
@@ -246,6 +248,19 @@ class WorkerRegistry:
         return self._storage.get(node_id)
 
     @guarded
+    def set_problems(self, node_id: str, said: list[dict[str, str]]) -> None:
+        """What a worker says is wrong with it now, already cut to the catalogue."""
+        if node_id not in self._workers:
+            raise KeyError(f"{node_id} has not registered")
+        if said != self._problems.get(node_id, []):
+            log.info("worker problems", node_id=node_id, codes=[p["code"] for p in said])
+        self._problems[node_id] = said
+
+    @guarded
+    def problems_of(self, node_id: str) -> list[dict[str, str]]:
+        return list(self._problems.get(node_id, []))
+
+    @guarded
     def set_yielded(self, node_id: str, yielded: bool = True, reason: str = "") -> None:
         """One of D18's guards fired, or released. Not a failure."""
         if node_id not in self._workers:
@@ -263,6 +278,7 @@ class WorkerRegistry:
         quiet, which the outer step's shields still protect."""
         gone = self._workers.pop(node_id, None)
         self._storage.pop(node_id, None)
+        self._problems.pop(node_id, None)
         if said_goodbye:
             self._left.add(node_id)
         self.detector.forget(node_id)

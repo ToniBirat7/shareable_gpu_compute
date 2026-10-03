@@ -29,7 +29,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::guard;
-use crate::{netif, probe};
+use crate::{netif, probe, problems, status};
 
 use serde::{Deserialize, Serialize};
 
@@ -168,6 +168,9 @@ struct HeartbeatBody<'a> {
     /// command does. Omitted until measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     storage: Option<serde_json::Value>,
+    /// What is wrong here now, from the catalogue. Always sent, because an
+    /// empty list is how the pool learns that something was fixed.
+    problems: Vec<problems::Problem>,
 }
 
 /// What the orchestrator says back when a stage reports progress.
@@ -1012,7 +1015,10 @@ impl Client {
             let rb = self.http.post(self.url("/workers/register")).json(&body);
             let bearer = if secret.is_empty() { token() } else { secret.clone() };
             let rb = if bearer.is_empty() { rb } else { rb.bearer_auth(bearer) };
-            rb.send().map_err(|e| format!("register failed: {e}"))
+            rb.send().map_err(|e| {
+                status::raise(problems::say("pool-unreachable", &[]));
+                format!("register failed: {e}")
+            })
         };
         let mut resp = send()?;
         if resp.status().as_u16() == 401 && secret.is_empty() && !self.device_id.is_empty() {
@@ -1022,16 +1028,22 @@ impl Client {
         if resp.status().as_u16() == 409 {
             // Another version than the pool's. The coordinator's sentence
             // names both and the command, so it is passed on as it is.
-            let said = resp.json::<serde_json::Value>().ok();
-            let why = said.as_ref().and_then(|v| v.get("detail")).and_then(|d| d.as_str());
-            return Err(why.unwrap_or("the pool refused this machine's version").to_string());
+            let pool = resp.headers().get("x-dscp-pool-version")
+                .and_then(|v| v.to_str().ok()).unwrap_or("another version").to_string();
+            let p = problems::say(
+                "version-differs", &[("pool", &pool), ("mine", env!("CARGO_PKG_VERSION"))],
+            );
+            let said = p.lines();
+            status::raise(p);
+            return Err(said);
         }
         if !resp.status().is_success() {
-            return Err(format!(
-                "register rejected with {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
+            let (code, text) = (resp.status(), resp.text().unwrap_or_default());
+            status::raise(problems::say("register-refused", &[("why", &format!("{code} {text}"))]));
+            return Err(format!("register rejected with {code}: {text}"));
+        }
+        for settled in ["pool-unreachable", "version-differs", "register-refused", "pool-forgot"] {
+            status::clear(settled);
         }
         // The credential for every other route. An open pool returns none, and
         // an empty token means `authed` sends nothing - which is correct there.
@@ -1118,6 +1130,7 @@ impl Client {
                 .filter(|v| v.yielded && !v.reason.is_empty())
                 .map(|v| v.reason.as_str()),
             storage: STORAGE.read().ok().and_then(|s| s.clone()),
+            problems: status::problems(),
         };
         let resp = self.authed(self.http.post(self.url("/workers/heartbeat")))
             .json(&body)
@@ -1921,6 +1934,11 @@ impl Client {
                 }
                 s.interfaces = now.clone();
             });
+            if reached {
+                status::clear("pool-unreachable");
+            } else {
+                status::raise(problems::say("pool-unreachable", &[]));
+            }
             match result {
                 Ok(()) => {}
                 Err(e) if e == "unregistered" => {
@@ -2071,11 +2089,12 @@ mod corpus_tests {
 
     const NAME: &str = "0123456789abcdef0123456789abcdef.bin";
 
+    /// What the stand-in was sent, per request, once it is joined.
+    type Seen = thread::JoinHandle<Vec<(String, Vec<u8>, String)>>;
+
     /// An orchestrator that answers each request with the next canned reply,
     /// and hands back what it was sent: request line and body, per request.
-    fn orchestrator(
-        replies: Vec<Vec<u8>>,
-    ) -> (Client, thread::JoinHandle<Vec<(String, Vec<u8>, String)>>) {
+    fn orchestrator(replies: Vec<Vec<u8>>) -> (Client, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let served = thread::spawn(move || serve(&listener, replies));
@@ -2122,6 +2141,20 @@ mod corpus_tests {
         .into_bytes();
         out.extend_from_slice(body);
         out
+    }
+
+    #[test]
+    fn a_pool_at_another_version_is_named_with_the_command() {
+        let (c, served) = orchestrator(vec![reply(
+            "409 Conflict", "x-dscp-pool-version: 9.9.9\r\n", b"{\"detail\": \"no\"}",
+        )]);
+        let said = c.register().unwrap_err();
+        assert!(said.starts_with("This pool runs 9.9.9 and this machine runs "), "{said}");
+        assert!(said.contains(env!("CARGO_PKG_VERSION")), "{said}");
+        assert!(said.ends_with("-> dscp upgrade v9.9.9"), "{said}");
+        let seen = served.join().unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&seen[0].1).unwrap();
+        assert_eq!(sent["version"], env!("CARGO_PKG_VERSION"));
     }
 
     fn scratch(name: &str) -> PathBuf {

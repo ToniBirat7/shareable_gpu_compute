@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
+from daemon import problems
 from daemon.accounting.commit import CommitError, Evidence
 from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
 from daemon.api import auth, events
@@ -263,6 +264,9 @@ class HeartbeatBody(BaseModel):
     # size. Displayed, never branched on; `WorkerRegistry.set_storage` keeps
     # only the fields it knows.
     storage: dict[str, Any] | None = None
+    # What is wrong on that machine now, by code (`daemon/problems.py`). A
+    # worker from before this sends none, and what is kept is left as it was.
+    problems: list[dict[str, Any]] | None = None
 
 
 class LinkBody(BaseModel):
@@ -484,11 +488,12 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     # machine is in the pool, with the command that fixes it.
     pool = pool_version()
     if pool and body.version != pool:
+        said = problems.say(
+            "version-differs", pool=pool, mine=body.version or "a version from before it said",
+        )
         raise HTTPException(
             status_code=409,
-            detail=f"this pool runs {pool} and this machine runs "
-                   f"{body.version or 'a version from before it said'}: every machine "
-                   f"in a pool runs one version. On this machine: dscp upgrade v{pool}",
+            detail=f"{said['sentence']} On this machine: {said['remedy']}",
             headers={"x-dscp-pool-version": pool},
         )
     tier = body.tier
@@ -571,6 +576,8 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
         _registry.heartbeat(body.node_id, vram_free_gb=body.vram_free_gb)
         if body.storage is not None:
             _registry.set_storage(body.node_id, body.storage)
+        if body.problems is not None:
+            _registry.set_problems(body.node_id, problems.reported(body.problems))
     except KeyError as exc:
         # 409, not 404: the worker exists, it just has not told us what it is.
         # The correct response is to register, which a 404 would not suggest.
@@ -727,6 +734,9 @@ def list_workers() -> dict[str, Any]:
                 "gpu_name": v.report.gpu_name,
                 "compute_capability": v.report.compute_capability,
                 "version": v.report.version,
+                # What that machine says is wrong with it now, from the one
+                # catalogue (`daemon/problems.py`). Empty when nothing is.
+                "problems": _registry.problems_of(v.report.node_id),
                 # Its disk, as `dscp storage` shows it there; null until the
                 # machine has measured.
                 "storage": _registry.storage_of(v.report.node_id),

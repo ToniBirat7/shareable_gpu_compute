@@ -105,6 +105,8 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
 
 
 ## Conventions
+- A condition a person can act on is a code in `daemon/problems.json` (compiled into the worker,
+  read by the coordinator), raised with `status::raise`; never a sentence written where it happens.
 - `uv` for Python, never pip. No agent co-author in commits. No em dash. One sentence per line in
   long markdown. Don't hand-edit `.pulse/state.json` or `.wiki-*`.
 - Logging goes through `daemon/utils/logging.py`: `get_logger(__name__)`, then
