@@ -465,6 +465,35 @@ def test_one_boundary_is_closed_once_however_many_callers_race_for_it(
     assert q.sync_step(job) == 1
 
 
+def test_while_one_caller_averages_another_is_told_the_step_is_still_open(
+    running_three_groups,
+):
+    """Two uploads that land together both pass "this can close".
+
+    The commit is a compare-and-set, but the files are not: the winner moves
+    the shards while the loser reads them, the loser falls to the in-memory
+    route, and that cannot read an int8 shard. On one card with two workers the
+    second upload was answered 409, its group never fetched the result, and the
+    job stood still. One caller averages; the other is told what an early group
+    is told, and fetches the result when it is there.
+    """
+    reg, store, q, job = running_three_groups
+    blob = adapter_bytes(range(4))
+    t0 = time.time()
+    accept_sync(q, job, "lab0", blob, 0, at=t0)
+    accept_sync(q, job, "lab1", blob, 0, at=t0 + 1.0)
+
+    assert q.claim_close(job, 0)            # somebody is averaging
+    busy = _finish_outer_step(q, job, 0, t0 + 400.0)
+    assert busy["closed"] is False and busy["accepted"] is True
+    assert q.sync_step(job) == 0
+
+    q.release_close(job, 0)
+    done = _finish_outer_step(q, job, 0, t0 + 400.0)
+    assert done["closed"] is True and q.sync_step(job) == 1
+    assert q.claim_close(job, 0), "a finished close left its claim behind"
+
+
 # ─────────────────────────── late groups (D33) ───────────────────────────
 #
 # On files, as the upload endpoint leaves them: the late merge is streamed only.

@@ -493,6 +493,8 @@ class JobQueue:
         # restart and retrains the corpus from the beginning, which is worse
         # than the derivation from `G` it replaces.
         self._ledgers: dict[str, Ledger] = {}
+        # The outer steps somebody is averaging right now (`claim_close`).
+        self._closing: set[tuple[str, int]] = set()
         # Why a job took nobody on at its last boundary, so the reason is logged
         # when it changes rather than on every outer step.
         self._no_admission: dict[str, str] = {}
@@ -3713,6 +3715,32 @@ class JobQueue:
         return closed
 
     @guarded
+    def claim_close(self, job: Job, outer_step: int) -> bool:
+        """Become the one caller averaging this step, or learn that another is.
+
+        The averaging holds no lock, so two uploads that land together both
+        pass "this step can close" and both start. `_already_closed` makes the
+        commit a compare-and-set, which is enough for the commit and not for
+        the files: the winner moves the shards and the output while the loser
+        is still reading them, the loser falls to the in-memory route, and
+        that route cannot read an int8 shard (D34). Measured on one card with
+        two workers: both uploads within a second, the second answered 409
+        `cannot average I8`, its group never fetched the result and the job
+        stood still. So there is one closer, and the other caller is told the
+        step is not closed yet - what an early group is always told - and
+        fetches the result when it is.
+        """
+        key = (job.job_id, outer_step)
+        if key in self._closing:
+            return False
+        self._closing.add(key)
+        return True
+
+    @guarded
+    def release_close(self, job: Job, outer_step: int) -> None:
+        self._closing.discard((job.job_id, outer_step))
+
+    @guarded
     def _already_closed(
         self, job: Job, outer_step: int, complete: dict[int, list[Any]], drift: float,
     ) -> dict[str, Any] | None:
@@ -4429,7 +4457,18 @@ def _finish_outer_step(
     answer, ready, late, _ = queue._sync_inputs(job, outer_step, now)
     if answer is not None:
         return answer
+    if not queue.claim_close(job, outer_step):
+        return {"accepted": True, "outer_step": outer_step, "closed": False, "waiting_for": {}}
+    try:
+        return _average_outer_step(queue, job, outer_step, now, ready, late)
+    finally:
+        queue.release_close(job, outer_step)
 
+
+def _average_outer_step(
+    queue: JobQueue, job: Job, outer_step: int, now: float,
+    ready: dict[int, list[str]], late: dict[int, list[str]],
+) -> dict[str, Any]:
     # No lock held from here to the commit. Everything below is the expensive
     # half: reading three models, averaging them, and writing one back.
     streamed = _stream_outer_step(queue, job, outer_step, ready, now, late)
