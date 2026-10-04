@@ -36,6 +36,11 @@ from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
 
+# How many ports above a machine's base its stages may listen on: boundary `j`
+# listens on `port + j`, and the firewall range the documents name is 47599
+# to 47620.
+DATA_PORTS = 21
+
 
 @dataclass(frozen=True)
 class WorkerReport:
@@ -156,6 +161,9 @@ class WorkerRegistry:
         self._storage: dict[str, dict[str, Any]] = {}
         # node_id -> what it says is wrong with it now (`daemon/problems.py`).
         self._problems: dict[str, list[dict[str, str]]] = {}
+        # node_id -> {port: could the coordinator open it}, from the test a
+        # machine asks for when it starts (`set_dialable`).
+        self._dialable: dict[str, dict[int, bool]] = {}
         self._links: dict[tuple[str, str], float] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
@@ -257,6 +265,31 @@ class WorkerRegistry:
         self._problems[node_id] = said
 
     @guarded
+    def set_dialable(self, node_id: str, ports: dict[int, bool]) -> None:
+        """Whether the coordinator could open this machine's ports just now.
+
+        A peer's own probe says whether *it* can reach one port of another
+        (`record_port`). This is the machine asking about itself, before any
+        peer has tried: a firewall that drops incoming connections drops
+        everybody's, so one closed answer here stands for every peer that has
+        not measured otherwise (`ports`), and the machine becomes the end of
+        each link that dials.
+        """
+        if node_id not in self._workers:
+            raise KeyError(f"{node_id} has not registered")
+        if ports != self._dialable.get(node_id):
+            log.info("worker dialled back", node_id=node_id,
+                     open=sorted(p for p, ok in ports.items() if ok),
+                     closed=sorted(p for p, ok in ports.items() if not ok))
+        self._dialable[node_id] = dict(ports)
+
+    @guarded
+    def dialable_of(self, node_id: str) -> bool | None:
+        """True, False, or None while the machine has not asked."""
+        tested = self._dialable.get(node_id)
+        return all(tested.values()) if tested else None
+
+    @guarded
     def problems_of(self, node_id: str) -> list[dict[str, str]]:
         return list(self._problems.get(node_id, []))
 
@@ -279,6 +312,7 @@ class WorkerRegistry:
         gone = self._workers.pop(node_id, None)
         self._storage.pop(node_id, None)
         self._problems.pop(node_id, None)
+        self._dialable.pop(node_id, None)
         if said_goodbye:
             self._left.add(node_id)
         self.detector.forget(node_id)
@@ -442,7 +476,22 @@ class WorkerRegistry:
 
     @guarded
     def ports(self) -> dict[tuple[str, str], dict[int, bool]]:
-        return {pair: dict(seen) for pair, seen in self._ports.items()}
+        out = {pair: dict(seen) for pair, seen in self._ports.items()}
+        # A machine the coordinator could not dial is taken to be closed to
+        # every peer, on every port a boundary could use, until that peer
+        # measures the port itself. Only ever a closed answer: the coordinator
+        # getting through says nothing about what a peer's path allows.
+        for dst, tested in self._dialable.items():
+            worker = self._workers.get(dst)
+            if worker is None or all(tested.values()):
+                continue
+            for src in self._workers:
+                if src == dst:
+                    continue
+                seen = out.setdefault((src, dst), {})
+                for j in range(DATA_PORTS):
+                    seen.setdefault(worker.port + j, False)
+        return out
 
     @guarded
     def unmeasured_pairs(self, now: float | None = None) -> list[tuple[str, str]]:

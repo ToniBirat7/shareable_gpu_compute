@@ -5,6 +5,15 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A machine behind a firewall says so, and dials (Sprint O, 2026-10-04)
+
+`scripts/ops/netns_pair.py --scenario reach`: two machines made of network namespaces, a coordinator on their LAN, the real agents and trainers on node-a's card, and a real firewall (`nft`, which works in an unprivileged namespace).
+With both open, each agent was dialled back on 47599 and 47600 and a two-stage pre-train (`9a09cecac2b2`) ran with machine A as the listening end.
+A was then given a rule dropping incoming TCP 47599 to 47620 and restarted: it said `port-closed` ("The pool could not open a connection to this machine on port 47599 and 47600 ...") with `sudo ufw allow 47599:47620/tcp`, the pool showed the same sentence and `dialable: false`, and the same job (`1b2593a05d9a`) finished with A dialling and B listening.
+The rule removed and A restarted, the problem went from the machine and the pool.
+Nine checks, all passing.
+The coordinator dials only the address the request came from, so a machine with several interfaces is tested on the one it reaches the coordinator by, not on each; and the command is chosen by what is installed (`ufw` enabled, `firewalld` running), not by which firewall actually dropped the connection.
+
 ## A machine holds the windows it is leased, not the corpus (N6, 2026-10-04)
 
 node-a alone: a coordinator from the checkout and two workers of the release build with their own homes on one card, a two-group SmolLM2-135M pre-train, 60 steps, `sync_every: 10`, holdout 0.1 (job `beca3b0337f5`).

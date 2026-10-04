@@ -43,6 +43,15 @@ checks its verdict (every job over the cable, then every job off it, the same
 answers both times). `--scenario pipeline` also checks that the orchestrator's
 record of each job's path (`progress.boundaries`) agrees with the trainers' logs.
 
+`--scenario reach` (Sprint O's reachability self-test, with a real firewall):
+
+9. both machines ask to be dialled back and are; a two-stage job shows which
+   of them the planner makes the listening end;
+10. that machine gets a firewall dropping DSCP's ports (`nft`, in its own
+    namespace) and is restarted: it says `port-closed` with the command, the
+    pool shows the same sentence, and the same job now runs with it dialling;
+11. the firewall lifted and the machine restarted, the problem is gone.
+
 **What it does not show is speed.** Both veths run at memory speed. Path choice
 is what is under test here. Shaping does work in these namespaces (the kernel
 loads `sch_tbf` on demand, checked 2026-09-30), and `netns_switch.py` uses it to
@@ -165,26 +174,35 @@ def start(
     if host:
         ORCH = f"http://{NODES[host][2]}:8000"
     wait("the orchestrator", lambda: api("/workers") is not None, 60)
-    for name, (node_id, home, _) in NODES.items():
-        # A worker on the orchestrator's own machine reaches it on loopback;
-        # the other reaches it the way it would across a room, over the air.
-        base = "http://127.0.0.1:8000" if name == host else ORCH
-        wenv = {
-            **env,
-            "DSCP_HOME": str(home), "DSCP_NODE_ID": node_id, "DSCP_ORCHESTRATOR": base,
-            "DSCP_TIER": "1", "DSCP_REPO": str(REPO), "DSCP_GUARD": "0",
-            # The veth is not a physical NIC, so it is named as the cable.
-            "DSCP_WIRED_IFACES": "wire0",
-            # Two workers share one 6 GB card, so each offers part of it - and
-            # little enough that a 135M model needs both, which is what makes
-            # there be a boundary for the cable to carry.
-            "DSCP_VRAM_LIMIT_GB": os.environ.get("NETNS_VRAM_GB", "1.8"),
-        }
-        log = open(run_dir / f"worker-{name}.log", "w")  # noqa: SIM115
-        procs.append(subprocess.Popen(
-            ["nsenter", "-t", str(pids[name]), "-n", str(worker_bin), "agent"],
-            env=wenv, stdout=log, stderr=subprocess.STDOUT, cwd=REPO,
-        ))
+    for name in NODES:
+        procs.append(start_worker(pids, run_dir, worker_bin, name, host))
+
+
+def start_worker(
+    pids: dict[str, int], run_dir: Path, worker_bin: Path, name: str, host: str | None = None,
+) -> subprocess.Popen:
+    env = {**os.environ, "DSCP_ENROLMENT_SECRET": SECRET, "DSCP_LOAD_MODEL": "0"}
+    node_id, home, _ = NODES[name]
+    # A worker on the orchestrator's own machine reaches it on loopback;
+    # the other reaches it the way it would across a room, over the air.
+    base = "http://127.0.0.1:8000" if name == host else ORCH
+    wenv = {
+        **env,
+        "DSCP_HOME": str(home), "DSCP_NODE_ID": node_id, "DSCP_ORCHESTRATOR": base,
+        "DSCP_TIER": "1", "DSCP_REPO": str(REPO), "DSCP_GUARD": "0",
+        # The veth is not a physical NIC, so it is named as the cable.
+        "DSCP_WIRED_IFACES": "wire0",
+        # Two workers share one 6 GB card, so each offers part of it - and
+        # little enough that a 135M model needs both, which is what makes
+        # there be a boundary for the cable to carry.
+        "DSCP_VRAM_LIMIT_GB": os.environ.get("NETNS_VRAM_GB", "1.8"),
+    }
+    # Appended to, so a worker restarted mid-run keeps one log.
+    log = open(run_dir / f"worker-{name}.log", "a")  # noqa: SIM115
+    return subprocess.Popen(
+        ["nsenter", "-t", str(pids[name]), "-n", str(worker_bin), "agent"],
+        env=wenv, stdout=log, stderr=subprocess.STDOUT, cwd=REPO,
+    )
 
 
 def paths_in(log: Path, job_id: str) -> list[dict]:
@@ -266,7 +284,9 @@ def inside(args: argparse.Namespace) -> int:
         for x in links["links"]:
             print(f"  link {x['src']} -> {x['dst']}: {x['mb_s']} MB/s via {x['kind']} {x['via_addr']}")
 
-        if args.scenario == "sync":
+        if args.scenario == "reach":
+            reach(run_dir, args, summary, pids, procs)
+        elif args.scenario == "sync":
             summary["jobs"] = [sync_over_cable(run_dir, args, summary)]
         elif args.scenario == "compare":
             compare_over_cable(run_dir, args, summary, pids)
@@ -278,6 +298,99 @@ def inside(args: argparse.Namespace) -> int:
             os.kill(pid, signal.SIGTERM)
         report(run_dir, summary)
     return 0 if all(summary["checks"].values()) else 1
+
+
+def firewall(pid: int, closed: bool) -> None:
+    """Drop incoming connections to DSCP's ports in one machine, or stop doing so."""
+    if not closed:
+        ns(pid, "nft", "delete", "table", "inet", "dscp")
+        return
+    ns(pid, "nft", "add", "table", "inet", "dscp")
+    ns(pid, "nft", "add", "chain", "inet", "dscp", "input",
+       "{ type filter hook input priority 0; policy accept; }")
+    ns(pid, "nft", "add", "rule", "inet", "dscp", "input", "tcp", "dport", "47599-47620", "drop")
+
+
+def reach(run_dir: Path, args: argparse.Namespace, summary: dict, pids: dict,
+          procs: list[subprocess.Popen]) -> None:
+    """A machine behind a firewall says so, and is made the end that dials."""
+    checks = summary["checks"]
+    by_id = {node_id: name for name, (node_id, _, _) in NODES.items()}
+
+    def seen(node_id: str) -> dict:
+        return next(w for w in api("/workers")["workers"] if w["node_id"] == node_id)
+
+    def said(name: str) -> list[dict]:
+        try:
+            return json.loads((NODES[name][1] / "status.json").read_text()).get("problems") or []
+        except (OSError, ValueError):
+            return []
+
+    def restart(name: str) -> None:
+        at = 1 + list(NODES).index(name)
+        procs[at].terminate()
+        procs[at].wait(30)
+        procs[at] = start_worker(pids, run_dir, Path(args.worker), name)
+
+    def listeners(job: dict) -> set[str]:
+        # A `path` event does not name its machine; the log it is in does.
+        return {name for name in NODES
+                if any(p.get("role") == "listen"
+                       for p in paths_in(run_dir / f"worker-{name}.log", job["job_id"]))}
+
+    body = {"model_name": "SmolLM2-135M", "dtype": "bfloat16", "microbatches": 2,
+            "steps": args.steps, "seq_len": 256, "batch": 2, "mode": "pretrain",
+            "init": "random", "optimizer": "adamw", "boundary_codec": "none",
+            "config": json.loads((DATA / "dscp/models/SmolLM2-135M/config.json").read_text())}
+
+    wait("both machines dialled back",
+         lambda: all(seen(n)["dialable"] is True for n in by_id), 60)
+    checks["with no firewall both machines are dialled back, and neither has a problem"] = (
+        not any(p["code"] == "port-closed" for n in NODES for p in said(n))
+    )
+    open_job = run_job(run_dir, body, "pre-train, both machines open", 900)
+    first = listeners(open_job)
+    print(f"  listening end with both open: {sorted(first)}", flush=True)
+    checks["the first job finished"] = open_job["state"] == "done" and len(first) == 1
+    if len(first) != 1:
+        summary["jobs"] = [open_job]
+        return
+    shut = first.pop()
+    other = next(n for n in NODES if n != shut)
+    node = NODES[shut][0]
+
+    firewall(pids[shut], closed=True)
+    restart(shut)
+    wait(f"{shut} to say its port is closed",
+         lambda: any(p["code"] == "port-closed" for p in said(shut)), 90)
+    mine = next(p for p in said(shut) if p["code"] == "port-closed")
+    print(f"  {shut} says: {mine['sentence']}\n    -> {mine['remedy']}", flush=True)
+    wait("the pool to show it",
+         lambda: any(p["code"] == "port-closed" for p in seen(node)["problems"]), 90)
+    theirs = next(p for p in seen(node)["problems"] if p["code"] == "port-closed")
+    checks["the machine behind the firewall says its port is closed, with a command"] = (
+        "47599" in mine["sentence"] and bool(mine["remedy"])
+    )
+    checks["the pool shows the same sentence and knows it cannot dial that machine"] = (
+        theirs["sentence"] == mine["sentence"] and seen(node)["dialable"] is False
+    )
+    checks["the other machine is untouched"] = (
+        seen(NODES[other][0])["dialable"] is True and not said(other)
+    )
+
+    shut_job = run_job(run_dir, body, f"pre-train, {shut} behind a firewall", 900)
+    checks["the same job finishes with the firewalled machine dialling"] = (
+        shut_job["state"] == "done" and listeners(shut_job) == {other}
+    )
+
+    firewall(pids[shut], closed=False)
+    restart(shut)
+    wait(f"{shut} dialled back again", lambda: seen(node)["dialable"] is True, 90)
+    wait("the problem to go from the pool", lambda: not seen(node)["problems"], 90)
+    checks["the firewall lifted, the problem is gone from the machine and the pool"] = (
+        not any(p["code"] == "port-closed" for p in said(shut))
+    )
+    summary["jobs"] = [open_job, shut_job]
 
 
 def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: dict) -> None:
@@ -523,7 +636,7 @@ def with_signal(pid: int, sig: int) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--steps", type=int, default=12)
-    ap.add_argument("--scenario", choices=("pipeline", "sync", "compare"), default="pipeline")
+    ap.add_argument("--scenario", choices=("pipeline", "sync", "compare", "reach"), default="pipeline")
     ap.add_argument("--worker", default=str(DATA / "dscp/target/debug/dscp-worker"))
     ap.add_argument("--run-dir", default=str(DATA / "dscp/tmp" / f"netns-{int(time.time())}"))
     args = ap.parse_args()

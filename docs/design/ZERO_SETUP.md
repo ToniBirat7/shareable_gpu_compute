@@ -189,6 +189,7 @@ That does not mean a person has to know the word.
 A closed port is the commonest reason two healthy machines cannot train together, and today it is indistinguishable from a dead peer.
 
 - **Every machine tests its own reachability at start**: it asks the coordinator to dial its listening port back, on each interface, and records the answer.
+  **Built 2026-10-04** (`reference/API.md`, *Dialled back*), at start and every ten minutes, on the address the machine reaches the coordinator by; each interface in turn is left.
 - **Where the software can open the port, it does**: the Windows installer adds the program rule (already written, `src-tauri/windows/hooks.nsh`); on Linux the `.deb`/`.rpm` ships a `ufw` application profile and a `firewalld` service file, applied by the package's post-install where those tools are active.
 - **Where it cannot**, the problem names the firewall, the interface and the exact command, and the scheduler meanwhile makes that machine the dialling end of every link (which end listens and which half of the model a machine holds are already separate questions, `reference/DEPLOYMENT.md`, *What will bite*).
 - **A machine that can only dial is still useful**, and the planner already prefers reachability over throughput; this makes the reason visible instead of inferred.
@@ -456,7 +457,7 @@ The owner's direction of 2026-10-02 (D38), given with two outside blueprints tha
 | Wired and wireless interfaces, link-local addresses | which path carries what (D28) | built |
 | Battery, lid, a fullscreen application, temperature | when to step aside (D18) | built |
 | Disks, their free space, whether they are removable | the default root, and a warning for a USB disk (4.13) | reported by `dscp storage`; chosen by the installer |
-| Whether its port can be dialled | which end of a link dials (4.5) | Sprint O |
+| Whether its port can be dialled | which end of a link dials (4.5) | built: the coordinator dials it back (Sprint O) |
 | No supported GPU | that it can coordinate or use the pool, said once (4.6) | Sprint O |
 
 A person is asked what the program cannot know: which pool, and where to keep things.

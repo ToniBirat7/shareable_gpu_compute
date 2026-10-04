@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn every_code_this_program_raises_is_in_the_catalogue_and_fills_whole() {
-        let used: [(&str, &[(&str, &str)]); 7] = [
+        let used: [(&str, &[(&str, &str)]); 8] = [
             ("version-differs", &[("pool", "0.11.0"), ("mine", "0.10.1")]),
             ("pool-unreachable", &[]),
             ("pool-forgot", &[]),
@@ -65,6 +65,7 @@ mod tests {
             ("pairing-refused", &[("why", "no identity")]),
             ("disk-low", &[("free", "1.2 GB")]),
             ("disk-removable", &[]),
+            ("port-closed", &[("ports", "47599 and 47600"), ("command", "sudo ufw allow 47599:47620/tcp")]),
         ];
         for (code, fields) in used {
             let p = say(code, fields);

@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -698,6 +699,55 @@ def list_links() -> dict[str, Any]:
     }
 
 
+class ReachBody(BaseModel):
+    """The ports a machine is listening on and wants dialled back."""
+
+    ports: list[int] = Field(min_length=1, max_length=4)
+
+
+# What a machine may ask to have dialled: the probe port and the data plane's.
+REACH_PORTS = range(47599, 47621)
+REACH_TIMEOUT_S = 2.0
+
+
+def _dials(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=REACH_TIMEOUT_S):
+            return True
+    except OSError:
+        return False
+
+
+@router.post("/workers/{node_id}/reachable")
+def dial_back(node_id: str, body: ReachBody, request: Request) -> dict[str, Any]:
+    """Dial the machine that asks, on the ports it names, and say what answered.
+
+    A machine cannot see its own firewall from inside. It listens, asks this,
+    and is told whether a connection from outside arrived (Sprint O): if not it
+    says so in its own words, and the planner makes it the end of each link
+    that dials (`WorkerRegistry.set_dialable`).
+
+    **Only the address the request came from, and only DSCP's own ports.** A
+    route that dialled an address or a port the caller chose would be a port
+    scanner lent to anyone with a worker's token.
+    """
+    node = auth.verify_worker(request, node_id)
+    host = request.client.host if request.client else ""
+    if not host:
+        raise HTTPException(status_code=422, detail="cannot tell where this request came from")
+    if any(p not in REACH_PORTS for p in body.ports):
+        raise HTTPException(
+            status_code=422,
+            detail=f"only ports {REACH_PORTS.start} to {REACH_PORTS.stop - 1} are dialled back",
+        )
+    seen = {p: _dials(host, p) for p in dict.fromkeys(body.ports)}
+    try:
+        _registry.set_dialable(node, seen)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"address": host, "ports": {str(p): ok for p, ok in seen.items()}}
+
+
 @router.post("/workers/port")
 def record_port(body: PortBody, request: Request) -> dict[str, Any]:
     """Whether one machine can reach another on one port (#34).
@@ -739,6 +789,8 @@ def list_workers() -> dict[str, Any]:
                 # What that machine says is wrong with it now, from the one
                 # catalogue (`daemon/problems.py`). Empty when nothing is.
                 "problems": _registry.problems_of(v.report.node_id),
+                # Whether the coordinator could dial it back: null until it asks.
+                "dialable": _registry.dialable_of(v.report.node_id),
                 # Its disk, as `dscp storage` shows it there; null until the
                 # machine has measured.
                 "storage": _registry.storage_of(v.report.node_id),

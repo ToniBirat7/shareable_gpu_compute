@@ -17,6 +17,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST /workers/register`, `/heartbeat`, `/link` | join the pool, stay in it, report a measured hop |
 | `GET /workers`, `DELETE /workers/{id}` | who is here, every interface each advertised, and evict |
 | `GET /workers/{id}/probe-targets` | which peers an idle worker should measure its link to, with every address to try (D28) |
+| `POST /workers/{id}/reachable` | the machine asks to be dialled back on ports it is listening on, and is told which answered (Sprint O) |
 | `GET /workers/links` | every measured link, which address and kind of path carried it, and the wired islands |
 | `GET /endpoints` | every address the orchestrator answers on, so a worker on a cable to it can send the heavy transfers there |
 | `GET /workers/{id}/assignment` | what this worker should run. Polled, never pushed (D9) |
@@ -96,6 +97,22 @@ Only these fields are kept, and at most 32 folders.
 The codes, kinds (`fixing-itself`, `one-action`, `cannot-run`), sentences and remedies are `daemon/problems.json`, the file the worker is built with.
 A list replaces the last one, so an empty list is how a fixed problem goes; a heartbeat without the field changes nothing.
 Kept only under a code the catalogue has, at most 16, each text at most 400 characters.
+
+### Dialled back: can anybody reach this machine? (Sprint O)
+
+    POST /api/v1/workers/<me>/reachable   {"ports": [47599, 47600]}
+      -> {"address": "<where the request came from>", "ports": {"47599": true, "47600": false}}
+    GET  /api/v1/workers                  workers[i].dialable   true | false | null (it has not asked)
+
+A machine cannot see its own firewall from inside, and a closed port looks to every other machine like a dead peer.
+The agent asks at start and every ten minutes, naming only ports it is listening on: the probe listener, and the data plane's first port, which it holds for the moment of the test unless a stage has it.
+The coordinator opens a TCP connection to each (2 s) and says what answered.
+
+- **Only the address the request came from, and only ports 47599 to 47620.** Nothing in the body names an address. A route that dialled what its caller chose would be a port scanner lent to whoever holds a worker's token.
+- **A closed port is the machine's problem `port-closed`**, in the catalogue's words with the command for the firewall it runs (`ufw`, `firewalld`, or the range in plain words); an open answer clears it.
+- **A machine the coordinator cannot dial is planned as the dialling end** of every link: closed to the coordinator is taken as closed to each peer, on every port a boundary could use, until that peer measures the port itself (`POST /workers/port`).
+  An open answer constrains nothing: the coordinator getting through says nothing of a peer's path.
+- **An older coordinator answers 404** and the agent learns nothing and says nothing.
 
 ## One version per pool (Sprint P)
 

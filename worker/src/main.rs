@@ -683,6 +683,78 @@ const DISK_LOW_BYTES: u64 = 5_000_000_000;
 /// One measurement, three readers: the command, the app's card (through the
 /// status file) and the page (through the coordinator). On a thread of its
 /// own, so a slow disk delays a number and never a heartbeat.
+/// How often a machine asks to be dialled back. A firewall is changed by a
+/// person, rarely, and the answer is wanted soon after they do.
+const REACH_EVERY: Duration = Duration::from_secs(600);
+
+/// The command that opens DSCP's ports in the firewall this machine runs, as
+/// far as that can be told without root.
+fn firewall_command() -> String {
+    let (lo, hi) = (PROBE_PORT, PROBE_PORT + 21);
+    let ufw_on = std::fs::read_to_string("/etc/ufw/ufw.conf")
+        .is_ok_and(|s| s.lines().any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes")));
+    if ufw_on {
+        format!("sudo ufw allow {lo}:{hi}/tcp")
+    } else if std::path::Path::new("/run/firewalld").exists() {
+        format!("sudo firewall-cmd --permanent --add-port={lo}-{hi}/tcp && sudo firewall-cmd --reload")
+    } else {
+        format!("allow incoming TCP {lo} to {hi} in this machine's firewall")
+    }
+}
+
+/// What a dial-back says about this machine: nothing, or the problem to show.
+fn reach_verdict(seen: &[(u16, bool)], command: &str) -> Option<problems::Problem> {
+    let closed: Vec<String> = seen.iter().filter(|(_, ok)| !ok).map(|(p, _)| p.to_string()).collect();
+    if closed.is_empty() {
+        return None;
+    }
+    Some(problems::say("port-closed", &[("ports", &closed.join(" and ")), ("command", command)]))
+}
+
+/// Ask the pool to dial this machine back, now and every `REACH_EVERY`.
+///
+/// A machine cannot see its own firewall from inside, and a closed port looks
+/// to everybody else like a dead peer. So it listens, asks, and says what it
+/// was told (Sprint O). Only ports this process is really listening on are
+/// asked about: the probe listener when it is up, and the data plane's first
+/// port for the moment of the test, unless a stage holds it.
+fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
+    thread::spawn(move || loop {
+        let held = probe::bind(DATA_PORT).ok();
+        let mut ports = Vec::new();
+        if probing {
+            ports.push(PROBE_PORT);
+        }
+        if held.is_some() {
+            ports.push(DATA_PORT);
+        }
+        let asked = if ports.is_empty() {
+            Ok(None)
+        } else {
+            client::Client::new(&base, &node_id, tier, DATA_PORT).and_then(|c| c.reachable(&ports))
+        };
+        drop(held);
+        match asked {
+            Ok(Some(seen)) => match reach_verdict(&seen, &firewall_command()) {
+                Some(p) => {
+                    warn!("  {}", p.lines());
+                    status::raise(p);
+                }
+                None => {
+                    println!("  dialled back      : the pool reached port {}",
+                             ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" and "));
+                    status::clear("port-closed");
+                }
+            },
+            // Nothing learned: an older pool, or one not answering, which is
+            // its own problem and said elsewhere.
+            Ok(None) => {}
+            Err(e) => warn!("  dialled back      : not tested ({e})"),
+        }
+        thread::sleep(REACH_EVERY);
+    });
+}
+
 fn watch_storage() {
     thread::spawn(|| loop {
         let home = home();
@@ -1449,10 +1521,17 @@ fn agent() -> Result<(), String> {
     });
     // Always on while the worker is: a peer probes whenever *it* is idle, which
     // is not a moment this machine chooses.
-    match probe::serve(PROBE_PORT, node_id.clone()) {
-        Ok(()) => println!("  link probes      : answered on {PROBE_PORT}"),
-        Err(e) => warn!("  link probes      : cannot listen on {PROBE_PORT} ({e}); peers will not measure us"),
-    }
+    let listening = match probe::serve(PROBE_PORT, node_id.clone()) {
+        Ok(()) => {
+            println!("  link probes      : answered on {PROBE_PORT}");
+            true
+        }
+        Err(e) => {
+            warn!("  link probes      : cannot listen on {PROBE_PORT} ({e}); peers will not measure us");
+            false
+        }
+    };
+    watch_reach(base.clone(), node_id.clone(), tier, listening);
     let probing = Arc::new(AtomicBool::new(false));
     let mut last_probe: Option<Instant> = None;
 
@@ -3297,6 +3376,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_the_pool_could_not_open_is_said_with_the_command() {
+        assert!(reach_verdict(&[(47599, true), (47600, true)], "x").is_none());
+        let p = reach_verdict(&[(47599, false), (47600, false)], "sudo ufw allow 47599:47620/tcp")
+            .expect("two closed ports are a problem");
+        assert_eq!(p.code, "port-closed");
+        assert!(p.sentence.contains("port 47599 and 47600"), "{}", p.sentence);
+        assert_eq!(p.remedy, "sudo ufw allow 47599:47620/tcp");
+        // One open and one closed is still a machine a stage cannot listen on.
+        let p = reach_verdict(&[(47599, true), (47600, false)], "x").unwrap();
+        assert!(p.sentence.contains("port 47600:"), "{}", p.sentence);
+        // And whatever firewall this machine has, the remedy names the range.
+        assert!(firewall_command().contains("47599") && firewall_command().contains("47620"));
+    }
 
     #[test]
     fn a_checkpoint_is_moved_aside_before_the_trainer_can_rewrite_it() {

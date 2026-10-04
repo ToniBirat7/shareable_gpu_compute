@@ -1100,6 +1100,27 @@ impl Client {
         Ok(t.targets)
     }
 
+    /// Ask the orchestrator to dial this machine back on ports it is
+    /// listening on, and say which answered (Sprint O). `None` from an
+    /// orchestrator too old to have the route: nothing was learned.
+    pub fn reachable(&self, ports: &[u16]) -> Result<Option<Vec<(u16, bool)>>, String> {
+        let resp = self
+            .authed(self.http.post(self.url(&format!("/workers/{}/reachable", self.node_id))))
+            .json(&serde_json::json!({ "ports": ports }))
+            .send()
+            .map_err(|e| format!("dial-back: {e}"))?;
+        if matches!(resp.status().as_u16(), 404 | 405) {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("dial-back rejected with {}", resp.status()));
+        }
+        let v: serde_json::Value = resp.json().map_err(|e| format!("dial-back: {e}"))?;
+        Ok(Some(
+            ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect(),
+        ))
+    }
+
     /// Report one measured link, and which of the peer's addresses carried it.
     pub fn record_link(&self, m: &probe::Measured) -> Result<(), String> {
         let body = serde_json::json!({
