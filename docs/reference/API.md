@@ -27,6 +27,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST/GET /jobs/{id}/adapter`, `/adapter/config`, `/resume` | the artefact, and the checkpoint |
 | `POST /datasets`, `GET /datasets`, `GET /datasets/{id}` | the corpus a job trains on |
 | `GET /corpora/{key}.bin`, `PUT /corpora/{key}.bin` | a built (tokenised) corpus, made by one machine and fetched by the rest (D37) |
+| `GET /corpora/{key}.bin/span` | the windows a machine is leased, cut out of the corpus, instead of the corpus (D25) |
 | `GET /pool`, `POST /pool/prove` | which pool this is, and a signature over a caller's nonce that shows it holds the pool's key (D36) |
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
@@ -283,6 +284,33 @@ A machine that asks for one that went is told to build, exactly as if nobody had
 - **Nothing here can stop a job.** A worker that gets an error, or no answer, builds its own corpus, as every worker did before.
 
 The trainer asks through its supervisor (`corpus_want`, then the file or a `<key>.build` marker beside it), so an old trainer and an old coordinator each still work with a new other half.
+
+### Leased windows, not the corpus (D25, N6)
+
+A lease is an outer-sync interval long: hundreds of windows, out of a corpus that D21's first workload makes 40 GB.
+Where the coordinator holds the corpus, a machine is sent the windows it is leased and nothing else.
+
+    GET /api/v1/corpora/<key>.bin/span?node_id=<me>&width=<ids per window>&seed=<the dataset's>
+        &start=<position>&end=<position>&epoch=<n>[&wrap=<k>]      positions [start, end) of an epoch,
+                                                                   then the first k of the next pass
+        &job_id=<job>[&wrap=<k>]                                   the lease my group holds in this job,
+                                                                   issued now if it has none
+        &held=<n>&holdout=<fraction>                               the first n held-out windows
+      -> 200  a span, with x-dscp-sha256: <digest of it>
+      -> 202  {"state": "absent"}   the corpus is not here: ask for the corpus, which says who builds
+      -> 202  {"state": "whole"}    fetch the corpus: there is no lease to cut, or the lease is more
+                                    than half of it, or over 65,536 windows or 64 MiB
+      -> 422  positions the corpus does not have
+
+A span is its own file format (`daemon/data/store.py`, `DSCPSPN`): a header naming the window width, the corpus's window count, the first position, the epoch and the wrap, then each window whole, then the score mask if the corpus has one.
+It carries the corpus's window count, so a machine that holds only spans still computes the same permutation and the same held-out set as one that holds the corpus.
+
+- **One fetch an interval.** A stage steps over held-out windows, so it reads a few positions past its lease and wraps to the same positions an epoch later; those are the `wrap`, in the same file. A position no span holds is fetched when it is read.
+- **A stage started before the corpus was built** has no lease in its assignment. Asking with `job_id` records the corpus's size from the file, issues the lease and sends its span, so the first interval is leased like every other.
+- **The uploaded dataset is fetched only by a machine that builds.** A machine sent the corpus, or spans of it, never reads the text.
+- **The trainer asks through its supervisor**: `corpus_want` now names where a span may be put, and `span_want` asks for each later one (a renewed lease, the held-out set); a `.none` beside the path means the pool had none and the stage stops.
+- **Nothing changes where the coordinator has no corpus**, or a job leases its whole run at once (`sync_every: 0`): the corpus is fetched or built as before.
+- **A worker's token and its own name**, as for the corpus.
 
 **The id is the content hash.** The same corpus uploaded twice is stored once, and a job's
 `file:<id>` cannot come to mean different bytes later.

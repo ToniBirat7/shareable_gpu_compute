@@ -72,6 +72,18 @@ VERSION = 1
 HEADER = struct.Struct("<8sIBBHQ")  # magic, version, width, flags, pad, count
 HEADER_BYTES = HEADER.size  # 24
 
+# "DSCP span": some of a corpus's windows, each stored whole. Not a corpus under
+# another name: a corpus's windows share an id with their neighbour, and the
+# windows of a span are not neighbours.
+SPAN_MAGIC = b"DSCPSPN\x00"
+# magic, version, token width, flags, pad, then: windows, ids per window, the
+# windows of the corpus it was cut from, the position of its first window, the
+# epoch that position is in, and how many windows at the end are the same
+# positions an epoch later.
+SPAN_HEADER = struct.Struct("<8sIBBHQQQQQQ")
+# A span of windows that are not a run of positions: the held-out set.
+NO_POSITION = (1 << 64) - 1
+
 # Megatron's threshold, and it is deliberately not 65536: a corpus written at the
 # exact boundary cannot admit a single added special token without being rewritten.
 UINT16_MAX_VOCAB = 65_500
@@ -358,6 +370,18 @@ class Corpus:
             return ids, None
         return ids, self._mask(start, width)
 
+    def raw(self, index: int, width: int) -> bytes:
+        """One window's ids as they are on disk, for a span cut from this corpus."""
+        total = self.windows(width)
+        if not 0 <= index < total:
+            raise CorpusError(f"window {index} is outside the {total} this corpus holds")
+        self._fh.seek(HEADER_BYTES + index * (width - 1) * self.width)
+        return self._fh.read(width * self.width)
+
+    def scored(self, index: int, width: int) -> list[bool] | None:
+        """One window's score mask, or None when every token is scored."""
+        return self._mask(index * (width - 1), width) if self.has_mask else None
+
     def _mask(self, start: int, width: int) -> list[bool]:
         first, last = start >> 3, (start + width - 1) >> 3
         self._fh.seek(self._mask_at + first)
@@ -366,4 +390,96 @@ class Corpus:
         return [
             bool(raw[(start + i - base) >> 3] & (1 << ((start + i) & 7)))
             for i in range(width)
+        ]
+
+
+def cut(
+    corpus: Corpus, windows: Sequence[int], width: int, *,
+    start: int = NO_POSITION, epoch: int = 0, wrap: int = 0,
+) -> bytes:
+    """A span: these windows of a corpus, whole, in the order given.
+
+    Built in memory because a span is what one machine trains on between two
+    syncs - hundreds of windows - and the caller refuses one that is not.
+    """
+    flags = FLAG_MASK if corpus.has_mask else 0
+    out = bytearray(SPAN_HEADER.pack(
+        SPAN_MAGIC, VERSION, corpus.width, flags, 0,
+        len(windows), width, corpus.windows(width), start, epoch, wrap,
+    ))
+    for wid in windows:
+        out += corpus.raw(wid, width)
+    if corpus.has_mask:
+        bits = bytearray((len(windows) * width + 7) // 8)
+        at = 0
+        for wid in windows:
+            for scored in corpus.scored(wid, width) or ():
+                if scored:
+                    bits[at >> 3] |= 1 << (at & 7)
+                at += 1
+        out += bits
+    return bytes(out)
+
+
+class Span:
+    """Some of a corpus's windows on disk, read as `Corpus` reads all of them."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._fh: BinaryIO = path.open("rb")
+        head = self._fh.read(SPAN_HEADER.size)
+        if len(head) < SPAN_HEADER.size:
+            raise CorpusError(f"{path} is {len(head)} bytes; too short to be a span")
+        (magic, version, token, flags, _, count, width, total, start, epoch,
+         wrap) = SPAN_HEADER.unpack(head)
+        if magic != SPAN_MAGIC or version != VERSION:
+            raise CorpusError(f"{path} is not a span this build reads")
+        self.windows: int = count
+        self.width: int = width
+        self.total: int = total
+        self.start: int = start
+        self.epoch: int = epoch
+        self.wrap: int = wrap
+        self.has_mask = bool(flags & FLAG_MASK)
+        self._token: int = token
+        self._code = _typecode(token)
+        self._mask_at = SPAN_HEADER.size + count * width * token
+        want = self._mask_at + ((count * width + 7) // 8 if self.has_mask else 0)
+        got = path.stat().st_size
+        if wrap > count or got != want:
+            raise CorpusError(
+                f"{path} declares {count} windows of {width} ({want} bytes) but is "
+                f"{got} bytes; it is truncated or was written by a different build"
+            )
+
+    def close(self) -> None:
+        self._fh.close()
+
+    def holds(self, position: int, epoch: int) -> int | None:
+        """Which of its windows is this position of this epoch, if any."""
+        if self.start == NO_POSITION:
+            return None
+        at = position - self.start
+        own = self.windows - self.wrap
+        if epoch == self.epoch and 0 <= at < own:
+            return at
+        if epoch == self.epoch + 1 and 0 <= at < self.wrap:
+            return own + at
+        return None
+
+    def window(self, index: int) -> tuple[list[int], list[bool] | None]:
+        if not 0 <= index < self.windows:
+            raise CorpusError(f"window {index} is outside the {self.windows} this span holds")
+        self._fh.seek(SPAN_HEADER.size + index * self.width * self._token)
+        buf = array(self._code)
+        buf.fromfile(self._fh, self.width)
+        if not self.has_mask:
+            return buf.tolist(), None
+        first = index * self.width
+        self._fh.seek(self._mask_at + (first >> 3))
+        raw = self._fh.read(((first + self.width - 1) >> 3) - (first >> 3) + 1)
+        base = (first >> 3) << 3
+        return buf.tolist(), [
+            bool(raw[(first + i - base) >> 3] & (1 << ((first + i) & 7)))
+            for i in range(self.width)
         ]

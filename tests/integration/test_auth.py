@@ -208,6 +208,13 @@ async def test_a_built_corpus_is_shared_between_enrolled_machines_only(client):
     # A token is bound to the machine it was issued to.
     assert (await client.get(url, params={"node_id": "lab0"},
                              headers=bearer(theirs))).status_code == 403
+    # Its windows are its contents: a span of it asks for the same.
+    span = {"node_id": "lab0", "width": 513, "start": 0, "end": 8}
+    assert (await client.get(f"{url}/span", params=span)).status_code == 401
+    assert (await client.get(f"{url}/span", params=span,
+                             headers=bearer(theirs))).status_code == 403
+    assert (await client.get(f"{url}/span", params=span,
+                             headers=bearer(mine))).status_code == 202
 
     asked = await client.get(url, params={"node_id": "lab0"}, headers=bearer(mine))
     assert asked.json() == {"state": "build", "builder": "lab0"}

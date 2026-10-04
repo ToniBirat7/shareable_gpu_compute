@@ -2367,3 +2367,74 @@ def test_a_stage_nobody_answers_builds_its_own(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(trainer, "CORPUS_WAIT_S", 0.0)
     want, events, _ = _asking(tmp_path, monkeypatch, capsys, lambda w: None)
     assert len(events) == 1 and not want.exists()
+
+
+def test_a_stage_given_only_its_leased_windows_trains_on_the_same_batches(tmp_path, monkeypatch):
+    """D25, N6. The pool holds the corpus and sends the leased windows; the
+    stage must read exactly what it would have read out of the whole file -
+    through the lease, past it into the next pass, and after a renewal."""
+    import json as _json
+
+    from daemon.data import spans
+    from daemon.data.store import Corpus
+
+    (tmp_path / "c.jsonl").write_text(
+        "\n".join(_json.dumps({"text": f"doc {i} " * 40}) for i in range(200)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "transformers.AutoTokenizer.from_pretrained", lambda *a, **k: FakeTokenizer()
+    )
+    dataset = _json.dumps({"source": "file:c.jsonl", "holdout": 0.2, "seed": 3})
+    lease = {"span_start": 10, "span_end": 34, "span_epoch": 1, "microbatches": 1}
+
+    def read(packed, renew):
+        rows = [[w.ids for w in packed[i]] for i in range(12)]
+        packed.update_lease(*renew)
+        return rows + [[w.ids for w in packed[i]] for i in range(12, 20)]
+
+    whole, held_whole = trainer.training_batches(
+        _corpus_args(tmp_path, dataset=dataset, **lease), tmp_path, count=20, batch=2, seq=16
+    )
+    pool = next((tmp_path / "corpora").glob("*.bin"))
+
+    # The supervisor, answering from the pool's copy as the coordinator would.
+    asked = []
+
+    def supervisor(**e):
+        if e.get("event") not in ("corpus_want", "span_want"):
+            return
+        asked.append(e)
+        with Corpus(pool) as corpus:
+            if e["event"] == "corpus_want":
+                start, end, epoch = e["lease"]
+                blob = spans.leased(corpus, e["width"], e["seed"], start, end, epoch, e["wrap"])
+                into = e["span"]
+            elif "held" in e:
+                blob = spans.held(corpus, e["width"], e["seed"], e["holdout"], e["held"])
+                into = e["want"]
+            else:
+                blob = spans.leased(
+                    corpus, e["width"], e["seed"], e["start"], e["end"], e["epoch"], e["wrap"]
+                )
+                into = e["want"]
+        with open(into, "wb") as f:
+            f.write(blob)
+
+    monkeypatch.setattr(trainer, "emit", supervisor)
+    elsewhere = tmp_path / "laptop"
+    leased, held_leased = trainer.training_batches(
+        _corpus_args(tmp_path, dataset=dataset, corpus_share=True,
+                     corpus_dir=str(elsewhere), **lease),
+        tmp_path, count=20, batch=2, seq=16,
+    )
+
+    renew = (34, 58, 1)
+    assert read(leased, renew) == read(whole, renew)
+    assert [w.ids for w in held_leased] == [w.ids for w in held_whole] and held_whole
+    assert not list(elsewhere.glob("*.bin")), "the corpus itself was never fetched"
+    # One span for the lease and its wrap, one for the held-out set, one renewal.
+    assert [e["event"] for e in asked] == ["corpus_want", "span_want", "span_want"], asked
+    assert sorted(f.name.split(".", 1)[1] for f in elsewhere.glob("*.span")) == [
+        "1.34-58.span", "held.span",
+    ]

@@ -350,7 +350,8 @@ Not yet run between two machines: node-c is reachable only from the office netwo
 **Built 2026-10-03**: a builder whose trainer stops, or that cannot hand its corpus over, gives up its claim at once (`DELETE /corpora/<key>.bin`), so the next machine builds instead of waiting 30 minutes.
 **Built 2026-10-04**: the coordinator builds the corpus itself at submission when the dataset is an upload and its machine has the tokeniser, in a process of its own, and tells machines that ask to wait for it (`reference/API.md`); run in a job the same day, where both workers fetched and neither built.
 **Built 2026-10-04, the chooser**: `scripts/install.sh` gives a machine with no `~/.dscp` its root, asked at a terminal (a number, a typed path, or Enter) and otherwise the internal disk with the most free room, never a USB disk nor one that cannot hold a link; a root elsewhere is that folder with `~/.dscp` linking to it, which is what `dscp storage move` leaves.
-Left: the cap shown and set from `dscp storage` instead of an environment variable, the card in the app and on the web; the coordinator building at submission, and a machine fetching only its leased spans instead of the whole corpus.
+**Built 2026-10-04, leased spans**: where the coordinator holds the corpus, a machine is sent the windows it is leased and the start of the next pass, with a digest, and never the corpus or the dataset (`reference/API.md`).
+Left: the cap shown and set from `dscp storage` instead of an environment variable.
 
 - **The installer asks one question**, where to keep it, and shows each disk with its free space and what a first model needs.
   It prefers the largest internal disk and refuses a removable one: node-a's external drive disconnected twice in four days and took a running trainer and its supervisor with it (`CLAUDE.md`, *Gotchas*).

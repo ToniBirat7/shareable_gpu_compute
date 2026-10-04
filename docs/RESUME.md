@@ -13,12 +13,15 @@ A step is done when its *done when* is true on a machine, not when its code is m
 
 **Where things stand.**
 Sprints A to M (first part) are built; the two-machine dry run passed its first evening (job `e7ee6b883b2e`, 2026-10-02).
-`master` is ahead of 0.10.1 by Sprints L, M part one, `dscp storage`, the shared corpus, the streamed and verified transfers, the time account and Sprint Q.
+**v0.11.0 released 2026-10-04** (worker 0.11.0, desktop 0.3.0; tag at `1c5ce01`; signed, every asset checked after upload, latest on GitHub): Sprints L, M part one, `dscp storage`, the shared corpus, the streamed and verified transfers, the time account, Sprint Q, the version refusal, the problem catalogue and the installer's chooser.
+Its binary, in two fresh homes on one card and on the trainer it carries, ran a two-group pre-train to `done`; its coordinator passes `test_coordinator.sh` (44 checks).
+**It must reach every machine of a pool together, coordinator first**: a coordinator run from this binary refuses a worker at any other version.
 node-c is reachable only from the office network (`192.168.10.0/24`); from anywhere else the work is what node-a can do alone.
 **Sprint Q is built (2026-10-04)**: a model split across machines answers at `/v1/chat/completions` in OpenAI's shape, eight conversations to a pass, a key per person with a fair queue and a day's quota, adapters the pool trained attached per conversation, and a chat page.
 Every step of it was accepted on node-a's one card with two workers; none of it has run on two real machines, with authentication on from the binary's coordinator, or above 360M.
-N7's card, Sprint P's refusal at the door and Sprint O's catalogue are built; N7's chooser is in the installer; N6, N8, P's self-upgrade and O's reachability test are left, each with its reason in its row.
-Next in the order is N6, then the rest of O.
+N6's leased spans, N7's card and chooser, Sprint P's refusal at the door and Sprint O's catalogue are built; N8, P's self-upgrade and the rest of O are left, each with its reason in its row.
+**`master` is ahead of 0.11.0** by N6 and by a fix to a race that can stall a job in 0.11.0 (two sync uploads in the same second, `reference/INCIDENTS.md`): a 0.11.1 is worth cutting before a pool runs two groups.
+Next in the order is the rest of O.
 The cut between machines was checked again on 2026-10-03 ([`research/TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md)): layers, never matrices, on a cable as well as on Wi-Fi; it added Q6, a note on Q3 and one row to what waits for hardware, and reversed nothing.
 
 ### Step 0: prove what is built but only unit-tested
@@ -40,7 +43,7 @@ In this order, because each one removes something a person still does by hand or
 | N3 | **Done 2026-10-03** (job `cf45925ba121`, `reference/INCIDENTS.md`: one upload and one download cut at 40 MB by a relay, both continued). A digest and a resume for sync shards, adapters and checkpoints, both ways | nothing; a real radio will show it again in 0.2 | a transfer cut at half is finished from where it stopped; a byte changed on the way is refused before anything reads the file |
 | N4 | **Built 2026-10-03**, the fetch; the 2 GiB limit on upload stays until leased spans. A dataset fetched as a corpus is: streamed, resumed, checked | nothing | a worker never holds a dataset in memory |
 | N5 | **Done 2026-10-04** (job `99a883c3f8f6`: the coordinator built, both workers fetched, neither built). A builder that fails gives up its claim (`DELETE /corpora/<key>.bin`); the coordinator builds at submission when it can, which is an uploaded dataset and a tokeniser on its machine | nothing | a job whose first builder is killed still gets its corpus from the second, without waiting out the claim; a job submitted to a coordinator with the tokeniser never asks a worker to build |
-| N6 | Leased spans with a digest per span (D25) | nothing to build, a GPU to accept | a machine fetches only the spans it is leased, and a group lost mid-run leaves no gap |
+| N6 | **Built 2026-10-04** (`reference/INCIDENTS.md`, `reference/API.md`): where the coordinator holds the corpus a machine is sent the windows it is leased (`GET /corpora/<key>.bin/span`), with a digest, one fetch an interval, and the uploaded dataset goes only to a machine that builds. Accepted on one card with two workers (job `beca3b0337f5`): 41 KB at a time against a 240 KB corpus and a 428 KB dataset, leases contiguous to the end of the corpus. **Not run**: a group lost mid-run while reading spans, two machines. Leased spans with a digest per span (D25) | nothing | a machine fetches only the spans it is leased, and a group lost mid-run leaves no gap |
 | N7 | **The card built 2026-10-04** (`reference/INCIDENTS.md`): the agent measures its folders every five minutes, writes the report to `status.json` and sends it, without the root, on its heartbeat; the app's *This machine* page and the web's machine page show one shared card, in the command's own rounding. **The chooser built 2026-10-04**, on the owner's word: `install.sh` asks at a terminal and otherwise takes the internal disk with the most room (`tests/integration/test_install.sh`). The storage card in the app and on the page; the root chooser | the owner, for the installer | the three surfaces show the same numbers as `dscp storage` |
 | N8 | Standalone CPython, provisioning on first need with progress | network | a container with no Python reaches step 1 of a job with no command between install and training |
 
@@ -83,7 +86,6 @@ The cohorts in Q3 are split only when Q1 shows a pass's compute growing with the
 
 ### What only the owner can do
 
-- **Release 0.11.0**: say so in your own words, or run `./scripts/ops/release.sh v0.11.0`. Text pasted from another assistant is not an approval.
 - **GitHub private vulnerability reporting** (Settings, Security), which `SECURITY.md` already points people to.
 - **Other tools that push to `master`** run `./scripts/ops/verify.sh --fast` first.
 

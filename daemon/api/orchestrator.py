@@ -41,7 +41,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -53,7 +53,9 @@ from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
 from daemon.api import auth, events
 from daemon.api.keys import Keys
 from daemon.data import prepare as corpora
+from daemon.data import spans
 from daemon.data.source import DatasetError, DatasetSpec
+from daemon.data.store import Corpus
 from daemon.models import identity
 from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
@@ -2586,6 +2588,66 @@ def fetch_corpus(
     state = "build" if holder == node else "wait"
     log.info("corpus asked for", corpus=name, node_id=node, state=state, builder=holder)
     return JSONResponse(status_code=202, content={"state": state, "builder": holder})
+
+
+@router.get("/corpora/{name}/span")
+def fetch_span(
+    name: str, request: Request, node_id: str = "", job_id: str = "",
+    width: int = Query(ge=2, le=1 << 20), seed: int = 0,
+    start: int = -1, end: int = -1, epoch: int = Query(0, ge=0),
+    wrap: int = Query(0, ge=0), held: int = Query(0, ge=0),
+    holdout: float = Query(0.0, ge=0.0, lt=1.0),
+) -> Response:
+    """The windows a machine is about to train on, cut out of a corpus (D25).
+
+    Three askings. `held` is the held-out set every group evaluates on.
+    `start` and `end` are positions of `epoch`, with the first `wrap` of the
+    next pass after them. Neither, and it is the lease this machine's group
+    holds in `job_id`, issued now if it has none - which is how a stage that
+    started before the corpus was built gets a span and not the corpus.
+
+    202 where there is no span to send, saying why: `absent` when the corpus is
+    not here, `whole` when the corpus is what to fetch - no lease to cut, or
+    one so large that a span of it would be most of the file.
+    """
+    node = auth.verify_worker(request, node_id)
+    path = _corpus_path(name)
+
+    def told(state: str) -> Response:
+        return JSONResponse(status_code=202, content={"state": state})
+
+    if not path.exists():
+        return told("absent")
+    try:
+        with Corpus(path) as corpus:
+            if held:
+                blob = spans.held(corpus, width, seed, holdout, held)
+            else:
+                if start < 0:
+                    job = _jobs.get(job_id) if job_id else None
+                    gid = _jobs.group_of(job, node) if job is not None else None
+                    if job is None or gid is None:
+                        return told("whole")
+                    if job.corpus_windows <= 0:
+                        # Built here, so no stage has reported its size yet.
+                        _jobs.note_corpus(job, {"windows": corpus.windows(width), "seed": seed})
+                    lease = _jobs.lease_for(job, gid, node)
+                    if lease is None:
+                        return told("whole")
+                    start, end, epoch = lease.start, lease.end, lease.epoch
+                # A span that is most of the corpus saves nothing and is built in memory.
+                if (end - start) * 2 > corpus.windows(width):
+                    return told("whole")
+                blob = spans.leased(corpus, width, seed, start, end, epoch, wrap)
+    except spans.TooLarge:
+        return told("whole")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    corpora.used(path)
+    return Response(
+        content=blob, media_type="application/octet-stream",
+        headers={"x-dscp-sha256": hashlib.sha256(blob).hexdigest()},
+    )
 
 
 def _python_with_transformers(home: Path) -> str | None:

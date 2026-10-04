@@ -403,7 +403,7 @@ class JobProgress:
         if kind == "corpus":
             # Folded in by `JobQueue.note_corpus` before this runs.
             return True
-        if kind in ("sync", "lease_renewed", "corpus_want"):
+        if kind in ("sync", "lease_renewed", "corpus_want", "span_want"):
             # Known and deliberately not folded in: the upload itself, and the
             # lease the orchestrator issued, are the records of both, and a
             # stage asking for a shared corpus is between it and its supervisor. Counted

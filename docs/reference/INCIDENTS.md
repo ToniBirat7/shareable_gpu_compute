@@ -5,6 +5,31 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A machine holds the windows it is leased, not the corpus (N6, 2026-10-04)
+
+node-a alone: a coordinator from the checkout and two workers of the release build with their own homes on one card, a two-group SmolLM2-135M pre-train, 60 steps, `sync_every: 10`, holdout 0.1 (job `beca3b0337f5`).
+The coordinator built the corpus (240,666 bytes, 235 windows); each worker fetched **41,104 bytes of leased windows at a time**, six spans over the run, and held no corpus and no dataset at any point.
+Before, each fetched the 428,592-byte dataset and the whole corpus.
+The leases were `[0,20) [20,40) [40,60) ... [212,235)` and then `[0,20)` of epoch 1: contiguous, none twice, none missed.
+A stage that reads spans reads exactly what it would have read from the file (`tests/unit/test_trainer.py`, the same batches through a lease, past it into the next pass, and after a renewal).
+Not run: a group lost mid-run with spans (the ledger's reclaim is tested, a lost group reading spans is not), two machines, and a corpus large enough for the saving to matter.
+
+## Two uploads that landed together stopped a job (2026-10-04)
+
+Found by the first N6 run and not caused by it: both workers' sync shards arrived within a second, both requests passed "this outer step can close" and both started averaging.
+The commit was already a compare-and-set, but the files were not: the winner moved the shards and the output while the loser was reading them, the loser fell to the in-memory route, and that route cannot read an int8 shard (the default since D34).
+The second worker was answered `409 cannot average I8`, logged `sync 0 not sent`, never fetched the result, and the job stood at step 10 until it was cancelled.
+One card with two workers makes the uploads simultaneous; two machines of the same speed would too.
+Now one caller averages a step at a time (`JobQueue.claim_close`), and the other is told the step is not closed yet, which is what a group that arrives early is always told, and fetches the result when it is there.
+**v0.11.0 carries the defect** (as 0.10.x did): its coordinator can stall a job whose groups upload in the same second.
+
+## The installer chooses the root (2026-10-04)
+
+`scripts/install.sh` gives a machine with no `~/.dscp` its root: asked at a terminal, and otherwise the internal disk with the most free room, never a USB disk and never one that cannot hold a link.
+On node-a the candidates it finds are the home disk (5.4 GB free), `New Volume` (16.3 GB) and the Windows partition (19.5 GB); the external exFAT drive is left out twice over.
+So with nobody to ask, an install on a machine like node-a would choose the Windows partition: the roomiest is not always the one a person would pick, which is why a terminal is asked.
+`tests/integration/test_install.sh` hands the disks in (`DSCP_ROOTS`), so the rehearsal writes to none of this machine's.
+
 ## One sentence for a problem, on the command, the app and the page (Sprint O, 2026-10-04)
 
 A worker whose home was on a 3.3 GB filesystem, a coordinator from the checkout, the page and the app's page in headless Chromium.

@@ -2018,16 +2018,12 @@ fn launch_trainer(
         // travel forward with the activation - so only it fetches a corpus. The
         // others are handed the spec anyway, because a re-plan can make any
         // stage the first one and re-fetching then would stall a running job.
+        //
+        // The uploaded dataset itself is not fetched here any more: it is what
+        // a corpus is built from, and a stage that is sent the corpus, or only
+        // the windows it is leased, never reads it. `carry_corpus` fetches it
+        // when this machine turns out to be the builder.
         let datasets = home().join("datasets");
-        if let Some(id) = spec.get("source").and_then(|v| v.as_str())
-            .and_then(|s| s.strip_prefix("file:"))
-        {
-            let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
-            match c.fetch_dataset(id, &datasets.join(id)) {
-                Ok(n) => eprintln!("  corpus {id}: {n} bytes"),
-                Err(e) => return Err(format!("could not fetch the corpus: {e}")),
-            }
-        }
         cmd.arg("--dataset").arg(spec.to_string())
             .arg("--dataset-dir").arg(&datasets)
             // The trainer asks for the built corpus before building it, and
@@ -2222,6 +2218,10 @@ fn launch_trainer(
                     );
                     thread::spawn(move || carry_corpus(&b, &n, tier, &val, &g, &c));
                 }
+                if v["event"] == "span_want" {
+                    let (b, n, val) = (base.to_string(), node_id.to_string(), v.clone());
+                    thread::spawn(move || carry_span(&b, &n, tier, &val));
+                }
                 if v["event"] == "corpus" && v["path"].is_string() {
                     // Built, or found: storing it is what ends the claim.
                     claimed.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -2396,6 +2396,20 @@ fn carry_corpus(
     }
     let build = |why: &str| {
         println!("  corpus {name}: {why}");
+        // What it is built from, if that is an upload the pool holds.
+        if let (Some(id), Some(dir)) = (
+            // A name, never a path: it is joined to this machine's folder.
+            v["source"].as_str().and_then(|s| s.strip_prefix("file:"))
+                .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains("..")),
+            v["dataset_dir"].as_str(),
+        ) {
+            match client::Client::new(base, node_id, tier, DATA_PORT)
+                .and_then(|c| c.fetch_dataset(id, &PathBuf::from(dir).join(id)))
+            {
+                Ok(n) => println!("  dataset {id}: {n} bytes"),
+                Err(e) => error!("  dataset {id}: could not be fetched to build from: {e}"),
+            }
+        }
         if let Err(e) = std::fs::write(want.with_extension("build"), b"") {
             error!("  corpus {name}: cannot tell the trainer to build: {e}");
         }
@@ -2404,8 +2418,37 @@ fn carry_corpus(
         Ok(c) => c,
         Err(e) => return build(&format!("{e}; building it here")),
     };
+    // The windows this stage is leased, where the pool can cut them out: a
+    // lease is hundreds of windows and a corpus can be tens of gigabytes
+    // (D25). Asked for on every turn of the wait, because the corpus another
+    // machine is building is one this stage will have a lease on.
+    let span = v["span"].as_str().map(PathBuf::from);
+    let leased = |c: &client::Client| -> bool {
+        let Some(into) = &span else { return false };
+        let mut query = span_query(v);
+        query.push(("job_id", v["job_id"].as_str().unwrap_or_default().to_string()));
+        if let Some(l) = v["lease"].as_array() {
+            for (key, at) in [("start", 0), ("end", 1), ("epoch", 2)] {
+                query.push((key, l.get(at).and_then(|x| x.as_i64()).unwrap_or(-1).to_string()));
+            }
+        }
+        match c.fetch_span(name, &query, into) {
+            Ok(Some(n)) => {
+                println!("  corpus {name}: {n} bytes of leased windows from the pool");
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                warn!("  corpus {name}: no span ({e}); asking for the corpus");
+                false
+            }
+        }
+    };
     let mut told = false;
     while !gone.load(Ordering::Relaxed) {
+        if leased(&c) {
+            return;
+        }
         match c.fetch_corpus(name, &want) {
             Ok(client::Shared::Got(n)) => {
                 println!("  corpus {name}: {n} bytes from the pool");
@@ -2425,6 +2468,47 @@ fn carry_corpus(
             Err(e) => return build(&format!("{e}; building it here")),
         }
     }
+}
+
+/// What a trainer's request for a span says about which windows: the same
+/// words the orchestrator's route takes.
+fn span_query(v: &serde_json::Value) -> Vec<(&'static str, String)> {
+    ["width", "seed", "start", "end", "epoch", "wrap", "held", "holdout"]
+        .into_iter()
+        .filter(|key| v[*key].is_number())
+        .map(|key| (key, v[key].to_string()))
+        .collect()
+}
+
+/// Fetch the span a trainer asked for and is waiting on.
+///
+/// Tried a few times, since a span is what the stage trains on next; then a
+/// `.none` beside where it would have been, so the trainer stops waiting.
+fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
+    let name = v["corpus"].as_str().unwrap_or_default();
+    let into = PathBuf::from(v["want"].as_str().unwrap_or_default());
+    if name.is_empty() || into.as_os_str().is_empty() {
+        error!("  span: the trainer named no file");
+        return;
+    }
+    let mut why = String::new();
+    for attempt in 0..5 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_secs(5 * attempt));
+        }
+        let got = client::Client::new(base, node_id, tier, DATA_PORT)
+            .and_then(|c| c.fetch_span(name, &span_query(v), &into));
+        match got {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                why = "the pool has no span of it to send".to_string();
+                break;
+            }
+            Err(e) => why = e,
+        }
+    }
+    error!("  span {}: {why}", into.display());
+    let _ = std::fs::write(into.with_extension("none"), b"");
 }
 
 /// Give the pool the corpus this stage is training on, if it has none.

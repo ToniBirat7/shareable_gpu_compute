@@ -1154,12 +1154,25 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     spec = DatasetSpec.from_json(json.loads(args.dataset))
     tok = AutoTokenizer.from_pretrained(model_dir)
     cache = Path(getattr(args, "corpus_dir", "") or Path(args.dataset_dir) / "corpora")
+    guard = scan_guard(batch, spec.holdout)
+    spans = None
     if getattr(args, "corpus_share", False):
-        _await_shared_corpus(args, cache / f"{cache_key(spec, tok, width)}.bin")
-    path, stats = prepare(spec, tok, Path(args.dataset_dir), cache, width)
-
-    corpus = Corpus(path)
-    total = corpus.windows(width)
+        spans = _await_shared_corpus(
+            args, cache / f"{cache_key(spec, tok, width)}.bin",
+            width=width, spec=spec, guard=guard, positions=count * batch, batch=batch,
+        )
+    corpus = None
+    if spans is None:
+        path, stats = prepare(spec, tok, Path(args.dataset_dir), cache, width)
+        corpus = Corpus(path)
+        total = corpus.windows(width)
+    else:
+        # Leased windows and nothing else (D25): the corpus stays with the pool.
+        first, path = spans.first, spans.corpus
+        total = spans.total
+        args.span_start, args.span_epoch = first.start, first.epoch
+        args.span_end = first.start + first.windows - first.wrap
+        stats = {"windows": total, "tokens": -1}
     if total == 0:
         raise SystemExit(f"{path} holds no windows of {width} ids")
 
@@ -1215,6 +1228,9 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
         hi=hi,
         base_epoch=base_epoch,
         offset=offset,
+        spans=spans,
+        holdout=spec.holdout,
+        guard=guard,
     )
 
     packed = Batches(window_at, count, batch, held_out, spec)
@@ -1225,8 +1241,19 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     # none. Scanning ids from zero also means every group evaluates on the same
     # windows, which is the only thing that makes their numbers comparable.
     held: list[Any] = []
-    if spec.holdout:
-        want_held = min(EVAL_WINDOWS, max(1, total // 8))
+    want_held = min(EVAL_WINDOWS, max(1, total // 8))
+    if spec.holdout and spans is not None:
+        from daemon.data.store import Span
+
+        kept = Span(spans.ask(held=want_held, holdout=spec.holdout))
+        for i in range(kept.windows):
+            ids, mask = kept.window(i)
+            labels = ids if mask is None else [
+                t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
+            ]
+            held.append(Window(ids=tuple(ids), labels=tuple(labels)))
+        kept.close()
+    elif spec.holdout:
         for wid in range(total):
             if len(held) >= want_held:
                 break
@@ -1251,7 +1278,9 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
          span=[lo, hi], span_epoch=base_epoch, leased=leased,
          seed=spec.seed, resume_offset=offset, corpus=path.name,
          # Where it is, so the supervisor can share it with a pool that has none.
-         path=str(path))
+         # Nowhere, when this stage holds only the windows it was leased.
+         path=str(path) if corpus is not None else None,
+         spans=spans is not None)
     return packed, held
 
 
@@ -1262,32 +1291,114 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
 CORPUS_WAIT_S = 3600.0
 
 
-def _await_shared_corpus(args: argparse.Namespace, want: Path) -> None:
+# How long a stage waits for a span it asked for. A span is what it trains on
+# next, so past this there is nothing to do but stop and be restarted.
+SPAN_WAIT_S = 900.0
+
+
+class _Spans:
+    """The spans of one corpus, asked for through the supervisor.
+
+    `daemon.data.spans.Leased` reads them; this is the asking. One event per
+    span and a wait for the file, which is how a corpus is asked for too.
+    """
+
+    def __init__(self, args: argparse.Namespace, corpus: Path, width: int, seed: int, first: Path):
+        from daemon.data.spans import Leased
+        from daemon.data.store import Span
+
+        self._args, self.corpus, self._width, self._seed = args, corpus, width, seed
+        self.first = Span(first)
+        self.total = self.first.total
+        self._leased = Leased(
+            lambda start, end, epoch, wrap: self.ask(start=start, end=end, epoch=epoch, wrap=wrap),
+            self.first,
+        )
+        self.at, self.lease = self._leased.at, self._leased.lease
+
+    def ask(self, **which: Any) -> Path:
+        stem = self.corpus.stem
+        name = (f"{stem}.held.span" if "held" in which
+                else f"{stem}.{which['epoch']}.{which['start']}-{which['end']}.span")
+        into = self.corpus.with_name(name)
+        none = into.with_suffix(".none")
+        if into.exists():
+            return into
+        none.unlink(missing_ok=True)
+        emit(event="span_want", job_id=self._args.job_id, stage=self._args.stage_idx,
+             corpus=self.corpus.name, want=str(into), width=self._width, seed=self._seed, **which)
+        deadline = time.monotonic() + SPAN_WAIT_S
+        while not into.exists():
+            if none.exists() or time.monotonic() > deadline:
+                none.unlink(missing_ok=True)
+                raise SystemExit(
+                    f"the pool did not send {name}: this stage holds only the windows "
+                    "it is leased, and has none to go on with"
+                )
+            time.sleep(0.1)
+        return into
+
+
+def _await_shared_corpus(
+    args: argparse.Namespace, want: Path, *, width: int = 0, spec: Any = None,
+    guard: int = 0, positions: int = 0, batch: int = 1,
+) -> Any:
     """Ask the pool for this corpus before building it.
 
     The supervisor answers through the filesystem, as it does for an outer sync:
     the corpus appearing at `want` means somebody else built it, and a `.build`
     marker beside it means this machine is the one to build. Either way `prepare`
     runs next and does the right thing - a cache hit, or the build.
+
+    A third answer, when the pool holds the corpus and this stage has a lease
+    (D25): the leased windows alone, as a span beside `want`. Then there is
+    nothing to prepare, and what is returned reads the spans.
     """
     if want.exists():
-        return
+        return None
     marker = want.with_suffix(".build")
     marker.unlink(missing_ok=True)
     want.parent.mkdir(parents=True, exist_ok=True)
+    said: dict[str, Any] = {}
+    span = want.with_name(f"{want.stem}.lease.span")
+    if spec is not None:
+        from daemon.data.spans import wrap_for
+
+        # Spans left by an earlier run of this stage are of other leases.
+        for old in want.parent.glob(f"{want.stem}.*.span"):
+            old.unlink(missing_ok=True)
+        leased = int(getattr(args, "span_end", -1)) > int(getattr(args, "span_start", -1)) >= 0
+        # What one lease is read for: an outer-sync interval, or the whole run.
+        every = int(getattr(args, "sync_every", 0) or 0)
+        per_step = max(1, int(getattr(args, "microbatches", 1) or 1)) * max(1, batch)
+        reads = (args.span_end - args.span_start if leased
+                 else per_step * every if every > 0 else positions)
+        said = dict(
+            # What the corpus is built from and where an upload goes, for a
+            # supervisor that is told this machine builds it.
+            source=spec.source, dataset_dir=str(getattr(args, "dataset_dir", "") or ""),
+            span=str(span), width=width, seed=spec.seed,
+            wrap=wrap_for(reads, spec.holdout, guard),
+            lease=[args.span_start, args.span_end, int(getattr(args, "span_epoch", 0) or 0)]
+            if leased else None,
+        )
     emit(event="corpus_want", job_id=args.job_id, stage=args.stage_idx,
-         corpus=want.name, want=str(want))
+         corpus=want.name, want=str(want), **said)
     deadline = time.monotonic() + CORPUS_WAIT_S
     while not want.exists() and not marker.exists():
+        if span.exists():
+            note(f"corpus: the leased windows of {want.name} came from the pool, not the corpus")
+            return _Spans(args, want, width, spec.seed, span)
         if time.monotonic() > deadline:
             note(f"corpus: nobody shared {want.name} in {CORPUS_WAIT_S:.0f}s; building it here")
-            return
+            return None
         time.sleep(1.0)
     if marker.exists() and not want.exists():
         note(f"corpus: this machine builds {want.name} for the pool")
     else:
         note(f"corpus: {want.name} came from the pool")
     marker.unlink(missing_ok=True)
+    return None
 
 
 class WindowSource:
@@ -1309,7 +1420,13 @@ class WindowSource:
         hi: int,
         base_epoch: int = 0,
         offset: int = 0,
+        spans: Any = None,
+        holdout: float = 0.0,
+        guard: int = 0,
     ):
+        # With `spans`, the windows are read by position from what the pool
+        # sent and there is no corpus here (D25).
+        self.spans, self.holdout, self.guard = spans, holdout, guard
         self.corpus = corpus
         self.total = total
         self.width = width
@@ -1325,6 +1442,10 @@ class WindowSource:
         """Update lease bounds online at an outer-sync boundary (D25)."""
         self.lo = start
         self.hi = min(end, self.total)
+        if self.spans is not None:
+            from daemon.data.spans import wrap_for
+
+            self.spans.lease(start, self.hi, epoch, wrap_for(self.hi - start, self.holdout, self.guard))
         self.base_epoch = epoch
         self.width_of_span = max(1, self.hi - self.lo)
         self.offset = 0
@@ -1337,7 +1458,10 @@ class WindowSource:
         step = self.offset + rel_k
         wraps, within = divmod(step, self.width_of_span)
         wid = permute(self.lo + within, self.total, self.seed, self.base_epoch + wraps)
-        ids, mask = self.corpus.window(wid, self.width)
+        if self.spans is not None:
+            ids, mask = self.spans.at(self.lo + within, self.base_epoch + wraps)
+        else:
+            ids, mask = self.corpus.window(wid, self.width)
         labels = ids if mask is None else [
             t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
         ]

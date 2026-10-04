@@ -1683,6 +1683,22 @@ impl Client {
         })
     }
 
+    /// Ask the pool for some of a corpus's windows: the ones this machine is
+    /// leased, or the held-out set (D25). `None` when the pool has no span to
+    /// send and says what to do instead (`absent`, `whole`).
+    ///
+    /// Checked and placed as a corpus is, so the trainer watching for `into`
+    /// sees a whole span or none.
+    pub fn fetch_span(
+        &self, name: &str, query: &[(&str, String)], into: &std::path::Path,
+    ) -> Result<Option<u64>, String> {
+        let ask = Ask { what: "span", route: &format!("/corpora/{name}/span"), query };
+        Ok(match self.fetch_resumed(&ask, into, &|_| {})? {
+            Fetched::Whole(n) => Some(n),
+            Fetched::Told(_) => None,
+        })
+    }
+
     /// A file the orchestrator serves with its SHA-256, kept through cuts.
     ///
     /// `placed` runs once the digest has matched and before the file takes its
@@ -2176,6 +2192,32 @@ mod corpus_tests {
         assert!(!into.with_extension("part").exists());
         let seen = served.join().unwrap();
         assert_eq!(seen[0].0, format!("GET /api/v1/corpora/{NAME}?node_id=lab0 HTTP/1.1"));
+    }
+
+    #[test]
+    fn leased_windows_are_asked_for_by_position_and_checked_like_a_corpus() {
+        let body: Vec<u8> = (0..40_000u32).map(|i| (i % 249) as u8).collect();
+        let digest = hex::encode(Sha256::digest(&body));
+        let (c, served) = orchestrator(vec![
+            reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &body),
+            reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &body[..39_000]),
+            reply("202 Accepted", "content-type: application/json\r\n", br#"{"state": "whole"}"#),
+        ]);
+        let into = scratch("span").with_extension("1.40-60.span");
+        let query = [("width", "513".to_string()), ("start", "40".to_string())];
+        assert_eq!(c.fetch_span(NAME, &query, &into), Ok(Some(40_000)));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        // Damaged: no file where the trainer is watching for one.
+        std::fs::remove_file(&into).unwrap();
+        assert!(c.fetch_span(NAME, &query, &into).is_err());
+        assert!(!into.exists());
+        // And a pool with no span to send is not an error: the corpus is asked for.
+        assert_eq!(c.fetch_span(NAME, &query, &into), Ok(None));
+        let seen = served.join().unwrap();
+        assert_eq!(
+            seen[0].0,
+            format!("GET /api/v1/corpora/{NAME}/span?node_id=lab0&width=513&start=40 HTTP/1.1")
+        );
     }
 
     #[test]
