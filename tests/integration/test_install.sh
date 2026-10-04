@@ -117,5 +117,72 @@ copy_of bare
 rm "$WORK/bare/SHA256SUMS" "$WORK/bare/SHA256SUMS.sig"
 run "a release with no SHA256SUMS at all is refused" die "$WORK/bare"
 
+# ── where things are kept ────────────────────────────────────────────────────
+# A machine with no ~/.dscp is given its root by the installer. The disks are
+# handed in (DSCP_ROOTS), because a rehearsal must not write to this machine's.
+place() {  # place <home> [script's stdin for a terminal] -> installs, no DSCP_HOME
+  local home="$1"
+  mkdir -p "$home"
+  if [ $# -gt 1 ]; then
+    printf '%s' "$2" | env HOME="$home" DSCP_ROOTS="$ROOTS" DSCP_DIST="$WORK/good" \
+      DSCP_BIN="$WORK/bin" script -qec "sh '$WORK/install.sh'" /dev/null 2>&1
+  else
+    env HOME="$home" DSCP_ROOTS="$ROOTS" DSCP_DIST="$WORK/good" DSCP_BIN="$WORK/bin" \
+      setsid sh "$WORK/install.sh" 2>&1 < /dev/null
+  fi
+}
+is_at() { [ "$(readlink -f "$1/.dscp")" = "$(readlink -f "$2")" ] && [ -d "$2" ]; }
+
+H="$WORK/h1"; mkdir -p "$WORK/big disk" "$WORK/small"
+ROOTS=$(printf '1000\t%s\n9000\t%s\n500\t%s' "$H/.dscp" "$WORK/big disk/dscp" "$WORK/small/dscp")
+out=$(place "$H")
+if is_at "$H" "$WORK/big disk/dscp" && [ -L "$H/.dscp" ]; then
+  ok "with nobody to ask, the root goes on the disk with the most room"
+else
+  bad "the root is not on the roomiest disk" "$out"
+fi
+
+out=$(place "$H")
+if is_at "$H" "$WORK/big disk/dscp" && ! printf '%s' "$out" | grep -q "where should"; then
+  ok "a machine that already has a root is not given another"
+else
+  bad "a second install moved or asked about the root" "$out"
+fi
+
+H="$WORK/h2"
+ROOTS=$(printf '9000\t%s\n9000\t%s' "$H/.dscp" "$WORK/big disk/dscp")
+out=$(place "$H")
+if [ -d "$H/.dscp" ] && [ ! -L "$H/.dscp" ]; then
+  ok "the home folder's own disk wins a tie"
+else
+  bad "a tie did not stay in the home folder" "$out"
+fi
+
+if command -v script >/dev/null 2>&1; then
+  H="$WORK/h3"
+  ROOTS=$(printf '1000\t%s\n9000\t%s\n500\t%s' "$H/.dscp" "$WORK/big disk/dscp" "$WORK/small/dscp")
+  out=$(place "$H" $'nonsense\n3\n')
+  if is_at "$H" "$WORK/small/dscp" && printf '%s' "$out" | grep -q "neither one of the numbers"; then
+    ok "at a terminal the person chooses, and a wrong answer is asked again"
+  else
+    bad "the chosen number was not honoured" "$out"
+  fi
+  H="$WORK/h4"
+  out=$(place "$H" $'\n')
+  if is_at "$H" "$WORK/big disk/dscp"; then
+    ok "  ...and Enter takes the one with the most room"
+  else
+    bad "Enter did not take the default" "$out"
+  fi
+  H="$WORK/h5"
+  out=$(place "$H" "$WORK/typed/here"$'\n')
+  if is_at "$H" "$WORK/typed/here"; then
+    ok "  ...and a typed path is used as it is"
+  else
+    bad "a typed path was not used" "$out"
+  fi
+fi
+rm -rf "$WORK/bin"
+
 printf '\n  %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

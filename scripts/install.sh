@@ -12,7 +12,10 @@
 # Overrides:
 #   DSCP_VERSION=v0.1.0   a specific release instead of the latest
 #   DSCP_BIN=~/bin        where to put the binary
-#   DSCP_HOME=~/.dscp     where models, runtime and adapters live
+#   DSCP_HOME=~/.dscp     where models, runtime and adapters live. Unset on a
+#                         machine with no ~/.dscp yet, the folder is chosen:
+#                         asked for at a terminal, and otherwise the internal
+#                         disk with the most room (see "where things are kept")
 #   DSCP_DIST=/mnt/share  install from a local directory instead of GitHub,
 #                         for a lab with no internet or an imaged fleet
 #   DSCP_INSECURE=1       install without verifying the signature. Needed only
@@ -39,6 +42,7 @@ MCowBQYDK2VwAyEALnR/tkdqgEeKFwRYSVmiKUY6RQZLcoFhgcgQ9X/JHsU=
 
 REPO="ToniBirat7/shareable_gpu_compute"
 BIN_DIR="${DSCP_BIN:-$HOME/.local/bin}"
+home_given="${DSCP_HOME:-}"
 DSCP_HOME="${DSCP_HOME:-$HOME/.dscp}"
 
 say()  { printf '%s\n' "$*"; }
@@ -63,6 +67,90 @@ case "$arch" in
 esac
 
 asset="dscp-worker-$target"
+
+# ── where things are kept ────────────────────────────────────────────────────
+# Models, datasets and the runtime are tens of gigabytes, and the disk a home
+# folder is on is often the smallest one in the machine. So a machine that has
+# no ~/.dscp yet is given its root here, once (D37, D38): asked at a terminal,
+# and with nobody to ask, the internal disk with the most room.
+#
+# The program always looks in ~/.dscp. A root somewhere else is that folder
+# with ~/.dscp as a link to it, which is exactly what `dscp storage move`
+# leaves behind, so nothing else has to know which was chosen.
+#
+# Never a USB disk: unplugging one stops a job and the program with it. And
+# never a disk that cannot hold a link, because the runtime is made of them.
+link="$HOME/.dscp"
+root=""
+
+free_kb() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}'; }
+gb()      { awk -v kb="${1:-0}" 'BEGIN {printf "%.1f GB", kb / 1048576}'; }
+# /proc/mounts writes a space in a mount point as \040.
+unescape() { printf '%b' "$(printf '%s' "$1" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')"; }
+on_usb() {
+  case "$(readlink -f "/sys/class/block/$(basename "$(readlink -f "$1")")" 2>/dev/null)" in
+    */usb*) return 0 ;;
+  esac
+  return 1
+}
+holds_links() {
+  probe="$1/.dscp-probe-$$"
+  ln -s probe "$probe" 2>/dev/null || return 1
+  rm -f "$probe"
+}
+
+# One line per place the root could go: free kilobytes, a tab, the folder.
+# The home folder's own disk first, so it wins a tie.
+roots() {
+  # DSCP_ROOTS is for tests/integration/test_install.sh, which cannot offer
+  # this machine's real disks to an install it is only rehearsing.
+  if [ -n "${DSCP_ROOTS:-}" ]; then printf '%s\n' "$DSCP_ROOTS"; return; fi
+  printf '%s\t%s\n' "$(free_kb "$HOME")" "$link"
+  seen=" $(df -P "$HOME" 2>/dev/null | awk 'NR==2 {print $1}') "
+  [ -r /proc/mounts ] || return 0
+  while read -r dev point _; do
+    case "$dev" in /dev/*) ;; *) continue ;; esac
+    case "$seen" in *" $dev "*) continue ;; esac
+    seen="$seen$dev "
+    point=$(unescape "$point")
+    on_usb "$dev" && continue
+    holds_links "$point" || continue
+    printf '%s\t%s\n' "$(free_kb "$point")" "$point/dscp"
+  done < /proc/mounts
+}
+
+choose_root() {
+  list=$(roots)
+  count=$(printf '%s\n' "$list" | wc -l)
+  [ "$count" -gt 1 ] || return 0
+  best=$(printf '%s\n' "$list" | awk -F'\t' '$1 + 0 > most {most = $1 + 0; n = NR} END {print n ? n : 1}')
+  pick="$best"
+  # A terminal to ask on, and somebody watching it: `curl | sh` has the pipe on
+  # stdin, so the question goes to the terminal itself.
+  if [ -t 1 ] && (: < /dev/tty) 2>/dev/null; then
+    say "==> where should DSCP keep its models, datasets and runtime?"
+    printf '%s\n' "$list" | awk -F'\t' -v best="$best" '{
+      printf "      %d) %-44s %6.1f GB free%s\n", NR, $2, $1 / 1048576, (NR == best ? "   <- most room" : "")
+    }'
+    while :; do
+      printf '    a number, or a full path [%s]: ' "$best"
+      read -r answer < /dev/tty || answer=""
+      case "$answer" in
+        "") break ;;
+        /*) root="$answer"; return 0 ;;
+        *[!0-9]*) ;;
+        *) if [ "$answer" -ge 1 ] && [ "$answer" -le "$count" ]; then pick="$answer"; break; fi ;;
+      esac
+      say "    that is neither one of the numbers nor a path starting with /"
+    done
+  fi
+  root=$(printf '%s\n' "$list" | sed -n "${pick}p" | cut -f2-)
+  [ "$root" != "$link" ] || root=""
+}
+
+if [ -z "$home_given" ] && [ ! -e "$link" ] && [ ! -L "$link" ]; then
+  choose_root
+fi
 
 # ── fetch ────────────────────────────────────────────────────────────────────
 tmp=$(mktemp -d)
@@ -171,6 +259,10 @@ else
 fi
 
 # ── install ──────────────────────────────────────────────────────────────────
+if [ -n "$root" ]; then
+  mkdir -p "$root" || die "cannot create $root"
+  ln -s "$root" "$link" || die "cannot link $link to $root"
+fi
 mkdir -p "$BIN_DIR" "$DSCP_HOME"
 chmod +x "$tmp/$asset"
 mv "$tmp/$asset" "$BIN_DIR/dscp-worker"
@@ -181,7 +273,12 @@ ln -sf dscp-worker "$BIN_DIR/dscp"
 
 say ""
 say "    binary   $BIN_DIR/dscp  (also as dscp-worker)"
-say "    home     $DSCP_HOME"
+if [ -n "$root" ]; then
+  say "    home     $root  ($(gb "$(free_kb "$root")") free; $link points at it)"
+  say "             to keep it somewhere else: dscp storage move <folder>"
+else
+  say "    home     $DSCP_HOME"
+fi
 "$BIN_DIR/dscp-worker" 2>&1 | head -0 || true
 
 case ":$PATH:" in

@@ -1217,7 +1217,7 @@ The design is `design/ZERO_SETUP.md` sections 4.9, 4.12, 4.13, 4.14 and 4.15.
 **What is decided:**
 
 - **The pool must outlive the machine that started it.** Every eligible machine keeps a replica of the coordinator's state, and when the coordinator is gone the machines elect one of themselves. This amends D26, which records it: still one coordinator at a time, no longer one machine for ever.
-- **The election is a vote, and a majority of the last known roster wins.** Each machine signs one ballot for the best candidate it can reach; a candidate with an older replica than the voter's is refused. With one machine left a person breaks the tie.
+- **The election is a vote, and a majority of the last known roster wins.** Each machine signs one ballot for the best candidate it can reach; a candidate with an older replica than the voter's is refused. With one machine left a person breaks the tie. **Confirmed by the owner 2026-10-04**: the quorum is a majority of the last known roster, not of the machines that happen to answer.
 - **Authority moves by a signed statement, not by copying the pool's key.** The pool's private key stays where it was made.
 - **One folder tree, the same on every machine, under a root a person chooses once**: because any machine may be promoted, and so that a dataset, a model and a coordinator's state each have a place a person can see, cap and move.
 - **A dataset is chosen once by whoever submits and split by the pool**: the coordinator builds the corpus and each machine fetches the spans it is leased (D25).
@@ -1246,12 +1246,12 @@ The design is `design/ZERO_SETUP.md` section 4.16.
 
 **What is decided:**
 
-- **No overhead is a requirement, and a measurement is how it is met.** Every job reports where its time went: compute, the boundary codec, the wire, and waiting. A part that takes more than 5% of a step or of a decoded token in a measured job is rewritten at a lower level; a part under that is left alone, however slow it looks in a benchmark. This replaces D30's "revisit when a measured job is bound by it" with a number. The 5% is the recorder's proposal, for the owner to change.
+- **No overhead is a requirement, and a measurement is how it is met.** Every job reports where its time went: compute, the boundary codec, the wire, and waiting. A part that takes more than 5% of a step or of a decoded token in a measured job is rewritten at a lower level; a part under that is left alone, however slow it looks in a benchmark. This replaces D30's "revisit when a measured job is bound by it" with a number. The 5% was the recorder's proposal; **the owner confirmed it 2026-10-04**.
 - **Custom CUDA is allowed, and it lives inside the trainer.** A kernel is compiled for the card it is on with the NVRTC the runtime already carries, at first use, in the trainer's own process and CUDA context, and launched on torch's tensors. No CUDA toolkit, no compiler and no wheel per platform on anyone's machine.
 - **The order is the measured one**: batched decoding with a static key-value cache (Sprint Q), then nf4's dequantise-and-multiply at 30B and above, then the int8 codec. Each is taken only when the time account says it is the largest part left.
 - **Every transfer over a megabyte is streamed, resumable and verified.** It is never held whole in memory, a cut transfer continues from the last byte received, and a digest of the whole file is checked before the file is put where anything reads it. True today of models and of built corpora; to be made true of the runtime's wheels, checkpoints and a standby's replica.
 - **SHA-256 is the digest.** It is what the Hub publishes for weights, and one core hashes 2.1 GB/s on node-a, seventeen times gigabit.
-- **The program identifies the machine and chooses for it**: the card, its compute capability and driver choose the PyTorch build (built); the wired and wireless interfaces choose the path (D28, built); the disks choose the default root (4.13); reachability chooses which end dials (Sprint O). A person is asked only what the program cannot know.
+- **The program identifies the machine and chooses for it**: the card, its compute capability and driver choose the PyTorch build (built); the wired and wireless interfaces choose the path (D28, built); the disks choose the default root (4.13); reachability chooses which end dials (Sprint O). The installer applies the third (2026-10-04): a machine with no `~/.dscp` is asked for its root at a terminal, and with nobody to ask it takes the internal disk with the most room. A person is asked only what the program cannot know.
 
 **Rejected:**
 

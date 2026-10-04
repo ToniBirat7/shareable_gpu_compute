@@ -13,11 +13,11 @@ A step is done when its *done when* is true on a machine, not when its code is m
 
 **Where things stand.**
 Sprints A to M (first part) are built; the two-machine dry run passed its first evening (job `e7ee6b883b2e`, 2026-10-02).
-`master` is ahead of the last release (0.10.1) by Sprints L, M part one, `dscp storage`, the shared corpus, the streamed and verified transfers, the time account and Sprint Q.
+`master` is ahead of 0.10.1 by Sprints L, M part one, `dscp storage`, the shared corpus, the streamed and verified transfers, the time account and Sprint Q.
 node-c is reachable only from the office network (`192.168.10.0/24`); from anywhere else the work is what node-a can do alone.
 **Sprint Q is built (2026-10-04)**: a model split across machines answers at `/v1/chat/completions` in OpenAI's shape, eight conversations to a pass, a key per person with a fair queue and a day's quota, adapters the pool trained attached per conversation, and a chat page.
 Every step of it was accepted on node-a's one card with two workers; none of it has run on two real machines, with authentication on from the binary's coordinator, or above 360M.
-N7's card, Sprint P's refusal at the door and Sprint O's catalogue are built; N6, N8, N7's chooser, P's self-upgrade and O's reachability test are left, each with its reason in its row.
+N7's card, Sprint P's refusal at the door and Sprint O's catalogue are built; N7's chooser is in the installer; N6, N8, P's self-upgrade and O's reachability test are left, each with its reason in its row.
 Next in the order is N6, then the rest of O.
 The cut between machines was checked again on 2026-10-03 ([`research/TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md)): layers, never matrices, on a cable as well as on Wi-Fi; it added Q6, a note on Q3 and one row to what waits for hardware, and reversed nothing.
 
@@ -41,7 +41,7 @@ In this order, because each one removes something a person still does by hand or
 | N4 | **Built 2026-10-03**, the fetch; the 2 GiB limit on upload stays until leased spans. A dataset fetched as a corpus is: streamed, resumed, checked | nothing | a worker never holds a dataset in memory |
 | N5 | **Done 2026-10-04** (job `99a883c3f8f6`: the coordinator built, both workers fetched, neither built). A builder that fails gives up its claim (`DELETE /corpora/<key>.bin`); the coordinator builds at submission when it can, which is an uploaded dataset and a tokeniser on its machine | nothing | a job whose first builder is killed still gets its corpus from the second, without waiting out the claim; a job submitted to a coordinator with the tokeniser never asks a worker to build |
 | N6 | Leased spans with a digest per span (D25) | nothing to build, a GPU to accept | a machine fetches only the spans it is leased, and a group lost mid-run leaves no gap |
-| N7 | **The card built 2026-10-04** (`reference/INCIDENTS.md`): the agent measures its folders every five minutes, writes the report to `status.json` and sends it, without the root, on its heartbeat; the app's *This machine* page and the web's machine page show one shared card, in the command's own rounding. **The chooser is left**: `install.sh` on `master` is what every new machine runs the moment it is pushed, so a question added to it wants its owner awake. The storage card in the app and on the page; the root chooser | the owner, for the installer | the three surfaces show the same numbers as `dscp storage` |
+| N7 | **The card built 2026-10-04** (`reference/INCIDENTS.md`): the agent measures its folders every five minutes, writes the report to `status.json` and sends it, without the root, on its heartbeat; the app's *This machine* page and the web's machine page show one shared card, in the command's own rounding. **The chooser built 2026-10-04**, on the owner's word: `install.sh` asks at a terminal and otherwise takes the internal disk with the most room (`tests/integration/test_install.sh`). The storage card in the app and on the page; the root chooser | the owner, for the installer | the three surfaces show the same numbers as `dscp storage` |
 | N8 | Standalone CPython, provisioning on first need with progress | network | a container with no Python reaches step 1 of a job with no command between install and training |
 
 Sprint N is accepted by section 6's test: a wiped machine trains on a dataset nobody copied by hand.
@@ -84,8 +84,6 @@ The cohorts in Q3 are split only when Q1 shows a pass's compute growing with the
 ### What only the owner can do
 
 - **Release 0.11.0**: say so in your own words, or run `./scripts/ops/release.sh v0.11.0`. Text pasted from another assistant is not an approval.
-- **D38's 5%**: confirm it or name another figure.
-- **Whether D37's majority of the last known roster is what you meant by a vote.**
 - **GitHub private vulnerability reporting** (Settings, Security), which `SECURITY.md` already points people to.
 - **Other tools that push to `master`** run `./scripts/ops/verify.sh --fast` first.
 
