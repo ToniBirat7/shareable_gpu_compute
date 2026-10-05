@@ -87,6 +87,22 @@ The cohorts in Q3 are split only when Q1 shows a pass's compute growing with the
 | R | the Windows worker and its graceful stop | section 1's test with a Windows laptop as person two |
 | S | CI first, public last | a stranger completes section 1's test from the README |
 
+### Step 4: Sprint U, succession, in steps
+
+The design is `design/ZERO_SETUP.md` 4.12 and D37. In this order, because each step is useful by itself and the next one stands on it.
+Found while reading for it (2026-10-05): the database is half a megabyte and holds no weights, only the paths of the files that do, so a copy of the database is not yet a pool that can be resumed; and it holds join codes that are still good for minutes, which a copy must not carry.
+
+| | What | Needs | Done when |
+|---|---|---|---|
+| U1 | The replica of the database: the coordinator numbers its state (a term and a sequence), gives a consistent copy to a machine of the pool that asks with what it has, and every agent keeps the latest in `data/replica/` | nothing | a standby's copy opens, passes `quick_check`, and holds a job submitted one heartbeat before; a copy that arrives damaged is not kept |
+| U2 | The replica of the files: what the database names for unfinished jobs (the weights at the last outer close, resume points, corpora), by digest, a standby pulling only what it lacks | U1 | an orchestrator started on a standby's replica resumes a hibernating job with no file missing |
+| U3 | The roster and the rank: who was heartbeating at the snapshot and the facts the rank is made of, with one rule computed the same in Python and in Rust from a shared fixture | U1 | both give the same order for the fixture, and a laptop on battery ranks below a lab machine on a cable |
+| U4 | Authority by certificate: the pool's key signs, for each standby, that this device may coordinate this pool; the statements ride in the replica; a worker checks one against the pool id it has held since it joined | U3 | a worker accepts a coordinator that shows a statement and a majority of ballots, and refuses one that lacks either |
+| U5 | The election: a majority silent for 90 s, one signed ballot a machine for the best candidate it can dial, a majority of the last roster to win, the winner starting a coordinator on its replica at the next term; with two machines, a person's *Take over this pool* | U2, U4 | `netns_pilot.py`: the coordinator killed in the middle of an interval, a partition with it on the small side, two machines with one lost, and the old one returning |
+| U6 | Following: workers follow the highest term they can verify, an old coordinator that returns stands down, and a join link made before still works | U5 | the coordinator's process is killed in the middle of an interval and the job finishes on the elected machine with no restart and no person |
+
+What U does not do with two machines is choose by itself: one machine is not a majority of two, so the pilot on node-a and node-c gets the button, not an election.
+
 ### What only the owner can do
 
 - **GitHub private vulnerability reporting** (Settings, Security), which `SECURITY.md` already points people to.
