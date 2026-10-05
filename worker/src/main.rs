@@ -42,7 +42,7 @@ mod status;
 mod storage;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -771,13 +771,57 @@ fn reach_verdict(seen: &[(u16, bool)], command: &str) -> Option<problems::Proble
     Some(problems::say("port-closed", &[("ports", &closed.join(" and ")), ("command", command)]))
 }
 
+/// What a round of dial-backs says, one per address asked from.
+///
+/// Closed everywhere is the machine's problem as before. Closed at one
+/// address and open at another is a different thing to be told: the machine
+/// is reached, and the cable or the Wi-Fi it hoped to be reached by is not.
+fn reach_round(seen: &[(String, Vec<(u16, bool)>)], command: &str) -> Option<problems::Problem> {
+    let shut = |ports: &[(u16, bool)]| ports.iter().any(|(_, ok)| !ok);
+    let (closed, open): (Vec<_>, Vec<_>) = seen.iter().partition(|(_, ports)| shut(ports));
+    if open.is_empty() {
+        // Every address says the same of a port that no firewall rule names.
+        return closed.first().and_then(|(_, ports)| reach_verdict(ports, command));
+    }
+    if closed.is_empty() {
+        return None;
+    }
+    let names = |of: &[&(String, Vec<(u16, bool)>)]| {
+        of.iter().map(|(at, _)| at.as_str()).collect::<Vec<_>>().join(" and ")
+    };
+    let mut ports: Vec<u16> =
+        closed.iter().flat_map(|(_, p)| p.iter().filter(|(_, ok)| !ok).map(|(p, _)| *p)).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    let ports = ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" and ");
+    Some(problems::say("port-closed-on", &[
+        ("open", &names(&open)), ("closed", &names(&closed)), ("ports", &ports), ("command", command),
+    ]))
+}
+
+/// The addresses to ask from: each one this machine advertises that could
+/// carry a request to the pool. None of them is one unbound request.
+fn reach_from(base: &str) -> Vec<(Option<IpAddr>, String)> {
+    let Some(pool) = client::pool_ip(base) else { return vec![(None, String::new())] };
+    let from: Vec<_> = netif::endpoints()
+        .into_iter()
+        .filter_map(|e| {
+            let ip = e.addr.parse::<IpAddr>().ok()?;
+            (ip.is_ipv4() == pool.is_ipv4() && !netif::is_link_local(&ip))
+                .then(|| (Some(ip), format!("{} ({})", e.addr, e.iface)))
+        })
+        .collect();
+    if from.is_empty() { vec![(None, String::new())] } else { from }
+}
+
 /// Ask the pool to dial this machine back, now and every `REACH_EVERY`.
 ///
 /// A machine cannot see its own firewall from inside, and a closed port looks
 /// to everybody else like a dead peer. So it listens, asks, and says what it
 /// was told (Sprint O). Only ports this process is really listening on are
 /// asked about: the probe listener when it is up, and the data plane's first
-/// port for the moment of the test, unless a stage holds it.
+/// port for the moment of the test, unless a stage holds it. Asked from each
+/// address in turn, since the pool dials back only where it was asked from.
 fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
     thread::spawn(move || loop {
         let held = probe::bind(DATA_PORT).ok();
@@ -788,28 +832,53 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
         if held.is_some() {
             ports.push(DATA_PORT);
         }
-        let asked = if ports.is_empty() {
-            Ok(None)
-        } else {
-            client::Client::new(&base, &node_id, tier, DATA_PORT).and_then(|c| c.reachable(&ports))
-        };
+        let mut seen = Vec::new();
+        let mut failed = None;
+        if !ports.is_empty() {
+            if let Ok(c) = client::Client::new(&base, &node_id, tier, DATA_PORT) {
+                let mut from = reach_from(&base);
+                // An address with no route to the pool is not one the pool
+                // could have dialled. If none has one, ask as before.
+                from.push((None, String::new()));
+                for (ip, at) in from {
+                    if ip.is_none() && !seen.is_empty() {
+                        break;
+                    }
+                    match c.reachable(&ports, ip, seen.is_empty()) {
+                        Ok(Some(answer)) => seen.push((at, answer)),
+                        // An older pool: nothing learned from any address.
+                        Ok(None) => break,
+                        Err(e) => failed = Some(e),
+                    }
+                }
+            }
+        }
         drop(held);
-        match asked {
-            Ok(Some(seen)) => match reach_verdict(&seen, &firewall_command()) {
-                Some(p) => {
-                    warn!("  {}", p.lines());
-                    status::raise(p);
-                }
-                None => {
-                    println!("  dialled back      : the pool reached port {}",
-                             ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" and "));
-                    status::clear("port-closed");
-                }
-            },
+        match (seen.is_empty(), failed) {
             // Nothing learned: an older pool, or one not answering, which is
             // its own problem and said elsewhere.
-            Ok(None) => {}
-            Err(e) => warn!("  dialled back      : not tested ({e})"),
+            (true, Some(e)) => warn!("  dialled back      : not tested ({e})"),
+            (true, None) => {}
+            (false, _) => {
+                let said = reach_round(&seen, &firewall_command());
+                for code in ["port-closed", "port-closed-on"] {
+                    if said.as_ref().map(|p| p.code.as_str()) != Some(code) {
+                        status::clear(code);
+                    }
+                }
+                match said {
+                    Some(p) => {
+                        warn!("  {}", p.lines());
+                        status::raise(p);
+                    }
+                    None => println!(
+                        "  dialled back      : the pool reached port {} at {}",
+                        ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" and "),
+                        seen.iter().map(|(at, _)| at.as_str()).filter(|a| !a.is_empty())
+                            .collect::<Vec<_>>().join(" and "),
+                    ),
+                }
+            }
         }
         thread::sleep(REACH_EVERY);
     });
@@ -3451,6 +3520,21 @@ mod tests {
         assert!(p.sentence.contains("port 47600:"), "{}", p.sentence);
         // And whatever firewall this machine has, the remedy names the range.
         assert!(firewall_command().contains("47599") && firewall_command().contains("47620"));
+    }
+
+    #[test]
+    fn an_address_the_pool_could_not_reach_is_named_beside_the_one_it_could() {
+        let wire = ("10.0.0.5 (enp3s0)".to_string(), vec![(47599, true), (47600, true)]);
+        let air = ("10.0.1.5 (wlan0)".to_string(), vec![(47599, false), (47600, false)]);
+        assert!(reach_round(std::slice::from_ref(&wire), "x").is_none());
+        let p = reach_round(&[wire.clone(), air.clone()], "open it").expect("one address is closed");
+        assert_eq!(p.code, "port-closed-on");
+        assert!(p.sentence.contains("at 10.0.0.5 (enp3s0) and not at 10.0.1.5 (wlan0)"), "{}", p.sentence);
+        assert!(p.sentence.contains("port 47599 and 47600:"), "{}", p.sentence);
+        assert_eq!(p.remedy, "open it");
+        // Closed at every address is the machine's own problem, as it was.
+        let p = reach_round(&[air.clone(), air], "x").unwrap();
+        assert_eq!(p.code, "port-closed");
     }
 
     #[test]

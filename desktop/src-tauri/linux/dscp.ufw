@@ -1,0 +1,4 @@
+[DSCP]
+title=DSCP shared compute
+description=What machines of one pool say to each other: the link probe and the data plane.
+ports=47599:47620/tcp

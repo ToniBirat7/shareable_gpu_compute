@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>DSCP</short>
+  <description>What machines of one pool say to each other: the link probe and the data plane.</description>
+  <port protocol="tcp" port="47599-47620"/>
+</service>

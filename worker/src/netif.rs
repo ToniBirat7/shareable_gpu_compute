@@ -179,7 +179,7 @@ pub fn locals() -> Vec<Local> {
         .collect()
 }
 
-fn is_link_local(ip: &IpAddr) -> bool {
+pub fn is_link_local(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_link_local(),
         IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,

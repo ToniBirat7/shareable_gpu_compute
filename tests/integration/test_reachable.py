@@ -105,3 +105,24 @@ async def test_only_this_programs_ports_are_dialled_and_only_for_a_known_machine
     assert r.status_code == 200 and r.json()["address"] == "127.0.0.1"
     assert (await client.post("/api/v1/workers/nobody/reachable",
                               json={"ports": [47599]})).status_code == 404
+
+
+def test_a_machine_open_at_one_address_is_one_a_peer_can_dial():
+    """A peer is handed every address and tries them in turn, so the firewall
+    that closes the Wi-Fi and leaves the cable has not closed the machine."""
+    from daemon.node.workers import WorkerRegistry, WorkerReport
+
+    reg = WorkerRegistry()
+    for name in ("lab0", "lab1"):
+        reg.register(WorkerReport(node_id=name, tier=1, vram_free_gb=8.0, vram_total_gb=8.0,
+                                  tflops=12.7, port=47600))
+    reg.set_dialable("lab0", {47599: False, 47600: False}, "10.0.1.5")
+    assert reg.dialable_of("lab0") is False
+    reg.set_dialable("lab0", {47599: True, 47600: True}, "10.0.0.5", first=False)
+    assert reg.dialable_of("lab0") is True
+    assert carries(reg.ports(), "lab1", "lab0", 47600)
+
+    # The next round starts over: the cable was pulled, and only Wi-Fi asks.
+    reg.set_dialable("lab0", {47599: False, 47600: False}, "10.0.1.5")
+    assert reg.dialable_of("lab0") is False
+    assert not carries(reg.ports(), "lab1", "lab0", 47600)

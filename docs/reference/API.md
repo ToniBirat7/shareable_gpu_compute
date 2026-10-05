@@ -119,7 +119,7 @@ A machine that then registers is taken off it. The Fleet page draws the list abo
 
 ### Dialled back: can anybody reach this machine? (Sprint O)
 
-    POST /api/v1/workers/<me>/reachable   {"ports": [47599, 47600]}
+    POST /api/v1/workers/<me>/reachable   {"ports": [47599, 47600], "first": true}
       -> {"address": "<where the request came from>", "ports": {"47599": true, "47600": false}}
     GET  /api/v1/workers                  workers[i].dialable   true | false | null (it has not asked)
 
@@ -131,6 +131,10 @@ The coordinator opens a TCP connection to each (2 s) and says what answered.
 - **A closed port is the machine's problem `port-closed`**, in the catalogue's words with the command for the firewall it runs (`ufw`, `firewalld`, or the range in plain words); an open answer clears it.
 - **A machine the coordinator cannot dial is planned as the dialling end** of every link: closed to the coordinator is taken as closed to each peer, on every port a boundary could use, until that peer measures the port itself (`POST /workers/port`).
   An open answer constrains nothing: the coordinator getting through says nothing of a peer's path.
+- **A machine with two addresses asks from each**, binding the request to one address at a time, and `"first": false` on all but the first keeps what the round has learned so far; a request without the field starts a round, which is what an older agent sends.
+  A port counts as open if any address answered on it, since a peer is handed every address and tries them in turn.
+  Closed at one address and open at another is the machine's problem `port-closed-on`, which names both.
+  Only addresses with a route to the coordinator can be asked from: a cable the coordinator is not on is measured by the two machines on it.
 - **An older coordinator answers 404** and the agent learns nothing and says nothing.
 
 ## One version per pool (Sprint P)

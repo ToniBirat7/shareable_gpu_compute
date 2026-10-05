@@ -729,6 +729,9 @@ class ReachBody(BaseModel):
     """The ports a machine is listening on and wants dialled back."""
 
     ports: list[int] = Field(min_length=1, max_length=4)
+    # False from a machine asking again from another of its addresses: what
+    # was learned about the earlier ones in this round is kept.
+    first: bool = True
 
 
 # What a machine may ask to have dialled: the probe port and the data plane's.
@@ -768,7 +771,7 @@ def dial_back(node_id: str, body: ReachBody, request: Request) -> dict[str, Any]
         )
     seen = {p: _dials(host, p) for p in dict.fromkeys(body.ports)}
     try:
-        _registry.set_dialable(node, seen)
+        _registry.set_dialable(node, seen, host, body.first)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"address": host, "ports": {str(p): ok for p, ok in seen.items()}}

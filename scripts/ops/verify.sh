@@ -68,6 +68,8 @@ stage "upgrade"         ./tests/integration/test_upgrade.sh
 # A coordinator from the binary alone, in an empty home (D36). Uses the debug
 # build the cargo stage just made, and skips itself without one.
 stage "coordinator"     ./tests/integration/test_coordinator.sh
+# What the desktop package's scripts do to a firewall, against stand-ins.
+stage "firewall pkg"    ./tests/integration/test_firewall_pkg.sh
 
 # Pure text in, ratios out - no node, no browser, and fast enough that it runs
 # under --fast too. A token edited in the dark block and forgotten in the light

@@ -542,6 +542,19 @@ fn resolve(host: &str) -> Option<IpAddr> {
 /// the point. Asking the hostname resolver instead returns whatever /etc/hosts
 /// says, which on a laptop is usually 127.0.0.1.
 pub fn local_address_towards(orchestrator: &str) -> String {
+    let Some(ip) = pool_ip(orchestrator) else { return String::new() };
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect((ip, 9)).is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// The address the orchestrator's URL names.
+pub fn pool_ip(orchestrator: &str) -> Option<IpAddr> {
     let target = orchestrator
         .trim_start_matches("http://")
         .trim_start_matches("https://")
@@ -551,15 +564,7 @@ pub fn local_address_towards(orchestrator: &str) -> String {
         .split(':')
         .next()
         .unwrap_or("");
-    let Some(ip) = resolve(target) else { return String::new() };
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect((ip, 9)).is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                return addr.ip().to_string();
-            }
-        }
-    }
-    String::new()
+    resolve(target)
 }
 
 /// One spot-check the orchestrator wants run (#33).
@@ -1103,10 +1108,28 @@ impl Client {
     /// Ask the orchestrator to dial this machine back on ports it is
     /// listening on, and say which answered (Sprint O). `None` from an
     /// orchestrator too old to have the route: nothing was learned.
-    pub fn reachable(&self, ports: &[u16]) -> Result<Option<Vec<(u16, bool)>>, String> {
+    ///
+    /// The orchestrator dials where the request came from and nowhere else,
+    /// so a machine with two addresses asks once from each (`from`), and
+    /// `first` marks the one that starts a round.
+    pub fn reachable(
+        &self, ports: &[u16], from: Option<IpAddr>, first: bool,
+    ) -> Result<Option<Vec<(u16, bool)>>, String> {
+        let bound;
+        let http = match from {
+            Some(ip) => {
+                bound = reqwest::blocking::Client::builder()
+                    .timeout(HTTP_TIMEOUT)
+                    .local_address(ip)
+                    .build()
+                    .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
+                &bound
+            }
+            None => &self.http,
+        };
         let resp = self
-            .authed(self.http.post(self.url(&format!("/workers/{}/reachable", self.node_id))))
-            .json(&serde_json::json!({ "ports": ports }))
+            .authed(http.post(self.url(&format!("/workers/{}/reachable", self.node_id))))
+            .json(&serde_json::json!({ "ports": ports, "first": first }))
             .send()
             .map_err(|e| format!("dial-back: {e}"))?;
         if matches!(resp.status().as_u16(), 404 | 405) {

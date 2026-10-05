@@ -124,7 +124,7 @@ Developing the page without the app: `DSCP_HOME=... DSCP_ORCHESTRATOR=... npm ru
 
 | | Built | What the installer does |
 |---|---|---|
-| **Linux** | yes, `.deb`; `.rpm` and AppImage configured | app and worker in `/usr/bin`, desktop entry, icons |
+| **Linux** | yes, `.deb`; `.rpm` and AppImage configured | app and worker in `/usr/bin`, desktop entry, icons, and a `ufw` profile and a `firewalld` service for ports 47599 to 47620, allowed by the package where a firewall is on (`src-tauri/linux/`) |
 | **Windows** | no | NSIS, per machine, adds an inbound firewall rule for `dscp-worker.exe` (D28: a bare cable is a Public network) in `src-tauri/windows/hooks.nsh`; start-at-login is a per-user logon entry, consistent with D20. Needs a Windows worker build first, and a graceful stop for the agent (Windows has no SIGTERM; the app currently kills it) |
 | **macOS** | no | `Info.plist` carries the Local Network usage string macOS 15 asks for before reaching a cable peer. Needs a macOS worker build; training there is MPS, v2 (D3) |
 
