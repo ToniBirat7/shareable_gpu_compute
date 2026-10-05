@@ -1,0 +1,10 @@
+{
+  "pool_id": "40bca4eaf9d2b097ff8dbaa4d61767ed",
+  "statement": {
+    "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+    "device_id": "e59e9dc22d8156d0f2dcab2ea9125ccf",
+    "device_key": "29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7",
+    "expires": 2000000000,
+    "signature": "0c20aed076c9966ec9761fbfc211a0125d9c3b580a1e32fbfcad26435751a2865734b65e6bef2453c27945e50e2bc959f27df16467da6bc9980608fc4805ee0f"
+  }
+}

@@ -70,6 +70,56 @@ class PoolError(ValueError):
     """A key file, nonce, invitation or link that is not usable."""
 
 
+# What the pool signs to say a machine may coordinate it (D37).
+COORD_PREFIX = "DSCP-COORD-V1"
+# How long that holds. A weekend without the coordinator still has an heir,
+# and a machine refused on Monday is no heir by the Monday after. Renewed at
+# every copy of the pool's state, so a machine that is in the pool never
+# holds one near its end.
+STATEMENT_TTL_S = 7 * 86400.0
+
+
+def statement_message(pool_id: str, device_id: str, device_key: str, expires: int) -> bytes:
+    """The bytes under a statement. Every field is fixed in form (hex, hex,
+    hex, a whole number), so nothing a machine names can be read as another."""
+    return f"{COORD_PREFIX}:{pool_id}:{device_id}:{device_key}:{expires}".encode()
+
+
+def verify_statement(pool_id: str, statement: dict[str, object], at: float | None = None) -> None:
+    """Whether `statement` is this pool's word that a device may coordinate it.
+
+    Raises `PoolError` saying which part failed. The same check is in
+    `worker/src/pool.rs`, and `worker/coord.selftest.json` is the statement
+    both are held to.
+    """
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    try:
+        pool_key = bytes.fromhex(str(statement["pool_key"]))
+        device_key = bytes.fromhex(str(statement["device_key"]))
+        signature = bytes.fromhex(str(statement["signature"]))
+        device_id = str(statement["device_id"])
+        expires = statement["expires"]
+        if not isinstance(expires, int) or isinstance(expires, bool):
+            raise ValueError("expires is not a whole number")
+        if identity.device_id(pool_key) != pool_id:
+            raise PoolError("the statement is another pool's")
+        if identity.device_id(device_key) != device_id:
+            raise PoolError("the statement names a key that is not that device's")
+        Ed25519PublicKey.from_public_bytes(pool_key).verify(
+            signature, statement_message(pool_id, device_id, device_key.hex(), expires)
+        )
+    except InvalidSignature as exc:
+        raise PoolError("the statement is not signed by the pool's key") from exc
+    except (KeyError, ValueError, identity.IdentityError) as exc:
+        if isinstance(exc, PoolError):
+            raise
+        raise PoolError(f"the statement is not one: {exc}") from exc
+    if (time.time() if at is None else at) >= expires:
+        raise PoolError("the statement has run out")
+
+
 def proof_message(nonce: str) -> bytes:
     """What the pool signs to show it holds its key."""
     return f"{PROOF_PREFIX}:{nonce}".encode()
@@ -177,6 +227,30 @@ class Pool:
     def prove(self, nonce: str) -> bytes:
         _check_nonce(nonce)
         return self._key.sign(proof_message(nonce))
+
+    def may_coordinate(
+        self, device_id: str, device_key: bytes, at: float | None = None,
+        ttl_s: float = STATEMENT_TTL_S,
+    ) -> dict[str, object]:
+        """This pool's word that a device may coordinate it, for a while (D37).
+
+        Authority moves by this and never by the pool's key: the key stays on
+        the machine that made the pool, and a machine that takes over shows
+        the statement it was given while the pool could still speak. A copied
+        key would be good for ever, in the hands of every machine that ever
+        held it; a statement runs out.
+        """
+        if identity.device_id(device_key) != device_id:
+            raise PoolError("that key is not that device's")
+        expires = int((time.time() if at is None else at) + ttl_s)
+        message = statement_message(self.pool_id, device_id, device_key.hex(), expires)
+        return {
+            "pool_key": self.public_key.hex(),
+            "device_id": device_id,
+            "device_key": device_key.hex(),
+            "expires": expires,
+            "signature": self._key.sign(message).hex(),
+        }
 
     # ───────────────────────── invitations ─────────────────────────
 

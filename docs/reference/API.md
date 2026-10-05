@@ -229,10 +229,24 @@ A copy of the database alone knows every job and can resume none, so a standby h
 - **The same rows are in every copy of the database** (`roster`), written when the copy is made, for the machine that takes over.
 - **An agent keeps it** as `data/replica/roster.json` whenever its copy changes, and `dscp status` says where the machine stands: "If the coordinator went, this machine would be first of 3 to stand in", or that it could not and what it needs.
 
+### By whose word a machine may coordinate
+
+A row of the roster is what a machine and the coordinator say about it. One field is not a claim: `may_coordinate`, the pool's signature.
+
+    "may_coordinate": {"pool_key", "device_id", "device_key", "expires", "signature"}
+    signed: DSCP-COORD-V1:<pool id>:<device id>:<device key>:<expires>      Ed25519, the pool's key
+
+- **Authority moves by this and never by the pool's key.** The key stays on the machine that made the pool. A machine that takes over shows the statement it was given while the pool could still speak.
+- **Given only to a machine that could coordinate** (above), at every roster, good for seven days: a weekend without the coordinator still has an heir, and a machine refused on Monday is no heir by the Monday after.
+- **Checked against the pool id a machine has held since it joined**: the pool's key hashes to that id, the device's key hashes to the device id, the signature is over both and the date, and the date has not passed (`pool.verify_statement` in Python, `pool::verify_statement` in the worker, one statement in `worker/coord.selftest.json` for both).
+- **`dscp status` says whether a machine holds one**: "The pool has said it may, for 6 more day(s)", or that it holds no word and would not be followed.
+
+A statement is not yet asked for by anything: a successor's sealed port and the ballots are U5.
+
 Whether a voter can reach a candidate is not in the order. That is what makes it a vote: each machine takes the first in the order that it can dial (U5).
 
 What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.
-Nothing acts on any of this yet: by whose word a machine takes over, and the vote, are steps U4 to U6.
+Nothing acts on any of this yet: the vote and following its winner are steps U5 and U6.
 
 ## One version per pool (Sprint P)
 

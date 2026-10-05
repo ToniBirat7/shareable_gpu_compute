@@ -39,6 +39,21 @@ pub struct Entry {
     pub replica: (u64, u64),
     #[serde(default)]
     pub boot_at: u64,
+    /// The pool's word that this machine may coordinate it. A row without
+    /// one is a machine that says it could; the word is the pool's to give.
+    #[serde(default)]
+    pub may_coordinate: Option<crate::pool::Statement>,
+}
+
+/// Where a machine stands among those that could coordinate.
+#[derive(Debug, PartialEq)]
+pub struct Place {
+    /// Counted from 1. `None` when it could not coordinate at all.
+    pub place: Option<usize>,
+    pub of: usize,
+    /// Until when the pool's word that it may is good, when it has one that
+    /// verifies against the pool it joined.
+    pub word_until: Option<u64>,
 }
 
 fn contributor() -> u8 {
@@ -73,10 +88,9 @@ pub fn rank(roster: &[Entry]) -> Vec<String> {
 }
 
 /// Where `node_id` stands among the machines that could coordinate, from
-/// the roster this machine keeps: `(place, of)`, with place counted from 1,
-/// or `None` for the place when it could not. `None` altogether when no
-/// roster is held yet.
-pub fn place(roster_file: &std::path::Path, node_id: &str) -> Option<(Option<usize>, usize)> {
+/// the roster this machine keeps. `None` when no roster is held yet, or this
+/// machine is not in it.
+pub fn place(roster_file: &std::path::Path, node_id: &str, pool_id: &str, now: u64) -> Option<Place> {
     #[derive(Deserialize)]
     struct Held {
         roster: Vec<Entry>,
@@ -84,7 +98,16 @@ pub fn place(roster_file: &std::path::Path, node_id: &str) -> Option<(Option<usi
     let held: Held = serde_json::from_slice(&std::fs::read(roster_file).ok()?).ok()?;
     let order = rank(&held.roster);
     let mine = held.roster.iter().find(|e| e.node_id == node_id)?;
-    Some((order.iter().position(|id| *id == mine.id).map(|i| i + 1), order.len()))
+    let word_until = mine
+        .may_coordinate
+        .as_ref()
+        .filter(|s| s.device_id == mine.id && crate::pool::verify_statement(pool_id, s, now).is_ok())
+        .map(|s| s.expires);
+    Some(Place {
+        place: order.iter().position(|id| *id == mine.id).map(|i| i + 1),
+        of: order.len(),
+        word_until,
+    })
 }
 
 #[cfg(test)]
@@ -109,16 +132,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dscp-roster-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("roster.json");
+        let made: serde_json::Value = serde_json::from_str(include_str!("../coord.selftest.json")).unwrap();
+        let (pool, word) = (made["pool_id"].as_str().unwrap(), &made["statement"]);
+        let until = word["expires"].as_u64().unwrap();
+        let place = |file: &std::path::Path, node: &str| super::place(file, node, pool, until - 1);
         assert_eq!(place(&file, "lab"), None);
-        std::fs::write(&file, r#"{"roster": [
-            {"id": "d1", "node_id": "laptop", "tier": 2, "dialable": true, "free_gb": 50, "replica": [1, 3]},
-            {"id": "d2", "node_id": "lab", "tier": 1, "wired": true, "dialable": true, "free_gb": 50, "replica": [1, 3]},
+        // `lab` holds the pool's word. `laptop` holds the same word, which
+        // is about another machine and so is not a word about it.
+        let roster = serde_json::json!({"roster": [
+            {"id": "d1", "node_id": "laptop", "tier": 2, "dialable": true, "free_gb": 50, "replica": [1, 3],
+             "may_coordinate": word},
+            {"id": word["device_id"], "node_id": "lab", "tier": 1, "wired": true, "dialable": true,
+             "free_gb": 50, "replica": [1, 3], "may_coordinate": word},
             {"id": "d3", "node_id": "closed", "tier": 1, "dialable": false, "free_gb": 50, "replica": [1, 3]}
-        ], "order": ["never read: each machine works the order out itself"]}"#).unwrap();
-        assert_eq!(place(&file, "lab"), Some((Some(1), 2)));
-        assert_eq!(place(&file, "laptop"), Some((Some(2), 2)));
-        assert_eq!(place(&file, "closed"), Some((None, 2)));
+        ], "order": ["never read: each machine works the order out itself"]});
+        std::fs::write(&file, roster.to_string()).unwrap();
+        assert_eq!(place(&file, "lab"), Some(Place { place: Some(1), of: 2, word_until: Some(until) }));
+        assert_eq!(place(&file, "laptop"), Some(Place { place: Some(2), of: 2, word_until: None }));
+        assert_eq!(place(&file, "closed"), Some(Place { place: None, of: 2, word_until: None }));
         assert_eq!(place(&file, "not in it"), None);
+        // Run out, or read by a machine of another pool: no word.
+        assert_eq!(super::place(&file, "lab", pool, until).unwrap().word_until, None);
+        assert_eq!(super::place(&file, "lab", "another-pool", until - 1).unwrap().word_until, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

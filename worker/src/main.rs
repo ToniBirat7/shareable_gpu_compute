@@ -1971,10 +1971,21 @@ fn show_status() -> Result<(), String> {
     }
     // Where this machine stands if the pool's coordinator were gone (D37).
     let roster = home().join("data").join("replica").join("roster.json");
-    match succession::place(&roster, v["node_id"].as_str().unwrap_or_default()) {
-        Some((Some(1), of)) => println!("\nIf the coordinator went, this machine would be first of {of} to stand in."),
-        Some((Some(n), of)) => println!("\nIf the coordinator went, this machine would be number {n} of {of} to stand in."),
-        Some((None, _)) => println!(
+    let pool_id = pool::load(&home()).map(|j| j.pool_id).unwrap_or_default();
+    let node = v["node_id"].as_str().unwrap_or_default();
+    match succession::place(&roster, node, &pool_id, status::now()) {
+        Some(succession::Place { place: Some(n), of, word_until }) => {
+            let nth = if n == 1 { "first".to_string() } else { format!("number {n}") };
+            println!("\nIf the coordinator went, this machine would be {nth} of {of} to stand in.");
+            match word_until {
+                Some(until) => println!(
+                    "The pool has said it may, for {} more day(s).",
+                    until.saturating_sub(status::now()) / 86_400
+                ),
+                None => println!("It holds no word from the pool that it may, so it would not be followed."),
+            }
+        }
+        Some(succession::Place { place: None, .. }) => println!(
             "\nThis machine could not stand in for the coordinator: it needs a port the pool \
              can open, a copy of the pool's state, and 5 GB free."
         ),

@@ -159,6 +159,51 @@ pub fn verify_proof(pool_id: &str, public_key: &str, nonce: &str, signature: &st
         .map_err(|_| "it could not prove it holds the pool's key".to_string())
 }
 
+/// The pool's word that a device may coordinate it, for a while (D37).
+///
+/// Authority moves by this and never by the pool's key. A machine that takes
+/// over shows the one it was given while the pool could still speak, and
+/// every other machine checks it against the pool id it has held since it
+/// joined. Made by `Pool.may_coordinate` in `daemon/models/pool.py`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Statement {
+    pub pool_key: String,
+    pub device_id: String,
+    pub device_key: String,
+    pub expires: u64,
+    pub signature: String,
+}
+
+const COORD_PREFIX: &str = "DSCP-COORD-V1";
+
+/// Is `s` the word of the pool `pool_id`, about the device it names, and
+/// still good at `now`? Says which part is not.
+pub fn verify_statement(pool_id: &str, s: &Statement, now: u64) -> Result<(), String> {
+    let bytes = |hex: &str, what: &str| -> Result<[u8; 32], String> {
+        hex::decode(hex).ok().and_then(|b| b.try_into().ok()).ok_or(format!("{what} is not 32 bytes of hex"))
+    };
+    let pool_key = bytes(&s.pool_key, "the pool's key")?;
+    if identity::device_id(&pool_key) != pool_id {
+        return Err("the statement is another pool's".into());
+    }
+    if identity::device_id(&bytes(&s.device_key, "the device's key")?) != s.device_id {
+        return Err("the statement names a key that is not that device's".into());
+    }
+    let sig: [u8; 64] = hex::decode(&s.signature)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or("the statement's signature is not 64 bytes of hex")?;
+    let said = format!("{COORD_PREFIX}:{pool_id}:{}:{}:{}", s.device_id, s.device_key, s.expires);
+    VerifyingKey::from_bytes(&pool_key)
+        .map_err(|_| "the pool's key is not a valid key")?
+        .verify_strict(said.as_bytes(), &Signature::from_bytes(&sig))
+        .map_err(|_| "the statement is not signed by the pool's key".to_string())?;
+    if now >= s.expires {
+        return Err("the statement has run out".into());
+    }
+    Ok(())
+}
+
 fn http() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(DIAL_TIMEOUT)
@@ -466,6 +511,47 @@ mod tests {
     const NONCE: &str = "00112233445566778899aabbccddeeff";
     const SIGNATURE: &str = "56a0b4f7e07ee06a0b70ea0c4e5262ac946b6b154725319e4e3764657eb87688310b292187f856445af87f6c5591ef392fac43568dafb900abbd4f25b6fdd708";
     const LINK: &str = "http://192.168.10.5:47615/join#dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,a=192.168.10.5+2001:db8::7,t=inv1.4600.2.89913c18bfeaf56c128a88fe09a294b8";
+
+    #[derive(Deserialize)]
+    struct Made {
+        pool_id: String,
+        statement: Statement,
+    }
+
+    fn made() -> Made {
+        serde_json::from_str(include_str!("../coord.selftest.json")).unwrap()
+    }
+
+    #[test]
+    fn the_pools_word_that_a_machine_may_coordinate_verifies_here() {
+        let Made { pool_id, statement } = made();
+        assert_eq!(pool_id, POOL_ID);
+        verify_statement(&pool_id, &statement, statement.expires - 1).unwrap();
+    }
+
+    #[test]
+    fn a_statement_changed_run_out_or_another_pools_is_no_word_at_all() {
+        let Made { pool_id, statement: good } = made();
+        let at = good.expires - 1;
+        let fails = |s: Statement, pool: &str, now: u64| verify_statement(pool, &s, now).unwrap_err();
+        assert!(fails(good.clone(), &pool_id, good.expires).contains("run out"));
+        // Good for a week longer, by whoever wanted it to be.
+        assert!(fails(Statement { expires: good.expires + 604_800, ..good.clone() }, &pool_id, at)
+            .contains("not signed by the pool"));
+        // Somebody else's key under this device's name, and their own name with it.
+        let stranger = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+        assert!(fails(Statement { device_key: stranger.into(), ..good.clone() }, &pool_id, at)
+            .contains("not that device's"));
+        let theirs = identity::device_id(&hex::decode(stranger).unwrap().try_into().unwrap());
+        assert!(fails(
+            Statement { device_key: stranger.into(), device_id: theirs, ..good.clone() }, &pool_id, at,
+        ).contains("not signed by the pool"));
+        // A statement a stranger signed with its own key, as that pool.
+        assert!(fails(Statement { pool_key: stranger.into(), ..good.clone() }, &pool_id, at)
+            .contains("another pool's"));
+        assert!(fails(good.clone(), "00000000000000000000000000000000", at).contains("another pool's"));
+        assert!(fails(Statement { signature: "00".into(), ..good }, &pool_id, at).contains("64 bytes"));
+    }
 
     #[test]
     fn the_coordinators_proof_verifies_here() {

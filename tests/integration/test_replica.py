@@ -260,8 +260,11 @@ def test_a_row_whose_file_is_in_neither_place_is_left_to_say_so(tmp_path):
 async def a_machine(client, store, name: str, tier: int, wired: bool, battery: bool, free_gb: float):
     """Registered, with a key, and having said what ranks it."""
     from daemon.api import orchestrator
+    from daemon.models import identity
 
-    store.upsert_device(f"dev-{name}", name.encode().ljust(32, b"."), node_id=name, tier=tier, at=time.time())
+    # A real key, and the id it hashes to: the pool signs for nothing else.
+    key = name.encode().ljust(32, b".")
+    store.upsert_device(identity.device_id(key), key, node_id=name, tier=tier, at=time.time())
     reg = await client.post("/api/v1/workers/register", json={
         "node_id": name, "tier": tier, "vram_free_gb": 8, "vram_total_gb": 8, "tflops": 0,
         "host": f"10.0.0.{len(name)}",
@@ -299,9 +302,19 @@ async def test_the_roster_is_who_is_here_with_a_key_and_ranks_as_the_rule_says(c
         await client.get("/api/v1/replica", params={"node_id": name})
         await client.get("/api/v1/replica", params={"node_id": name, "have": "1.1"})
     said = (await client.get("/api/v1/replica/roster", params={"node_id": "lab-pc"})).json()
-    assert said["order"] == ["dev-lab-pc", "dev-laptop"]
-    assert said["unable"] == ["dev-full-pc"]
-    lab = next(e for e in said["roster"] if e["id"] == "dev-lab-pc")
+    from daemon.models import identity
+    from daemon.models.pool import verify_statement
+
+    dev = {n: identity.device_id(n.encode().ljust(32, b".")) for n in ("lab-pc", "laptop", "full-pc")}
+    assert said["order"] == [dev["lab-pc"], dev["laptop"]]
+    assert said["unable"] == [dev["full-pc"]]
+    lab = next(e for e in said["roster"] if e["node_id"] == "lab-pc")
+    # A machine that could stand in holds the pool's word that it may; one
+    # that could not holds none.
+    verify_statement(orchestrator.get_pool().pool_id, lab["may_coordinate"])
+    assert lab["may_coordinate"]["device_id"] == dev["lab-pc"]
+    assert "may_coordinate" not in next(e for e in said["roster"] if e["node_id"] == "full-pc")
+    assert all("may_coordinate" not in e for e in first["roster"])
     assert (lab["tier"], lab["wired"], lab["battery"], lab["dialable"], lab["free_gb"], lab["replica"],
             lab["boot_at"]) == (1, True, False, True, 300.0, [1, 1], 1000)
     assert lab["public_key"] == b"lab-pc".ljust(32, b".").hex() and lab["addrs"] == ["10.0.0.6"]

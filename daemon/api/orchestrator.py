@@ -2799,6 +2799,14 @@ def _roster() -> list[dict[str, Any]]:
             "host": report.host,
             "addrs": [e.addr for e in report.endpoints],
         })
+    for entry in out:
+        # The pool's word that it may, given while the pool can still speak,
+        # and only to a machine that could. Anything else in a row is a claim;
+        # this is the part a machine cannot make for itself.
+        if succession.able(entry):
+            entry["may_coordinate"] = get_pool().may_coordinate(
+                entry["id"], bytes.fromhex(entry["public_key"]),
+            )
     return sorted(out, key=lambda e: e["id"])
 
 
