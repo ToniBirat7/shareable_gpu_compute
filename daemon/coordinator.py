@@ -25,9 +25,12 @@ discover that by accident.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import os
 import socket
-from collections.abc import AsyncIterator
+import tempfile
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -131,6 +134,69 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
 # test there, so raising it here cannot silently break the pairing.
 KEEPALIVE_S = 5
 
+class _Second(uvicorn.Server):
+    """A second listener for the same app. The first one owns the signals."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+def _listener(host: str, port: int) -> socket.socket:
+    """Every address, both families, on one socket, when asked for every address.
+
+    uvicorn binds `::` through asyncio, which sets IPV6_V6ONLY and so refuses
+    every IPv4 client; binding `0.0.0.0` refuses the IPv6 link-local address a
+    worker on a bare cable reaches this machine by. Wire + Wi-Fi needs both at
+    once, so the socket is made here and handed over.
+    """
+    if host in ("::", "0.0.0.0", "") and socket.has_dualstack_ipv6():
+        return socket.create_server(("", port), family=socket.AF_INET6, dualstack_ipv6=True)
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    return socket.create_server((host, port), family=family)
+
+
+def sealed(app: FastAPI, pool: Pool, host: str, port: int) -> tuple[uvicorn.Server, socket.socket] | None:
+    """The same app over TLS on the pool's own key (4.15), or why not.
+
+    Beside the plain port and not instead of it: a browser cannot check a
+    certificate against a pool's id, so the page stays where it is, and a
+    machine from before this still finds the pool where it left it. A port
+    that cannot be had is said and is not a reason for the pool to be down.
+    """
+    try:
+        sock = _listener(host, port)
+    except OSError as exc:
+        print(f"  sealed: no, port {port} cannot be had ({exc.strerror})", flush=True)
+        return None
+    cert, key = pool.certificate()
+    with tempfile.TemporaryDirectory() as tmp:
+        # Read once by `load()` below, and gone before a request is served.
+        os.chmod(tmp, 0o700)
+        (Path(tmp) / "cert.pem").write_bytes(cert)
+        fd = os.open(Path(tmp) / "key.pem", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(key)
+        config = uvicorn.Config(
+            app, log_level="info", timeout_keep_alive=KEEPALIVE_S, lifespan="off",
+            ssl_certfile=str(Path(tmp) / "cert.pem"), ssl_keyfile=str(Path(tmp) / "key.pem"),
+        )
+        config.load()
+    pool.sealed_port = port
+    return _Second(config), sock
+
+
+async def _serve(first: uvicorn.Server, sock: socket.socket,
+                 second: tuple[uvicorn.Server, socket.socket] | None) -> None:
+    other = asyncio.create_task(second[0].serve(sockets=[second[1]])) if second else None
+    try:
+        await first.serve(sockets=[sock])
+    finally:
+        if second and other:
+            second[0].should_exit = True
+            await other
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--host", default="127.0.0.1")
@@ -146,6 +212,8 @@ def main() -> int:
                    help="the dashboard's static export, served at / (default: $DSCP_WEB_DIR)")
     p.add_argument("--pool-key", default=None,
                    help="this pool's signing key, made on first start (default: beside --db)")
+    p.add_argument("--tls-port", type=int, default=0,
+                   help="also answer here over TLS on the pool's own key; 0 for not")
     p.add_argument("--pool-name", default=os.environ.get("DSCP_POOL_NAME") or socket.gethostname(),
                    help="what a joining machine is shown (default: this machine's name)")
     args = p.parse_args()
@@ -158,21 +226,14 @@ def main() -> int:
     app = create_app(args.db, args.web, pool)
     if any(getattr(r, "name", "") == "web" for r in app.routes):
         print(f"  web page: http://{args.host}:{args.port}/", flush=True)
-    if args.host in ("::", "0.0.0.0", "") and socket.has_dualstack_ipv6():
-        # Every address, both families, on one socket. uvicorn binds `::`
-        # through asyncio, which sets IPV6_V6ONLY and so refuses every IPv4
-        # client; binding `0.0.0.0` refuses the IPv6 link-local address a
-        # worker on a bare cable reaches this machine by. Wire + Wi-Fi needs
-        # both at once, so the socket is made here and handed over.
-        sock = socket.create_server(("", args.port), family=socket.AF_INET6,
-                                    dualstack_ipv6=True)
+    sock = _listener(args.host, args.port)
+    if args.host in ("::", "0.0.0.0", "") and sock.family == socket.AF_INET6:
         print("  listening on every address, IPv4 and IPv6", flush=True)
-        uvicorn.run(app, fd=sock.fileno(), log_level="info", timeout_keep_alive=KEEPALIVE_S)
-        return 0
-    uvicorn.run(
-        app, host=args.host, port=args.port, log_level="info",
-        timeout_keep_alive=KEEPALIVE_S,
-    )
+    second = sealed(app, pool, args.host, args.tls_port) if args.tls_port else None
+    if second:
+        print(f"  sealed: port {args.tls_port}, TLS on this pool's key", flush=True)
+    first = uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_keep_alive=KEEPALIVE_S))
+    asyncio.run(_serve(first, sock, second))
     return 0
 
 

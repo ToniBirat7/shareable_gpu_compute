@@ -743,10 +743,15 @@ None of it is a condition of the dry run or the pilot.
   - [x] The owner's say on the Fleet page (2026-10-02): *Make anchor* or *Make contributor* on each machine that has a key, with the sentence that says what an anchor is between the button and the change.
   - [ ] Second part: the `dscp://` scheme, the QR code, the `_dscp._tcp` record, the cable and mDNS rungs with their confirmation, the role proposal, and a second, wiped machine.
 - [ ] **N. Provisioning by itself**: no system Python, on first need with progress, `datasets` in the runtime, wheels through the mirror; one folder tree under a root a person chooses, `dscp storage`, and a dataset chosen on the page and served as leased spans (4.13).
-- [ ] **O. Problems and repair**: one catalogue of problems with the same sentence in the terminal, the app and the web; a reachability self-test; firewall profiles; `doctor --fix`.
+- [x] **O. Problems and repair** (built 2026-10-05; in 0.11.1 but for the last three, which are on `master`): one catalogue of problems with the same sentence in the terminal, the app and the web; a reachability self-test, from every address; firewall profiles in the `.deb` and `.rpm`; `doctor --fix`; a job that cannot be placed says why; a machine turned away is shown to the owner.
+  Not run on two real machines, nor installed under a live `ufw` or `firewalld`.
 - [ ] **P. One version, live pages**: workers align to the pool's version; pages and app on `GET /events`; resumption stated as a fact.
-- [ ] **Q. Inference**: an OpenAI-compatible endpoint, warm placements, the pool's own adapters, a chat page; many people at once from one placement, a key per person, a fair queue (4.9).
+- [x] **Q. Inference** (built 2026-10-04, on one card; not on two machines or above 360M): an OpenAI-compatible endpoint, warm placements, the pool's own adapters, a chat page; many people at once from one placement, a key per person, a fair queue (4.9).
 - [ ] **T. Sealed**: TLS pinned to the pool's key, an encrypted data plane, every route's credential asserted, dependency audits and fuzzing in `verify.sh`, refusing a device for good, quotas (4.15).
+  - [x] On `master` since 2026-10-05, not released: the route-ownership test (73 routes), `audit.sh` as a stage of `verify.sh`, seeded fuzzing of the parsers, `dscp coordinator refuse` and `admit`, a ceiling of requests per machine, and the control plane over TLS on the pool's own key for the worker (`SECURITY.md`, `reference/API.md`).
+  - [ ] The data plane sealed per connection, after a measurement of what it costs against gigabit.
+  - [ ] The page saying whether it is sealed, an owner's certificate for it, and the desktop app's reads over the sealed port.
+  - [ ] A coverage-guided fuzzer, and the dashboard off Next 14 (its remaining advisories need a new major).
 - [ ] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12).
 - [ ] **R. Windows and macOS** (O13).
 - [ ] **S. Public**: a container image for lab servers (4.14); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check, the quickstart, the repository made public.

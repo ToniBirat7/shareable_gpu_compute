@@ -99,6 +99,9 @@ class Pool:
         # The one address the coordinator was bound to, when it was bound to
         # one. Empty when it listens on every address.
         self.host = "" if host in ("0.0.0.0", "::") else host
+        # The port this pool answers on over TLS with `certificate()`, once
+        # the coordinator has one listening. 0 when it does not.
+        self.sealed_port = 0
         # Derived, so the bytes that sign are never the bytes that MAC.
         self._invite_key = sha256(b"dscp-invite-key:" + private_key).digest()
         # Short codes for live invitations. In memory: a code lives as long as
@@ -120,6 +123,40 @@ class Pool:
             fh.flush()
             os.fsync(fh.fileno())
         return cls(seed, name, port, host)
+
+    def certificate(self) -> tuple[bytes, bytes]:
+        """A certificate for this pool's own key, and the key, both PEM (4.15).
+
+        Signed by nobody but itself, because nothing has to vouch for it: a
+        machine that joined holds the pool's id, which is the hash of this
+        key, and checks the certificate against that. No authority, no name
+        to match, no date that matters - so it is made at every start and
+        the dates are only what the format insists on.
+        """
+        import datetime
+
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.x509.oid import NameOID
+
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"dscp-pool-{self.pool_id}")])
+        made = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name).issuer_name(name)
+            .public_key(self._key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(made)
+            .not_valid_after(made + datetime.timedelta(days=3650))
+            .sign(self._key, None)
+        )
+        return (
+            cert.public_bytes(serialization.Encoding.PEM),
+            self._key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ),
+        )
 
     @classmethod
     def ephemeral(cls, name: str = "", port: int = 0, host: str = "") -> Pool:
@@ -202,6 +239,9 @@ class Pool:
     def link(self, token: str, addrs: list[str], port: int | None = None) -> str:
         """`http://<first address>:<port>/join#dscp1,p=...,o=...,a=...,t=...`.
 
+        And `s=<port>` when the pool answers over TLS: a machine that reads it
+        there never says a word to this pool in the clear.
+
         Opened in a browser it is the coordinator's own join page; given to
         `dscp join` it is everything a machine needs. Every address is in it,
         because the one this machine thinks is its own is not always the one a
@@ -215,6 +255,7 @@ class Pool:
         return (
             f"http://{host}:{port}/join#{LINK_PREFIX},p={self.pool_id},o={port},"
             f"a={'+'.join(addrs)},t={token}"
+            + (f",s={self.sealed_port}" if self.sealed_port else "")
         )
 
 

@@ -34,6 +34,7 @@ mod embedded;
 mod guard;
 mod identity;
 mod peer;
+mod pin;
 mod pool;
 mod problems;
 mod release;
@@ -1528,7 +1529,7 @@ fn agent() -> Result<(), String> {
     storage::ensure(&home())?;
     let base = match (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
         (Ok(base), _) => base,
-        (Err(_), Some(j)) => pool::reachable(j)?,
+        (Err(_), Some(j)) => pool::reachable(&home(), j)?,
         (Err(_), None) => {
             return Err("this machine has not joined a pool. Ask whoever runs one for a join \
                         link, then: dscp join <link>"

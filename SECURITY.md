@@ -55,12 +55,20 @@ The sections below say what is checked and what is taken on trust.
   Each must answer with a value or with its own refusal, and never read more than its bound.
   The inputs are seeded mutations of valid ones, not a coverage-guided fuzzer's: it found two ways a peer's frame could end a stage with a traceback, and it does not show there is no third.
 
+- **What a machine says to its pool.**
+  A coordinator started from the binary answers on a second port over TLS, with a certificate that is the pool's own key signed by itself.
+  A machine that joined holds the pool's id, which is the hash of that key, and accepts that key and no other: no authority, no name to match, nothing to click through (`worker/src/pin.rs`).
+  A join link names the port, so the invitation in it, the machine's token and everything it then fetches or reports go sealed; a machine that joined before moves over the first time it sees the pool say so, and does not go back to the clear.
+
 ## What is not
 
-- **No TLS.**
-  The control plane is HTTP and the data plane is authenticated at connect and then in the clear.
-  Anyone who can observe the network can read activations and weights in transit, and anyone who can rewrite it can relay the pool's proof of its key.
-  The pool's proof stops a stale address, a second coordinator and a typo; it does not stop an attacker in the path.
+- **The data plane is not encrypted.**
+  Stages authenticate each other at connect and then talk in the clear.
+  Anyone who can observe the network between two machines can read activations and weights in transit.
+- **The web page and the app's reads are not sealed.**
+  A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.
+  Use the page from the coordinator's own machine, or put a campus certificate in front of it, when the network is not one you trust.
+  A join code typed with `--at` is exchanged for its link in the clear as well; a link is not.
 - **Reading is open.**
   Anyone who can reach the coordinator can read which machines are in the pool, the jobs and their progress, what a generating job produced, and the credit ledger, with no credential.
   The web page reads these before anybody signs in. Only changing something, fetching weights or data, and talking to a served model need one.

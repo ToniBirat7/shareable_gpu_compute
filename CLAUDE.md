@@ -76,6 +76,8 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   (`worker/release-key.selftest.sig`). Only `./scripts/ops/release.sh keygen` writes them, and it
   writes all four together. Editing one by hand makes every install and every `upgrade` reject
   every release; `cargo test` and `tests/integration/test_install.sh` are what catch it.
+- **`worker/pin.selftest.{hex,id}` are a certificate `Pool(bytes(range(32))).certificate()` made**, and its pool id.
+  `tests/integration/test_sealed.py` holds them to `daemon/models/pool.py`; regenerate both together or the worker's pin test checks a stale file.
 - **A new directory under `$DSCP_HOME/runtime/` starting with `.` is invisible to the worker.**
   That is deliberate - `provision` stages at `.staging-<pid>` and `.staging-` sorts before `py312` -
   so a runtime placed by hand must not be dot-prefixed.

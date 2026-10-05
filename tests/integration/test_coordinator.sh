@@ -288,6 +288,8 @@ has_worker() { api /workers | field '[(w["node_id"], w["tier"]) for w in d["work
 inv=$(clean "$BIN" coordinator invite 2>&1)
 jlink=$(printf '%s\n' "$inv" | sed -n 's/^  dscp join \(http[^ ]*\)$/\1/p')
 invitation=${jlink##*,t=}
+invitation=${invitation%%,*}
+SEALED=$((PORT + 1))
 case "$jlink" in
   "http://127.0.0.1:$PORT/join#dscp1,"*"a=127.0.0.1,"*)
     ok "\`coordinator invite\` prints a link to the one address this coordinator answers on" ;;
@@ -310,6 +312,19 @@ if out=$(joiner home2 "$BIN" join $jlink --name lab-pc 2>&1) && [ -f "$WORK/home
   ok "\`dscp join <link>\` in an empty home: no address typed"
 else
   bad "the second machine could not join" "$out"
+fi
+# Sealed (4.15). The link names the port the pool answers on over TLS with
+# its own key, and a machine that reads it there says nothing in the clear:
+# not its invitation, and later not its token.
+case "$jlink" in *",s=$SEALED") seals=1 ;; *) seals=0 ;; esac
+kept=$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("sealed", [])))' "$WORK/home2/pool.json" 2>/dev/null)
+if [ "$seals" = 1 ] && printf '%s' "$out" | grep -q "https://127.0.0.1:$SEALED: it is the pool in the link" \
+    && [ "$kept" = "https://127.0.0.1:$SEALED" ] && ! printf '%s' "$out" | grep -q "http://"; then
+  ok "it joined over TLS checked against the pool's own key, and keeps to that"
+else
+  bad "the join was not sealed" "link: $jlink
+kept: $kept
+$out"
 fi
 if grep -rqs -e "$invitation" -e "$token" "$WORK/home2"; then
   bad "the joined machine kept something secret" "$(grep -rls -e "$invitation" -e "$token" "$WORK/home2")"
@@ -356,6 +371,31 @@ elif printf '%s' "$out" | grep -q "different pool"; then
   ok "a link that names another pool is refused: the coordinator has to prove its key"
 else
   bad "a link naming another pool failed for some other reason" "$out"
+fi
+
+# A machine that joined before its pool was sealed holds plain addresses only.
+# The first time its agent finds the pool saying it answers sealed, it moves,
+# writes that down, and registers over TLS.
+if out=$(joiner home5 "$BIN" join "${jlink%,s=*}" --name early-pc 2>&1) \
+    && ! grep -qs sealed "$WORK/home5/pool.json"; then
+  ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+      -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home5" \
+      "$BIN" agent ) > "$WORK/agent5.log" 2>&1 &
+  EARLY=$!
+  moved=0
+  for _ in $(seq 1 30); do
+    has_worker "('early-pc', 2)" && grep -qs "\"https://127.0.0.1:$SEALED\"" "$WORK/home5/pool.json" \
+      && { moved=1; break; }
+    sleep 1
+  done
+  kill -TERM "$EARLY" 2>/dev/null; wait "$EARLY" 2>/dev/null
+  if [ "$moved" = 1 ]; then
+    ok "a machine that joined in the clear moves to the sealed port by itself, and stays"
+  else
+    bad "a plainly joined machine did not move to the sealed port" "$(cat "$WORK/home5/pool.json"; tail -8 "$WORK/agent5.log")"
+  fi
+else
+  bad "a link with no sealed port could not be joined in the clear" "$out"
 fi
 
 # The anchor's invitation, by its code, on a machine with the same name.

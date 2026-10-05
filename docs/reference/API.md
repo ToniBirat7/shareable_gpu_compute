@@ -162,6 +162,23 @@ The coordinator opens a TCP connection to each (2 s) and says what answered.
   Only addresses with a route to the coordinator can be asked from: a cable the coordinator is not on is measured by the two machines on it.
 - **An older coordinator answers 404** and the agent learns nothing and says nothing.
 
+## Sealed: the same API over TLS on the pool's key (Sprint T)
+
+    GET /api/v1/pool                  {"pool_id", "public_key", ..., "sealed_port": 47616}   0 when there is none
+    join link                         ...,t=<invitation>,s=47616
+    python -m daemon.coordinator --tls-port N       `dscp coordinator` passes its port plus one
+
+The coordinator answers on a second port over TLS.
+Its certificate is the pool's Ed25519 key signed by itself, made at each start; nothing has to vouch for it, because a machine that joined holds the pool's id and the id is the hash of that key.
+
+- **The worker checks the key and nothing else** (`worker/src/pin.rs`): a certificate for any other key is refused whatever it says, and the handshake's signature is checked as any TLS client checks it.
+- **A link with `s=` is followed there only.** The invitation is never said in the clear to a pool that can hear it sealed.
+- **`pool.json` gains `sealed`**, the same addresses as `bases` over TLS. Once it is there the agent uses nothing else: a pool that stops answering sealed is not answered in the clear.
+- **A machine that joined before** reads `sealed_port`, proves the pool there, and writes `sealed` itself at its next start.
+- **The plain port stays**, for the page (a browser cannot pin, and does not accept an Ed25519 certificate at all), for the app's reads, and for machines from before this.
+- **A sealed port that cannot be bound** is said at start (`sealed: no`) and the pool runs plain, with no `s=` in its links.
+- The cable's bulk route (D28) uses the scheme of the base it stands in for.
+
 ## One version per pool (Sprint P)
 
     POST /api/v1/workers/register   {"node_id", ..., "version": "0.11.0"}

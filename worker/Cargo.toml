@@ -24,6 +24,9 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 # reqwest feature above does not cover. Already in the tree via reqwest, so
 # naming it here costs nothing.
 hickory-resolver = "0.25"
+# Already in the tree under reqwest. Named so that a pool's certificate can be
+# checked against the pool's own key instead of an authority (`src/pin.rs`).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Only to drive that one lookup. hickory is async and this supervisor is not, so
 # a single-threaded runtime is spun up for the resolve and dropped again.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }

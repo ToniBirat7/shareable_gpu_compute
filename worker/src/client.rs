@@ -649,8 +649,30 @@ struct OrchestratorAddrs {
     addrs: Vec<String>,
 }
 
+/// The pool whose key every request's TLS is checked against, once this
+/// machine has found its pool answering that way (`pool::reachable`). Empty
+/// on a machine that was pointed at an address by hand.
+static PINNED: RwLock<String> = RwLock::new(String::new());
+
+pub fn pin_to(pool_id: &str) {
+    if let Ok(mut slot) = PINNED.write() {
+        *slot = pool_id.to_string();
+    }
+}
+
+/// A client builder for talking to the pool: pinned to it when there is a pin.
+fn to_pool() -> Result<reqwest::blocking::ClientBuilder, String> {
+    let pool_id = PINNED.read().map(|p| p.clone()).unwrap_or_default();
+    let b = reqwest::blocking::Client::builder();
+    if pool_id.is_empty() {
+        return Ok(b);
+    }
+    Ok(b.use_preconfigured_tls(crate::pin::config(&pool_id)?))
+}
+
 fn bulk_client(sa: SocketAddr, timeout: Duration) -> Option<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    to_pool()
+        .ok()?
         .timeout(timeout)
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
         .resolve(BULK_HOST, sa)
@@ -746,7 +768,7 @@ const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Client {
     pub fn new(base: &str, node_id: &str, tier: u8, data_port: u16) -> Result<Self, String> {
-        let http = reqwest::blocking::Client::builder()
+        let http = to_pool()?
             .timeout(HTTP_TIMEOUT)
             // Below the orchestrator's keep-alive, or every slow request fails.
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
@@ -942,14 +964,16 @@ impl Client {
     }
 
     fn find_bulk_route(&self) -> Option<(SocketAddr, reqwest::blocking::Client)> {
-        let rest = self.base.strip_prefix("http://")?;
+        // The cable carries what the base does, sealed or not: the same
+        // scheme and the same port, at another of the pool's addresses.
+        let (scheme, rest) = self.base.split_once("://")?;
         let authority = rest.split('/').next()?;
         let port: u16 = authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(80);
         let theirs: OrchestratorAddrs = self.http.get(self.url("/endpoints")).send().ok()?.json().ok()?;
         for sa in wired_routes(&theirs.addrs, port, &netif::locals()) {
             let Some(http) = bulk_client(sa, Duration::from_secs(3)) else { continue };
             let same = http
-                .get(format!("http://{BULK_HOST}:{port}/api/v1/endpoints"))
+                .get(format!("{scheme}://{BULK_HOST}:{port}/api/v1/endpoints"))
                 .send()
                 .ok()
                 .and_then(|r| r.json::<OrchestratorAddrs>().ok())
@@ -974,7 +998,8 @@ impl Client {
     ) -> Result<reqwest::blocking::Response, String> {
         let bulk = BULK.read().ok().and_then(|b| b.clone());
         if let Some((sa, http)) = bulk {
-            let api = format!("http://{BULK_HOST}:{}/api/v1", sa.port());
+            let scheme = self.base.split("://").next().unwrap_or("http");
+            let api = format!("{scheme}://{BULK_HOST}:{}/api/v1", sa.port());
             match self.authed(build(&http, &api)?).send() {
                 Ok(resp) => return Ok(resp),
                 Err(e) => {
@@ -1132,7 +1157,7 @@ impl Client {
         let bound;
         let http = match from {
             Some(ip) => {
-                bound = reqwest::blocking::Client::builder()
+                bound = to_pool()?
                     .timeout(HTTP_TIMEOUT)
                     .local_address(ip)
                     .build()

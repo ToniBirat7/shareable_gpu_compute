@@ -49,6 +49,12 @@ pub struct Joined {
     /// Every address the coordinator was reachable on, the one that worked
     /// first. `http://host:port`, no trailing slash.
     pub bases: Vec<String>,
+    /// The same addresses over TLS on the pool's own key (`pin.rs`), once the
+    /// pool has been seen to answer that way. From then on they are the only
+    /// ones this machine uses: a pool that stops answering sealed is not
+    /// answered in the clear, or anyone on the network could ask it to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed: Vec<String>,
     pub node_id: String,
     pub tier: u8,
 }
@@ -60,6 +66,8 @@ pub struct Link {
     pub port: u16,
     pub addrs: Vec<String>,
     pub token: String,
+    /// The port the pool answers on over TLS, when its link says it has one.
+    pub sealed: Option<u16>,
 }
 
 pub fn file(home: &Path) -> PathBuf {
@@ -99,11 +107,13 @@ pub fn parse_link(raw: &str) -> Result<Link, String> {
     let mut port = None;
     let mut addrs = Vec::new();
     let mut token = None;
+    let mut sealed = None;
     for part in raw[at + LINK_PREFIX.len()..].trim().split(',') {
         match part.split_once('=') {
             Some(("p", v)) => pool_id = Some(v.to_string()),
             Some(("o", v)) => port = v.parse::<u16>().ok().filter(|p| *p > 0),
             Some(("t", v)) => token = Some(v.to_string()),
+            Some(("s", v)) => sealed = v.parse::<u16>().ok().filter(|p| *p > 0),
             Some(("a", v)) => {
                 for a in v.split('+').filter(|a| !a.is_empty()) {
                     let ip: IpAddr = a.parse().map_err(|_| format!("{a} in that link is not an address"))?;
@@ -115,7 +125,7 @@ pub fn parse_link(raw: &str) -> Result<Link, String> {
     }
     match (pool_id, port, token) {
         (Some(pool_id), Some(port), Some(token)) if pool_id.len() == 32 && !addrs.is_empty() => {
-            Ok(Link { pool_id, port, addrs, token })
+            Ok(Link { pool_id, port, addrs, token, sealed })
         }
         _ => Err("that join link is incomplete; copy the whole of it".into()),
     }
@@ -154,6 +164,41 @@ fn http() -> Result<reqwest::blocking::Client, String> {
         .timeout(DIAL_TIMEOUT)
         .build()
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
+}
+
+/// A client whose TLS accepts pool `pool_id`'s key and no other.
+fn pinned(pool_id: &str) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(DIAL_TIMEOUT)
+        .use_preconfigured_tls(crate::pin::config(pool_id)?)
+        .build()
+        .map_err(|e| format!("cannot build an HTTP client: {e}"))
+}
+
+/// `http://host:port` as the same host over TLS on `port`.
+fn sealed_base(base: &str, port: u16) -> Option<String> {
+    let (host, _) = base.strip_prefix("http://")?.rsplit_once(':')?;
+    Some(format!("https://{host}:{port}"))
+}
+
+/// The port a pool says it answers on over TLS, if it says so.
+fn sealed_port(http: &reqwest::blocking::Client, base: &str) -> Option<u16> {
+    let v: serde_json::Value = http.get(format!("{base}/api/v1/pool")).send().ok()?.json().ok()?;
+    v["sealed_port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0)
+}
+
+/// Every address in `bases` over TLS, the one that proves itself first, or
+/// nothing if none does: a pool that says it is sealed and is not is left as
+/// it was found.
+fn seal(http: &reqwest::blocking::Client, bases: &[String], port: u16, pool_id: &str) -> Vec<String> {
+    let mut all: Vec<String> = bases.iter().filter_map(|b| sealed_base(b, port)).collect();
+    match all.iter().position(|b| prove(http, b, pool_id).is_ok()) {
+        Some(at) => {
+            all.swap(0, at);
+            all
+        }
+        None => Vec::new(),
+    }
 }
 
 /// Ask whoever is at `base` to prove it is pool `pool_id`. Its name on success.
@@ -206,12 +251,30 @@ fn root_cause(e: &dyn std::error::Error) -> String {
 
 /// The first of this pool's addresses that proves it is this pool, with the
 /// reason each earlier one was passed over.
-pub fn reachable(joined: &Joined) -> Result<String, String> {
-    let http = http()?;
+///
+/// Over TLS on the pool's key wherever the pool answers that way (4.15). A
+/// machine that joined before its pool did is moved over the first time it
+/// sees the pool say so, and does not go back.
+pub fn reachable(home: &Path, joined: &Joined) -> Result<String, String> {
+    let http = pinned(&joined.pool_id)?;
     let mut tried = Vec::new();
-    for base in &joined.bases {
+    for base in if joined.sealed.is_empty() { &joined.bases } else { &joined.sealed } {
         match prove(&http, base, &joined.pool_id) {
-            Ok(_) => return Ok(base.clone()),
+            Ok(_) if base.starts_with("https://") => {
+                crate::client::pin_to(&joined.pool_id);
+                return Ok(base.clone());
+            }
+            Ok(_) => {
+                let Some(port) = sealed_port(&http, base) else { return Ok(base.clone()) };
+                let sealed = seal(&http, &joined.bases, port, &joined.pool_id);
+                let Some(first) = sealed.first().cloned() else {
+                    println!("  the pool says it answers sealed on port {port} and does not; staying on {base}");
+                    return Ok(base.clone());
+                };
+                let _ = save(home, &Joined { sealed, ..joined.clone() });
+                crate::client::pin_to(&joined.pool_id);
+                return Ok(first);
+            }
             Err(why) => tried.push(format!("  {base}: {why}")),
         }
     }
@@ -286,11 +349,18 @@ pub fn join(args: &[String]) -> Result<(), String> {
     };
 
     println!("=== joining a pool ===");
-    let http = http()?;
+    // A link that names a sealed port is followed there and nowhere else:
+    // the invitation in it is not said in the clear to a pool that can hear
+    // it sealed.
+    let http = pinned(&link.pool_id)?;
     let mut found = None;
     let mut tried = Vec::new();
     for addr in &link.addrs {
-        let base = base_of(addr, link.port);
+        let plain = base_of(addr, link.port);
+        let base = match link.sealed {
+            Some(port) => sealed_base(&plain, port).unwrap_or(plain),
+            None => plain,
+        };
         match prove(&http, &base, &link.pool_id) {
             Ok(pool_name) => {
                 println!("  {base}: it is the pool in the link");
@@ -353,13 +423,23 @@ pub fn join(args: &[String]) -> Result<(), String> {
 
     // The address that worked first, then the rest: a laptop that moves from
     // the cable to Wi-Fi finds its coordinator on another of them.
-    let mut bases = vec![base];
+    let is_sealed = base.starts_with("https://");
+    let first = link.addrs.iter().map(|a| base_of(a, link.port))
+        .find(|b| link.sealed.and_then(|p| sealed_base(b, p)).as_deref() == Some(base.as_str()))
+        .unwrap_or_else(|| base.clone());
+    let mut bases = vec![first];
     for other in link.addrs.iter().map(|a| base_of(a, link.port)) {
         if !bases.contains(&other) {
             bases.push(other);
         }
     }
-    save(&home, &Joined { pool_id: link.pool_id, name: pool_name.clone(), bases, node_id: node_id.clone(), tier })?;
+    let sealed = match link.sealed {
+        Some(port) if is_sealed => bases.iter().filter_map(|b| sealed_base(b, port)).collect(),
+        _ => Vec::new(),
+    };
+    save(&home, &Joined {
+        pool_id: link.pool_id, name: pool_name.clone(), bases, sealed, node_id: node_id.clone(), tier,
+    })?;
 
     println!();
     println!("  pool      : {}", if pool_name.is_empty() { "(unnamed)" } else { &pool_name });
@@ -403,6 +483,10 @@ mod tests {
         assert!(verify_proof(POOL_ID, PUBLIC, NONCE, "00").is_err());
     }
 
+    fn want_again() -> Link {
+        parse_link(LINK).unwrap()
+    }
+
     #[test]
     fn the_coordinators_link_is_read_whole_or_as_its_fragment() {
         let want = Link {
@@ -410,8 +494,15 @@ mod tests {
             port: 47615,
             addrs: vec!["192.168.10.5".into(), "2001:db8::7".into()],
             token: "inv1.4600.2.89913c18bfeaf56c128a88fe09a294b8".into(),
+            sealed: None,
         };
         assert_eq!(parse_link(LINK).unwrap(), want);
+        // A pool that answers over TLS says where, and that is where it is asked.
+        let sealed = parse_link(&format!("{LINK},s=47616")).unwrap();
+        assert_eq!(sealed, Link { sealed: Some(47616), ..want_again() });
+        assert_eq!(sealed_base("http://192.168.10.5:47615", 47616).unwrap(), "https://192.168.10.5:47616");
+        assert_eq!(sealed_base("http://[2001:db8::7]:47615", 47616).unwrap(), "https://[2001:db8::7]:47616");
+        assert_eq!(parse_link(&format!("{LINK},s=0")).unwrap().sealed, None);
         assert_eq!(parse_link(LINK.split_once('#').unwrap().1).unwrap(), want);
         assert_eq!(parse_link(&format!("dscp://join/{}\n", LINK.split_once('#').unwrap().1)).unwrap(), want);
     }
@@ -490,11 +581,19 @@ mod tests {
             pool_id: POOL_ID.into(),
             name: "physics lab".into(),
             bases: vec!["http://192.168.10.5:47615".into()],
+            sealed: Vec::new(),
             node_id: "laptop".into(),
             tier: 2,
         };
         save(&home, &joined).unwrap();
         assert_eq!(load(&home).unwrap(), joined);
+        // A machine that has seen its pool sealed keeps that, and a file from
+        // before there was such a thing still reads.
+        let moved = Joined { sealed: vec!["https://192.168.10.5:47616".into()], ..joined.clone() };
+        save(&home, &moved).unwrap();
+        assert_eq!(load(&home).unwrap(), moved);
+        save(&home, &joined).unwrap();
+        assert!(!std::fs::read_to_string(file(&home)).unwrap().contains("sealed"));
         let text = std::fs::read_to_string(file(&home)).unwrap();
         assert!(!text.contains("inv1") && !text.contains("token"), "{text}");
         record_tier(&home, 1);

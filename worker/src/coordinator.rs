@@ -314,6 +314,9 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
         .arg(home.join("logs/audit.jsonl"))
         .arg("--pool-key")
         .arg(dir(home).join("pool.key"))
+        // The same API over TLS on the pool's own key, one port up (4.15).
+        .arg("--tls-port")
+        .arg(port_of(extra).parse::<u16>().map_or(0, |p| p.saturating_add(1)).to_string())
         // After the defaults, so anything given on the command line wins.
         .args(extra)
         .env("PYTHONPATH", src)

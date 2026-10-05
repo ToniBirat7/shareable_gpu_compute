@@ -3194,6 +3194,8 @@ def pool_info() -> dict[str, Any]:
         "name": pool.name,
         "public_key": pool.public_key.hex(),
         "secured": auth.enabled(),
+        # Where the same API answers over TLS on this pool's own key, or 0.
+        "sealed_port": pool.sealed_port,
     }
 
 
