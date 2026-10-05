@@ -42,9 +42,9 @@ const PINS: [&str; 7] = [
     "psutil==7.2.2",
     "uvicorn==0.47.0",
     "pydantic==2.13.4",
-    "pydantic-settings==2.14.1",
+    "pydantic-settings==2.15.0",
     "numpy==2.4.4",
-    "cryptography==48.0.0",
+    "cryptography==50.0.2",
 ];
 
 const CAN_SERVE: &str = "import fastapi, uvicorn, pydantic_settings, numpy, cryptography, psutil";

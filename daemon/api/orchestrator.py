@@ -3373,6 +3373,10 @@ def mint_pairing(device_id: str, request: Request) -> dict[str, Any]:
     device may do: an open route here would let anyone mint a code for a machine
     they do not hold and then claim it themselves.
     """
+    # A token at all before anything is looked up, so that somebody with none
+    # is told that and not whether the device exists; then that it is this
+    # device's, once the record says which machine that is.
+    auth.verify_worker(request)
     if _store is None:
         raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
     row = _store.device(device_id)

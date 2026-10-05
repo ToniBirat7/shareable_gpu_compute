@@ -44,6 +44,12 @@ The sections below say what is checked and what is taken on trust.
 - **What a contributor's machine is asked to do.**
   It runs the trainer that ships inside the signed binary, on model weights and data the coordinator names.
   It does not run code a job submits.
+- **Who may call each route.**
+  Every route the coordinator serves is in one table with the credential it takes: none, a joining machine's, a machine's token, a person's key, or the owner's token (`tests/integration/test_route_owners.py`).
+  A route added without a row fails the tests, and so does one answered to nobody or to the wrong kind of credential.
+- **What it is built from.**
+  `scripts/ops/audit.sh`, run by `verify.sh`, checks the Python, Rust and desktop npm trees against the public advisory databases and fails on any advisory.
+  Two are passed with their reason written beside them (`worker/.cargo/audit.toml`): both in the DNS resolver, in code this program does not reach.
 
 ## What is not
 
@@ -51,6 +57,11 @@ The sections below say what is checked and what is taken on trust.
   The control plane is HTTP and the data plane is authenticated at connect and then in the clear.
   Anyone who can observe the network can read activations and weights in transit, and anyone who can rewrite it can relay the pool's proof of its key.
   The pool's proof stops a stale address, a second coordinator and a typo; it does not stop an attacker in the path.
+- **Reading is open.**
+  Anyone who can reach the coordinator can read which machines are in the pool, the jobs and their progress, what a generating job produced, and the credit ledger, with no credential.
+  The web page reads these before anybody signs in. Only changing something, fetching weights or data, and talking to a served model need one.
+- **The dashboard's build tool has open advisories.**
+  Every Next.js 14 release has advisories that only a new major clears. They concern a Next server; a pool serves the static export from the coordinator's own port, which has none. Somebody running `next dev` or `next start` on a shared network is exposed to them.
 - **Activations can leak training data.**
   A machine holding a stage sees the activations that cross it, and text can be partly reconstructed from them.
   This is why the first version is for public training data, and why a job can be restricted to anchors (D12).

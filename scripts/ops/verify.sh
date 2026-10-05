@@ -74,6 +74,11 @@ stage "coordinator"     ./tests/integration/test_coordinator.sh
 # one is the failure this catches, and neither tsc nor a screenshot would.
 stage "contrast"        uv run scripts/ops/contrast.py
 
+# Known vulnerabilities in the Python, Rust and npm trees (ZERO_SETUP 4.15).
+# Needs the network for the advisory databases, and passes with a line saying
+# so when there is none.
+stage "audit"           ./scripts/ops/audit.sh
+
 if [ "$FAST" -eq 0 ] && [ -d dashboard/node_modules ]; then
   stage "tsc"           npx --prefix dashboard tsc --noEmit --project dashboard
 elif [ "$FAST" -eq 0 ]; then

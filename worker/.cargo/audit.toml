@@ -1,0 +1,15 @@
+# Advisories `cargo audit` is told to pass, each with why it does not reach
+# this program. An entry here is a claim somebody has to keep true: remove it
+# the day the crate can be upgraded, and never add one for a crate that reads
+# bytes from another machine in the pool.
+[advisories]
+ignore = [
+    # hickory-proto, NSEC3 proof validation loops on a hostile response. That
+    # code runs only when DNSSEC validation is on, and neither this crate nor
+    # reqwest turns the feature on. No fixed release exists.
+    "RUSTSEC-2026-0118",
+    # hickory-proto, quadratic name compression when *encoding* a message. The
+    # only messages encoded here are this program's own queries, for names it
+    # chose. Fixed in 0.26.1, which reqwest 0.12 does not take yet.
+    "RUSTSEC-2026-0119",
+]
