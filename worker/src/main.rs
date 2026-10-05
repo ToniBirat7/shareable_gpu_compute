@@ -44,6 +44,7 @@ mod storage;
 mod election;
 mod succession;
 mod takeover;
+mod vote;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -1739,7 +1740,10 @@ fn agent() -> Result<(), String> {
     watch_storage();
     watch_seal();
     let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
-    let _beat = c.spawn_heartbeat(Arc::clone(&guards), home().join("data").join("replica"));
+    // A machine that joined a pool takes part in choosing who coordinates it
+    // when its coordinator falls silent (D37).
+    let watch = joined.as_ref().map(|_| vote::Watch::new(&home()));
+    let _beat = c.spawn_heartbeat(Arc::clone(&guards), home().join("data").join("replica"), watch);
     println!("  heartbeating every {}s", client::HEARTBEAT_INTERVAL.as_secs());
     if guards.enabled() {
         let on = guards.active();

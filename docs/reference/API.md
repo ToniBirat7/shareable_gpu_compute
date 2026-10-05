@@ -268,7 +268,7 @@ Fewer still verifies, and is what a person makes with one machine left:
     dscp coordinator takeover
 
 - It refuses while the pool is being coordinated by anybody, and on a machine the pool never spoke for, or whose word has run out, or that holds no copy.
-- It puts the copy from `data/replica/` where a coordinator keeps its database, writes `coordinator/claim.json` with this machine's own ballot at the copy's term plus one, and starts the coordinator on the pool's port.
+- It puts the copy from `data/replica/` where a coordinator keeps its database, writes `coordinator/claim.json` (the claim the other machines elected it with when they did, and otherwise this machine's own ballot at the next term), and starts the coordinator on the pool's port.
 - **It coordinates on its own key** (`election.Regent`). Its certificate on the sealed port is for the device key its claim names, and `/pool/prove` signs with it.
 - **It repeats the pool's words and gives none.** The roster it serves carries the statements the pool signed, while they are good, and the last list the pool signed. A machine that arrives after is in the pool and has no vote.
 - **It invites nobody**: `POST /invites` answers 409 and says only the machine that made the pool can. An invitation is a MAC under the pool's key.
@@ -280,7 +280,22 @@ An elected claim is followed.
 A claim a person made is followed by that person's own machine and by no other; another machine's agent says who took over and by how many, and stays where it is.
 `pool.json` records the term followed, so a machine that followed a stand-in does not go back to the machine that made the pool when that one returns at its old term.
 
-Not built yet, and so true today: no machine votes by itself (only `takeover` makes a ballot); a running agent finds a stand-in at its next start and not before; a person on a second machine has no command to follow a stand-in nobody elected; and a coordinator that returns to find the pool moved on does not stand down by itself.
+**The vote** (`worker/src/vote.rs`, 2026-10-05). Nobody tells a machine its coordinator is gone; its heartbeats go unanswered.
+
+    GET  /api/v1/pool/candidate    {"term", "votes", "of", "elected", "candidate": {"term", "replica": [term, seq], "statement", "roster"}}
+    POST /api/v1/pool/ballot       {"ballot": {...}, "roster": {...}}     200 {"term", "votes", "of", "elected"}
+                                                                          409 {"detail": why it is no ballot for this candidate}
+
+Both are answered by the **worker** of a machine that is standing, on the pool's port, in the clear, to anybody; no coordinator is running when they are.
+Nothing in them is believed that is not signed: a ballot by its voter, a roster by the pool, the candidate's right to stand by the pool.
+
+- **After three heartbeats unanswered (90 s) a machine stands**, when the pool said it may coordinate, it holds a copy, and it is among the machines that could (`succession`). The machine that made the pool never stands against itself. Its term is one past its copy's, past the last it followed, and past any term it gave another machine its ballot in.
+- **One heartbeat later (120 s) every machine votes.** It asks the machines of its roster in the order of the rule, takes the first it can dial that is standing with a copy not older than its own, and gives it one ballot, with the roster word it holds. A candidate shown a newer roster the pool signed counts against that one.
+- **One ballot a term, on disk before it is sent** (`data/replica/ballot.json`, written and synced). A machine that restarts sends the same ballot again; it never gives a second at that term or an earlier one. A person's `takeover` keeps the same record.
+- **A candidate with the ballots of more than half the roster writes the claim** (`data/replica/elected.json`) and says so in its log. `dscp coordinator takeover` on that machine then starts on that claim, the candidate gives up the port, and every other machine follows it as elected.
+- **When the pool answers again** the candidate stands down and the claim it held is removed. The ballot stays given.
+
+Not built yet, and so true today: an elected machine does not start coordinating by itself (a person runs `takeover` there, and what they start with is the vote's claim); a candidate that is not chosen within a minute does not stand aside for the next; an agent started while the pool is silent finds no pool and stops, so it takes no part in a vote; a running agent finds a stand-in at its next start and not before; a person on a second machine has no command to follow a stand-in nobody elected; and a coordinator that returns to find the pool moved on does not stand down by itself.
 The machine that takes over builds the coordinator's Python environment at that moment if it has none, which needs the network the outage may have taken.
 
 What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.

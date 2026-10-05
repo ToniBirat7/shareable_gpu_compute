@@ -41,20 +41,13 @@ pub fn held(home: &Path) -> Option<Held> {
     serde_json::from_slice(&std::fs::read(replica(home).join("roster.json")).ok()?).ok()
 }
 
-/// The term of the copy this machine holds.
-fn held_term(home: &Path) -> Option<u64> {
-    let note: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(replica(home).join("replica.json")).ok()?).ok()?;
-    note["term"].as_u64()
-}
+const NO_COPY: &str = "this machine holds no copy of the pool's state yet. It keeps one from \
+                       its first heartbeat as a machine of the pool: run `dscp agent` first.";
 
-/// What this machine would show to coordinate its pool at the next term,
-/// with its own ballot and nobody else's, and how that counts.
-pub fn claim(home: &Path, joined: &Joined, me: &Identity, now: u64) -> Result<(Claim, Tally), String> {
-    const NO_COPY: &str = "this machine holds no copy of the pool's state yet. It keeps one from \
-                           its first heartbeat as a machine of the pool: run `dscp agent` first.";
-    let term = held_term(home).ok_or(NO_COPY)?;
-    if !replica(home).join("orchestrator.db").is_file() {
+/// The pool's word that this machine may coordinate it, and the roster the
+/// pool signed, from what this machine keeps. Neither is checked here.
+pub fn word(home: &Path, me: &Identity) -> Result<(crate::pool::Statement, election::Roster), String> {
+    if crate::vote::copy(home).0 == 0 || !replica(home).join("orchestrator.db").is_file() {
         return Err(NO_COPY.into());
     }
     let held = held(home).ok_or(NO_COPY)?;
@@ -71,8 +64,20 @@ pub fn claim(home: &Path, joined: &Joined, me: &Identity, now: u64) -> Result<(C
             "the pool never said this machine may coordinate it. It says so of a machine with a \
              port the pool could open, a copy of its state, and 5 GB free: see `dscp status`.",
         )?;
-    let term = term + 1;
-    let ballots = vec![election::ballot(me, &joined.pool_id, term, &me.device_id)];
+    Ok((statement, roster))
+}
+
+/// What this machine would show to coordinate its pool, and how that counts:
+/// the claim the other machines elected it with when they did (`vote.rs`),
+/// and otherwise its own ballot and nobody else's, at the next term.
+pub fn claim(home: &Path, joined: &Joined, me: &Identity, now: u64) -> Result<(Claim, Tally), String> {
+    if let Some(elected) = crate::vote::won(home, joined, me, now) {
+        return Ok(elected);
+    }
+    let (statement, roster) = word(home, me)?;
+    let term = crate::vote::next_term(home, joined, &me.device_id);
+    // The same record a vote keeps: one ballot a term, a person's or not.
+    let ballots = vec![crate::vote::give(home, me, &joined.pool_id, term, &me.device_id)?];
     let claim = Claim { term, statement, roster, ballots };
     let counted = election::tally(&joined.pool_id, &claim, now, 0)
         .map_err(|why| format!("this machine cannot take the pool over: {why}"))?;
@@ -173,38 +178,51 @@ pub fn run(home: &Path, args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    /// A home that joined the fixture's pool as the fixture's device, holding
-    /// a copy and a roster of `others` more machines.
-    fn a_standby(name: &str, others: usize) -> (PathBuf, Joined, serde_json::Value) {
-        let home = std::env::temp_dir().join(format!("dscp-takeover-{name}-{}", std::process::id()));
+    /// A home that joined the fixture's pool as the machine whose key is 32
+    /// bytes of `k`, holding a copy and the roster of `size` machines the
+    /// pool signed. Machine 1 is the one the pool said may coordinate.
+    pub(crate) fn a_machine(name: &str, k: u8, size: usize) -> (PathBuf, Joined) {
+        let home = std::env::temp_dir().join(format!("dscp-takeover-{name}-{k}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let cases: serde_json::Value =
             serde_json::from_str(include_str!("../../daemon/election.json")).unwrap();
         let pool_id = cases["pool_id"].as_str().unwrap().to_string();
-        // Machine 0 of the cases: its key is 32 bytes of 0x01.
         std::fs::create_dir_all(home.join("identity")).unwrap();
-        std::fs::write(crate::identity::key_path(&home), [1u8; 32]).unwrap();
+        std::fs::write(crate::identity::key_path(&home), [k; 32]).unwrap();
         let case = cases["cases"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|c| c["claim"]["roster"]["ids"].as_array().unwrap().len() == others + 1 && c["says"].is_null())
+            .find(|c| c["claim"]["roster"]["ids"].as_array().unwrap().len() == size && c["says"].is_null())
             .unwrap();
         let claim = &case["claim"];
-        let me = claim["statement"]["device_id"].as_str().unwrap();
+        let lab = claim["statement"]["device_id"].as_str().unwrap();
         let dir = replica(&home);
         std::fs::create_dir_all(dir.join("shards/job-1")).unwrap();
         std::fs::write(dir.join("orchestrator.db"), b"the copy").unwrap();
         std::fs::write(dir.join("shards/job-1/adapter.safetensors"), b"weights").unwrap();
         std::fs::write(dir.join("replica.json"), r#"{"term": 3, "seq": 9}"#).unwrap();
-        let roster = serde_json::json!({
-            "roster": [{"id": me, "node_id": "lab", "dialable": true, "free_gb": 50, "replica": [3, 9],
-                        "may_coordinate": claim["statement"]}],
-            "word": claim["roster"],
-        });
+        let rows: Vec<serde_json::Value> = claim["roster"]["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| {
+                let mut row = serde_json::json!({
+                    "id": id, "node_id": &id.as_str().unwrap()[..6], "dialable": true, "free_gb": 50,
+                    "replica": [3, 9], "addrs": ["127.0.0.1"],
+                });
+                if id == lab {
+                    row["node_id"] = "lab".into();
+                    row["tier"] = 1.into();
+                    row["may_coordinate"] = claim["statement"].clone();
+                }
+                row
+            })
+            .collect();
+        let roster = serde_json::json!({"roster": rows, "word": claim["roster"]});
         std::fs::write(dir.join("roster.json"), roster.to_string()).unwrap();
         let joined = Joined {
             pool_id,
@@ -215,7 +233,14 @@ mod tests {
             tier: 1,
             term: 0,
         };
-        (home, joined, case["at"].clone())
+        (home, joined)
+    }
+
+    /// The machine the pool said may coordinate, with `others` more in the
+    /// roster, and a moment its word is good at.
+    fn a_standby(name: &str, others: usize) -> (PathBuf, Joined, serde_json::Value) {
+        let (home, joined) = a_machine(name, 1, others + 1);
+        (home, joined, serde_json::json!(1_999_395_200u64))
     }
 
     #[test]
@@ -255,7 +280,9 @@ mod tests {
         assert!(prepare(&home, &joined, at).unwrap_err().contains("not signed by the pool"));
         // A machine the pool said nothing of.
         let mut unsaid: serde_json::Value = serde_json::from_str(&kept).unwrap();
-        unsaid["roster"][0].as_object_mut().unwrap().remove("may_coordinate");
+        for row in unsaid["roster"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("may_coordinate");
+        }
         std::fs::write(&roster, unsaid.to_string()).unwrap();
         assert!(prepare(&home, &joined, at).unwrap_err().contains("never said this machine may"));
         // No copy.

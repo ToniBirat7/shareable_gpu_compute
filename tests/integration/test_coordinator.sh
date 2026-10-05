@@ -627,6 +627,13 @@ else
 fi
 POOL_ID=$(api /pool | field 'd["pool_id"]')
 
+# Running again, so that it is there when the coordinator goes.
+( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+    -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
+    "$BIN" agent ) > "$WORK/agent-vote.log" 2>&1 &
+AGENT=$!
+for _ in $(seq 1 30); do has_worker "('lab-pc', 2)" && break; sleep 1; done
+
 # ── it stops when told ───────────────────────────────────────────────────────
 stop
 if [ "$gone" = 1 ] && ! curl -fs -m 2 -o /dev/null "$URL/health"; then
@@ -637,10 +644,31 @@ else
 fi
 
 # ── and the pool does not stop with it (D37) ─────────────────────────────────
-# The coordinator is gone for good. The machine that joined holds a copy of
-# the pool's state, the roster the pool signed and the pool's word that it
-# may stand in; a person there says it should. One ballot of one machine: it
-# coordinates on its own key, at the next term, on the pool's port.
+# The coordinator is gone for good. Nobody tells the machine that joined: its
+# heartbeats go unanswered, after three it stands on the pool's port, and one
+# later it votes. It is the whole roster, so its own ballot is a majority.
+chosen=0
+for _ in $(seq 1 170); do grep -q "elected: 1 of 1" "$WORK/agent-vote.log" && { chosen=1; break; }; sleep 1; done
+stood=$(api /pool/candidate | field '(d["term"], d["votes"], d["of"], d["elected"], d["candidate"]["statement"]["device_id"] == d["candidate"]["roster"]["ids"][0])')
+cast=$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); print(b["term"], len(b["candidate"]))' "$WORK/home2/data/replica/ballot.json" 2>&1)
+if [ "$chosen" = 1 ] && [ "$stood" = "(2, 1, 1, True, True)" ] && [ "$cast" = "2 32" ] \
+    && [ -f "$WORK/home2/data/replica/elected.json" ]; then
+  ok "left alone, the machine notices the silence, stands on the pool's port and is elected by its own ballot"
+else
+  bad "the machine did not stand and vote by itself" "candidate: $stood
+ballot: $cast
+$(tail -8 "$WORK/agent-vote.log")"
+fi
+junk=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d '{"ballot": {"term": 2, "candidate": "x", "voter": "y", "voter_key": "00", "signature": "00"}}' \
+  "$URL/api/v1/pool/ballot")
+if [ "$junk" = 409 ] && [ "$(api /pool/candidate | field 'd["votes"]')" = 1 ]; then
+  ok "a ballot nobody signed is refused, and counts for nothing"
+else
+  bad "the candidate took a ballot nobody signed" "$junk"
+fi
+# A person there says it should coordinate. It starts on the claim the vote
+# made, on its own key, at the next term, on the port the candidate gives up.
 rm -rf "${WORK:?}/home2/pip-cache"
 ln -s "$CACHE" "$WORK/home2/pip-cache"
 ( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
@@ -665,11 +693,16 @@ counted=$(api /pool/claim | python3 -c '
 import json, sys
 c = json.load(sys.stdin)["claim"]
 print(c["term"], len(c["ballots"]), len(c["roster"]["ids"]), c["ballots"][0]["voter"] == c["statement"]["device_id"])' 2>&1)
-if [ "$counted" = "2 1 1 True" ]; then
-  ok "it shows the pool's word, the roster the pool signed and its own ballot"
+if [ "$counted" = "2 1 1 True" ] && grep -q "by       : 1 of 1" "$WORK/takeover.log"; then
+  ok "it shows the pool's word, the roster the pool signed and the ballot it was elected by"
 else
   bad "the stand-in shows no claim a machine could count" "$counted"
 fi
+# The agent that voted is still the one from before the takeover; following
+# without a restart is not built, so it is started again below.
+kill -TERM "$AGENT" 2>/dev/null
+for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || break; sleep 0.5; done
+AGENT=""
 if printf '%s' "$(devices)" | grep -q "lab-pc" \
     && [ -f "$WORK/home2/coordinator/secrets.json" ] && [ ! -f "$WORK/home2/coordinator/pool.key" ]; then
   ok "it knows every machine the pool knew, and holds no key of the pool's"

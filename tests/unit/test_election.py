@@ -63,6 +63,7 @@ def cases() -> list[dict[str, Any]]:
     add("two of four is half, and half is not more", claim([0, 1], [0, 1, 2, 3]), votes=2, of=4)
     add("one machine left of two, by a person", claim([0], [0, 1]), votes=1, of=2)
     add("no ballots at all", claim([], five), votes=0, of=5)
+    add("the only machine in the pool, by its own ballot", claim([0], [0]), votes=1, of=1)
     add("a roster made when this machine's was", claim([0, 1, 2], five), votes=3, of=5,
         not_before=AT)
 

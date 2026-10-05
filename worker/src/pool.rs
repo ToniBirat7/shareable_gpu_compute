@@ -213,7 +213,7 @@ pub fn verify_statement(pool_id: &str, s: &Statement, now: u64) -> Result<(), St
     Ok(())
 }
 
-fn http() -> Result<reqwest::blocking::Client, String> {
+pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(DIAL_TIMEOUT)
         .build()

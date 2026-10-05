@@ -2174,12 +2174,18 @@ impl Client {
     /// as rising suspicion, not death, and a worker that exits on one missed
     /// request would turn a two-second Wi-Fi spike into a group drain.
     pub fn spawn_heartbeat(
-        self, guard: Arc<guard::Guard>, replica: std::path::PathBuf,
+        self, guard: Arc<guard::Guard>, replica: std::path::PathBuf, mut watch: Option<crate::vote::Watch>,
     ) -> thread::JoinHandle<()> {
         // Said once: a pool with no database to copy answers the same every
         // time, and thirty seconds apart that is a log of nothing else.
         let mut refused = false;
-        let mut keep = move |c: &Client| match c.keep_replica(&replica) {
+        // A roster asked for before this machine's first heartbeat describes
+        // it with no storage, and so without the pool's word that it may
+        // stand in. One held from before a restart is the better of the two
+        // until that heartbeat, or a coordinator lost in those thirty seconds
+        // takes this machine's right to stand with it.
+        let wordless = |beaten: bool, dir: &std::path::Path| !beaten && dir.join("roster.json").is_file();
+        let mut keep = move |c: &Client, beaten: bool| match c.keep_replica(&replica) {
             Ok(Some((term, seq))) => {
                 refused = false;
                 // The rows changed, so what they point at may have.
@@ -2188,6 +2194,9 @@ impl Client {
                         "  holding the pool's state: term {term}, copy {seq}, {held} file(s), {fetched} fetched"
                     ),
                     Err(e) => warn!("  holding the pool's state without its files: {e}"),
+                }
+                if wordless(beaten, &replica) {
+                    return;
                 }
                 if let Err(e) = c.keep_roster(&replica) {
                     warn!("  holding the pool's state without its roster: {e}");
@@ -2199,7 +2208,9 @@ impl Client {
                 // holds is told with the ask above, so the roster kept with a
                 // first copy says it holds none; and the pool's word that it
                 // may stand in is renewed here, or runs out on a quiet pool.
-                let _ = c.keep_roster(&replica);
+                if !wordless(beaten, &replica) {
+                    let _ = c.keep_roster(&replica);
+                }
             }
             Err(e) if !refused => {
                 refused = true;
@@ -2209,7 +2220,7 @@ impl Client {
         };
         // Now, and not a heartbeat from now: a machine that has just joined
         // is a standby from the moment it holds a copy.
-        keep(&self);
+        keep(&self, false);
         thread::spawn(move || loop {
             // Sleep first. Registration already counts as a heartbeat, so
             // beating immediately after it records an interval of a fraction of
@@ -2247,9 +2258,14 @@ impl Client {
             });
             if reached {
                 status::clear("pool-unreachable");
-                keep(&self);
+                keep(&self, true);
             } else {
                 status::raise(problems::say("pool-unreachable", &[]));
+            }
+            // After three of these unanswered the machines of the pool choose
+            // one of themselves to coordinate it (`vote.rs`).
+            if let Some(watch) = watch.as_mut() {
+                watch.beat(reached);
             }
             match result {
                 Ok(()) => {}

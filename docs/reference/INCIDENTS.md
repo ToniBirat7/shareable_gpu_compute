@@ -5,6 +5,13 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A machine left alone stands and votes, and the first run found a restart had taken its right to (Sprint U, 2026-10-05)
+
+`tests/integration/test_coordinator.sh`, from the binary, on loopback: the coordinator is stopped for good with the joined machine's agent running and nobody tells it anything. After three heartbeats unanswered it answers on the pool's port as a candidate, after a fourth it gives itself its one ballot, and as the whole roster that is a majority; `dscp coordinator takeover` then starts on the claim the vote made, on the port the candidate gives up.
+
+- **The first run elected nobody**: the agent had been restarted seconds before the coordinator went, and "the pool never said this machine may coordinate it". At its start an agent fetched the roster before its first heartbeat, in which it has reported no free space and so holds no word from the pool, and wrote that over the good roster it held from before the restart. A coordinator lost in the thirty seconds after any agent's restart took that machine's right to stand with it. A roster already held is now left alone until the first heartbeat.
+- **Not run**: more than one real machine (three voters in one process is what the worker's tests have); two candidates each short of a majority; an agent started while the pool is silent, which stops instead of voting.
+
 ## A machine takes its pool over, and the first run found it held no word to do it with (Sprint U, 2026-10-05)
 
 `tests/integration/test_coordinator.sh`, from the binary, on loopback: the coordinator is stopped for good, `dscp coordinator takeover` is run in the home of the machine that joined, and that machine answers as the pool on the pool's port at term 2, on its own key, with a claim (the pool's word, the roster the pool signed, its own ballot) that the same machine's agent counts before it follows. 59 checks.

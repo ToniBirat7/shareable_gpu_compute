@@ -286,6 +286,42 @@
    "elected": false
   },
   {
+   "name": "the only machine in the pool, by its own ballot",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "415787514b8c28be57c8271af15de9d968da6635ef38cd60f449296924d2d7c7dc7f5da71c180ed97d9d35b6af5ddce48cb15832179e79795e0d787d1424690f"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": null,
+   "votes": 1,
+   "of": 1,
+   "elected": true
+  },
+  {
    "name": "a roster made when this machine's was",
    "claim": {
     "term": 4,

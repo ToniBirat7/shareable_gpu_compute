@@ -1226,7 +1226,7 @@ The design is `design/ZERO_SETUP.md` sections 4.9, 4.12, 4.13, 4.14 and 4.15.
 - **The network is sealed before the project is public**: TLS pinned to the pool's key on the control plane, an encrypted data plane, every route's credential asserted by a test, dependency audits and fuzzing in `verify.sh`.
 - **The binary and the desktop package stay the product.** A container image is published for lab servers and nothing else.
 
-**Recorded while building it (2026-10-05).** Two things the decision left open were told to the owner as what would be built unless said otherwise, and the owner said continue; neither is in the owner's own words, and either can be changed by saying so:
+**Recorded while building it (2026-10-05).** Two things the decision left open were told to the owner as what would be built unless said otherwise. The owner confirmed both the same day ("Approved. Proceed with U5b steps 1 and 2 ... using the 7-day permission and limited successor rules"):
 
 - **The pool's word that a machine may coordinate lasts seven days.** A weekend without the coordinator still has an heir; a machine refused on Monday is no heir by the Monday after; and a pool whose maker has been gone a week cannot be taken over without it.
 - **A machine in the pool's place runs the jobs and serves, and does not grow the pool.** It invites nobody and gives no machine the word that it may coordinate, because both are signatures under the pool's key, which it does not hold.
