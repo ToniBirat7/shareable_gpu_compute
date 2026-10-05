@@ -1266,6 +1266,26 @@ The design is `design/ZERO_SETUP.md` section 4.16.
 
 ---
 
+## D39. A successor takes a large job's weights from the groups that hold them, not from a mirror
+
+**Decided 2026-10-05**, by the owner, when building the replica (D37, `design/ZERO_SETUP.md` 4.12) met a job it could not copy.
+
+**What is decided:**
+
+- **Every machine holds the pool's database and the files of every unfinished job up to 2 GB a job** (`DSCP_REPLICA_MAX_GB`). That covers a LoRA job whole: its files are megabytes.
+- **A job over that is mirrored to nobody.** A full-weight job's global weights are the model, rewritten at every outer close, and sending them to every standby at every close costs the pool a second sync an interval for something that is used once, if ever.
+- **A coordinator that takes over asks the groups.** Each stage's machine keeps the global weights it was last served (`<stem>.global-<step>.safetensors`, beside its adapter), and the stages of one group hold the whole model between them. The successor collects the step the groups agree on and continues from it.
+- **What that loses is the outer momentum**, which only the coordinator held. It is 0 unless a job sets it, and a peer sync already refuses a job that does; a job that set it restarts that buffer at zero after a takeover, and is told.
+
+**Rejected:**
+
+- **Mirroring large jobs to the best-ranked standby alone.** Half the bytes of mirroring to all, still a model an interval over the same links the sync uses, and the one machine holding it is one machine.
+- **Raising the cap until everything fits.** The cap is what keeps a laptop that joined to lend a card from being sent 8 GB every ten minutes.
+
+**Revisit if:** a takeover finds groups that disagree on the step they were last served often enough to matter (the lowest common step is then older than the last close); or a job with outer momentum is common, which would make the buffer worth a mirror of its own.
+
+---
+
 ## Spikes that can still invalidate the above
 
 In order. Each is days-to-weeks and each is cheap relative to being wrong.
