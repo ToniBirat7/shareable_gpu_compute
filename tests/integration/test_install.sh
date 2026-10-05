@@ -149,6 +149,15 @@ else
   bad "a second install moved or asked about the root" "$out"
 fi
 
+H="$WORK/h6"; mkdir -p "$WORK/c drive/Windows/System32"
+ROOTS=$(printf '1000\t%s\n90000\t%s\n9000\t%s' "$H/.dscp" "$WORK/c drive/dscp" "$WORK/big disk/dscp")
+out=$(place "$H")
+if is_at "$H" "$WORK/big disk/dscp" && [ ! -e "$WORK/c drive/dscp" ]; then
+  ok "  ...and never the disk Windows is installed on, however much room it has"
+else
+  bad "the root went on, or was offered, a Windows system disk" "$out"
+fi
+
 H="$WORK/h2"
 ROOTS=$(printf '9000\t%s\n9000\t%s' "$H/.dscp" "$WORK/big disk/dscp")
 out=$(place "$H")

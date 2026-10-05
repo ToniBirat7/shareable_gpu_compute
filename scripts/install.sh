@@ -80,6 +80,10 @@ asset="dscp-worker-$target"
 #
 # Never a USB disk: unplugging one stops a job and the program with it. And
 # never a disk that cannot hold a link, because the runtime is made of them.
+# Never the disk another system is installed on either: on a machine that also
+# boots Windows that one is often the roomiest, and filling it is somebody
+# else's operating system running out of space. Told by the folder and not by
+# the filesystem, because a data disk shared with Windows is NTFS too.
 link="$HOME/.dscp"
 root=""
 
@@ -102,6 +106,12 @@ holds_links() {
 # One line per place the root could go: free kilobytes, a tab, the folder.
 # The home folder's own disk first, so it wins a tie.
 roots() {
+  tab=$(printf '\t')
+  mounted | while IFS="$tab" read -r kb at; do
+    [ -d "$(dirname "$at")/Windows/System32" ] || printf '%s\t%s\n' "$kb" "$at"
+  done
+}
+mounted() {
   # DSCP_ROOTS is for tests/integration/test_install.sh, which cannot offer
   # this machine's real disks to an install it is only rehearsing.
   if [ -n "${DSCP_ROOTS:-}" ]; then printf '%s\n' "$DSCP_ROOTS"; return; fi

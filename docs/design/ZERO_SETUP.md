@@ -351,6 +351,7 @@ Not yet run between two machines: node-c is reachable only from the office netwo
 **Built 2026-10-03**: a builder whose trainer stops, or that cannot hand its corpus over, gives up its claim at once (`DELETE /corpora/<key>.bin`), so the next machine builds instead of waiting 30 minutes.
 **Built 2026-10-04**: the coordinator builds the corpus itself at submission when the dataset is an upload and its machine has the tokeniser, in a process of its own, and tells machines that ask to wait for it (`reference/API.md`); run in a job the same day, where both workers fetched and neither built.
 **Built 2026-10-04, the chooser**: `scripts/install.sh` gives a machine with no `~/.dscp` its root, asked at a terminal (a number, a typed path, or Enter) and otherwise the internal disk with the most free room, never a USB disk nor one that cannot hold a link; a root elsewhere is that folder with `~/.dscp` linking to it, which is what `dscp storage move` leaves.
+A disk that holds a Windows installation (`Windows/System32`) is never offered, from 2026-10-05: on node-a it was the roomiest, and both of that machine's data partitions are NTFS, so the folder tells them apart where the filesystem cannot.
 **Built 2026-10-04, leased spans**: where the coordinator holds the corpus, a machine is sent the windows it is leased and the start of the next pass, with a digest, and never the corpus or the dataset (`reference/API.md`).
 Left: the cap shown and set from `dscp storage` instead of an environment variable.
 
