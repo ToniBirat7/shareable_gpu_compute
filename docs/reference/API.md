@@ -98,6 +98,15 @@ The codes, kinds (`fixing-itself`, `one-action`, `cannot-run`), sentences and re
 A list replaces the last one, so an empty list is how a fixed problem goes; a heartbeat without the field changes nothing.
 Kept only under a code the catalogue has, at most 16, each text at most 400 characters.
 
+### A job that cannot be placed (Sprint O)
+
+    GET  /api/v1/jobs/<id>                problem   {code, kind, sentence, remedy} | null
+
+A job turned away at admission or planning keeps its `reason`, and beside it the same thing as the catalogue says it, which the job's page draws with its remedy.
+Five codes: `job-needs-lab`, `job-no-machines`, `job-too-large` (with what it needs and what is free), `job-no-disk`, `job-no-credit`.
+A refusal the catalogue has no code for (the planner's own arithmetic) leaves `problem` null and the page shows `reason` as before.
+The problem stands only while it is still the job's reason: a job refused for now and placed later stops showing it. It is kept in the database (`jobs.problem`).
+
 ### Turned away at the door (Sprint O)
 
     GET  /api/v1/workers                  refused[i]   {name, address, at, tries, code, kind, sentence, remedy}

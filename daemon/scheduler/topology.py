@@ -238,7 +238,18 @@ class Plan:
 
 
 class TopologyError(ValueError):
-    """Raised when no valid assignment exists. Never guess a plan."""
+    """Raised when no valid assignment exists. Never guess a plan.
+
+    `code` and `fields` name the condition in the one catalogue
+    (`daemon/problems.json`) where a person can act on it, so the job's page
+    says what the planner found in a sentence with its remedy. Empty where the
+    message is about the arithmetic and not about the pool.
+    """
+
+    def __init__(self, message: str, code: str = "", **fields: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.fields = fields
 
 
 def training_bytes_per_param(
@@ -290,7 +301,10 @@ def _min_stages(
             return i
     raise TopologyError(
         f"{model.name} needs {total_gb:.2f} GB but the pool offers only "
-        f"{running:.2f} GB across {len(peers)} peers"
+        f"{running:.2f} GB across {len(peers)} peers",
+        "job-too-large", model=model.name, need=f"{total_gb:.1f} GB",
+        have=f"{running:.1f} GB",
+        machines="1 machine" if len(peers) == 1 else f"{len(peers)} machines",
     )
 
 
@@ -697,7 +711,7 @@ def _build_groups(
     if max_groups is not None:
         n_groups = min(n_groups, max_groups)
     if n_groups < 1:
-        raise TopologyError("not enough peers to form even one group")
+        raise TopologyError("not enough peers to form even one group", "job-no-machines")
     if lab and n_groups > len(lab):
         n_groups = len(lab)
         notes.append(
@@ -847,7 +861,7 @@ def solve(
     student laptops.
     """
     if not peers:
-        raise TopologyError("no peers offered")
+        raise TopologyError("no peers offered", "job-no-machines")
 
     # What a trained parameter costs beyond its weight. Derived once here rather
     # than at each use, because a plan sized against one number and assigned
@@ -876,7 +890,8 @@ def solve(
         if not peers:
             raise TopologyError(
                 "tier1_only was requested and no Tier 1 machine is available; "
-                "a private dataset must not be planned onto volunteer laptops"
+                "a private dataset must not be planned onto volunteer laptops",
+                "job-needs-lab",
             )
         if volunteers:
             warnings.append(

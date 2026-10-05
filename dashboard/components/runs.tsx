@@ -45,7 +45,7 @@ export function runState(job: Job): { tone: Tone; label: string; says: string } 
     case "failed":
       return { tone: "crit", label: "Stopped", says: job.reason || "The run ended early." };
     case "rejected":
-      return { tone: "crit", label: "Not placed", says: job.reason || "There was nowhere to run it." };
+      return { tone: "crit", label: "Not placed", says: job.problem?.sentence || job.reason || "There was nowhere to run it." };
     case "cancelled":
       return { tone: "warn", label: "Cancelled", says: "Somebody asked it to stop." };
     case "planned":

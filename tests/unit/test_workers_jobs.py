@@ -17,7 +17,7 @@ import pytest
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.jobs import JobQueue, JobState, assignments_for_plan
+from daemon.scheduler.jobs import JobQueue, JobState, assignments_for_plan, problem_now
 from daemon.scheduler.topology import ModelProfile
 
 GB = 1_000_000_000
@@ -182,6 +182,8 @@ def test_a_job_is_rejected_when_no_lab_machine_is_online():
     job = q.admit(q.submit("m", model()), now=t)
     assert job.state is JobState.REJECTED
     assert "Tier 1" in job.reason
+    # And as the catalogue says it, which is what the job's page shows.
+    assert problem_now(job)["code"] == "job-needs-lab"
 
 
 def test_a_job_that_only_fits_with_volunteers_is_rejected(): 
@@ -201,6 +203,31 @@ def test_a_job_that_only_fits_with_volunteers_is_rejected():
     assert job.state is JobState.REJECTED
     assert "Tier 1 alone cannot hold" in job.reason
     assert job.plan is None
+    said = problem_now(job)
+    assert said["code"] == "job-too-large" and said["kind"] == "cannot-run"
+    assert said["sentence"] == (
+        "test-model needs 16.0 GB of GPU memory, and 3.3 GB is free across the 1 machine it could run on."
+    )
+    assert "{" not in said["sentence"] + said["remedy"]
+
+
+def test_a_problem_stands_only_while_it_is_still_the_reason(tmp_path):
+    """A job refused for now and placed later must not go on showing why it
+    once could not be, and a restart must not lose why a job was turned away."""
+    from daemon.store.sqlite import Store
+
+    reg = WorkerRegistry()
+    t = populate(reg, [laptop(0)])
+    store = Store(tmp_path / "o.db")
+    q = JobQueue(reg, store)
+    job = q.admit(q.submit("m", model()), now=t)
+    assert problem_now(job)["code"] == "job-needs-lab"
+
+    again = JobQueue(WorkerRegistry(), Store(tmp_path / "o.db")).get(job.job_id)
+    assert problem_now(again) == problem_now(job)
+
+    job.reason = "anchored on 1 Tier 1 machine(s)"
+    assert problem_now(job) is None
 
 
 def test_a_job_within_tier1_capacity_is_admitted():

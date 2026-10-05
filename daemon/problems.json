@@ -48,5 +48,30 @@
     "kind": "one-action",
     "sentence": "A machine called {name} at {address} tried to join and was turned away: its invitation has expired, or was never this pool's.",
     "remedy": "dscp coordinator invite"
+  },
+  "job-no-machines": {
+    "kind": "cannot-run",
+    "sentence": "No machine in the pool is online to run this job.",
+    "remedy": "Bring a machine in: dscp coordinator invite"
+  },
+  "job-needs-lab": {
+    "kind": "cannot-run",
+    "sentence": "No Tier 1 machine is online, and every job is sized against one so that it can outlast the laptops.",
+    "remedy": "Start the worker on a lab machine, or make a machine Tier 1 on the Fleet page."
+  },
+  "job-too-large": {
+    "kind": "cannot-run",
+    "sentence": "{model} needs {need} of GPU memory, and {have} is free across the {machines} it could run on.",
+    "remedy": "Submit it at a smaller precision or sequence length, or bring in more machines."
+  },
+  "job-no-disk": {
+    "kind": "one-action",
+    "sentence": "This job would keep about {need} on the coordinator's disk and {free} is free.",
+    "remedy": "Free space on the coordinator, or submit it with fewer groups."
+  },
+  "job-no-credit": {
+    "kind": "one-action",
+    "sentence": "{who} holds {have} credits and this job costs about {cost}.",
+    "remedy": "Lend a machine to the pool to earn credit, or ask the pool's owner for some."
   }
 }

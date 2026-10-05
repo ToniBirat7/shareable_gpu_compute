@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     group_rates        TEXT NOT NULL DEFAULT '{}',
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
+    -- Why it cannot be placed, as the catalogue says it (`daemon/problems.py`).
+    problem         TEXT NOT NULL DEFAULT '{}',
     warnings        TEXT NOT NULL DEFAULT '[]',
     profile         TEXT NOT NULL,
     plan            TEXT,
@@ -618,6 +620,7 @@ class Store:
         ("jobs", "max_missed_syncs", "INTEGER NOT NULL DEFAULT 2"),
         ("jobs", "excused_groups", "TEXT NOT NULL DEFAULT '[]'"),
         ("jobs", "group_rates", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "problem", "TEXT NOT NULL DEFAULT '{}'"),
         ("stages", "links", "TEXT NOT NULL DEFAULT '{}'"),
         ("stages", "updates_extra", "INTEGER NOT NULL DEFAULT 0"),
         ("stages", "sync_wait_s", "REAL NOT NULL DEFAULT 0"),
@@ -743,10 +746,11 @@ class Store:
                                   restarts, resume_step, ledger,
                                   group_missed_syncs, max_missed_syncs, excused_groups,
                                   group_rates,
-                                  state, reason, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                  state, reason, problem, warnings, profile, plan, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
+                    problem=excluded.problem,
                     warnings=excluded.warnings, plan=excluded.plan,
                     group_resume=excluded.group_resume,
                     group_restarts=excluded.group_restarts,
@@ -792,7 +796,8 @@ class Store:
                     json.dumps(sorted(getattr(job, "excused_groups", set()))),
                     json.dumps({str(k): v for k, v in getattr(job, "group_rates", {}).items()}),
                     str(job.state),
-                    job.reason, json.dumps(list(job.warnings)),
+                    job.reason, json.dumps(getattr(job, "problem", {})),
+                    json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),
             )

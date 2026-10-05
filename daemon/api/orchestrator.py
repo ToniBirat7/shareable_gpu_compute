@@ -82,6 +82,7 @@ from daemon.scheduler.jobs import (
     accept_sync,
     close_peer_step,
     close_stalled_sync,
+    problem_now,
 )
 from daemon.scheduler.serving import EVENTS as SERVING_EVENTS
 from daemon.scheduler.serving import Ask, Serving
@@ -1101,6 +1102,8 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "model_name": job.model_name,
         "state": job.state.value,
         "reason": job.reason,
+        # The same thing as the catalogue says it, while it is still the reason.
+        "problem": problem_now(job),
         "warnings": list(job.warnings),
         "layers": job.profile.num_layers,
         "restarts": job.restarts,

@@ -4,6 +4,7 @@ import { useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
+import { ProblemList } from "@/components/problems";
 import {
   OWNER_ONLY, V1, authHeaders, compact, download, fetcher, jobTone, nodeColor,
   type Job, type PlanStage,
@@ -715,7 +716,11 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           </div>
         }
       >
-        {job.reason && <p className="mb-3 text-[12px] text-[var(--ink-2)]">{job.reason}</p>}
+        {job.problem ? (
+          <ProblemList problems={[job.problem]} className="mb-3" />
+        ) : (
+          job.reason && <p className="mb-3 text-[12px] text-[var(--ink-2)]">{job.reason}</p>
+        )}
         {job.warnings.map((w) => (
           <p
             key={w}

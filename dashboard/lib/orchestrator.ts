@@ -225,6 +225,8 @@ export interface SyncStatus {
 
 export interface Job {
   job_id: string;
+  /** Why it cannot be placed, as the catalogue says it; null when it can. */
+  problem?: import("@/components/problems").Problem | null;
   model_name: string;
   // D21's two workloads. `lora` adapts a frozen base; `pretrain` trains the
   // stage's own blocks, and `init: random` is what makes it from scratch.

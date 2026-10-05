@@ -34,6 +34,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from daemon import problems
 from daemon.accounting.commit import (
     Commitment,
     Evidence,
@@ -91,6 +92,22 @@ def _tightest(plan: Plan) -> dict[str, Any]:
         return {}
     need, node = max(stages)
     return {"tightest_stage": node, "tightest_stage_gb": round(need / 1e9, 3)}
+
+
+def _said(exc: TopologyError) -> dict[str, str] | None:
+    """What the planner found, as the catalogue says it, where it has a code."""
+    return problems.say(exc.code, **exc.fields) if exc.code else None
+
+
+def problem_now(job: Job) -> dict[str, str] | None:
+    """The job's problem, while the reason it was said beside is still its reason.
+
+    `reason` is rewritten on every change of state and `problem` only where a
+    job is turned away, so one that was refused and then placed must not go on
+    showing why it once could not be.
+    """
+    said = dict(job.problem)
+    return said or None if said.pop("reason", None) == job.reason else None
 
 
 def _plan_nodes(plan: Plan) -> list[str]:
@@ -341,6 +358,10 @@ class Job:
     gradient_checkpointing: bool = False
     state: JobState = JobState.QUEUED
     reason: str = ""
+    # Why it cannot be placed, from the one catalogue (`daemon/problems.py`),
+    # with the `reason` it was said beside: it stands only while that is still
+    # the job's reason (`problem_now`).
+    problem: dict[str, str] = field(default_factory=dict)
     plan: Plan | None = None
     warnings: tuple[str, ...] = ()
     progress: JobProgress = field(default_factory=JobProgress)
@@ -605,6 +626,7 @@ class JobQueue:
                     for k, v in json.loads(row.get("group_rates") or "{}").items()
                 },
                 state=JobState(row["state"]), reason=row["reason"],
+                problem=json.loads(row.get("problem") or "{}"),
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
                     rec["stages"], rec["losses"], rec.get("eval_losses"),
@@ -764,7 +786,10 @@ class JobQueue:
         """D16: size against Tier 1 alone, ignoring whoever happens to be online."""
         anchors = self.registry.tier1_peers(now)
         if not anchors:
-            return self._reject(job, "no Tier 1 machine is online to anchor the job")
+            return self._reject(
+                job, "no Tier 1 machine is online to anchor the job",
+                problems.say("job-needs-lab"),
+            )
         try:
             anchored = solve(
                 anchors,
@@ -788,7 +813,7 @@ class JobQueue:
                 optimizer=job.optimizer,
             )
         except TopologyError as exc:
-            return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}")
+            return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
 
         # D22. What it will cost, against what the submitter has.
         #
@@ -807,6 +832,8 @@ class JobQueue:
                     f"{INSUFFICIENT_CREDIT}: {job.submitter_id} holds "
                     f"{have:.3f} and this job costs about {owed:.3f}, which is "
                     f"past the {floor:.3f} overdraft floor"
+                ), problems.say(
+                    "job-no-credit", who=job.submitter_id, have=f"{have:.2f}", cost=f"{owed:.2f}",
                 ))
         job.state = JobState.ADMITTED
         job.reason = f"anchored on {len(anchors)} Tier 1 machine(s)"
@@ -901,7 +928,8 @@ class JobQueue:
                 )
             except TopologyError as anchor_exc:
                 return self._refuse(
-                    job, f"nothing left that can hold this job: {anchor_exc}", soft
+                    job, f"nothing left that can hold this job: {anchor_exc}", soft,
+                    _said(anchor_exc),
                 )
             job.state = JobState.PLANNED
             self._settle_outgoing(job)
@@ -916,9 +944,9 @@ class JobQueue:
             )
             return job
 
-        short = self._disk_shortfall(job, plan)
+        short, said = self._disk_shortfall(job, plan)
         if short:
-            return self._refuse(job, short, soft)
+            return self._refuse(job, short, soft, said)
 
         self._settle_outgoing(job)
         job.plan = plan
@@ -1083,7 +1111,7 @@ class JobQueue:
         return applied
 
     @guarded
-    def _disk_shortfall(self, job: Job, plan: Plan) -> str:
+    def _disk_shortfall(self, job: Job, plan: Plan) -> tuple[str, dict[str, str]]:
         """Why this job will not fit the orchestrator's disk, or "" if it will.
 
         A full-weight job keeps, per outer step: one shard per stage, one sync
@@ -1102,10 +1130,10 @@ class JobQueue:
         a model, so the estimate would be noise and the refusal would be wrong.
         """
         if job.mode != "pretrain" or self.store is None:
-            return ""
+            return "", {}
         wb = job.profile.weight_bytes_per_param
         if wb <= 0:
-            return ""     # a profile with no parameter size cannot be estimated
+            return "", {}     # a profile with no parameter size cannot be estimated
         params = job.profile.trainable_params(
             0, job.profile.num_layers, embedding=True, head=True
         )
@@ -1117,32 +1145,38 @@ class JobQueue:
         try:
             free = shutil.disk_usage(Path(self.store.path).resolve().parent).free
         except OSError:
-            return ""     # nothing to measure; not a reason to refuse
+            return "", {}     # nothing to measure; not a reason to refuse
         if need <= free * DISK_HEADROOM:
-            return ""
-        return (
+            return "", {}
+        short = (
             f"needs about {need / 1e9:.1f} GB of orchestrator disk and only "
             f"{free / 1e9:.1f} GB is free. A full-weight run keeps a shard and a "
             f"sync shard per stage, the global weights, the momentum at float32 "
             f"and a resume point - about {2 * plan.num_groups + 4} models at "
             f"{plan.num_groups} group(s). Free space, or plan fewer groups."
         )
+        return short, problems.say(
+            "job-no-disk", need=f"{need / 1e9:.1f} GB", free=f"{free / 1e9:.1f} GB",
+        )
 
     @guarded
-    def _refuse(self, job: Job, reason: str, soft: bool) -> Job:
+    def _refuse(
+        self, job: Job, reason: str, soft: bool, problem: dict[str, str] | None = None,
+    ) -> Job:
         """Reject, unless the caller said this answer is only about right now."""
         if not soft:
-            return self._reject(job, reason)
+            return self._reject(job, reason, problem)
         # Only when it changes. A job asleep for nineteen hours is asked this
         # every ten seconds, and writing the same sentence to the store 6,840
         # times a night is noise in the audit trail as well as on the disk.
         if job.reason != reason:
             job.reason = reason
+            job.problem = {"reason": reason, **problem} if problem else {}
             self._persist(job)
         return job
 
     @guarded
-    def _reject(self, job: Job, reason: str) -> Job:
+    def _reject(self, job: Job, reason: str, problem: dict[str, str] | None = None) -> Job:
         """Terminal, and it settles, for the same reason `mark_failed` does.
 
         Most rejections happen in `admit` or `plan` before a job has run, and
@@ -1156,6 +1190,7 @@ class JobQueue:
         """
         job.state = JobState.REJECTED
         job.reason = reason
+        job.problem = {"reason": reason, **problem} if problem else {}
         # Settled *before* the plan is dropped. `meter` reads each stage's layer
         # range out of the plan to know what that node computed, and returns an
         # empty list for a job that has none - so settling after this line pays
