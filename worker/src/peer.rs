@@ -164,13 +164,34 @@ pub fn part(src: &Path, names: &[String], out: &Path) -> Result<(), String> {
 /// What travels ahead of each file: who sent it, for which step, and its hash.
 #[derive(Debug, serde::Serialize, Deserialize)]
 struct Hello {
-    token: String,
+    /// A MAC, keyed by the plan's token, over everything else here. The
+    /// token itself was sent until 2026-10-05, and whoever could watch one
+    /// file cross then held what it takes to send any other. This is good
+    /// for this file, to this step, from this machine, and nothing else.
+    proof: String,
     job: String,
     step: u32,
     from: String,
     kind: String,
     len: u64,
     sha256: String,
+}
+
+impl Hello {
+    fn signed(token: &str, job: &str, step: u32, from: &str, kind: &str, len: u64, sha256: String) -> Self {
+        let mut h = Self {
+            proof: String::new(), job: job.into(), step, from: from.into(), kind: kind.into(), len, sha256,
+        };
+        h.proof = h.proof_with(token);
+        h
+    }
+
+    fn proof_with(&self, token: &str) -> String {
+        let said = format!(
+            "dscp-sync:{}:{}:{}:{}:{}:{}", self.job, self.step, self.from, self.kind, self.len, self.sha256,
+        );
+        hex::encode(crate::probe::hmac(token.as_bytes(), said.as_bytes()))
+    }
 }
 
 fn sha256_of(path: &Path) -> Result<String, String> {
@@ -252,7 +273,7 @@ fn receive(mut s: TcpStream, plan: &Plan, job: &str, step: u32, dir: &Path) -> R
     s.read_exact(&mut raw).map_err(io)?;
     let h: Hello = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
     let known = plan.members.iter().enumerate().any(|(i, m)| i != plan.me && m.node == h.from);
-    if h.token != plan.token || h.job != job || h.step != step || !known
+    if h.proof != h.proof_with(&plan.token) || h.job != job || h.step != step || !known
         || !(h.kind == "part" || h.kind == "share")
     {
         let _ = s.write_all(b"x");
@@ -384,10 +405,7 @@ fn to_everyone(
                 let me = me.clone();
                 s.spawn(move || -> Result<(), String> {
                     let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
-                    let hello = Hello {
-                        token: plan.token.clone(), job: job.to_string(), step, from: me,
-                        kind: kind.to_string(), len: size, sha256: sha256_of(file)?,
-                    };
+                    let hello = Hello::signed(&plan.token, job, step, &me, kind, size, sha256_of(file)?);
                     send(m, &hello, file, deadline, hub)
                 })
             })
@@ -595,11 +613,14 @@ mod tests {
         std::fs::write(&file, (0..=255u8).cycle().take(3 << 20).collect::<Vec<_>>()).unwrap();
         let to = plan.members[0].clone();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let hello = |token: &str| Hello {
-            token: token.into(), job: "job".into(), step: 3, from: "b".into(),
-            kind: "part".into(), len: 3 << 20, sha256: sha256_of(&file).unwrap(),
-        };
+        let hello = |token: &str| Hello::signed(token, "job", 3, "b", "part", 3 << 20, sha256_of(&file).unwrap());
         assert!(send(&to, &hello("wrong"), &file, deadline, &Quiet).is_err());
+        // The token is not what is sent, and what is sent is for this file
+        // only: the same proof under another step, or another hash, is refused.
+        assert!(!serde_json::to_string(&hello("t0k3n")).unwrap().contains("t0k3n"));
+        let moved = Hello { step: 4, ..hello("t0k3n") };
+        assert_ne!(moved.proof, moved.proof_with("t0k3n"));
+        assert!(send(&to, &Hello { sha256: "00".repeat(32), ..hello("t0k3n") }, &file, deadline, &Quiet).is_err());
         send(&to, &hello("t0k3n"), &file, deadline, &Quiet).unwrap();
         inbox.wait("part", &["b"], deadline, &Quiet).unwrap();
         assert_eq!(std::fs::read(inbox.path("part", "b")).unwrap(), std::fs::read(&file).unwrap());

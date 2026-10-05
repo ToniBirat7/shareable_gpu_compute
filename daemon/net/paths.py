@@ -47,7 +47,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from daemon.net.wire import NotOurPeer, WireError, harden, recv_hello, send_hello
+from daemon.net.wire import NotOurPeer, WireError, harden, hello_dial, hello_listen
 
 # How long a candidate gets to accept a TCP connection. Short for a cable: it
 # is one hop, and a peer that is there answers in microseconds, so a long
@@ -193,8 +193,7 @@ def dial(
                 s.settimeout(None)
                 harden(s)
                 if token:
-                    send_hello(s, token, who)
-                    peer = recv_hello(s, token, timeout=ACK_TIMEOUT_S)
+                    peer = hello_dial(s, token, who, timeout=ACK_TIMEOUT_S)
                     note(f"  connected to {c} ({c.label or 'unlabelled'}), peer {peer}")
                 else:
                     note(f"  connected to {c} ({c.label or 'unlabelled'})")
@@ -245,8 +244,7 @@ def accept_peer(
                 note(f"  peer connected from {host} (unauthenticated: no job token)")
                 return conn, host
             try:
-                peer = recv_hello(conn, token, timeout=HELLO_TIMEOUT_S)
-                send_hello(conn, token, who)
+                peer = hello_listen(conn, token, who, timeout=HELLO_TIMEOUT_S)
             except (WireError, OSError) as exc:
                 reason = exc if isinstance(exc, NotOurPeer) else f"{type(exc).__name__}: {exc}"
                 note(f"  refused a connection from {host}: {reason}")

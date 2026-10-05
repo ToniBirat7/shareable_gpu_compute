@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from daemon.net import paths
-from daemon.net.wire import job_token, recv_hello, send_hello
+from daemon.net.wire import hello_dial, hello_listen, job_token
 
 TOKEN = job_token("pool-secret", "job1", 0)
 
@@ -126,7 +126,7 @@ def test_a_listener_that_is_not_the_peer_is_skipped():
     def impostor() -> None:
         conn, _ = wrong.accept()
         try:
-            recv_hello(conn, job_token("pool-secret", "another-job", 0))
+            hello_listen(conn, job_token("pool-secret", "another-job", 0), "impostor", timeout=5)
         except Exception:  # noqa: BLE001 - refusing is the point
             pass
         finally:
@@ -188,7 +188,8 @@ def test_a_stranger_no_longer_ends_the_stage():
     t = _serve(srv, TOKEN, out)
 
     stranger = socket.create_connection(("127.0.0.1", port))
-    send_hello(stranger, job_token("pool-secret", "not-this-job", 0), "stranger")
+    with pytest.raises(Exception, match="not a stage of this job"):
+        hello_dial(stranger, job_token("pool-secret", "not-this-job", 0), "stranger", timeout=5)
     # And one that connects and says nothing before going away.
     silent = socket.create_connection(("127.0.0.1", port))
     silent.close()
@@ -209,8 +210,7 @@ def test_the_listener_proves_itself_back():
     out: dict = {}
     t = _serve(srv, TOKEN, out)
     s = socket.create_connection(("127.0.0.1", port))
-    send_hello(s, TOKEN, "dialler")
-    assert recv_hello(s, TOKEN) == "listener"
+    assert hello_dial(s, TOKEN, "dialler", timeout=5) == "listener"
     t.join(5)
     s.close()
     out["conn"].close()

@@ -952,7 +952,8 @@ Presented at `POST /workers/register` an invitation is refused.
 A machine that joined this way registers with the token its key bought (from `enrol`, or from `/devices/resume` after a restart rotated it), and its tier is then read from its device record, not from the request.
 `POST /devices/{id}/tier` changes that record and revokes the machine's token, so the change holds from its next heartbeat.
 
-What the proof is worth: it runs over plain HTTP, so it stops a stale address, a second coordinator on the same network and a typo, and somebody able to rewrite traffic between the two machines can relay it.
+What the proof is worth by itself: over plain HTTP it stops a stale address, a second coordinator on the same network and a typo, and somebody able to rewrite traffic between the two machines can relay it.
+Over the sealed port (*Sealed*, above) the same key is what the TLS handshake is checked against, and that relay is closed.
 The secret still works exactly as it did, for a lab fleet imaged with it in a unit file.
 
 ### The data plane
@@ -964,8 +965,14 @@ across a boundary therefore do not connect - `deploy.sh` moving the trainer with
 what keeps them in step.
 
 `srv.bind(("0.0.0.0", port))` with no check meant **whoever reached 47600 first was the upstream
-stage**. Now the dialler sends a handshake naming a token derived from the job and group both ends
-already have, and the listener refuses anything else before reading a single tensor.
+stage**. Now each end proves it holds a token derived from the job and group both ends already
+have, and the listener refuses anything else before reading a single tensor.
+
+**The token itself is never sent** (since 2026-10-05; until then each end showed it to the other,
+so watching one connection was enough to be a stage of that job afterwards). The dialler sends a
+nonce; the listener answers with its own and a MAC over both, keyed by the token, under the name
+`listen`; the dialler answers with the same under `dial`. What crosses the wire is good for that
+connection only (`wire.hello_dial`, `wire.hello_listen`).
 
 Derived rather than distributed: every stage of a group is handed the same `job_id` and
 `group_id`, and both ends of a boundary are in the same group, so this needs no extra field on the
@@ -977,9 +984,11 @@ whatever it likes - that is what the frame checksum (#17) and safetensors-over-p
 
 ### What this does not do
 
-No TLS: the activation stream is authenticated at connect and then in the clear, so anyone who can
-observe the network can read it. No rate limiting or quota on `/api/v1`, so an enrolled node can
-still monopolise the pool - the last row of the issue's table, and the one this does not close.
+The activation stream is authenticated at connect and then in the clear, so anyone who can
+observe the network can read it, and somebody in the path can pass the handshake along and then
+rewrite what follows. Sealing the frames closes both; it is measured and not built
+(`INCIDENTS.md`, *Sealing a frame*). A machine's requests of `/api/v1` have a ceiling
+(*A machine's share of the API*), which stops a loop and is not a quota on work.
 Enrolment is a single shared secret, so a worker that leaves with it can rejoin until it is
 rotated.
 The same holds for a machine that joined by invitation: `DELETE /workers/{id}` revokes its token, and its key buys another at `/devices/resume`, so eviction removes it from a plan and does not keep it out.

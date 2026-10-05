@@ -63,8 +63,9 @@ The sections below say what is checked and what is taken on trust.
 ## What is not
 
 - **The data plane is not encrypted.**
-  Stages authenticate each other at connect and then talk in the clear.
-  Anyone who can observe the network between two machines can read activations and weights in transit.
+  Stages prove to each other at connect that they hold the job's token, without sending it, and then talk in the clear.
+  Anyone who can observe the network between two machines can read activations and weights in transit, and somebody in the path can pass that proof along and then rewrite what follows.
+  Sealing each frame closes both. Its cost is measured (a twentieth of a gigabit link) and it is not built.
 - **The web page and the app's reads are not sealed.**
   A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.
   Use the page from the coordinator's own machine, or put a campus certificate in front of it, when the network is not one you trust.

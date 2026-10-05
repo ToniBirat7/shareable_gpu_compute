@@ -365,27 +365,107 @@ def test_harden_survives_a_platform_that_refuses_every_option(monkeypatch):
 # ───────────── the data plane was equally open (#27) ─────────────
 
 
+def _both(a, b, dial_token, listen_token, timeout=5.0):
+    """Run both halves of a handshake. What each end got, or raised."""
+    import threading
+
+    from daemon.net import wire
+
+    out: dict = {}
+
+    def listen() -> None:
+        try:
+            out["listener"] = wire.hello_listen(b, listen_token, "stage1", timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - the test reads it
+            out["listener"] = exc
+            b.close()
+
+    t = threading.Thread(target=listen, daemon=True)
+    t.start()
+    try:
+        out["dialler"] = wire.hello_dial(a, dial_token, "stage0", timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - the test reads it
+        out["dialler"] = exc
+        a.close()
+    t.join(timeout + 5)
+    return out
+
+
 def test_a_stranger_that_reaches_the_port_is_refused(pair):
     """`srv.bind(("0.0.0.0", port))` with no check meant whoever connected first
     became the upstream stage, on a network of student laptops."""
-    from daemon.net.wire import NotOurPeer, job_token, recv_hello, send_hello
+    from daemon.net.wire import NotOurPeer, job_token
 
     ours = job_token("pool-secret", "job1", 0)
     theirs = job_token("pool-secret", "some-other-job", 0)
 
     a, b = pair
-    send_hello(a, theirs, "attacker")
-    with pytest.raises(NotOurPeer, match="not a stage of this job"):
-        recv_hello(b, ours)
+    out = _both(a, b, theirs, ours)
+    # Each end finds the other out: the dialler on the listener's proof, and
+    # the listener because the dialler then never sends its own.
+    assert isinstance(out["dialler"], NotOurPeer) and "not a stage of this job" in str(out["dialler"])
+    assert isinstance(out["listener"], NotOurPeer)
 
 
 def test_the_right_peer_is_admitted_and_names_itself(pair):
-    from daemon.net.wire import job_token, recv_hello, send_hello
+    from daemon.net.wire import job_token
 
     token = job_token("pool-secret", "job1", 0)
     a, b = pair
-    send_hello(a, token, "stage0")
-    assert recv_hello(b, token) == "stage0"
+    assert _both(a, b, token, token) == {"dialler": "stage1", "listener": "stage0"}
+
+
+def test_the_token_never_crosses_the_wire_and_a_recording_is_no_use(pair):
+    """Each end used to show the other the token itself, so watching one
+    connection was enough to be a stage of that job from then on."""
+    import json
+    import threading
+
+    from daemon.net import wire
+
+    token = wire.job_token("pool-secret", "job1", 0)
+    a, b = pair
+    # A tap between the two ends, keeping what the dialler said.
+    c, d = socket.socketpair()
+    heard = bytearray()
+
+    def carry(src, dst, keep) -> None:
+        try:
+            while chunk := src.recv(65536):
+                if keep:
+                    heard.extend(chunk)
+                dst.sendall(chunk)
+        except OSError:
+            pass
+
+    for src, dst, keep in ((b, c, True), (c, b, False)):
+        threading.Thread(target=carry, args=(src, dst, keep), daemon=True).start()
+    assert _both(a, d, token, token) == {"dialler": "stage1", "listener": "stage0"}
+    assert token.encode() not in heard
+
+    # Said again to a fresh listener, word for word, it proves nothing: the
+    # listener's nonce is new, and the proof was over the old one.
+    e, f = socket.socketpair()
+    out: dict = {}
+
+    def listen() -> None:
+        try:
+            out["got"] = wire.hello_listen(f, token, "stage1", timeout=2.0)
+        except wire.NotOurPeer as exc:
+            out["got"] = exc
+
+    t = threading.Thread(target=listen, daemon=True)
+    t.start()
+    e.sendall(bytes(heard))
+    t.join(10)
+    assert isinstance(out["got"], wire.NotOurPeer), out
+    # And a peer from before this, which sends the token, is told it is one.
+    g, h = socket.socketpair()
+    wire.send_frame(g, wire.KIND_HELLO, json.dumps({"token": token, "node_id": "old"}).encode())
+    with pytest.raises(wire.NotOurPeer, match="not a stage of this version"):
+        wire.hello_listen(h, token, "stage1", timeout=2.0)
+    for sock in (c, d, e, f, g, h):
+        sock.close()
 
 
 def test_stages_of_one_group_agree_without_exchanging_anything(pair):
@@ -412,30 +492,29 @@ def test_a_peer_that_says_nothing_does_not_hold_the_stage_open(pair):
     try:
         with pytest.raises(wire.NotOurPeer, match="did not complete the handshake"):
             # Nothing is ever sent on `a`; the deadline is what returns control.
-            wire.recv_hello(b, "whatever")
+            wire.hello_listen(b, "whatever", "stage1")
     finally:
         wire.HANDSHAKE_TIMEOUT_S = was
     assert a
 
 
 def test_a_handshake_that_is_not_a_handshake_is_refused(pair):
-    from daemon.net.wire import KIND_JSON, NotOurPeer, recv_hello, send_frame
+    from daemon.net.wire import KIND_JSON, NotOurPeer, hello_listen, send_frame
 
     a, b = pair
     send_frame(a, KIND_JSON, b'{"not": "a token"}')
     with pytest.raises(NotOurPeer, match="expected a handshake"):
-        recv_hello(b, "token")
+        hello_listen(b, "token", "stage1")
 
 
 def test_the_deadline_is_restored_so_a_cold_step_is_not_killed(pair):
     """The socket has no data deadline by design - a first step on a cold
     machine outlasts any sane one - so the handshake must put back what it
     borrowed."""
-    from daemon.net.wire import job_token, recv_hello, send_hello
+    from daemon.net.wire import job_token
 
     token = job_token("s", "j", 0)
     a, b = pair
-    assert b.gettimeout() is None
-    send_hello(a, token, "stage0")
-    recv_hello(b, token)
-    assert b.gettimeout() is None
+    assert a.gettimeout() is None and b.gettimeout() is None
+    _both(a, b, token, token)
+    assert a.gettimeout() is None and b.gettimeout() is None

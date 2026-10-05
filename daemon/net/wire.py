@@ -472,49 +472,127 @@ def job_token(secret: str, job_id: str, group_id: int) -> str:
     return hmac.new(secret.encode(), f"{job_id}:{group_id}".encode(), sha256).hexdigest()
 
 
-def send_hello(sock: socket.socket, token: str, who: str) -> None:
-    """Prove which job and group this connection belongs to."""
-    send_frame(sock, KIND_HELLO, json.dumps({"token": token, "node_id": who}).encode())
-
-
-def recv_hello(
-    sock: socket.socket, token: str, max_frame: int = MAX_FRAME,
-    timeout: float | None = None,
-) -> str:
-    """Check the peer's proof before anything else is read. Returns its node id.
-
-    A deadline, because an unauthenticated socket that never speaks is a stage
-    held open by anyone who can reach the port - which is the same denial the
-    check exists to prevent, arrived at more slowly.
-    """
+def _proof(token: str, role: str, dialler: str, listener: str) -> str:
     import hmac
+    from hashlib import sha256
 
-    previous = sock.gettimeout()
-    # `None` rather than the constant as the default: a default is evaluated
-    # once, at import, and would sever this from the module attribute.
-    sock.settimeout(HANDSHAKE_TIMEOUT_S if timeout is None else timeout)
+    said = f"dscp-hello:{role}:{dialler}:{listener}".encode()
+    return hmac.new(token.encode(), said, sha256).hexdigest()
+
+
+def _said(sock: socket.socket, max_frame: int) -> dict[str, Any]:
+    """One frame of a handshake, as what it says."""
     try:
         kind, payload = recv_frame(sock, max_frame)
     except (WireError, OSError) as exc:
-        # `OSError` covers the case this deadline exists for: a socket timeout
+        # `OSError` covers the case the deadline exists for: a socket timeout
         # is not a `WireError`, and catching only those left a silent peer
         # raising something no caller was looking for.
         raise NotOurPeer(f"peer did not complete the handshake: {exc}") from exc
-    finally:
-        sock.settimeout(previous)
-
     if kind != KIND_HELLO:
         raise NotOurPeer(f"expected a handshake, got frame kind {kind}")
     try:
         got = json.loads(payload.decode())
-        presented = str(got["token"])
-    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
-        raise NotOurPeer(f"handshake is not a token: {exc}") from exc
-    if not hmac.compare_digest(presented, token):
+    except ValueError as exc:
+        raise NotOurPeer(f"handshake is not JSON: {exc}") from exc
+    if not isinstance(got, dict):
+        raise NotOurPeer("handshake is not an object")
+    return got
+
+
+def _nonce(got: dict[str, Any]) -> str:
+    nonce = got.get("nonce")
+    if not isinstance(nonce, str) or len(nonce) != 32 or any(c not in "0123456789abcdef" for c in nonce):
+        raise NotOurPeer("handshake carries no nonce; the peer is not a stage of this version")
+    return nonce
+
+
+def _proved(got: dict[str, Any], want: str) -> None:
+    import hmac
+
+    if not hmac.compare_digest(str(got.get("proof", "")), want):
         raise NotOurPeer(
-            "peer presented the wrong job token; it is not a stage of this job"
+            "peer could not prove it holds the job token; it is not a stage of this job"
         )
+
+
+class _Deadline:
+    """A deadline for the handshake only, and what was there put back after.
+
+    A deadline, because an unauthenticated socket that never speaks is a stage
+    held open by anyone who can reach the port - which is the same denial the
+    check exists to prevent, arrived at more slowly. Put back, because the
+    socket has no data deadline by design.
+    """
+
+    def __init__(self, sock: socket.socket, timeout: float | None) -> None:
+        self._sock = sock
+        # `None` rather than the constant as a default: a default is evaluated
+        # once, at import, and would sever this from the module attribute.
+        self._timeout = HANDSHAKE_TIMEOUT_S if timeout is None else timeout
+
+    def __enter__(self) -> None:
+        self._previous = self._sock.gettimeout()
+        self._sock.settimeout(self._timeout)
+
+    def __exit__(self, *exc: object) -> None:
+        self._sock.settimeout(self._previous)
+
+
+def hello_dial(
+    sock: socket.socket, token: str, who: str, max_frame: int = MAX_FRAME,
+    timeout: float | None = None,
+) -> str:
+    """The dialling end's half of the handshake. Returns the listener's node id.
+
+    **The token is never sent.** It was, until 2026-10-05: each end showed the
+    other the token itself, so anyone who could watch one connection held what
+    it takes to be a stage of that job. Each end now sends a nonce and proves
+    it can key a MAC over both with the token, under its own role's name, so
+    what crosses the wire is good for this connection and no other.
+
+    What this still does not stop is somebody in the path passing both halves
+    along and then rewriting what follows: that takes sealing the frames, not
+    a better greeting (`SECURITY.md`).
+    """
+    import secrets
+
+    mine = secrets.token_hex(16)
+    with _Deadline(sock, timeout):
+        send_frame(sock, KIND_HELLO, json.dumps({"node_id": who, "nonce": mine}).encode())
+        got = _said(sock, max_frame)
+        theirs = _nonce(got)
+        _proved(got, _proof(token, "listen", mine, theirs))
+        send_frame(sock, KIND_HELLO,
+                   json.dumps({"proof": _proof(token, "dial", mine, theirs)}).encode())
     return str(got.get("node_id", "unknown"))
+
+
+def hello_listen(
+    sock: socket.socket, token: str, who: str, max_frame: int = MAX_FRAME,
+    timeout: float | None = None,
+) -> str:
+    """The listening end's half. Returns the dialler's node id once it proved itself.
+
+    The listener proves itself first, to a peer that has proved nothing. That
+    costs a stranger nothing useful: the proof is over the stranger's own nonce
+    and this end's, under the listener's role, and is not the one a dialler
+    has to present.
+    """
+    import secrets
+
+    with _Deadline(sock, timeout):
+        first = _said(sock, max_frame)
+        theirs = _nonce(first)
+        mine = secrets.token_hex(16)
+        try:
+            send_frame(sock, KIND_HELLO, json.dumps({
+                "node_id": who, "nonce": mine, "proof": _proof(token, "listen", theirs, mine),
+            }).encode())
+        except OSError as exc:
+            raise NotOurPeer(f"peer did not complete the handshake: {exc}") from exc
+        _proved(_said(sock, max_frame), _proof(token, "dial", theirs, mine))
+    return str(first.get("node_id", "unknown"))
 
 
 def harden(sock: socket.socket) -> socket.socket:
