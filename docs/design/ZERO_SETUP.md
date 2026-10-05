@@ -304,6 +304,7 @@ What changes is that the others hold a copy and one of them can take over.
 - **An election happens in three cases**: a majority has not heard the coordinator for 90 seconds (three heartbeats, the bound the barrier already uses); the owner presses *Move the pool to the best machine*; or the coordinator says it is leaving.
 - **Each machine casts one ballot, signed with its own key**, for the next term.
   It votes for the best candidate **it can actually dial**, ranked by a rule every machine computes the same way from the replicated roster: anchors before contributors, wired before wireless, the freshest replica, the longest uptime, then the device id.
+  **The rule built 2026-10-05** (`daemon/succession.json`), with no battery ranked before a battery, between the cable and the replica.
   A candidate whose replica is older than the voter's is refused, which is Raft's rule and for Raft's reason: the winner must not have forgotten a job the others remember.
   Reachability is why this is a vote and not a formula: the coordinator is the hub of every outer sync, and the best machine on paper is useless if half the room cannot reach it.
 - **The winner needs ballots from more than half of the roster**, the machines that were heartbeating when the last snapshot was taken.

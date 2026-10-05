@@ -171,6 +171,33 @@ struct HeartbeatBody<'a> {
     /// What is wrong here now, from the catalogue. Always sent, because an
     /// empty list is how the pool learns that something was fixed.
     problems: Vec<problems::Problem>,
+    /// What ranks this machine as a coordinator, should the pool need one (D37).
+    standby: Standby,
+}
+
+/// The two facts about a machine that only it knows and that decide how it
+/// ranks as a coordinator. The rest the pool already has.
+#[derive(Serialize, Clone, Copy)]
+struct Standby {
+    /// Whether it has a battery at all: a lid that closes, plugged in or not.
+    battery: bool,
+    /// When it booted, in seconds since the epoch. 0 where that cannot be read.
+    boot_at: u64,
+}
+
+/// Read once: the boot time does not change, and reading the clock twice
+/// gives two answers a second apart that would reorder two machines.
+fn standby() -> Standby {
+    static SAID: std::sync::OnceLock<Standby> = std::sync::OnceLock::new();
+    *SAID.get_or_init(|| {
+        let up = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
+        Standby {
+            battery: guard::on_battery().is_some(),
+            boot_at: up.map(|u| crate::status::now().saturating_sub(u as u64)).unwrap_or(0),
+        }
+    })
 }
 
 /// What the orchestrator says back when a stage reports progress.
@@ -1214,6 +1241,7 @@ impl Client {
                 .map(|v| v.reason.as_str()),
             storage: STORAGE.read().ok().and_then(|s| s.clone()),
             problems: status::problems(),
+            standby: standby(),
         };
         let resp = self.authed(self.http.post(self.url("/workers/heartbeat")))
             .json(&body)
@@ -1826,6 +1854,30 @@ impl Client {
         Ok(Some((term, seq)))
     }
 
+    /// Keep the list of who is in the pool, beside the copy of its state (D37).
+    ///
+    /// The same rows are in the database, which this program does not read;
+    /// this is them as a machine that votes needs them: each machine, its
+    /// key, and what ranks it. Returns how many machines are in it.
+    pub fn keep_roster(&self, dir: &std::path::Path) -> Result<usize, String> {
+        let resp = self
+            .authed(self.http.get(self.url("/replica/roster")).query(&[("node_id", self.node_id.as_str())]))
+            .send()
+            .map_err(|e| format!("roster: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("roster rejected with {}", resp.status()));
+        }
+        let said: serde_json::Value = resp.json().map_err(|e| format!("roster: {e}"))?;
+        let count = said["roster"].as_array().ok_or("roster: the pool sent no list")?.len();
+        let note = dir.join("roster.json");
+        let temp = note.with_extension("json.part");
+        std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::write(&temp, serde_json::to_vec_pretty(&said).unwrap_or_default()))
+            .and_then(|_| std::fs::rename(&temp, &note))
+            .map_err(|e| format!("cannot write {note:?}: {e}"))?;
+        Ok(count)
+    }
+
     /// Keep the files the pool's state names, beside the copy of it (D37).
     ///
     /// The database's rows point at files: the weights at a job's last outer
@@ -2136,6 +2188,9 @@ impl Client {
                         "  holding the pool's state: term {term}, copy {seq}, {held} file(s), {fetched} fetched"
                     ),
                     Err(e) => warn!("  holding the pool's state without its files: {e}"),
+                }
+                if let Err(e) = c.keep_roster(&replica) {
+                    warn!("  holding the pool's state without its roster: {e}");
                 }
             }
             Ok(None) => refused = false,

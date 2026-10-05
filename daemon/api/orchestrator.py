@@ -57,7 +57,7 @@ from daemon.data import prepare as corpora
 from daemon.data import spans
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.data.store import Corpus
-from daemon.models import identity
+from daemon.models import identity, succession
 from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError
@@ -274,6 +274,8 @@ class HeartbeatBody(BaseModel):
     # What is wrong on that machine now, by code (`daemon/problems.py`). A
     # worker from before this sends none, and what is kept is left as it was.
     problems: list[dict[str, Any]] | None = None
+    # What ranks this machine as a coordinator (D37): `battery`, `boot_at`.
+    standby: dict[str, Any] | None = None
 
 
 class LinkBody(BaseModel):
@@ -632,6 +634,8 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
             _registry.set_storage(body.node_id, body.storage)
         if body.problems is not None:
             _registry.set_problems(body.node_id, problems.reported(body.problems))
+        if body.standby is not None:
+            _registry.set_standby(body.node_id, body.standby)
     except KeyError as exc:
         # 409, not 404: the worker exists, it just has not told us what it is.
         # The correct response is to register, which a 404 would not suggest.
@@ -2684,15 +2688,18 @@ def replica(request: Request, node_id: str = "", have: str = "") -> Response:
     coordinator knows is in this file.
     """
     global _replica
-    auth.verify_worker(request, node_id)
+    node = auth.verify_worker(request, node_id)
     store = _standby(request)
+    held = have.split(".")
+    if len(held) == 2 and all(part.isdigit() for part in held):
+        _registry.set_replica_held(node, int(held[0]), int(held[1]))
     with _replica_lock:
         now = time.monotonic()
         stale = _replica is None or (now - _replica[4] >= REPLICA_MIN_S and store.changed())
         if stale:
             folder = Path(store.path).parent / "replica-out"
             scratch = folder / "next.db"
-            term, seq, digest = store.snapshot(scratch)
+            term, seq, digest = store.snapshot(scratch, roster=_roster())
             # Named by what it is, so one being read is never the one replaced.
             path = folder / f"{term}-{seq}.db"
             scratch.replace(path)
@@ -2758,6 +2765,59 @@ def _job_files(store: Store, job_id: str) -> list[Path]:
         f for f in folder.iterdir()
         if f.is_file() and not f.name.endswith((".partial", ".part"))
     )
+
+
+def _roster() -> list[dict[str, Any]]:
+    """Every machine that is here now and has a key, with what ranks it (D37).
+
+    Here now, because a ballot comes from a machine that is running. With a
+    key, because a ballot is a signature and a machine enrolled by the shared
+    secret alone has nothing to sign with.
+    """
+    out: list[dict[str, Any]] = []
+    for view in _registry.snapshot():
+        report = view.report
+        if view.health in (NodeHealth.DRAINING, NodeHealth.UNKNOWN) or _store is None:
+            continue
+        device = _store.device_by_node(report.node_id)
+        if device is None or device.get("refused_at"):
+            continue
+        facts = _registry.standby_of(report.node_id)
+        free = (_registry.storage_of(report.node_id) or {}).get("free_bytes")
+        out.append({
+            "id": device["device_id"],
+            "node_id": report.node_id,
+            "public_key": bytes(device["public_key"]).hex(),
+            "tier": report.tier,
+            "wired": any(e.kind == "wired" for e in report.endpoints),
+            "battery": bool(facts.get("battery")),
+            "dialable": _registry.dialable_of(report.node_id),
+            "free_gb": round(free / 1e9, 1) if isinstance(free, int) else 0.0,
+            "replica": list(facts.get("replica", (0, 0))),
+            "boot_at": int(facts.get("boot_at", 0)),
+            # Where the others would find it, if it were the one.
+            "host": report.host,
+            "addrs": [e.addr for e in report.endpoints],
+        })
+    return sorted(out, key=lambda e: e["id"])
+
+
+@router.get("/replica/roster")
+def replica_roster(request: Request, node_id: str = "") -> dict[str, Any]:
+    """Who is in the pool now, and the order they would coordinate in (D37).
+
+    The same rows are in the copy of the database (`roster`), for the machine
+    that takes over; this is them for the machines that would vote, which
+    compute the same order themselves (`daemon/succession.json`).
+    """
+    auth.verify_worker(request, node_id)
+    _standby(request)
+    roster = _roster()
+    return {
+        "roster": roster,
+        "order": succession.rank(roster),
+        "unable": succession.unable(roster),
+    }
 
 
 @router.get("/replica/files")

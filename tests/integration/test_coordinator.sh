@@ -460,6 +460,17 @@ else
 $(grep -i "state" "$WORK/agent.log" | tail -3)"
 fi
 
+# And who else is in the pool, each with its key and what ranks it, so that it
+# can say where it stands if the coordinator went.
+listed=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["roster"]; print(sorted((e["node_id"], len(e["public_key"])) for e in r if e["node_id"] == "lab-pc"))' "$WORK/home2/data/replica/roster.json" 2>&1)
+stands=$(joiner home2 "$BIN" status 2>&1 | grep -c "stand in")
+if [ "$listed" = "[('lab-pc', 64)]" ] && [ "$stands" = 1 ]; then
+  ok "it holds the roster, and says where it stands if the coordinator went"
+else
+  bad "no roster, or no word on standing in" "$listed
+$(joiner home2 "$BIN" status 2>&1 | tail -4)"
+fi
+
 # One version per pool. The coordinator is this binary, so the agent above is
 # at its version and the pool says so; a machine at another is refused at the
 # door with the command, not left to fail mid-job as a frame nobody can read.

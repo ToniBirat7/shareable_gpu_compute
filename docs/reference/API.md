@@ -29,7 +29,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST /datasets`, `GET /datasets`, `GET /datasets/{id}` | the corpus a job trains on |
 | `GET /corpora/{key}.bin`, `PUT /corpora/{key}.bin` | a built (tokenised) corpus, made by one machine and fetched by the rest (D37) |
 | `GET /corpora/{key}.bin/span` | the windows a machine is leased, cut out of the corpus, instead of the corpus (D25) |
-| `GET /replica`, `GET /replica/files`, `GET /replica/files/{job}/{name}` | the pool's state as a file, numbered, and the files its rows name, for a machine that may have to stand in (D37) |
+| `GET /replica`, `GET /replica/roster`, `GET /replica/files`, `GET /replica/files/{job}/{name}` | the pool's state as a file, numbered, and the files its rows name, for a machine that may have to stand in (D37) |
 | `GET /pool`, `POST /pool/prove` | which pool this is, and a signature over a caller's nonce that shows it holds the pool's key (D36) |
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
@@ -213,8 +213,26 @@ A copy of the database alone knows every job and can resume none, so a standby h
 - **A name is never a path.** The coordinator finds a file by listing the job's folder, and an agent writes `shards/<job>/<name>` and refuses anything else.
 - **A store opened on a copy finds its files.** Rows name a file by the whole path it was written to, which on a standby is another machine's disk. At open, a row whose file is not there and is under this database's own `shards/<job>/` is pointed at that one (`Store._rebase`). The same serves a home that was moved.
 
+### Who is here, and the order they would coordinate in
+
+    GET /api/v1/replica/roster?node_id=<me>
+      {"roster": [{"id", "node_id", "public_key", "tier", "wired", "battery", "dialable",
+                   "free_gb", "replica": [term, seq], "boot_at", "host", "addrs"}],
+       "order": ["<id>", ...], "unable": ["<id>", ...]}
+
+- **The roster is every machine that is here now and has a key.** Here now, because a ballot comes from a machine that is running; with a key, because a ballot is a signature. A machine that was refused is not in it.
+- **Most of a row the pool already knew**: the tier its owner gave it, whether it has a cable, whether the pool could dial it back, how much room it has, which copy it said it holds when it last asked for one.
+  Two facts only the machine knows ride on its heartbeat as `standby`: `battery` (whether it has one at all) and `boot_at`.
+- **A machine can coordinate at all** only if the pool has dialled it back, it holds a copy, and it has 5 GB free. The rest are in `unable`.
+- **The order** is anchors before contributors, a cable before none, no battery before one, the fresher copy (a term before a sequence), the longer up (to the hour), then the id.
+  It is one rule in two places, `daemon/models/succession.py` and `worker/src/succession.rs`, and `daemon/succession.json` is the cases both are held to. `order` is the coordinator's working of it; a machine works it out again from `roster` and does not read `order`.
+- **The same rows are in every copy of the database** (`roster`), written when the copy is made, for the machine that takes over.
+- **An agent keeps it** as `data/replica/roster.json` whenever its copy changes, and `dscp status` says where the machine stands: "If the coordinator went, this machine would be first of 3 to stand in", or that it could not and what it needs.
+
+Whether a voter can reach a candidate is not in the order. That is what makes it a vote: each machine takes the first in the order that it can dial (U5).
+
 What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.
-Nothing reads a copy yet either: who takes over, and by whose word, are steps U3 to U6.
+Nothing acts on any of this yet: by whose word a machine takes over, and the vote, are steps U4 to U6.
 
 ## One version per pool (Sprint P)
 

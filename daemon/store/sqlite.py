@@ -429,6 +429,13 @@ CREATE TABLE IF NOT EXISTS pool_state (
     value  INTEGER NOT NULL
 );
 
+-- Who was in the pool when a copy of this was made, and what ranks each as a
+-- coordinator (D37). Rewritten at every copy; a row is a machine as JSON.
+CREATE TABLE IF NOT EXISTS roster (
+    device_id  TEXT PRIMARY KEY,
+    entry      TEXT NOT NULL
+);
+
 -- A key per person for the served models (Q4). Only the digest is kept: the
 -- key is shown once, when it is made, and a copy of this file opens nothing.
 CREATE TABLE IF NOT EXISTS api_keys (
@@ -779,7 +786,15 @@ class Store:
         with self._lock:
             return self._db.total_changes != getattr(self, "_copied_at", -1)
 
-    def snapshot(self, dest: Path) -> tuple[int, int, str]:
+    def roster(self) -> list[dict[str, Any]]:
+        """The machines that were in the pool when this copy was made."""
+        with self._lock:
+            rows = self._db.execute("SELECT entry FROM roster ORDER BY device_id").fetchall()
+        return [json.loads(r["entry"]) for r in rows]
+
+    def snapshot(
+        self, dest: Path, roster: list[dict[str, Any]] | None = None,
+    ) -> tuple[int, int, str]:
         """A consistent copy of this database at `dest`, numbered. Returns
         `(term, seq, sha256)`.
 
@@ -804,6 +819,14 @@ class Store:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [("term", term), ("seq", seq)],
             )
+            if roster is not None:
+                # Who is here now, written with the copy: an election counts a
+                # majority of these, and it has to be the same list everywhere.
+                self._db.execute("DELETE FROM roster")
+                self._db.executemany(
+                    "INSERT INTO roster (device_id, entry) VALUES (?, ?)",
+                    [(e["id"], json.dumps(e, sort_keys=True)) for e in roster],
+                )
             self._db.commit()
             out = sqlite3.connect(staging)
             try:

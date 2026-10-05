@@ -252,3 +252,80 @@ def test_a_row_whose_file_is_in_neither_place_is_left_to_say_so(tmp_path):
     store.close()
     again = Store(tmp_path / "pool.db")
     assert str(again.resume_path("j1")[0]) == "/somebody/elses/disk/resume.safetensors"
+
+
+# ───────────── who is here, and the order they would coordinate in (step 3) ─────────────
+
+
+async def a_machine(client, store, name: str, tier: int, wired: bool, battery: bool, free_gb: float):
+    """Registered, with a key, and having said what ranks it."""
+    from daemon.api import orchestrator
+
+    store.upsert_device(f"dev-{name}", name.encode().ljust(32, b"."), node_id=name, tier=tier, at=time.time())
+    reg = await client.post("/api/v1/workers/register", json={
+        "node_id": name, "tier": tier, "vram_free_gb": 8, "vram_total_gb": 8, "tflops": 0,
+        "host": f"10.0.0.{len(name)}",
+        "endpoints": [{"addr": f"10.0.0.{len(name)}", "kind": "wired" if wired else "wireless", "iface": "x"}],
+    })
+    assert reg.status_code == 200, reg.text
+    beat = await client.post("/api/v1/workers/heartbeat", json={
+        "node_id": name, "vram_free_gb": 8,
+        "storage": {"free_bytes": int(free_gb * 1e9), "folders": []},
+        "standby": {"battery": battery, "boot_at": 1000},
+    })
+    assert beat.status_code == 200, beat.text
+    orchestrator._registry.set_dialable(name, {47600: True})
+
+
+async def test_the_roster_is_who_is_here_with_a_key_and_ranks_as_the_rule_says(client, tmp_path):
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    store = orchestrator._store
+    await a_machine(client, store, "laptop", tier=2, wired=False, battery=True, free_gb=80)
+    await a_machine(client, store, "lab-pc", tier=1, wired=True, battery=False, free_gb=300)
+    await a_machine(client, store, "full-pc", tier=1, wired=True, battery=False, free_gb=1)
+    # Enrolled by the shared secret alone: nothing to sign a ballot with.
+    await client.post("/api/v1/workers/register", json={
+        "node_id": "keyless", "tier": 1, "vram_free_gb": 8, "vram_total_gb": 8, "tflops": 0})
+
+    # Nobody holds a copy yet, and a machine with no copy cannot stand in.
+    first = (await client.get("/api/v1/replica/roster", params={"node_id": "lab-pc"})).json()
+    assert sorted(e["node_id"] for e in first["roster"]) == ["full-pc", "lab-pc", "laptop"]
+    assert first["order"] == []
+
+    # Each fetches its copy and, at its next ask, says which it holds.
+    for name in ("laptop", "lab-pc", "full-pc"):
+        await client.get("/api/v1/replica", params={"node_id": name})
+        await client.get("/api/v1/replica", params={"node_id": name, "have": "1.1"})
+    said = (await client.get("/api/v1/replica/roster", params={"node_id": "lab-pc"})).json()
+    assert said["order"] == ["dev-lab-pc", "dev-laptop"]
+    assert said["unable"] == ["dev-full-pc"]
+    lab = next(e for e in said["roster"] if e["id"] == "dev-lab-pc")
+    assert (lab["tier"], lab["wired"], lab["battery"], lab["dialable"], lab["free_gb"], lab["replica"],
+            lab["boot_at"]) == (1, True, False, True, 300.0, [1, 1], 1000)
+    assert lab["public_key"] == b"lab-pc".ljust(32, b".").hex() and lab["addrs"] == ["10.0.0.6"]
+
+
+async def test_a_copy_carries_the_roster_it_was_made_with(client, tmp_path, monkeypatch):
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    monkeypatch.setattr(orchestrator, "REPLICA_MIN_S", 0.0)
+    await a_machine(client, orchestrator._store, "lab-pc", tier=1, wired=True, battery=False, free_gb=300)
+    got = await client.get("/api/v1/replica", params={"node_id": "lab-pc"})
+    (tmp_path / "held.db").write_bytes(got.content)
+    held = Store(tmp_path / "held.db").roster()
+    assert [e["node_id"] for e in held] == ["lab-pc"] and held[0]["tier"] == 1
+
+
+def test_what_a_machine_says_of_itself_is_kept_as_its_types_and_nothing_else():
+    from daemon.node.workers import WorkerRegistry, WorkerReport
+
+    reg = WorkerRegistry()
+    reg.register(WorkerReport(node_id="a", tier=2, vram_free_gb=1.0))
+    reg.set_standby("a", {"battery": "yes", "boot_at": "soon", "tier": 1, "dialable": True})
+    assert reg.standby_of("a") == {"battery": True, "boot_at": 0}
+    reg.set_replica_held("a", 2, 9)
+    reg.set_replica_held("nobody", 2, 9)
+    assert reg.standby_of("a")["replica"] == (2, 9) and reg.standby_of("nobody") == {}

@@ -163,6 +163,7 @@ class WorkerRegistry:
         self._workers: dict[str, WorkerReport] = {}
         # What each machine last said its disk holds (`dscp storage`), for the page.
         self._storage: dict[str, dict[str, Any]] = {}
+        self._standby: dict[str, dict[str, Any]] = {}
         # node_id -> what it says is wrong with it now (`daemon/problems.py`).
         self._problems: dict[str, list[dict[str, str]]] = {}
         # node_id -> address -> {port: could the coordinator open it}, from the
@@ -340,6 +341,28 @@ class WorkerRegistry:
         for key in [k for k, r in self._refused.items() if now - r["at"] > REFUSED_FOR_S]:
             del self._refused[key]
         return [dict(r) for r in reversed(self._refused.values())]
+
+    @guarded
+    def set_standby(self, node_id: str, facts: dict[str, Any]) -> None:
+        """What decides how a machine ranks as a coordinator, as it said (D37):
+        whether it has a battery, and when it booted. Only those, as their types."""
+        if node_id not in self._workers:
+            raise KeyError(f"{node_id} has not registered")
+        boot = facts.get("boot_at")
+        self._standby.setdefault(node_id, {}).update(
+            battery=bool(facts.get("battery")),
+            boot_at=int(boot) if isinstance(boot, int | float) and boot > 0 else 0,
+        )
+
+    @guarded
+    def set_replica_held(self, node_id: str, term: int, seq: int) -> None:
+        """Which copy of the pool's state a machine said it holds."""
+        if node_id in self._workers:
+            self._standby.setdefault(node_id, {})["replica"] = (term, seq)
+
+    @guarded
+    def standby_of(self, node_id: str) -> dict[str, Any]:
+        return dict(self._standby.get(node_id, {}))
 
     @guarded
     def dialable_of(self, node_id: str) -> bool | None:

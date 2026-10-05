@@ -755,7 +755,8 @@ None of it is a condition of the dry run or the pilot.
 - [ ] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `RESUME.md`.
   - [x] U1, on `master` since 2026-10-05: every agent holds a numbered, checked copy of the coordinator's database (`GET /replica`). Nothing reads it yet.
   - [x] U2, on `master` since 2026-10-05 for a job's own files: listed by digest, mirrored by every agent under a cap of 2 GB a job, and found by a store opened on a copy. Not the dataset or the corpus, and not a job over the cap.
-  - [ ] U3 to U6: the roster and rank, certificates, the election, following.
+  - [x] U3, on `master` since 2026-10-05: the roster in every copy, one ranking rule in Python and Rust held to shared cases, and `dscp status` saying where a machine stands.
+  - [ ] U4 to U6: certificates, the election, following.
 - [ ] **R. Windows and macOS** (O13).
 - [ ] **S. Public**: a container image for lab servers (4.14); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check, the quickstart, the repository made public.
 

@@ -1,0 +1,54 @@
+{
+  "about": "Who should coordinate, best first (D37). One rule, computed by the coordinator (daemon/models/succession.py) and by every machine (worker/src/succession.rs); both are held to these cases.",
+  "cases": [
+    {
+      "name": "a lab machine on a cable before a laptop, whatever else is true of either",
+      "roster": [
+        {"id": "laptop", "tier": 2, "wired": true, "battery": false, "dialable": true, "free_gb": 400, "replica": [1, 90], "boot_at": 1000},
+        {"id": "lab", "tier": 1, "wired": false, "battery": true, "dialable": true, "free_gb": 6, "replica": [1, 2], "boot_at": 900000}
+      ],
+      "order": ["lab", "laptop"],
+      "unable": []
+    },
+    {
+      "name": "among anchors: a cable, then no battery, then the fresher copy, then the longer up, then the id",
+      "roster": [
+        {"id": "f-id-later", "tier": 1, "wired": true, "battery": false, "dialable": true, "free_gb": 50, "replica": [2, 7], "boot_at": 7200},
+        {"id": "e-id-first", "tier": 1, "wired": true, "battery": false, "dialable": true, "free_gb": 50, "replica": [2, 7], "boot_at": 7300},
+        {"id": "d-up-less", "tier": 1, "wired": true, "battery": false, "dialable": true, "free_gb": 50, "replica": [2, 7], "boot_at": 90000},
+        {"id": "c-older-copy", "tier": 1, "wired": true, "battery": false, "dialable": true, "free_gb": 50, "replica": [2, 6], "boot_at": 10},
+        {"id": "b-battery", "tier": 1, "wired": true, "battery": true, "dialable": true, "free_gb": 50, "replica": [2, 9], "boot_at": 10},
+        {"id": "a-wifi", "tier": 1, "wired": false, "battery": false, "dialable": true, "free_gb": 50, "replica": [2, 9], "boot_at": 10}
+      ],
+      "order": ["e-id-first", "f-id-later", "d-up-less", "c-older-copy", "b-battery", "a-wifi"],
+      "unable": []
+    },
+    {
+      "name": "a term counts before a sequence",
+      "roster": [
+        {"id": "old-term", "tier": 1, "wired": true, "battery": false, "dialable": true, "free_gb": 50, "replica": [1, 500], "boot_at": 10},
+        {"id": "new-term", "tier": 1, "wired": true, "battery": false, "dialable": true, "free_gb": 50, "replica": [2, 1], "boot_at": 10}
+      ],
+      "order": ["new-term", "old-term"],
+      "unable": []
+    },
+    {
+      "name": "a machine nobody can dial, or one never tested, or one with no room, cannot coordinate at all",
+      "roster": [
+        {"id": "closed", "tier": 1, "wired": true, "battery": false, "dialable": false, "free_gb": 500, "replica": [1, 9], "boot_at": 10},
+        {"id": "untested", "tier": 1, "wired": true, "battery": false, "dialable": null, "free_gb": 500, "replica": [1, 9], "boot_at": 10},
+        {"id": "full", "tier": 1, "wired": true, "battery": false, "dialable": true, "free_gb": 4.9, "replica": [1, 9], "boot_at": 10},
+        {"id": "no-copy", "tier": 1, "wired": true, "battery": false, "dialable": true, "free_gb": 500, "replica": [0, 0], "boot_at": 10},
+        {"id": "laptop", "tier": 2, "wired": false, "battery": true, "dialable": true, "free_gb": 5, "replica": [1, 1], "boot_at": 99999999}
+      ],
+      "order": ["laptop"],
+      "unable": ["closed", "full", "no-copy", "untested"]
+    },
+    {
+      "name": "nobody at all is an answer",
+      "roster": [],
+      "order": [],
+      "unable": []
+    }
+  ]
+}

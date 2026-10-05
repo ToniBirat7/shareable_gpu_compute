@@ -41,6 +41,7 @@ mod release;
 mod service;
 mod status;
 mod storage;
+mod succession;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -1967,6 +1968,17 @@ fn show_status() -> Result<(), String> {
         if !remedy.is_empty() {
             println!("  -> {remedy}");
         }
+    }
+    // Where this machine stands if the pool's coordinator were gone (D37).
+    let roster = home().join("data").join("replica").join("roster.json");
+    match succession::place(&roster, v["node_id"].as_str().unwrap_or_default()) {
+        Some((Some(1), of)) => println!("\nIf the coordinator went, this machine would be first of {of} to stand in."),
+        Some((Some(n), of)) => println!("\nIf the coordinator went, this machine would be number {n} of {of} to stand in."),
+        Some((None, _)) => println!(
+            "\nThis machine could not stand in for the coordinator: it needs a port the pool \
+             can open, a copy of the pool's state, and 5 GB free."
+        ),
+        None => {}
     }
     let age = status::now().saturating_sub(v["updated_at"].as_u64().unwrap_or(0));
     if v["state"] != "stopped" && age > 2 * client::HEARTBEAT_INTERVAL.as_secs() + 15 {
