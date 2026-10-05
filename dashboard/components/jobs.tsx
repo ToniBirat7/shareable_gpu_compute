@@ -379,14 +379,17 @@ export function JobRow({
 /** Whether a stage's links crossed a cable, from the boundaries it sits on.
  *  Per boundary rather than per stage because only the dialling end knows the
  *  candidate it used; the orchestrator has already merged both ends. */
-function stageLink(job: Job, nodeId: string): { cable: boolean; title: string } | null {
+function stageLink(job: Job, nodeId: string): { cable: boolean; sealed: boolean; title: string } | null {
   const mine = (job.progress.boundaries ?? []).filter(
     (b) => b.nodes.upstream === nodeId || b.nodes.downstream === nodeId,
   );
   if (mine.length === 0) return null;
   return {
     cable: mine.every((b) => b.cable),
-    title: mine.map((b) => `boundary ${b.boundary}: ${b.via || (b.cable ? "cable" : "routed")}`).join("\n"),
+    sealed: mine.every((b) => b.sealed),
+    title: mine
+      .map((b) => `boundary ${b.boundary}: ${b.via || (b.cable ? "cable" : "routed")}, ${b.sealed ? "encrypted" : "not encrypted"}`)
+      .join("\n"),
   };
 }
 
@@ -434,9 +437,13 @@ export function StageTable({ job }: { job: Job }) {
                 </td>
                 <td className="py-1.5" title={link?.title}>
                   {link ? (
-                    <span className={link.cable ? "text-[var(--good)]" : "text-[var(--ink-3)]"}>
-                      {link.cable ? "cable" : "Wi-Fi / LAN"}
-                    </span>
+                    <>
+                      <span className={link.cable ? "text-[var(--good)]" : "text-[var(--ink-3)]"}>
+                        {link.cable ? "cable" : "Wi-Fi / LAN"}
+                      </span>
+                      {/* Said only when it is not: sealed is what a link is. */}
+                      {!link.sealed && <span className="ml-1.5 text-[var(--warn)]">not encrypted</span>}
+                    </>
                   ) : (
                     <span className="text-[var(--ink-3)]">-</span>
                   )}

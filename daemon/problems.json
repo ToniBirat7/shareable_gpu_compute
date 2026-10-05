@@ -44,6 +44,11 @@
     "sentence": "The pool reached this machine at {open} and not at {closed}, on port {ports}: a firewall here is closing that address. Other machines reach it by the first.",
     "remedy": "{command}"
   },
+  "links-unsealed": {
+    "kind": "one-action",
+    "sentence": "This machine's runtime has no cipher, and it could not be fetched: what this machine and another send each other during a job is not encrypted. It still takes work.",
+    "remedy": "dscp provision"
+  },
   "device-refused": {
     "kind": "one-action",
     "sentence": "The owner of this pool has refused this machine. It is not in the pool, and it is not let back in until they say so.",

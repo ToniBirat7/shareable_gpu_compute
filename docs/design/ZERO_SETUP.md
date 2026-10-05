@@ -397,7 +397,12 @@ That is acceptable for a pilot among people who share a corridor and not for a f
 - **The data plane is encrypted per connection.**
   Both ends already prove a value derived from the job before a tensor is read; the same exchange yields a key, and frames are sealed with an AEAD.
   Measured before it is the default, as int8 was: the cost has to be small against gigabit, or it is offered and not forced.
-  **Measured 2026-10-05** (`reference/INCIDENTS.md`, `scripts/ops/bench_seal.py`): ChaCha20-Poly1305 seals at 14 to 21 times gigabit on one core, so it is the default when built. Not built: it needs an AEAD in the trainer's runtime and the same seal in `peer.rs`.
+  **Measured 2026-10-05** (`reference/INCIDENTS.md`, `scripts/ops/bench_seal.py`): ChaCha20-Poly1305 seals at 14 to 21 times gigabit on one core, so it is the default.
+  **Built 2026-10-05** (`reference/API.md`, *Sealed links*): each end offers an X25519 key in its greeting, under the proof, and every frame after is ChaCha20-Poly1305 under what the two make, a key each way, numbered.
+  The cipher is `cryptography`, which `provision` installs and an agent adds to a runtime that lacks it, in place.
+  A link whose two ends cannot both seal runs in the clear and says so on the job's page; the offer cannot be taken out from the path.
+  Files between groups at a peer sync are sealed in `peer.rs` with a key from the token and a salt, which has no forward secrecy.
+  Accepted in `netns_pair.py`: a tap on the cable during split inference sees the greeting and cannot find a single message, and the same run with `DSCP_SEAL=0` fails that check.
 - **Every route has an owner.**
   One test walks every route and asserts which of the four credentials (none, a device's token, a person's key, the owner's token) it accepts, so a new route cannot be open by accident.
 - **Dependencies are audited in `verify.sh`**: `cargo audit`, `pip-audit` against `uv.lock`, `npm audit` for the two front ends, failing on anything with a fix.
@@ -508,7 +513,7 @@ Ordered so that every step removes a manual action from a real person, and so th
 | **P. One version, live pages** | the pool's version in registration and self-alignment; pages and app on `/events`; resumption stated | G8, G10 | a worker one version behind joins and is on the pool's version before its first assignment; a lid closing shows on another machine's screen within two seconds |
 | **Q. Inference** | the OpenAI-compatible endpoint, warm placements, adapters attached, the chat page; the time account per decoded token (4.16), batched decoding, a key per person, a fair queue, and a draft model if the account asks for one (4.9) | G7 | an unmodified OpenAI client streams an answer from a model split across two machines, and from an adapter the pool trained; eight clients at once are answered from one placement, none starved |
 | **R. Windows and macOS** | O13: the Windows worker and installer, the macOS coordinator and client | G9 | section 1's test passes with a Windows laptop as person two |
-| **T. Sealed** (built 2026-10-05 except the encrypted data plane, the page saying which it is on, and the app's reads) | pinned TLS on the control plane, an encrypted data plane, the route-ownership test, dependency audits, fuzzing, refusing a device, quotas (4.15) | `SECURITY.md`'s *What is not* | a capture of a job and a prompt on the wire shows no activation, weight or text; every route's credential is asserted |
+| **T. Sealed** (built 2026-10-05 except the page saying which port it is on, an owner's certificate for it, and the app's reads; not captured between two real machines) | pinned TLS on the control plane, an encrypted data plane, the route-ownership test, dependency audits, fuzzing, refusing a device, quotas (4.15) | `SECURITY.md`'s *What is not* | a capture of a job and a prompt on the wire shows no activation, weight or text; every route's credential is asserted |
 | **U. Succession** | the replica on every standby, the certificates, the election, takeover with a person's say on two machines (4.12) | the coordinator as a single point of failure | the coordinator's process is killed in the middle of an interval and the job finishes on the elected machine with no restart and no person |
 | **S. Public** | licence, CI, `SECURITY.md`, the history check, the quickstart, a container image for lab servers (4.14), the repository made public | G11 | a stranger completes section 1's test from the README alone |
 

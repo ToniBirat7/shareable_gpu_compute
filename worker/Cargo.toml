@@ -29,6 +29,9 @@ hickory-resolver = "0.25"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Only to drive that one lookup. hickory is async and this supervisor is not, so
 # a single-threaded runtime is spun up for the resolve and dropped again.
+# Already in the tree under rustls. Named for the cipher a file between two
+# machines is sealed with (`src/peer.rs`): the one the trainer seals a frame with.
+ring = "0.17"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 # The one dependency the shutdown path needs, and the smallest thing that does
 # the job safely. A handler may only touch async-signal-safe state, so this

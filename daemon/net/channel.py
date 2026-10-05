@@ -37,6 +37,8 @@ from daemon.net.wire import (
     KIND_JSON,
     KIND_RAW,
     MAX_FRAME,
+    TAG_BYTES,
+    Seal,
     WireError,
     decode_payload,
     encode_raw,
@@ -64,8 +66,12 @@ class Channel:
         sock: socket.socket,
         max_frame: int = MAX_FRAME,
         queue_depth: int = DEFAULT_QUEUE_DEPTH,
+        seal: Seal | None = None,
     ):
         self._sock = sock
+        # Sealing is on the two I/O threads with the socket, so the cipher's
+        # pass over a frame overlaps compute as the frame's transfer does.
+        self._seal = seal
         self._max_frame = max_frame
         # Outgoing frames are lists of buffers (`wire.send_parts`), so a tensor
         # is never assembled into one payload just to be sent.
@@ -110,7 +116,10 @@ class Channel:
                     return
                 kind, parts = item
                 try:
-                    self.bytes_sent += send_parts(self._sock, kind, parts)
+                    if self._seal is not None:
+                        self.bytes_sent += self._seal.send(self._sock, kind, parts)
+                    else:
+                        self.bytes_sent += send_parts(self._sock, kind, parts)
                 finally:
                     # Marks the item *written*, not merely dequeued. drain()
                     # depends on the difference.
@@ -125,9 +134,12 @@ class Channel:
             def stamp() -> None:
                 began[0] = time.perf_counter()
 
+            limit = self._max_frame + (TAG_BYTES if self._seal is not None else 0)
             while not self._closed.is_set():
-                kind, payload = recv_frame(self._sock, self._max_frame, on_header=stamp)
+                kind, payload = recv_frame(self._sock, limit, on_header=stamp)
                 self.bytes_received += len(payload) + HEADER_BYTES
+                if self._seal is not None:
+                    kind, payload = self._seal.open(kind, payload)
                 self._inbox.put((kind, payload, began[0], time.perf_counter()))
         except BaseException as exc:  # noqa: BLE001 - surfaced on the next call
             self._fail(exc)

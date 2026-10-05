@@ -205,6 +205,24 @@ def start_worker(
     )
 
 
+# Everything an interface carries, as somebody with a port on the same switch
+# would record it. Python, because `tcpdump` is not on every machine this runs on.
+TAP = """
+import socket, sys
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(3))
+s.bind((sys.argv[1], 0))
+with open(sys.argv[2], "wb") as out:
+    while True:
+        out.write(s.recv(65535))
+        out.flush()
+"""
+
+
+def tap(pid: int, iface: str, into: Path) -> subprocess.Popen:
+    return subprocess.Popen(
+        ["nsenter", "-t", str(pid), "-n", sys.executable, "-c", TAP, iface, str(into)])
+
+
 def paths_in(log: Path, job_id: str) -> list[dict]:
     out = []
     for line in log.read_text(errors="replace").splitlines():
@@ -251,6 +269,9 @@ def run_job(run_dir: Path, body: dict, label: str, timeout: float) -> dict:
         # What the orchestrator recorded from the same events, which is what a
         # dashboard or `cable_compare.py` reads on two real machines.
         "orchestrator_says_cable": bool(bounds) and all(b.get("cable") for b in bounds),
+        # Every end of every link said so, and the orchestrator heard the same.
+        "sealed": bool(found) and all(p.get("sealed") for p in found)
+        and all(b.get("sealed") for b in bounds),
         "moved_bytes": sum(s.get("bytes_sent", 0)
                            for s in (final.get("progress") or {}).get("stages") or []),
     }
@@ -437,7 +458,19 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
     infer = {**model("SmolLM2-360M"), "batch": 8, "recompute": "block", "mode": "generate",
              "seq_len": 2048,
              "prompts": prompts, "max_new_tokens": 24, "temperature": 0.0}
+    listening = tap(pids["A"], "wire0", run_dir / "cable.cap")
+    time.sleep(1)
     served = run_job(run_dir, infer, "inference over the cable", 900)
+    listening.terminate()
+    listening.wait(10)
+    heard = (run_dir / "cable.cap").read_bytes()
+    print(f"    a tap on the cable recorded {len(heard) / 1e6:.1f} MB", flush=True)
+    # The greeting is not secret and is how the tap is known to have been on
+    # the stages' connection. `"op"` is in every message a decoding stage sends
+    # the next one, and was readable there until the links were sealed.
+    summary["checks"]["a tap on the cable saw the stages connect and could read nothing they said"] = (
+        served.get("sealed", False) and b'"nonce"' in heard and b'"op"' not in heard
+    )
     outputs = (api(f"/jobs/{served['job_id']}").get("progress") or {}).get("outputs") or []
     served["outputs"] = outputs
     want = reference_text("SmolLM2-360M", prompts, 24)
@@ -466,6 +499,9 @@ def pipeline_jobs(run_dir: Path, args: argparse.Namespace, summary: dict, pids: 
     )
     summary["checks"]["the orchestrator recorded the path every job took"] = all(
         j.get("orchestrator_says_cable") == j.get("over_cable") for j in jobs
+    )
+    summary["checks"]["every link of every job was sealed, and the orchestrator says so"] = all(
+        j.get("sealed") for j in jobs
     )
     summary["jobs"] = jobs
 

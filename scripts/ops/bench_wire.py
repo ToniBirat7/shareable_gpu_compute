@@ -15,6 +15,10 @@ Reports:
   a bare socket as the floor under it.
 - **bulk**: one-way throughput of training activations through `Channel`.
 
+The two ends greet each other as stages do, so the link is sealed as theirs is
+(`wire.Seal`). `DSCP_SEAL=0` runs the same thing in the clear, and the
+difference is what the seal costs.
+
 It needs torch, so run it with the worker runtime's interpreter, not `uv run`.
 D30 in `docs/DECISIONS.md` records what it measured and what was decided.
 """
@@ -31,6 +35,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+TOKEN = "bench"
 
 
 def _serve(port_q: mp.Queue, host: str, mode: str, nbytes: int) -> None:
@@ -50,7 +56,7 @@ def _serve(port_q: mp.Queue, host: str, mode: str, nbytes: int) -> None:
             except wire.WireError:
                 return
             conn.sendall(b"\0" * 8)
-    ch = Channel(conn)
+    ch = Channel(conn, seal=wire.hello_listen(conn, TOKEN, "listener")[1])
     try:
         if mode == "hop":
             tok = torch.tensor([1])
@@ -112,7 +118,7 @@ def hop(host: str, hidden: int, n: int) -> dict[str, float]:
     p.join(5)
 
     sock, p = _connect(host, "hop", 0)
-    ch = Channel(sock)
+    ch = Channel(sock, seal=wire.hello_dial(sock, TOKEN, "dialler")[1])
     framed = []
     for i in range(n + 200):
         t = time.perf_counter_ns()
@@ -132,11 +138,12 @@ def hop(host: str, hidden: int, n: int) -> dict[str, float]:
 def bulk(host: str, mb: float, frames: int) -> dict[str, float]:
     import torch
 
+    from daemon.net import wire
     from daemon.net.channel import Channel
 
     x = torch.randn(int(mb * 1e6 / 2), dtype=torch.bfloat16)
     sock, p = _connect(host, "bulk", 0)
-    ch = Channel(sock)
+    ch = Channel(sock, seal=wire.hello_dial(sock, TOKEN, "dialler")[1])
     for _ in range(3):
         ch.send_tensors({"h": x})
     ch.send_json({"sync": True})
@@ -162,6 +169,9 @@ def main() -> int:
     mp.set_start_method("spawn")
     os.environ.setdefault("OMP_NUM_THREADS", "1")
 
+    from daemon.net import wire
+
+    print(f"links: {'sealed, ChaCha20-Poly1305' if wire.can_seal() else 'in the clear'}")
     r = hop(args.host, args.hidden, args.n)
     print(f"hop ({r['bytes']} B down, one token back), {args.n} round trips over {args.host}")
     print(f"  bare socket   p50 {r['bare_p50_us']:7.1f} us   p99 {r['bare_p99_us']:7.1f} us")

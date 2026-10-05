@@ -468,6 +468,7 @@ class JobProgress:
                 k: str(event[k])[:_LINK_TEXT_MAX] for k in _LINK_FIELDS if k in event
             }
             link["link_local"] = bool(event.get("link_local"))
+            link["sealed"] = bool(event.get("sealed"))
             if sp.links.get(side) == link:
                 return False       # a resend
             sp.links[side] = link
@@ -520,6 +521,10 @@ class JobProgress:
         carried it; only the listening end knows the address it was reached on
         as the other machine saw it. Either end seeing a link-local peer, or the
         dialler naming a wired candidate, means the bytes crossed a cable.
+
+        `sealed` is the other way about: both ends know it, and it is true only
+        while no end has said otherwise, because one end sending in the clear
+        is a link in the clear.
         """
         merged: dict[tuple[int, int], dict[str, Any]] = {}
         for sp in self.stages.values():
@@ -527,10 +532,11 @@ class JobProgress:
                 j = sp.stage_index - 1 if side == "upstream" else sp.stage_index
                 b = merged.setdefault((sp.group_id, j), {
                     "group": sp.group_id, "boundary": j, "nodes": {}, "via": "",
-                    "cable": False,
+                    "cable": False, "sealed": True,
                 })
                 b["nodes"]["downstream" if side == "upstream" else "upstream"] = sp.node_id
                 if link.get("role") == "dial" and link.get("via"):
                     b["via"] = link["via"]
                 b["cable"] = b["cable"] or over_cable(link)
+                b["sealed"] = b["sealed"] and bool(link.get("sealed"))
         return [merged[k] for k in sorted(merged)]

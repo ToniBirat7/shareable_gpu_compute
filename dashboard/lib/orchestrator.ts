@@ -175,6 +175,8 @@ export interface Boundary {
   nodes: { upstream?: string; downstream?: string };
   via: string;
   cable: boolean;
+  /** Both ends encrypt what crosses it. False from a machine whose runtime has no cipher. */
+  sealed: boolean;
 }
 
 export interface LossCurve {

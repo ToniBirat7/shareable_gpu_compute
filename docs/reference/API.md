@@ -974,20 +974,53 @@ nonce; the listener answers with its own and a MAC over both, keyed by the token
 `listen`; the dialler answers with the same under `dial`. What crosses the wire is good for that
 connection only (`wire.hello_dial`, `wire.hello_listen`).
 
+    dialler  -> {"node_id", "nonce", "key"}             32 hex characters; an X25519 public key, or ""
+    listener -> {"node_id", "nonce", "key", "proof"}    HMAC(token, "dscp-hello:listen:<d nonce>:<d key>:<l nonce>:<l key>")
+    dialler  -> {"proof"}                               the same under "dscp-hello:dial:"
+
+### Sealed links
+
+**Every frame after the greeting is sealed** when both ends offered a key (since 2026-10-05).
+The two keys make a secret (X25519), and each direction's key is
+`HMAC(token, "dscp-seal:<role>:<d nonce>:<d key>:<l nonce>:<l key>:" + secret)`, so it is this
+job's, this connection's, and gone when the connection is.
+A sealed frame is an ordinary frame (`!QBI`) whose kind has `0x80` set and whose payload is
+ChaCha20-Poly1305 over the payload it would have carried, sixteen bytes longer. The nonce is the
+count of frames sent in that direction; the kind byte is the associated data. A frame that is
+changed, replayed, dropped, moved or sent in the clear fails as a `WireError` and ends the link,
+as a bad checksum does (`wire.Seal`, `tests/unit/test_seal.py`).
+
+- **Both ends say which it is.** The `path` event carries `sealed`, and each of a job's
+  `progress.boundaries` has `sealed`: true only while no end has said otherwise. The job's page
+  writes `not encrypted` beside a link that is not.
+- **An end with no cipher offers `""`** and the link runs in the clear. The offer is under the
+  proof, so taking it out of a greeting fails the greeting; it cannot be done from the path.
+- **The cipher is `cryptography` in the trainer's runtime.** `provision` installs it, and adds it
+  to a runtime that lacks it without rebuilding; an agent does the same at start, and a machine
+  where that fails says `links-unsealed`.
+- **`DSCP_SEAL=0`** in a trainer's environment turns its offer off. It is there to measure what
+  the seal costs (`scripts/ops/bench_wire.py`), and a pool run that way says so on every link.
+- **No token, no seal.** An orchestrator run by hand with no secret hands out no job token, so
+  there is no greeting to carry a key.
+
+A file sent between groups at a peer outer sync (`worker/src/peer.rs`) is sealed too, by a
+different rule because it is one message with no answer: its greeting carries a random `salt`
+under the proof, the key is `HMAC(token, "dscp-sync-seal:<job>:<step>:<from>:<kind>:<len>:<sha256>:<salt>")`,
+and the file crosses in pieces of 8 MiB, each sealed under its number. That has no forward
+secrecy: the token opens a recording.
+
 Derived rather than distributed: every stage of a group is handed the same `job_id` and
 `group_id`, and both ends of a boundary are in the same group, so this needs no extra field on the
 wire and no second channel to leak. The value it is derived from arrives on the assignment, which
 a worker only receives after proving which node it is.
 
-It authenticates **the connection, not the tensors on it**. A peer that passes can still send
-whatever it likes - that is what the frame checksum (#17) and safetensors-over-pickle are for.
+A peer that passes can still send whatever it likes, sealed or not: the seal says the bytes are
+that peer's, not that they are right. That is what the bounded decoders are for.
 
 ### What this does not do
 
-The activation stream is authenticated at connect and then in the clear, so anyone who can
-observe the network can read it, and somebody in the path can pass the handshake along and then
-rewrite what follows. Sealing the frames closes both; it is measured and not built
-(`INCIDENTS.md`, *Sealing a frame*). A machine's requests of `/api/v1` have a ceiling
+A link is sealed only when both its ends have the cipher (*Sealed links*), and the coordinator
+still sees every result. A machine's requests of `/api/v1` have a ceiling
 (*A machine's share of the API*), which stops a loop and is not a quota on work.
 Enrolment is a single shared secret, so a worker that leaves with it can rejoin until it is
 rotated.

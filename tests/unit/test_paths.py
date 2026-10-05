@@ -27,7 +27,7 @@ def _free_port() -> int:
 def _serve(srv: socket.socket, token: str, out: dict) -> threading.Thread:
     def run() -> None:
         try:
-            out["conn"], out["peer"] = paths.accept_peer(srv, token, "listener")
+            out["conn"], out["peer"], out["seal"] = paths.accept_peer(srv, token, "listener")
         except BaseException as exc:  # noqa: BLE001 - reported to the test
             out["error"] = exc
 
@@ -94,7 +94,7 @@ def test_a_dead_candidate_falls_through_to_the_next():
     cands = paths.parse_candidates(
         f"wired:eth0=127.0.0.1:{dead},wireless=127.0.0.1:{port}"
     )
-    s, via = paths.dial(cands, TOKEN, "dialler", timeout_s=10)
+    s, via, _ = paths.dial(cands, TOKEN, "dialler", timeout_s=10)
     t.join(5)
     assert via.label == "wireless"
     assert "error" not in out
@@ -110,7 +110,7 @@ def test_the_first_candidate_wins_when_it_works():
     cands = paths.parse_candidates(
         f"wired:eth0=127.0.0.1:{port},wireless=127.0.0.1:{_free_port()}"
     )
-    s, via = paths.dial(cands, TOKEN, "dialler", timeout_s=10)
+    s, via, _ = paths.dial(cands, TOKEN, "dialler", timeout_s=10)
     t.join(5)
     assert via.label == "wired:eth0"
     s.close()
@@ -140,7 +140,7 @@ def test_a_listener_that_is_not_the_peer_is_skipped():
     cands = paths.parse_candidates(
         f"wired=127.0.0.1:{wrong.getsockname()[1]},wireless=127.0.0.1:{srv.getsockname()[1]}"
     )
-    s, via = paths.dial(cands, TOKEN, "dialler", timeout_s=10)
+    s, via, _ = paths.dial(cands, TOKEN, "dialler", timeout_s=10)
     t.join(5)
     assert via.label == "wireless"
     s.close()
@@ -170,7 +170,7 @@ def test_a_peer_that_starts_late_is_still_reached():
         _serve(srv, TOKEN, out).join(10)
 
     threading.Thread(target=late, daemon=True).start()
-    s, via = paths.dial(paths.parse_candidates(f"127.0.0.1:{port}"), TOKEN, "d", timeout_s=15)
+    s, via, _ = paths.dial(paths.parse_candidates(f"127.0.0.1:{port}"), TOKEN, "d", timeout_s=15)
     assert via.port == port
     s.close()
 
@@ -194,7 +194,7 @@ def test_a_stranger_no_longer_ends_the_stage():
     silent = socket.create_connection(("127.0.0.1", port))
     silent.close()
 
-    s, _ = paths.dial(paths.parse_candidates(f"127.0.0.1:{port}"), TOKEN, "real", timeout_s=10)
+    s, _, _ = paths.dial(paths.parse_candidates(f"127.0.0.1:{port}"), TOKEN, "real", timeout_s=10)
     t.join(10)
     assert "error" not in out
     assert out["conn"] is not None
@@ -210,7 +210,7 @@ def test_the_listener_proves_itself_back():
     out: dict = {}
     t = _serve(srv, TOKEN, out)
     s = socket.create_connection(("127.0.0.1", port))
-    assert hello_dial(s, TOKEN, "dialler", timeout=5) == "listener"
+    assert hello_dial(s, TOKEN, "dialler", timeout=5)[0] == "listener"
     t.join(5)
     s.close()
     out["conn"].close()
@@ -226,7 +226,7 @@ def test_one_listener_takes_ipv4_and_ipv6_peers():
         out: dict = {}
         t = _serve(srv, TOKEN, out)
         spec = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-        s, _ = paths.dial(paths.parse_candidates(spec), TOKEN, "d", timeout_s=10)
+        s, _, _ = paths.dial(paths.parse_candidates(spec), TOKEN, "d", timeout_s=10)
         t.join(5)
         assert "error" not in out, out.get("error")
         s.close()
@@ -238,7 +238,7 @@ def test_an_open_pool_takes_the_first_connection_as_before():
     port = srv.getsockname()[1]
     out: dict = {}
     t = _serve(srv, "", out)
-    s, _ = paths.dial(paths.parse_candidates(f"127.0.0.1:{port}"), "", "d", timeout_s=10)
+    s, _, _ = paths.dial(paths.parse_candidates(f"127.0.0.1:{port}"), "", "d", timeout_s=10)
     t.join(5)
     assert out["conn"] is not None
     s.close()

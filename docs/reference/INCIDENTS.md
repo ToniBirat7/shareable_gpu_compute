@@ -5,6 +5,31 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The data plane sealed: a tap on the cable reads nothing (Sprint T, 2026-10-05)
+
+Built the same day it was measured (the entry below), and run on node-a's card through `netns_pair.py --scenario pipeline`, two machines made of network namespaces with a cable and a LAN between them.
+
+- **Twelve checks, all passing**: a two-stage pre-train (`571e0c95d7e6`), a LoRA fine-tune (`71b4097d80a1`), the pre-train again with int8 boundaries (`74d4311be496`), split inference (`451515ccca59`) whose text matches the model on one process, and a fine-tune after the cable was pulled (`064ac85467dc`). Every link of every job reported `sealed`, and the orchestrator recorded the same on each boundary.
+- **A tap on the cable** (a raw socket on the wired interface, recording every frame during the inference job) saw the stages' greeting and could not find `"op"`, which is in every message one decoding stage sends the next.
+- **The same run with `DSCP_SEAL=0` fails exactly those two checks** and passes the other ten, so the tap is a check that can fail.
+- **Three machines on a shaped gigabit switch with peer sync** (`netns_switch.py --train --arms auto`, job `5cc09a5683e6`): two peer steps on each worker, none fell back, with every file between groups sealed in `peer.rs`.
+
+What it costs, on this machine:
+
+| | in the clear | sealed |
+|---|---|---|
+| One inference hop through `Channel`, p50 (`bench_wire.py`, loopback) | 225 to 259 us | 240 to 265 us |
+| Bulk, 4.19 MB frames | 1700 to 1740 MB/s | 600 to 640 MB/s |
+| Bulk, 33.5 MB frames | 1240 to 1740 MB/s | 690 to 790 MB/s |
+| A peer exchange of 60 MB shards among three, release builds, two runs each | 4.7 to 9.0 s | 4.9 to 6.9 s |
+
+- **A hop does not show it**: the difference is inside what two runs of the same thing differ by.
+- **Bulk falls to about 40% on loopback**, which is five to six times what a gigabit cable carries (125 MB/s) and twice a 2.5 gigabit one. The cipher alone measured 2283 to 2645 MB/s; the rest is the two copies a sealed frame makes where a clear one is sent as views of the tensors and read into the buffer the decoder hands out. On 10 gigabit the seal would be what a frame waits for, and nothing here has such a link.
+- **The peer exchange does not show it either**: the spread between two runs of one build (51 to 79 s of wall clock) is larger than any difference between the builds. A debug build looked a third slower sealed, and that was the debug build.
+- **node-a's runtime was topped up in place** by `dscp provision`: three wheels, 5 MB, no rebuild.
+
+Not done: a capture between two real machines, a machine without AES or wide vector instructions, and a same-seed loss comparison (the seal changes no byte a stage computes on, and the from-pretrained artefact and the inference text above are the evidence that it does not).
+
 ## Sealing a frame costs a twentieth of a gigabit link (Sprint T, 2026-10-05)
 
 Measured before the data plane's encryption is built, to decide whether it is the default (`scripts/ops/bench_seal.py`, one core of node-a's Ryzen 5 6600H, which has AES-NI).

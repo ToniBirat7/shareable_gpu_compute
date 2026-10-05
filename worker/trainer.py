@@ -1020,24 +1020,24 @@ def open_link(
     if listen_port is not None:
         srv = paths.listen(listen_port)
         note(f"  listening on :{listen_port}")
-        conn, peer = paths.accept_peer(srv, token, who, note=note)
+        conn, peer, seal = paths.accept_peer(srv, token, who, note=note)
         emit(event="path", job_id=job_id, side=side, role="listen", peer=peer,
-             link_local=peer.lower().startswith("fe80:"))
+             link_local=peer.lower().startswith("fe80:"), sealed=seal is not None)
         if interactive:
             mark_interactive(conn)
-        return Channel(conn)
+        return Channel(conn, seal=seal)
     if dial_spec:
         try:
-            conn, via = paths.dial(
+            conn, via, seal = paths.dial(
                 paths.parse_candidates(dial_spec), token, who, DIAL_TIMEOUT_S, note=note,
             )
         except (ConnectionError, ValueError) as exc:
             raise SystemExit(f"could not reach the {side} stage: {exc}") from exc
         emit(event="path", job_id=job_id, side=side, role="dial", peer=str(via),
-             via=via.label, link_local=via.link_local)
+             via=via.label, link_local=via.link_local, sealed=seal is not None)
         if interactive:
             mark_interactive(conn)
-        return Channel(conn)
+        return Channel(conn, seal=seal)
     return None
 
 

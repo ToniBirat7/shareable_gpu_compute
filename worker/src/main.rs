@@ -1058,6 +1058,59 @@ fn runtime_ready(py: &Path, want_gpu: bool) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether this runtime can seal a link to another stage.
+///
+/// Not part of `runtime_ready`: a runtime built before 2026-10-05 has no
+/// cipher and trains exactly as well, and calling it unprovisioned would put
+/// a multi-gigabyte rebuild between a machine and one small wheel.
+fn can_seal(py: &Path) -> bool {
+    Command::new(py)
+        .args(["-c", "import cryptography.hazmat.primitives.ciphers.aead"])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Add the cipher to a runtime that is otherwise whole, in place.
+fn add_cipher(py: &Path) -> Result<(), String> {
+    let tmp = home().join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+    let spec = format!("cryptography=={CRYPTOGRAPHY_VERSION}");
+    pip_install(py, &[&spec], &tmp).map_err(|e| format!("installing cryptography failed: {e}"))?;
+    if can_seal(py) {
+        Ok(())
+    } else {
+        Err("cryptography installed and cannot be imported".into())
+    }
+}
+
+/// An agent whose runtime has no cipher gets one, once, without being asked.
+///
+/// On a thread, because it is a download and the pool should not wait for it
+/// to hear from this machine. Until it lands, and for good if it cannot, the
+/// machine works with its links in the clear and says so: a stage with no
+/// cipher is still a stage, and both ends of a link report which it is.
+fn watch_seal() {
+    thread::spawn(|| {
+        let py = python_path();
+        if !py.exists() || can_seal(&py) {
+            status::clear("links-unsealed");
+            return;
+        }
+        match add_cipher(&py) {
+            Ok(()) => {
+                println!("  added the cipher this machine's links are sealed with");
+                status::clear("links-unsealed");
+            }
+            Err(e) => {
+                eprintln!("  links stay in the clear: {e}");
+                status::raise(problems::say("links-unsealed", &[]));
+            }
+        }
+    });
+}
+
 /// The system interpreter to build the runtime from.
 ///
 /// Not just "python3". A machine's default can be newer than the torch wheels:
@@ -1196,7 +1249,8 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool) -> Result<(), Strin
     let st = format!("safetensors=={SAFETENSORS_VERSION}");
     let bnb = format!("bitsandbytes=={BITSANDBYTES_VERSION}");
     let acc = format!("accelerate=={ACCELERATE_VERSION}");
-    let mut pkgs = vec![tf.as_str(), st.as_str()];
+    let aead = format!("cryptography=={CRYPTOGRAPHY_VERSION}");
+    let mut pkgs = vec![tf.as_str(), st.as_str(), aead.as_str()];
     if want_gpu {
         pkgs.extend([bnb.as_str(), acc.as_str()]);
     }
@@ -1292,6 +1346,10 @@ fn provision() -> Result<(), String> {
     let py = python_path();
     if py.exists() && runtime_ready(&py, want_gpu) {
         println!("  runtime already provisioned");
+        if !can_seal(&py) {
+            println!("  adding the cipher its links are sealed with");
+            add_cipher(&py)?;
+        }
         return Ok(());
     }
 
@@ -1676,6 +1734,7 @@ fn agent() -> Result<(), String> {
     // tells the orchestrator and shows on the dashboard exactly as a battery
     // yield does.
     watch_storage();
+    watch_seal();
     let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
     let _beat = c.spawn_heartbeat(Arc::clone(&guards));
     println!("  heartbeating every {}s", client::HEARTBEAT_INTERVAL.as_secs());
@@ -3180,6 +3239,9 @@ const TRANSFORMERS_VERSION: &str = "5.8.1";
 const SAFETENSORS_VERSION: &str = "0.8.0";
 const BITSANDBYTES_VERSION: &str = "0.49.0";
 const ACCELERATE_VERSION: &str = "1.14.0";
+/// What the data plane is sealed with (`daemon/net/wire.py`, `Seal`). The
+/// coordinator's runtime pins the same one (`coordinator.rs`).
+const CRYPTOGRAPHY_VERSION: &str = "50.0.2";
 
 const TRAINER_GRACE: Duration = Duration::from_secs(30);
 

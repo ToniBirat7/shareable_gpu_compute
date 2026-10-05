@@ -375,7 +375,8 @@ def _both(a, b, dial_token, listen_token, timeout=5.0):
 
     def listen() -> None:
         try:
-            out["listener"] = wire.hello_listen(b, listen_token, "stage1", timeout=timeout)
+            out["listener"], out["listener_seal"] = wire.hello_listen(
+                b, listen_token, "stage1", timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - the test reads it
             out["listener"] = exc
             b.close()
@@ -383,7 +384,8 @@ def _both(a, b, dial_token, listen_token, timeout=5.0):
     t = threading.Thread(target=listen, daemon=True)
     t.start()
     try:
-        out["dialler"] = wire.hello_dial(a, dial_token, "stage0", timeout=timeout)
+        out["dialler"], out["dialler_seal"] = wire.hello_dial(
+            a, dial_token, "stage0", timeout=timeout)
     except Exception as exc:  # noqa: BLE001 - the test reads it
         out["dialler"] = exc
         a.close()
@@ -412,7 +414,8 @@ def test_the_right_peer_is_admitted_and_names_itself(pair):
 
     token = job_token("pool-secret", "job1", 0)
     a, b = pair
-    assert _both(a, b, token, token) == {"dialler": "stage1", "listener": "stage0"}
+    out = _both(a, b, token, token)
+    assert (out["dialler"], out["listener"]) == ("stage1", "stage0")
 
 
 def test_the_token_never_crosses_the_wire_and_a_recording_is_no_use(pair):
@@ -440,7 +443,8 @@ def test_the_token_never_crosses_the_wire_and_a_recording_is_no_use(pair):
 
     for src, dst, keep in ((b, c, True), (c, b, False)):
         threading.Thread(target=carry, args=(src, dst, keep), daemon=True).start()
-    assert _both(a, d, token, token) == {"dialler": "stage1", "listener": "stage0"}
+    out = _both(a, d, token, token)
+    assert (out["dialler"], out["listener"]) == ("stage1", "stage0")
     assert token.encode() not in heard
 
     # Said again to a fresh listener, word for word, it proves nothing: the

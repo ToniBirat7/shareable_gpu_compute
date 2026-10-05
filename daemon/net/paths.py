@@ -47,7 +47,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from daemon.net.wire import NotOurPeer, WireError, harden, hello_dial, hello_listen
+from daemon.net.wire import NotOurPeer, Seal, WireError, harden, hello_dial, hello_listen
 
 # How long a candidate gets to accept a TCP connection. Short for a cable: it
 # is one hop, and a peer that is there answers in microseconds, so a long
@@ -165,8 +165,11 @@ def dial(
     who: str = "",
     timeout_s: float = 180.0,
     note: Callable[[str], None] = lambda _m: None,
-) -> tuple[socket.socket, Candidate]:
+) -> tuple[socket.socket, Candidate, Seal | None]:
     """Connect to the first candidate that proves to be the peer.
+
+    The third value is what seals the link (`wire.Seal`), or `None` where there
+    is no token or an end has no cipher.
 
     Retries the whole list until `timeout_s`, because stages start at different
     times and a cold CUDA init takes tens of seconds: a refused connection early
@@ -192,12 +195,14 @@ def dial(
                 # is what makes a blackholed link fail anyway.
                 s.settimeout(None)
                 harden(s)
+                seal = None
                 if token:
-                    peer = hello_dial(s, token, who, timeout=ACK_TIMEOUT_S)
-                    note(f"  connected to {c} ({c.label or 'unlabelled'}), peer {peer}")
+                    peer, seal = hello_dial(s, token, who, timeout=ACK_TIMEOUT_S)
+                    note(f"  connected to {c} ({c.label or 'unlabelled'}), peer {peer}, "
+                         f"{'sealed' if seal else 'in the clear'}")
                 else:
                     note(f"  connected to {c} ({c.label or 'unlabelled'})")
-                return s, c
+                return s, c, seal
             except (WireError, OSError) as exc:
                 failures[str(c)] = f"handshake: {exc}"
                 with contextlib.suppress(OSError):
@@ -229,8 +234,9 @@ def accept_peer(
     token: str = "",
     who: str = "",
     note: Callable[[str], None] = lambda _m: None,
-) -> tuple[socket.socket, str]:
-    """Accept until a connection proves it is the peer. Returns it and its address.
+) -> tuple[socket.socket, str, Seal | None]:
+    """Accept until a connection proves it is the peer. Returns it, its address
+    and what seals the link.
 
     Closes `srv` once it has one: a boundary has exactly one peer, and a port
     left listening afterwards is a port a stranger can hold open.
@@ -242,16 +248,17 @@ def accept_peer(
             harden(conn)
             if not token:
                 note(f"  peer connected from {host} (unauthenticated: no job token)")
-                return conn, host
+                return conn, host, None
             try:
-                peer = hello_listen(conn, token, who, timeout=HELLO_TIMEOUT_S)
+                peer, seal = hello_listen(conn, token, who, timeout=HELLO_TIMEOUT_S)
             except (WireError, OSError) as exc:
                 reason = exc if isinstance(exc, NotOurPeer) else f"{type(exc).__name__}: {exc}"
                 note(f"  refused a connection from {host}: {reason}")
                 with contextlib.suppress(OSError):
                     conn.close()
                 continue
-            note(f"  peer {peer} connected from {host} and proved it holds the job")
-            return conn, host
+            note(f"  peer {peer} connected from {host} and proved it holds the job, "
+                 f"{'sealed' if seal else 'in the clear'}")
+            return conn, host, seal
     finally:
         srv.close()

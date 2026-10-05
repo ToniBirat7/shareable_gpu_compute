@@ -60,12 +60,22 @@ The sections below say what is checked and what is taken on trust.
   A machine that joined holds the pool's id, which is the hash of that key, and accepts that key and no other: no authority, no name to match, nothing to click through (`worker/src/pin.rs`).
   A join link names the port, so the invitation in it, the machine's token and everything it then fetches or reports go sealed; a machine that joined before moves over the first time it sees the pool say so, and does not go back to the clear.
 
+- **What two machines say to each other during a job.**
+  Stages prove to each other at connect that they hold the job's token, without sending it, and each offers a key made for that connection.
+  Every frame after that is sealed with ChaCha20-Poly1305 under what the two keys make: an activation, a gradient, a label or a decoded token cannot be read from the network, and one that is changed, replayed, dropped or moved does not open and ends the link.
+  The keys are thrown away with the connection, so learning a job's token afterwards does not open a recording of it.
+  The weights that groups on one switch exchange directly are sealed the same way, in numbered pieces, under a key made from the token for that one file.
+  The page shows a link that is not sealed, and the machine says why (`links-unsealed`).
+
 ## What is not
 
-- **The data plane is not encrypted.**
-  Stages prove to each other at connect that they hold the job's token, without sending it, and then talk in the clear.
-  Anyone who can observe the network between two machines can read activations and weights in transit, and somebody in the path can pass that proof along and then rewrite what follows.
-  Sealing each frame closes both. Its cost is measured (a twentieth of a gigabit link) and it is not built.
+- **A link is sealed only when both ends can.**
+  A runtime built before 2026-10-05 has no cipher. The worker adds it at its next start without rebuilding the runtime; a machine that cannot fetch it still takes work, its links are in the clear, and the job's page says `not encrypted` beside each of them.
+  Nobody in the path can cause that: each end's offer is under its proof, and a greeting with the offer taken out fails.
+  A pool with no secret (`dscp coordinator` always has one; a hand-run orchestrator may not) has no token, so no greeting and no seal.
+- **A file between two groups is sealed without forward secrecy.**
+  It is one message with no answer to make a key from, so its key comes from the job's token and a salt sent with it. Somebody who records it and later learns the token can open it.
+- **What a machine sends the coordinator at an outer sync is as private as the control plane**: sealed where the pool has a sealed port, plain where it has not.
 - **The web page and the app's reads are not sealed.**
   A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.
   Use the page from the coordinator's own machine, or put a campus certificate in front of it, when the network is not one you trust.

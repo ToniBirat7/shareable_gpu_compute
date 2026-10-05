@@ -65,6 +65,8 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   every machine in a pool runs one version. The worker binary carries its own trainer and
   `daemon/` (`worker/build.rs`, unpacked to `$DSCP_HOME/src/`); `DSCP_REPO` overrides that, and a
   stale override is now the only way to run a trainer from another version.
+  A kind with `0x80` set is the same frame sealed (`wire.Seal`); `DSCP_SEAL=0` is for measuring, and
+  `netns_pair.py` fails two checks under it on purpose.
 - **`@guarded` is not optional on a new `JobQueue`/`WorkerRegistry` method.** One shared RLock
   (`daemon/utils/locking.py`); forgetting it is the only way to reintroduce the races, and
   `test_every_public_method_of_the_shared_state_takes_the_lock` is what catches that.

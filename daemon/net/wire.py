@@ -473,11 +473,144 @@ def job_token(secret: str, job_id: str, group_id: int) -> str:
 
 
 def _proof(token: str, role: str, dialler: str, listener: str) -> str:
+    """`dialler` and `listener` are each end's nonce and, after a colon, the
+    key it offered or nothing. The offer is under the MAC so that nobody in
+    the path can take it out and leave both ends agreeing to talk in the clear."""
     import hmac
     from hashlib import sha256
 
     said = f"dscp-hello:{role}:{dialler}:{listener}".encode()
     return hmac.new(token.encode(), said, sha256).hexdigest()
+
+
+# ─────────────────────────── sealing a link ───────────────────────────
+
+# Set on a frame's kind when its payload is sealed. Not a kind of its own: the
+# kind underneath still says which decoder the opened payload is for, and it
+# is under the seal with the payload because it is the associated data.
+SEALED = 0x80
+TAG_BYTES = 16
+
+
+def can_seal() -> bool:
+    """Whether this end has an AEAD to seal with.
+
+    The trainer's runtime did not carry one before 2026-10-05, and a runtime
+    built earlier is topped up by the worker, not rebuilt. `DSCP_SEAL=0` is
+    for measuring what the seal costs, never for running without it.
+    """
+    import os
+
+    if os.environ.get("DSCP_SEAL", "1") == "0":
+        return False
+    try:
+        import cryptography.hazmat.primitives.ciphers.aead  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+class Seal:
+    """Both directions of one sealed link: ChaCha20-Poly1305, a key each way.
+
+    The nonce is the count of frames sent in that direction, so a frame that
+    is replayed, dropped or moved fails to open exactly as a changed one does.
+    A key each way, so the two ends' counters never meet under one key.
+
+    The cipher was chosen by measurement (`reference/INCIDENTS.md`, 2026-10-05):
+    fourteen times a gigabit cable on one core, and no slower on a processor
+    without AES instructions.
+    """
+
+    def __init__(self, send_key: bytes, recv_key: bytes) -> None:
+        from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+        self._out = ChaCha20Poly1305(send_key)
+        self._in = ChaCha20Poly1305(recv_key)
+        self._sent = 0
+        self._received = 0
+
+    def send(self, sock: socket.socket, kind: int, parts: list[Any]) -> int:
+        """`send_parts`, sealed. Returns wire bytes."""
+        data = b"".join(memoryview(p).cast("B") for p in parts)
+        if len(data) > MAX_FRAME:
+            raise FrameTooLarge(len(data), MAX_FRAME)
+        outer = kind | SEALED
+        sealed = self._out.encrypt(self._sent.to_bytes(12, "big"), data, bytes([outer]))
+        self._sent += 1
+        header = _HEADER.pack(len(sealed), outer, _checksum(outer, sealed))
+        if len(sealed) < _JOIN_BELOW:
+            sock.sendall(header + sealed)
+        else:
+            sock.sendall(header)
+            sock.sendall(sealed)
+        return HEADER_BYTES + len(sealed)
+
+    def open(self, kind: int, payload: bytes | bytearray) -> tuple[int, bytearray]:
+        """What a received frame carries, or `WireError`: never bytes that
+        did not come from the other end of this link, in this order."""
+        from cryptography.exceptions import InvalidTag
+
+        if not kind & SEALED:
+            raise WireError(f"a frame of kind {kind} arrived in the clear on a sealed link")
+        try:
+            plain = self._in.decrypt(self._received.to_bytes(12, "big"), payload, bytes([kind]))
+        except InvalidTag as exc:
+            raise WireError(
+                f"frame {self._received} on a sealed link does not open: it was changed, "
+                "replayed or moved in transit, or it is not from the peer"
+            ) from exc
+        self._received += 1
+        return kind & ~SEALED, bytearray(plain)
+
+
+def _offer() -> tuple[Any, str]:
+    """A key for this connection only, and its public half to send."""
+    if not can_seal():
+        return None, ""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    private = X25519PrivateKey.generate()
+    return private, private.public_key().public_bytes_raw().hex()
+
+
+def _offered(got: dict[str, Any]) -> str:
+    key = got.get("key", "")
+    if key == "":
+        return ""
+    if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+        raise NotOurPeer("handshake carries a key that is not one")
+    return key
+
+
+def _sealed(token: str, private: Any, theirs: str, dialler: str, listener: str,
+            dialling: bool) -> Seal | None:
+    """The link's seal if both ends offered a key, or `None`: in the clear.
+
+    The keys come from a Diffie-Hellman exchange made for this connection and
+    thrown away with it, so a recording is not opened by learning the token
+    later. They are bound to the token and to both nonces, so they are this
+    job's and this connection's.
+    """
+    import hmac
+    from hashlib import sha256
+
+    if private is None or not theirs:
+        return None
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+
+    try:
+        shared = private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(theirs)))
+    except ValueError as exc:
+        # A point of small order: the peer chose a key that makes the secret known.
+        raise NotOurPeer(f"handshake carries a key that cannot be used: {exc}") from exc
+
+    def key(role: str) -> bytes:
+        said = f"dscp-seal:{role}:{dialler}:{listener}:".encode() + shared
+        return hmac.new(token.encode(), said, sha256).digest()
+
+    mine, other = ("dial", "listen") if dialling else ("listen", "dial")
+    return Seal(key(mine), key(other))
 
 
 def _said(sock: socket.socket, max_frame: int) -> dict[str, Any]:
@@ -542,8 +675,9 @@ class _Deadline:
 def hello_dial(
     sock: socket.socket, token: str, who: str, max_frame: int = MAX_FRAME,
     timeout: float | None = None,
-) -> str:
-    """The dialling end's half of the handshake. Returns the listener's node id.
+) -> tuple[str, Seal | None]:
+    """The dialling end's half of the handshake. Returns the listener's node id
+    and what seals the link, which is `None` when either end cannot.
 
     **The token is never sent.** It was, until 2026-10-05: each end showed the
     other the token itself, so anyone who could watch one connection held what
@@ -551,28 +685,33 @@ def hello_dial(
     it can key a MAC over both with the token, under its own role's name, so
     what crosses the wire is good for this connection and no other.
 
-    What this still does not stop is somebody in the path passing both halves
-    along and then rewriting what follows: that takes sealing the frames, not
-    a better greeting (`SECURITY.md`).
+    Somebody in the path can still pass both halves along. What they cannot do
+    is read or rewrite what follows: each end offers a key in its greeting,
+    the offers are under the proofs, and the frames are sealed with what the
+    two keys make (`Seal`).
     """
     import secrets
 
-    mine = secrets.token_hex(16)
+    private, offer = _offer()
+    mine = f"{secrets.token_hex(16)}:{offer}"
     with _Deadline(sock, timeout):
-        send_frame(sock, KIND_HELLO, json.dumps({"node_id": who, "nonce": mine}).encode())
+        send_frame(sock, KIND_HELLO, json.dumps(
+            {"node_id": who, "nonce": mine.split(":")[0], "key": offer}).encode())
         got = _said(sock, max_frame)
-        theirs = _nonce(got)
+        theirs = f"{_nonce(got)}:{_offered(got)}"
         _proved(got, _proof(token, "listen", mine, theirs))
         send_frame(sock, KIND_HELLO,
                    json.dumps({"proof": _proof(token, "dial", mine, theirs)}).encode())
-    return str(got.get("node_id", "unknown"))
+    seal = _sealed(token, private, theirs.split(":")[1], mine, theirs, dialling=True)
+    return str(got.get("node_id", "unknown")), seal
 
 
 def hello_listen(
     sock: socket.socket, token: str, who: str, max_frame: int = MAX_FRAME,
     timeout: float | None = None,
-) -> str:
-    """The listening end's half. Returns the dialler's node id once it proved itself.
+) -> tuple[str, Seal | None]:
+    """The listening end's half. Returns the dialler's node id once it proved
+    itself, and what seals the link.
 
     The listener proves itself first, to a peer that has proved nothing. That
     costs a stranger nothing useful: the proof is over the stranger's own nonce
@@ -583,16 +722,19 @@ def hello_listen(
 
     with _Deadline(sock, timeout):
         first = _said(sock, max_frame)
-        theirs = _nonce(first)
-        mine = secrets.token_hex(16)
+        theirs = f"{_nonce(first)}:{_offered(first)}"
+        private, offer = _offer()
+        mine = f"{secrets.token_hex(16)}:{offer}"
         try:
             send_frame(sock, KIND_HELLO, json.dumps({
-                "node_id": who, "nonce": mine, "proof": _proof(token, "listen", theirs, mine),
+                "node_id": who, "nonce": mine.split(":")[0], "key": offer,
+                "proof": _proof(token, "listen", theirs, mine),
             }).encode())
         except OSError as exc:
             raise NotOurPeer(f"peer did not complete the handshake: {exc}") from exc
         _proved(_said(sock, max_frame), _proof(token, "dial", theirs, mine))
-    return str(first.get("node_id", "unknown"))
+    seal = _sealed(token, private, theirs.split(":")[1], theirs, mine, dialling=False)
+    return str(first.get("node_id", "unknown")), seal
 
 
 def harden(sock: socket.socket) -> socket.socket:

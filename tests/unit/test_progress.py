@@ -381,13 +381,24 @@ def test_a_link_over_the_cable_is_recorded_from_both_ends():
     p = _two_stage()
     assert p.accept("b", {"event": "path", "side": "upstream", "role": "dial",
                           "peer": "[fe80::1%3]:47600", "via": "wired:enp3s0",
-                          "link_local": True})
+                          "link_local": True, "sealed": True})
     assert p.accept("a", {"event": "path", "side": "downstream", "role": "listen",
-                          "peer": "fe80::2%3", "link_local": True})
+                          "peer": "fe80::2%3", "link_local": True, "sealed": True})
     assert p.stages["b"].links["upstream"]["via"] == "wired:enp3s0"
     [b] = p.as_json()["boundaries"]
     assert b == {"group": 0, "boundary": 0, "nodes": {"upstream": "a", "downstream": "b"},
-                 "via": "wired:enp3s0", "cable": True}
+                 "via": "wired:enp3s0", "cable": True, "sealed": True}
+
+
+def test_a_boundary_is_sealed_only_while_no_end_says_it_is_not():
+    """Both ends know whether their link is sealed (4.15). A stage from before
+    the cipher says nothing, which is the same as saying no."""
+    p = _two_stage()
+    p.accept("b", {"event": "path", "side": "upstream", "role": "dial",
+                   "peer": "10.0.0.2:47600", "via": "route", "sealed": True})
+    assert p.boundaries()[0]["sealed"] is True
+    p.accept("a", {"event": "path", "side": "downstream", "role": "listen", "peer": "10.0.0.3"})
+    assert p.boundaries()[0]["sealed"] is False
 
 
 def test_a_link_over_wi_fi_is_not_called_a_cable():
