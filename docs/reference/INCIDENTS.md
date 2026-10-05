@@ -5,6 +5,23 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## Sealing a frame costs a twentieth of a gigabit link (Sprint T, 2026-10-05)
+
+Measured before the data plane's encryption is built, to decide whether it is the default (`scripts/ops/bench_seal.py`, one core of node-a's Ryzen 5 6600H, which has AES-NI).
+
+| Frame | CRC-32, paid today | ChaCha20-Poly1305 | AES-256-GCM |
+|---|---|---|---|
+| 4 KiB, one hop at inference | 3420 MB/s, 1.2 us | 1790 MB/s, 2.3 us | 2327 MB/s, 1.8 us |
+| 4 MiB, a training activation | 4404 MB/s | 2645 MB/s | 4720 MB/s |
+| 64 MiB, an adapter | 4316 MB/s | 2283 MB/s | 3573 MB/s |
+
+- **Both are 14 to 38 times what a gigabit cable carries** (125 MB/s), sealing and opening alike, so on a cable or on Wi-Fi the cipher is not what a frame waits for.
+- **A decoded token pays about 5 us more a hop** (seal and open of 4 KiB), against the 18 to 25 ms a token costs on this card (Q6).
+- **So it can be the default**, by the rule ZERO_SETUP 4.15 set and D32 followed.
+- **ChaCha20-Poly1305 is the one to use**: half of AES-GCM's speed here, and it does not lean on the processor having AES instructions, which a pool of mixed laptops cannot promise and this machine could not be made to lack.
+- Not measured: a machine without AES-NI, a 2.5 or 10 gigabit link (at 10 gigabit ChaCha20 on one core is about the link's speed, and it would be an option there, not a default), and the cost of the copy a sealed frame needs where today's frame is sent as views of the tensors.
+- **What it needs that is not there**: the trainer's runtime has no AEAD (`cryptography` is in the coordinator's runtime only, and Python 3.12's `ssl` has no pre-shared keys), so building it adds a package to every machine's runtime, and the peer-to-peer sync path in `worker/src/peer.rs` needs the same seal in Rust.
+
 ## A machine behind a firewall says so, and dials (Sprint O, 2026-10-04)
 
 `scripts/ops/netns_pair.py --scenario reach`: two machines made of network namespaces, a coordinator on their LAN, the real agents and trainers on node-a's card, and a real firewall (`nft`, which works in an unprivileged namespace).

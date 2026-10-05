@@ -397,6 +397,7 @@ That is acceptable for a pilot among people who share a corridor and not for a f
 - **The data plane is encrypted per connection.**
   Both ends already prove a value derived from the job before a tensor is read; the same exchange yields a key, and frames are sealed with an AEAD.
   Measured before it is the default, as int8 was: the cost has to be small against gigabit, or it is offered and not forced.
+  **Measured 2026-10-05** (`reference/INCIDENTS.md`, `scripts/ops/bench_seal.py`): ChaCha20-Poly1305 seals at 14 to 21 times gigabit on one core, so it is the default when built. Not built: it needs an AEAD in the trainer's runtime and the same seal in `peer.rs`.
 - **Every route has an owner.**
   One test walks every route and asserts which of the four credentials (none, a device's token, a person's key, the owner's token) it accepts, so a new route cannot be open by accident.
 - **Dependencies are audited in `verify.sh`**: `cargo audit`, `pip-audit` against `uv.lock`, `npm audit` for the two front ends, failing on anything with a fix.
