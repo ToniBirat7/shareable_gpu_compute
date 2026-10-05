@@ -10,7 +10,7 @@
 //! framed and length-checked here, in a memory-safe language, before anything
 //! reaches the interpreter.
 //!
-//!   dscp doctor        what is on this machine, and can we run
+//!   dscp doctor        what is on this machine, and can we run (`--fix` mends what it can)
 //!   dscp provision     ensure the embedded runtime exists
 //!   dscp run           provision, launch the trainer, run one step
 //!   dscp agent         join an orchestrator: register, heartbeat, take work
@@ -231,6 +231,8 @@ fn torch_index() -> (String, String) {
 /// and reported in one place rather than failing later in the middle of a job.
 struct Diagnosis {
     ok: bool,
+    /// The runtime is absent or cannot run a job: what `provision` rebuilds.
+    runtime: bool,
 }
 
 /// What this machine is, and what it hashed to get there (D24, O5).
@@ -299,6 +301,7 @@ fn doctor() -> Diagnosis {
     println!("  release key      : {}", release::key_fingerprint());
 
     let mut ok = true;
+    let mut runtime = false;
 
     // 1. storage present and writable
     match std::fs::create_dir_all(&h).and_then(|_| {
@@ -341,6 +344,7 @@ fn doctor() -> Diagnosis {
             Err(e) => {
                 println!("  python runtime   : present but not executable ({e})");
                 ok = false;
+                runtime = true;
             }
         }
         let has_torch = Command::new(&py)
@@ -394,6 +398,7 @@ fn doctor() -> Diagnosis {
                          \x20                        re-run `provision`, or install python3-dev."
                     );
                     ok = false;
+                    runtime = true;
                 }
 
                 // Reported explicitly because `nf4` is the precision a job is
@@ -414,6 +419,7 @@ fn doctor() -> Diagnosis {
                              \x20                     -> `provision` installs bitsandbytes."
                         );
                         ok = false;
+                        runtime = true;
                     }
                 }
 
@@ -425,12 +431,17 @@ fn doctor() -> Diagnosis {
                          \x20                     -> reinstall with `provision` if a GPU is present."
                     );
                     ok = false;
+                    runtime = true;
                 }
             }
-            None => println!("  torch            : NOT INSTALLED (run `provision`)"),
+            None => {
+                println!("  torch            : NOT INSTALLED (run `provision`)");
+                runtime = true;
+            }
         }
     } else {
         println!("  python runtime   : NOT PROVISIONED (run `provision`)");
+        runtime = true;
     }
     // What a job runs. Carried in this binary unless DSCP_REPO points elsewhere,
     // which is how a machine set up by `deploy.sh` or a development checkout runs.
@@ -548,7 +559,56 @@ fn doctor() -> Diagnosis {
     );
 
     println!("  verdict          : {}", if ok { "READY" } else { "BLOCKED" });
-    Diagnosis { ok }
+    Diagnosis { ok, runtime }
+}
+
+/// `doctor --fix`: every remedy that needs nobody's judgement, then what is left.
+///
+/// Three things qualify. A directory an interrupted build left behind is
+/// nobody's; a runtime that cannot run a job is rebuilt beside the old one and
+/// swapped in whole, so trying costs nothing; and a unit whose binary is gone
+/// can start nothing as it stands. Registering again is not here because the
+/// agent does it at every start and after every job. What takes a person - a
+/// port, a full disk, a pool that will not have this machine - is said with its
+/// remedy and left alone.
+fn doctor_fix() -> Result<(), String> {
+    let before = doctor();
+    println!("\n=== repairs ===");
+    let mut done = release::sweep_stale(&home().join("runtime"));
+    if before.runtime {
+        match provision() {
+            Ok(()) => done += 1,
+            Err(e) => println!("  runtime          : not rebuilt: {e}"),
+        }
+    }
+    done += service::repair();
+    if done == 0 {
+        println!("  nothing here could be repaired without you");
+    }
+    let after = if done > 0 {
+        println!();
+        doctor()
+    } else {
+        before
+    };
+    // What the agent has found and cannot mend: the sentences `status` prints.
+    let said = std::fs::read_to_string(status::file(&home())).unwrap_or_default();
+    let said: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
+    let left = said["problems"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !left.is_empty() {
+        println!("\n=== left to you ===");
+    }
+    for p in left {
+        println!("  {}", p["sentence"].as_str().unwrap_or(""));
+        if let Some(remedy) = p["remedy"].as_str().filter(|r| !r.is_empty()) {
+            println!("    -> {remedy}");
+        }
+    }
+    if after.ok {
+        Ok(())
+    } else {
+        Err("this machine cannot run a job yet; see the verdict above".to_string())
+    }
 }
 
 /// What D18's guards can actually see on this machine, right now.
@@ -3311,6 +3371,7 @@ fn main() {
         // A doctor that prints BLOCKED and exits zero is worse than no doctor:
         // `dscp-worker doctor && dscp-worker provision` sails straight past it,
         // and so does every setup script anyone writes around this.
+        "doctor" if std::env::args().any(|a| a == "--fix") => doctor_fix(),
         "doctor" => {
             if doctor().ok {
                 Ok(())
@@ -3354,7 +3415,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <doctor|identity|net|provision|run|join <link>|agent|coordinator [invite|key|link|secrets|backup|snapshot]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
+                "usage: dscp <doctor [--fix]|identity|net|provision|run|join <link>|agent|coordinator [invite|key|link|secrets|backup|snapshot]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }

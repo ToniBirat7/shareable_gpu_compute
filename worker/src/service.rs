@@ -266,6 +266,70 @@ fn uninstall() -> Result<(), String> {
     Ok(())
 }
 
+/// The binary a unit starts, read back out of what `quoted` wrote.
+fn binary_of(unit: &str) -> Option<PathBuf> {
+    let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart=\""))?;
+    let mut path = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(PathBuf::from(path)),
+            '\\' | '%' => path.push(chars.next()?),
+            c => path.push(c),
+        }
+    }
+    None
+}
+
+/// Rewrite the units of ours in `dir` whose binary is gone, for the one at `exe`.
+///
+/// Only those: a unit that starts something is how its owner left it, and
+/// pointing it at whichever copy of the binary `doctor` was run from would be a
+/// choice made for them. One whose binary no longer exists can start nothing,
+/// which is what moving an install leaves behind.
+fn repair_in(dir: &Path, exe: &Path, home: &Path) -> Result<Vec<&'static str>, String> {
+    let gone = |name: &str, ours: fn(&str) -> bool| {
+        std::fs::read_to_string(dir.join(name))
+            .ok()
+            .filter(|text| ours(text))
+            .and_then(|text| binary_of(&text))
+            .is_some_and(|bin| !bin.exists())
+    };
+    let mut mended = Vec::new();
+    if gone(WORKER, |text| text.starts_with(MARK)) {
+        write_worker(dir, exe, home)?;
+        mended.push(WORKER);
+    }
+    if gone(COORDINATOR, |_| true) {
+        write(dir, exe, home)?;
+        mended.push(COORDINATOR);
+    }
+    Ok(mended)
+}
+
+/// `doctor --fix`'s part here. Says what it rewrote, and how many.
+pub fn repair() -> usize {
+    let (Ok(dir), Ok(exe)) = (unit_dir(), std::env::current_exe()) else { return 0 };
+    match repair_in(&dir, &exe, &super::home()) {
+        Ok(mended) => {
+            for name in &mended {
+                println!("  {name} started a binary that is gone; it now starts {}", exe.display());
+            }
+            if !mended.is_empty() {
+                // Each restarts by itself, and now finds something to start.
+                if let Err(e) = systemctl(&["daemon-reload"]) {
+                    println!("  {e}");
+                }
+            }
+            mended.len()
+        }
+        Err(e) => {
+            println!("  units            : not rewritten: {e}");
+            0
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     match (args.first().map(String::as_str), has("--coordinator")) {
@@ -342,6 +406,35 @@ mod tests {
         // Its own it replaces, which is what a binary at a new path needs.
         write_worker(&dir, Path::new("/opt/dscp"), home).unwrap();
         assert!(std::fs::read_to_string(dir.join(WORKER)).unwrap().contains("\"/opt/dscp\" agent"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_unit_whose_binary_is_gone_is_rewritten_and_no_other() {
+        let dir = scratch("repair");
+        let home = Path::new("/home/u/.dscp");
+        let here = std::env::current_exe().unwrap();
+        // A path with everything `quoted` escapes, and nothing at it.
+        let gone = dir.join("was here/50% \"dscp\"");
+
+        // Units that start something are their owner's, wherever they point.
+        write_worker(&dir, &here, home).unwrap();
+        write(&dir, &here, home).unwrap();
+        assert!(repair_in(&dir, Path::new("/opt/dscp"), home).unwrap().is_empty());
+
+        write_worker(&dir, &gone, home).unwrap();
+        write(&dir, &gone, home).unwrap();
+        assert_eq!(binary_of(&std::fs::read_to_string(dir.join(WORKER)).unwrap()), Some(gone.clone()));
+        assert_eq!(repair_in(&dir, &here, home).unwrap(), [WORKER, COORDINATOR]);
+        for name in [WORKER, COORDINATOR, UNITS[1]] {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            assert_eq!(binary_of(&text), Some(here.clone()), "{name}");
+        }
+
+        // One a person wrote is theirs even when it starts nothing.
+        std::fs::write(dir.join(WORKER), "[Service]\nExecStart=\"/nowhere/dscp\" agent\n").unwrap();
+        std::fs::remove_file(dir.join(COORDINATOR)).unwrap();
+        assert!(repair_in(&dir, &here, home).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

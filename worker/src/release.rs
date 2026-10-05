@@ -165,12 +165,21 @@ pub fn replace_atomically(staged: &Path, target: &Path) -> Result<(), String> {
 /// Delete the `.staging-` and `.old-` leftovers of a run that was killed
 /// part-way. Called before staging anything, so a machine that lost power in
 /// the middle of an upgrade does not accumulate half-built runtimes on a disk
-/// D15 is trying to keep under a cap.
-pub fn sweep_stale(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+/// D15 is trying to keep under a cap. Says how many it cleared.
+///
+/// A name ends in the process that made it, and one whose process is still
+/// here is a build in progress, not a leftover: `doctor --fix` can be run
+/// while a first `provision` is an hour into its download.
+pub fn sweep_stale(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut cleared = 0;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if !name.starts_with(".staging-") && !name.starts_with(".old-") {
+            continue;
+        }
+        let maker = name.rsplit('-').next().and_then(|p| p.parse::<u32>().ok());
+        if maker.is_some_and(|p| p != std::process::id() && Path::new(&format!("/proc/{p}")).exists()) {
             continue;
         }
         let path = entry.path();
@@ -181,7 +190,9 @@ pub fn sweep_stale(dir: &Path) {
             std::fs::remove_file(&path)
         };
         println!("  cleared a leftover from an interrupted run: {name}");
+        cleared += 1;
     }
+    cleared
 }
 
 fn http() -> Result<reqwest::blocking::Client, String> {
@@ -550,15 +561,19 @@ mod tests {
     fn a_sweep_clears_only_the_leftovers() {
         let root = std::env::temp_dir().join(format!("dscp-sweep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join(".staging-123/bin")).unwrap();
-        std::fs::create_dir_all(root.join(".old-runtime-9/bin")).unwrap();
+        std::fs::create_dir_all(root.join(".staging-4194999/bin")).unwrap();
+        std::fs::create_dir_all(root.join(".old-runtime-4194998/bin")).unwrap();
+        // Its maker is still running: a build in progress, which is not a leftover.
+        let live = format!(".staging-{}", std::os::unix::process::parent_id());
+        std::fs::create_dir_all(root.join(&live)).unwrap();
         std::fs::create_dir_all(root.join("py312/bin")).unwrap();
 
-        sweep_stale(&root);
+        assert_eq!(sweep_stale(&root), 2);
 
         assert!(root.join("py312/bin").exists(), "a real runtime must survive");
-        assert!(!root.join(".staging-123").exists());
-        assert!(!root.join(".old-runtime-9").exists());
+        assert!(root.join(&live).exists(), "a build in progress was deleted");
+        assert!(!root.join(".staging-4194999").exists());
+        assert!(!root.join(".old-runtime-4194998").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

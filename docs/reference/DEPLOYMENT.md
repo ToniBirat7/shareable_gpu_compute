@@ -57,6 +57,7 @@ carefully.
 
 ```
 dscp-worker doctor      what this machine has, and whether it can run
+dscp-worker doctor --fix   the same, after mending what needs nobody's judgement
 dscp-worker provision   the Python runtime and PyTorch, several GB
 DSCP_ORCHESTRATOR=http://orchestrator:8000 DSCP_TIER=2 dscp-worker agent
 ```
@@ -657,6 +658,13 @@ its stored manifest. A model with no manifest reads **"present, unverified"** ra
 
 A damaged model blocks READY, because the alternative is discovering it minutes into a run after
 every peer has already loaded.
+
+`doctor --fix` runs the same checks, then applies the three remedies that need nobody's judgement and checks again.
+It clears a `.staging-` or `.old-` directory whose maker is no longer running (one whose maker is alive is a build in progress and is left).
+It runs `provision` when the runtime is absent or cannot run a job, which builds beside the old one and swaps it in whole.
+It rewrites a unit `service install` wrote whose binary no longer exists, for the binary it was run from; a unit that starts something, and one a person wrote, are left as they are.
+Nothing is restarted, and registering again is not a repair because the agent does it at every start.
+What takes a person (a closed port, a full disk, a pool that will not have the machine) is printed last under "left to you", in the sentences `status` shows.
 
 ### Not peer to peer
 
