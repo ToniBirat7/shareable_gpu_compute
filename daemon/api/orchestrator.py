@@ -152,10 +152,13 @@ def reset_state(
     # exhausts a limit leaves the next file a minute of 429s.
     for limit in (_challenge_limit, _claim_limit, _invite_limit, _prove_limit):
         limit.reset()
-    global _corpus_pending
+    global _corpus_pending, _replica
     with _corpus_lock:
         _corpus_claims.clear()
         _corpus_pending = 0
+    # A copy on offer was of the database being closed.
+    with _replica_lock:
+        _replica = None
     _store = Store(db_path) if db_path else None
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
@@ -2655,6 +2658,66 @@ def _corpus_path(name: str) -> Path:
     if not _CORPUS_NAME.fullmatch(name):
         raise HTTPException(status_code=404, detail=f"no corpus {name}")
     return _dataset_dir() / "corpora" / name
+
+
+# How often a copy of the database is made at most. Training writes a row a
+# step, so without this every machine that asks would be handed a new copy.
+REPLICA_MIN_S = 10.0
+_replica_lock = threading.Lock()
+# The copy on offer: its file, term, sequence, digest, and when it was made.
+_replica: tuple[Path, int, int, str, float] | None = None
+
+
+@router.get("/replica")
+def replica(request: Request, node_id: str = "", have: str = "") -> Response:
+    """The pool's state as a file, for a machine that may have to stand in (D37).
+
+    Any machine of the pool may ask, with the copy it holds as `have`
+    (`<term>.<seq>`). 202 `current` when that is the one on offer; otherwise a
+    consistent copy of the database with its term, sequence and digest. A
+    machine asks at every heartbeat, so what it holds is at most that old.
+
+    It is the database and not the files it names: the weights of an
+    unfinished job are fetched by digest, separately (U2).
+
+    Over the sealed port only, where the pool has one. Everything a
+    coordinator knows is in this file.
+    """
+    global _replica
+    auth.verify_worker(request, node_id)
+    if _store is None or _store.path == ":memory:":
+        raise HTTPException(
+            status_code=404,
+            detail="this coordinator keeps no database, so there is nothing to stand in with",
+        )
+    if get_pool().sealed_port and request.url.scheme != "https":
+        raise HTTPException(
+            status_code=403,
+            detail=f"the pool's state is given over the sealed port only ({get_pool().sealed_port})",
+        )
+    with _replica_lock:
+        now = time.monotonic()
+        stale = _replica is None or (now - _replica[4] >= REPLICA_MIN_S and _store.changed())
+        if stale:
+            folder = Path(_store.path).parent / "replica-out"
+            scratch = folder / "next.db"
+            term, seq, digest = _store.snapshot(scratch)
+            # Named by what it is, so one being read is never the one replaced.
+            path = folder / f"{term}-{seq}.db"
+            scratch.replace(path)
+            for old in folder.glob("*.db"):
+                if old != path and (_replica is None or old != _replica[0]):
+                    old.unlink(missing_ok=True)
+            _replica = (path, term, seq, digest, now)
+            log.info("replica made", term=term, seq=seq, bytes=path.stat().st_size)
+        path, term, seq, digest, _ = _replica  # type: ignore[misc]
+    if have == f"{term}.{seq}":
+        return JSONResponse(status_code=202, content={"state": "current", "term": term, "seq": seq})
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        headers={"x-dscp-sha256": digest, "x-dscp-term": str(term), "x-dscp-seq": str(seq)},
+    )
 
 
 @router.get("/corpora/{name}")

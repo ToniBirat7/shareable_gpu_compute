@@ -1782,6 +1782,50 @@ impl Client {
         })
     }
 
+    /// Keep the pool's state as its coordinator last gave it, in `dir` (D37).
+    ///
+    /// Every machine keeps one, because any of them may be the one that has
+    /// to stand in. `Some((term, seq))` when a newer copy arrived, `None` when
+    /// the one held is the latest. The copy is checked against its digest
+    /// before it replaces the last, so what is in `dir` is always a whole
+    /// database: the newest that arrived intact.
+    ///
+    /// `replica.json` is written after the file is in place. Stopped between
+    /// the two, this machine believes it holds an older copy than it does and
+    /// asks again, which is the safe way round.
+    pub fn keep_replica(&self, dir: &std::path::Path) -> Result<Option<(u64, u64)>, String> {
+        let note = dir.join("replica.json");
+        let held: serde_json::Value = std::fs::read(&note)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let db = dir.join("orchestrator.db");
+        let have = match (held["term"].as_u64(), held["seq"].as_u64()) {
+            (Some(term), Some(seq)) if db.exists() => format!("{term}.{seq}"),
+            _ => String::new(),
+        };
+        let query = [("have", have)];
+        let ask = Ask { what: "replica", route: "/replica", query: &query };
+        let number = std::cell::Cell::new(None);
+        let got = self.fetch_resumed(&ask, &db, &|headers| {
+            let n = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+            number.set(n("x-dscp-term").zip(n("x-dscp-seq")));
+        })?;
+        let bytes = match got {
+            Fetched::Told(_) => return Ok(None),
+            Fetched::Whole(bytes) => bytes,
+        };
+        let (term, seq) = number.get().ok_or("the pool sent its state with no number")?;
+        let said = serde_json::json!({
+            "term": term, "seq": seq, "bytes": bytes, "at": crate::status::now(), "from": self.base,
+        });
+        let temp = note.with_extension("json.part");
+        std::fs::write(&temp, serde_json::to_vec_pretty(&said).map_err(|e| e.to_string())?)
+            .and_then(|_| std::fs::rename(&temp, &note))
+            .map_err(|e| format!("cannot write {note:?}: {e}"))?;
+        Ok(Some((term, seq)))
+    }
+
     /// A file the orchestrator serves with its SHA-256, kept through cuts.
     ///
     /// `placed` runs once the digest has matched and before the file takes its
@@ -1997,7 +2041,27 @@ impl Client {
     /// A failed beat is logged and retried rather than fatal: D13 treats a gap
     /// as rising suspicion, not death, and a worker that exits on one missed
     /// request would turn a two-second Wi-Fi spike into a group drain.
-    pub fn spawn_heartbeat(self, guard: Arc<guard::Guard>) -> thread::JoinHandle<()> {
+    pub fn spawn_heartbeat(
+        self, guard: Arc<guard::Guard>, replica: std::path::PathBuf,
+    ) -> thread::JoinHandle<()> {
+        // Said once: a pool with no database to copy answers the same every
+        // time, and thirty seconds apart that is a log of nothing else.
+        let mut refused = false;
+        let mut keep = move |c: &Client| match c.keep_replica(&replica) {
+            Ok(Some((term, seq))) => {
+                refused = false;
+                println!("  holding the pool's state: term {term}, copy {seq}");
+            }
+            Ok(None) => refused = false,
+            Err(e) if !refused => {
+                refused = true;
+                warn!("  not holding the pool's state: {e}");
+            }
+            Err(_) => {}
+        };
+        // Now, and not a heartbeat from now: a machine that has just joined
+        // is a standby from the moment it holds a copy.
+        keep(&self);
         thread::spawn(move || loop {
             // Sleep first. Registration already counts as a heartbeat, so
             // beating immediately after it records an interval of a fraction of
@@ -2035,6 +2099,7 @@ impl Client {
             });
             if reached {
                 status::clear("pool-unreachable");
+                keep(&self);
             } else {
                 status::raise(problems::say("pool-unreachable", &[]));
             }
@@ -2275,6 +2340,46 @@ mod corpus_tests {
         assert!(!into.with_extension("part").exists());
         let seen = served.join().unwrap();
         assert_eq!(seen[0].0, format!("GET /api/v1/corpora/{NAME}?node_id=lab0 HTTP/1.1"));
+    }
+
+    #[test]
+    fn the_pools_state_is_kept_whole_numbered_and_asked_for_by_what_is_held() {
+        let first: Vec<u8> = (0..70_000u32).map(|i| (i % 241) as u8).collect();
+        let second: Vec<u8> = (0..90_000u32).map(|i| (i % 239) as u8).collect();
+        let sent = |body: &[u8], seq: u32| reply(
+            "200 OK",
+            &format!("x-dscp-sha256: {}\r\nx-dscp-term: 1\r\nx-dscp-seq: {seq}\r\n", hex::encode(Sha256::digest(body))),
+            body,
+        );
+        let (c, served) = orchestrator(vec![
+            sent(&first, 7),
+            reply("202 Accepted", "content-type: application/json\r\n", br#"{"state":"current","term":1,"seq":7}"#),
+            // A newer one that does not match its digest, then one that does.
+            reply("200 OK", "x-dscp-sha256: 00\r\nx-dscp-term: 1\r\nx-dscp-seq: 8\r\n", &second),
+            sent(&second, 9),
+        ]);
+        let dir = scratch("replica");
+        let _ = std::fs::remove_dir_all(&dir);
+        let held = || std::fs::read(dir.join("orchestrator.db")).unwrap();
+        let noted = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(dir.join("replica.json")).unwrap()).unwrap()
+        };
+        assert_eq!(c.keep_replica(&dir), Ok(Some((1, 7))));
+        assert_eq!(held(), first);
+        assert_eq!((noted()["term"].as_u64(), noted()["seq"].as_u64()), (Some(1), Some(7)));
+        assert_eq!(c.keep_replica(&dir), Ok(None));
+        // Damaged on the way: said, and the copy before it is still the copy.
+        assert!(c.keep_replica(&dir).unwrap_err().contains("damaged"));
+        assert_eq!(held(), first);
+        assert_eq!(noted()["seq"].as_u64(), Some(7));
+        assert_eq!(c.keep_replica(&dir), Ok(Some((1, 9))));
+        assert_eq!(held(), second);
+        let seen = served.join().unwrap();
+        assert_eq!(seen[0].0, "GET /api/v1/replica?node_id=lab0&have= HTTP/1.1");
+        for asked in &seen[1..] {
+            assert_eq!(asked.0, "GET /api/v1/replica?node_id=lab0&have=1.7 HTTP/1.1");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

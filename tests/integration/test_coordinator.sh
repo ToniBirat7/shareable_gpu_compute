@@ -436,6 +436,30 @@ else
   bad "the joined agent never registered" "$(tail -15 "$WORK/agent.log")"
 fi
 
+# Every machine holds the pool's state, because any of them may have to stand
+# in (D37): a copy from the coordinator, whole, numbered, and without the join
+# codes a holder of a copy should not have.
+held=0
+for _ in $(seq 1 20); do [ -f "$WORK/home2/data/replica/replica.json" ] && { held=1; break; }; sleep 0.5; done
+copy=$(python3 - "$WORK/home2/data/replica" <<'PY' 2>&1
+import json, sqlite3, sys
+d = sys.argv[1]
+note = json.load(open(f"{d}/replica.json"))
+db = sqlite3.connect(f"file:{d}/orchestrator.db?mode=ro", uri=True)
+print(db.execute("PRAGMA quick_check").fetchone()[0],
+      note["term"], note["seq"] >= 1,
+      "lab-pc" in [r[0] for r in db.execute("SELECT node_id FROM devices")],
+      db.execute("SELECT COUNT(*) FROM pairings").fetchone()[0],
+      dict(db.execute("SELECT key, value FROM pool_state"))["seq"] == note["seq"])
+PY
+)
+if [ "$held" = 1 ] && [ "$copy" = "ok 1 True True 0 True" ]; then
+  ok "the machine holds a whole, numbered copy of the pool's state"
+else
+  bad "the joined machine holds no usable copy of the pool's state" "$copy
+$(grep -i "state" "$WORK/agent.log" | tail -3)"
+fi
+
 # One version per pool. The coordinator is this binary, so the agent above is
 # at its version and the pool says so; a machine at another is refused at the
 # door with the command, not left to fail mid-job as a frame nobody can read.

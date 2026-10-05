@@ -29,6 +29,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST /datasets`, `GET /datasets`, `GET /datasets/{id}` | the corpus a job trains on |
 | `GET /corpora/{key}.bin`, `PUT /corpora/{key}.bin` | a built (tokenised) corpus, made by one machine and fetched by the rest (D37) |
 | `GET /corpora/{key}.bin/span` | the windows a machine is leased, cut out of the corpus, instead of the corpus (D25) |
+| `GET /replica` | the pool's state as a file, numbered, for a machine that may have to stand in (D37) |
 | `GET /pool`, `POST /pool/prove` | which pool this is, and a signature over a caller's nonce that shows it holds the pool's key (D36) |
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
@@ -178,6 +179,27 @@ Its certificate is the pool's Ed25519 key signed by itself, made at each start; 
 - **The plain port stays**, for the page (a browser cannot pin, and does not accept an Ed25519 certificate at all), for the app's reads, and for machines from before this.
 - **A sealed port that cannot be bound** is said at start (`sealed: no`) and the pool runs plain, with no `s=` in its links.
 - The cable's bulk route (D28) uses the scheme of the base it stands in for.
+
+## The pool's state on every machine (D37, Sprint U)
+
+A pool dies with its coordinator while that machine's disk is the only place the pool's state is.
+So every machine holds a copy, and this is how it gets one.
+
+    GET /api/v1/replica?node_id=<me>&have=<term>.<seq>     a worker's token
+      200  the database, with x-dscp-term, x-dscp-seq, x-dscp-sha256
+      202  {"state": "current", "term", "seq"}             what you hold is the one on offer
+      403  asked over the plain port of a pool that has a sealed one
+      404  this coordinator keeps no database
+
+- **A term and a sequence** number the state. The term is whose turn at coordinating it is (1 until an election, which is not built); the sequence counts copies made. Both are in the database itself (`pool_state`), so a copy says which copy it is.
+- **A copy is made when one is asked for and something was written since the last**, and at most every ten seconds: training writes a row a step, and a copy a step would be the coordinator doing nothing else.
+- **It is SQLite's backup, checked** (`quick_check`) before it is offered, never the file as it lies: the database is in WAL mode and a plain copy can miss what is still in the log.
+- **Join codes are not in it.** A code is good for minutes and buys a place in the pool. The rows are deleted from the copy and the file rewritten so the pages they were on go too.
+- **Over the sealed port only**, where the pool has one.
+- **An agent asks when it registers and after every heartbeat**, and keeps the answer in `$DSCP_HOME/data/replica/`: `orchestrator.db`, and `replica.json` with the term, the sequence, when and from where. A copy that does not match its digest is not kept, and the one before it stays.
+
+What a copy is not, yet: the files the database names. The weights at the last outer close, resume points and corpora are on the coordinator's disk only, so a coordinator started on a copy today knows every job and cannot resume one that was running (`RESUME.md`, step U2).
+Nothing reads a copy yet either: who takes over, and by whose word, are steps U3 to U6.
 
 ## One version per pool (Sprint P)
 

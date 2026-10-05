@@ -56,7 +56,7 @@ pub const TREE: &[Folder] = &[
     Folder { name: "models", what: "base model weights", kind: Kind::Cache, private: false },
     Folder { name: "datasets", what: "the parts of a dataset leased to this machine", kind: Kind::Cache, private: false },
     Folder { name: "adapters", what: "what this machine trained, and what resumes it", kind: Kind::Kept, private: false },
-    Folder { name: "data", what: "a pool's state, when this machine coordinates", kind: Kind::Kept, private: true },
+    Folder { name: "data", what: "a pool's state: its own when this machine coordinates, a copy in case it must", kind: Kind::Kept, private: true },
     Folder { name: "coordinator", what: "a pool's keys, when this machine coordinates", kind: Kind::Kept, private: true },
     Folder { name: "backups", what: "copies of a pool's state", kind: Kind::Kept, private: true },
     Folder { name: "snapshots", what: "hourly records of unfinished jobs", kind: Kind::Kept, private: false },

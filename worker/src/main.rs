@@ -1736,7 +1736,7 @@ fn agent() -> Result<(), String> {
     watch_storage();
     watch_seal();
     let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
-    let _beat = c.spawn_heartbeat(Arc::clone(&guards));
+    let _beat = c.spawn_heartbeat(Arc::clone(&guards), home().join("data").join("replica"));
     println!("  heartbeating every {}s", client::HEARTBEAT_INTERVAL.as_secs());
     if guards.enabled() {
         let on = guards.active();

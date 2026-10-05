@@ -80,6 +80,9 @@ The sections below say what is checked and what is taken on trust.
   A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.
   Use the page from the coordinator's own machine, or put a campus certificate in front of it, when the network is not one you trust.
   A join code typed with `--at` is exchanged for its link in the clear as well; a link is not.
+- **Every machine of a pool holds a copy of the pool's state.**
+  That is what lets one of them stand in for a coordinator that is gone, and it means a machine you let in can read what the coordinator's database holds: the machines and their public keys, every job and its settings, what a generating job produced, the ledger, and the digests of people's keys (not the keys).
+  It does not hold join codes, the pool's private key, the enrolment secret or the owner's token.
 - **Reading is open.**
   Anyone who can reach the coordinator can read which machines are in the pool, the jobs and their progress, what a generating job produced, and the credit ledger, with no credential.
   The web page reads these before anybody signs in. Only changing something, fetching weights or data, and talking to a served model need one.

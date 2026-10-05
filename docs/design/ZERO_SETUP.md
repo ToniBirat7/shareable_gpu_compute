@@ -295,6 +295,7 @@ What changes is that the others hold a copy and one of them can take over.
   It keeps `data/replica/` (4.13): the orchestrator's database as of the last snapshot the coordinator sent, with a term and a sequence number.
   The database is megabytes; a snapshot is SQLite's backup API, the code `backup_db.py` already runs, sent on every job state change and every outer close.
   The big files (global weights, merged adapters, corpora) are content-addressed and fetched by digest through the mirror the pool already has, so a standby pulls only what it lacks.
+  **The database half built 2026-10-05** (`reference/API.md`, *The pool's state on every machine*): pulled, not pushed, by each agent at its heartbeat, so a copy is at most thirty seconds behind and not exact to the outer close; the files are next.
   Not WAL streaming: Litestream has no failover and LiteFS needs FUSE and a Consul lease, which is two more things to install on a student's laptop.
   What a takeover loses is what a coordinator restart loses today: the steps since the last outer close.
 - **Who is eligible is the same fact as who may anchor** (4.3): no battery or on mains, days of uptime, room on the disk, a port others can dial.

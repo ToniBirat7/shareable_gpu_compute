@@ -421,6 +421,14 @@ CREATE TABLE IF NOT EXISTS pairings (
     claimed_at REAL
 );
 
+-- Where this state is in the pool's history (D37): the term of whoever
+-- coordinates, and how many copies of it have been handed out. Kept in the
+-- file so that a copy says of itself which copy it is.
+CREATE TABLE IF NOT EXISTS pool_state (
+    key    TEXT PRIMARY KEY,
+    value  INTEGER NOT NULL
+);
+
 -- A key per person for the served models (Q4). Only the digest is kept: the
 -- key is shown once, when it is made, and a copy of this file opens nothing.
 CREATE TABLE IF NOT EXISTS api_keys (
@@ -721,6 +729,66 @@ class Store:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+    # ───────────────────────── the replica (D37) ─────────────────────────
+
+    def replica_state(self) -> tuple[int, int]:
+        """`(term, seq)`: whose turn at coordinating this is, and which copy was last made."""
+        with self._lock:
+            return self._replica_state()
+
+    def _replica_state(self) -> tuple[int, int]:
+        rows = dict(self._db.execute("SELECT key, value FROM pool_state").fetchall())
+        return int(rows.get("term", 1)), int(rows.get("seq", 0))
+
+    def changed(self) -> bool:
+        """Whether anything was written since the last copy was made."""
+        with self._lock:
+            return self._db.total_changes != getattr(self, "_copied_at", -1)
+
+    def snapshot(self, dest: Path) -> tuple[int, int, str]:
+        """A consistent copy of this database at `dest`, numbered. Returns
+        `(term, seq, sha256)`.
+
+        SQLite's backup API, as `scripts/ops/backup_db.py` uses: the file is in
+        WAL mode, and a plain copy can miss what is still in the log. The copy
+        is what another machine would start a coordinator on if this one were
+        gone, so it is checked before it is handed to anybody.
+
+        Join codes are left out. One is good for minutes and buys a place in
+        the pool; a machine holding a copy has no use for it and could have one.
+        """
+        from hashlib import sha256
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        staging = dest.with_suffix(".part")
+        staging.unlink(missing_ok=True)
+        with self._lock:
+            term, seq = self._replica_state()
+            seq += 1
+            self._db.executemany(
+                "INSERT INTO pool_state (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [("term", term), ("seq", seq)],
+            )
+            self._db.commit()
+            out = sqlite3.connect(staging)
+            try:
+                self._db.backup(out)
+                out.execute("DELETE FROM pairings")
+                out.commit()
+                # The pages those rows were on, too.
+                out.execute("VACUUM")
+                verdict = out.execute("PRAGMA quick_check").fetchone()[0]
+            finally:
+                out.close()
+            self._copied_at = self._db.total_changes
+        if verdict != "ok":
+            staging.unlink(missing_ok=True)
+            raise RuntimeError(f"a copy of {self.path} failed quick_check: {verdict}")
+        digest = sha256(staging.read_bytes()).hexdigest()
+        staging.replace(dest)
+        return term, seq, digest
 
     # ───────────────────────── jobs ─────────────────────────
 
