@@ -30,7 +30,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /corpora/{key}.bin`, `PUT /corpora/{key}.bin` | a built (tokenised) corpus, made by one machine and fetched by the rest (D37) |
 | `GET /corpora/{key}.bin/span` | the windows a machine is leased, cut out of the corpus, instead of the corpus (D25) |
 | `GET /replica`, `GET /replica/roster`, `GET /replica/files`, `GET /replica/files/{job}/{name}` | the pool's state as a file, numbered, and the files its rows name, for a machine that may have to stand in (D37) |
-| `GET /pool`, `POST /pool/prove` | which pool this is, and a signature over a caller's nonce that shows it holds the pool's key (D36) |
+| `GET /pool`, `POST /pool/prove`, `GET /pool/claim` | which pool this is and at which term, a signature over a caller's nonce that shows it holds the pool's key (D36), and what a machine in the pool's place shows instead (D37) |
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
 | `POST /devices/{id}/tier` | the owner makes a machine an anchor, or stops it being one |
@@ -227,7 +227,7 @@ A copy of the database alone knows every job and can resume none, so a standby h
 - **The order** is anchors before contributors, a cable before none, no battery before one, the fresher copy (a term before a sequence), the longer up (to the hour), then the id.
   It is one rule in two places, `daemon/models/succession.py` and `worker/src/succession.rs`, and `daemon/succession.json` is the cases both are held to. `order` is the coordinator's working of it; a machine works it out again from `roster` and does not read `order`.
 - **The same rows are in every copy of the database** (`roster`), written when the copy is made, for the machine that takes over.
-- **An agent keeps it** as `data/replica/roster.json` whenever its copy changes, and `dscp status` says where the machine stands: "If the coordinator went, this machine would be first of 3 to stand in", or that it could not and what it needs.
+- **An agent keeps it** as `data/replica/roster.json` at every heartbeat, and `dscp status` says where the machine stands: "If the coordinator went, this machine would be first of 3 to stand in", or that it could not and what it needs.
 
 ### By whose word a machine may coordinate
 
@@ -241,12 +241,49 @@ A row of the roster is what a machine and the coordinator say about it. One fiel
 - **Checked against the pool id a machine has held since it joined**: the pool's key hashes to that id, the device's key hashes to the device id, the signature is over both and the date, and the date has not passed (`pool.verify_statement` in Python, `pool::verify_statement` in the worker, one statement in `worker/coord.selftest.json` for both).
 - **`dscp status` says whether a machine holds one**: "The pool has said it may, for 6 more day(s)", or that it holds no word and would not be followed.
 
-A statement is not yet asked for by anything: a successor's sealed port and the ballots are U5.
+Whether a voter can reach a candidate is not in the order. That is what makes it a vote: each machine takes the first in the order that it can dial.
 
-Whether a voter can reach a candidate is not in the order. That is what makes it a vote: each machine takes the first in the order that it can dial (U5).
+### A machine in the pool's place
+
+    GET /api/v1/replica/roster     ... "word": {"pool_key", "made", "ids": [...], "signature"}
+    signed: DSCP-ROSTER-V1:<pool id>:<made>:<sha256 of the ids, sorted, joined by ",">     Ed25519, the pool's key
+
+    ballot: {"term", "candidate", "voter", "voter_key", "signature"}
+    signed: DSCP-BALLOT-V1:<pool id>:<term>:<candidate>:<voter>                           Ed25519, the voter's own key
+
+    GET /api/v1/pool               ... "term": 2
+    GET /api/v1/pool/claim         {"claim": null}                                         the machine that made the pool
+                                   {"claim": {"term", "statement", "roster", "ballots"}}   a machine in its place
+
+A machine that takes a pool over does not have the pool's key and never will.
+It shows a **claim**, and every other machine counts it against the pool id it has held since it joined (`election.tally` in Python, `election::tally` in the worker, the cases in `daemon/election.json` for both):
+
+- **the pool's word that it may** (`statement`, above), still good;
+- **the roster the pool signed** (`roster`): a majority is a majority of this list, and a machine that takes over cannot be the one that says how many it had to convince. The pool signs it again only when the list changes, so every machine holds the same word. A claim counted against a roster older than the one a machine holds is refused: a pool of one machine last week is not a majority of the pool today;
+- **ballots**, one a machine of that roster, each signed with that machine's own key, for this candidate at this term. One bad ballot refuses the whole claim.
+
+More than half of the roster is **elected**. Half is not: two halves of a partition would each have it.
+Fewer still verifies, and is what a person makes with one machine left:
+
+    dscp coordinator takeover
+
+- It refuses while the pool is being coordinated by anybody, and on a machine the pool never spoke for, or whose word has run out, or that holds no copy.
+- It puts the copy from `data/replica/` where a coordinator keeps its database, writes `coordinator/claim.json` with this machine's own ballot at the copy's term plus one, and starts the coordinator on the pool's port.
+- **It coordinates on its own key** (`election.Regent`). Its certificate on the sealed port is for the device key its claim names, and `/pool/prove` signs with it.
+- **It repeats the pool's words and gives none.** The roster it serves carries the statements the pool signed, while they are good, and the last list the pool signed. A machine that arrives after is in the pool and has no vote.
+- **It invites nobody**: `POST /invites` answers 409 and says only the machine that made the pool can. An invitation is a MAC under the pool's key.
+- **Every worker token is void**, as after any coordinator restart, and each machine comes back by its own key (`/devices/resume`), which is in the copy.
+- **Its word runs out with its statement.** Started again after that, it refuses to start: seven days after the pool last spoke, nobody coordinates it without the machine that made it.
+
+**Which coordinator a machine follows** (`pool::reachable`, at an agent's start): the pool's own, proved by the pool's key, unless this machine has followed a later term. Then, or when the pool does not answer, each machine of the roster it keeps is asked for a claim, best first.
+An elected claim is followed.
+A claim a person made is followed by that person's own machine and by no other; another machine's agent says who took over and by how many, and stays where it is.
+`pool.json` records the term followed, so a machine that followed a stand-in does not go back to the machine that made the pool when that one returns at its old term.
+
+Not built yet, and so true today: no machine votes by itself (only `takeover` makes a ballot); a running agent finds a stand-in at its next start and not before; a person on a second machine has no command to follow a stand-in nobody elected; and a coordinator that returns to find the pool moved on does not stand down by itself.
+The machine that takes over builds the coordinator's Python environment at that moment if it has none, which needs the network the outage may have taken.
 
 What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.
-Nothing acts on any of this yet: the vote and following its winner are steps U5 and U6.
 
 ## One version per pool (Sprint P)
 

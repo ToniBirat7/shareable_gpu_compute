@@ -317,6 +317,8 @@ What changes is that the others hold a copy and one of them can take over.
   While it is alive, the coordinator signs for each standby a statement that this device may coordinate this pool, and those statements are in the replica.
   A new coordinator proves itself to a worker with that statement and the ballots, and the worker checks both against the pool id in `pool.json`, which it has had since it joined.
   A key copied to every laptop would let a machine evicted last term mint invitations for ever.
+  **Built 2026-10-05** for the claim and for a person's takeover (`reference/API.md`, *A machine in the pool's place*): the pool also signs the roster, because a majority is of something and the candidate cannot be the one who says of what; a machine in the pool's place answers on its own key, repeats the pool's words and invites nobody.
+  The machines voting by themselves is what is left (`RESUME.md`, U5b).
 - **Workers follow the highest term they can verify**, and a join link made before the election still works, because it names the pool and every address the roster knows, not one machine.
 - **Jobs do not restart.**
   The new coordinator loads the replica exactly as a restarted one loads its database, running stages keep training through the gap as they do through a restart, and the first outer close after the election is where everything rejoins.

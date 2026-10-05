@@ -781,6 +781,18 @@ class Store:
         rows = dict(self._db.execute("SELECT key, value FROM pool_state").fetchall())
         return int(rows.get("term", 1)), int(rows.get("seq", 0))
 
+    def raise_term(self, term: int) -> None:
+        """A machine that took the pool over coordinates at a later term than
+        the copy it started on. Never lowered: a term is how an old
+        coordinator that returns knows it is the old one."""
+        with self._lock:
+            if term > self._replica_state()[0]:
+                self._db.execute(
+                    "INSERT INTO pool_state (key, value) VALUES ('term', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (term,),
+                )
+                self._db.commit()
+
     def changed(self) -> bool:
         """Whether anything was written since the last copy was made."""
         with self._lock:

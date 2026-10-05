@@ -590,6 +590,23 @@ else
   ok "a machine that joined nothing is told to join first"
 fi
 
+# The pool's word that this machine may stand in for it (D37): given once it
+# has said, at a heartbeat, what it holds and what room it has, and kept with
+# the roster the pool signed. Without both it could take nothing over.
+word() { python3 -c '
+import json, sys
+held = json.load(open(sys.argv[1]))
+mine = [e for e in held["roster"] if e["node_id"] == "lab-pc"]
+print("may_coordinate" in mine[0], mine[0]["id"] in held["word"]["ids"], len(held["word"]["signature"]))' \
+  "$WORK/home2/data/replica/roster.json" 2>&1; }
+for _ in $(seq 1 90); do [ "$(word)" = "True True 128" ] && break; sleep 1; done
+if [ "$(word)" = "True True 128" ] && joiner home2 "$BIN" status 2>&1 | grep -q "The pool has said it may"; then
+  ok "the pool says the machine may stand in, and signs who is in the pool"
+else
+  bad "the machine holds no word from the pool that it may stand in" "$(word)
+$(joiner home2 "$BIN" status 2>&1 | tail -3)"
+fi
+
 kill -TERM "$AGENT"
 left=0
 for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || { left=1; break; }; sleep 0.5; done
@@ -600,6 +617,16 @@ else
   bad "the agent did not leave cleanly" "$(tail -8 "$WORK/agent.log")"
 fi
 
+# A pool that has a coordinator has nothing to take over (D37).
+if out=$(joiner home2 "$BIN" coordinator takeover --host 127.0.0.1 2>&1); then
+  bad "a machine took over a pool whose coordinator was answering" "$out"
+elif printf '%s' "$out" | grep -q "is being coordinated"; then
+  ok "a pool whose coordinator answers is not taken over"
+else
+  bad "the takeover was refused for some other reason" "$out"
+fi
+POOL_ID=$(api /pool | field 'd["pool_id"]')
+
 # ── it stops when told ───────────────────────────────────────────────────────
 stop
 if [ "$gone" = 1 ] && ! curl -fs -m 2 -o /dev/null "$URL/health"; then
@@ -608,6 +635,74 @@ if [ "$gone" = 1 ] && ! curl -fs -m 2 -o /dev/null "$URL/health"; then
 else
   bad "still answering on $URL after SIGTERM"
 fi
+
+# ── and the pool does not stop with it (D37) ─────────────────────────────────
+# The coordinator is gone for good. The machine that joined holds a copy of
+# the pool's state, the roster the pool signed and the pool's word that it
+# may stand in; a person there says it should. One ballot of one machine: it
+# coordinates on its own key, at the next term, on the pool's port.
+rm -rf "${WORK:?}/home2/pip-cache"
+ln -s "$CACHE" "$WORK/home2/pip-cache"
+( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+    -u DSCP_WEB_DIR -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_HOME="$WORK/home2" \
+    "$BIN" coordinator takeover --host 127.0.0.1 ) >> "$WORK/takeover.log" 2>&1 &
+PID=$!
+up=0
+for _ in $(seq 1 150); do
+  curl -fs -m 2 -o /dev/null "$URL/health" && { up=1; break; }
+  kill -0 "$PID" 2>/dev/null || break
+  sleep 2
+done
+said=$(api /pool | field '(d["pool_id"], d["term"])')
+if [ "$up" = 1 ] && [ "$said" = "('$POOL_ID', 2)" ] && grep -q "taking over" "$WORK/takeover.log"; then
+  ok "\`coordinator takeover\`: the machine that joined answers as the pool, at the next term"
+else
+  bad "the joined machine did not take the pool over" "pool: $said
+$(tail -15 "$WORK/takeover.log")
+$(python3 -c 'import json,sys; [print({k: e.get(k) for k in ("node_id", "dialable", "free_gb", "replica")}, "may_coordinate" in e) for e in json.load(open(sys.argv[1]))["roster"]]' "$WORK/home2/data/replica/roster.json" 2>&1)"
+fi
+counted=$(api /pool/claim | python3 -c '
+import json, sys
+c = json.load(sys.stdin)["claim"]
+print(c["term"], len(c["ballots"]), len(c["roster"]["ids"]), c["ballots"][0]["voter"] == c["statement"]["device_id"])' 2>&1)
+if [ "$counted" = "2 1 1 True" ]; then
+  ok "it shows the pool's word, the roster the pool signed and its own ballot"
+else
+  bad "the stand-in shows no claim a machine could count" "$counted"
+fi
+if printf '%s' "$(devices)" | grep -q "lab-pc" \
+    && [ -f "$WORK/home2/coordinator/secrets.json" ] && [ ! -f "$WORK/home2/coordinator/pool.key" ]; then
+  ok "it knows every machine the pool knew, and holds no key of the pool's"
+else
+  bad "the stand-in lost the pool's machines, or holds a pool key" "$(devices)"
+fi
+if out=$(joiner home2 "$BIN" coordinator invite 2>&1); then
+  bad "a stand-in handed out an invitation" "$out"
+elif printf '%s' "$out" | grep -q "only that one can invite"; then
+  ok "it invites nobody, and says who can"
+else
+  bad "the invitation was refused for some other reason" "$out"
+fi
+# Its own agent finds it: not at the address it joined by a key it can no
+# longer check, but by the claim, counted against the pool's id.
+( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+    -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
+    "$BIN" agent ) >> "$WORK/agent2.log" 2>&1 &
+AGENT=$!
+back=0
+for _ in $(seq 1 75); do has_worker "('lab-pc', 2)" && { back=1; break; }; sleep 1; done
+followed=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("term"))' "$WORK/home2/pool.json" 2>&1)
+if [ "$back" = 1 ] && [ "$followed" = 2 ] && grep -q "in place of the machine that made it" "$WORK/agent2.log"; then
+  ok "its agent follows it by the claim, sealed on the key the claim names"
+else
+  bad "the agent did not follow the stand-in" "term in pool.json: $followed
+$(tail -12 "$WORK/agent2.log")"
+fi
+kill -TERM "$AGENT" 2>/dev/null
+for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || break; sleep 0.5; done
+AGENT=""
+stop
+PID=""
 
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

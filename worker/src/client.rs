@@ -2193,7 +2193,14 @@ impl Client {
                     warn!("  holding the pool's state without its roster: {e}");
                 }
             }
-            Ok(None) => refused = false,
+            Ok(None) => {
+                refused = false;
+                // The roster every time, changed copy or not. What a machine
+                // holds is told with the ask above, so the roster kept with a
+                // first copy says it holds none; and the pool's word that it
+                // may stand in is renewed here, or runs out on a quiet pool.
+                let _ = c.keep_roster(&replica);
+            }
             Err(e) if !refused => {
                 refused = true;
                 warn!("  not holding the pool's state: {e}");

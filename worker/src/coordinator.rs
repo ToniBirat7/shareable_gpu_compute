@@ -49,7 +49,7 @@ const PINS: [&str; 7] = [
 
 const CAN_SERVE: &str = "import fastapi, uvicorn, pydantic_settings, numpy, cryptography, psutil";
 
-fn dir(home: &Path) -> PathBuf {
+pub(crate) fn dir(home: &Path) -> PathBuf {
     home.join("coordinator")
 }
 
@@ -311,9 +311,23 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
         .arg("--db")
         .arg(home.join("data/orchestrator.db"))
         .arg("--log-file")
-        .arg(home.join("logs/audit.jsonl"))
-        .arg("--pool-key")
-        .arg(dir(home).join("pool.key"))
+        .arg(home.join("logs/audit.jsonl"));
+    if crate::takeover::took_over(home) {
+        // A machine in the pool's place has no key of the pool's: it answers
+        // on its own, with the claim other machines check (D37).
+        cmd.arg("--successor")
+            .arg(dir(home).join("claim.json"))
+            .arg("--device-key")
+            .arg(crate::identity::key_path(home))
+            .arg("--held-roster")
+            .arg(dir(home).join("roster.json"));
+        if let Some(name) = crate::pool::load(home).map(|j| j.name).filter(|n| !n.is_empty()) {
+            cmd.arg("--pool-name").arg(name);
+        }
+    } else {
+        cmd.arg("--pool-key").arg(dir(home).join("pool.key"));
+    }
+    cmd
         // The same API over TLS on the pool's own key, one port up (4.15).
         .arg("--tls-port")
         .arg(port_of(extra).parse::<u16>().map_or(0, |p| p.saturating_add(1)).to_string())
@@ -484,8 +498,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("key") => return key(&home, &args[1..]),
         Some(what @ ("refuse" | "admit")) => return refuse(&home, what, &args[1..]),
         Some(what @ ("backup" | "snapshot")) => return housekeeping(&home, what),
+        Some("takeover") => return crate::takeover::run(&home, &args[1..]),
         _ => {}
     }
+    // A machine in the pool's place answers where the pool was known to: the
+    // port every other machine has for it.
+    let stood_in: Vec<String>;
+    let args = match crate::pool::load(&home).as_ref().and_then(crate::takeover::pool_port) {
+        Some(port) if crate::takeover::took_over(&home) && port_of(args) == PORT.to_string() => {
+            stood_in = [&["--port".to_string(), port.to_string()], args].concat();
+            &stood_in[..]
+        }
+        _ => args,
+    };
     for d in ["data", "logs"] {
         let p = home.join(d);
         std::fs::create_dir_all(&p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;

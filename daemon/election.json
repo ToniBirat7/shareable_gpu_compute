@@ -1,0 +1,1211 @@
+{
+ "pool_id": "40bca4eaf9d2b097ff8dbaa4d61767ed",
+ "cases": [
+  {
+   "name": "three of five elect it",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": null,
+   "votes": 3,
+   "of": 5,
+   "elected": true
+  },
+  {
+   "name": "all five",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c10a5c47744c0af6e874f1f3f9ca1636",
+      "voter_key": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+      "signature": "f53c7294f0c2d89f348eeb71612263d46bbde05a755d69dadbeecdd96ce9069edf1f6b333fa625dc59d6b358bfe9f16b4f6b60be1ed11e4881ce12b127702505"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "803a0a18f36d44cffd483b03a8766f19",
+      "voter_key": "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1",
+      "signature": "99f07d9e35c7cc07bc8889d359a953a579d69338f47219d6b4fa6761befee2309e88740fb15f8192c0f3d3094505cd7f1057a1e735a783d679d772415e905100"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": null,
+   "votes": 5,
+   "of": 5,
+   "elected": true
+  },
+  {
+   "name": "two of five verify and elect nobody",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": null,
+   "votes": 2,
+   "of": 5,
+   "elected": false
+  },
+  {
+   "name": "two of four is half, and half is not more",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "4b924fc57a56059c885eb3a0c9189958400b218289285c487475ebb0cc4558cd618375334ede4294d167783fa4c314f1c9e9657a9a0eb64d6fed70d2781db601"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": null,
+   "votes": 2,
+   "of": 4,
+   "elected": false
+  },
+  {
+   "name": "one machine left of two, by a person",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "b18f47587456f38669826ce18fcdb2aa",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "6b597d946f8b83fd76e49fd2ff7a850aaa818a5938959210bfc35536e0e3e4b4e0e4e2005248bdc7a10ac8cdd43c7cd5292604367f2df744f39c710a4a3aec0c"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": null,
+   "votes": 1,
+   "of": 2,
+   "elected": false
+  },
+  {
+   "name": "no ballots at all",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": []
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": null,
+   "votes": 0,
+   "of": 5,
+   "elected": false
+  },
+  {
+   "name": "a roster made when this machine's was",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 1999395200,
+   "says": null,
+   "votes": 3,
+   "of": 5,
+   "elected": true
+  },
+  {
+   "name": "a ballot from a machine that is not in the pool",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "acdcafb23fd71b7a9086915143c97f99",
+      "voter_key": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "signature": "b759000b76997d5609b622485dea47118b585642d1824efa30b1fbd102eae02cadcb025daeaf1bf575d5771a581d376e0b69d59e9d303549b48755736408fa0b"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "not in the roster",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a machine that voted twice",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "voted twice",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a ballot for another term",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 5,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "04537ef9f0a8e667f73984081f921b317ef7b72624e4ac58de0c06994bf901b993c25d15ce985935f4344ae0f79e36eefb99388532058181173bfd895a71200a"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "another term",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a ballot for another machine",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "b18f47587456f38669826ce18fcdb2aa",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "37ca037f0b5155417406f5c9b397a8bfcdaf124b116abd03999ef4dd88cbc0b4cbe83e83621e742d46684d3425ea3d706106e779c04199b1040d21ae3f74550d"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "another machine",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a ballot under a signature that is not its voter's",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "not signed by its voter",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a ballot naming another machine's key",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "not its voter's",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a ballot whose signature is not one",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "zz"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "not one",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a roster with machines taken out to make two a majority",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "roster is not signed",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a roster said to be newer than it is",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395201,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "roster is not signed",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a roster older than the one held here",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395140,
+     "ids": [
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "9be949258b9587cb0d9d6813d1142921b0f24145ba067045dfb97b85a5dbd690564a2fef2889f7283becaf3ba9da8e353d67f253f70dc62113b4613c89fa4805"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 1999395200,
+   "says": "older than the one held here",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a candidate that is not in the roster",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a"
+     ],
+     "signature": "cc3fc5b8beffab246b42dcbb8243f13efa527b13cd003959436d01cc8a141247df5a3ba8f25e37b849abb17d316fdade09017fdae36e7afd72e7109ec8e9a80e"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c10a5c47744c0af6e874f1f3f9ca1636",
+      "voter_key": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+      "signature": "f53c7294f0c2d89f348eeb71612263d46bbde05a755d69dadbeecdd96ce9069edf1f6b333fa625dc59d6b358bfe9f16b4f6b60be1ed11e4881ce12b127702505"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "candidate is not in the roster",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a roster another pool signed",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "dd51f509b5f4ba3c961542a3396d7f9684f2b357371ce48195c83047528351e371203423a1f2487797a7fd152310d3a5dacc0065ea1742d4fec0deb2027f7008"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "roster is another pool's",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a roster naming a machine twice",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e",
+      "803a0a18f36d44cffd483b03a8766f19"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "names a machine twice",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "the pool's word run out",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 2000000000,
+   "not_before": 0,
+   "says": "run out",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "the pool's word about another machine",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "b18f47587456f38669826ce18fcdb2aa",
+     "device_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+     "expires": 2000000000,
+     "signature": "8568730c9db8c059456e299f28a0d9a82d7e2c625772429790d8714eeda3959c9d52955c4dd4fa023d2ea99624d486d7dd43e8debfabbabe8460711af1a7850b"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "another machine",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "no ballots to count",
+   "claim": {
+    "term": 4,
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    }
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "not one",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  },
+  {
+   "name": "a term that is not a number",
+   "claim": {
+    "term": "4",
+    "statement": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "device_id": "e6808f33fbec87975122804ac9ceda8e",
+     "device_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+     "expires": 2000000000,
+     "signature": "c9a75c3314da2d6deee86b2ce987c6bb664d64ddad9d596dcdfa509812b2101b1ce7cae3cd3c9f8db57176f24a0c71d8f22e1f6aa46beaa527655aa1c204a005"
+    },
+    "roster": {
+     "pool_key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+     "made": 1999395200,
+     "ids": [
+      "803a0a18f36d44cffd483b03a8766f19",
+      "b18f47587456f38669826ce18fcdb2aa",
+      "c10a5c47744c0af6e874f1f3f9ca1636",
+      "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "e6808f33fbec87975122804ac9ceda8e"
+     ],
+     "signature": "0a7a0277000a4a76cc4f412038de727a605ddf9b192fb1e13521480c8116d477ce3a2a9ff5dc7688cc72fc4bb8a5d58c952838d682dcec596fba7365fa37ee01"
+    },
+    "ballots": [
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "e6808f33fbec87975122804ac9ceda8e",
+      "voter_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature": "7c29e924e9804449487826e98b9d05eb1a89fd44b2418fc3a41728c45b6a19003db357d8c22aa38897ca16a8a3a238918677542603b8e913e82c197db9514e00"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "b18f47587456f38669826ce18fcdb2aa",
+      "voter_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "signature": "aa0a3a202f62afeb54aee3a04a0b8979177675ea8580663ba7657405d6580eec8787592cf2c76a79ebc6d912cf69931f9a6392570b3b7a9a83e3de555ddf5e01"
+     },
+     {
+      "term": 4,
+      "candidate": "e6808f33fbec87975122804ac9ceda8e",
+      "voter": "c929e7c3fbc09bfcd7d4ee69fa37396a",
+      "voter_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "signature": "80f206072fbe0f4beb2c7206efdadb3367ac12fa09959737337e6f57df98afdce3422c9db6e735faf6ffda96ffc8c4f2d5fd81eef6153e5d18db66f70bf9f407"
+     }
+    ]
+   },
+   "at": 1999395200,
+   "not_before": 0,
+   "says": "not one",
+   "votes": 0,
+   "of": 0,
+   "elected": false
+  }
+ ]
+}

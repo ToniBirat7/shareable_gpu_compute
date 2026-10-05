@@ -43,6 +43,9 @@ pub struct Entry {
     /// one is a machine that says it could; the word is the pool's to give.
     #[serde(default)]
     pub may_coordinate: Option<crate::pool::Statement>,
+    /// Where the others would find it, if it were the one.
+    #[serde(default)]
+    pub addrs: Vec<String>,
 }
 
 /// Where a machine stands among those that could coordinate.

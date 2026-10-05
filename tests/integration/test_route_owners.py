@@ -99,6 +99,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", "/health"): ANYONE,
     ("GET", f"{V1}/health"): ANYONE,
     ("GET", f"{V1}/pool"): ANYONE,
+    ("GET", f"{V1}/pool/claim"): ANYONE,
     ("GET", f"{V1}/endpoints"): ANYONE,
     ("GET", f"{V1}/events"): ANYONE,
     ("GET", f"{V1}/metrics"): ANYONE,

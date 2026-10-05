@@ -41,7 +41,9 @@ mod release;
 mod service;
 mod status;
 mod storage;
+mod election;
 mod succession;
+mod takeover;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -3573,7 +3575,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <doctor [--fix]|identity|net|provision|run|join <link>|agent|coordinator [invite|key|link|secrets|backup|snapshot]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
+                "usage: dscp <doctor [--fix]|identity|net|provision|run|join <link>|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }

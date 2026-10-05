@@ -332,6 +332,114 @@ async def test_a_copy_carries_the_roster_it_was_made_with(client, tmp_path, monk
     assert [e["node_id"] for e in held] == ["lab-pc"] and held[0]["tier"] == 1
 
 
+# ───────────── by how many, and a machine in the pool's place (step 5) ─────────────
+
+
+async def test_every_machine_holds_the_same_word_for_who_is_in_the_pool(client, tmp_path):
+    from daemon.api import orchestrator
+    from daemon.models import election
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    store = orchestrator._store
+    await a_machine(client, store, "lab-pc", tier=1, wired=True, battery=False, free_gb=300)
+    await a_machine(client, store, "laptop", tier=2, wired=False, battery=True, free_gb=80)
+    ask = lambda name: client.get("/api/v1/replica/roster", params={"node_id": name})  # noqa: E731
+    first = (await ask("lab-pc")).json()
+    ids, made = election.verify_roster(orchestrator.get_pool().pool_id, first["word"])
+    assert ids == sorted(e["id"] for e in first["roster"]) and len(ids) == 2
+    # Asked again by another machine, later: the same word, not a newer one,
+    # or each would refuse a claim counted against the other's.
+    assert (await ask("laptop")).json()["word"] == first["word"]
+    # A machine arrives, and the list is a different list.
+    await a_machine(client, store, "new-pc", tier=1, wired=True, battery=False, free_gb=300)
+    third = (await ask("laptop")).json()["word"]
+    assert len(third["ids"]) == 3 and third["made"] >= made and third != first["word"]
+
+
+async def test_the_machine_that_made_the_pool_shows_no_claim_and_is_at_term_one(client, tmp_path):
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    assert (await client.get("/api/v1/pool")).json()["term"] == 1
+    assert (await client.get("/api/v1/pool/claim")).json() == {"claim": None}
+
+
+async def test_a_machine_in_the_pools_place_shows_its_claim_and_invites_nobody(
+    client, tmp_path, monkeypatch,
+):
+    """Started on the copy it kept, with its own key and the pool's words."""
+    from daemon.api import orchestrator
+    from daemon.models import election, identity
+    from daemon.models.pool import Pool
+
+    monkeypatch.setenv("DSCP_OPERATOR_TOKEN", "the-owner")
+    from daemon.api import auth
+
+    auth.configure("", "the-owner")
+    monkeypatch.setattr(orchestrator, "REPLICA_MIN_S", 0.0)
+    pool = Pool(bytes(range(32)), name="physics lab")
+    orchestrator.configure_pool(pool)
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    seeds = {"lab-pc": b"\x01" * 32, "laptop": b"\x02" * 32}
+
+    async def join(name: str) -> str:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        key = Ed25519PrivateKey.from_private_bytes(seeds[name]).public_key().public_bytes_raw()
+        orchestrator._store.upsert_device(
+            identity.device_id(key), key, node_id=name, tier=1, at=time.time())
+        reg = await client.post("/api/v1/workers/register", json={
+            "node_id": name, "tier": 1, "vram_free_gb": 8, "vram_total_gb": 8, "tflops": 0,
+            "endpoints": [{"addr": "10.0.0.5", "kind": "wired", "iface": "x"}]})
+        assert reg.status_code == 200, reg.text
+        await client.post("/api/v1/workers/heartbeat", json={
+            "node_id": name, "vram_free_gb": 8,
+            "storage": {"free_bytes": int(300e9), "folders": []},
+            "standby": {"battery": False, "boot_at": 1000}})
+        orchestrator._registry.set_dialable(name, {47600: True})
+        await client.get("/api/v1/replica", params={"node_id": name})
+        await client.get("/api/v1/replica", params={"node_id": name, "have": "1.1"})
+        return identity.device_id(key)
+
+    lab = await join("lab-pc")
+    await join("laptop")
+    copy = await client.get("/api/v1/replica", params={"node_id": "lab-pc"})
+    (tmp_path / "held.db").write_bytes(copy.content)
+    held = (await client.get("/api/v1/replica/roster", params={"node_id": "lab-pc"})).json()
+    word = next(e for e in held["roster"] if e["id"] == lab)["may_coordinate"]
+
+    # The coordinator is gone. A person takes the pool over on lab-pc: one
+    # ballot of two, which verifies and elects nobody.
+    claim = {"term": 2, "statement": word, "roster": held["word"],
+             "ballots": [election.ballot(seeds["lab-pc"], pool.pool_id, 2, lab)]}
+    regent = election.Regent(seeds["lab-pc"], claim, held["roster"], name="physics lab")
+    orchestrator.configure_pool(regent)
+    orchestrator.reset_state(db_path=str(tmp_path / "held.db"))
+    orchestrator.took_over(regent)
+
+    said = (await client.get("/api/v1/pool")).json()
+    assert (said["pool_id"], said["term"]) == (pool.pool_id, 2)
+    assert said["public_key"] == word["device_key"] != pool.public_key.hex()
+    shown = (await client.get("/api/v1/pool/claim")).json()["claim"]
+    counted = election.tally(pool.pool_id, shown, not_before=held["word"]["made"])
+    assert (counted.device_id, counted.votes, counted.of, counted.elected) == (lab, 1, 2, False)
+    # Every machine it knew is still a machine of the pool, by its key.
+    assert sorted(d["node_id"] for d in orchestrator._store.devices()) == ["lab-pc", "laptop"]
+    # It proves itself with the key the claim names.
+    nonce = "ab" * 16
+    proof = (await client.post("/api/v1/pool/prove", json={"nonce": nonce})).json()
+    assert proof["public_key"] == word["device_key"]
+    assert identity.verify(bytes.fromhex(proof["public_key"]), bytes.fromhex(proof["signature"]),
+                           f"DSCP-POOL-V1:{nonce}".encode())
+    # It invites nobody, and says why.
+    refused = await client.post("/api/v1/invites", json={}, headers={"authorization": "Bearer the-owner"})
+    assert refused.status_code == 409 and "only that one can invite" in refused.json()["detail"]
+    # And the term it took is the term its copies carry from here.
+    assert orchestrator._store.replica_state()[0] == 2
+    orchestrator._store.raise_term(1)
+    assert orchestrator._store.replica_state()[0] == 2
+
+
 def test_what_a_machine_says_of_itself_is_kept_as_its_types_and_nothing_else():
     from daemon.node.workers import WorkerRegistry, WorkerReport
 

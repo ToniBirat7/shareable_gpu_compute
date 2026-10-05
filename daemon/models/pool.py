@@ -38,6 +38,7 @@ import secrets
 import time
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 from daemon.models import identity
 
@@ -152,6 +153,9 @@ class Pool:
         # The port this pool answers on over TLS with `certificate()`, once
         # the coordinator has one listening. 0 when it does not.
         self.sealed_port = 0
+        # What a machine that took this pool over shows to be believed
+        # (`election.Regent`). None on the machine that made the pool.
+        self.claim: dict[str, Any] | None = None
         # Derived, so the bytes that sign are never the bytes that MAC.
         self._invite_key = sha256(b"dscp-invite-key:" + private_key).digest()
         # Short codes for live invitations. In memory: a code lives as long as
@@ -250,6 +254,24 @@ class Pool:
             "device_key": device_key.hex(),
             "expires": expires,
             "signature": self._key.sign(message).hex(),
+        }
+
+    def roster_word(self, ids: list[str], at: float | None = None) -> dict[str, object]:
+        """This pool's word for who is in it at this moment (D37).
+
+        An election is won by a majority, and a majority is of something. It
+        is of this list, signed here because a machine that takes over cannot
+        be the one that says how many it had to convince.
+        """
+        from daemon.models.election import roster_message
+
+        made = int(time.time() if at is None else at)
+        ids = sorted(ids)
+        return {
+            "pool_key": self.public_key.hex(),
+            "made": made,
+            "ids": ids,
+            "signature": self._key.sign(roster_message(self.pool_id, made, ids)).hex(),
         }
 
     # ───────────────────────── invitations ─────────────────────────

@@ -1,0 +1,215 @@
+"""What a machine shows to be believed when it takes a pool over (D37, 4.12).
+
+The machine that made the pool holds its key, and a machine that takes over
+does not and never will. So it shows three things, and every other machine
+checks them against the one fact it has held since it joined, the pool's id:
+
+- **the pool's word that it may** (`pool.verify_statement`), signed while the
+  pool could still speak;
+- **the roster**, the list of machines that were in the pool, signed by the
+  pool with the moment it was made;
+- **ballots**, one a machine, each signed with that machine's own key, for
+  this candidate at this term.
+
+A majority of the roster makes it elected. Fewer is still a claim that
+verifies, and is what a person's *Take over this pool* makes with one machine
+left: `Tally.elected` says which, and only an elected one is followed by a
+machine nobody is sitting at.
+
+The same check is `worker/src/election.rs`. `daemon/election.json` is the
+cases both are held to, made by `tests/unit/test_election.py`.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from hashlib import sha256
+from typing import Any
+
+from daemon.models import identity
+from daemon.models.pool import Pool, PoolError, verify_statement
+
+ROSTER_PREFIX = "DSCP-ROSTER-V1"
+BALLOT_PREFIX = "DSCP-BALLOT-V1"
+
+
+def roster_message(pool_id: str, made: int, ids: list[str]) -> bytes:
+    """The bytes under a roster. The ids are hashed in sorted order, so the
+    roster is the same roster in whatever order a machine read it."""
+    digest = sha256(",".join(sorted(ids)).encode()).hexdigest()
+    return f"{ROSTER_PREFIX}:{pool_id}:{made}:{digest}".encode()
+
+
+def ballot_message(pool_id: str, term: int, candidate: str, voter: str) -> bytes:
+    """The bytes under a ballot: one machine, for one candidate, at one term."""
+    return f"{BALLOT_PREFIX}:{pool_id}:{term}:{candidate}:{voter}".encode()
+
+
+def ballot(private_key: bytes, pool_id: str, term: int, candidate: str) -> dict[str, Any]:
+    """A ballot signed with a device's key. The worker signs its own
+    (`worker/src/election.rs`); this is the same thing for a coordinator that
+    votes for itself and for the tests."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.from_private_bytes(private_key)
+    public = key.public_key().public_bytes_raw()
+    voter = identity.device_id(public)
+    return {
+        "term": term,
+        "candidate": candidate,
+        "voter": voter,
+        "voter_key": public.hex(),
+        "signature": key.sign(ballot_message(pool_id, term, candidate, voter)).hex(),
+    }
+
+
+@dataclass(frozen=True)
+class Tally:
+    """A claim that verified: who, at which term, and by how many."""
+
+    term: int
+    device_id: str
+    device_key: str
+    votes: int
+    of: int
+
+    @property
+    def elected(self) -> bool:
+        """More than half of the roster. Half is not: two halves of a
+        partition would each have it."""
+        return self.votes * 2 > self.of
+
+
+def _whole(value: object, what: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"{what} is not a whole number")
+    return value
+
+
+def verify_roster(pool_id: str, roster: dict[str, Any]) -> tuple[list[str], int]:
+    """The ids in a roster the pool signed, and when it was made."""
+    pool_key = bytes.fromhex(str(roster["pool_key"]))
+    ids = roster["ids"]
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise ValueError("the roster's ids are not a list of names")
+    made = _whole(roster["made"], "made")
+    if identity.device_id(pool_key) != pool_id:
+        raise PoolError("the roster is another pool's")
+    if len(set(ids)) != len(ids):
+        raise PoolError("the roster names a machine twice")
+    signature = bytes.fromhex(str(roster["signature"]))
+    if not identity.verify(pool_key, signature, roster_message(pool_id, made, ids)):
+        raise PoolError("the roster is not signed by the pool's key")
+    return ids, made
+
+
+def tally(pool_id: str, claim: dict[str, Any], at: float | None = None,
+          not_before: int = 0) -> Tally:
+    """Whether `claim` is a machine of this pool taking it over, and by how
+    many votes. Raises `PoolError` saying which part is not.
+
+    `not_before` is when the roster this machine holds was made. A claim
+    counted against an older one is refused: a pool of one machine last week
+    is not a majority of the pool today.
+
+    One bad ballot refuses the whole claim. A candidate checks each as it
+    arrives, so a bad one in what it shows was put there.
+    """
+    try:
+        term = _whole(claim["term"], "term")
+        statement = claim["statement"]
+        verify_statement(pool_id, statement, at if at is not None else time.time())
+        candidate = str(statement["device_id"])
+        ids, made = verify_roster(pool_id, claim["roster"])
+        if made < not_before:
+            raise PoolError("the roster is older than the one held here")
+        if candidate not in ids:
+            raise PoolError("the candidate is not in the roster")
+        voters: set[str] = set()
+        for cast in claim["ballots"]:
+            voter = str(cast["voter"])
+            voter_key = bytes.fromhex(str(cast["voter_key"]))
+            if cast["term"] != term:
+                raise PoolError("a ballot is for another term")
+            if cast["candidate"] != candidate:
+                raise PoolError("a ballot is for another machine")
+            if voter not in ids:
+                raise PoolError("a ballot is from a machine not in the roster")
+            if identity.device_id(voter_key) != voter:
+                raise PoolError("a ballot names a key that is not its voter's")
+            if not identity.verify(voter_key, bytes.fromhex(str(cast["signature"])),
+                                   ballot_message(pool_id, term, candidate, voter)):
+                raise PoolError("a ballot is not signed by its voter")
+            if voter in voters:
+                raise PoolError("a machine voted twice")
+            voters.add(voter)
+    except (KeyError, TypeError, ValueError, identity.IdentityError) as exc:
+        if isinstance(exc, PoolError):
+            raise
+        raise PoolError(f"the claim is not one: {exc}") from exc
+    return Tally(term, candidate, str(statement["device_key"]), len(voters), len(ids))
+
+
+class Regent(Pool):
+    """A machine coordinating a pool it did not make (D37).
+
+    It is a pool in every way a running job needs: it serves the same API,
+    resumes every machine by that machine's key, plans, averages and serves.
+    It is not the pool in the one way that matters for who may be in it: it
+    holds its own key and not the pool's. So it answers TLS on its own key,
+    which a machine accepts only with the claim; it repeats the words the pool
+    signed and signs none; and it invites nobody. New machines join when the
+    machine that made the pool is back, or the pool is moved on purpose.
+    """
+
+    CANNOT = ("this machine is coordinating the pool in place of the one that made it, "
+              "and only that one can invite a machine or say who may coordinate")
+
+    def __init__(self, device_key: bytes, claim: dict[str, Any],
+                 roster: list[dict[str, Any]] | None = None, name: str = "",
+                 port: int = 0, host: str = "") -> None:
+        super().__init__(device_key, name, port, host)
+        try:
+            pool_key = bytes.fromhex(str(claim["statement"]["pool_key"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise PoolError(f"the claim is not one: {exc}") from exc
+        # `public_key` stays this machine's: it is what its certificate is for
+        # and what it proves with. The id is the pool's, as it always was.
+        self.pool_id = identity.device_id(pool_key)
+        counted = tally(self.pool_id, claim)
+        if counted.device_key != self.public_key.hex():
+            raise PoolError("that claim is another machine's, not this one's")
+        self.claim = claim
+        self.term = counted.term
+        self._roster = dict(claim["roster"])
+        # What the pool said of each machine while it could still speak.
+        self._words = {
+            str(row["id"]): row["may_coordinate"]
+            for row in roster or [] if isinstance(row.get("may_coordinate"), dict)
+        }
+
+    def may_coordinate(self, device_id: str, device_key: bytes, at: float | None = None,
+                       ttl_s: float = 0.0) -> dict[str, object]:
+        """The pool's word about this device, as the pool gave it, while it
+        is still good. Never a new one."""
+        word = self._words.get(device_id)
+        try:
+            if word is None or word.get("device_key") != device_key.hex():
+                raise PoolError(self.CANNOT)
+            verify_statement(self.pool_id, word, at)
+        except PoolError as exc:
+            raise PoolError(self.CANNOT) from exc
+        return dict(word)
+
+    def roster_word(self, ids: list[str], at: float | None = None) -> dict[str, object]:
+        """The last list the pool itself signed. A machine here now that is
+        not in it is in the pool and has no vote."""
+        return dict(self._roster)
+
+    def mint_invite(self, tier: int = 2, ttl_s: float = 0.0,
+                    at: float | None = None) -> tuple[str, int]:
+        raise PoolError(self.CANNOT)
+
+    def invite_tier(self, token: str, at: float | None = None) -> int | None:
+        return None

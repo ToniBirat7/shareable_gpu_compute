@@ -44,7 +44,7 @@ import daemon.api.orchestrator as orch
 from daemon.api import auth
 from daemon.api.orchestrator import router
 from daemon.config import get_settings
-from daemon.models.pool import Pool
+from daemon.models.pool import Pool, PoolError
 from daemon.utils.logging import configure
 from daemon.utils.memory import one_malloc_arena
 
@@ -55,9 +55,26 @@ DEFAULT_DB = "data/orchestrator.db"
 
 
 def pool_for(db_path: str | None, key_path: str | None, name: str, port: int,
-             host: str = "") -> Pool:
+             host: str = "", successor: str | None = None, device_key: str | None = None,
+             held_roster: str | None = None) -> Pool:
     """This pool's key: where it was told to be, else beside the database it
-    belongs with, else one that lasts as long as a database kept in memory."""
+    belongs with, else one that lasts as long as a database kept in memory.
+
+    With `successor`, this machine did not make the pool and has no key of
+    it: it coordinates on its own key and the claim in that file (D37).
+    """
+    if successor:
+        import json
+
+        from daemon.models.election import Regent
+
+        if not device_key:
+            raise SystemExit("--successor needs --device-key, this machine's own key")
+        held = json.loads(Path(held_roster).read_text()) if held_roster else {}
+        return Regent(
+            Path(device_key).read_bytes()[:32], json.loads(Path(successor).read_text()),
+            held.get("roster"), name, port, host,
+        )
     if key_path:
         return Pool.load_or_create(key_path, name, port, host)
     if db_path and db_path != ":memory:":
@@ -79,6 +96,8 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
         auth.configure(cfg.enrolment_secret, cfg.operator_token, cfg.machine_rpm)
         orch.configure_pool(pool)
         orch.start(db_path)
+        if pool is not None and pool.claim is not None:
+            orch.took_over(pool)
         try:
             yield
         finally:
@@ -212,6 +231,12 @@ def main() -> int:
                    help="the dashboard's static export, served at / (default: $DSCP_WEB_DIR)")
     p.add_argument("--pool-key", default=None,
                    help="this pool's signing key, made on first start (default: beside --db)")
+    p.add_argument("--successor", default=None,
+                   help="a claim to this pool, for a machine that did not make it (D37)")
+    p.add_argument("--device-key", default=None,
+                   help="with --successor: this machine's own key, which it answers on")
+    p.add_argument("--held-roster", default=None,
+                   help="with --successor: the roster this machine kept, with the pool's words")
     p.add_argument("--tls-port", type=int, default=0,
                    help="also answer here over TLS on the pool's own key; 0 for not")
     p.add_argument("--pool-name", default=os.environ.get("DSCP_POOL_NAME") or socket.gethostname(),
@@ -221,8 +246,14 @@ def main() -> int:
     one_malloc_arena()
     print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
     print(f"  jobs and credits: {args.db}", flush=True)
-    pool = pool_for(args.db, args.pool_key, args.pool_name, args.port, args.host)
+    try:
+        pool = pool_for(args.db, args.pool_key, args.pool_name, args.port, args.host,
+                        args.successor, args.device_key, args.held_roster)
+    except PoolError as exc:
+        raise SystemExit(f"this machine cannot coordinate that pool: {exc}") from exc
     print(f"  pool: {pool.name} ({pool.pool_id})", flush=True)
+    if pool.claim is not None:
+        print(f"  in place of the machine that made it, at term {pool.claim['term']}", flush=True)
     app = create_app(args.db, args.web, pool)
     if any(getattr(r, "name", "") == "web" for r in app.routes):
         print(f"  web page: http://{args.host}:{args.port}/", flush=True)

@@ -39,7 +39,7 @@ and says which to read for which question. Not duplicated here so the two cannot
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
 - Serve a model in OpenAI's shape: a job with `mode=generate`, `serve=true`, `batch` = conversations at once; clients use `/v1` with a `coordinator key add <name>` key (`docs/reference/API.md`).
 - Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py --db data/orchestrator.db`
-- Coordinator from the binary (D36): `dscp-worker coordinator` (port 47615; `invite`, `key`, `refuse`, `admit`, `link`, `secrets`, `backup`, `snapshot`), `service install --coordinator`;
+- Coordinator from the binary (D36): `dscp-worker coordinator` (port 47615; `invite`, `key`, `refuse`, `admit`, `link`, `secrets`, `backup`, `snapshot`, `takeover` = a standby in the pool's place, D37), `service install --coordinator`;
   a machine joins with `dscp-worker join <link>` (writes `$DSCP_HOME/pool.json`, no secret), then `agent` or `service install`.
   E2E for both `./tests/integration/test_coordinator.sh`. The dashboard's static export it carries: `cd dashboard && DSCP_EXPORT=1 npx next build`.
 - Worker release + installer: `./scripts/ops/release.sh` (static; see `docs/reference/DEPLOYMENT.md`, *Building a release*,
@@ -84,6 +84,7 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   writes all four together. Editing one by hand makes every install and every `upgrade` reject
   every release; `cargo test` and `tests/integration/test_install.sh` are what catch it.
 - **`worker/coord.selftest.json` is a statement the same pool signed** (`may_coordinate`); `tests/unit/test_statement.py` remakes it.
+  `daemon/election.json` is the claims both sides count alike; remake it with the command in `tests/unit/test_election.py`.
 - **`worker/pin.selftest.{hex,id}` are a certificate `Pool(bytes(range(32))).certificate()` made**, and its pool id.
   `tests/integration/test_sealed.py` holds them to `daemon/models/pool.py`; regenerate both together or the worker's pin test checks a stale file.
 - **A new directory under `$DSCP_HOME/runtime/` starting with `.` is invisible to the worker.**

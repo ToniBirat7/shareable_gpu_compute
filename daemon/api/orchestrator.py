@@ -114,11 +114,15 @@ _serving = Serving(answered=_count_usage)
 # Which pool this is (D36). Not rebuilt by `reset_state`: a pool outlives its
 # jobs, and whoever serves this router says where its key is kept.
 _pool: pools.Pool | None = None
+# The pool's signature over who is in it, kept until that changes (`_word`).
+_roster_word: dict[str, Any] | None = None
 
 
 def configure_pool(pool: pools.Pool | None) -> None:
-    global _pool
+    global _pool, _roster_word
     _pool = pool
+    # A word about who is in the pool was the last pool's.
+    _roster_word = None
 
 
 def get_pool() -> pools.Pool:
@@ -217,6 +221,18 @@ def start(db_path: str | None = None) -> Dispatcher:
     _dispatcher.start()
     log.info("orchestrator started", db=db_path or ":memory:")
     return _dispatcher
+
+
+def took_over(pool: pools.Pool) -> None:
+    """This machine coordinates in place of the one that made the pool (D37):
+    the state it started on is the copy it kept, and its term is the claim's.
+    Said in the audit trail, because it is who answers for the pool from here."""
+    claim = pool.claim or {}
+    if _store is not None:
+        _store.raise_term(int(claim["term"]))
+    audit().info("pool taken over", term=claim.get("term"),
+                 ballots=len(claim.get("ballots", [])),
+                 roster=len(claim.get("roster", {}).get("ids", [])))
 
 
 def stop() -> None:
@@ -2803,11 +2819,30 @@ def _roster() -> list[dict[str, Any]]:
         # The pool's word that it may, given while the pool can still speak,
         # and only to a machine that could. Anything else in a row is a claim;
         # this is the part a machine cannot make for itself.
+        # A machine that took the pool over repeats the pool's word where it
+        # holds one that is still good, and gives none of its own.
         if succession.able(entry):
-            entry["may_coordinate"] = get_pool().may_coordinate(
-                entry["id"], bytes.fromhex(entry["public_key"]),
-            )
+            with contextlib.suppress(pools.PoolError):
+                entry["may_coordinate"] = get_pool().may_coordinate(
+                    entry["id"], bytes.fromhex(entry["public_key"]),
+                )
     return sorted(out, key=lambda e: e["id"])
+
+
+def _word(roster: list[dict[str, Any]]) -> dict[str, Any]:
+    """The pool's signature over who is in it, made again only when that
+    changes.
+
+    Every machine asks at its own heartbeat, and each has to hold the same
+    word: a machine refuses a claim counted against an older list than its
+    own, so a word signed afresh for each asker would have every machine
+    refusing every other's.
+    """
+    global _roster_word
+    ids = sorted(e["id"] for e in roster)
+    if _roster_word is None or _roster_word["ids"] != ids:
+        _roster_word = get_pool().roster_word(ids)
+    return _roster_word
 
 
 @router.get("/replica/roster")
@@ -2823,6 +2858,8 @@ def replica_roster(request: Request, node_id: str = "") -> dict[str, Any]:
     roster = _roster()
     return {
         "roster": roster,
+        # What a majority is a majority of (`models/election.py`).
+        "word": _word(roster),
         "order": succession.rank(roster),
         "unable": succession.unable(roster),
     }
@@ -3417,7 +3454,24 @@ def pool_info() -> dict[str, Any]:
         "secured": auth.enabled(),
         # Where the same API answers over TLS on this pool's own key, or 0.
         "sealed_port": pool.sealed_port,
+        # Whose turn at coordinating this is (D37). 1 is the machine that
+        # made the pool; later is one that took over, which shows `/pool/claim`.
+        "term": _store.replica_state()[0] if _store is not None else 1,
     }
+
+
+@router.get("/pool/claim")
+def pool_claim() -> dict[str, Any]:
+    """What this machine shows to be believed, when it is not the one that
+    made the pool (D37): the pool's word that it may coordinate, the roster
+    the pool signed, and the ballots.
+
+    Open, as the pool's key is: every part is a signature over public facts,
+    checked by whoever reads it against the pool id it already holds. None
+    from the machine that made the pool, which proves itself with the pool's
+    key and needs nobody's word.
+    """
+    return {"claim": get_pool().claim}
 
 
 @router.post("/pool/prove")
@@ -3462,7 +3516,10 @@ def mint_invite(body: InviteBody, request: Request) -> dict[str, Any]:
     """
     auth.require_operator(request)
     pool = get_pool()
-    token, expires = pool.mint_invite(body.tier, body.ttl_s)
+    try:
+        token, expires = pool.mint_invite(body.tier, body.ttl_s)
+    except pools.PoolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     code = pool.put_code(token, expires)
     audit().info("invitation minted", tier=body.tier, expires_at=expires)
     return {

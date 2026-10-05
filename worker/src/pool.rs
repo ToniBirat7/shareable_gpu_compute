@@ -57,6 +57,15 @@ pub struct Joined {
     pub sealed: Vec<String>,
     pub node_id: String,
     pub tier: u8,
+    /// The latest term this machine has followed a coordinator at (D37). A
+    /// machine that followed a stand-in does not go back to an older term,
+    /// which is what the machine that made the pool is at when it returns.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub term: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A join link, taken apart.
@@ -165,7 +174,7 @@ pub fn verify_proof(pool_id: &str, public_key: &str, nonce: &str, signature: &st
 /// over shows the one it was given while the pool could still speak, and
 /// every other machine checks it against the pool id it has held since it
 /// joined. Made by `Pool.may_coordinate` in `daemon/models/pool.py`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Statement {
     pub pool_key: String,
     pub device_id: String,
@@ -305,6 +314,13 @@ pub fn reachable(home: &Path, joined: &Joined) -> Result<String, String> {
     let mut tried = Vec::new();
     for base in if joined.sealed.is_empty() { &joined.bases } else { &joined.sealed } {
         match prove(&http, base, &joined.pool_id) {
+            // The machine that made the pool, back after another stood in
+            // for it and this machine followed that one: it is the old
+            // coordinator now, whatever key it holds.
+            Ok(_) if term_of(&http, base) < joined.term => tried.push(format!(
+                "  {base}: it is the machine that made the pool, and the pool has moved on to term {}",
+                joined.term
+            )),
             Ok(_) if base.starts_with("https://") => {
                 crate::client::pin_to(&joined.pool_id);
                 return Ok(base.clone());
@@ -323,12 +339,106 @@ pub fn reachable(home: &Path, joined: &Joined) -> Result<String, String> {
             Err(why) => tried.push(format!("  {base}: {why}")),
         }
     }
+    if let Some(base) = stand_in(home, joined, &mut tried) {
+        return Ok(base);
+    }
     Err(format!(
         "this machine's pool ({}) did not answer at any address it is known by:\n{}\n\
          If its coordinator has moved, join again with a fresh link: dscp join <link>",
         if joined.name.is_empty() { &joined.pool_id } else { &joined.name },
         tried.join("\n"),
     ))
+}
+
+/// The term whoever is at `base` coordinates at. 1 from a pool older than terms.
+fn term_of(http: &reqwest::blocking::Client, base: &str) -> u64 {
+    http.get(format!("{base}/api/v1/pool"))
+        .send()
+        .ok()
+        .and_then(|r| r.json::<serde_json::Value>().ok())
+        .and_then(|v| v["term"].as_u64())
+        .unwrap_or(1)
+}
+
+/// A machine of the pool coordinating in place of the one that made it (D37).
+///
+/// The pool's own coordinator did not answer. Every machine keeps the roster,
+/// so each is asked, best first, whether it has taken over, and what it shows
+/// is counted here against the pool's id (`election.rs`): the pool's word
+/// that it may, the roster the pool signed, and the ballots. An elected one
+/// is followed. One that a person put there is followed by its own machine,
+/// and by another only when a person there says so, which is not built yet.
+///
+/// It answers TLS on its own key, the key its claim names, so from here this
+/// machine's pin is that device and not the pool.
+fn stand_in(home: &Path, joined: &Joined, tried: &mut Vec<String>) -> Option<String> {
+    let held = crate::takeover::held(home)?;
+    let port = crate::takeover::pool_port(joined)?;
+    let mine = identity::Identity::load_or_create(home).ok()?.device_id;
+    let not_before = held.word.as_ref().map_or(0, |w| w.made);
+    let plain = http().ok()?;
+    let order = crate::succession::rank(&held.roster);
+    let mut entries: Vec<&crate::succession::Entry> = held.roster.iter().collect();
+    entries.sort_by_key(|e| order.iter().position(|id| *id == e.id).unwrap_or(usize::MAX));
+    for entry in entries {
+        // Its own interfaces first on its own machine: the address the roster
+        // has for it is the one the pool saw, which a firewall may not let
+        // this machine reach itself by.
+        let own = (entry.id == mine).then(|| "127.0.0.1".to_string());
+        for addr in own.iter().chain(&entry.addrs) {
+            let base = base_of(addr, port);
+            let Some(shown) = plain
+                .get(format!("{base}/api/v1/pool/claim"))
+                .send()
+                .ok()
+                .and_then(|r| r.json::<serde_json::Value>().ok())
+                .filter(|v| !v["claim"].is_null())
+            else {
+                continue;
+            };
+            let counted = match crate::election::read(&joined.pool_id, &shown["claim"], crate::status::now(), not_before) {
+                Ok(counted) => counted,
+                Err(why) => {
+                    tried.push(format!("  {base}: it says it took the pool over, and {why}"));
+                    continue;
+                }
+            };
+            if counted.device_id != entry.id || counted.term < joined.term {
+                tried.push(format!("  {base}: what it shows is another machine's claim, or an older term's"));
+                continue;
+            }
+            if !counted.elected() && counted.device_id != mine {
+                tried.push(format!(
+                    "  {base}: {} took the pool over on a person's word, by {} of {} machine(s), not by a vote",
+                    entry.node_id, counted.votes, counted.of
+                ));
+                continue;
+            }
+            // Sealed where it answers sealed, on the key its claim names.
+            let pinned_to_it = pinned(&counted.device_id).ok()?;
+            let found = match sealed_port(&plain, &base).and_then(|p| sealed_base(&base, p)) {
+                Some(sealed) => prove(&pinned_to_it, &sealed, &counted.device_id).map(|_| sealed),
+                None => prove(&plain, &base, &counted.device_id).map(|_| base.clone()),
+            };
+            match found {
+                Ok(found) => {
+                    if found.starts_with("https://") {
+                        crate::client::pin_to(&counted.device_id);
+                    }
+                    if counted.term != joined.term {
+                        let _ = save(home, &Joined { term: counted.term, ..joined.clone() });
+                    }
+                    println!(
+                        "  {} coordinates this pool in place of the machine that made it (term {}, {} of {})",
+                        entry.node_id, counted.term, counted.votes, counted.of
+                    );
+                    return Some(found);
+                }
+                Err(why) => tried.push(format!("  {base}: it shows a claim and {why}")),
+            }
+        }
+    }
+    None
 }
 
 fn hostname() -> String {
@@ -484,6 +594,7 @@ pub fn join(args: &[String]) -> Result<(), String> {
     };
     save(&home, &Joined {
         pool_id: link.pool_id, name: pool_name.clone(), bases, sealed, node_id: node_id.clone(), tier,
+        term: 0,
     })?;
 
     println!();
@@ -670,6 +781,7 @@ mod tests {
             sealed: Vec::new(),
             node_id: "laptop".into(),
             tier: 2,
+            term: 0,
         };
         save(&home, &joined).unwrap();
         assert_eq!(load(&home).unwrap(), joined);
