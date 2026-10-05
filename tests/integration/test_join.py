@@ -277,6 +277,93 @@ async def test_the_owner_makes_a_machine_an_anchor_and_it_holds_at_once(client):
     assert beat.status_code == 401
 
 
+async def test_a_refused_machine_stays_out_by_every_door_until_it_is_admitted(client):
+    """Evicting revokes a token and the key buys another. Refusing is kept on
+    the device, so the key, the name and the token all stop buying anything."""
+    from daemon.models import identity
+
+    invitation = token_of((await invite(client))["link"])
+    key, pub, r = await join(client, invitation)
+    got = r.json()
+    device = got["device_id"]
+    assert (await register(client, "laptop", got["token"], device_id=device)).status_code == 200
+
+    path = f"/api/v1/devices/{device}/refuse"
+    assert (await client.post(path, json={})).status_code == 401
+    assert (await client.post(path, json={}, headers=bearer(got["token"]))).status_code == 401
+    assert (await client.post("/api/v1/devices/nobody/refuse", json={},
+                              headers=bearer(OPERATOR))).status_code == 404
+    done = await client.post(path, json={"reason": "left the department"},
+                             headers=bearer(OPERATOR))
+    assert done.status_code == 200 and done.json()["refused"] is True
+
+    # It is gone from the pool, and its token with it.
+    listed = (await client.get("/api/v1/workers", headers=bearer(OPERATOR))).json()["workers"]
+    assert "laptop" not in [w["node_id"] for w in listed]
+    assert (await client.post("/api/v1/workers/heartbeat", json={"node_id": "laptop"},
+                              headers=bearer(got["token"]))).status_code == 401
+    shown = (await client.get(f"/api/v1/devices/{device}")).json()
+    assert shown["refused"] is True and "left the department" not in str(shown)
+
+    async def resume():
+        nonce = (await client.post("/api/v1/devices/challenge",
+                                   json={"device_id": device})).json()["nonce"]
+        return await client.post("/api/v1/devices/resume", json={
+            "device_id": device, "nonce": nonce,
+            "signature": key.sign(identity.resume_message(nonce, device)).hex(),
+        })
+
+    # The three ways a machine gets a token: its key, its invitation, the secret.
+    for refused in (
+        await resume(),
+        (await join(client, invitation, pub=pub))[2],
+        (await join(client, SECRET, pub=pub))[2],
+        await register(client, "laptop", SECRET, device_id=device),
+        # And leaving the key out does not make it somebody else.
+        await register(client, "laptop", SECRET),
+    ):
+        assert refused.status_code == 403, refused.text
+        assert refused.headers["x-dscp-refused"] == "1"
+        assert "refused this machine" in refused.json()["detail"]
+    # Only the machine itself is told: a signature that does not check is a 401.
+    nonce = (await client.post("/api/v1/devices/challenge",
+                               json={"device_id": device})).json()["nonce"]
+    stranger = await client.post("/api/v1/devices/resume", json={
+        "device_id": device, "nonce": nonce, "signature": "00" * 64})
+    assert stranger.status_code == 401
+
+    # Nobody else is touched.
+    assert (await join(client, invitation, "laptop2"))[2].status_code == 200
+
+    assert (await client.delete(path)).status_code == 401
+    back = await client.delete(path, headers=bearer(OPERATOR))
+    assert back.status_code == 200 and back.json()["refused"] is False
+    resumed = await resume()
+    assert resumed.status_code == 200, resumed.text
+    assert (await register(client, "laptop", resumed.json()["token"],
+                           device_id=device)).status_code == 200
+
+
+async def test_a_store_from_before_devices_could_be_refused_gains_the_column(tmp_path):
+    import sqlite3
+
+    from daemon.store.sqlite import Store
+
+    path = tmp_path / "old.db"
+    Store(str(path)).close()
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE devices DROP COLUMN refused_at")
+    db.execute("ALTER TABLE devices DROP COLUMN refused_why")
+    db.execute("INSERT INTO devices (device_id, public_key, first_seen, last_seen) "
+               "VALUES ('d1', x'00', 1, 1)")
+    db.commit()
+    db.close()
+    store = Store(str(path))
+    assert store.device("d1")["refused_at"] == 0
+    assert store.refuse_device("d1", 5.0, "why") and store.device("d1")["refused_at"] == 5.0
+    assert not store.refuse_device("nobody", 5.0)
+
+
 async def test_the_secret_still_works_as_it_did(client):
     """An imaged lab fleet has the secret in a unit file and declares its tier."""
     reg = await register(client, "lab0", SECRET, tier=1)

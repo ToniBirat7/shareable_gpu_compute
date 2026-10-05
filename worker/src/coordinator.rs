@@ -408,6 +408,54 @@ fn key(home: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `refuse <machine> [why]` and `admit <machine>`: put a machine out of the
+/// pool for good, or let it back. The machine is named as the Fleet page
+/// names it, or by its device id.
+fn refuse(home: &Path, what: &str, args: &[String]) -> Result<(), String> {
+    let usage = || format!("usage: coordinator {what} <machine's name or device id>{}",
+                           if what == "refuse" { " [why]" } else { "" });
+    let named = args.first().ok_or_else(usage)?;
+    let s = secrets(home)?;
+    let base = format!("http://127.0.0.1:{}/api/v1/devices", recorded_port(home));
+    let http = reqwest::blocking::Client::new();
+    let down = |_| format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator");
+    let listed: serde_json::Value = http.get(&base).send().map_err(down)?
+        .json().map_err(|e| format!("bad answer: {e}"))?;
+    let devices = listed["devices"].as_array().cloned().unwrap_or_default();
+    let found: Vec<_> = devices
+        .iter()
+        .filter(|d| d["node_id"].as_str() == Some(named) || d["device_id"].as_str() == Some(named))
+        .collect();
+    let device = match found.as_slice() {
+        [one] => one["device_id"].as_str().unwrap_or_default().to_string(),
+        [] => return Err(format!("this pool knows no machine called {named}. See them: the Fleet page, or GET /api/v1/devices")),
+        many => return Err(format!(
+            "{} machines have been called {named}. Name one by its device id: {}",
+            many.len(),
+            many.iter().filter_map(|d| d["device_id"].as_str()).collect::<Vec<_>>().join(", "),
+        )),
+    };
+    let url = format!("{base}/{device}/refuse");
+    let req = if what == "refuse" {
+        http.post(&url).json(&serde_json::json!({ "reason": args[1..].join(" ") }))
+    } else {
+        http.delete(&url)
+    };
+    let resp = req.bearer_auth(&s.operator).send().map_err(down)?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        return Err(format!("the coordinator refused ({status}): {}", resp.text().unwrap_or_default()));
+    }
+    if what == "refuse" {
+        println!("{named} is out of the pool, and its key and its name are refused from now on.");
+        println!("A machine with a new key is a new machine: an invitation that has not run out still lets one in.");
+        println!("To let it back: dscp coordinator admit {named}");
+    } else {
+        println!("{named} may join again. It does at its next start.");
+    }
+    Ok(())
+}
+
 /// The port the coordinator will listen on: the last `--port` given, or ours.
 fn port_of(extra: &[String]) -> String {
     let mut port = PORT.to_string();
@@ -431,6 +479,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("link") => return show_link(&home),
         Some("invite") => return invite(&home, &args[1..]),
         Some("key") => return key(&home, &args[1..]),
+        Some(what @ ("refuse" | "admit")) => return refuse(&home, what, &args[1..]),
         Some(what @ ("backup" | "snapshot")) => return housekeeping(&home, what),
         _ => {}
     }

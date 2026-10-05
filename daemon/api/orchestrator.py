@@ -483,6 +483,22 @@ def _turned_away(request: Request, name: str, code: str, **fields: str) -> None:
     )
 
 
+def _not_refused(row: dict[str, Any] | None, name: str = "") -> None:
+    """Stop a machine the pool's owner has refused, in the catalogue's words.
+
+    Asked wherever a key or a name buys a token - enrolling, resuming,
+    registering - since a refusal that held at only one of them would be an
+    eviction again: the token goes and the key buys another.
+    """
+    if row is None or not row.get("refused_at"):
+        return
+    said = problems.say("device-refused", name=name or str(row["node_id"] or row["device_id"]))
+    log.info("refused device turned away", device_id=row["device_id"], node_id=row["node_id"])
+    raise HTTPException(
+        status_code=403, detail=said["sentence"], headers={"x-dscp-refused": "1"},
+    )
+
+
 def _owner(request: Request) -> bool:
     try:
         auth.require_operator(request)
@@ -511,6 +527,12 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     # stage talking to one from another release fails as `FrameTooLarge`, in
     # the middle of a job and far from the cause. Said here instead, before the
     # machine is in the pool, with the command that fixes it.
+    if _store is not None:
+        # By its key when it says which, and by its name either way: a
+        # refused machine that leaves its key out is still that machine.
+        if body.device_id:
+            _not_refused(_store.device(body.device_id), body.node_id)
+        _not_refused(_store.device_by_node(body.node_id), body.node_id)
     pool = pool_version()
     if pool and body.version != pool:
         mine = body.version or "a version from before it said"
@@ -3267,6 +3289,7 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
     if _store is None:
         raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
     device = identity.device_id(key)
+    _not_refused(_store.device(device), body.node_id)
     tier = body.tier
     if invited is not None:
         # An invitation is handed to people the shared secret never was, so it
@@ -3352,6 +3375,8 @@ def device_resume(body: ResumeBody) -> dict[str, Any]:
         raise HTTPException(status_code=401, detail="that signature does not check out")
 
     node_id = str(row["node_id"] or "")
+    # After the signature: only the machine itself is told it was refused.
+    _not_refused(row, node_id)
     _store.upsert_device(
         body.device_id, bytes(row["public_key"]),
         fingerprint=str(row["fingerprint"] or ""), node_id=node_id,
@@ -3521,6 +3546,52 @@ def set_device_tier(device_id: str, body: TierBody, request: Request) -> dict[st
         auth.revoke(node)
     audit().info("device tier set", device_id=device_id, node_id=node, tier=body.tier)
     return {"device_id": device_id, "tier": body.tier}
+
+
+class RefuseBody(BaseModel):
+    reason: str = Field(default="", max_length=200)
+
+
+@router.post("/devices/{device_id}/refuse")
+def refuse_device(device_id: str, body: RefuseBody, request: Request) -> dict[str, Any]:
+    """Put a machine out of the pool and keep it out (4.15).
+
+    Evicting revokes a token, and the machine's key buys another at its next
+    start. This is kept on the device: its key and its name are refused
+    wherever either would buy a token, until `DELETE` on the same path.
+
+    **What it holds against is the key.** A machine that makes a new key is a
+    machine nobody has seen, and gets in if it still holds an invitation that
+    has not run out or the shared secret - which is the reason to hand out
+    invitations that expire, and to change a secret a refused person knew.
+    """
+    auth.require_operator(request)
+    row = _store.device(device_id) if _store is not None else None
+    if _store is None or row is None:
+        raise HTTPException(status_code=404, detail=f"no device {device_id}")
+    now = time.time()
+    _store.refuse_device(device_id, now, body.reason.strip())
+    node = str(row["node_id"] or "")
+    if node:
+        _registry.drop(node)
+        _publish_cluster(f"{node} refused")
+        _store.close_session(node, now, "refused")
+        auth.revoke(node)
+    audit().info("device refused", device_id=device_id, node_id=node, reason=body.reason.strip())
+    return {"device_id": device_id, "node_id": node, "refused": True}
+
+
+@router.delete("/devices/{device_id}/refuse")
+def admit_device(device_id: str, request: Request) -> dict[str, Any]:
+    """Let a refused machine back. It joins again at its next start."""
+    auth.require_operator(request)
+    row = _store.device(device_id) if _store is not None else None
+    if _store is None or row is None:
+        raise HTTPException(status_code=404, detail=f"no device {device_id}")
+    _store.refuse_device(device_id, 0.0)
+    node = str(row["node_id"] or "")
+    audit().info("device admitted", device_id=device_id, node_id=node)
+    return {"device_id": device_id, "node_id": node, "refused": False}
 
 
 @router.get("/devices/{device_id}/sessions")

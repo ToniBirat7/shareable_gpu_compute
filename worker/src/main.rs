@@ -1632,7 +1632,10 @@ fn agent() -> Result<(), String> {
         // `register` has said what is wrong where the owner looks, not only
         // in a service's log: a machine the pool will not take is otherwise
         // just "not connected".
-        if joined.is_some() && device_id.is_empty() {
+        if status::problems().iter().any(|p| p.code == "device-refused") {
+            // Said already, and it is not that the pool forgot.
+            e
+        } else if joined.is_some() && device_id.is_empty() {
             // Its key was refused and it holds nothing else to present.
             let p = problems::say("pool-forgot", &[]);
             let said = format!("{e}\n{}", p.lines());

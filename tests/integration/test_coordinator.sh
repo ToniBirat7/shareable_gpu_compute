@@ -451,6 +451,50 @@ else
   bad "the problem outlived the outage" "machine: $(wrong); pool: $(api /workers | field '[w["problems"] for w in d["workers"]]')"
 fi
 
+# Refused for good (4.15). Evicting revokes a token and the machine's key buys
+# another within a heartbeat; this has to hold against the key, on a machine
+# that is running and will keep asking, and has to be said on that machine.
+out=$(clean "$BIN" coordinator refuse lab-pc left the lab 2>&1)
+said=0
+for _ in $(seq 1 60); do [ "$(wrong)" = device-refused ] && { said=1; break; }; sleep 1; done
+shown=$(joiner home2 "$BIN" status 2>&1)
+if [ "$said" = 1 ] && ! has_worker "('lab-pc', 2)" \
+    && printf '%s' "$shown" | grep -q "^The owner of this pool has refused this machine" \
+    && printf '%s' "$shown" | grep -q "dscp coordinator admit lab-pc"; then
+  ok "\`coordinator refuse\` puts a running machine out, and the machine says who to ask"
+else
+  bad "a refused machine was not put out and told" "refuse: $out
+problems: $(wrong)
+$(tail -8 "$WORK/agent.log")"
+fi
+sleep 12
+if ! has_worker "('lab-pc', 2)" && [ "$(wrong)" = device-refused ]; then
+  ok "and it stays out: its key buys nothing while it is refused"
+else
+  bad "a refused machine got back in" "problems: $(wrong); $(devices)"
+fi
+if out=$(clean "$BIN" coordinator refuse nobody-here 2>&1); then
+  bad "refusing a machine the pool never saw was accepted" "$out"
+else
+  ok "a name the pool does not know is said to be one"
+fi
+out=$(clean "$BIN" coordinator admit lab-pc 2>&1)
+kill -0 "$AGENT" 2>/dev/null || {
+  ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+      -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
+      "$BIN" agent ) >> "$WORK/agent.log" 2>&1 &
+  AGENT=$!
+}
+back=0
+for _ in $(seq 1 75); do has_worker "('lab-pc', 2)" && [ -z "$(wrong)" ] && { back=1; break; }; sleep 1; done
+if [ "$back" = 1 ]; then
+  ok "\`coordinator admit\` lets it back, and the sentence goes"
+else
+  bad "an admitted machine did not come back" "admit: $out
+problems: $(wrong)
+$(tail -8 "$WORK/agent.log")"
+fi
+
 out=$(XDG_CONFIG_HOME="$WORK/cfg2" joiner home2 "$BIN" service install --no-start 2>&1)
 unit="$WORK/cfg2/systemd/user/dscp-worker.service"
 if grep -qs "ExecStart=\"$BIN\" agent$" "$unit" && [ "$(grep -c '^Environment=' "$unit")" = 1 ]; then

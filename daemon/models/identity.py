@@ -278,6 +278,8 @@ def device_json(
         "vram_total_mb": row["vram_total_mb"] or 0,
         "first_seen": row["first_seen"],
         "last_seen": row["last_seen"],
+        # Whether, and not why: the reason is the owner's note to themselves.
+        "refused": bool(dict(row).get("refused_at")),
     }
     # A sentinel and not `None`, because `None` is an answer: "this device is not
     # attached right now" is a fact a reader needs, and a key that vanishes

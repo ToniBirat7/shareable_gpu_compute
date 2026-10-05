@@ -1042,12 +1042,26 @@ impl Client {
             status::raise(p);
             return Err(said);
         }
+        if resp.headers().contains_key("x-dscp-refused") {
+            // The pool's owner refused this machine. Nothing here mends
+            // that, so it is said once and in its own words, not as a
+            // registration that failed for a reason to go looking for.
+            let p = problems::say("device-refused", &[("name", &self.node_id)]);
+            let said = p.lines();
+            for other in ["register-refused", "pool-forgot"] {
+                status::clear(other);
+            }
+            status::raise(p);
+            return Err(said);
+        }
         if !resp.status().is_success() {
             let (code, text) = (resp.status(), resp.text().unwrap_or_default());
             status::raise(problems::say("register-refused", &[("why", &format!("{code} {text}"))]));
             return Err(format!("register rejected with {code}: {text}"));
         }
-        for settled in ["pool-unreachable", "version-differs", "register-refused", "pool-forgot"] {
+        for settled in [
+            "pool-unreachable", "version-differs", "register-refused", "pool-forgot", "device-refused",
+        ] {
             status::clear(settled);
         }
         // The credential for every other route. An open pool returns none, and

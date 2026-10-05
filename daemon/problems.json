@@ -44,6 +44,11 @@
     "sentence": "The pool reached this machine at {open} and not at {closed}, on port {ports}: a firewall here is closing that address. Other machines reach it by the first.",
     "remedy": "{command}"
   },
+  "device-refused": {
+    "kind": "one-action",
+    "sentence": "The owner of this pool has refused this machine. It is not in the pool, and it is not let back in until they say so.",
+    "remedy": "Ask the pool's owner. On their machine: dscp coordinator admit {name}"
+  },
   "joiner-version": {
     "kind": "one-action",
     "sentence": "A machine called {name} at {address} tried to join running {mine}, and this pool runs {pool}. It is not in the pool.",

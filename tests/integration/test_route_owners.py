@@ -86,6 +86,8 @@ OWNERS: dict[tuple[str, str], str] = {
     ("POST", f"{V1}/invites"): OWNER,
     ("POST", f"{V1}/devices/{{device_id}}/name"): OWNER,
     ("POST", f"{V1}/devices/{{device_id}}/tier"): OWNER,
+    ("POST", f"{V1}/devices/{{device_id}}/refuse"): OWNER,
+    ("DELETE", f"{V1}/devices/{{device_id}}/refuse"): OWNER,
     # ── a person with a key ──
     ("POST", "/v1/chat/completions"): PERSON,
     ("GET", "/v1/models"): PERSON,

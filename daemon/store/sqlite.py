@@ -388,7 +388,9 @@ CREATE TABLE IF NOT EXISTS devices (
     gpu_name      TEXT NOT NULL DEFAULT '',
     vram_total_mb INTEGER NOT NULL DEFAULT 0,
     first_seen    REAL NOT NULL,
-    last_seen     REAL NOT NULL
+    last_seen     REAL NOT NULL,
+    refused_at    REAL NOT NULL DEFAULT 0,
+    refused_why   TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS devices_by_node ON devices (node_id);
@@ -621,6 +623,8 @@ class Store:
         ("jobs", "excused_groups", "TEXT NOT NULL DEFAULT '[]'"),
         ("jobs", "group_rates", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "problem", "TEXT NOT NULL DEFAULT '{}'"),
+        ("devices", "refused_at", "REAL NOT NULL DEFAULT 0"),
+        ("devices", "refused_why", "TEXT NOT NULL DEFAULT ''"),
         ("stages", "links", "TEXT NOT NULL DEFAULT '{}'"),
         ("stages", "updates_extra", "INTEGER NOT NULL DEFAULT 0"),
         ("stages", "sync_wait_s", "REAL NOT NULL DEFAULT 0"),
@@ -1073,6 +1077,20 @@ class Store:
         with self._lock:
             cur = self._db.execute(
                 "UPDATE devices SET tier = ? WHERE device_id = ?", (tier, device_id)
+            )
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def refuse_device(self, device_id: str, at: float, why: str = "") -> bool:
+        """Refuse this key for good, or with `at` of 0 let it back.
+
+        On the device and not on a session or a token: those are what a
+        refused machine gets a new one of.
+        """
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE devices SET refused_at = ?, refused_why = ? WHERE device_id = ?",
+                (at, why, device_id),
             )
             self._db.commit()
             return cur.rowcount > 0
