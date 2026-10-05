@@ -94,7 +94,7 @@ fn send_hello(s: &mut TcpStream, h: &Hello) -> std::io::Result<()> {
     s.write_all(&buf)
 }
 
-fn recv_hello(s: &mut TcpStream) -> std::io::Result<Hello> {
+fn recv_hello(s: &mut impl Read) -> std::io::Result<Hello> {
     let mut head = [0u8; 10];
     s.read_exact(&mut head)?;
     if &head[..8] != MAGIC {
@@ -303,6 +303,48 @@ fn round(s: &mut TcpStream, n: u32) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever a stranger's first bytes are, the answer is a hello or an
+    /// error: never a panic in the listener's thread, never a read of more
+    /// than a hello is allowed to be (4.15). Seeded, so a failure is a case.
+    #[test]
+    fn no_first_bytes_make_the_listener_do_anything_but_refuse() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let body = br#"{"node_id":"lab0","proof":"00ff","ok":true}"#;
+        let mut valid = MAGIC.to_vec();
+        valid.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        valid.extend_from_slice(body);
+        assert_eq!(recv_hello(&mut valid.as_slice()).unwrap().node_id, "lab0");
+        let (mut read, mut refused) = (0, 0);
+        for _ in 0..20_000 {
+            let mut sent = valid.clone();
+            for _ in 0..1 + next() % 3 {
+                let at = (next() as usize) % sent.len().max(1);
+                match next() % 4 {
+                    0 => sent[at] ^= 1 << (next() % 8),
+                    1 => sent.truncate(at),
+                    2 => sent.insert(at, next() as u8),
+                    _ => sent[at] = [0u8, 0x7f, 0x80, 0xff][(next() % 4) as usize],
+                }
+                if sent.is_empty() {
+                    break;
+                }
+            }
+            let mut left = sent.as_slice();
+            match recv_hello(&mut left) {
+                Ok(_) => read += 1,
+                Err(_) => refused += 1,
+            }
+            assert!(sent.len() - left.len() <= 10 + MAX_HELLO);
+        }
+        assert!(read > 100 && refused > 10_000, "{read} read, {refused} refused");
+    }
 
     #[test]
     fn hmac_matches_the_published_test_vector() {

@@ -416,6 +416,48 @@ mod tests {
         assert_eq!(parse_link(&format!("dscp://join/{}\n", LINK.split_once('#').unwrap().1)).unwrap(), want);
     }
 
+    /// A link is pasted by a person and can be anything, a `dscp://` one is
+    /// handed over by the desktop of whoever clicked it (4.15). Any text is a
+    /// link or a sentence, never a panic, and what is read is what is dialled.
+    #[test]
+    fn no_text_makes_the_link_reader_do_anything_but_read_or_refuse() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let odd = ["é", "\u{0}", "#", ",", "=", "+", "a=", "o=99999", "p=", "dscp://join/", "::", "%"];
+        let (mut read, mut refused) = (0, 0);
+        for _ in 0..20_000 {
+            let mut sent: Vec<char> = LINK.chars().collect();
+            for _ in 0..1 + next() % 3 {
+                let at = (next() as usize) % sent.len().max(1);
+                match next() % 4 {
+                    0 => sent.truncate(at),
+                    1 => { sent.remove(at); }
+                    2 => sent.splice(at..at, odd[(next() as usize) % odd.len()].chars()).for_each(drop),
+                    _ => sent[at] = char::from_u32((next() % 0x2000) as u32).unwrap_or('?'),
+                }
+                if sent.is_empty() {
+                    break;
+                }
+            }
+            match parse_link(&sent.into_iter().collect::<String>()) {
+                Ok(link) => {
+                    read += 1;
+                    assert!(link.port > 0 && link.pool_id.len() == 32 && !link.addrs.is_empty());
+                    for a in &link.addrs {
+                        a.parse::<IpAddr>().expect("an address that is not one was kept");
+                    }
+                }
+                Err(_) => refused += 1,
+            }
+        }
+        assert!(read > 1000 && refused > 1000, "{read} read, {refused} refused");
+    }
+
     #[test]
     fn half_a_link_is_refused_with_what_to_do() {
         for bad in [

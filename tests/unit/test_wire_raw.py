@@ -191,7 +191,9 @@ def _manifest(entries, tail=b"") -> bytearray:
 @pytest.mark.parametrize("payload,match", [
     (bytearray(b"\x01"), "malformed"),
     (_manifest([(b"h", 1, (4,))])[:5], "malformed"),
-    (_manifest([(b"h", 1, (1 << 40,))], b"\0" * 16), "needs"),
+    (_manifest([(b"h", 1, (1 << 40,))], b"\0" * 16), "claims a dimension"),
+    (_manifest([(b"h", 1, (0, 1 << 63))]), "claims a dimension"),
+    (_manifest([(b"h", 1, (64,))], b"\0" * 16), "needs"),
     (_manifest([(b"h", 1, (2,))], b"\0" * 12), "after the last"),
     (_manifest([(b"h", 99, (2,))], b"\0" * 8), "dtype code"),
     (_manifest([(b"h", 1, (1,)), (b"h", 1, (1,))], b"\0" * 72), "twice"),

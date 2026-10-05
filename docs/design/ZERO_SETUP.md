@@ -189,8 +189,10 @@ That does not mean a person has to know the word.
 A closed port is the commonest reason two healthy machines cannot train together, and today it is indistinguishable from a dead peer.
 
 - **Every machine tests its own reachability at start**: it asks the coordinator to dial its listening port back, on each interface, and records the answer.
-  **Built 2026-10-04** (`reference/API.md`, *Dialled back*), at start and every ten minutes, on the address the machine reaches the coordinator by; each interface in turn is left.
+  **Built 2026-10-04** (`reference/API.md`, *Dialled back*), at start and every ten minutes, and, since 2026-10-05, once from each address the machine advertises that has a route to the coordinator (the coordinator still dials only where it was asked from); an address closed beside one that is open is its own problem, `port-closed-on`.
+  A cable between two machines that the coordinator is not on cannot be tested this way and is still measured by the peers themselves.
 - **Where the software can open the port, it does**: the Windows installer adds the program rule (already written, `src-tauri/windows/hooks.nsh`); on Linux the `.deb`/`.rpm` ships a `ufw` application profile and a `firewalld` service file, applied by the package's post-install where those tools are active.
+  **Built 2026-10-05** (`desktop/src-tauri/linux/`, `tests/integration/test_firewall_pkg.sh`): opened only where a firewall is on, taken back on removal and kept across an upgrade; not yet installed on a machine running either firewall.
 - **Where it cannot**, the problem names the firewall, the interface and the exact command, and the scheduler meanwhile makes that machine the dialling end of every link (which end listens and which half of the model a machine holds are already separate questions, `reference/DEPLOYMENT.md`, *What will bite*).
 - **A machine that can only dial is still useful**, and the planner already prefers reachability over throughput; this makes the reason visible instead of inferred.
 
@@ -397,6 +399,9 @@ That is acceptable for a pilot among people who share a corridor and not for a f
   One test walks every route and asserts which of the four credentials (none, a device's token, a person's key, the owner's token) it accepts, so a new route cannot be open by accident.
 - **Dependencies are audited in `verify.sh`**: `cargo audit`, `pip-audit` against `uv.lock`, `npm audit` for the two front ends, failing on anything with a fix.
 - **The frame parser and the link parser are fuzzed**, since they read bytes from other people's machines.
+  **Built 2026-10-05** as seeded mutation tests inside the suites (`tests/unit/test_wire_fuzz.py`, `probe.rs`, `pool.rs`), so they run in `verify.sh` with no new tool.
+  Two defects on the first run, both a peer's frame raising something other than `WireError`: malformed JSON, and a tensor dimension past what torch will view.
+  A coverage-guided fuzzer (`cargo fuzz`, `atheris`) is left.
 - **Refusing a device for good** (eviction today revokes a token and the key buys another), and a per-person quota, which `SECURITY.md` also lists as missing.
 - **What it still will not be**: safe on the open internet, or safe against the coordinator, which names the weights and sees every result.
 

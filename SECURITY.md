@@ -50,6 +50,10 @@ The sections below say what is checked and what is taken on trust.
 - **What it is built from.**
   `scripts/ops/audit.sh`, run by `verify.sh`, checks the Python, Rust and desktop npm trees against the public advisory databases and fails on any advisory.
   Two are passed with their reason written beside them (`worker/.cargo/audit.toml`): both in the DNS resolver, in code this program does not reach.
+- **What reads a stranger's bytes.**
+  The frame reader, the tensor manifest, a JSON frame, the probe's hello and the join link are each given thousands of damaged inputs on every run of the tests (`tests/unit/test_wire_fuzz.py`, and two tests in `worker/src/`).
+  Each must answer with a value or with its own refusal, and never read more than its bound.
+  The inputs are seeded mutations of valid ones, not a coverage-guided fuzzer's: it found two ways a peer's frame could end a stage with a traceback, and it does not show there is no third.
 
 ## What is not
 

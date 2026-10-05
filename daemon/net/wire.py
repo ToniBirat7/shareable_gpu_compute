@@ -351,6 +351,11 @@ def decode_raw(payload: bytearray) -> dict[str, Any]:
         off += -off % RAW_ALIGN
         count_elems = 1
         for d in dims:
+            # No dimension of a tensor that fits is larger than the frame, and
+            # one that is (beside a zero) is a shape torch refuses in its own
+            # words rather than ours.
+            if d > len(buf):
+                raise WireError(f"tensor {name!r} claims a dimension of {d} in a {len(buf)} byte frame")
             count_elems *= d
         size = count_elems * dtype.itemsize
         if off + size > len(buf):
@@ -394,7 +399,12 @@ def decode_payload(kind: int, payload: bytearray) -> Any:
     if kind == KIND_TENSORS:
         return decode_tensors(payload)
     if kind == KIND_JSON:
-        return json.loads(payload.decode())
+        try:
+            return json.loads(payload.decode())
+        except (ValueError, RecursionError) as exc:
+            # `ValueError` is both a bad encoding and bad JSON; the other is a
+            # frame of nothing but opening brackets.
+            raise WireError(f"malformed JSON frame: {type(exc).__name__}") from exc
     raise WireError(f"unknown frame kind {kind}")
 
 
