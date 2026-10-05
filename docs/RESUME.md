@@ -101,6 +101,14 @@ Found while reading for it (2026-10-05): the database is half a megabyte and hol
 | U5 | (Also D39: for a job no standby holds, the successor collects from each stage's machine the global weights it was last served, `<stem>.global-<step>.safetensors`, at the step the groups agree on. Read 2026-10-05, not run: nothing in the trainer or the supervisor removes that file, so one accumulates per outer step, which U5 must bound to the last two; the outer momentum is not there and restarts at zero.) The election: a majority silent for 90 s, one signed ballot a machine for the best candidate it can dial, a majority of the last roster to win, the winner starting a coordinator on its replica at the next term; with two machines, a person's *Take over this pool* | U2, U4 | `netns_pilot.py`: the coordinator killed in the middle of an interval, a partition with it on the small side, two machines with one lost, and the old one returning |
 | U6 | Following: workers follow the highest term they can verify, an old coordinator that returns stands down, and a join link made before still works | U5 | the coordinator's process is killed in the middle of an interval and the job finishes on the elected machine with no restart and no person |
 
+Found by reading for U4 to U6 (2026-10-05), and to be settled in the step named:
+
+- **U4, the statement**: the pool's key signs `DSCP-COORD-V1:<pool id>:<device id>:<device key>:<expires>` for each machine of the roster that could coordinate, and the statement rides in its roster row. Seven days, renewed at every copy, so a weekend without the coordinator still has an heir and a machine refused on Monday is no heir by the Monday after. Checked on both sides against one statement made by `Pool(bytes(range(32)))`, as the TLS pin is.
+- **U5, the sealed port of a successor**: a worker pins the pool's TLS to the pool's own key (`worker/src/pin.rs`), and a successor does not have that key. Its certificate has to be its device key, accepted only with its statement and the ballots.
+- **U5, tokens**: a worker's token is a MAC under the coordinator's secret, which is not in a copy and must not be. After a takeover every token is void and each machine comes back by its key (`/devices/resume`), which is what already happens when a coordinator restarts.
+- **U5, a job no standby holds** (D39): collected from the groups; and the served files, which nothing removes today, bounded to the last two.
+- **U2, still**: a job's dataset and corpus.
+
 What U does not do with two machines is choose by itself: one machine is not a majority of two, so the pilot on node-a and node-c gets the button, not an election.
 
 ### What only the owner can do
