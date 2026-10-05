@@ -3,6 +3,7 @@
 import { useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Gauge } from "@/components/ui";
+import { ProblemList } from "@/components/problems";
 import {
   OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColor, shortGpu, yieldText,
   type DeviceList, type Fleet, type Worker,
@@ -132,6 +133,33 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
       </div>
       {device && <TierControl deviceId={device.device_id} tier={device.tier} />}
     </div>
+  );
+}
+
+/** Machines that asked to join and were turned away. They never registered, so
+ *  they are on no other list, and only the pool's owner is sent them. */
+export function Refused() {
+  const { data } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 3000 });
+  const refused = data?.refused ?? [];
+  if (refused.length === 0) return null;
+  return (
+    <Card
+      title="Turned away"
+      note={`${refused.length} in the last hour`}
+      bodyClass="flex flex-col gap-3 p-4"
+      className="mb-4"
+    >
+      {refused.map((r) => (
+        <div key={`${r.name} ${r.address}`}>
+          <ProblemList problems={[r]} />
+          {r.tries > 1 && (
+            <p className="mt-1 pl-3 text-[11.5px] text-[var(--ink-muted)]">
+              It has asked {r.tries} times.
+            </p>
+          )}
+        </div>
+      ))}
+    </Card>
   );
 }
 

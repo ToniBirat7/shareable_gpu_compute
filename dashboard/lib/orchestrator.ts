@@ -116,6 +116,11 @@ export interface Fleet {
   dispatchable: number;
   unmeasured_links: number;
   workers: Worker[];
+  /** Machines turned away at the door in the last hour. Empty for anyone but
+   *  the pool's owner. */
+  refused?: (import("@/components/problems").Problem & {
+    name: string; address: string; at: number; tries: number;
+  })[];
 }
 
 export interface StageProgress {

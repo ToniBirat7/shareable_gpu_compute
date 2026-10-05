@@ -38,5 +38,15 @@
     "kind": "one-action",
     "sentence": "The pool could not open a connection to this machine on port {ports}: a firewall here is closing it. It still takes work, as the end of a link that dials out.",
     "remedy": "{command}"
+  },
+  "joiner-version": {
+    "kind": "one-action",
+    "sentence": "A machine called {name} at {address} tried to join running {mine}, and this pool runs {pool}. It is not in the pool.",
+    "remedy": "On that machine: dscp upgrade v{pool}"
+  },
+  "joiner-refused": {
+    "kind": "one-action",
+    "sentence": "A machine called {name} at {address} tried to join and was turned away: its invitation has expired, or was never this pool's.",
+    "remedy": "dscp coordinator invite"
   }
 }

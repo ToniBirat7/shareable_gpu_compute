@@ -469,6 +469,27 @@ class SubmitBody(BaseModel):
 # ───────────────────────── workers ─────────────────────────
 
 
+def _turned_away(request: Request, name: str, code: str, **fields: str) -> None:
+    """Keep a refusal at the door where the pool's owner will see it.
+
+    The name is whatever the request said, from a machine that proved nothing:
+    cut to what a name can be before it is put in a sentence on a page.
+    """
+    name = "".join(c for c in name[:64] if c.isprintable()) or "(no name)"
+    address = _caller(request)
+    _registry.note_refused(
+        name, address, problems.say(code, name=name, address=address, **fields),
+    )
+
+
+def _owner(request: Request) -> bool:
+    try:
+        auth.require_operator(request)
+    except HTTPException:
+        return False
+    return True
+
+
 @router.post("/workers/register")
 def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     """Join the pool, and be given the token every other route wants.
@@ -491,9 +512,9 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     # machine is in the pool, with the command that fixes it.
     pool = pool_version()
     if pool and body.version != pool:
-        said = problems.say(
-            "version-differs", pool=pool, mine=body.version or "a version from before it said",
-        )
+        mine = body.version or "a version from before it said"
+        said = problems.say("version-differs", pool=pool, mine=mine)
+        _turned_away(request, body.node_id, "joiner-version", pool=pool, mine=mine)
         raise HTTPException(
             status_code=409,
             detail=f"{said['sentence']} On this machine: {said['remedy']}",
@@ -505,7 +526,11 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
         if row is not None:
             tier = int(row["tier"] or 2)
     else:
-        auth.require_enrolment(request)
+        try:
+            auth.require_enrolment(request)
+        except HTTPException:
+            _turned_away(request, body.node_id, "joiner-refused")
+            raise
     try:
         report = WorkerReport(
             node_id=body.node_id, tier=tier, vram_free_gb=body.vram_free_gb,
@@ -768,10 +793,14 @@ def record_port(body: PortBody, request: Request) -> dict[str, Any]:
 
 
 @router.get("/workers")
-def list_workers() -> dict[str, Any]:
+def list_workers(request: Request) -> dict[str, Any]:
     views = _registry.snapshot()
     return {
         "count": len(views),
+        # Machines turned away at the door in the last hour. The owner's alone:
+        # a name and an address a stranger typed are not for every reader of an
+        # open route, and only the owner can do anything about them.
+        "refused": _registry.refused() if _owner(request) else [],
         "dispatchable": sum(1 for v in views if v.dispatchable),
         "unmeasured_links": len(_registry.unmeasured_pairs()),
         "workers": [
@@ -3222,7 +3251,12 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
     """
     invited = get_pool().invite_tier(auth.presented(request))
     if invited is None:
-        auth.require_enrolment(request)
+        try:
+            auth.require_enrolment(request)
+        except HTTPException:
+            # Where a machine joining by link is stopped: before it registers.
+            _turned_away(request, body.node_id, "joiner-refused")
+            raise
     key = _hex(body.public_key, 32, "public_key")
     if _store is None:
         raise HTTPException(status_code=503, detail="this orchestrator keeps no store")

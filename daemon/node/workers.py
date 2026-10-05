@@ -40,6 +40,10 @@ log = get_logger(__name__)
 # listens on `port + j`, and the firewall range the documents name is 47599
 # to 47620.
 DATA_PORTS = 21
+# Machines turned away at the door, kept for the owner to see. Whoever can
+# reach the port can write here, so both the count and the age are bounded.
+REFUSED_KEPT = 32
+REFUSED_FOR_S = 3600.0
 
 
 @dataclass(frozen=True)
@@ -164,6 +168,9 @@ class WorkerRegistry:
         # node_id -> {port: could the coordinator open it}, from the test a
         # machine asks for when it starts (`set_dialable`).
         self._dialable: dict[str, dict[int, bool]] = {}
+        # (name, address) -> a machine that asked to join and was refused. It
+        # never registered, so it is on no other list (`note_refused`).
+        self._refused: dict[tuple[str, str], dict[str, Any]] = {}
         self._links: dict[tuple[str, str], float] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
@@ -190,6 +197,8 @@ class WorkerRegistry:
         again = report.node_id in self._workers
         self._workers[report.node_id] = report
         self._left.discard(report.node_id)
+        for key in [k for k in self._refused if k[0] == report.node_id]:
+            del self._refused[key]
         self.detector.heartbeat(report.node_id, at=at)
         log.info(
             "worker re-registered" if again else "worker registered",
@@ -282,6 +291,34 @@ class WorkerRegistry:
                      open=sorted(p for p, ok in ports.items() if ok),
                      closed=sorted(p for p, ok in ports.items() if not ok))
         self._dialable[node_id] = dict(ports)
+
+    @guarded
+    def note_refused(
+        self, name: str, address: str, problem: dict[str, str], at: float | None = None,
+    ) -> None:
+        """A machine asked to join and was turned away, and why.
+
+        To the person at that machine it says so; to the pool's owner it was
+        nothing at all, because a machine that never registers is on no list.
+        A machine under a service asks again every half minute, so one entry
+        per machine counts its tries instead of growing.
+        """
+        now = time.time() if at is None else at
+        key = (name, address)
+        tries = self._refused.pop(key, {}).get("tries", 0) + 1
+        self._refused[key] = {
+            "name": name, "address": address, "at": now, "tries": tries, **problem,
+        }
+        while len(self._refused) > REFUSED_KEPT:
+            del self._refused[next(iter(self._refused))]
+
+    @guarded
+    def refused(self, now: float | None = None) -> list[dict[str, Any]]:
+        """Who was turned away in the last hour, newest first."""
+        now = time.time() if now is None else now
+        for key in [k for k, r in self._refused.items() if now - r["at"] > REFUSED_FOR_S]:
+            del self._refused[key]
+        return [dict(r) for r in reversed(self._refused.values())]
 
     @guarded
     def dialable_of(self, node_id: str) -> bool | None:

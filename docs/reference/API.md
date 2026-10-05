@@ -98,6 +98,16 @@ The codes, kinds (`fixing-itself`, `one-action`, `cannot-run`), sentences and re
 A list replaces the last one, so an empty list is how a fixed problem goes; a heartbeat without the field changes nothing.
 Kept only under a code the catalogue has, at most 16, each text at most 400 characters.
 
+### Turned away at the door (Sprint O)
+
+    GET  /api/v1/workers                  refused[i]   {name, address, at, tries, code, kind, sentence, remedy}
+
+A machine refused at `/workers/register` or `/devices/enrol` never registers, so it is on no list: its owner reads a sentence, and the pool's owner saw nothing.
+The coordinator keeps each refusal for an hour, one entry per name and address with a count of its tries, at most 32, in memory.
+Two codes: `joiner-version` (another release, with the command to run on that machine) and `joiner-refused` (an invitation that expired or was never this pool's).
+The list is sent only with the operator token, and is empty for everyone else: the name is whatever an unproven request said, cut to 64 printable characters.
+A machine that then registers is taken off it. The Fleet page draws the list above the invitation card.
+
 ### Dialled back: can anybody reach this machine? (Sprint O)
 
     POST /api/v1/workers/<me>/reachable   {"ports": [47599, 47600]}
