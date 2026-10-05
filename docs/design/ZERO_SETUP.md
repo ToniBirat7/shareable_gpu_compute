@@ -403,6 +403,9 @@ That is acceptable for a pilot among people who share a corridor and not for a f
   Two defects on the first run, both a peer's frame raising something other than `WireError`: malformed JSON, and a tensor dimension past what torch will view.
   A coverage-guided fuzzer (`cargo fuzz`, `atheris`) is left.
 - **Refusing a device for good** (eviction today revokes a token and the key buys another), and a per-person quota, which `SECURITY.md` also lists as missing.
+  **Refusing built 2026-10-05** (`reference/API.md`, *Refused for good*): kept on the device, asked at enrol, resume and register, said on the machine as `device-refused`; `tests/integration/test_coordinator.sh` refuses and admits a running agent from the binary.
+  **A quota per machine built 2026-10-05**: 6000 requests a minute against each worker token (`DSCP_MACHINE_RPM`), `429` past it.
+  Per machine and not per person: a person's share of a served model is the key's `daily_tokens`, which already existed.
 - **What it still will not be**: safe on the open internet, or safe against the coordinator, which names the weights and sees every result.
 
 ### 4.16 No overhead, by measurement: native code, verified transfers, a machine that identifies itself

@@ -257,6 +257,42 @@ async def test_a_forged_token_does_not_verify(client):
         assert r.status_code == 401, forged
 
 
+# ───────────────────────── a machine's share ─────────────────────────
+
+
+async def test_one_machine_cannot_ask_until_nobody_else_is_answered(client, monkeypatch):
+    """Enrolled is not the same as well behaved: a ceiling on what one machine
+    may ask in a minute, counted against it and nobody else."""
+    from daemon.api import auth
+
+    auth.configure(SECRET, OPERATOR, machine_rpm=5)
+    clock = [120.0]
+    monkeypatch.setattr(auth, "_clock", lambda: clock[0])
+    loud = (await enrol(client, "lab0")).json()["token"]
+    quiet = (await enrol(client, "lab1")).json()["token"]
+
+    async def beat(node, token):
+        return await client.post("/api/v1/workers/heartbeat", json={"node_id": node},
+                                 headers=bearer(token))
+
+    for _ in range(5):
+        assert (await beat("lab0", loud)).status_code == 200
+    over = await beat("lab0", loud)
+    assert over.status_code == 429 and "lab0" in over.text
+    assert over.headers["retry-after"] == "60"
+    # Its neighbour is answered, and so is the owner.
+    assert (await beat("lab1", quiet)).status_code == 200
+    assert (await client.get("/api/v1/workers", headers=bearer(OPERATOR))).status_code == 200
+    # A token that does not verify is refused as that, and counts against nobody.
+    assert (await beat("lab1", loud)).status_code == 403
+    assert (await beat("lab1", quiet)).status_code == 200
+
+    clock[0] += 45
+    assert (await beat("lab0", loud)).status_code == 429
+    clock[0] += 15
+    assert (await beat("lab0", loud)).status_code == 200
+
+
 # ───────────────────── what stays open, and why ─────────────────────
 
 

@@ -71,11 +71,13 @@ The sections below say what is checked and what is taken on trust.
   This is why the first version is for public training data, and why a job can be restricted to anchors (D12).
   Do not train on private data across machines you would not show that data to.
 - **A member can waste the pool's time.**
-  There is no quota on the API, so an enrolled machine can monopolise it.
+  One machine may make 6000 requests of the API in a minute (`DSCP_MACHINE_RPM`; 0 is no limit) and is answered `429` past that, so a loop on one machine does not starve the others.
+  That is a ceiling on asking, not on what is asked for: nothing limits the jobs a machine's owner may run, or the disk a corpus takes.
   Spot checks catch a machine that reports work it did not do, after the fact and not always.
-- **Eviction is not a ban.**
-  Evicting a machine revokes its token, and its key buys another.
-  Refusing a device for good is not built.
+- **A refusal holds against a key, not a person.**
+  `dscp coordinator refuse <machine>` puts a machine out and refuses its key and its name from then on (evicting alone only revokes a token, and the key buys another).
+  A refused person who makes a new key and still holds an invitation that has not run out, or the shared secret, joins as a machine nobody has seen.
+  Invitations expire for this reason; change the secret if they knew it.
 - **The shared secret, where it is used, is one secret.**
   A machine that leaves with it can rejoin until it is changed.
   Invitations exist so that people are not handed it.

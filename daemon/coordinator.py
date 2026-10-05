@@ -73,7 +73,7 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
         # Before the router serves anything. An orchestrator that came up open
         # for even a second is one that was open on a shared network.
         cfg = get_settings()
-        auth.configure(cfg.enrolment_secret, cfg.operator_token)
+        auth.configure(cfg.enrolment_secret, cfg.operator_token, cfg.machine_rpm)
         orch.configure_pool(pool)
         orch.start(db_path)
         try:

@@ -44,6 +44,8 @@ from __future__ import annotations
 
 import hmac
 import secrets
+import threading
+import time
 from hashlib import sha256
 
 from fastapi import HTTPException, Request
@@ -63,12 +65,20 @@ _EPOCH: dict[str, int] = {}
 _enrolment_secret = ""
 _operator_token = ""
 
+# What one machine may ask in a minute (`Settings.machine_rpm`), and what each
+# has asked in the minute it is in: node_id -> (minute, requests).
+_machine_rpm = 0
+_ASKED: dict[str, tuple[int, int]] = {}
+_ASKED_LOCK = threading.Lock()
+_clock = time.monotonic
 
-def configure(enrolment_secret: str = "", operator_token: str = "") -> None:
+
+def configure(enrolment_secret: str = "", operator_token: str = "", machine_rpm: int = 0) -> None:
     """Set the pool's secrets. Empty leaves the surface open."""
-    global _enrolment_secret, _operator_token
+    global _enrolment_secret, _operator_token, _machine_rpm
     _enrolment_secret = enrolment_secret
     _operator_token = operator_token
+    _machine_rpm = machine_rpm
     if enrolment_secret:
         log.info("authentication on", operator_token=bool(operator_token))
     else:
@@ -96,6 +106,35 @@ def status() -> dict[str, object]:
 def reset() -> None:
     """Forget every issued token. For tests, and for `reset_state`."""
     _EPOCH.clear()
+    _ASKED.clear()
+
+
+def _within_quota(node_id: str, path: str) -> None:
+    """Count a request against the machine that made it, and stop at the limit.
+
+    An enrolled machine is trusted to be in the pool, not to be well behaved:
+    without this one of them, broken or not, can ask until nobody else is
+    answered. By the minute on the clock and not a sliding window, because the
+    point is a ceiling and a ceiling does not need to be exact.
+    """
+    if not _machine_rpm:
+        return
+    now = _clock()
+    minute = int(now // 60)
+    with _ASKED_LOCK:
+        at, asked = _ASKED.get(node_id, (minute, 0))
+        asked = asked + 1 if at == minute else 1
+        _ASKED[node_id] = (minute, asked)
+    if asked <= _machine_rpm:
+        return
+    if asked == _machine_rpm + 1:
+        log.warning("machine over its request quota", node_id=node_id, path=path,
+                    limit_per_minute=_machine_rpm)
+    raise HTTPException(
+        status_code=429,
+        detail=f"{node_id} has made more than {_machine_rpm} requests this minute; wait",
+        headers={"retry-after": str(60 - int(now % 60))},
+    )
 
 
 def mint(node_id: str) -> str:
@@ -234,4 +273,5 @@ def verify_worker(request: Request, node_id: str = "") -> str:
             status_code=403,
             detail=f"this token belongs to {claimed}, not {node_id}",
         )
+    _within_quota(claimed, request.url.path)
     return claimed

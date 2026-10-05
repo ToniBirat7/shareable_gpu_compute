@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # else accepts it. The operator token is for the dashboard and the CLI.
     enrolment_secret: str = ""
     operator_token: str = ""
+    # Requests one enrolled machine may make of the API in a minute; 0 is no
+    # limit. Far above what a machine at work asks, so it stops only a loop.
+    machine_rpm: int = 6000
     log_file: Path | None = None
 
     @field_validator("node_id", mode="before")

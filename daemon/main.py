@@ -69,7 +69,7 @@ def main() -> None:
     # serving 22 endpoints with `_store = None` and no dispatcher, so every
     # adapter upload answered 503 and nothing was ever re-planned or recovered.
     # The artefact a job exists to produce could not be stored.
-    auth.configure(cfg.enrolment_secret, cfg.operator_token)
+    auth.configure(cfg.enrolment_secret, cfg.operator_token, cfg.machine_rpm)
     orch.start(str(cfg.orchestrator_db))
     logger.info("  orchestrator: %s", cfg.orchestrator_db)
 

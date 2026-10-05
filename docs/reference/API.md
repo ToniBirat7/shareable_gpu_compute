@@ -33,6 +33,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
 | `POST /devices/{id}/tier` | the owner makes a machine an anchor, or stops it being one |
+| `POST`, `DELETE /devices/{id}/refuse` | the owner puts a machine out for good, or lets it back |
 | `GET /health`, `GET /metrics`, `/metrics/prometheus` | 503 when wedged; training counters |
 | `GET /dispatcher`, `POST /dispatcher/tick` | the watching loop |
 
@@ -116,6 +117,30 @@ The coordinator keeps each refusal for an hour, one entry per name and address w
 Two codes: `joiner-version` (another release, with the command to run on that machine) and `joiner-refused` (an invitation that expired or was never this pool's).
 The list is sent only with the operator token, and is empty for everyone else: the name is whatever an unproven request said, cut to 64 printable characters.
 A machine that then registers is taken off it. The Fleet page draws the list above the invitation card.
+
+### Refused for good (Sprint T)
+
+    POST   /api/v1/devices/<id>/refuse   {"reason": "..."}   the owner's
+    DELETE /api/v1/devices/<id>/refuse                        lets it back
+    GET    /api/v1/devices               devices[i].refused   true | false
+    dscp coordinator refuse <machine> [why]   |   dscp coordinator admit <machine>
+
+`DELETE /workers/<name>` evicts: the token is revoked, and the machine's key buys another at its next heartbeat.
+Refusing is kept on the device record, so it holds across restarts of either end.
+
+- **Asked wherever a key or a name buys a token**: `/devices/enrol`, `/devices/resume` (after the signature, so only the machine itself learns it) and `/workers/register` (by the device it names, and by its name when it names none).
+  Each answers `403` with the header `x-dscp-refused: 1`.
+- **The machine says so**: its problem `device-refused`, on its status, in the app and under `dscp status`, with who to ask.
+- **Refusing drops it from the pool at once** and closes its session, as eviction does.
+- **The reason is the owner's note** and is in the audit log, not in `GET /devices`.
+- **It holds against the key and the name, not the person.** A machine that makes a new key and takes a new name is one nobody has seen: it gets in with an invitation that has not run out, or the shared secret.
+
+### A machine's share of the API (Sprint T)
+
+Every route that takes a worker's token counts the request against that machine: 6000 a minute by default (`DSCP_MACHINE_RPM` on the coordinator, 0 for no limit).
+Past it the answer is `429` with `retry-after`, until the minute on the coordinator's clock turns.
+The ceiling is far above what a machine at work asks; it exists so that one in a loop cannot keep the others from being answered.
+Nothing is counted on an open pool, which has no tokens to count against.
 
 ### Dialled back: can anybody reach this machine? (Sprint O)
 
