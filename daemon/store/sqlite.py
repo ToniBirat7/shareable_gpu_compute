@@ -572,6 +572,7 @@ class Store:
             self._db.executescript(SCHEMA)
             added = self._migrate()
             rekeyed = self._rekey()
+            rebased = self._rebase()
             self._db.commit()
         # Before anything reads them. A session left open by an orchestrator
         # that stopped mid-afternoon would otherwise run to the present forever
@@ -580,8 +581,40 @@ class Store:
         sealed = self.seal_open_sessions(time.time())
         log.info(
             "store opened", path=self.path, columns_added=added,
-            tables_rekeyed=rekeyed, sessions_sealed=sealed,
+            tables_rekeyed=rekeyed, sessions_sealed=sealed, files_rebased=rebased,
         )
+
+    # Every column that names a file beside the database.
+    FILE_COLUMNS = (
+        ("adapters", "path"), ("resume", "path"),
+        ("sync", "weights_path"), ("sync", "momentum_path"),
+    )
+
+    def _rebase(self) -> int:
+        """Point rows at this database's own files, where theirs are not there.
+
+        A row names its file by the whole path it was written to, and that path
+        is another machine's when this database is a copy a standby kept (D37),
+        or another folder's when the home was moved. A file of the same name
+        under this database's `shards/<job>/` is that file. A row whose file is
+        in neither place is left as it is, to fail where it is read and say so.
+        """
+        if self.path == ":memory:":
+            return 0
+        here = Path(self.path).resolve().parent / "shards"
+        moved = 0
+        for table, column in self.FILE_COLUMNS:
+            rows = self._db.execute(
+                f"SELECT rowid, job_id, {column} AS path FROM {table} WHERE {column} != ''"
+            ).fetchall()
+            for row in rows:
+                mine = here / row["job_id"] / Path(row["path"]).name
+                if str(mine) != row["path"] and not Path(row["path"]).exists() and mine.exists():
+                    self._db.execute(
+                        f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (str(mine), row["rowid"])
+                    )
+                    moved += 1
+        return moved
 
     # Columns added after a database may already exist in the wild. `CREATE
     # TABLE IF NOT EXISTS` does nothing to a table that is already there, so a

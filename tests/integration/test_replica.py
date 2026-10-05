@@ -135,3 +135,120 @@ async def test_where_the_pool_has_a_sealed_port_its_state_is_given_there_only(cl
         transport=client._transport, base_url="https://test"
     ) as sealed:
         assert (await sealed.get("/api/v1/replica", params={"node_id": "lab-pc"})).status_code == 200
+
+
+# ───────────── the files the database names (step 2) ─────────────
+
+
+def a_job(monkeypatch, job_id: str = "j1", state: str = "hibernating"):
+    """A job the queue holds, as far as these routes look at one."""
+    from types import SimpleNamespace
+
+    from daemon.api import orchestrator
+    from daemon.scheduler.jobs import JobState
+
+    job = SimpleNamespace(job_id=job_id, state=JobState(state))
+    held = {job_id: job}
+    monkeypatch.setattr(orchestrator._jobs, "all", lambda: list(held.values()))
+    monkeypatch.setattr(orchestrator._jobs, "get", held.get)
+    return job
+
+
+async def mirror(client, into) -> dict:
+    """What an agent does: the database, then every file it lacks."""
+    got = await client.get("/api/v1/replica", params={"node_id": "lab-pc"})
+    into.mkdir(parents=True, exist_ok=True)
+    (into / "orchestrator.db").write_bytes(got.content)
+    listed = (await client.get("/api/v1/replica/files", params={"node_id": "lab-pc"})).json()
+    for f in listed["files"]:
+        _, job_id, name = f["path"].split("/")
+        body = await client.get(f"/api/v1/replica/files/{job_id}/{name}", params={"node_id": "lab-pc"})
+        assert body.status_code == 200 and body.headers["x-dscp-sha256"] == f["sha256"]
+        assert sha256(body.content).hexdigest() == f["sha256"] and len(body.content) == f["bytes"]
+        (into / f["path"]).parent.mkdir(parents=True, exist_ok=True)
+        (into / f["path"]).write_bytes(body.content)
+    return listed
+
+
+async def test_a_coordinator_started_on_a_standbys_copy_finds_every_file_of_a_waiting_job(
+    client, tmp_path, monkeypatch,
+):
+    """The rows name files by the path they were written to, on the machine
+    that wrote them. On a standby that path is somebody else's disk."""
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool" / "pool.db"))
+    store = orchestrator._store
+    a_job(monkeypatch)
+    frozen = store.scratch("j1", "resume.safetensors")
+    frozen.write_bytes(b"the point the job resumes from" * 100)
+    store.put_resume("j1", b"", step=40, at=time.time(), path=str(frozen))
+    weights, momentum = tmp_path / "w.tmp", tmp_path / "m.tmp"
+    weights.write_bytes(b"global weights at the last close" * 100)
+    momentum.write_bytes(b"and the outer momentum" * 100)
+    store.put_sync_paths("j1", outer_step=4, weights=weights, momentum=momentum,
+                         drift=0.0, groups=[0, 1], at=time.time())
+    # A file still being written is not a file yet.
+    store.scratch("j1", "upload.partial").write_bytes(b"half")
+
+    listed = await mirror(client, tmp_path / "standby")
+    assert sorted(f["path"] for f in listed["files"]) == [
+        "shards/j1/global-momentum.bin", "shards/j1/global-weights.safetensors",
+        "shards/j1/resume.safetensors",
+    ]
+    assert listed["left_out"] == []
+
+    # The coordinator's disk is gone, and a store is opened on the copy.
+    import shutil
+
+    orchestrator.reset_state()
+    shutil.rmtree(tmp_path / "pool")
+    standby = Store(tmp_path / "standby" / "orchestrator.db")
+    path, step = standby.resume_path("j1")
+    assert step == 40 and path == (tmp_path / "standby/shards/j1/resume.safetensors").resolve()
+    assert path.read_bytes() == b"the point the job resumes from" * 100
+    w, m = standby.sync_paths("j1")
+    assert w.read_bytes() == b"global weights at the last close" * 100
+    assert m.read_bytes() == b"and the outer momentum" * 100
+
+
+async def test_a_job_that_is_over_and_a_job_too_large_to_hold_are_not_sent(client, tmp_path, monkeypatch):
+    from daemon.api import orchestrator
+    from daemon.scheduler.jobs import JobState
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    store = orchestrator._store
+    job = a_job(monkeypatch)
+    store.scratch("j1", "resume.safetensors").write_bytes(b"x" * 5000)
+    ask = {"node_id": "lab-pc"}
+    monkeypatch.setattr(orchestrator, "REPLICA_JOB_MAX_BYTES", 4999)
+    listed = (await client.get("/api/v1/replica/files", params=ask)).json()
+    assert listed == {"files": [], "left_out": [{"job_id": "j1", "bytes": 5000}]}
+    monkeypatch.setattr(orchestrator, "REPLICA_JOB_MAX_BYTES", 5000)
+    assert len((await client.get("/api/v1/replica/files", params=ask)).json()["files"]) == 1
+
+    job.state = JobState.DONE
+    assert (await client.get("/api/v1/replica/files", params=ask)).json() == {"files": [], "left_out": []}
+    gone = await client.get("/api/v1/replica/files/j1/resume.safetensors", params=ask)
+    assert gone.status_code == 404
+
+
+async def test_a_name_is_never_a_path_out_of_the_jobs_folder(client, tmp_path, monkeypatch):
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    a_job(monkeypatch)
+    orchestrator._store.scratch("j1", "resume.safetensors").write_bytes(b"x")
+    for name in ("pool.db", "..%2Fpool.db", "%2E%2E%2F%2E%2E%2Fpool.db", "nothing-here"):
+        got = await client.get(f"/api/v1/replica/files/j1/{name}", params={"node_id": "lab-pc"})
+        assert got.status_code == 404, name
+    other = await client.get("/api/v1/replica/files/j2/resume.safetensors", params={"node_id": "lab-pc"})
+    assert other.status_code == 404
+
+
+def test_a_row_whose_file_is_in_neither_place_is_left_to_say_so(tmp_path):
+    store = Store(tmp_path / "pool.db")
+    store.put_resume("j1", b"", step=3, at=time.time(), path="/somebody/elses/disk/resume.safetensors")
+    store.close()
+    again = Store(tmp_path / "pool.db")
+    assert str(again.resume_path("j1")[0]) == "/somebody/elses/disk/resume.safetensors"

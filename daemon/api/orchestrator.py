@@ -2685,23 +2685,14 @@ def replica(request: Request, node_id: str = "", have: str = "") -> Response:
     """
     global _replica
     auth.verify_worker(request, node_id)
-    if _store is None or _store.path == ":memory:":
-        raise HTTPException(
-            status_code=404,
-            detail="this coordinator keeps no database, so there is nothing to stand in with",
-        )
-    if get_pool().sealed_port and request.url.scheme != "https":
-        raise HTTPException(
-            status_code=403,
-            detail=f"the pool's state is given over the sealed port only ({get_pool().sealed_port})",
-        )
+    store = _standby(request)
     with _replica_lock:
         now = time.monotonic()
-        stale = _replica is None or (now - _replica[4] >= REPLICA_MIN_S and _store.changed())
+        stale = _replica is None or (now - _replica[4] >= REPLICA_MIN_S and store.changed())
         if stale:
-            folder = Path(_store.path).parent / "replica-out"
+            folder = Path(store.path).parent / "replica-out"
             scratch = folder / "next.db"
-            term, seq, digest = _store.snapshot(scratch)
+            term, seq, digest = store.snapshot(scratch)
             # Named by what it is, so one being read is never the one replaced.
             path = folder / f"{term}-{seq}.db"
             scratch.replace(path)
@@ -2717,6 +2708,105 @@ def replica(request: Request, node_id: str = "", have: str = "") -> Response:
         path,
         media_type="application/octet-stream",
         headers={"x-dscp-sha256": digest, "x-dscp-term": str(term), "x-dscp-seq": str(seq)},
+    )
+
+
+# What a standby holds of one job's files at most. A LoRA job's are megabytes;
+# a full-weight job's global weights are the model, rewritten at every outer
+# close, and sending that to every machine every close would cost the pool
+# more than the sync it protects.
+REPLICA_JOB_MAX_BYTES = int(float(os.environ.get("DSCP_REPLICA_MAX_GB", "2")) * 1e9)
+_file_digests: dict[tuple[str, int, int], str] = {}
+
+
+def _digest_of(path: Path) -> str:
+    """A file's SHA-256, worked out once for each version of it."""
+    info = path.stat()
+    key = (str(path), info.st_size, info.st_mtime_ns)
+    if key not in _file_digests:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            while chunk := fh.read(1 << 20):
+                h.update(chunk)
+        for old in [k for k in _file_digests if k[0] == key[0]]:
+            del _file_digests[old]
+        _file_digests[key] = h.hexdigest()
+    return _file_digests[key]
+
+
+def _standby(request: Request) -> Store:
+    """What a machine of the pool would stand in with, once it has shown its token."""
+    if _store is None or _store.path == ":memory:":
+        raise HTTPException(
+            status_code=404,
+            detail="this coordinator keeps no database, so there is nothing to stand in with",
+        )
+    if get_pool().sealed_port and request.url.scheme != "https":
+        raise HTTPException(
+            status_code=403,
+            detail=f"the pool's state is given over the sealed port only ({get_pool().sealed_port})",
+        )
+    return _store
+
+
+def _job_files(store: Store, job_id: str) -> list[Path]:
+    """The files the database names for one job: everything whole in its folder."""
+    folder = Path(store.path).resolve().parent / "shards" / job_id
+    if not folder.is_dir():
+        return []
+    return sorted(
+        f for f in folder.iterdir()
+        if f.is_file() and not f.name.endswith((".partial", ".part"))
+    )
+
+
+@router.get("/replica/files")
+def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
+    """What the database's rows point at, for every job that is not over (D37).
+
+    A copy of the database knows every job and holds none of their weights:
+    the rows name files on this machine's disk. These are those files, each
+    with its size and digest, so a standby fetches the ones it lacks and
+    nothing twice. A finished job's are not listed: its artefact is fetched by
+    whoever wants it, and a successor has nothing to resume.
+
+    A job whose files pass `DSCP_REPLICA_MAX_GB` (2) is in `left_out` with
+    its size, not in `files`: a standby knows it does not hold that job.
+    """
+    auth.verify_worker(request, node_id)
+    store = _standby(request)
+    files: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
+    for job in _jobs.all():
+        if job.state in TERMINAL:
+            continue
+        found = _job_files(store, job.job_id)
+        total = sum(f.stat().st_size for f in found)
+        if total > REPLICA_JOB_MAX_BYTES:
+            left_out.append({"job_id": job.job_id, "bytes": total})
+            continue
+        files.extend(
+            {"path": f"shards/{job.job_id}/{f.name}", "bytes": f.stat().st_size,
+             "sha256": _digest_of(f)}
+            for f in found
+        )
+    return {"files": files, "left_out": left_out}
+
+
+@router.get("/replica/files/{job_id}/{name}")
+def replica_file(job_id: str, name: str, request: Request, node_id: str = "") -> Response:
+    """One of the files `/replica/files` lists, with its digest."""
+    auth.verify_worker(request, node_id)
+    store = _standby(request)
+    job = _jobs.get(job_id)
+    # Found by listing the folder and never by joining the name to it, which
+    # is what keeps a name from being a path.
+    match = [f for f in _job_files(store, job_id) if f.name == name] if job else []
+    if not match or job is None or job.state in TERMINAL:
+        raise HTTPException(status_code=404, detail=f"no file {name} of an unfinished job {job_id}")
+    return FileResponse(
+        match[0], media_type="application/octet-stream",
+        headers={"x-dscp-sha256": _digest_of(match[0])},
     )
 
 

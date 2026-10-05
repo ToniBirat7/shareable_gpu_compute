@@ -29,7 +29,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST /datasets`, `GET /datasets`, `GET /datasets/{id}` | the corpus a job trains on |
 | `GET /corpora/{key}.bin`, `PUT /corpora/{key}.bin` | a built (tokenised) corpus, made by one machine and fetched by the rest (D37) |
 | `GET /corpora/{key}.bin/span` | the windows a machine is leased, cut out of the corpus, instead of the corpus (D25) |
-| `GET /replica` | the pool's state as a file, numbered, for a machine that may have to stand in (D37) |
+| `GET /replica`, `GET /replica/files`, `GET /replica/files/{job}/{name}` | the pool's state as a file, numbered, and the files its rows name, for a machine that may have to stand in (D37) |
 | `GET /pool`, `POST /pool/prove` | which pool this is, and a signature over a caller's nonce that shows it holds the pool's key (D36) |
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
@@ -198,7 +198,22 @@ So every machine holds a copy, and this is how it gets one.
 - **Over the sealed port only**, where the pool has one.
 - **An agent asks when it registers and after every heartbeat**, and keeps the answer in `$DSCP_HOME/data/replica/`: `orchestrator.db`, and `replica.json` with the term, the sequence, when and from where. A copy that does not match its digest is not kept, and the one before it stays.
 
-What a copy is not, yet: the files the database names. The weights at the last outer close, resume points and corpora are on the coordinator's disk only, so a coordinator started on a copy today knows every job and cannot resume one that was running (`RESUME.md`, step U2).
+### The files the rows name
+
+The database holds no weights. Its rows name files beside it, under `shards/<job>/`: the global weights and outer momentum at a job's last close, the point it resumes from, uploaded shards.
+A copy of the database alone knows every job and can resume none, so a standby holds those too.
+
+    GET /api/v1/replica/files?node_id=<me>
+      {"files": [{"path": "shards/<job>/<name>", "bytes", "sha256"}], "left_out": [{"job_id", "bytes"}]}
+    GET /api/v1/replica/files/<job>/<name>?node_id=<me>     the file, with x-dscp-sha256; ranges honoured
+
+- **Only jobs that are not over.** A finished job's artefact is fetched by whoever wants it, and a successor has nothing of it to resume.
+- **A job whose files pass `DSCP_REPLICA_MAX_GB` (2) is in `left_out`.** A LoRA job's files are megabytes. A full-weight job's global weights are the model, rewritten at every outer close, and sending that to every machine at every close would cost the pool more than the sync it protects. A standby knows it does not hold such a job; what a successor does about one is not decided (`RESUME.md`, U2).
+- **An agent fetches what it lacks whenever its copy of the database changes**, by digest, continued when cut, into `data/replica/shards/`, and drops what is no longer listed. `files.json` beside them says what it holds.
+- **A name is never a path.** The coordinator finds a file by listing the job's folder, and an agent writes `shards/<job>/<name>` and refuses anything else.
+- **A store opened on a copy finds its files.** Rows name a file by the whole path it was written to, which on a standby is another machine's disk. At open, a row whose file is not there and is under this database's own `shards/<job>/` is pointed at that one (`Store._rebase`). The same serves a home that was moved.
+
+What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.
 Nothing reads a copy yet either: who takes over, and by whose word, are steps U3 to U6.
 
 ## One version per pool (Sprint P)

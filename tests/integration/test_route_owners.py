@@ -68,6 +68,8 @@ OWNERS: dict[tuple[str, str], str] = {
     ("POST", f"{V1}/jobs/{{job_id}}/verdict"): DEVICE,
     ("GET", f"{V1}/datasets/{{dataset_id}}"): DEVICE,
     ("GET", f"{V1}/replica"): DEVICE,
+    ("GET", f"{V1}/replica/files"): DEVICE,
+    ("GET", f"{V1}/replica/files/{{job_id}}/{{name}}"): DEVICE,
     ("GET", f"{V1}/corpora/{{name}}"): DEVICE,
     ("GET", f"{V1}/corpora/{{name}}/span"): DEVICE,
     ("PUT", f"{V1}/corpora/{{name}}"): DEVICE,

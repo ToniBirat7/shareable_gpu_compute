@@ -1826,6 +1826,86 @@ impl Client {
         Ok(Some((term, seq)))
     }
 
+    /// Keep the files the pool's state names, beside the copy of it (D37).
+    ///
+    /// The database's rows point at files: the weights at a job's last outer
+    /// close, the point it resumes from. A copy of the database without them
+    /// knows every job and can resume none. The pool lists them with their
+    /// digests; this fetches the ones not held, and removes the ones no longer
+    /// listed, which are a finished job's. Returns how many it fetched and how
+    /// many it now holds.
+    ///
+    /// A path is `shards/<job>/<name>` and nothing else is written: what the
+    /// pool says is a name, and is never joined to a folder as a path.
+    pub fn keep_replica_files(&self, dir: &std::path::Path) -> Result<(usize, usize), String> {
+        #[derive(Deserialize)]
+        struct Listed {
+            files: Vec<Entry>,
+            #[serde(default)]
+            left_out: Vec<serde_json::Value>,
+        }
+        #[derive(Deserialize)]
+        struct Entry {
+            path: String,
+            bytes: u64,
+            sha256: String,
+        }
+        let resp = self
+            .authed(self.http.get(self.url("/replica/files")).query(&[("node_id", self.node_id.as_str())]))
+            .send()
+            .map_err(|e| format!("replica files: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("replica files rejected with {}", resp.status()));
+        }
+        let listed: Listed = resp.json().map_err(|e| format!("replica files: {e}"))?;
+        let note = dir.join("files.json");
+        let held: std::collections::BTreeMap<String, String> = std::fs::read(&note)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| serde_json::from_value(v["files"].clone()).ok())
+            .unwrap_or_default();
+        let plain = |part: &str| {
+            !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\'])
+        };
+        let mut now = std::collections::BTreeMap::new();
+        let mut fetched = 0;
+        for f in &listed.files {
+            let parts: Vec<&str> = f.path.split('/').collect();
+            if parts.len() != 3 || parts[0] != "shards" || !plain(parts[1]) || !plain(parts[2]) {
+                return Err(format!("the pool named a file that is not one of a job's: {:?}", f.path));
+            }
+            let local = dir.join("shards").join(parts[1]).join(parts[2]);
+            let have = std::fs::metadata(&local).map(|m| m.len()).ok();
+            if held.get(&f.path) != Some(&f.sha256) || have != Some(f.bytes) {
+                let route = format!("/replica/files/{}/{}", parts[1], parts[2]);
+                let ask = Ask { what: "replica file", route: &route, query: &[] };
+                self.fetch_resumed(&ask, &local, &|_| {})?;
+                fetched += 1;
+            }
+            now.insert(f.path.clone(), f.sha256.clone());
+        }
+        // What is no longer listed is a job that ended, or one grown past
+        // what a standby holds.
+        for job in std::fs::read_dir(dir.join("shards")).into_iter().flatten().flatten() {
+            let name = job.file_name().to_string_lossy().into_owned();
+            for file in std::fs::read_dir(job.path()).into_iter().flatten().flatten() {
+                let rel = format!("shards/{name}/{}", file.file_name().to_string_lossy());
+                // A part is a transfer that was cut; the next round continues it.
+                if !now.contains_key(&rel) && !rel.ends_with(".part") {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+            let _ = std::fs::remove_dir(job.path());
+        }
+        let said = serde_json::json!({"files": now, "left_out": listed.left_out});
+        let temp = note.with_extension("json.part");
+        std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::write(&temp, serde_json::to_vec_pretty(&said).unwrap_or_default()))
+            .and_then(|_| std::fs::rename(&temp, &note))
+            .map_err(|e| format!("cannot write {note:?}: {e}"))?;
+        Ok((fetched, now.len()))
+    }
+
     /// A file the orchestrator serves with its SHA-256, kept through cuts.
     ///
     /// `placed` runs once the digest has matched and before the file takes its
@@ -2050,7 +2130,13 @@ impl Client {
         let mut keep = move |c: &Client| match c.keep_replica(&replica) {
             Ok(Some((term, seq))) => {
                 refused = false;
-                println!("  holding the pool's state: term {term}, copy {seq}");
+                // The rows changed, so what they point at may have.
+                match c.keep_replica_files(&replica) {
+                    Ok((fetched, held)) => println!(
+                        "  holding the pool's state: term {term}, copy {seq}, {held} file(s), {fetched} fetched"
+                    ),
+                    Err(e) => warn!("  holding the pool's state without its files: {e}"),
+                }
             }
             Ok(None) => refused = false,
             Err(e) if !refused => {
@@ -2379,6 +2465,39 @@ mod corpus_tests {
         for asked in &seen[1..] {
             assert_eq!(asked.0, "GET /api/v1/replica?node_id=lab0&have=1.7 HTTP/1.1");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_files_the_state_names_are_fetched_once_and_dropped_when_no_longer_listed() {
+        let weights: Vec<u8> = (0..50_000u32).map(|i| (i % 233) as u8).collect();
+        let digest = hex::encode(Sha256::digest(&weights));
+        let json = |body: String| reply("200 OK", "content-type: application/json\r\n", body.as_bytes());
+        let listing = format!(
+            r#"{{"files":[{{"path":"shards/j1/global-weights.safetensors","bytes":50000,"sha256":"{digest}"}}],"left_out":[]}}"#
+        );
+        let (c, served) = orchestrator(vec![
+            json(listing.clone()),
+            reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &weights),
+            // Listed again unchanged: nothing is asked for.
+            json(listing),
+            // The job ended.
+            json(r#"{"files":[],"left_out":[]}"#.to_string()),
+            // And a pool that names a path is not obeyed.
+            json(r#"{"files":[{"path":"shards/../../identity/key","bytes":1,"sha256":"00"}]}"#.to_string()),
+        ]);
+        let dir = scratch("replica-files");
+        let _ = std::fs::remove_dir_all(&dir);
+        let local = dir.join("shards/j1/global-weights.safetensors");
+        assert_eq!(c.keep_replica_files(&dir), Ok((1, 1)));
+        assert_eq!(std::fs::read(&local).unwrap(), weights);
+        assert_eq!(c.keep_replica_files(&dir), Ok((0, 1)));
+        assert_eq!(c.keep_replica_files(&dir), Ok((0, 0)));
+        assert!(!local.exists() && !dir.join("shards/j1").exists());
+        assert!(c.keep_replica_files(&dir).unwrap_err().contains("not one of a job's"));
+        let seen = served.join().unwrap();
+        assert_eq!(seen[1].0, "GET /api/v1/replica/files/j1/global-weights.safetensors?node_id=lab0 HTTP/1.1");
+        assert_eq!(seen.len(), 5);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

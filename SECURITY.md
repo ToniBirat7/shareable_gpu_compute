@@ -82,6 +82,7 @@ The sections below say what is checked and what is taken on trust.
   A join code typed with `--at` is exchanged for its link in the clear as well; a link is not.
 - **Every machine of a pool holds a copy of the pool's state.**
   That is what lets one of them stand in for a coordinator that is gone, and it means a machine you let in can read what the coordinator's database holds: the machines and their public keys, every job and its settings, what a generating job produced, the ledger, and the digests of people's keys (not the keys).
+  It also holds the weights of every unfinished job as of its last outer close, and the point each resumes from.
   It does not hold join codes, the pool's private key, the enrolment secret or the owner's token.
 - **Reading is open.**
   Anyone who can reach the coordinator can read which machines are in the pool, the jobs and their progress, what a generating job produced, and the credit ledger, with no credential.

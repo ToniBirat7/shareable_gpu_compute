@@ -67,6 +67,8 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   stale override is now the only way to run a trainer from another version.
   A kind with `0x80` set is the same frame sealed (`wire.Seal`); `DSCP_SEAL=0` is for measuring, and
   `netns_pair.py` fails two checks under it on purpose.
+- **A row names its file by an absolute path** (`adapters.path`, `resume.path`, `sync.*_path`). `Store._rebase` re-points
+  rows at open when the file is under the database's own `shards/<job>/`; a new column that names a file goes in `FILE_COLUMNS`.
 - **`@guarded` is not optional on a new `JobQueue`/`WorkerRegistry` method.** One shared RLock
   (`daemon/utils/locking.py`); forgetting it is the only way to reintroduce the races, and
   `test_every_public_method_of_the_shared_state_takes_the_lock` is what catches that.
