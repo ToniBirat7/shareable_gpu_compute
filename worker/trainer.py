@@ -2258,11 +2258,17 @@ def outer_sync(
             with contextlib.suppress(OSError):
                 lease_path.unlink()
 
-    # Neither file is needed again, and an interval's worth of adapters per
-    # stage adds up on a laptop D15 is trying to keep clear.
-    for path in (mine, theirs):
-        with contextlib.suppress(OSError):
-            path.unlink()
+    # This group's upload is not needed again. The global weights it was
+    # served are, until the next ones: they are what a coordinator that takes
+    # over collects from the groups when no standby holds the job (D39). Any
+    # older one goes, including one that arrived after its sync timed out, so
+    # a stage keeps one copy and not one an interval.
+    with contextlib.suppress(OSError):
+        mine.unlink()
+    for old in theirs.parent.glob(f"{theirs.name.split('.global-')[0]}.global-*{theirs.suffix}"):
+        if old != theirs:
+            with contextlib.suppress(OSError):
+                old.unlink()
     return True
 
 

@@ -279,6 +279,11 @@ def test_outer_sync_companion_lease(tmp_path):
     adapter_out = tmp_path / "adapter.safetensors"
     theirs = tmp_path / "adapter.global-0.safetensors"
     theirs.write_bytes(b"dummy")
+    # One that arrived after an earlier sync timed out, and another job's.
+    stale = tmp_path / "adapter.global-7.safetensors"
+    stale.write_bytes(b"late")
+    other = tmp_path / "other.global-0.safetensors"
+    other.write_bytes(b"theirs")
 
     lease_path = tmp_path / "adapter.global-0.lease.json"
     lease_path.write_text(json.dumps({
@@ -323,6 +328,9 @@ def test_outer_sync_companion_lease(tmp_path):
         mock_batches.update_lease.assert_called_once_with(2500, 5000, 1)
         # Check companion lease deleted
         assert not lease_path.exists()
+        # The global it was served stays for a successor to collect (D39);
+        # an older one goes, and another job's is not this one's to touch.
+        assert theirs.exists() and not stale.exists() and other.exists()
     finally:
         trainer_mod.save_adapter = orig_save
         trainer_mod.load_adapter = orig_load

@@ -777,6 +777,19 @@ $(tail -6 "$WORK/agent2.log")
 $(find "$WORK/home2/coordinator" "$WORK/home2/data" -maxdepth 1 -name '*.handed' -o -maxdepth 1 -name 'claim.json')"
 fi
 PID=$MAKER
+# And the machine that was the stand-in, whose agent never stopped, follows the
+# pool back to it: its coordinator is silent, the pool's key answers at a later
+# term, and it registers there by its own key.
+home=0
+for _ in $(seq 1 180); do
+  grep -q "following the pool to" "$WORK/agent2.log" && has_worker "('lab-pc', 2)" && { home=1; break; }
+  sleep 1
+done
+if [ "$home" = 1 ] && [ "$(api /pool | field 'd["term"]')" = 3 ]; then
+  ok "the stand-in's own agent follows the pool back to the machine that made it"
+else
+  bad "the stand-in's agent did not follow the pool back" "$(tail -10 "$WORK/agent2.log")"
+fi
 kill -TERM "$AGENT" 2>/dev/null
 for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || break; sleep 0.5; done
 AGENT=""
