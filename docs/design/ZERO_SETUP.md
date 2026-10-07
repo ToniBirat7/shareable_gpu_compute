@@ -321,7 +321,8 @@ What changes is that the others hold a copy and one of them can take over.
   **And the vote, the same day**: after 90 s of silence a machine that may coordinate stands on the pool's port, 30 s later every machine gives one ballot, written to disk first, to the best candidate it can dial, and a candidate with a majority of the roster holds a claim every machine counts as elected.
   **2026-10-07**: the elected machine starts the coordinator by itself, and a candidate nobody chose in a minute stands aside for one the room can reach, or stands again at the next term when nobody else is standing.
   And every running agent goes where the pool went without a restart, the elected machine's own included; one started in the middle of an outage waits and votes.
-  A job in flight across a takeover, and the machine that made the pool returning, are what is left (`RESUME.md`, U5b and U6).
+  The machine that made the pool, returning or cut off with a minority, finds the pool has moved on and stops coordinating it.
+  Moving the pool back to it, and a job in flight across a takeover, are what is left (`RESUME.md`, U5b and U6).
 - **Workers follow the highest term they can verify**, and a join link made before the election still works, because it names the pool and every address the roster knows, not one machine.
 - **Jobs do not restart.**
   The new coordinator loads the replica exactly as a restarted one loads its database, running stages keep training through the gap as they do through a restart, and the first outer close after the election is where everything rejoins.

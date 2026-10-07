@@ -103,7 +103,7 @@ fn units(exe: &Path, home: &Path) -> Vec<(&'static str, String)> {
                 "[Unit]\nDescription=DSCP coordinator (the pool's orchestrator and its web page)\n\
                  After=network-online.target\nWants=network-online.target\n\n\
                  [Service]\nType=simple\nEnvironment={env}\nExecStart={exe} coordinator\n\
-                 Restart=always\nRestartSec=10\n\n\
+                 Restart=always\nRestartSec=10\nRestartPreventExitStatus=3\n\n\
                  [Install]\nWantedBy=default.target\n"
             ),
         ),

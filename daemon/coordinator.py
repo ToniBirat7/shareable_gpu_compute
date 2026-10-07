@@ -28,6 +28,7 @@ import argparse
 import asyncio
 import contextlib
 import os
+import signal
 import socket
 import tempfile
 from collections.abc import AsyncIterator, Iterator
@@ -44,8 +45,10 @@ import daemon.api.orchestrator as orch
 from daemon.api import auth
 from daemon.api.orchestrator import router
 from daemon.config import get_settings
+from daemon.models import election
 from daemon.models.pool import Pool, PoolError
-from daemon.utils.logging import configure
+from daemon.store.sqlite import Store
+from daemon.utils.logging import audit, configure
 from daemon.utils.memory import one_malloc_arena
 
 # Beside the ledger the inference daemon already keeps, and separate from it:
@@ -84,6 +87,63 @@ def pool_for(db_path: str | None, key_path: str | None, name: str, port: int,
     return Pool.ephemeral(name, port, host)
 
 
+# What the process ends with when the pool is coordinated by another machine
+# at a later term. The unit does not start it again on this one
+# (`RestartPreventExitStatus`): asked again in ten seconds, the answer is the same.
+MOVED_ON = 3
+# How often the machine that made the pool asks whether it still coordinates it.
+ASK_EVERY_S = 60.0
+
+_moved: tuple[election.Tally, str] | None = None
+
+
+def moved_on(pool: Pool, db_path: str | None) -> tuple[election.Tally, str] | None:
+    """Whether the pool this machine made is coordinated by another now (D37).
+
+    Asked of the machines in the last copy of the database, which is where
+    this machine knows them from after a restart. A machine in the pool's
+    place does not ask: its term is its claim's.
+    """
+    if pool.claim is not None or not pool.port or not db_path or db_path == ":memory:":
+        return None
+    if not Path(db_path).is_file():
+        return None
+    store = Store(db_path)
+    try:
+        term, roster = store.replica_state()[0], store.roster()
+    finally:
+        store.close()
+    return election.moved_on(pool.pool_id, roster, pool.port, term)
+
+
+def said(found: tuple[election.Tally, str]) -> str:
+    counted, base = found
+    return (
+        f"this pool is coordinated at {base} since term {counted.term}, chosen by "
+        f"{counted.votes} of {counted.of} of its machines while this one was away.\n"
+        "This machine made the pool and does not coordinate it now: the machines that "
+        "followed the other would not come back to an earlier term.\n"
+        "Moving the pool back to this machine is not built yet."
+    )
+
+
+async def _watch(pool: Pool, db_path: str | None) -> None:
+    """Stop serving the moment the others are found to have chosen one of
+    themselves: a coordinator cut off with a minority must not go on
+    coordinating it when the network comes back."""
+    global _moved
+    while True:
+        await asyncio.sleep(ASK_EVERY_S)
+        found = await asyncio.to_thread(election.moved_on, pool.pool_id, orch.last_roster(),
+                                        pool.port, orch.term())
+        if found:
+            _moved = found
+            audit().info("pool moved on", term=found[0].term, at=found[1],
+                              votes=found[0].votes, of=found[0].of)
+            signal.raise_signal(signal.SIGTERM)
+            return
+
+
 def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
                pool: Pool | None = None) -> FastAPI:
     """The orchestrator's app. `web_dir`, when it holds the dashboard's static
@@ -98,9 +158,14 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
         orch.start(db_path)
         if pool is not None and pool.claim is not None:
             orch.took_over(pool)
+        asks = None
+        if pool is not None and pool.claim is None and pool.port:
+            asks = asyncio.create_task(_watch(pool, db_path))
         try:
             yield
         finally:
+            if asks is not None:
+                asks.cancel()
             orch.stop()
 
     app = FastAPI(title="DSCP Orchestrator", version="0.1.0", lifespan=lifespan)
@@ -254,6 +319,10 @@ def main() -> int:
     print(f"  pool: {pool.name} ({pool.pool_id})", flush=True)
     if pool.claim is not None:
         print(f"  in place of the machine that made it, at term {pool.claim['term']}", flush=True)
+    found = moved_on(pool, args.db)
+    if found:
+        print(said(found), flush=True)
+        return MOVED_ON
     app = create_app(args.db, args.web, pool)
     if any(getattr(r, "name", "") == "web" for r in app.routes):
         print(f"  web page: http://{args.host}:{args.port}/", flush=True)
@@ -265,6 +334,9 @@ def main() -> int:
         print(f"  sealed: port {args.tls_port}, TLS on this pool's key", flush=True)
     first = uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_keep_alive=KEEPALIVE_S))
     asyncio.run(_serve(first, sock, second))
+    if _moved:
+        print(said(_moved), flush=True)
+        return MOVED_ON
     return 0
 
 

@@ -739,6 +739,19 @@ else
   bad "the agent did not follow the stand-in" "term in pool.json: $followed
 $(tail -12 "$WORK/agent2.log")"
 fi
+# The machine that made the pool comes back. It still holds the pool's key,
+# and the pool has a coordinator its machines chose: it asks them before it
+# serves, says who coordinates, and does not start.
+out=$(cd "$WORK" && env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+    -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" timeout 120 "$BIN" coordinator --host 127.0.0.1 --port "$PORT" 2>&1)
+code=$?
+if [ "$code" = 3 ] && printf '%s' "$out" | grep -q "since term 2, chosen by 1 of 1 of its machines" \
+    && [ "$(api /pool | field 'd["term"]')" = 2 ]; then
+  ok "the machine that made the pool returns, finds it has moved on, and does not coordinate it"
+else
+  bad "the returning coordinator did not stand aside" "exit $code
+$(printf '%s' "$out" | tail -8)"
+fi
 kill -TERM "$AGENT" 2>/dev/null
 for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || break; sleep 0.5; done
 AGENT=""

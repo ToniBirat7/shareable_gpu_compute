@@ -151,6 +151,63 @@ def tally(pool_id: str, claim: dict[str, Any], at: float | None = None,
     return Tally(term, candidate, str(statement["device_key"]), len(voters), len(ids))
 
 
+def _ask(base: str) -> dict[str, Any] | None:
+    """What whoever is at `base` shows as its claim to the pool, if anything."""
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{base}/api/v1/pool/claim", timeout=3) as resp:  # noqa: S310
+            claim = json.loads(resp.read(1 << 20)).get("claim")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return claim if isinstance(claim, dict) else None
+
+
+def moved_on(pool_id: str, roster: list[dict[str, Any]], port: int, term: int,
+             ask: Any = _ask) -> tuple[Tally, str] | None:
+    """Whether a machine of this pool coordinates it now, at a term after
+    `term`, by a claim more than half the roster signed. Returns how that
+    claim counts and where the machine answers.
+
+    This is what the machine that made the pool asks before it serves, and
+    while it does: it may have been away, or cut off with a minority, while
+    the others chose one of themselves. Its key is still the pool's, and that
+    is not a reason for two coordinators: the machines that followed the
+    other will not come back to an earlier term.
+
+    `roster` is the rows of the last copy (`Store.roster`). Every machine in
+    it is asked, and not only the ones the pool had said may coordinate when
+    that copy was made: a row written just after a machine's restart carries
+    no word yet, and the word that counts is the one in the claim. They are
+    asked at once, so a pool whose laptops are closed costs a few timeouts
+    and not one a laptop.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    bases = []
+    for row in roster:
+        for addr in dict.fromkeys([*row.get("addrs", []), row.get("host", "")]):
+            if addr:
+                bases.append((str(row["id"]), f"http://{f'[{addr}]' if ':' in addr else addr}:{port}"))
+    if not bases:
+        return None
+    with ThreadPoolExecutor(max_workers=min(32, len(bases))) as pool:
+        shown = list(pool.map(lambda b: ask(b[1]), bases))
+    best: tuple[Tally, str] | None = None
+    for (device_id, base), claim in zip(bases, shown, strict=True):
+        if claim is None:
+            continue
+        try:
+            counted = tally(pool_id, claim)
+        except PoolError:
+            continue
+        if (counted.elected and counted.device_id == device_id and counted.term > term
+                and (best is None or counted.term > best[0].term)):
+            best = (counted, base)
+    return best
+
+
 class Regent(Pool):
     """A machine coordinating a pool it did not make (D37).
 

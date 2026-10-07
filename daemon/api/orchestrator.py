@@ -223,6 +223,16 @@ def start(db_path: str | None = None) -> Dispatcher:
     return _dispatcher
 
 
+def term() -> int:
+    """The term this coordinator serves at."""
+    return _store.replica_state()[0] if _store is not None else 1
+
+
+def last_roster() -> list[dict[str, Any]]:
+    """The machines that were in the pool at the last copy of its state."""
+    return _store.roster() if _store is not None else []
+
+
 def took_over(pool: pools.Pool) -> None:
     """This machine coordinates in place of the one that made the pool (D37):
     the state it started on is the copy it kept, and its term is the claim's.

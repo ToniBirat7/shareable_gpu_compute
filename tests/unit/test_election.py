@@ -227,5 +227,60 @@ def test_a_claim_that_is_another_machines_or_has_run_out_starts_nothing(monkeypa
         election.Regent(SEEDS[0], made)
 
 
+def a_roster(may: list[int], size: int = 5) -> list[dict[str, Any]]:
+    """The rows of a copy: machines `may` hold the pool's word, each at an
+    address named after its number."""
+    rows: list[dict[str, Any]] = [
+        {"id": IDS[i], "addrs": [f"10.0.0.{i}"], "host": f"10.0.0.{i}"} for i in range(size)
+    ]
+    for i in may:
+        rows[i]["may_coordinate"] = POOL.may_coordinate(*device(SEEDS[i]), at=AT)
+    return rows
+
+
+def test_the_machine_that_made_the_pool_finds_it_has_moved_on(monkeypatch):
+    monkeypatch.setattr(election.time, "time", lambda: AT + 5)
+    elected = claim([0, 1, 2], [0, 1, 2, 3, 4], term=4)
+    asked: list[str] = []
+
+    def ask(base: str) -> dict[str, Any] | None:
+        asked.append(base)
+        return elected if base == "http://10.0.0.0:47615" else None
+
+    found = election.moved_on(POOL.pool_id, a_roster([0, 1]), 47615, 3, ask)
+    assert found is not None
+    counted, base = found
+    assert (counted.term, counted.votes, counted.of, base) == (4, 3, 5, "http://10.0.0.0:47615")
+    # Every machine of the last copy is asked, whatever the copy said of it.
+    assert sorted(asked) == [f"http://10.0.0.{i}:47615" for i in range(5)]
+    # A term this machine already serves at, or is past, is not a move.
+    assert election.moved_on(POOL.pool_id, a_roster([0, 1]), 47615, 4, ask) is None
+
+
+def test_what_is_not_a_majoritys_claim_moves_nothing(monkeypatch):
+    monkeypatch.setattr(election.time, "time", lambda: AT + 5)
+
+    def never(_base: str) -> None:
+        return None
+
+    assert election.moved_on(POOL.pool_id, a_roster([0]), 47615, 1, never) is None
+    assert election.moved_on(POOL.pool_id, a_roster([]), 47615, 1, never) is None
+    # A person's takeover, with one ballot of five.
+    assert election.moved_on(POOL.pool_id, a_roster([0]), 47615, 1,
+                             lambda _b: claim([0], [0, 1, 2, 3, 4])) is None
+    # A claim that does not verify, and one shown by another machine than its own.
+    forged = claim([0, 1, 2], [0, 1, 2, 3, 4])
+    forged["ballots"][2]["signature"] = forged["ballots"][1]["signature"]
+    assert election.moved_on(POOL.pool_id, a_roster([0]), 47615, 1, lambda _b: forged) is None
+    assert election.moved_on(POOL.pool_id, a_roster([1])[1:], 47615, 1,
+                             lambda _b: claim([0, 1, 2], [0, 1, 2, 3, 4])) is None
+    # An address in IPv6 is asked in brackets.
+    rows = a_roster([0], size=1)
+    rows[0]["addrs"], rows[0]["host"] = ["fe80::1"], ""
+    seen: list[str] = []
+    election.moved_on(POOL.pool_id, rows, 47615, 1, lambda b: seen.append(b))
+    assert seen == ["http://[fe80::1]:47615"]
+
+
 if __name__ == "__main__":
     print(json.dumps(made(), indent=1))

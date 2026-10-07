@@ -5,6 +5,13 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The machine that made the pool comes back to one that moved on (Sprint U, 2026-10-07)
+
+`tests/integration/test_coordinator.sh`, 62 checks: with the elected stand-in coordinating at term 2, the original coordinator is started again. It asks the pool's machines, says "coordinated at ... since term 2, chosen by 1 of 1 of its machines", and exits with status 3 without serving.
+
+- **The first run started it anyway**, into "address already in use": it asked only the machines its last saved roster said may coordinate, and that roster was saved seconds after the machine's agent restarted, when its row carried no word yet. The same thirty seconds that cost the agent its right to stand two days before. Every machine of the roster is asked now; the word that counts is the one in the claim.
+- **Not built**: moving the pool back. The machine that holds the pool's key coordinates nothing after a vote until it is.
+
 ## The elected machine coordinates with nobody at it (Sprint U, 2026-10-07)
 
 `tests/integration/test_coordinator.sh`, from the binary, on loopback: the coordinator is stopped for good with the joined machine's agent running. The agent stands at 90 s, refuses a ballot nobody signed, elects itself at 120 s as the whole roster, takes the pool over and starts the coordinator on the pool's port, which answers as the pool at term 2. Nobody runs `takeover`.
