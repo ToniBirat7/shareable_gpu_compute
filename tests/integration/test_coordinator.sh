@@ -423,7 +423,9 @@ else
 fi
 
 # The agent, told nothing: no address, no secret, no tier. Guards off so that
-# what is on this machine's GPU does not decide what the test sees.
+# what is on this machine's GPU does not decide what the test sees. What it
+# builds a coordinator's environment from is the cache the first used.
+ln -s "$CACHE" "$WORK/home2/pip-cache"
 ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
     -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
     "$BIN" agent ) > "$WORK/agent.log" 2>&1 &
@@ -607,6 +609,16 @@ else
 $(joiner home2 "$BIN" status 2>&1 | tail -3)"
 fi
 
+# And with the word, while the pool answers, it builds the coordinator's
+# environment, so that taking over needs no network the outage may have taken.
+ahead=0
+for _ in $(seq 1 240); do grep -q "could coordinate its pool without the network" "$WORK/agent.log" && { ahead=1; break; }; sleep 1; done
+if [ "$ahead" = 1 ] && [ -x "$WORK/home2/coordinator/venv/bin/python3" ]; then
+  ok "a machine that may coordinate builds the coordinator's environment ahead"
+else
+  bad "the coordinator's environment was not built ahead" "$(grep -i "runtime\|coordinat" "$WORK/agent.log" | tail -5)"
+fi
+
 kill -TERM "$AGENT"
 left=0
 for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || { left=1; break; }; sleep 0.5; done
@@ -627,10 +639,7 @@ else
 fi
 POOL_ID=$(api /pool | field 'd["pool_id"]')
 
-# Running again, so that it is there when the coordinator goes. What it may
-# have to build a coordinator's environment from is the cache the first used.
-rm -rf "${WORK:?}/home2/pip-cache"
-ln -s "$CACHE" "$WORK/home2/pip-cache"
+# Running again, so that it is there when the coordinator goes.
 ( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
     -u DSCP_WEB_DIR -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
     "$BIN" agent ) > "$WORK/agent-vote.log" 2>&1 &

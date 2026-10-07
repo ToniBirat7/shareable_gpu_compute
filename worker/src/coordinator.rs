@@ -66,7 +66,7 @@ fn can_serve(py: &Path) -> bool {
 
 /// An interpreter that can serve the orchestrator: the coordinator's own, the
 /// training runtime if it happens to have what is needed, or one built now.
-fn interpreter(home: &Path) -> Result<PathBuf, String> {
+pub(crate) fn interpreter(home: &Path) -> Result<PathBuf, String> {
     let own = dir(home).join("venv/bin/python3");
     if can_serve(&own) {
         return Ok(own);
@@ -84,6 +84,8 @@ fn interpreter(home: &Path) -> Result<PathBuf, String> {
 fn build(home: &Path) -> Result<PathBuf, String> {
     let root = dir(home);
     std::fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+    // An agent stopped while it built one ahead (`vote.rs`) leaves its stage.
+    crate::release::sweep_stale(&root);
     let staged = root.join(format!(".staging-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staged);
 

@@ -316,8 +316,10 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 - Not automatic, on purpose: a machine that comes and goes would move the pool each time, and each move voids every token.
 - Not fetched with it: the files the stand-in's rows name, such as a resume point written during the outage.
 
-Not built yet, and so true today: a machine in the pool's place does not ask whether a later one was chosen; and whether a job in flight crosses a takeover has not been run (the trainer holds no coordinator address: it talks only to its supervisor, whose clients follow); a person on a second machine has no command to follow a stand-in nobody elected; and a coordinator that returns to find the pool moved on does not stand down by itself.
-The machine that takes over builds the coordinator's Python environment at that moment if it has none, which needs the network the outage may have taken.
+**The coordinator's environment, ahead** (U5b step 6, 2026-10-07). A machine the pool said may coordinate builds the coordinator's Python environment on a thread while the pool answers, so while the network is there, unless the training runtime already serves; it retries hourly if that fails. Taking over then needs no network.
+
+Not built yet, and so true today: a machine in the pool's place does not ask whether a later one was chosen; whether a job in flight crosses a takeover has not been run (the trainer holds no coordinator address: it talks only to its supervisor, whose clients follow); and a person on a second machine has no command to follow a stand-in nobody elected.
+**The operator's token is not good at a stand-in.** A stand-in makes its own secrets on first start and nothing carries the pool's across, so while it coordinates, submitting and cancelling take the token in its `coordinator/secrets.json`, which only a person at that machine reads (`dscp coordinator secrets` there).
 
 What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.
 

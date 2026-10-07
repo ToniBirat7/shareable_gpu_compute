@@ -56,6 +56,9 @@ pub const NOTICE: u32 = 3;
 const PATIENCE: u32 = 4;
 /// How long a coordinator this machine starts is given to answer.
 const START: Duration = Duration::from_secs(180);
+/// How long a machine waits to try again when building the coordinator's
+/// runtime failed: a network that is down for a while, or a full disk.
+const RUNTIME_RETRY_S: u64 = 3600;
 /// A ballot and a roster are a few hundred bytes a machine.
 const MAX_BODY: usize = 256 * 1024;
 const MAX_HEAD: usize = 8 * 1024;
@@ -535,6 +538,11 @@ pub struct Watch {
     launch: Launch,
     /// Point every client of this process at the pool's new address.
     follow: fn(&str) -> bool,
+    /// An interpreter that can serve the coordinator, built if there is none.
+    ready: fn(&Path) -> Result<PathBuf, String>,
+    building: Option<std::thread::JoinHandle<Result<PathBuf, String>>>,
+    /// When it next tries to have one; `u64::MAX` once it has.
+    runtime_next: u64,
 }
 
 impl Watch {
@@ -550,7 +558,40 @@ impl Watch {
             host: "0.0.0.0".into(),
             launch: Box::new(coordinate),
             follow: crate::client::follow,
+            ready: crate::coordinator::interpreter,
+            building: None,
+            runtime_next: 0,
         }
+    }
+
+    /// Have the coordinator's interpreter before it is needed (U5b step 6).
+    /// A machine the pool said may coordinate builds it while the pool
+    /// answers, which is while the network is there: a takeover may come
+    /// after an outage that took the network with the coordinator. On a
+    /// thread, so the heartbeats go on while it downloads.
+    fn prepare_runtime(&mut self) {
+        if let Some(handle) = self.building.take_if(|h| h.is_finished()) {
+            match handle.join() {
+                Ok(Ok(py)) => {
+                    self.runtime_next = u64::MAX;
+                    println!("  this machine could coordinate its pool without the network: {}", py.display());
+                }
+                Ok(Err(why)) => warn!("  the coordinator's runtime could not be built yet: {why}"),
+                Err(_) => warn!("  building the coordinator's runtime panicked"),
+            }
+            return;
+        }
+        let now = crate::status::now();
+        if self.building.is_some() || now < self.runtime_next {
+            return;
+        }
+        let Ok(me) = Identity::load_or_create(&self.home) else { return };
+        if takeover::word(&self.home, &me).is_err() {
+            return;
+        }
+        self.runtime_next = now + RUNTIME_RETRY_S;
+        let (home, ready) = (self.home.clone(), self.ready);
+        self.building = Some(std::thread::spawn(move || ready(&home)));
     }
 
     /// Called at every heartbeat with whether the pool answered it.
@@ -564,6 +605,7 @@ impl Watch {
                 let _ = std::fs::remove_file(elected_file(&self.home));
             }
             (self.silent, self.sat_out, self.aside, self.floor_term) = (0, false, false, 0);
+            self.prepare_runtime();
             return;
         }
         self.silent += 1;
@@ -896,6 +938,7 @@ mod tests {
         let mut watch = Watch::new(home);
         watch.host = host.into();
         watch.follow = |_| true;
+        watch.ready = |_| Ok(PathBuf::new());
         watch.launch = Box::new(move |_, _| {
             told.store(true, Ordering::Relaxed);
             Ok(())
@@ -905,6 +948,38 @@ mod tests {
 
     fn a_free_port() -> u16 {
         TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[test]
+    fn a_machine_the_pool_said_may_coordinate_builds_the_runtime_while_the_pool_answers() {
+        static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let (home, _) = a_machine("runtime", 1, 1);
+        let (mut watch, _) = a_watch(&home, "127.0.0.1");
+        watch.ready = |_| {
+            BUILT.fetch_add(1, Ordering::Relaxed);
+            Ok(PathBuf::from("/py"))
+        };
+        // Silent heartbeats build nothing: the network may be what went.
+        watch.beat(false);
+        assert_eq!(BUILT.load(Ordering::Relaxed), 0);
+        watch.beat(true);
+        watch.building.take().unwrap().join().unwrap().unwrap();
+        assert_eq!(BUILT.load(Ordering::Relaxed), 1);
+        // Once built it is not built again.
+        watch.building = Some(std::thread::spawn(|| Ok(PathBuf::from("/py"))));
+        while !watch.building.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        watch.beat(true);
+        watch.beat(true);
+        assert_eq!((BUILT.load(Ordering::Relaxed), watch.runtime_next), (1, u64::MAX));
+        // A machine the pool gave no word builds nothing.
+        let (other, _) = a_machine("runtime-no-word", 2, 5);
+        let (mut theirs, _) = a_watch(&other, "127.0.0.1");
+        theirs.ready = |_| panic!("built on a machine with no word");
+        theirs.beat(true);
+        assert!(theirs.building.is_none());
+        done(&[&home, &other]);
     }
 
     #[test]
