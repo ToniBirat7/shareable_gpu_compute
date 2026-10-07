@@ -557,6 +557,37 @@ async def test_a_stand_in_whose_maker_never_said_done_coordinates_again(tmp_path
     assert stopped == [True]
 
 
+async def test_a_stand_in_asks_whether_the_others_chose_again_and_stands_aside(
+    client, tmp_path, monkeypatch,
+):
+    """A stand-in cut off with a minority while the rest elected another must
+    not go on coordinating when the network comes back, any more than the
+    machine that made the pool may (D37)."""
+    import asyncio
+
+    from daemon import coordinator
+    from daemon.api import orchestrator
+    from daemon.models import election
+
+    s = await a_stand_in(client, tmp_path, monkeypatch)
+    s.regent.port = 47615
+    asked: list[int] = []
+    later = (election.Tally(term=5, device_id="x", device_key="", votes=2, of=3),
+             "http://10.0.0.9:47615")
+    monkeypatch.setattr(election, "moved_on", lambda _p, _r, _port, term: asked.append(term) or later)
+    # At its start: by its claim's term, which its copy may be older than.
+    assert coordinator.moved_on(s.regent, str(tmp_path / "held.db")) == later and asked == [2]
+    # And while it serves.
+    stopped: list[bool] = []
+    monkeypatch.setattr(coordinator, "ASK_EVERY_S", 0.0)
+    monkeypatch.setattr(coordinator, "_stop_serving", lambda: stopped.append(True))
+    monkeypatch.setattr(coordinator, "_moved", None)
+    await asyncio.wait_for(coordinator._watch(s.regent, str(tmp_path / "held.db")), timeout=5.0)
+    assert coordinator._moved == later and stopped == [True] and asked[-1] == orchestrator.term() == 2
+    told = coordinator.said(later, maker=False)
+    assert "since term 5" in told and "reclaim" not in told
+
+
 async def test_a_list_from_the_stand_in_names_no_path(tmp_path):
     from daemon import coordinator
     from daemon.models.pool import PoolError

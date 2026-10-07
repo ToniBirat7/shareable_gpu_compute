@@ -32,7 +32,7 @@ Real, and fixed:
 - **A maker that found the pool moved on still said taking it back was not built.** It names `dscp coordinator reclaim`.
 - **`reclaim` took the stand-in's database and none of its files.** `Store._rebase` would then point a row at the maker's own file of the same name, which can be its stale copy from before the outage, and resume a job from the past. The stand-in's files now come back with its state, listed and digested inside the sealed copy, and a job that is not over keeps the stand-in's files only (`reference/API.md`, *Taking the pool back*). Built the same day; `test_replica.py` and `test_coordinator.sh` show a stale file of the same name set aside.
 
-Real, and planned rather than fixed today: a stand-in does not ask whether a later term was chosen; a stage holding only leased spans of a corpus the stand-in does not have stops (U2).
+Real, and planned rather than fixed today: a stage holding only leased spans of a corpus the stand-in does not have stops (U2). (A stand-in not asking whether a later term was chosen was built the same day.)
 Checked and not so: that a stand-in serves with authentication off (its secrets come from `coordinator/secrets.json` through the environment, like any start); and that a machine that stood aside never stands again (it does, once nobody it can dial is standing). A term that rises every few minutes in a minority is the vote working: one ballot a term means a split vote settles only at a new term.
 
 ## The pool taken back, and a stop that never said why (Sprint U, 2026-10-07)

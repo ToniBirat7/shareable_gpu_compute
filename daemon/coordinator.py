@@ -294,26 +294,34 @@ async def _handed() -> None:
 
 
 def moved_on(pool: Pool, db_path: str | None) -> tuple[election.Tally, str] | None:
-    """Whether the pool this machine made is coordinated by another now (D37).
+    """Whether the pool is coordinated by another machine now, at a later
+    term than this one's (D37): the machine that made it, back after being
+    away, or a stand-in, after the others chose again without it.
 
     Asked of the machines in the last copy of the database, which is where
-    this machine knows them from after a restart. A machine in the pool's
-    place does not ask: its term is its claim's.
+    this machine knows them from after a restart.
     """
-    if pool.claim is not None or not pool.port or not db_path or db_path == ":memory:":
-        return None
-    if not Path(db_path).is_file():
+    if not pool.port or not db_path or db_path == ":memory:" or not Path(db_path).is_file():
         return None
     store = Store(db_path)
     try:
         term, roster = store.replica_state()[0], store.roster()
     finally:
         store.close()
+    # A stand-in's copy can be older than the claim it serves by.
+    term = max(term, int((pool.claim or {}).get("term", 0)))
     return election.moved_on(pool.pool_id, roster, pool.port, term)
 
 
-def said(found: tuple[election.Tally, str]) -> str:
+def said(found: tuple[election.Tally, str], maker: bool = True) -> str:
     counted, base = found
+    if not maker:
+        return (
+            f"this pool is coordinated at {base} since term {counted.term}, chosen by "
+            f"{counted.votes} of {counted.of} of its machines.\n"
+            "This machine coordinated it in its maker's place, and does not now: the "
+            "machines that followed the other would not come back to an earlier term."
+        )
     return (
         f"this pool is coordinated at {base} since term {counted.term}, chosen by "
         f"{counted.votes} of {counted.of} of its machines while this one was away.\n"
@@ -354,16 +362,17 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
         orch.start(db_path)
         if pool is not None and pool.claim is not None:
             orch.took_over(pool)
-        asks = None
-        if pool is not None and pool.claim is None and pool.port:
-            asks = asyncio.create_task(_watch(pool, db_path))
-        elif pool is not None and pool.claim is not None:
-            asks = asyncio.create_task(_handed())
+        asks = []
+        # Whoever coordinates asks whether the others chose another since.
+        if pool is not None and pool.port:
+            asks.append(asyncio.create_task(_watch(pool, db_path)))
+        if pool is not None and pool.claim is not None:
+            asks.append(asyncio.create_task(_handed()))
         try:
             yield
         finally:
-            if asks is not None:
-                asks.cancel()
+            for task in asks:
+                task.cancel()
             orch.stop()
 
     app = FastAPI(title="DSCP Orchestrator", version="0.1.0", lifespan=lifespan)
@@ -551,7 +560,9 @@ def main() -> int:
         print(f"  taken back, at term {reclaim(pool, args.db)}", flush=True)
     found = moved_on(pool, args.db)
     if found:
-        print(said(found), flush=True)
+        if pool.claim is not None:
+            hand_back_done(args.db, args.successor)
+        print(said(found, maker=pool.claim is None), flush=True)
         return MOVED_ON
     app = create_app(args.db, args.web, pool)
     if any(getattr(r, "name", "") == "web" for r in app.routes):
@@ -570,7 +581,11 @@ def main() -> int:
               flush=True)
         return MOVED_ON
     if _moved:
-        print(said(_moved), flush=True)
+        if pool.claim is not None:
+            # Set aside as after a handover, so its agent neither starts it
+            # again nor takes the pool over with them.
+            hand_back_done(args.db, args.successor)
+        print(said(_moved, maker=pool.claim is None), flush=True)
         return MOVED_ON
     return 0
 

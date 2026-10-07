@@ -330,7 +330,9 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 - A machine a job names that never comes back to it is let go 120 s after its dispatcher first looks (`ABSENT_AFTER_START_S`), as one it had watched go quiet then: it never watched the old coordinator's own machine answer, and before this its group was owed every outer step for good.
 - Its copy is up to a heartbeat behind the machines, which may have been served outer steps since. The first upload past the step the copy held, before anything else has arrived, says where the job is, and the stand-in catches up to it (`outer step caught up` in the audit trail); its global weights stay the older ones until the next close, which at the default outer momentum of 0 reads none.
 
-Not built yet, and so true today: a machine in the pool's place does not ask whether a later one was chosen; and a person on a second machine has no command to follow a stand-in nobody elected.
+**A stand-in asks too** (2026-10-07): before it serves and every minute while it does, as the maker does, by its claim's term. Found coordinated at a later term by a claim more than half the roster signed, it stops (exit 3) and sets its claim, its database and its `elected.json` aside as after a handover, so its agent follows the other instead of starting it again.
+
+Not built yet, and so true today: a person on a second machine has no command to follow a stand-in nobody elected.
 **The operator's token is not good at a stand-in.** A stand-in makes its own secrets on first start and nothing carries the pool's across, so while it coordinates, submitting and cancelling take the token in its `coordinator/secrets.json`, which only a person at that machine reads (`dscp coordinator secrets` there).
 
 What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.
