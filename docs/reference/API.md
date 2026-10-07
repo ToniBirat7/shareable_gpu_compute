@@ -275,7 +275,7 @@ Fewer still verifies, and is what a person makes with one machine left:
 - **Every worker token is void**, as after any coordinator restart, and each machine comes back by its own key (`/devices/resume`), which is in the copy.
 - **Its word runs out with its statement.** Started again after that, it refuses to start: seven days after the pool last spoke, nobody coordinates it without the machine that made it.
 
-**Which coordinator a machine follows** (`pool::reachable`, at an agent's start): the pool's own, proved by the pool's key, unless this machine has followed a later term. Then, or when the pool does not answer, each machine of the roster it keeps is asked for a claim, best first.
+**Which coordinator a machine follows** (`pool::reachable`, at an agent's start and at every heartbeat the pool leaves unanswered from the third on): the pool's own, proved by the pool's key, unless this machine has followed a later term. Then, or when the pool does not answer, each machine of the roster it keeps is asked for a claim, best first.
 An elected claim is followed.
 A claim a person made is followed by that person's own machine and by no other; another machine's agent says who took over and by how many, and stays where it is.
 `pool.json` records the term followed, so a machine that followed a stand-in does not go back to the machine that made the pool when that one returns at its old term.
@@ -296,7 +296,10 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 - **A candidate nobody chose in a minute makes way.** A minute is two heartbeats past the one it was first voted at; each place down the order waits one heartbeat more, so the best machine goes first and not all at once. If another machine it can dial is standing, it stands aside and votes like any other machine. If none is, it stands again at the next term, where every machine has a ballot to give again and the ones given at the old term count for nothing. A machine that stood aside stands again when nobody it can dial is standing any more.
 - **When the pool answers again** the candidate stands down and the claim it held is removed. The ballot stays given.
 
-Not built yet, and so true today: an agent started while the pool is silent finds no pool and stops, so it takes no part in a vote; a running agent finds a stand-in at its next start and not before, and that includes the agent of the machine that was elected; a person on a second machine has no command to follow a stand-in nobody elected; and a coordinator that returns to find the pool moved on does not stand down by itself.
+- **Every machine goes where the pool went, without a restart** (2026-10-07). From the same third heartbeat a silent machine first looks for whoever coordinates the pool now, exactly as an agent does at its start (`pool::reachable`): the pool at another of its addresses, or a machine with a claim it counts as elected. When there is one, every client in the process goes there from its next request, on the key the claim names; its token is void there, so it comes back by its own key as after any coordinator restart. The elected machine's own agent follows the coordinator it started the same way.
+- **An agent started while the pool is silent waits**, says so once, and takes part in the vote like one that was running. It no longer stops.
+
+Not built yet, and so true today: a trainer that is running when the pool moves was started with the old coordinator's address in its own process, and whether a job in flight crosses a takeover has not been run; a person on a second machine has no command to follow a stand-in nobody elected; and a coordinator that returns to find the pool moved on does not stand down by itself.
 The machine that takes over builds the coordinator's Python environment at that moment if it has none, which needs the network the outage may have taken.
 
 What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.

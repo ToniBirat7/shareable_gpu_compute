@@ -687,6 +687,35 @@ pub fn pin_to(pool_id: &str) {
     }
 }
 
+/// Where the pool is now, when that is not where this agent first found it,
+/// and how many times it has moved (D37). A machine of the pool that takes
+/// it over answers at another address and on another key, and every client
+/// in this process, whichever thread built it and with whatever address,
+/// goes there from its next request.
+static FOLLOWED: RwLock<(u64, String)> = RwLock::new((0, String::new()));
+
+fn followed() -> (u64, String) {
+    FOLLOWED.read().map(|f| f.clone()).unwrap_or_default()
+}
+
+/// Go to `base` from now on. The pin is whatever `pin_to` was last told,
+/// which whoever found `base` set first. False when that is where this
+/// process already goes.
+pub fn follow(base: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    let Ok(mut now) = FOLLOWED.write() else { return false };
+    if now.1 == base {
+        return false;
+    }
+    *now = (now.0 + 1, base.to_string());
+    // The cable led to the coordinator that is gone.
+    if let Ok(mut bulk) = BULK.write() {
+        *bulk = None;
+    }
+    crate::status::update(|s| s.orchestrator = base.to_string());
+    true
+}
+
 /// A client builder for talking to the pool: pinned to it when there is a pin.
 fn to_pool() -> Result<reqwest::blocking::ClientBuilder, String> {
     let pool_id = PINNED.read().map(|p| p.clone()).unwrap_or_default();
@@ -753,12 +782,27 @@ fn enrolment_secret() -> String {
     std::env::var("DSCP_ENROLMENT_SECRET").unwrap_or_default()
 }
 
-pub struct Client {
+/// Where a client goes and what it goes with, as of one move of the pool.
+struct Conn {
+    moved: u64,
     base: String,
+    http: reqwest::blocking::Client,
+}
+
+fn pool_http() -> Result<reqwest::blocking::Client, String> {
+    to_pool()?
+        .timeout(HTTP_TIMEOUT)
+        // Below the orchestrator's keep-alive, or every slow request fails.
+        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+        .build()
+        .map_err(|e| format!("cannot build an HTTP client: {e}"))
+}
+
+pub struct Client {
+    conn: std::sync::Mutex<Conn>,
     node_id: String,
     tier: u8,
     data_port: u16,
-    http: reqwest::blocking::Client,
     /// D24. Set once the key has been enrolled, and sent with every
     /// registration so a session belongs to this laptop rather than to a label.
     device_id: String,
@@ -795,20 +839,38 @@ const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Client {
     pub fn new(base: &str, node_id: &str, tier: u8, data_port: u16) -> Result<Self, String> {
-        let http = to_pool()?
-            .timeout(HTTP_TIMEOUT)
-            // Below the orchestrator's keep-alive, or every slow request fails.
-            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-            .build()
-            .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
+        // Where the pool has moved to, over the address this was called
+        // with: a thread started before the move still names the old one.
+        let (moved, now) = followed();
+        let base = if now.is_empty() { base.trim_end_matches('/').to_string() } else { now };
         Ok(Self {
-            base: base.trim_end_matches('/').to_string(),
+            conn: std::sync::Mutex::new(Conn { moved, base, http: pool_http()? }),
             node_id: node_id.to_string(),
             tier,
             data_port,
-            http,
             device_id: String::new(),
         })
+    }
+
+    /// Where this client goes, and with what, after any move of the pool
+    /// since it was built.
+    fn conn(&self) -> (String, reqwest::blocking::Client) {
+        let (moved, now) = followed();
+        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        if conn.moved != moved {
+            if let Ok(http) = pool_http() {
+                *conn = Conn { moved, base: now, http };
+            }
+        }
+        (conn.base.clone(), conn.http.clone())
+    }
+
+    fn base(&self) -> String {
+        self.conn().0
+    }
+
+    fn http(&self) -> reqwest::blocking::Client {
+        self.conn().1
     }
 
     /// The same device as the client that enrolled or resumed it. Every client
@@ -845,7 +907,7 @@ impl Client {
             gpu_name,
             vram_total_mb,
         };
-        let mut rb = self.http.post(self.url("/devices/enrol")).json(&body);
+        let mut rb = self.http().post(self.url("/devices/enrol")).json(&body);
         let secret = enrolment_secret();
         if !secret.is_empty() {
             rb = rb.bearer_auth(secret);
@@ -911,7 +973,7 @@ impl Client {
         }
 
         let ch: ChallengeReply = self
-            .http
+            .http()
             .post(self.url("/devices/challenge"))
             .json(&ChallengeBody { device_id })
             .send()
@@ -921,7 +983,7 @@ impl Client {
 
         let signature = sign(&crate::identity::resume_message(&ch.nonce, device_id));
         let resp = self
-            .http
+            .http()
             .post(self.url("/devices/resume"))
             .json(&ResumeBody {
                 device_id,
@@ -967,7 +1029,7 @@ impl Client {
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}/api/v1{}", self.base, path)
+        format!("{}/api/v1{}", self.base(), path)
     }
 
     /// Look for the orchestrator on the far end of a cable, and remember it.
@@ -983,7 +1045,7 @@ impl Client {
                 (Some((sa, _)), prev) if prev.map(|p| p.0) != Some(*sa) => {
                     println!("  heavy transfers  : over the cable to {sa}");
                 }
-                (None, Some(_)) => println!("  heavy transfers  : back to {}", self.base),
+                (None, Some(_)) => println!("  heavy transfers  : back to {}", self.base()),
                 _ => {}
             }
             *slot = found;
@@ -993,10 +1055,11 @@ impl Client {
     fn find_bulk_route(&self) -> Option<(SocketAddr, reqwest::blocking::Client)> {
         // The cable carries what the base does, sealed or not: the same
         // scheme and the same port, at another of the pool's addresses.
-        let (scheme, rest) = self.base.split_once("://")?;
+        let base = self.base();
+        let (scheme, rest) = base.split_once("://")?;
         let authority = rest.split('/').next()?;
         let port: u16 = authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(80);
-        let theirs: OrchestratorAddrs = self.http.get(self.url("/endpoints")).send().ok()?.json().ok()?;
+        let theirs: OrchestratorAddrs = self.http().get(self.url("/endpoints")).send().ok()?.json().ok()?;
         for sa in wired_routes(&theirs.addrs, port, &netif::locals()) {
             let Some(http) = bulk_client(sa, Duration::from_secs(3)) else { continue };
             let same = http
@@ -1025,20 +1088,21 @@ impl Client {
     ) -> Result<reqwest::blocking::Response, String> {
         let bulk = BULK.read().ok().and_then(|b| b.clone());
         if let Some((sa, http)) = bulk {
-            let scheme = self.base.split("://").next().unwrap_or("http");
+            let base = self.base();
+            let scheme = base.split("://").next().unwrap_or("http");
             let api = format!("{scheme}://{BULK_HOST}:{}/api/v1", sa.port());
             match self.authed(build(&http, &api)?).send() {
                 Ok(resp) => return Ok(resp),
                 Err(e) => {
-                    warn!("  cable to the orchestrator failed ({e}); using {}", self.base);
+                    warn!("  cable to the orchestrator failed ({e}); using {}", self.base());
                     if let Ok(mut slot) = BULK.write() {
                         *slot = None;
                     }
                 }
             }
         }
-        let api = format!("{}/api/v1", self.base);
-        self.authed(build(&self.http, &api)?).send().map_err(|e| e.to_string())
+        let api = format!("{}/api/v1", self.base());
+        self.authed(build(&self.http(), &api)?).send().map_err(|e| e.to_string())
     }
 
     pub fn register(&self) -> Result<(), String> {
@@ -1056,7 +1120,7 @@ impl Client {
             tflops: 0.0,
             gpu_name: facts.gpu_name,
             runtime: facts.runtime,
-            host: local_address_towards(&self.base),
+            host: local_address_towards(&self.base()),
             port: self.data_port,
             compute_capability: facts.compute_capability,
             device_id: self.device_id.clone(),
@@ -1069,7 +1133,7 @@ impl Client {
         // bought, and buys another when that one has been rotated away.
         let secret = enrolment_secret();
         let send = || {
-            let rb = self.http.post(self.url("/workers/register")).json(&body);
+            let rb = self.http().post(self.url("/workers/register")).json(&body);
             let bearer = if secret.is_empty() { token() } else { secret.clone() };
             let rb = if bearer.is_empty() { rb } else { rb.bearer_auth(bearer) };
             rb.send().map_err(|e| {
@@ -1153,7 +1217,7 @@ impl Client {
     /// have the route, which is the same as having nobody to probe.
     pub fn probe_targets(&self) -> Result<Vec<probe::Target>, String> {
         let resp = self
-            .authed(self.http.get(self.url(&format!("/workers/{}/probe-targets", self.node_id))))
+            .authed(self.http().get(self.url(&format!("/workers/{}/probe-targets", self.node_id))))
             .send()
             .map_err(|e| format!("probe targets: {e}"))?;
         if resp.status().as_u16() == 404 {
@@ -1191,7 +1255,7 @@ impl Client {
                     .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
                 &bound
             }
-            None => &self.http,
+            None => &self.http(),
         };
         let resp = self
             .authed(http.post(self.url(&format!("/workers/{}/reachable", self.node_id))))
@@ -1217,7 +1281,7 @@ impl Client {
             "via_addr": m.via_addr, "via_kind": m.via_kind,
         });
         let resp = self
-            .authed(self.http.post(self.url("/workers/link")))
+            .authed(self.http().post(self.url("/workers/link")))
             .json(&body)
             .send()
             .map_err(|e| format!("link report: {e}"))?;
@@ -1243,7 +1307,7 @@ impl Client {
             problems: status::problems(),
             standby: standby(),
         };
-        let resp = self.authed(self.http.post(self.url("/workers/heartbeat")))
+        let resp = self.authed(self.http().post(self.url("/workers/heartbeat")))
             .json(&body)
             .send()
             .map_err(|e| format!("heartbeat failed: {e}"))?;
@@ -1269,7 +1333,7 @@ impl Client {
             expires_in: u64,
         }
         let resp = self
-            .authed(self.http.post(self.url(&format!("/devices/{device_id}/pair"))))
+            .authed(self.http().post(self.url(&format!("/devices/{device_id}/pair"))))
             .send()
             .map_err(|e| format!("cannot reach the orchestrator: {e}"))?;
         if !resp.status().is_success() {
@@ -1300,7 +1364,7 @@ impl Client {
             reason: &'a str,
         }
         let resp = self
-            .authed(self.http.post(self.url(&format!("/workers/{}/detach", self.node_id))))
+            .authed(self.http().post(self.url(&format!("/workers/{}/detach", self.node_id))))
             .timeout(DETACH_TIMEOUT)
             .json(&Body { node_id: &self.node_id, reason })
             .send()
@@ -1312,7 +1376,7 @@ impl Client {
     }
 
     pub fn assignment(&self) -> Result<Option<Assignment>, String> {
-        let resp = self.authed(self.http.get(self.url(&format!("/workers/{}/assignment", self.node_id))))
+        let resp = self.authed(self.http().get(self.url(&format!("/workers/{}/assignment", self.node_id))))
             .send()
             .map_err(|e| format!("assignment poll failed: {e}"))?;
         if matches!(resp.status().as_u16(), 401 | 409) {
@@ -1350,7 +1414,7 @@ impl Client {
         // An empty list is still sent: it is the supervisor's keepalive, and
         // the reply is what it is for.
         let body = ProgressBody { node_id: &self.node_id, events };
-        let resp = self.authed(self.http.post(self.url(&format!("/jobs/{job_id}/progress"))))
+        let resp = self.authed(self.http().post(self.url(&format!("/jobs/{job_id}/progress"))))
             .json(&body)
             .send()
             .map_err(|e| format!("progress report failed: {e}"))?;
@@ -1390,7 +1454,7 @@ impl Client {
     ) -> Result<(Option<serde_json::Value>, String), String> {
         let resp = self
             .authed(
-                self.http
+                self.http()
                     .get(self.url(&format!("/jobs/{job_id}/requests")))
                     .query(&[("node_id", self.node_id.as_str())])
                     .timeout(REQUEST_TIMEOUT),
@@ -1661,7 +1725,7 @@ impl Client {
     /// laptop's log every five seconds.
     pub fn verification_work(&self) -> Result<Option<Challenge>, String> {
         let resp = self
-            .authed(self.http.get(self.url("/verify/work")))
+            .authed(self.http().get(self.url("/verify/work")))
             .query(&[("limit", "1")])
             .send()
             .map_err(|e| format!("asking for verification work failed: {e}"))?;
@@ -1692,7 +1756,7 @@ impl Client {
         &self, job_id: &str, body: &serde_json::Value,
     ) -> Result<bool, String> {
         let resp = self
-            .authed(self.http.post(self.url(&format!("/jobs/{job_id}/verdict"))))
+            .authed(self.http().post(self.url(&format!("/jobs/{job_id}/verdict"))))
             .json(body)
             .send()
             .map_err(|e| format!("submitting a verdict failed: {e}"))?;
@@ -1845,7 +1909,7 @@ impl Client {
         };
         let (term, seq) = number.get().ok_or("the pool sent its state with no number")?;
         let said = serde_json::json!({
-            "term": term, "seq": seq, "bytes": bytes, "at": crate::status::now(), "from": self.base,
+            "term": term, "seq": seq, "bytes": bytes, "at": crate::status::now(), "from": self.base(),
         });
         let temp = note.with_extension("json.part");
         std::fs::write(&temp, serde_json::to_vec_pretty(&said).map_err(|e| e.to_string())?)
@@ -1861,7 +1925,7 @@ impl Client {
     /// key, and what ranks it. Returns how many machines are in it.
     pub fn keep_roster(&self, dir: &std::path::Path) -> Result<usize, String> {
         let resp = self
-            .authed(self.http.get(self.url("/replica/roster")).query(&[("node_id", self.node_id.as_str())]))
+            .authed(self.http().get(self.url("/replica/roster")).query(&[("node_id", self.node_id.as_str())]))
             .send()
             .map_err(|e| format!("roster: {e}"))?;
         if !resp.status().is_success() {
@@ -1903,7 +1967,7 @@ impl Client {
             sha256: String,
         }
         let resp = self
-            .authed(self.http.get(self.url("/replica/files")).query(&[("node_id", self.node_id.as_str())]))
+            .authed(self.http().get(self.url("/replica/files")).query(&[("node_id", self.node_id.as_str())]))
             .send()
             .map_err(|e| format!("replica files: {e}"))?;
         if !resp.status().is_success() {
@@ -2121,7 +2185,7 @@ impl Client {
             ));
         }
         let probe = self
-            .authed(self.http.get(self.url(&format!("/corpora/{name}"))))
+            .authed(self.http().get(self.url(&format!("/corpora/{name}"))))
             .query(&[("node_id", self.node_id.as_str()), ("probe", "true")])
             .send()
             .map_err(|e| format!("corpus probe failed: {e}"))?;
@@ -2157,7 +2221,7 @@ impl Client {
     /// ask is told to build instead of waiting out the claim.
     pub fn release_corpus(&self, name: &str) -> Result<bool, String> {
         let resp = self
-            .authed(self.http.delete(self.url(&format!("/corpora/{name}"))))
+            .authed(self.http().delete(self.url(&format!("/corpora/{name}"))))
             .query(&[("node_id", self.node_id.as_str())])
             .send()
             .map_err(|e| format!("corpus release failed: {e}"))?;

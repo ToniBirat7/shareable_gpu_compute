@@ -1582,6 +1582,30 @@ fn watch_for_shutdown() {
 /// and launches the trainer against it. Polling rather than being pushed to: a
 /// worker knows when it is ready to ask, and the orchestrator does not have to
 /// hold a connection open to every laptop on campus.
+/// Where this machine's pool is, waited for.
+///
+/// A pool that does not answer may have lost its coordinator, and then the
+/// machines that are up choose one of themselves. A machine that starts in
+/// the middle of that takes part, as one that was already running does, and
+/// goes where the pool went.
+fn find_pool(joined: &pool::Joined) -> String {
+    let mut watch = vote::Watch::new(&home());
+    let mut said = false;
+    loop {
+        match pool::reachable(&home(), joined) {
+            Ok(base) => return base,
+            Err(why) if !said => {
+                said = true;
+                warn!("{why}\nWaiting for it, and for the machines of the pool to choose a coordinator if it has none.");
+                status::raise(problems::say("pool-unreachable", &[]));
+            }
+            Err(_) => {}
+        }
+        watch.beat(false);
+        thread::sleep(client::HEARTBEAT_INTERVAL);
+    }
+}
+
 fn agent() -> Result<(), String> {
     // Where the pool is (D36). What an administrator set in the environment
     // first, which is how an imaged lab fleet is told; then the pool this
@@ -1596,7 +1620,7 @@ fn agent() -> Result<(), String> {
     }
     let base = match (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
         (Ok(base), _) => base,
-        (Err(_), Some(j)) => pool::reachable(&home(), j)?,
+        (Err(_), Some(j)) => find_pool(j),
         (Err(_), None) => {
             return Err("this machine has not joined a pool. Ask whoever runs one for a join \
                         link, then: dscp join <link>"

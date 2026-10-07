@@ -693,9 +693,21 @@ if [ "$counted" = "2 1 1 True" ]; then
 else
   bad "the stand-in shows no claim a machine could count" "$counted"
 fi
-# The agent that voted does not follow without a restart yet. Stopped by hand
-# it leaves the coordinator it started running, and the one started below
-# finds it there.
+# The agent that voted goes where the pool went, and is not restarted to: its
+# token is void and the address and the key are new, so it comes back by its
+# own key, over TLS on the key the claim names.
+back=0
+for _ in $(seq 1 90); do has_worker "('lab-pc', 2)" && { back=1; break; }; sleep 1; done
+followed=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("term"))' "$WORK/home2/pool.json" 2>&1)
+if [ "$back" = 1 ] && [ "$followed" = 2 ] && kill -0 "$AGENT" 2>/dev/null \
+    && grep -q "following the pool to https://127.0.0.1:$SEALED" "$WORK/agent-vote.log"; then
+  ok "the same agent follows the coordinator it started, sealed, without a restart"
+else
+  bad "the running agent did not follow the stand-in" "term in pool.json: $followed
+$(tail -12 "$WORK/agent-vote.log")"
+fi
+# Stopped by hand it leaves the coordinator it started running, and the one
+# started below finds it there.
 kill -TERM "$AGENT" 2>/dev/null
 for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || break; sleep 0.5; done
 AGENT=""

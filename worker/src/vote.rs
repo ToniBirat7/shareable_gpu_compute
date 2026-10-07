@@ -21,6 +21,11 @@
 //! the claim is written (`elected.json`), the copy is put where a coordinator
 //! keeps its database, and the coordinator is started on the pool's port.
 //!
+//! **Every machine goes where the pool went.** From the same third
+//! heartbeat, a machine first looks for whoever coordinates the pool now
+//! (`pool::reachable`), and when there is one every client in the process
+//! goes there from its next request. No agent is restarted.
+//!
 //! **A candidate nobody chose in a minute makes way.** If another machine it
 //! can dial is standing, it stands aside and votes like any other machine.
 //! If none is, it stands again at the next term, where every machine has a
@@ -528,6 +533,8 @@ pub struct Watch {
     /// The address a candidate answers on.
     host: String,
     launch: Launch,
+    /// Point every client of this process at the pool's new address.
+    follow: fn(&str) -> bool,
 }
 
 impl Watch {
@@ -542,6 +549,7 @@ impl Watch {
             coordinating: false,
             host: "0.0.0.0".into(),
             launch: Box::new(coordinate),
+            follow: crate::client::follow,
         }
     }
 
@@ -566,13 +574,24 @@ impl Watch {
         let Some(port) = takeover::pool_port(&joined) else { return };
         let Ok(me) = Identity::load_or_create(&self.home) else { return };
         let now = crate::status::now();
-        if self.coordinating || takeover::took_over(&self.home) {
-            // The pool is this machine's to coordinate, and this agent does
-            // not follow it without a restart yet: keep it running.
+        let mine = self.coordinating || takeover::took_over(&self.home);
+        if mine {
+            // The pool is this machine's to coordinate: keep it running.
             self.stand = None;
             if let Err(why) = (self.launch)(&self.home, &joined) {
                 warn!("  this machine took its pool over and cannot coordinate it: {why}");
             }
+        }
+        // Whoever coordinates the pool now, this agent goes there from its
+        // next request: the pool itself at another of its addresses, a
+        // machine the others elected, or the coordinator started just above.
+        if let Ok(base) = crate::pool::reachable(&self.home, &joined) {
+            if (self.follow)(&base) {
+                println!("  following the pool to {base}");
+            }
+            return;
+        }
+        if mine {
             return;
         }
         if self.stand.is_none() && !self.sat_out && !self.aside {
@@ -873,6 +892,7 @@ mod tests {
         let told = Arc::clone(&launched);
         let mut watch = Watch::new(home);
         watch.host = host.into();
+        watch.follow = |_| true;
         watch.launch = Box::new(move |_, _| {
             told.store(true, Ordering::Relaxed);
             Ok(())
