@@ -2500,6 +2500,9 @@ fn launch_trainer(
     // `gone` is set once the trainer's stdout closes, which is the first moment
     // we know it is really going.
     let mut watchdog_armed = false;
+    // The corpus this stage holds whole, and where the pool was when it was
+    // last offered: a coordinator the pool moves to may never have had it.
+    let mut held_corpus: Option<(serde_json::Value, u64)> = None;
 
     // Read on this thread, and do nothing slow here. A pipe that is not drained
     // fills, and a full pipe blocks the trainer inside `print`, which would turn
@@ -2508,6 +2511,13 @@ fn launch_trainer(
     for line in BufReader::new(stdout).lines() {
         let line = line.map_err(|e| format!("reading trainer output: {e}"))?;
         println!("{line}");
+        if let Some((corpus, at)) = held_corpus.as_mut() {
+            if *at != client::moves() {
+                *at = client::moves();
+                let (b, n, val) = (base.to_string(), node_id.to_string(), corpus.clone());
+                thread::spawn(move || share_corpus(&b, &n, tier, &val));
+            }
+        }
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
             if v.is_object() {
                 if v["event"] == "adapter" {
@@ -2554,6 +2564,7 @@ fn launch_trainer(
                 if v["event"] == "corpus" && v["path"].is_string() {
                     // Built, or found: storing it is what ends the claim.
                     claimed.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    held_corpus = Some((v.clone(), client::moves()));
                     let (b, n, val) = (base.to_string(), node_id.to_string(), v.clone());
                     thread::spawn(move || share_corpus(&b, &n, tier, &val));
                 }
@@ -2820,21 +2831,39 @@ fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
         error!("  span: the trainer named no file");
         return;
     }
-    let mut why = String::new();
-    for attempt in 0..5 {
-        if attempt > 0 {
-            thread::sleep(Duration::from_secs(5 * attempt));
-        }
+    // Asked again until shortly before the trainer stops waiting: the pool
+    // may be choosing another coordinator (D37), and one started from a copy
+    // has no corpus until a machine holding it shares it there.
+    let deadline = Instant::now() + SPAN_TRY;
+    let moved = client::moves();
+    let (mut why, mut failing) = (String::new(), false);
+    while !shutting_down() {
         let got = client::Client::new(base, node_id, tier, DATA_PORT)
             .and_then(|c| c.fetch_span(name, &span_query(v), &into));
         match got {
-            Ok(Some(_)) => return,
-            Ok(None) => {
+            Ok(Some(_)) => {
+                if failing {
+                    println!("  span {}: the pool sends it again", into.display());
+                }
+                return;
+            }
+            // Not here is an answer from the coordinator this machine knew
+            // all along; from one it has followed since, the corpus may yet come.
+            Ok(None) if client::moves() == moved => {
                 why = "the pool has no span of it to send".to_string();
                 break;
             }
+            Ok(None) => why = "the pool's new coordinator has no span of it yet".to_string(),
             Err(e) => why = e,
         }
+        if !failing {
+            warn!("  span {}: {why}; asking again until the trainer stops waiting", into.display());
+            failing = true;
+        }
+        if Instant::now() + SPAN_RETRY >= deadline {
+            break;
+        }
+        thread::sleep(SPAN_RETRY);
     }
     error!("  span {}: {why}", into.display());
     let _ = std::fs::write(into.with_extension("none"), b"");
@@ -3346,6 +3375,10 @@ const SYNC_WAIT: Duration = Duration::from_secs(480);
 const SYNC_POLL: Duration = Duration::from_millis(500);
 /// How often a stage asks again while the pool does not answer its sync.
 const SYNC_RETRY: Duration = Duration::from_secs(5);
+/// How long a span is asked for, under the trainer's own `SPAN_WAIT_S` (900)
+/// so the trainer hears why rather than timing out on its own.
+const SPAN_TRY: Duration = Duration::from_secs(840);
+const SPAN_RETRY: Duration = Duration::from_secs(10);
 
 const PROGRESS_BATCH: usize = 64;
 const PROGRESS_FLUSH: Duration = Duration::from_secs(2);

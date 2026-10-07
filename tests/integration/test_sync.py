@@ -714,6 +714,35 @@ async def test_a_coordinator_whose_copy_is_behind_catches_up_with_the_stages(cli
     assert (await state()).json()["sync"]["outer_step"] == 5
 
 
+async def test_a_close_without_the_global_weights_here_is_the_groups_mean(client, tmp_path):
+    """D39: a job over `DSCP_REPLICA_MAX_GB` is copied to no standby, so a
+    coordinator that took the pool over has its row and not its weights. The
+    close streamed from the file the row named and failed. Every group trained
+    on from the same weights, so at outer momentum 0 the next close is the
+    plain mean of what they send, as a job's first close is."""
+    from daemon.api import orchestrator
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    for g in groups:
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, 1.0, layers)
+    weights, _ = orchestrator._store.sync_paths(job["job_id"])
+    weights.unlink()
+    last = None
+    for g in groups:
+        for node, layers in by_group[g]:
+            last = await upload(client, job["job_id"], node, 1, 3.0 if g == groups[0] else 5.0, layers)
+    assert last is not None and last.json()["closed"] is True, last.text
+    state = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()["sync"]
+    assert state["outer_step"] == 2 and state["drift"] == 0.0
+    assert orchestrator._store.sync_paths(job["job_id"])[0].is_file()
+    node, layers = by_group[groups[0]][0]
+    got = await client.get(f"/api/v1/jobs/{job['job_id']}/sync/1", params={"node_id": node})
+    assert got.status_code == 200
+
+
 # ──────────────────────── what the run survives ────────────────────────
 
 

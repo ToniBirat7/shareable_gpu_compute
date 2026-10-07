@@ -147,7 +147,7 @@ def a_job(monkeypatch, job_id: str = "j1", state: str = "hibernating"):
     from daemon.api import orchestrator
     from daemon.scheduler.jobs import JobState
 
-    job = SimpleNamespace(job_id=job_id, state=JobState(state))
+    job = SimpleNamespace(job_id=job_id, state=JobState(state), dataset="")
     held = {job_id: job}
     monkeypatch.setattr(orchestrator._jobs, "all", lambda: list(held.values()))
     monkeypatch.setattr(orchestrator._jobs, "get", held.get)
@@ -244,6 +244,33 @@ async def test_a_name_is_never_a_path_out_of_the_jobs_folder(client, tmp_path, m
         assert got.status_code == 404, name
     other = await client.get("/api/v1/replica/files/j2/resume.safetensors", params={"node_id": "lab-pc"})
     assert other.status_code == 404
+
+
+async def test_a_standby_holds_the_uploaded_dataset_a_job_reads(client, tmp_path, monkeypatch):
+    """U2: a job on `file:<id>` reads a dataset that was on the coordinator's
+    disk alone, so a stand-in could resume its weights and lease it nothing."""
+    import json
+
+    from daemon.api import orchestrator
+    from daemon.scheduler.jobs import JobState
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    job = a_job(monkeypatch)
+    data = (tmp_path / "datasets")
+    data.mkdir()
+    (data / "abc.jsonl").write_text('{"text": "a corpus"}\n')
+    (data / "other.jsonl").write_text('{"text": "nobody reads this"}\n')
+    job.dataset = json.dumps({"source": "file:abc.jsonl"})
+    ask = {"node_id": "lab-pc"}
+    listed = (await client.get("/api/v1/replica/files", params=ask)).json()["files"]
+    assert [f["path"] for f in listed] == ["datasets/abc.jsonl"]
+    got = await client.get("/api/v1/replica/datasets/abc.jsonl", params=ask)
+    assert got.status_code == 200 and got.content == b'{"text": "a corpus"}\n'
+    assert got.headers["x-dscp-sha256"] == listed[0]["sha256"]
+    for name in ("other.jsonl", "..%2Fpool.db"):
+        assert (await client.get(f"/api/v1/replica/datasets/{name}", params=ask)).status_code == 404
+    job.state = JobState.DONE
+    assert (await client.get("/api/v1/replica/files", params=ask)).json()["files"] == []
 
 
 def test_a_row_whose_file_is_in_neither_place_is_left_to_say_so(tmp_path):

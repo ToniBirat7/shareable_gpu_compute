@@ -760,7 +760,8 @@ None of it is a condition of the dry run or the pilot.
   - [x] U5 and most of U6, on `master` since 2026-10-07: a claim every machine counts; a person's `takeover`; the machines voting by themselves after 90 s of silence, one ballot a term on disk; the elected one coordinating by itself; candidates making way; every running agent following without a restart; the maker not coordinating a pool that moved on, and taking it back with `coordinator reclaim`. From the binary on loopback, not on two real machines.
   - [x] D39's served files bounded to the last one (2026-10-07), and the coordinator's environment built ahead on a machine that may coordinate (U5b step 6, same day).
   - [x] A job in flight across a takeover, the acceptance test (2026-10-07, `netns_pilot.py --takeover`, every check), and `coordinator reclaim` bringing the stand-in's job files back (same day), and a stand-in standing aside for a later term (same day).
-  - [ ] Left: a large job's weights collected from its groups (D39), U2's dataset and corpus, `dscp follow`, the takeover on two real machines, and the owner's answer on the operator's token at a stand-in.
+  - [x] A large job's next close at a stand-in on the groups' mean (D39, 2026-10-07), a corpus reaching a stand-in from the stages and an uploaded dataset held by every standby (U2, same day).
+  - [ ] Left: `dscp follow`, the takeover on two real machines, and the owner's answer on the operator's token at a stand-in.
 - [ ] **R. Windows and macOS** (O13).
 - [ ] **S. Public**: a container image for lab servers (4.14); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check, the quickstart, the repository made public.
 

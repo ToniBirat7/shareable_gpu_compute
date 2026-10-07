@@ -2909,7 +2909,43 @@ def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
              "sha256": _digest_of(f)}
             for f in found
         )
+    files.extend(
+        {"path": f"datasets/{f.name}", "bytes": f.stat().st_size, "sha256": _digest_of(f)}
+        for f in _uploaded_datasets()
+    )
     return {"files": files, "left_out": left_out}
+
+
+def _uploaded_datasets() -> list[Path]:
+    """The uploaded datasets (`file:<id>`) of every job that is not over,
+    which a stand-in could not lease new windows of without (U2). Each is
+    capped at `MAX_DATASET_BYTES` when it is uploaded."""
+    out: dict[str, Path] = {}
+    directory = _dataset_dir()
+    for job in _jobs.all():
+        if job.state in TERMINAL or not job.dataset:
+            continue
+        with contextlib.suppress(ValueError, AttributeError):
+            source = str(json.loads(job.dataset).get("source", ""))
+            if source.startswith("file:"):
+                # Found by listing the folder and never by joining the name to it.
+                name = source.removeprefix("file:")
+                match = [f for f in directory.glob("*.jsonl") if f.name == name and f.is_file()]
+                if match:
+                    out[name] = match[0]
+    return [out[n] for n in sorted(out)]
+
+
+@router.get("/replica/datasets/{dataset_id}")
+def replica_dataset(dataset_id: str, request: Request, node_id: str = "") -> Response:
+    """One of the uploaded datasets `/replica/files` lists, with its digest."""
+    auth.verify_worker(request, node_id)
+    _standby(request)
+    match = [f for f in _uploaded_datasets() if f.name == dataset_id]
+    if not match:
+        raise HTTPException(status_code=404, detail=f"no dataset {dataset_id} of an unfinished job")
+    return FileResponse(match[0], media_type="application/x-ndjson",
+                        headers={"x-dscp-sha256": _digest_of(match[0])})
 
 
 @router.get("/replica/files/{job_id}/{name}")

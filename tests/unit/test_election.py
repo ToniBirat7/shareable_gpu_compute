@@ -299,7 +299,8 @@ def test_the_pool_is_handed_back_only_to_its_key_and_only_it_can_read_it(monkeyp
     with pytest.raises(PoolError, match="not signed by the pool's key"):
         election.hand_over(regent, swapped, b"x", at=AT)
     # An answer some other machine sealed, or one that was changed, is refused.
-    forged = {**answer, "signature": answer["signature"][:-2] + "00"}
+    last = "00" if answer["signature"][-2:] != "00" else "11"
+    forged = {**answer, "signature": answer["signature"][:-2] + last}
     with pytest.raises(PoolError, match="not from the machine coordinating"):
         election.taken_back(POOL.pool_id, counted, mine, asked, forged)
     flipped = {**answer, "state": ("00" if answer["state"][:2] != "00" else "11") + answer["state"][2:]}

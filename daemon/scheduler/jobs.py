@@ -3461,7 +3461,8 @@ class JobQueue:
             return "outer momentum needs one keeper of its buffer"
         if outer_step != self.sync_step(job):
             return "not the open outer step"
-        if self.store.sync_paths(job.job_id) is None:
+        held = self.store.sync_paths(job.job_id)
+        if held is None or not held[0].is_file():
             return "the first outer step seeds the global weights"
         if any(job.group_missed_syncs.values()) or job.excused_groups:
             return "a late group is folded in against weights only the orchestrator holds"
@@ -4387,6 +4388,25 @@ class _NotOnDisk(Exception):
         self.nodes = nodes
 
 
+def _global_here(queue: JobQueue, job: Job) -> tuple[Path, Path] | None:
+    """The global weights to close the next outer step against, or None to
+    close it on the plain mean of the groups, as a job's first close does.
+
+    None too when the row names weights that are not on this disk: a
+    coordinator that took the pool over from a copy holds no job over
+    `DSCP_REPLICA_MAX_GB` (D39). Every group trained on from the weights it was
+    last served, the same ones, so at the default outer momentum of 0 the
+    mean of their uploads is what an update against those weights would
+    give. What is lost is a momentum other than 0, and a late group's merge.
+    """
+    paths = queue.store.sync_paths(job.job_id) if queue.store is not None else None
+    if paths is not None and not paths[0].is_file():
+        audit().info("outer step closed without the global weights", job_id=job.job_id,
+                     missing=str(paths[0]), outer_momentum=job.outer_momentum)
+        return None
+    return paths
+
+
 def accept_sync(
     queue: JobQueue, job: Job, node_id: str, blob: bytes, outer_step: int,
     at: float | None = None, path: str = "", size: int = -1,
@@ -4555,7 +4575,9 @@ def _average_outer_step(
     have = queue.sync_arrivals(job, outer_step)
     complete = {g: [have[n] for n in nodes] for g, nodes in ready.items()}
     prior = queue.sync_state(job)
-    if prior is None:
+    # No weights where the row says (`_global_here`): the plain mean, as at a
+    # job's first close.
+    if prior is None or not prior["weights"]:
         weights, momentum, drift = diloco.seed(complete), b"", 0.0
     else:
         update, momentum = diloco.apply(
@@ -4620,7 +4642,7 @@ def _stream_outer_step(
         for g, nodes in queue.groups(job).items()
         if g in ready
     }
-    prior_paths = queue.store.sync_paths(job.job_id)
+    prior_paths = _global_here(queue, job)
     merged: dict[int, tuple[diloco.Late, float]] = {}
     refused: dict[int, str] = {}
     try:

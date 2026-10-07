@@ -335,7 +335,11 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 Not built yet, and so true today: a person on a second machine has no command to follow a stand-in nobody elected.
 **The operator's token is not good at a stand-in.** A stand-in makes its own secrets on first start and nothing carries the pool's across, so while it coordinates, submitting and cancelling take the token in its `coordinator/secrets.json`, which only a person at that machine reads (`dscp coordinator secrets` there).
 
-What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.
+**A large job's weights at a stand-in** (D39, 2026-10-07). A job over `DSCP_REPLICA_MAX_GB` is copied to no standby, so a stand-in has its row and not its global weights. Its next close is the plain mean of what the groups send, as a job's first close is (`outer step closed without the global weights` in the audit trail). Every group trained on from the same weights it was last served, so at the default outer momentum of 0 that is what an update against those weights would give, and nothing is collected from the groups. What is lost is a momentum other than 0, and a late group's merge for that step.
+
+**A corpus at a stand-in** (U2, 2026-10-07). A stage that holds a job's corpus whole offers it again each time its supervisor follows the pool somewhere else, so a stand-in started from a copy gets it from the machines. A stage holding only the windows it is leased asks for them until shortly before its trainer stops waiting (840 s of the trainer's 900), while the pool may be choosing another coordinator and while the new one has no corpus yet.
+
+**An uploaded dataset at a stand-in** (U2, 2026-10-07). `/replica/files` lists the uploaded dataset (`file:<id>`) of every job that is not over as `datasets/<id>`, served at `GET /api/v1/replica/datasets/{dataset_id}` (a device's token, sealed port only, like the job files). A standby keeps it in `data/replica/datasets/`, and a takeover puts it where a coordinator keeps them, so a stand-in can build the corpus again if no stage holds it.
 
 ## One version per pool (Sprint P)
 

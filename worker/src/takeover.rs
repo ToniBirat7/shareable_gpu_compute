@@ -113,8 +113,10 @@ fn install(home: &Path, claim: &Claim) -> Result<(), String> {
     let text = serde_json::to_vec_pretty(claim).map_err(|e| e.to_string())?;
     std::fs::write(own.join("claim.json"), text).map_err(|e| said(&own.join("claim.json"), e))?;
     std::fs::copy(from.join("roster.json"), own.join("roster.json")).map_err(|e| said(&own.join("roster.json"), e))?;
-    if from.join("shards").is_dir() {
-        copy_tree(&from.join("shards"), &data.join("shards")).map_err(|e| said(&data.join("shards"), e))?;
+    for files in ["shards", "datasets"] {
+        if from.join(files).is_dir() {
+            copy_tree(&from.join(files), &data.join(files)).map_err(|e| said(&data.join(files), e))?;
+        }
     }
     let db = data.join("orchestrator.db");
     let staged = data.join("orchestrator.db.part");
@@ -204,6 +206,8 @@ pub(crate) mod tests {
         std::fs::create_dir_all(dir.join("shards/job-1")).unwrap();
         std::fs::write(dir.join("orchestrator.db"), b"the copy").unwrap();
         std::fs::write(dir.join("shards/job-1/adapter.safetensors"), b"weights").unwrap();
+        std::fs::create_dir_all(dir.join("datasets")).unwrap();
+        std::fs::write(dir.join("datasets/abc.jsonl"), b"{\"text\": \"a corpus\"}").unwrap();
         std::fs::write(dir.join("replica.json"), r#"{"term": 3, "seq": 9}"#).unwrap();
         let rows: Vec<serde_json::Value> = claim["roster"]["ids"]
             .as_array()
@@ -252,6 +256,7 @@ pub(crate) mod tests {
         // and the copy this machine kept is still its copy.
         assert_eq!(std::fs::read(home.join("data/orchestrator.db")).unwrap(), b"the copy");
         assert_eq!(std::fs::read(home.join("data/shards/job-1/adapter.safetensors")).unwrap(), b"weights");
+        assert_eq!(std::fs::read(home.join("data/datasets/abc.jsonl")).unwrap(), b"{\"text\": \"a corpus\"}");
         assert!(replica(&home).join("orchestrator.db").is_file());
         assert!(took_over(&home));
         // What it shows is what any machine of the pool can count.

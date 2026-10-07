@@ -1958,8 +1958,9 @@ impl Client {
     /// listed, which are a finished job's. Returns how many it fetched and how
     /// many it now holds.
     ///
-    /// A path is `shards/<job>/<name>` and nothing else is written: what the
-    /// pool says is a name, and is never joined to a folder as a path.
+    /// A path is `shards/<job>/<name>` or `datasets/<name>` and nothing else is
+    /// written: what the pool says is a name, and is never joined to a folder
+    /// as a path.
     pub fn keep_replica_files(&self, dir: &std::path::Path) -> Result<(usize, usize), String> {
         #[derive(Deserialize)]
         struct Listed {
@@ -1994,13 +1995,18 @@ impl Client {
         let mut fetched = 0;
         for f in &listed.files {
             let parts: Vec<&str> = f.path.split('/').collect();
-            if parts.len() != 3 || parts[0] != "shards" || !plain(parts[1]) || !plain(parts[2]) {
-                return Err(format!("the pool named a file that is not one of a job's: {:?}", f.path));
-            }
-            let local = dir.join("shards").join(parts[1]).join(parts[2]);
+            // A job's own file, or an uploaded dataset a job reads (U2).
+            let (local, route) = match parts.as_slice() {
+                ["shards", job, name] if plain(job) && plain(name) => {
+                    (dir.join("shards").join(job).join(name), format!("/replica/files/{job}/{name}"))
+                }
+                ["datasets", name] if plain(name) => {
+                    (dir.join("datasets").join(name), format!("/replica/datasets/{name}"))
+                }
+                _ => return Err(format!("the pool named a file that is not one of a job's: {:?}", f.path)),
+            };
             let have = std::fs::metadata(&local).map(|m| m.len()).ok();
             if held.get(&f.path) != Some(&f.sha256) || have != Some(f.bytes) {
-                let route = format!("/replica/files/{}/{}", parts[1], parts[2]);
                 let ask = Ask { what: "replica file", route: &route, query: &[] };
                 self.fetch_resumed(&ask, &local, &|_| {})?;
                 fetched += 1;
@@ -2019,6 +2025,12 @@ impl Client {
                 }
             }
             let _ = std::fs::remove_dir(job.path());
+        }
+        for file in std::fs::read_dir(dir.join("datasets")).into_iter().flatten().flatten() {
+            let rel = format!("datasets/{}", file.file_name().to_string_lossy());
+            if !now.contains_key(&rel) && !rel.ends_with(".part") {
+                let _ = std::fs::remove_file(file.path());
+            }
         }
         let said = serde_json::json!({"files": now, "left_out": listed.left_out});
         let temp = note.with_extension("json.part");
@@ -2622,12 +2634,16 @@ mod corpus_tests {
         let weights: Vec<u8> = (0..50_000u32).map(|i| (i % 233) as u8).collect();
         let digest = hex::encode(Sha256::digest(&weights));
         let json = |body: String| reply("200 OK", "content-type: application/json\r\n", body.as_bytes());
+        let text = b"{\"text\": \"an uploaded dataset\"}\n".to_vec();
+        let said = hex::encode(Sha256::digest(&text));
         let listing = format!(
-            r#"{{"files":[{{"path":"shards/j1/global-weights.safetensors","bytes":50000,"sha256":"{digest}"}}],"left_out":[]}}"#
+            r#"{{"files":[{{"path":"shards/j1/global-weights.safetensors","bytes":50000,"sha256":"{digest}"}},{{"path":"datasets/abc.jsonl","bytes":{},"sha256":"{said}"}}],"left_out":[]}}"#,
+            text.len()
         );
         let (c, served) = orchestrator(vec![
             json(listing.clone()),
             reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &weights),
+            reply("200 OK", &format!("x-dscp-sha256: {said}\r\n"), &text),
             // Listed again unchanged: nothing is asked for.
             json(listing),
             // The job ended.
@@ -2638,15 +2654,18 @@ mod corpus_tests {
         let dir = scratch("replica-files");
         let _ = std::fs::remove_dir_all(&dir);
         let local = dir.join("shards/j1/global-weights.safetensors");
-        assert_eq!(c.keep_replica_files(&dir), Ok((1, 1)));
+        let dataset = dir.join("datasets/abc.jsonl");
+        assert_eq!(c.keep_replica_files(&dir), Ok((2, 2)));
         assert_eq!(std::fs::read(&local).unwrap(), weights);
-        assert_eq!(c.keep_replica_files(&dir), Ok((0, 1)));
+        assert_eq!(std::fs::read(&dataset).unwrap(), text);
+        assert_eq!(c.keep_replica_files(&dir), Ok((0, 2)));
         assert_eq!(c.keep_replica_files(&dir), Ok((0, 0)));
-        assert!(!local.exists() && !dir.join("shards/j1").exists());
+        assert!(!local.exists() && !dir.join("shards/j1").exists() && !dataset.exists());
         assert!(c.keep_replica_files(&dir).unwrap_err().contains("not one of a job's"));
         let seen = served.join().unwrap();
         assert_eq!(seen[1].0, "GET /api/v1/replica/files/j1/global-weights.safetensors?node_id=lab0 HTTP/1.1");
-        assert_eq!(seen.len(), 5);
+        assert_eq!(seen[2].0, "GET /api/v1/replica/datasets/abc.jsonl?node_id=lab0 HTTP/1.1");
+        assert_eq!(seen.len(), 6);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
