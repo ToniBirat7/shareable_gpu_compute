@@ -28,7 +28,6 @@ import argparse
 import asyncio
 import contextlib
 import os
-import signal
 import socket
 import tempfile
 from collections.abc import AsyncIterator, Iterator
@@ -95,6 +94,84 @@ MOVED_ON = 3
 ASK_EVERY_S = 60.0
 
 _moved: tuple[election.Tally, str] | None = None
+# What is serving, so that it can be told to stop. Not by a signal: uvicorn
+# raises a signal it caught again once it has stopped, and the process would
+# end before it said why or set its claim aside.
+_serving: list[uvicorn.Server] = []
+
+
+def _stop_serving() -> None:
+    for server in _serving:
+        server.should_exit = True
+
+
+def reclaim(pool: Pool, db_path: str) -> int:
+    """Take the pool back from the machine that coordinated it in this one's
+    place (D37). Returns the term this machine coordinates at from here.
+
+    Its state is fetched first, sealed to this machine: whatever happened
+    while this one was away happened there. This machine's own database is
+    kept beside it, not overwritten.
+    """
+    import json
+    import sqlite3
+    import urllib.request
+
+    found = moved_on(pool, db_path)
+    if found is None:
+        raise SystemExit("nobody coordinates this pool in this machine's place: there is "
+                         "nothing to take back. Start it as usual: dscp coordinator")
+    counted, base = found
+    asked, mine = election.ask_back(pool)
+    req = urllib.request.Request(f"{base}/api/v1/pool/handover", data=json.dumps(asked).encode(),
+                                 headers={"content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
+            answer = json.loads(resp.read())
+    except OSError as exc:
+        raise SystemExit(f"the machine at {base} did not hand the pool back: {exc}") from exc
+    try:
+        state = election.taken_back(pool.pool_id, counted, mine, asked, answer)
+    except PoolError as exc:
+        raise SystemExit(str(exc)) from exc
+    db = Path(db_path)
+    part = db.with_suffix(".reclaimed")
+    part.write_bytes(state)
+    with contextlib.closing(sqlite3.connect(part)) as check:
+        if check.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise SystemExit("the pool's state arrived damaged; this machine's own is untouched")
+    for suffix in ("", "-wal", "-shm"):
+        old = Path(f"{db}{suffix}")
+        if old.exists():
+            old.rename(f"{db}{suffix}.before-reclaim")
+    part.rename(db)
+    store = Store(db)
+    try:
+        store.raise_term(counted.term + 1)
+    finally:
+        store.close()
+    audit().info("pool taken back", term=counted.term + 1, from_term=counted.term, at=base)
+    return counted.term + 1
+
+
+def hand_back_done(db_path: str | None, claim_path: str | None) -> None:
+    """After the pool is handed back: this machine is a machine of the pool
+    again. Its claim and its database are set aside, so its agent neither
+    starts a coordinator on them again nor takes the pool over with them."""
+    home = os.environ.get("DSCP_HOME")
+    for path in filter(None, (claim_path, db_path,
+                              db_path and f"{db_path}-wal", db_path and f"{db_path}-shm",
+                              home and f"{home}/data/replica/elected.json")):
+        with contextlib.suppress(OSError):
+            Path(path).rename(f"{path}.handed")
+
+
+async def _handed() -> None:
+    """Stop serving once the pool is handed back, a moment after the answer."""
+    while not orch.handed_back:
+        await asyncio.sleep(0.5)
+    await asyncio.sleep(1.0)
+    _stop_serving()
 
 
 def moved_on(pool: Pool, db_path: str | None) -> tuple[election.Tally, str] | None:
@@ -140,7 +217,7 @@ async def _watch(pool: Pool, db_path: str | None) -> None:
             _moved = found
             audit().info("pool moved on", term=found[0].term, at=found[1],
                               votes=found[0].votes, of=found[0].of)
-            signal.raise_signal(signal.SIGTERM)
+            _stop_serving()
             return
 
 
@@ -161,6 +238,8 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
         asks = None
         if pool is not None and pool.claim is None and pool.port:
             asks = asyncio.create_task(_watch(pool, db_path))
+        elif pool is not None and pool.claim is not None:
+            asks = asyncio.create_task(_handed())
         try:
             yield
         finally:
@@ -226,7 +305,22 @@ class _Second(uvicorn.Server):
         yield
 
 
-def _listener(host: str, port: int) -> socket.socket:
+def _listener(host: str, port: int, wait_s: float = 0.0) -> socket.socket:
+    """`_bind`, tried again for up to `wait_s` while the port is still held:
+    a stand-in that has just handed the pool back takes a moment to let go."""
+    import time
+
+    until = time.monotonic() + wait_s
+    while True:
+        try:
+            return _bind(host, port)
+        except OSError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.5)
+
+
+def _bind(host: str, port: int) -> socket.socket:
     """Every address, both families, on one socket, when asked for every address.
 
     uvicorn binds `::` through asyncio, which sets IPV6_V6ONLY and so refuses
@@ -272,6 +366,7 @@ def sealed(app: FastAPI, pool: Pool, host: str, port: int) -> tuple[uvicorn.Serv
 
 async def _serve(first: uvicorn.Server, sock: socket.socket,
                  second: tuple[uvicorn.Server, socket.socket] | None) -> None:
+    _serving[:] = [first, *([second[0]] if second else [])]
     other = asyncio.create_task(second[0].serve(sockets=[second[1]])) if second else None
     try:
         await first.serve(sockets=[sock])
@@ -302,6 +397,8 @@ def main() -> int:
                    help="with --successor: this machine's own key, which it answers on")
     p.add_argument("--held-roster", default=None,
                    help="with --successor: the roster this machine kept, with the pool's words")
+    p.add_argument("--reclaim", action="store_true",
+                   help="take the pool back from the machine coordinating it in this one's place")
     p.add_argument("--tls-port", type=int, default=0,
                    help="also answer here over TLS on the pool's own key; 0 for not")
     p.add_argument("--pool-name", default=os.environ.get("DSCP_POOL_NAME") or socket.gethostname(),
@@ -319,6 +416,10 @@ def main() -> int:
     print(f"  pool: {pool.name} ({pool.pool_id})", flush=True)
     if pool.claim is not None:
         print(f"  in place of the machine that made it, at term {pool.claim['term']}", flush=True)
+    if args.reclaim:
+        if pool.claim is not None:
+            raise SystemExit("only the machine that made the pool can take it back")
+        print(f"  taken back, at term {reclaim(pool, args.db)}", flush=True)
     found = moved_on(pool, args.db)
     if found:
         print(said(found), flush=True)
@@ -326,7 +427,7 @@ def main() -> int:
     app = create_app(args.db, args.web, pool)
     if any(getattr(r, "name", "") == "web" for r in app.routes):
         print(f"  web page: http://{args.host}:{args.port}/", flush=True)
-    sock = _listener(args.host, args.port)
+    sock = _listener(args.host, args.port, wait_s=60.0 if args.reclaim else 0.0)
     if args.host in ("::", "0.0.0.0", "") and sock.family == socket.AF_INET6:
         print("  listening on every address, IPv4 and IPv6", flush=True)
     second = sealed(app, pool, args.host, args.tls_port) if args.tls_port else None
@@ -334,6 +435,11 @@ def main() -> int:
         print(f"  sealed: port {args.tls_port}, TLS on this pool's key", flush=True)
     first = uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_keep_alive=KEEPALIVE_S))
     asyncio.run(_serve(first, sock, second))
+    if orch.handed_back:
+        hand_back_done(args.db, args.successor)
+        print(f"  handed the pool back to the machine that made it, at term {orch.handed_back['term']}",
+              flush=True)
+        return MOVED_ON
     if _moved:
         print(said(_moved), flush=True)
         return MOVED_ON

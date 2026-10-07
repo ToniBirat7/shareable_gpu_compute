@@ -757,7 +757,8 @@ None of it is a condition of the dry run or the pilot.
   - [x] U2, on `master` since 2026-10-05 for a job's own files: listed by digest, mirrored by every agent under a cap of 2 GB a job, and found by a store opened on a copy. Not the dataset or the corpus, and not a job over the cap.
   - [x] U3, on `master` since 2026-10-05: the roster in every copy, one ranking rule in Python and Rust held to shared cases, and `dscp status` saying where a machine stands.
   - [x] U4's statement, on `master` since 2026-10-05: the pool signs, for each machine that could coordinate, that it may, for seven days; verified in the worker. Nothing asks for one yet.
-  - [ ] U5 and U6: the election, following.
+  - [x] U5 and most of U6, on `master` since 2026-10-07: a claim every machine counts; a person's `takeover`; the machines voting by themselves after 90 s of silence, one ballot a term on disk; the elected one coordinating by itself; candidates making way; every running agent following without a restart; the maker not coordinating a pool that moved on, and taking it back with `coordinator reclaim`. From the binary on loopback, not on two real machines.
+  - [ ] Left: a job in flight across a takeover (the acceptance test), D39's served files bounded and a large job's weights collected, the coordinator's environment built ahead on standbys, a stand-in asking for later terms, U2's dataset and corpus, `dscp follow`.
 - [ ] **R. Windows and macOS** (O13).
 - [ ] **S. Public**: a container image for lab servers (4.14); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check, the quickstart, the repository made public.
 

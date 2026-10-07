@@ -40,6 +40,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("POST", f"{V1}/devices/resume"): JOINING,
     ("POST", f"{V1}/invites/claim"): JOINING,
     ("POST", f"{V1}/pool/prove"): JOINING,
+    ("POST", f"{V1}/pool/handover"): JOINING,
     ("POST", f"{V1}/pair/claim"): JOINING,
     ("POST", f"{V1}/workers/heartbeat"): DEVICE,
     ("POST", f"{V1}/workers/link"): DEVICE,

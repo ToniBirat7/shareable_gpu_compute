@@ -208,6 +208,100 @@ def moved_on(pool_id: str, roster: list[dict[str, Any]], port: int, term: int,
     return best
 
 
+HANDOVER_PREFIX = "DSCP-HANDOVER-V1"
+HANDOVER_SKEW_S = 120
+
+
+def handover_message(pool_id: str, at: int, ephemeral: str) -> bytes:
+    """What the pool's key signs to ask a stand-in for the pool back."""
+    return f"{HANDOVER_PREFIX}:{pool_id}:{at}:{ephemeral}".encode()
+
+
+def handed_message(pool_id: str, term: int, ephemeral: str, theirs: str) -> bytes:
+    """What the stand-in signs over its half of the key exchange."""
+    return f"{HANDOVER_PREFIX}:{pool_id}:{term}:{theirs}:{ephemeral}".encode()
+
+
+def ask_back(pool: Pool, at: float | None = None) -> tuple[dict[str, Any], Any]:
+    """The request the machine that made the pool sends a stand-in, and the
+    private half of its key exchange, kept to open the answer."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    mine = X25519PrivateKey.generate()
+    ephemeral = mine.public_key().public_bytes_raw().hex()
+    when = int(at if at is not None else time.time())
+    signature = pool.sign(handover_message(pool.pool_id, when, ephemeral))
+    return {"at": when, "ephemeral": ephemeral, "signature": signature.hex()}, mine
+
+
+def _sealer(mine: Any, theirs_hex: str, pool_id: str) -> Any:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    shared = mine.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(theirs_hex)))
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+               info=f"{HANDOVER_PREFIX}:{pool_id}".encode()).derive(shared)
+    return AESGCM(key)
+
+
+def hand_over(regent: Regent, asked: dict[str, Any], state: bytes,
+              at: float | None = None) -> dict[str, Any]:
+    """The stand-in's answer: its state, sealed to the one machine that holds
+    the pool's key, under a key exchange the stand-in signs with its own.
+
+    Refused unless the pool's key signed the request in the last two
+    minutes. Nobody else can ask, and nobody who reads the network can read
+    the answer or put another database in its place.
+    """
+    import os
+
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    try:
+        when, ephemeral = int(asked["at"]), str(asked["ephemeral"])
+        signature = bytes.fromhex(str(asked["signature"]))
+        bytes.fromhex(ephemeral)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PoolError(f"that is not a request for the pool: {exc}") from exc
+    now = at if at is not None else time.time()
+    if abs(now - when) > HANDOVER_SKEW_S:
+        raise PoolError("that request for the pool is not from the last two minutes")
+    pool_key = bytes.fromhex(str((regent.claim or {})["statement"]["pool_key"]))
+    if not identity.verify(pool_key, signature, handover_message(regent.pool_id, when, ephemeral)):
+        raise PoolError("that request is not signed by the pool's key")
+    mine = X25519PrivateKey.generate()
+    theirs = mine.public_key().public_bytes_raw().hex()
+    nonce = os.urandom(12)
+    sealed = _sealer(mine, ephemeral, regent.pool_id).encrypt(nonce, state, None)
+    return {
+        "term": regent.term,
+        "ephemeral": theirs,
+        "signature": regent.sign(handed_message(regent.pool_id, regent.term, ephemeral, theirs)).hex(),
+        "nonce": nonce.hex(),
+        "state": sealed.hex(),
+    }
+
+
+def taken_back(pool_id: str, counted: Tally, mine: Any, asked: dict[str, Any],
+               answer: dict[str, Any]) -> bytes:
+    """The stand-in's state, opened by the machine that asked for it, after
+    checking that the machine the claim names is the one that sealed it."""
+    from cryptography.exceptions import InvalidTag
+
+    try:
+        theirs, term = str(answer["ephemeral"]), int(answer["term"])
+        said = handed_message(pool_id, term, str(asked["ephemeral"]), theirs)
+        if term != counted.term or not identity.verify(
+                bytes.fromhex(counted.device_key), bytes.fromhex(str(answer["signature"])), said):
+            raise PoolError("the answer is not from the machine coordinating the pool")
+        return bytes(_sealer(mine, theirs, pool_id).decrypt(
+            bytes.fromhex(str(answer["nonce"])), bytes.fromhex(str(answer["state"])), None))
+    except (KeyError, TypeError, ValueError, InvalidTag) as exc:
+        raise PoolError(f"the pool's state did not arrive whole: {exc}") from exc
+
+
 class Regent(Pool):
     """A machine coordinating a pool it did not make (D37).
 

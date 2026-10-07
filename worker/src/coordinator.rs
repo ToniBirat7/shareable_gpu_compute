@@ -501,6 +501,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("takeover") => return crate::takeover::run(&home, &args[1..]),
         _ => {}
     }
+    // The machine that made the pool, taking it back from a stand-in (D37):
+    // the coordinator does it before it serves.
+    let reclaiming: Vec<String>;
+    let args = match args.first().map(String::as_str) {
+        Some("reclaim") => {
+            reclaiming = [&args[1..], &["--reclaim".to_string()]].concat();
+            &reclaiming[..]
+        }
+        _ => args,
+    };
     // A machine in the pool's place answers where the pool was known to: the
     // port every other machine has for it.
     let stood_in: Vec<String>;

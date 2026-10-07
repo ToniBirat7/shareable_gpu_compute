@@ -282,5 +282,34 @@ def test_what_is_not_a_majoritys_claim_moves_nothing(monkeypatch):
     assert seen == ["http://[fe80::1]:47615"]
 
 
+def test_the_pool_is_handed_back_only_to_its_key_and_only_it_can_read_it(monkeypatch):
+    regent = a_regent([0, 1, 2], [0, 1, 2, 3, 4], monkeypatch)
+    counted = election.tally(POOL.pool_id, regent.claim, AT)
+    asked, mine = election.ask_back(POOL, at=AT)
+    answer = election.hand_over(regent, asked, b"the pool's state", at=AT + 30)
+    assert answer["term"] == 4 and b"the pool's state" not in bytes.fromhex(answer["state"])
+    assert election.taken_back(POOL.pool_id, counted, mine, asked, answer) == b"the pool's state"
+    # Asked by any other key, or too long ago, or changed on the way.
+    other, _ = election.ask_back(Pool(bytes(range(1, 33))), at=AT)
+    with pytest.raises(PoolError, match="not signed by the pool's key"):
+        election.hand_over(regent, other, b"x", at=AT)
+    with pytest.raises(PoolError, match="last two minutes"):
+        election.hand_over(regent, asked, b"x", at=AT + 600)
+    swapped = {**asked, "ephemeral": other["ephemeral"]}
+    with pytest.raises(PoolError, match="not signed by the pool's key"):
+        election.hand_over(regent, swapped, b"x", at=AT)
+    # An answer some other machine sealed, or one that was changed, is refused.
+    forged = {**answer, "signature": answer["signature"][:-2] + "00"}
+    with pytest.raises(PoolError, match="not from the machine coordinating"):
+        election.taken_back(POOL.pool_id, counted, mine, asked, forged)
+    flipped = {**answer, "state": ("00" if answer["state"][:2] != "00" else "11") + answer["state"][2:]}
+    with pytest.raises(PoolError, match="did not arrive whole"):
+        election.taken_back(POOL.pool_id, counted, mine, asked, flipped)
+    # And whoever reads the request cannot open the answer.
+    _, eavesdropper = election.ask_back(POOL, at=AT)
+    with pytest.raises(PoolError, match="did not arrive whole"):
+        election.taken_back(POOL.pool_id, counted, eavesdropper, asked, answer)
+
+
 if __name__ == "__main__":
     print(json.dumps(made(), indent=1))

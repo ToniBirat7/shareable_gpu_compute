@@ -301,7 +301,22 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 
 - **The machine that made the pool does not coordinate a pool that has moved on** (2026-10-07). Before it serves, and every minute while it does, its coordinator asks every machine in the last copy of its roster for a claim (`election.moved_on`). One that more than half the roster signed, at a term after its own, shown by the machine it names, ends it: it says who coordinates, since which term and by how many, and exits with status 3, which the unit does not start again (`RestartPreventExitStatus=3`). The check while serving is for a coordinator cut off with a minority while the rest chose another. A person's takeover, with less than a majority, does not stop it.
 
-Not built yet, and so true today: **the pool cannot be moved back to the machine that made it**, so after a vote it stays with a stand-in that invites nobody until that is built; a machine in the pool's place does not ask whether a later one was chosen; a trainer that is running when the pool moves was started with the old coordinator's address in its own process, and whether a job in flight crosses a takeover has not been run; a person on a second machine has no command to follow a stand-in nobody elected; and a coordinator that returns to find the pool moved on does not stand down by itself.
+**Taking the pool back** (2026-10-07), on the word of a person at the machine that made it:
+
+    dscp coordinator reclaim [coordinator args]
+    POST /api/v1/pool/handover     {"at", "ephemeral": X25519 public key, "signature"}
+    signed: DSCP-HANDOVER-V1:<pool id>:<at>:<ephemeral>                           Ed25519, the pool's key
+    200  {"term", "ephemeral", "signature", "nonce", "state": the database, AES-256-GCM}
+    signed: DSCP-HANDOVER-V1:<pool id>:<term>:<stand-in's ephemeral>:<maker's>    Ed25519, the stand-in's device key
+
+- Answered only by a machine in the pool's place (409 from the maker), only to a request the pool's key signed within two minutes (403 otherwise), and rate limited as `/pool/prove` is.
+- The key is HKDF-SHA256 over the X25519 secret, so nobody on the network reads the state, and the maker checks the stand-in signed its half, so nobody puts another database in its place.
+- After answering, the stand-in stops (exit status 3) and renames its `claim.json`, its database and its `elected.json` to `*.handed`, so its agent neither restarts it nor takes the pool over with them.
+- The maker checks the database, keeps its own as `orchestrator.db.before-reclaim`, raises the term to the stand-in's plus one, and serves on the pool's key. Every machine follows it there as it follows any later term.
+- Not automatic, on purpose: a machine that comes and goes would move the pool each time, and each move voids every token.
+- Not fetched with it: the files the stand-in's rows name, such as a resume point written during the outage.
+
+Not built yet, and so true today: a machine in the pool's place does not ask whether a later one was chosen; and whether a job in flight crosses a takeover has not been run (the trainer holds no coordinator address: it talks only to its supervisor, whose clients follow); a person on a second machine has no command to follow a stand-in nobody elected; and a coordinator that returns to find the pool moved on does not stand down by itself.
 The machine that takes over builds the coordinator's Python environment at that moment if it has none, which needs the network the outage may have taken.
 
 What a standby does not hold yet: the uploaded dataset and the built corpus of a job, which are also on the coordinator's disk only, so a successor could resume a job's weights and could not lease it new windows.

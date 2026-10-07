@@ -5,6 +5,14 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The pool taken back, and a stop that never said why (Sprint U, 2026-10-07)
+
+`tests/integration/test_coordinator.sh`, 63 checks: with a stand-in coordinating at term 2, `dscp coordinator reclaim` on the machine that made the pool fetches the stand-in's database sealed to the pool's key, the stand-in stops and sets its claim aside, and the maker serves on the pool's key at term 3.
+
+- **The first run left the stand-in coordinating.** It was told to stop by `signal.raise_signal(SIGTERM)`, and uvicorn 0.54 raises a signal it caught again once it has stopped serving, so the process ended before it set its claim aside; its agent saw a claim and started it again at term 2. The same call was in the maker's every-minute check from earlier the same day, where it would have ended the process without saying why; no test reached it. Both now set `should_exit` on the servers.
+- **And the maker bound the port before the stand-in let go of it.** A reclaiming maker now waits up to a minute for it.
+- **Not fetched**: the files the stand-in's rows name. A resume point written during the outage is in the database the maker takes and not on its disk.
+
 ## The machine that made the pool comes back to one that moved on (Sprint U, 2026-10-07)
 
 `tests/integration/test_coordinator.sh`, 62 checks: with the elected stand-in coordinating at term 2, the original coordinator is started again. It asks the pool's machines, says "coordinated at ... since term 2, chosen by 1 of 1 of its machines", and exits with status 3 without serving.

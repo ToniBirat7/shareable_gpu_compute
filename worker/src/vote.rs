@@ -574,7 +574,10 @@ impl Watch {
         let Some(port) = takeover::pool_port(&joined) else { return };
         let Ok(me) = Identity::load_or_create(&self.home) else { return };
         let now = crate::status::now();
-        let mine = self.coordinating || takeover::took_over(&self.home);
+        // Whether this machine is in the pool's place now. Not whether it
+        // was: a stand-in that handed the pool back has set its claim aside.
+        let handed = crate::coordinator::dir(&self.home).join("claim.json.handed").is_file();
+        let mine = takeover::took_over(&self.home) || (self.coordinating && !handed);
         if mine {
             // The pool is this machine's to coordinate: keep it running.
             self.stand = None;

@@ -57,7 +57,7 @@ from daemon.data import prepare as corpora
 from daemon.data import spans
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.data.store import Corpus
-from daemon.models import identity, succession
+from daemon.models import election, identity, succession
 from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError
@@ -120,6 +120,7 @@ _roster_word: dict[str, Any] | None = None
 
 def configure_pool(pool: pools.Pool | None) -> None:
     global _pool, _roster_word
+    handed_back.clear()
     _pool = pool
     # A word about who is in the pool was the last pool's.
     _roster_word = None
@@ -3482,6 +3483,46 @@ def pool_claim() -> dict[str, Any]:
     key and needs nobody's word.
     """
     return {"claim": get_pool().claim}
+
+
+class HandoverBody(BaseModel):
+    at: int
+    ephemeral: str
+    signature: str
+
+
+# Set when this machine has handed the pool back to the one that made it; the
+# coordinator stops serving after the answer is sent (`daemon/coordinator.py`).
+handed_back: dict[str, Any] = {}
+
+
+@router.post("/pool/handover")
+def pool_handover(body: HandoverBody, request: Request) -> dict[str, Any]:
+    """Give the pool back to the machine that made it (D37).
+
+    Only a machine in the pool's place answers, and only a request the pool's
+    own key signed in the last two minutes: that key is the owner, and a
+    machine that has it is the machine that made the pool. The answer is this
+    machine's state, sealed to that machine alone, and after it is sent this
+    machine coordinates nothing: two coordinators of one pool is what the
+    whole of D37 is there to prevent.
+    """
+    if not _prove_limit.allow(_caller(request)):
+        raise HTTPException(status_code=429, detail="too many requests; slow down")
+    pool = get_pool()
+    if not isinstance(pool, election.Regent) or _store is None:
+        raise HTTPException(status_code=409, detail="this machine made the pool; there is nothing to give back")
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            # The request is checked before anything is copied.
+            election.hand_over(pool, body.model_dump(), b"")
+            term, seq, _ = _store.snapshot(Path(tmp) / "state.db")
+            answer = election.hand_over(pool, body.model_dump(), (Path(tmp) / "state.db").read_bytes())
+        except pools.PoolError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+    handed_back.update(term=term, seq=seq, at=time.time())
+    audit().info("pool handed back", term=term, seq=seq)
+    return answer
 
 
 @router.post("/pool/prove")

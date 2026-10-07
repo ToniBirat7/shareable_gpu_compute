@@ -228,6 +228,11 @@ class Pool:
                 return []
         return dialable_addresses(first)
 
+    def sign(self, message: bytes) -> bytes:
+        """This key's signature over `message`. Only for messages whose
+        prefix no other signature of this key shares (`election.py`)."""
+        return self._key.sign(message)
+
     def prove(self, nonce: str) -> bytes:
         _check_nonce(nonce)
         return self._key.sign(proof_message(nonce))

@@ -752,6 +752,31 @@ else
   bad "the returning coordinator did not stand aside" "exit $code
 $(printf '%s' "$out" | tail -8)"
 fi
+# Until a person there takes it back. The stand-in's state comes back sealed
+# to the pool's key, it stops, and the maker coordinates at the next term on
+# the pool's own key. The machine that voted goes where the pool went.
+( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+    -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" "$BIN" coordinator reclaim --host 127.0.0.1 --port "$PORT" ) \
+    >> "$WORK/reclaim.log" 2>&1 &
+MAKER=$!
+back=0
+for _ in $(seq 1 60); do
+  [ "$(api /pool | field '(d["term"], d["claim"] if "claim" in d else None)')" = "(3, None)" ] && { back=1; break; }
+  sleep 2
+done
+claim=$(api /pool/claim | field 'd["claim"]')
+gone=0
+for _ in $(seq 1 20); do kill -0 "$PID" 2>/dev/null || { gone=1; break; }; sleep 0.5; done
+if [ "$back" = 1 ] && [ "$claim" = None ] && [ "$gone" = 1 ] && grep -q "taken back, at term 3" "$WORK/reclaim.log" \
+    && [ -f "$WORK/home2/coordinator/claim.json.handed" ] && printf '%s' "$(devices)" | grep -q "lab-pc"; then
+  ok "\`coordinator reclaim\`: the maker takes its pool back with the stand-in's state, and the stand-in stops"
+else
+  bad "the pool was not taken back" "pool: $(api /pool | field '(d["term"])'), claim: $claim, stand-in gone: $gone
+$(tail -8 "$WORK/reclaim.log")
+$(tail -6 "$WORK/agent2.log")
+$(find "$WORK/home2/coordinator" "$WORK/home2/data" -maxdepth 1 -name '*.handed' -o -maxdepth 1 -name 'claim.json')"
+fi
+PID=$MAKER
 kill -TERM "$AGENT" 2>/dev/null
 for _ in $(seq 1 30); do kill -0 "$AGENT" 2>/dev/null || break; sleep 0.5; done
 AGENT=""

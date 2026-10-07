@@ -39,7 +39,7 @@ and says which to read for which question. Not duplicated here so the two cannot
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
 - Serve a model in OpenAI's shape: a job with `mode=generate`, `serve=true`, `batch` = conversations at once; clients use `/v1` with a `coordinator key add <name>` key (`docs/reference/API.md`).
 - Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py --db data/orchestrator.db`
-- Coordinator from the binary (D36): `dscp-worker coordinator` (port 47615; `invite`, `key`, `refuse`, `admit`, `link`, `secrets`, `backup`, `snapshot`, `takeover` = a standby in the pool's place, D37), `service install --coordinator`;
+- Coordinator from the binary (D36): `dscp-worker coordinator` (port 47615; `invite`, `key`, `refuse`, `admit`, `link`, `secrets`, `backup`, `snapshot`, `takeover` = a standby in the pool's place, `reclaim` = the maker takes it back, D37), `service install --coordinator`;
   a machine joins with `dscp-worker join <link>` (writes `$DSCP_HOME/pool.json`, no secret), then `agent` or `service install`.
   E2E for both `./tests/integration/test_coordinator.sh`. The dashboard's static export it carries: `cd dashboard && DSCP_EXPORT=1 npx next build`.
 - Worker release + installer: `./scripts/ops/release.sh` (static; see `docs/reference/DEPLOYMENT.md`, *Building a release*,
