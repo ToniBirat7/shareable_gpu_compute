@@ -698,6 +698,13 @@ fn followed() -> (u64, String) {
     FOLLOWED.read().map(|f| f.clone()).unwrap_or_default()
 }
 
+/// How many times this process has followed its pool somewhere else. A
+/// coordinator that took the pool over started from a copy, which may not
+/// hold what was sent to the last one.
+pub fn moves() -> u64 {
+    followed().0
+}
+
 /// Go to `base` from now on. The pin is whatever `pin_to` was last told,
 /// which whoever found `base` set first. False when that is where this
 /// process already goes.

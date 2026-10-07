@@ -5,6 +5,19 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A job in flight across a takeover, read before it was run (Sprint U, 2026-10-07)
+
+An outside review of the code paths a takeover crosses, each claim checked here against the code before anything changed.
+Real, and fixed:
+
+- **A stage gave up its outer sync at the first error.** `carry_sync` returned when an upload or a poll failed, and the coordinator going is exactly that; the machines take a couple of minutes to choose another, and the trainer then waited out its own timeout for a file nothing was fetching. It now keeps trying until the step's deadline (480 s), and sends its file again whenever the process has followed the pool somewhere else (`client::moves`), since a stand-in started from a copy that may not hold it.
+- **A row was counted as an arrived upload when its file was not there.** `sync_waiting_for` already read through the files, but the close decision counted rows, so a stand-in whose copy had the row and not the file closed the step and failed with `KeyError` at `_average_outer_step` (reproduced in `test_sync.py` before the fix). A row counts only with its file now, so that stage is waited for and sends it again.
+- **`Store.snapshot` held the store's lock through `VACUUM` and `quick_check` on the copy.** Only the backup needs it; the rest runs on the copy alone.
+- **A maker that found the pool moved on still said taking it back was not built.** It names `dscp coordinator reclaim`.
+
+Real, and planned rather than fixed today: after `reclaim`, `Store._rebase` would point a row at the maker's own file of the same name when the stand-in's is not on the maker, which can be the maker's stale copy from before the outage, so taking the pool back has to fetch the stand-in's files first; a stand-in does not ask whether a later term was chosen; a stage holding only leased spans of a corpus the stand-in does not have stops (U2).
+Checked and not so: that a stand-in serves with authentication off (its secrets come from `coordinator/secrets.json` through the environment, like any start); and that a machine that stood aside never stands again (it does, once nobody it can dial is standing). A term that rises every few minutes in a minority is the vote working: one ballot a term means a split vote settles only at a new term.
+
 ## The pool taken back, and a stop that never said why (Sprint U, 2026-10-07)
 
 `tests/integration/test_coordinator.sh`, 63 checks: with a stand-in coordinating at term 2, `dscp coordinator reclaim` on the machine that made the pool fetches the stand-in's database sealed to the pool's key, the stand-in stops and sets its claim aside, and the maker serves on the pool's key at term 3.

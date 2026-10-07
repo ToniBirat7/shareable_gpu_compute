@@ -843,14 +843,19 @@ class Store:
             out = sqlite3.connect(staging)
             try:
                 self._db.backup(out)
-                out.execute("DELETE FROM pairings")
-                out.commit()
-                # The pages those rows were on, too.
-                out.execute("VACUUM")
-                verdict = out.execute("PRAGMA quick_check").fetchone()[0]
-            finally:
+            except BaseException:
                 out.close()
+                raise
             self._copied_at = self._db.total_changes
+        # The rest is on the copy alone, so every write here goes on meanwhile.
+        try:
+            out.execute("DELETE FROM pairings")
+            out.commit()
+            # The pages those rows were on, too.
+            out.execute("VACUUM")
+            verdict = out.execute("PRAGMA quick_check").fetchone()[0]
+        finally:
+            out.close()
         if verdict != "ok":
             staging.unlink(missing_ok=True)
             raise RuntimeError(f"a copy of {self.path} failed quick_check: {verdict}")

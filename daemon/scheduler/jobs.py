@@ -3615,12 +3615,19 @@ class JobQueue:
 
     @guarded
     def _sync_steps(self, job: Job) -> dict[str, int]:
-        """Which outer step each stage's standing upload is for."""
+        """Which outer step each stage's standing upload is for.
+
+        Only an upload that is here: a coordinator that took the pool over
+        started from a copy whose rows can name a file it did not bring
+        (D37), and that stage has to be waited for, so it sends it again.
+        """
         if self.store is None:
             return {}
+        paths = self.store.adapter_paths(job.job_id, kind="sync")
         return {
             str(r["node_id"]): int(r["step"])
             for r in self.store.adapter_meta(job.job_id, kind="sync")
+            if r["node_id"] not in paths or Path(paths[r["node_id"]]).is_file()
         }
 
     @guarded

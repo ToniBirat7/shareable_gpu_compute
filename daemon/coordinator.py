@@ -200,7 +200,7 @@ def said(found: tuple[election.Tally, str]) -> str:
         f"{counted.votes} of {counted.of} of its machines while this one was away.\n"
         "This machine made the pool and does not coordinate it now: the machines that "
         "followed the other would not come back to an earlier term.\n"
-        "Moving the pool back to this machine is not built yet."
+        "To take it back, a person here runs: dscp coordinator reclaim"
     )
 
 

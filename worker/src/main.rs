@@ -2901,36 +2901,57 @@ fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json:
         return;
     }
 
-    if let Err(e) = c.upload_sync(job_id, outer_step, &mine) {
-        error!("  sync {outer_step} not sent: {e}");
-        return;
-    }
-
     // Poll rather than hold a request open. D9 has workers poll, and a request
     // held open for the length of another group's training interval is a
     // request that any proxy or NAT between here and the orchestrator will drop
     // without telling either end.
+    //
+    // An error is not the end of the step: the coordinator may have gone, and
+    // the machines take a couple of minutes to choose another (U5b), which
+    // every client of this process then follows. So it keeps trying until
+    // the deadline, and sends this stage's file again wherever the pool went,
+    // since a coordinator that took it over started from a copy.
     let deadline = Instant::now() + SYNC_WAIT;
+    let mut sent_to: Option<u64> = None;
+    let mut failing: Option<String> = None;
     loop {
-        match c.fetch_sync(job_id, outer_step, &want) {
+        let moves = client::moves();
+        let step = if sent_to == Some(moves) {
+            c.fetch_sync(job_id, outer_step, &want)
+        } else {
+            c.upload_sync(job_id, outer_step, &mine).map(|_| {
+                sent_to = Some(moves);
+                None
+            })
+        };
+        match step {
             Ok(Some(bytes)) => {
                 println!("  outer sync {outer_step} applied ({bytes} bytes)");
                 return;
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if failing.take().is_some() {
+                    println!("  sync {outer_step}: the pool answers again");
+                }
+            }
             Err(e) => {
-                error!("  sync {outer_step} could not be fetched: {e}");
-                return;
+                if failing.is_none() {
+                    warn!("  sync {outer_step}: {e}; trying until the step's deadline");
+                }
+                failing = Some(e);
             }
         }
-        if Instant::now() >= deadline {
-            error!(
-                "  sync {outer_step} never closed; the trainer will carry on \
-                 with this group's own weights"
-            );
+        if Instant::now() >= deadline || shutting_down() {
+            match failing {
+                Some(e) => error!("  sync {outer_step} not carried: {e}"),
+                None => error!(
+                    "  sync {outer_step} never closed; the trainer will carry on \
+                     with this group's own weights"
+                ),
+            }
             return;
         }
-        thread::sleep(SYNC_POLL);
+        thread::sleep(if failing.is_some() { SYNC_RETRY } else { SYNC_POLL });
     }
 }
 
@@ -3323,6 +3344,8 @@ const SYNC_WAIT: Duration = Duration::from_secs(480);
 /// from metadata alone (`test_polling_an_open_barrier_never_reads_the_weights`),
 /// so twice a second per waiting stage costs the orchestrator little.
 const SYNC_POLL: Duration = Duration::from_millis(500);
+/// How often a stage asks again while the pool does not answer its sync.
+const SYNC_RETRY: Duration = Duration::from_secs(5);
 
 const PROGRESS_BATCH: usize = 64;
 const PROGRESS_FLUSH: Duration = Duration::from_secs(2);

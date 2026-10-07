@@ -205,6 +205,33 @@ async def test_a_step_stays_open_until_every_group_has_arrived(client, tmp_path)
     assert str(second) in body["waiting_for"]
 
 
+async def test_an_upload_whose_file_is_not_here_has_not_arrived(client, tmp_path):
+    """A coordinator that took the pool over started from a copy whose rows
+    can name a file the copy did not bring (D37). Counting that stage as
+    arrived closes the step over nothing; waiting for it has it sent again."""
+    from daemon.api import orchestrator as orch
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    first = sorted(by_group)[0]
+    for node, layers in by_group[first]:
+        assert (await upload(client, job["job_id"], node, 0, 1.0, layers)).status_code == 200
+    gone, layers = by_group[first][0]
+    Path(orch._store.adapter_paths(job["job_id"], kind="sync")[gone]).unlink()
+
+    # Every other group arrives: the step does not close over the missing file.
+    last = None
+    for g in sorted(by_group)[1:]:
+        for node, theirs in by_group[g]:
+            last = await upload(client, job["job_id"], node, 0, 1.0, theirs)
+    assert last is not None and last.status_code == 200, last.text
+    assert last.json()["closed"] is False, "a row is not a file"
+    assert gone in last.json()["waiting_for"][str(first)]
+
+    again = await upload(client, job["job_id"], gone, 0, 1.0, layers)
+    assert again.status_code == 200 and again.json()["closed"] is True
+
+
 async def test_a_step_closes_when_the_last_group_arrives(client, tmp_path):
     job = await planned_job(client, tmp_path)
     by_group = stages_by_group(job)
