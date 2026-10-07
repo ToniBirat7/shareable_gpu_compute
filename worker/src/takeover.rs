@@ -170,7 +170,8 @@ pub fn run(home: &Path, args: &[String]) -> Result<(), String> {
         if !counted.elected() {
             println!(
                 "  That is a person's word and not a vote. This machine's own agent follows it;\n  \
-                 another machine does when a person there says so."
+                 another machine does when a person there runs: dscp follow {}",
+                joined.node_id
             );
         }
         println!("  It runs the jobs and serves the pool. It cannot invite a machine: only the\n  \

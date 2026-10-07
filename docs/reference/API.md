@@ -277,7 +277,9 @@ Fewer still verifies, and is what a person makes with one machine left:
 
 **Which coordinator a machine follows** (`pool::reachable`, at an agent's start and at every heartbeat the pool leaves unanswered from the third on): the pool's own, proved by the pool's key, unless this machine has followed a later term. Then, or when the pool does not answer, each machine of the roster it keeps is asked for a claim, best first.
 An elected claim is followed.
-A claim a person made is followed by that person's own machine and by no other; another machine's agent says who took over and by how many, and stays where it is.
+A claim a person made is followed by that person's own machine, and by another only on a person's word there: `dscp follow <machine>` names it by the name the pool shows it by (2026-10-07), kept in `data/replica/follow` until `dscp follow off`.
+Without it another machine's agent says who took over and by how many, names that command, and stays where it is.
+Following still checks the claim against the pool's word that the machine may coordinate; the name only says whose claim to accept unvoted.
 `pool.json` records the term followed, so a machine that followed a stand-in does not go back to the machine that made the pool when that one returns at its old term.
 
 **The vote** (`worker/src/vote.rs`, 2026-10-05). Nobody tells a machine its coordinator is gone; its heartbeats go unanswered.

@@ -3643,6 +3643,8 @@ fn main() {
         "agent" => agent(),
         // Join a pool from the link or code its owner handed over (D36).
         "join" => pool::join(&std::env::args().skip(2).collect::<Vec<_>>()),
+        // Go to a stand-in a person put there, which nobody voted for (D37).
+        "follow" => pool::follow(&home(), &std::env::args().skip(2).collect::<Vec<_>>()),
         // This machine as the pool's coordinator (D36): the orchestrator and
         // its web page, from what this binary carries. Arguments after the
         // word go to `daemon.coordinator`; `coordinator secrets` prints what a
@@ -3664,7 +3666,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <doctor [--fix]|identity|net|provision|run|join <link>|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
+                "usage: dscp <doctor [--fix]|identity|net|provision|run|join <link>|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }

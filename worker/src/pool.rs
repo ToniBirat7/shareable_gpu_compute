@@ -367,15 +367,61 @@ fn term_of(http: &reqwest::blocking::Client, base: &str) -> u64 {
 /// is counted here against the pool's id (`election.rs`): the pool's word
 /// that it may, the roster the pool signed, and the ballots. An elected one
 /// is followed. One that a person put there is followed by its own machine,
-/// and by another only when a person there says so, which is not built yet.
+/// and by another when a person there says so (`dscp follow`).
 ///
 /// It answers TLS on its own key, the key its claim names, so from here this
 /// machine's pin is that device and not the pool.
+/// Whether a claim to the pool is one this machine goes to: one the machines
+/// elected, this machine's own, or the one a person here named.
+fn followable(elected: bool, device_id: &str, mine: &str, word: Option<&str>) -> bool {
+    elected || device_id == mine || word == Some(device_id)
+}
+
+fn follow_file(home: &Path) -> PathBuf {
+    crate::takeover::replica(home).join("follow")
+}
+
+/// The machine a person here said to follow, by its device id.
+fn following(home: &Path) -> Option<String> {
+    let id = std::fs::read_to_string(follow_file(home)).ok()?;
+    Some(id.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+/// `dscp follow <machine>`: go to the machine a person took the pool over on,
+/// though nobody voted for it (D37). With two machines left a vote cannot
+/// elect anybody, and `takeover` is a person's word; this is the same word on
+/// a second machine. Kept until `dscp follow off`.
+pub fn follow(home: &Path, args: &[String]) -> Result<(), String> {
+    load(home).ok_or("this machine has not joined a pool, so there is nothing to follow")?;
+    let usage = "usage: dscp follow <machine>|off, a machine by the name the pool shows it by";
+    let name = args.first().ok_or(usage)?;
+    if name == "off" {
+        let _ = std::fs::remove_file(follow_file(home));
+        println!("  following whoever the machines elect, and nobody else");
+        return Ok(());
+    }
+    let held = crate::takeover::held(home).ok_or("this machine holds no roster of its pool yet")?;
+    let entry = held
+        .roster
+        .iter()
+        .find(|e| e.node_id == *name || e.id == *name)
+        .ok_or_else(|| format!("{name} is not a machine in this pool's last roster"))?;
+    std::fs::create_dir_all(crate::takeover::replica(home)).map_err(|e| e.to_string())?;
+    std::fs::write(follow_file(home), &entry.id).map_err(|e| format!("cannot write {}: {e}", follow_file(home).display()))?;
+    println!(
+        "  when the pool's coordinator is silent, this machine goes to {} ({}) if it shows a\n  \
+         claim to the pool, voted for or not. It still checks that claim against the pool's word.",
+        entry.node_id, entry.id
+    );
+    Ok(())
+}
+
 fn stand_in(home: &Path, joined: &Joined, tried: &mut Vec<String>) -> Option<String> {
     let held = crate::takeover::held(home)?;
     let port = crate::takeover::pool_port(joined)?;
     let mine = identity::Identity::load_or_create(home).ok()?.device_id;
     let not_before = held.word.as_ref().map_or(0, |w| w.made);
+    let word = following(home);
     let plain = http().ok()?;
     let order = crate::succession::rank(&held.roster);
     let mut entries: Vec<&crate::succession::Entry> = held.roster.iter().collect();
@@ -407,10 +453,11 @@ fn stand_in(home: &Path, joined: &Joined, tried: &mut Vec<String>) -> Option<Str
                 tried.push(format!("  {base}: what it shows is another machine's claim, or an older term's"));
                 continue;
             }
-            if !counted.elected() && counted.device_id != mine {
+            if !followable(counted.elected(), &counted.device_id, &mine, word.as_deref()) {
                 tried.push(format!(
-                    "  {base}: {} took the pool over on a person's word, by {} of {} machine(s), not by a vote",
-                    entry.node_id, counted.votes, counted.of
+                    "  {base}: {} took the pool over on a person's word, by {} of {} machine(s), not by a vote. \
+                     A person here follows it with: dscp follow {}",
+                    entry.node_id, counted.votes, counted.of, entry.node_id
                 ));
                 continue;
             }
@@ -796,6 +843,49 @@ mod tests {
         assert!(!text.contains("inv1") && !text.contains("token"), "{text}");
         record_tier(&home, 1);
         assert_eq!(load(&home).unwrap().tier, 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_claim_nobody_voted_for_is_followed_only_on_a_persons_word() {
+        assert!(followable(true, "b", "a", None));
+        assert!(followable(false, "a", "a", None));
+        assert!(!followable(false, "b", "a", None));
+        assert!(!followable(false, "b", "a", Some("c")));
+        assert!(followable(false, "b", "a", Some("b")));
+    }
+
+    #[test]
+    fn follow_names_a_machine_in_the_roster_and_off_forgets_it() {
+        let home = std::env::temp_dir().join(format!("dscp-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(follow(&home, &words(&["lab-2"])).unwrap_err().contains("not joined"));
+        let joined = Joined {
+            pool_id: POOL_ID.into(),
+            name: "physics lab".into(),
+            bases: vec!["http://192.168.10.5:47615".into()],
+            sealed: Vec::new(),
+            node_id: "laptop".into(),
+            tier: 2,
+            term: 0,
+        };
+        save(&home, &joined).unwrap();
+        assert!(follow(&home, &words(&["lab-2"])).unwrap_err().contains("no roster"));
+        std::fs::create_dir_all(crate::takeover::replica(&home)).unwrap();
+        std::fs::write(
+            crate::takeover::replica(&home).join("roster.json"),
+            r#"{"roster": [{"id": "dev-2", "node_id": "lab-2"}]}"#,
+        )
+        .unwrap();
+        assert!(follow(&home, &[]).unwrap_err().contains("usage"));
+        assert!(follow(&home, &words(&["lab-9"])).unwrap_err().contains("not a machine"));
+        follow(&home, &words(&["lab-2"])).unwrap();
+        assert_eq!(following(&home).as_deref(), Some("dev-2"));
+        follow(&home, &words(&["dev-2"])).unwrap();
+        assert_eq!(following(&home).as_deref(), Some("dev-2"));
+        follow(&home, &words(&["off"])).unwrap();
+        assert_eq!(following(&home), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 }
