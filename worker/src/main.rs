@@ -1589,6 +1589,11 @@ fn agent() -> Result<(), String> {
     let joined = pool::load(&home());
     // The same folders on every machine, before anything is put in one (D37).
     storage::ensure(&home())?;
+    // A machine that took its pool over runs the pool's coordinator from its
+    // agent, so after a reboot it is this that starts it again.
+    if let (Err(_), Some(j)) = (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
+        vote::resume(&home(), j);
+    }
     let base = match (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
         (Ok(base), _) => base,
         (Err(_), Some(j)) => pool::reachable(&home(), j)?,

@@ -5,6 +5,13 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The elected machine coordinates with nobody at it (Sprint U, 2026-10-07)
+
+`tests/integration/test_coordinator.sh`, from the binary, on loopback, 60 checks: the coordinator is stopped for good with the joined machine's agent running. The agent stands at 90 s, refuses a ballot nobody signed, elects itself at 120 s as the whole roster, takes the pool over and starts the coordinator on the pool's port, which answers as the pool at term 2. Nobody runs `takeover`.
+
+- **Not run**: more than one real machine. The worker's tests have four machines in one process on loopback addresses, where the best candidate is reached by half, stands aside after its minute, and the second is elected by all four at the next term.
+- **Left as it is, and known**: the agent that was elected does not follow the coordinator it started until it is restarted; stopped by hand it leaves that coordinator running.
+
 ## A machine left alone stands and votes, and the first run found a restart had taken its right to (Sprint U, 2026-10-05)
 
 `tests/integration/test_coordinator.sh`, from the binary, on loopback: the coordinator is stopped for good with the joined machine's agent running and nobody tells it anything. After three heartbeats unanswered it answers on the pool's port as a candidate, after a fourth it gives itself its one ballot, and as the whole roster that is a majority; `dscp coordinator takeover` then starts on the claim the vote made, on the port the candidate gives up.

@@ -16,10 +16,17 @@
 //! restarts in the middle of a vote sends the same ballot again and never a
 //! second one, which is what makes two majorities at one term impossible.
 //!
-//! A candidate that holds the ballots of more than half the roster the pool
-//! signed writes the claim (`elected.json`), which is what `coordinator
-//! takeover` on that machine starts with, and what every other machine then
-//! follows. Starting by itself on that claim is the next step and is not here.
+//! **A candidate that holds the ballots of more than half the roster the pool
+//! signed starts coordinating**, by itself, as `coordinator takeover` does:
+//! the claim is written (`elected.json`), the copy is put where a coordinator
+//! keeps its database, and the coordinator is started on the pool's port.
+//!
+//! **A candidate nobody chose in a minute makes way.** If another machine it
+//! can dial is standing, it stands aside and votes like any other machine.
+//! If none is, it stands again at the next term, where every machine has a
+//! ballot to give again. The better a machine ranks, the sooner its minute is
+//! up, so the room moves down the order one machine at a time and not all at
+//! once.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -38,10 +45,16 @@ use crate::takeover;
 
 /// Heartbeats unanswered before a machine takes the coordinator for gone.
 pub const NOTICE: u32 = 3;
+/// Heartbeats a candidate stands before it makes way: the one before anybody
+/// votes, the one they vote at, and two more, which is a minute of being
+/// voted for. Each place down the order waits one more.
+const PATIENCE: u32 = 4;
+/// How long a coordinator this machine starts is given to answer.
+const START: Duration = Duration::from_secs(180);
 /// A ballot and a roster are a few hundred bytes a machine.
 const MAX_BODY: usize = 256 * 1024;
 const MAX_HEAD: usize = 8 * 1024;
-const PATIENCE: Duration = Duration::from_secs(3);
+const SLOW: Duration = Duration::from_secs(3);
 
 /// What a machine that stands would coordinate with.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -241,8 +254,8 @@ fn request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
 
 fn serve(mut stream: TcpStream, floor: &Mutex<Floor>) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(PATIENCE));
-    let _ = stream.set_write_timeout(Some(PATIENCE));
+    let _ = stream.set_read_timeout(Some(SLOW));
+    let _ = stream.set_write_timeout(Some(SLOW));
     let (status, reply) = match request(&mut stream) {
         Some((method, path, body)) => answer(floor, &method, &path, &body, crate::status::now()),
         None => (400, json!({"detail": "that is not a request this machine reads"})),
@@ -260,15 +273,20 @@ pub struct Stand {
     pub floor: Arc<Mutex<Floor>>,
     pub port: u16,
     stop: Arc<AtomicBool>,
+    /// Elected, and said so.
     told: bool,
+    /// Heartbeats it has stood at this term.
+    beats: u32,
 }
 
 impl Stand {
-    /// Start answering on `port` (0 takes any, for the tests). `yields` is
-    /// asked between requests: a person's `takeover` on this machine needs
-    /// the port this is holding.
-    pub fn open(floor: Floor, port: u16, yields: impl Fn() -> bool + Send + 'static) -> Result<Self, String> {
-        let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("port {port}: {e}"))?;
+    /// Start answering on `port` (0 takes any, for the tests) of `host`.
+    /// `yields` is asked between requests: a person's `takeover` on this
+    /// machine needs the port this is holding.
+    pub fn open(
+        floor: Floor, host: &str, port: u16, yields: impl Fn() -> bool + Send + 'static,
+    ) -> Result<Self, String> {
+        let listener = TcpListener::bind((host, port)).map_err(|e| format!("port {port}: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let floor = Arc::new(Mutex::new(floor));
@@ -283,7 +301,11 @@ impl Stand {
                 }
             }
         });
-        Ok(Self { floor, port, stop, told: false })
+        Ok(Self { floor, port, stop, told: false, beats: 0 })
+    }
+
+    fn term(&self) -> u64 {
+        self.floor.lock().map_or(0, |f| f.offer.term)
     }
 }
 
@@ -339,48 +361,144 @@ fn acceptable(home: &Path, joined: &Joined, id: &str, offer: &Offer, now: u64) -
     }
 }
 
+/// Where roster machine `entry` is standing, and with what, as far as this
+/// machine can dial it. Whoever else answers at its address is not it.
+fn candidate(
+    http: &reqwest::blocking::Client, entry: &crate::succession::Entry, me: &Identity, port: u16,
+) -> Option<(String, Offer)> {
+    // Its own interfaces first on its own machine, as when following.
+    let own = (entry.id == me.device_id).then(|| "127.0.0.1".to_string());
+    own.iter().chain(&entry.addrs).find_map(|addr| {
+        let base = crate::pool::base_of(addr, port);
+        let offer = standing(http, &base).filter(|o| o.statement.device_id == entry.id)?;
+        Some((base, offer))
+    })
+}
+
+/// What one heartbeat's vote came to.
+#[derive(Default)]
+pub struct Round {
+    /// Some machine this one can dial is standing, whether or not it may
+    /// have this machine's ballot.
+    pub standing: bool,
+    /// Whose this machine's ballot is with, and how that machine now counts.
+    pub given: Option<(String, Value)>,
+}
+
 /// Give this machine's ballot to the best candidate it can dial, on `port`.
-/// Returns who, and how that machine now counts. `None` when nobody it can
-/// reach is standing, or none it may vote for.
-pub fn vote(home: &Path, joined: &Joined, me: &Identity, port: u16, now: u64) -> Option<(String, Value)> {
-    let held = takeover::held(home)?;
-    let http = crate::pool::http().ok()?;
-    let order = crate::succession::rank(&held.roster);
-    for id in &order {
-        let entry = held.roster.iter().find(|e| e.id == *id)?;
-        // Its own interfaces first on its own machine, as when following.
-        let own = (entry.id == me.device_id).then(|| "127.0.0.1".to_string());
-        for addr in own.iter().chain(&entry.addrs) {
-            let base = crate::pool::base_of(addr, port);
-            let Some(offer) = standing(&http, &base) else { continue };
-            if let Err(why) = acceptable(home, joined, id, &offer, now) {
-                println!("  {} is standing at {base}, and gets no ballot from here: {why}", entry.node_id);
-                break;
-            }
-            let ballot = match give(home, me, &joined.pool_id, offer.term, id) {
-                Ok(ballot) => ballot,
-                Err(why) => {
-                    warn!("  no ballot: {why}");
-                    return None;
-                }
-            };
-            let sent = http
-                .post(format!("{base}/api/v1/pool/ballot"))
-                .json(&json!({"ballot": ballot, "roster": held.word}))
-                .send()
-                .ok()
-                .and_then(|r| r.json::<Value>().ok());
-            match sent {
-                Some(counted) if counted["votes"].is_u64() => return Some((entry.node_id.clone(), counted)),
-                Some(refused) => warn!("  {} refused this machine's ballot: {}", entry.node_id, refused["detail"]),
-                None => warn!("  {} stopped answering before it took this machine's ballot", entry.node_id),
-            }
-            // The ballot is given whether or not it arrived; the next
-            // heartbeat sends the same one again.
-            return None;
+pub fn vote(home: &Path, joined: &Joined, me: &Identity, port: u16, now: u64) -> Round {
+    let mut round = Round::default();
+    let (Some(held), Ok(http)) = (takeover::held(home), crate::pool::http()) else { return round };
+    for id in crate::succession::rank(&held.roster) {
+        let Some(entry) = held.roster.iter().find(|e| e.id == id) else { continue };
+        let Some((base, offer)) = candidate(&http, entry, me, port) else { continue };
+        round.standing = true;
+        if let Err(why) = acceptable(home, joined, &id, &offer, now) {
+            println!("  {} is standing at {base}, and gets no ballot from here: {why}", entry.node_id);
+            continue;
         }
+        let ballot = match give(home, me, &joined.pool_id, offer.term, &id) {
+            Ok(ballot) => ballot,
+            Err(why) => {
+                warn!("  no ballot: {why}");
+                return round;
+            }
+        };
+        let sent = http
+            .post(format!("{base}/api/v1/pool/ballot"))
+            .json(&json!({"ballot": ballot, "roster": held.word}))
+            .send()
+            .ok()
+            .and_then(|r| r.json::<Value>().ok());
+        match sent {
+            Some(counted) if counted["votes"].is_u64() => round.given = Some((entry.node_id.clone(), counted)),
+            Some(refused) => warn!("  {} refused this machine's ballot: {}", entry.node_id, refused["detail"]),
+            None => warn!("  {} stopped answering before it took this machine's ballot", entry.node_id),
+        }
+        // The ballot is given whether or not it arrived; the next heartbeat
+        // sends the same one again.
+        return round;
     }
-    None
+    round
+}
+
+/// Whether a machine other than this one is standing where this one can dial.
+fn another_stands(home: &Path, me: &Identity, port: u16) -> bool {
+    let (Some(held), Ok(http)) = (takeover::held(home), crate::pool::http()) else { return false };
+    held.roster.iter().any(|e| e.id != me.device_id && candidate(&http, e, me, port).is_some())
+}
+
+/// The coordinator this agent started, while it runs.
+static COORDINATOR: Mutex<Option<std::process::Child>> = Mutex::new(None);
+
+/// Coordinate the pool from this machine, which was elected to or has
+/// already taken it over: put the copy and the claim in place if they are
+/// not, and start the coordinator unless one is running.
+///
+/// It is this agent's child, so it stops with the agent's unit and is
+/// started again by the agent. Whatever holds the pool's port is taken for
+/// a coordinator that is running.
+pub fn coordinate(home: &Path, joined: &Joined) -> Result<(), String> {
+    if !takeover::took_over(home) {
+        let counted = takeover::prepare(home, joined, crate::status::now())?;
+        println!(
+            "  taking the pool over at term {}, by {} of {} machine(s) in its roster",
+            counted.term, counted.votes, counted.of
+        );
+    }
+    let port = takeover::pool_port(joined).ok_or("the pool is known by no address with a port")?;
+    let mut child = COORDINATOR.lock().map_err(|_| "the coordinator's handle is lost")?;
+    if let Some(running) = child.as_mut() {
+        match running.try_wait() {
+            Ok(None) => return Ok(()),
+            Ok(Some(status)) => warn!("  the coordinator this machine started stopped ({status}); starting it again"),
+            Err(e) => warn!("  the coordinator this machine started cannot be asked after: {e}"),
+        }
+        *child = None;
+    }
+    // A candidate that has just stopped holds the port a moment longer.
+    let free = (0..10).any(|_| {
+        TcpListener::bind(("0.0.0.0", port)).is_ok() || {
+            std::thread::sleep(Duration::from_millis(300));
+            false
+        }
+    });
+    if !free {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {e}"))?;
+    let started = std::process::Command::new(exe)
+        .arg("coordinator")
+        .env("DSCP_HOME", home)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("the coordinator could not be started: {e}"))?;
+    println!("  started the pool's coordinator on port {port} (pid {})", started.id());
+    *child = Some(started);
+    Ok(())
+}
+
+/// At an agent's start on a machine that took its pool over: the coordinator
+/// is this agent's to run, so it is started and waited for before the agent
+/// looks for its pool.
+pub fn resume(home: &Path, joined: &Joined) {
+    if !takeover::took_over(home) {
+        return;
+    }
+    let Some(port) = takeover::pool_port(joined) else { return };
+    if let Err(why) = coordinate(home, joined) {
+        warn!("  this machine took its pool over and cannot coordinate it: {why}");
+        return;
+    }
+    let Ok(http) = crate::pool::http() else { return };
+    let until = std::time::Instant::now() + START;
+    while std::time::Instant::now() < until {
+        if http.get(format!("http://127.0.0.1:{port}/health")).send().is_ok_and(|r| r.status().is_success()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    warn!("  the coordinator this machine started has not answered in {}s", START.as_secs());
 }
 
 /// The claim this machine was elected with, when it holds one that still
@@ -392,6 +510,8 @@ pub fn won(home: &Path, joined: &Joined, me: &Identity, now: u64) -> Option<(Cla
         .then_some((claim, counted))
 }
 
+type Launch = Box<dyn FnMut(&Path, &Joined) -> Result<(), String> + Send>;
+
 /// One machine's part in a vote, driven by its heartbeats.
 pub struct Watch {
     home: PathBuf,
@@ -399,11 +519,30 @@ pub struct Watch {
     stand: Option<Stand>,
     /// Why it does not stand, said once a silence.
     sat_out: bool,
+    /// It stood, nobody chose it, and another machine is standing.
+    aside: bool,
+    /// The lowest term it stands at next: past every term it has stood at.
+    floor_term: u64,
+    /// It was elected and coordinates the pool.
+    coordinating: bool,
+    /// The address a candidate answers on.
+    host: String,
+    launch: Launch,
 }
 
 impl Watch {
     pub fn new(home: &Path) -> Self {
-        Self { home: home.to_path_buf(), silent: 0, stand: None, sat_out: false }
+        Self {
+            home: home.to_path_buf(),
+            silent: 0,
+            stand: None,
+            sat_out: false,
+            aside: false,
+            floor_term: 0,
+            coordinating: false,
+            host: "0.0.0.0".into(),
+            launch: Box::new(coordinate),
+        }
     }
 
     /// Called at every heartbeat with whether the pool answered it.
@@ -416,7 +555,7 @@ impl Watch {
             if self.silent > 0 {
                 let _ = std::fs::remove_file(elected_file(&self.home));
             }
-            (self.silent, self.sat_out) = (0, false);
+            (self.silent, self.sat_out, self.aside, self.floor_term) = (0, false, false, 0);
             return;
         }
         self.silent += 1;
@@ -427,26 +566,41 @@ impl Watch {
         let Some(port) = takeover::pool_port(&joined) else { return };
         let Ok(me) = Identity::load_or_create(&self.home) else { return };
         let now = crate::status::now();
-        if self.stand.is_none() && !self.sat_out {
+        if self.coordinating || takeover::took_over(&self.home) {
+            // The pool is this machine's to coordinate, and this agent does
+            // not follow it without a restart yet: keep it running.
+            self.stand = None;
+            if let Err(why) = (self.launch)(&self.home, &joined) {
+                warn!("  this machine took its pool over and cannot coordinate it: {why}");
+            }
+            return;
+        }
+        if self.stand.is_none() && !self.sat_out && !self.aside {
             self.stand = self.stand_up(&joined, &me, port, now);
             self.sat_out = self.stand.is_none();
         }
         // One heartbeat after noticing, so whoever can stand is standing.
         if self.silent > NOTICE {
-            if let Some((who, counted)) = vote(&self.home, &joined, &me, port, now) {
+            let round = vote(&self.home, &joined, &me, port, now);
+            if let Some((who, counted)) = &round.given {
                 println!(
                     "  this machine's ballot is with {who}: {} of {} at term {}",
                     counted["votes"], counted["of"], counted["term"]
                 );
             }
+            if self.aside && !round.standing {
+                println!("  nobody this machine can reach is standing any more; it stands again at the next heartbeat");
+                self.aside = false;
+            }
         }
-        self.settle(now);
+        self.settle(&joined, now);
+        self.make_way(&joined, &me, port, now);
     }
 
     fn stand_up(&self, joined: &Joined, me: &Identity, port: u16, now: u64) -> Option<Stand> {
         let silent_s = u64::from(self.silent) * crate::client::HEARTBEAT_INTERVAL.as_secs();
         let offer = match offer(&self.home, joined, me, now) {
-            Ok(offer) => offer,
+            Ok(offer) => Offer { term: offer.term.max(self.floor_term), ..offer },
             Err(why) => {
                 println!("  the pool has not answered for {silent_s}s. This machine does not stand to coordinate it: {why}");
                 return None;
@@ -454,7 +608,7 @@ impl Watch {
         };
         let term = offer.term;
         let home = self.home.clone();
-        match Stand::open(Floor::new(&joined.pool_id, offer), port, move || takeover::took_over(&home)) {
+        match Stand::open(Floor::new(&joined.pool_id, offer), &self.host, port, move || takeover::took_over(&home)) {
             Ok(stand) => {
                 println!("  the pool has not answered for {silent_s}s. This machine stands to coordinate it at term {term}, on port {}", stand.port);
                 Some(stand)
@@ -466,32 +620,79 @@ impl Watch {
         }
     }
 
-    /// Write the claim down the moment it is a majority's.
-    fn settle(&mut self, now: u64) {
+    /// The moment the claim is a majority's: write it down, and coordinate.
+    fn settle(&mut self, joined: &Joined, now: u64) {
         let Some(stand) = self.stand.as_mut().filter(|s| !s.told) else { return };
-        let Ok(floor) = stand.floor.lock() else { return };
-        let Ok(counted) = floor.count(now) else { return };
-        if !counted.elected() {
-            return;
-        }
+        let (claim, counted) = {
+            let Ok(floor) = stand.floor.lock() else { return };
+            match floor.count(now) {
+                Ok(counted) if counted.elected() => (floor.claim(), counted),
+                _ => return,
+            }
+        };
         let file = elected_file(&self.home);
         let temp = file.with_extension("json.part");
-        let kept = serde_json::to_vec_pretty(&floor.claim())
+        let kept = serde_json::to_vec_pretty(&claim)
             .map_err(|e| e.to_string())
             .and_then(|text| std::fs::write(&temp, text).map_err(|e| e.to_string()))
             .and_then(|_| std::fs::rename(&temp, &file).map_err(|e| e.to_string()));
-        drop(floor);
-        match kept {
+        if let Err(why) = kept {
+            warn!("  elected, and the claim could not be written: {why}");
+            return;
+        }
+        stand.told = true;
+        println!(
+            "  elected: {} of {} machine(s) in the pool's roster chose this one, at term {}",
+            counted.votes, counted.of, counted.term
+        );
+        match (self.launch)(&self.home, joined) {
             Ok(()) => {
-                stand.told = true;
-                println!(
-                    "  elected: {} of {} machine(s) in the pool's roster chose this one, at term {}.\n  \
-                     It does not start coordinating by itself yet: `dscp coordinator takeover` here does, \
-                     and every other machine follows it.",
-                    counted.votes, counted.of, counted.term
-                );
+                // The port is the coordinator's now.
+                self.stand = None;
+                self.coordinating = true;
             }
-            Err(why) => warn!("  elected, and the claim could not be written: {why}"),
+            Err(why) => warn!(
+                "  elected, and this machine cannot start coordinating: {why}\n  \
+                 `dscp coordinator takeover` here tries again and says more."
+            ),
+        }
+    }
+
+    /// A candidate nobody chose in its minute: aside when another machine is
+    /// standing, and again at the next term when none is.
+    fn make_way(&mut self, joined: &Joined, me: &Identity, port: u16, now: u64) {
+        let Some(stand) = self.stand.as_mut().filter(|s| !s.told) else { return };
+        stand.beats += 1;
+        let place = takeover::held(&self.home)
+            .and_then(|h| crate::succession::rank(&h.roster).iter().position(|id| *id == me.device_id))
+            .unwrap_or(0);
+        if stand.beats < PATIENCE + u32::try_from(place).unwrap_or(u32::MAX - PATIENCE) {
+            return;
+        }
+        let term = stand.term();
+        self.floor_term = term + 1;
+        if another_stands(&self.home, me, port) {
+            println!("  nobody chose this machine at term {term}, and another is standing: it stands aside");
+            self.stand = None;
+            self.aside = true;
+            return;
+        }
+        // The same listener, a new floor: every machine has a ballot to give
+        // again at a new term, and the ones given at the old count for nothing.
+        match offer(&self.home, joined, me, now) {
+            Ok(offer) => {
+                let offer = Offer { term: offer.term.max(self.floor_term), ..offer };
+                println!("  nobody chose this machine at term {term}, and nobody else is standing: it stands again at term {}", offer.term);
+                if let Ok(mut floor) = stand.floor.lock() {
+                    *floor = Floor::new(&joined.pool_id, offer);
+                }
+                stand.beats = 0;
+            }
+            Err(why) => {
+                println!("  this machine no longer stands to coordinate the pool: {why}");
+                self.stand = None;
+                self.sat_out = true;
+            }
         }
     }
 }
@@ -537,16 +738,16 @@ mod tests {
     #[test]
     fn three_of_five_machines_elect_the_one_that_stands() {
         let (lab, joined) = a_machine("lab", 1, 5);
-        let stand = Stand::open(floor_of(&lab, &joined), 0, || false).unwrap();
+        let stand = Stand::open(floor_of(&lab, &joined), "127.0.0.1", 0, || false).unwrap();
         let homes: Vec<PathBuf> = [2u8, 3].iter().map(|k| a_machine("voter", *k, 5).0).collect();
         let mut counts = Vec::new();
         for home in std::iter::once(&lab).chain(&homes) {
             let me = Identity::load_or_create(home).unwrap();
-            let (who, counted) = vote(home, &joined, &me, stand.port, NOW).unwrap();
+            let (who, counted) = vote(home, &joined, &me, stand.port, NOW).given.unwrap();
             assert_eq!(who, "lab");
             counts.push((counted["votes"].as_u64().unwrap(), counted["elected"].as_bool().unwrap()));
             // Sent again at the next heartbeat, it is the same ballot and one vote.
-            let again = vote(home, &joined, &me, stand.port, NOW).unwrap().1;
+            let again = vote(home, &joined, &me, stand.port, NOW).given.unwrap().1;
             assert_eq!(again["votes"], counted["votes"]);
         }
         assert_eq!(counts, [(1, false), (2, false), (3, true)]);
@@ -562,25 +763,26 @@ mod tests {
         let (lab, joined) = a_machine("stale", 1, 5);
         let (voter, _) = a_machine("ahead", 2, 5);
         let me = Identity::load_or_create(&voter).unwrap();
-        let stand = Stand::open(floor_of(&lab, &joined), 0, || false).unwrap();
+        let stand = Stand::open(floor_of(&lab, &joined), "127.0.0.1", 0, || false).unwrap();
         // A candidate whose copy is older than the voter's has forgotten
         // what the voter remembers.
         std::fs::write(takeover::replica(&voter).join("replica.json"), r#"{"term": 3, "seq": 10}"#).unwrap();
-        assert!(vote(&voter, &joined, &me, stand.port, NOW).is_none());
+        assert!(vote(&voter, &joined, &me, stand.port, NOW).given.is_none());
         assert_eq!(last(&voter), None);
         std::fs::write(takeover::replica(&voter).join("replica.json"), r#"{"term": 3, "seq": 9}"#).unwrap();
         // A term the voter has moved past, or gave to another machine.
         let later = Joined { term: 4, ..joined.clone() };
-        assert!(vote(&voter, &later, &me, stand.port, NOW).is_none());
+        assert!(vote(&voter, &later, &me, stand.port, NOW).given.is_none());
         give(&voter, &me, &joined.pool_id, 4, "another").unwrap();
-        assert!(vote(&voter, &joined, &me, stand.port, NOW).is_none());
+        assert!(vote(&voter, &joined, &me, stand.port, NOW).given.is_none());
         assert_eq!(stand.floor.lock().unwrap().ballots.len(), 0);
         // Nobody standing where the roster says to look.
         let port = stand.port;
         drop(stand);
         std::thread::sleep(Duration::from_millis(500));
         std::fs::remove_file(cast_file(&voter)).unwrap();
-        assert!(vote(&voter, &joined, &me, port, NOW).is_none());
+        let nobody = vote(&voter, &joined, &me, port, NOW);
+        assert!(nobody.given.is_none() && !nobody.standing);
         assert_eq!(last(&voter), None);
         done(&[&lab, &voter]);
     }
@@ -626,7 +828,7 @@ mod tests {
     #[test]
     fn what_is_not_a_small_whole_request_is_answered_and_forgotten() {
         let (lab, joined) = a_machine("wire", 1, 5);
-        let stand = Stand::open(floor_of(&lab, &joined), 0, || false).unwrap();
+        let stand = Stand::open(floor_of(&lab, &joined), "127.0.0.1", 0, || false).unwrap();
         let send = |bytes: &[u8]| {
             let mut s = TcpStream::connect(("127.0.0.1", stand.port)).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -664,17 +866,32 @@ mod tests {
         done(&[&lab, &other]);
     }
 
+    /// A watch on loopback address `host` that records being told to
+    /// coordinate instead of starting anything.
+    fn a_watch(home: &Path, host: &str) -> (Watch, Arc<AtomicBool>) {
+        let launched = Arc::new(AtomicBool::new(false));
+        let told = Arc::clone(&launched);
+        let mut watch = Watch::new(home);
+        watch.host = host.into();
+        watch.launch = Box::new(move |_, _| {
+            told.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        (watch, launched)
+    }
+
+    fn a_free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
     #[test]
-    fn three_silent_heartbeats_stand_a_fourth_votes_and_an_answer_ends_it() {
+    fn three_silent_heartbeats_stand_a_fourth_votes_and_the_elected_machine_coordinates() {
         // A pool of one machine besides its maker: its own ballot elects it.
         let (home, mut joined) = a_machine("watch", 1, 1);
-        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-        joined.bases = vec![format!("http://127.0.0.1:{port}")];
+        joined.bases = vec![format!("http://127.0.0.1:{}", a_free_port())];
         crate::pool::save(&home, &joined).unwrap();
         let me = Identity::load_or_create(&home).unwrap();
-        let mut watch = Watch::new(&home);
+        let (mut watch, launched) = a_watch(&home, "127.0.0.1");
         watch.beat(false);
         watch.beat(false);
         assert!(watch.stand.is_none());
@@ -682,15 +899,113 @@ mod tests {
         assert!(watch.stand.is_some() && last(&home).is_none());
         watch.beat(false);
         assert_eq!(last(&home), Some(Cast { term: 4, candidate: me.device_id.clone() }));
-        // Elected, and the claim is where `takeover` reads it.
+        // Elected: told to coordinate, off the port, and the claim is the
+        // one a takeover starts with.
+        assert!(launched.load(Ordering::Relaxed) && watch.stand.is_none() && watch.coordinating);
         let (claim, counted) = won(&home, &joined, &me, crate::status::now()).unwrap();
         assert_eq!((counted.votes, counted.of, claim.term), (1, 1, 4));
         let (taken, _) = takeover::claim(&home, &joined, &me, crate::status::now()).unwrap();
         assert_eq!(taken.ballots.len(), 1);
-        // The pool answers: no candidate, no claim, and the ballot stays given.
+        // It goes on being told to at every heartbeat, which is what starts
+        // a coordinator that stopped again.
+        launched.store(false, Ordering::Relaxed);
+        watch.beat(false);
+        assert!(launched.load(Ordering::Relaxed) && watch.stand.is_none());
+        // The pool answers: no claim left over, and the ballot stays given.
         watch.beat(true);
-        assert!(watch.stand.is_none() && !elected_file(&home).exists());
-        assert!(last(&home).is_some());
+        assert!(!elected_file(&home).exists() && last(&home).is_some());
         done(&[&home]);
+    }
+
+    /// Point `home`'s roster at where its machines answer, as this machine
+    /// sees them, and give machine 2 the pool's word too.
+    fn rewire(home: &Path, addr_of: impl Fn(&str) -> &'static str) -> (String, String) {
+        let cases: Value = serde_json::from_str(include_str!("../../daemon/election.json")).unwrap();
+        let word = cases["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "the pool's word about another machine")
+            .map(|c| c["claim"]["statement"].clone())
+            .unwrap();
+        let second = word["device_id"].as_str().unwrap().to_string();
+        let file = takeover::replica(home).join("roster.json");
+        let mut held: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let mut first = String::new();
+        for row in held["roster"].as_array_mut().unwrap() {
+            let id = row["id"].as_str().unwrap().to_string();
+            let who = if row["node_id"] == "lab" {
+                first = id.clone();
+                "first"
+            } else if id == second {
+                row["may_coordinate"] = word.clone();
+                row["node_id"] = "second".into();
+                "second"
+            } else {
+                "other"
+            };
+            row["addrs"] = json!([addr_of(who)]);
+        }
+        std::fs::write(&file, held.to_string()).unwrap();
+        (first, second)
+    }
+
+    #[test]
+    fn two_candidates_with_half_each_end_with_one_the_room_can_reach() {
+        // Four machines. The first two may coordinate; the best of them is
+        // reached by half the room only, so each holds two ballots of four.
+        const NOWHERE: &str = "127.0.0.9";
+        let port = a_free_port();
+        let homes: Vec<PathBuf> = (1u8..=4).map(|k| a_machine("split", k, 4).0).collect();
+        let mut joined = a_machine("split", 1, 4).1;
+        joined.bases = vec![format!("http://127.0.0.1:{port}")];
+        let mut ids = (String::new(), String::new());
+        for (i, home) in homes.iter().enumerate() {
+            crate::pool::save(home, &joined).unwrap();
+            // Machines 2 and 4 cannot dial the first; everybody can dial the second.
+            let blind = i % 2 == 1;
+            ids = rewire(home, move |who| match who {
+                "first" if blind => NOWHERE,
+                "first" => "127.0.0.1",
+                "second" => "127.0.0.2",
+                _ => NOWHERE,
+            });
+        }
+        let me: Vec<Identity> = homes.iter().map(|h| Identity::load_or_create(h).unwrap()).collect();
+        assert_eq!((&me[0].device_id, &me[1].device_id), (&ids.0, &ids.1));
+        let (mut first, first_runs) = a_watch(&homes[0], "127.0.0.1");
+        let (mut second, second_runs) = a_watch(&homes[1], "127.0.0.2");
+        let now = crate::status::now();
+        let beat = |first: &mut Watch, second: &mut Watch| {
+            first.beat(false);
+            second.beat(false);
+            for i in [2, 3] {
+                vote(&homes[i], &joined, &me[i], port, now);
+            }
+        };
+        let votes = |w: &Watch| w.stand.as_ref().map(|s| s.floor.lock().unwrap().ballots.len());
+        for _ in 0..5 {
+            beat(&mut first, &mut second);
+        }
+        // Standing since the third heartbeat, voted for since the fourth.
+        assert_eq!((votes(&first), votes(&second)), (Some(2), Some(2)));
+        assert_eq!(last(&homes[2]), Some(Cast { term: 4, candidate: ids.0.clone() }));
+        assert_eq!(last(&homes[3]), Some(Cast { term: 4, candidate: ids.1.clone() }));
+        // A minute of that, and the first makes way for the one it can see.
+        beat(&mut first, &mut second);
+        assert!(first.stand.is_none() && first.aside);
+        assert_eq!(second.stand.as_ref().map(Stand::term), Some(4));
+        // The second, with nobody else standing, asks again at the next term,
+        // where every machine has a ballot to give.
+        beat(&mut first, &mut second);
+        assert_eq!((second.stand.as_ref().map(Stand::term), votes(&second)), (Some(5), Some(2)));
+        beat(&mut first, &mut second);
+        beat(&mut first, &mut second);
+        assert!(second_runs.load(Ordering::Relaxed) && !first_runs.load(Ordering::Relaxed));
+        let (claim, counted) = won(&homes[1], &joined, &me[1], now).unwrap();
+        assert_eq!((claim.term, counted.votes, counted.of), (5, 4, 4));
+        // Nobody gave two ballots at one term to get here.
+        assert_eq!(last(&homes[0]), Some(Cast { term: 5, candidate: ids.1.clone() }));
+        done(&homes.iter().map(PathBuf::as_path).collect::<Vec<_>>());
     }
 }
