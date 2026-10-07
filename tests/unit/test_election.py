@@ -286,9 +286,9 @@ def test_the_pool_is_handed_back_only_to_its_key_and_only_it_can_read_it(monkeyp
     regent = a_regent([0, 1, 2], [0, 1, 2, 3, 4], monkeypatch)
     counted = election.tally(POOL.pool_id, regent.claim, AT)
     asked, mine = election.ask_back(POOL, at=AT)
-    answer = election.hand_over(regent, asked, b"the pool's state", at=AT + 30)
+    answer, key = election.hand_over(regent, asked, b"the pool's state", at=AT + 30)
     assert answer["term"] == 4 and b"the pool's state" not in bytes.fromhex(answer["state"])
-    assert election.taken_back(POOL.pool_id, counted, mine, asked, answer) == b"the pool's state"
+    assert election.taken_back(POOL.pool_id, counted, mine, asked, answer) == (b"the pool's state", key)
     # Asked by any other key, or too long ago, or changed on the way.
     other, _ = election.ask_back(Pool(bytes(range(1, 33))), at=AT)
     with pytest.raises(PoolError, match="not signed by the pool's key"):
@@ -309,6 +309,36 @@ def test_the_pool_is_handed_back_only_to_its_key_and_only_it_can_read_it(monkeyp
     _, eavesdropper = election.ask_back(POOL, at=AT)
     with pytest.raises(PoolError, match="did not arrive whole"):
         election.taken_back(POOL.pool_id, counted, eavesdropper, asked, answer)
+
+
+def test_a_job_file_comes_back_in_pieces_only_the_shared_key_opens(tmp_path, monkeypatch):
+    import io
+
+    monkeypatch.setattr(election, "FILE_CHUNK", 1000)
+    data = bytes(range(256)) * 10
+    (tmp_path / "w").write_bytes(data)
+    key = b"k" * 32
+    sent = b"".join(election.seal_file(key, "j1", "w", tmp_path / "w"))
+    assert len(sent) == 3 * 4 + len(data) + 3 * 16 and data[:64] not in sent
+
+    def opened(wire: bytes, k: bytes = key, job: str = "j1", name: str = "w") -> bytes:
+        out = io.BytesIO()
+        election.open_file(k, job, name, io.BytesIO(wire).read, out)
+        return out.getvalue()
+
+    assert opened(sent) == data
+    # Another key, another file's name, a changed byte, a cut piece: refused.
+    for wrong in (dict(k=b"x" * 32), dict(name="v"), dict(job="j2")):
+        with pytest.raises(PoolError, match="changed on the way"):
+            opened(sent, **wrong)
+    with pytest.raises(PoolError, match="changed on the way"):
+        opened(sent[:20] + bytes([sent[20] ^ 1]) + sent[21:])
+    with pytest.raises(PoolError, match="middle of a piece"):
+        opened(sent[:-5])
+    # A whole piece left off is not seen here: the digest the state carries is what catches it.
+    assert opened(sent[: 4 + 1016]) == data[:1000]
+    (tmp_path / "empty").write_bytes(b"")
+    assert list(election.seal_file(key, "j1", "empty", tmp_path / "empty")) == []
 
 
 if __name__ == "__main__":

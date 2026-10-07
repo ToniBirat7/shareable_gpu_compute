@@ -28,16 +28,19 @@ import argparse
 import asyncio
 import contextlib
 import os
+import shutil
 import socket
 import tempfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import uvicorn
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import daemon.api.orchestrator as orch
@@ -93,6 +96,9 @@ MOVED_ON = 3
 # How often the machine that made the pool asks whether it still coordinates it.
 ASK_EVERY_S = 60.0
 
+# What a stand-in answers while it hands the pool back.
+HANDING_ANSWERS = ("/api/v1/pool/handover", "/api/v1/workers/heartbeat", "/health", "/api/v1/health")
+
 _moved: tuple[election.Tally, str] | None = None
 # What is serving, so that it can be told to stop. Not by a signal: uvicorn
 # raises a signal it caught again once it has stopped, and the process would
@@ -126,12 +132,13 @@ def reclaim(pool: Pool, db_path: str) -> int:
     req = urllib.request.Request(f"{base}/api/v1/pool/handover", data=json.dumps(asked).encode(),
                                  headers={"content-type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
+        # The stand-in reads every job file it holds before it answers.
+        with urllib.request.urlopen(req, timeout=600) as resp:  # noqa: S310
             answer = json.loads(resp.read())
     except OSError as exc:
         raise SystemExit(f"the machine at {base} did not hand the pool back: {exc}") from exc
     try:
-        state = election.taken_back(pool.pool_id, counted, mine, asked, answer)
+        state, key = election.taken_back(pool.pool_id, counted, mine, asked, answer)
     except PoolError as exc:
         raise SystemExit(str(exc)) from exc
     db = Path(db_path)
@@ -140,6 +147,31 @@ def reclaim(pool: Pool, db_path: str) -> int:
     with contextlib.closing(sqlite3.connect(part)) as check:
         if check.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise SystemExit("the pool's state arrived damaged; this machine's own is untouched")
+        try:
+            listed = json.loads(check.execute("SELECT manifest FROM handover").fetchone()[0])
+        except sqlite3.OperationalError as exc:
+            raise SystemExit("the stand-in runs another version and listed no files; "
+                             "this machine's own state is untouched") from exc
+        check.execute("DROP TABLE handover")
+        check.commit()
+    said = {"authorization": f"Bearer {listed['token']}"}
+
+    def fetch(job_id: str, name: str) -> Any:
+        url = f"{base}/api/v1/pool/handover/files/{quote(job_id)}/{quote(name)}"
+        return urllib.request.urlopen(urllib.request.Request(url, headers=said), timeout=120)  # noqa: S310
+
+    shards = db.resolve().parent / "shards"
+    try:
+        staged = take_files(listed, shards, key, fetch)
+        # Told before this machine coordinates: a stand-in that never hears it
+        # takes the pool up again, and this one must not then hold it too.
+        urllib.request.urlopen(urllib.request.Request(  # noqa: S310
+            f"{base}/api/v1/pool/handover/done", data=b"", headers=said, method="POST"), timeout=30).close()
+    except (OSError, PoolError) as exc:
+        raise SystemExit(f"the pool's files did not all come back from {base} ({exc}); this "
+                         "machine's own state is untouched. Ask again within ten minutes: "
+                         "dscp coordinator reclaim") from exc
+    put_files(listed, staged, shards)
     for suffix in ("", "-wal", "-shm"):
         old = Path(f"{db}{suffix}")
         if old.exists():
@@ -150,8 +182,79 @@ def reclaim(pool: Pool, db_path: str) -> int:
         store.raise_term(counted.term + 1)
     finally:
         store.close()
-    audit().info("pool taken back", term=counted.term + 1, from_term=counted.term, at=base)
+    audit().info("pool taken back", term=counted.term + 1, from_term=counted.term, at=base,
+                 files=len(listed["files"]))
     return counted.term + 1
+
+
+def _plain(name: str) -> str:
+    """A job's id or a file's name from the stand-in's list, which is never a path."""
+    if not name or name != Path(name).name or name.startswith("."):
+        raise PoolError(f"the stand-in listed {name!r}, which is not a file's name")
+    return name
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def take_files(listed: dict[str, Any], shards: Path, key: bytes,
+               fetch: Callable[[str, str], Any]) -> Path:
+    """Every file the stand-in listed, beside `shards` and not in it, each
+    checked against the size and digest its sealed state gave. A file this
+    machine already holds as listed is not fetched again. Returns the folder.
+
+    Nothing in `shards` changes: until every file is here and whole, this
+    machine's own state is what it was.
+    """
+    staging = shards.parent / "shards.reclaim"
+    shutil.rmtree(staging, ignore_errors=True)
+    for job_id in listed["running"]:
+        _plain(job_id)
+    for f in listed["files"]:
+        job_id, name = _plain(f["job_id"]), _plain(f["name"])
+        dest = staging / job_id / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        have = shards / job_id / name
+        if have.is_file() and have.stat().st_size == f["bytes"] and _sha256(have) == f["sha256"]:
+            try:
+                os.link(have, dest)
+            except OSError:
+                shutil.copy2(have, dest)
+            continue
+        part = dest.with_name(f"{name}.part")
+        with fetch(job_id, name) as answer, part.open("wb") as out:
+            election.open_file(key, job_id, name, answer.read, out)
+        if part.stat().st_size != f["bytes"] or _sha256(part) != f["sha256"]:
+            raise PoolError(f"{job_id}/{name} is not the file the stand-in listed")
+        part.rename(dest)
+        print(f"  fetched {job_id}/{name} ({f['bytes']} bytes)", flush=True)
+    return staging
+
+
+def put_files(listed: dict[str, Any], staging: Path, shards: Path) -> None:
+    """The fetched files, in their places. A job that is not over keeps only
+    the stand-in's: a file of the same name this machine had from before is
+    from before, and a row pointed at it would resume the job from the past.
+    This machine's own are kept aside, as its database is."""
+    aside = shards.parent / "shards.before-reclaim"
+    for job_id in map(_plain, listed["running"]):
+        if (shards / job_id).exists():
+            shutil.rmtree(aside / job_id, ignore_errors=True)
+            aside.mkdir(parents=True, exist_ok=True)
+            (shards / job_id).rename(aside / job_id)
+    for folder in sorted(staging.iterdir()) if staging.is_dir() else []:
+        dest = shards / folder.name
+        dest.mkdir(parents=True, exist_ok=True)
+        for f in folder.iterdir():
+            os.replace(f, dest / f.name)
+    shutil.rmtree(staging, ignore_errors=True)
 
 
 def hand_back_done(db_path: str | None, claim_path: str | None) -> None:
@@ -159,6 +262,8 @@ def hand_back_done(db_path: str | None, claim_path: str | None) -> None:
     again. Its claim and its database are set aside, so its agent neither
     starts a coordinator on them again nor takes the pool over with them."""
     home = os.environ.get("DSCP_HOME")
+    if db_path and db_path != ":memory:":
+        shutil.rmtree(Path(db_path).resolve().parent / "handover", ignore_errors=True)
     for path in filter(None, (claim_path, db_path,
                               db_path and f"{db_path}-wal", db_path and f"{db_path}-shm",
                               home and f"{home}/data/replica/elected.json")):
@@ -167,11 +272,25 @@ def hand_back_done(db_path: str | None, claim_path: str | None) -> None:
 
 
 async def _handed() -> None:
-    """Stop serving once the pool is handed back, a moment after the answer."""
-    while not orch.handed_back:
+    """Stop serving once the maker says it has every file of the pool it
+    asked for back. A maker that asked and never said so has not taken the
+    pool: after `HANDOVER_WAIT_S` this machine takes in what it is sent again,
+    and the maker asks again if it still wants it."""
+    import time
+
+    while True:
         await asyncio.sleep(0.5)
-    await asyncio.sleep(1.0)
-    _stop_serving()
+        held = orch.handed_back
+        if held.get("done"):
+            await asyncio.sleep(1.0)
+            _stop_serving()
+            return
+        if held and time.time() - held["at"] > orch.HANDOVER_WAIT_S:
+            shutil.rmtree(held.get("folder") or "", ignore_errors=True)
+            held.clear()
+            audit().info("pool not taken back", waited_s=orch.HANDOVER_WAIT_S)
+            print("  the machine that made the pool asked for it back and did not take it; "
+                  "this machine coordinates it still", flush=True)
 
 
 def moved_on(pool: Pool, db_path: str | None) -> tuple[election.Tally, str] | None:
@@ -267,6 +386,16 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def _handing_back(request: Request, call_next: Any) -> Any:
+        """Once the pool is being handed back, what this machine took in would
+        be lost: it is refused. Heartbeats are answered, or the pool's
+        machines would count the handover as silence and choose another."""
+        if orch.handed_back and not request.url.path.startswith(HANDING_ANSWERS):
+            return JSONResponse(status_code=503, content={
+                "detail": "this machine is handing the pool back to the machine that made it"})
+        return await call_next(request)
 
     # The same check the router serves at /api/v1/health, mounted at the path
     # `scripts/ops/pool.sh` and every other `curl -f` already uses. It used to
@@ -435,7 +564,7 @@ def main() -> int:
         print(f"  sealed: port {args.tls_port}, TLS on this pool's key", flush=True)
     first = uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_keep_alive=KEEPALIVE_S))
     asyncio.run(_serve(first, sock, second))
-    if orch.handed_back:
+    if orch.handed_back.get("done"):
         hand_back_done(args.db, args.successor)
         print(f"  handed the pool back to the machine that made it, at term {orch.handed_back['term']}",
               flush=True)

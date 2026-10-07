@@ -761,9 +761,21 @@ else
   bad "the returning coordinator did not stand aside" "exit $code
 $(printf '%s' "$out" | tail -8)"
 fi
+# A job the stand-in took in, with a file the maker also has from before the
+# takeover. The rows name it by name: the maker's copy is the past. (Refused,
+# with no lab machine here, and kept: a finished job's files come back too.)
+stoken=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["operator_token"])' "$WORK/home2/coordinator/secrets.json")
+JOB=$(python3 -c 'import json,sys; print(json.dumps({"model_name": "SmolLM2-135M", "config": json.load(open(sys.argv[1])), "dtype": "bfloat16", "seq_len": 256}))' \
+    tests/fixtures/configs/smollm2-135m.json \
+  | curl -s -m 10 -X POST -H "authorization: Bearer $stoken" -H 'content-type: application/json' --data-binary @- "$URL/api/v1/jobs" \
+  | field 'd["detail"]["job"]["job_id"]')
+mkdir -p "$WORK/home2/data/shards/$JOB" "$WORK/home/data/shards/$JOB"
+head -c 3000000 /dev/urandom > "$WORK/home2/data/shards/$JOB/global-weights.safetensors"
+printf 'from before the takeover' > "$WORK/home/data/shards/$JOB/global-weights.safetensors"
 # Until a person there takes it back. The stand-in's state comes back sealed
-# to the pool's key, it stops, and the maker coordinates at the next term on
-# the pool's own key. The machine that voted goes where the pool went.
+# to the pool's key, with every job file it holds, it stops, and the maker
+# coordinates at the next term on the pool's own key. The machine that voted
+# goes where the pool went.
 ( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
     -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" "$BIN" coordinator reclaim --host 127.0.0.1 --port "$PORT" ) \
     >> "$WORK/reclaim.log" 2>&1 &
@@ -786,6 +798,15 @@ $(tail -6 "$WORK/agent2.log")
 $(find "$WORK/home2/coordinator" "$WORK/home2/data" -maxdepth 1 -name '*.handed' -o -maxdepth 1 -name 'claim.json')"
 fi
 PID=$MAKER
+state=$(api "/jobs/$JOB" | field 'd["state"]')
+if [ -n "$JOB" ] && cmp -s "$WORK/home/data/shards/$JOB/global-weights.safetensors" "$WORK/home2/data/shards/$JOB/global-weights.safetensors" \
+    && grep -q "fetched $JOB/global-weights.safetensors (3000000 bytes)" "$WORK/reclaim.log" \
+    && [ ! -e "$WORK/home2/data/handover" ] && [ ! -e "$WORK/home/data/shards.reclaim" ]; then
+  ok "the stand-in's job files come back with it, sealed, in place of the maker's from before"
+else
+  bad "the maker did not get the stand-in's job files" "job: $JOB ($state)
+$(find "$WORK/home/data" "$WORK/home2/data" -path '*shards*' -o -path '*handover*' 2>/dev/null | head -20)"
+fi
 # And the machine that was the stand-in, whose agent never stopped, follows the
 # pool back to it: its coordinator is silent, the pool's key answers at a later
 # term, and it registers there by its own key.

@@ -41,6 +41,9 @@ OWNERS: dict[tuple[str, str], str] = {
     ("POST", f"{V1}/invites/claim"): JOINING,
     ("POST", f"{V1}/pool/prove"): JOINING,
     ("POST", f"{V1}/pool/handover"): JOINING,
+    # The token the handover's sealed state carries, to the maker alone.
+    ("GET", f"{V1}/pool/handover/files/{{job_id}}/{{name}}"): JOINING,
+    ("POST", f"{V1}/pool/handover/done"): JOINING,
     ("POST", f"{V1}/pair/claim"): JOINING,
     ("POST", f"{V1}/workers/heartbeat"): DEVICE,
     ("POST", f"{V1}/workers/link"): DEVICE,

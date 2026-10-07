@@ -311,10 +311,18 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 
 - Answered only by a machine in the pool's place (409 from the maker), only to a request the pool's key signed within two minutes (403 otherwise), and rate limited as `/pool/prove` is.
 - The key is HKDF-SHA256 over the X25519 secret, so nobody on the network reads the state, and the maker checks the stand-in signed its half, so nobody puts another database in its place.
-- After answering, the stand-in stops (exit status 3) and renames its `claim.json`, its database and its `elected.json` to `*.handed`, so its agent neither restarts it nor takes the pool over with them.
+- From the moment it is asked, the stand-in takes nothing in: every route answers 503 but heartbeats, `/health` and the handover's own, so no write is lost after its copy and no machine counts the handover as silence.
+- The state carries a table of its own, `handover`: every job's files the stand-in holds, each with its size and SHA-256, the jobs that are not over, and a token. It is inside the sealed state, so nobody can change the list or use the token. The stand-in hard-links the files as they were at its copy into `data/handover/`.
+
+      GET  /api/v1/pool/handover/files/{job_id}/{name}   Authorization: Bearer <token>   the file, in sealed pieces
+      POST /api/v1/pool/handover/done                    Authorization: Bearer <token>   the maker has every file
+
+- A file goes as pieces of 4 MiB, each a 4-byte length and AES-256-GCM under a key of the file's own (HKDF over the handover's key and `<job>/<name>`) with the piece's number as nonce. The maker checks the whole file against the size and digest the state gave; a file it already holds as listed is not fetched.
+- The maker puts the files beside its `shards/` (`shards.reclaim/`) until every one is whole, then says done, and only then places them: a job that is not over keeps the stand-in's files only, and the maker's own from before go to `shards.before-reclaim/`, because the rows name a file by name and a stale one of the same name would resume the job from the past. A finished job's files are added to the maker's.
+- On done the stand-in stops (exit status 3) and renames its `claim.json`, its database and its `elected.json` to `*.handed` and removes `data/handover/`, so its agent neither restarts it nor takes the pool over with them. A maker that asked and did not say done in ten minutes has not taken the pool: the stand-in coordinates it again, and the maker's own state was never touched. Asked again, it hands over again with a new token.
 - The maker checks the database, keeps its own as `orchestrator.db.before-reclaim`, raises the term to the stand-in's plus one, and serves on the pool's key. Every machine follows it there as it follows any later term.
 - Not automatic, on purpose: a machine that comes and goes would move the pool each time, and each move voids every token.
-- Not fetched with it: the files the stand-in's rows name, such as a resume point written during the outage.
+- Not carried yet: a job's uploaded dataset and built corpus (U2).
 
 **The coordinator's environment, ahead** (U5b step 6, 2026-10-07). A machine the pool said may coordinate builds the coordinator's Python environment on a thread while the pool answers, so while the network is there, unless the training runtime already serves; it retries hourly if that fails. Taking over then needs no network.
 

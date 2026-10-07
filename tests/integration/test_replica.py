@@ -364,10 +364,11 @@ async def test_the_machine_that_made_the_pool_shows_no_claim_and_is_at_term_one(
     assert (await client.get("/api/v1/pool/claim")).json() == {"claim": None}
 
 
-async def test_a_machine_in_the_pools_place_shows_its_claim_and_invites_nobody(
-    client, tmp_path, monkeypatch,
-):
-    """Started on the copy it kept, with its own key and the pool's words."""
+async def a_stand_in(client, tmp_path, monkeypatch):
+    """A machine in the pool's place, started on the copy it kept, with its
+    own key and the pool's words. The coordinator that made the pool is gone."""
+    from types import SimpleNamespace
+
     from daemon.api import orchestrator
     from daemon.models import election, identity
     from daemon.models.pool import Pool
@@ -416,7 +417,17 @@ async def test_a_machine_in_the_pools_place_shows_its_claim_and_invites_nobody(
     orchestrator.configure_pool(regent)
     orchestrator.reset_state(db_path=str(tmp_path / "held.db"))
     orchestrator.took_over(regent)
+    return SimpleNamespace(pool=pool, regent=regent, held=held, word=word, lab=lab)
 
+
+async def test_a_machine_in_the_pools_place_shows_its_claim_and_invites_nobody(
+    client, tmp_path, monkeypatch,
+):
+    from daemon.api import orchestrator
+    from daemon.models import election, identity
+
+    s = await a_stand_in(client, tmp_path, monkeypatch)
+    pool, held, word, lab = s.pool, s.held, s.word, s.lab
     said = (await client.get("/api/v1/pool")).json()
     assert (said["pool_id"], said["term"]) == (pool.pool_id, 2)
     assert said["public_key"] == word["device_key"] != pool.public_key.hex()
@@ -438,6 +449,123 @@ async def test_a_machine_in_the_pools_place_shows_its_claim_and_invites_nobody(
     assert orchestrator._store.replica_state()[0] == 2
     orchestrator._store.raise_term(1)
     assert orchestrator._store.replica_state()[0] == 2
+
+
+async def test_the_maker_takes_back_every_file_the_stand_in_holds_and_trusts_none_of_its_own(
+    client, tmp_path, monkeypatch,
+):
+    """`coordinator reclaim` (D37). The rows name files by name, so a file
+    the maker kept from before the takeover would be taken for the stand-in's
+    and a job resumed from the past. The stand-in's files come back under the
+    handover's key, against a list inside its sealed state."""
+    import io
+    import json
+    from types import SimpleNamespace
+
+    from daemon import coordinator
+    from daemon.api import orchestrator
+    from daemon.models import election
+    from daemon.models.pool import PoolError
+    from daemon.scheduler.jobs import JobState
+
+    s = await a_stand_in(client, tmp_path, monkeypatch)
+    store = orchestrator._store
+    jobs = {j: SimpleNamespace(job_id=j, state=JobState(st)) for j, st in (("j0", "done"), ("j1", "running"))}
+    monkeypatch.setattr(orchestrator._jobs, "all", lambda: list(jobs.values()))
+    store.scratch("j1", "global-weights.safetensors").write_bytes(b"outer step 9, at the stand-in" * 999)
+    store.scratch("j0", "adapter.safetensors").write_bytes(b"what the finished job made")
+    maker = tmp_path / "maker" / "shards"
+    for path, data in (("j1/global-weights.safetensors", b"outer step 2, before the takeover"),
+                       ("j1/resume.safetensors", b"a point from before the takeover"),
+                       ("j0/adapter.safetensors", b"what the finished job made"),
+                       ("j0/merged.bin", b"made here after the job was done")):
+        (maker / path).parent.mkdir(parents=True, exist_ok=True)
+        (maker / path).write_bytes(data)
+
+    asked, mine = election.ask_back(s.pool)
+    answer = (await client.post("/api/v1/pool/handover", json=asked)).json()
+    counted = election.tally(s.pool.pool_id, s.regent.claim, not_before=s.held["word"]["made"])
+    state, key = election.taken_back(s.pool.pool_id, counted, mine, asked, answer)
+    (tmp_path / "back.db").write_bytes(state)
+    with sqlite3.connect(tmp_path / "back.db") as copy:
+        listed = json.loads(copy.execute("SELECT manifest FROM handover").fetchone()[0])
+    assert listed["running"] == ["j1"]
+    assert [(f["job_id"], f["name"], f["bytes"]) for f in listed["files"]] == [
+        ("j0", "adapter.safetensors", 26), ("j1", "global-weights.safetensors", 29 * 999)]
+
+    # While it hands over, it takes in nothing, and answers what keeps the
+    # pool's machines from counting it silent.
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=coordinator.create_app()),
+                                 base_url="http://test") as served:
+        assert (await served.get("/api/v1/jobs")).status_code == 503
+        assert (await served.post("/api/v1/workers/heartbeat", json={})).status_code != 503
+    # The files are the maker's alone: no token, or another, finds nothing.
+    route = "/api/v1/pool/handover/files/j1/global-weights.safetensors"
+    for token in ("", "0" * 64):
+        assert (await client.get(route, headers={"authorization": f"Bearer {token}"})).status_code == 404
+    said = {"authorization": f"Bearer {listed['token']}"}
+    assert (await client.get("/api/v1/pool/handover/files/j1/..%2Fheld.db", headers=said)).status_code == 404
+    sent = {(f["job_id"], f["name"]): (await client.get(
+        f"/api/v1/pool/handover/files/{f['job_id']}/{f['name']}", headers=said)).content for f in listed["files"]}
+    assert b"outer step 9" not in sent[("j1", "global-weights.safetensors")]
+
+    fetched: list[tuple[str, str]] = []
+
+    def fetch(job_id: str, name: str):
+        fetched.append((job_id, name))
+        return io.BytesIO(sent[(job_id, name)])
+
+    # One file in another's place does not open.
+    with pytest.raises(PoolError, match="changed on the way"):
+        coordinator.take_files(listed, maker, key,
+                               lambda j, n: io.BytesIO(sent[("j0", "adapter.safetensors")]))
+    staged = coordinator.take_files(listed, maker, key, fetch)
+    # What the maker holds as listed is not fetched again.
+    assert fetched == [("j1", "global-weights.safetensors")]
+    assert (maker / "j1/global-weights.safetensors").read_bytes() == b"outer step 2, before the takeover"
+    assert (await client.post("/api/v1/pool/handover/done", headers=said)).status_code == 200
+    assert orchestrator.handed_back["done"] is True
+
+    coordinator.put_files(listed, staged, maker)
+    assert (maker / "j1/global-weights.safetensors").read_bytes() == b"outer step 9, at the stand-in" * 999
+    assert sorted(p.name for p in (maker / "j1").iterdir()) == ["global-weights.safetensors"]
+    aside = tmp_path / "maker" / "shards.before-reclaim" / "j1" / "resume.safetensors"
+    assert aside.read_bytes() == b"a point from before the takeover"
+    assert sorted(p.name for p in (maker / "j0").iterdir()) == ["adapter.safetensors", "merged.bin"]
+    assert not staged.exists()
+
+
+async def test_a_stand_in_whose_maker_never_said_done_coordinates_again(tmp_path, monkeypatch):
+    """A maker that asked and failed half way has not taken the pool: its own
+    state was never touched, so the stand-in must not stop for it."""
+    import asyncio
+
+    from daemon import coordinator
+    from daemon.api import orchestrator
+
+    stopped: list[bool] = []
+    monkeypatch.setattr(coordinator, "_stop_serving", lambda: stopped.append(True))
+    monkeypatch.setattr(orchestrator, "HANDOVER_WAIT_S", 0.0)
+    (tmp_path / "handover" / "j1").mkdir(parents=True)
+    orchestrator.handed_back.update(at=time.time(), done=False, folder=tmp_path / "handover")
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(coordinator._handed(), timeout=2.0)
+    assert orchestrator.handed_back == {} and not (tmp_path / "handover").exists() and not stopped
+    # And one that did say so stops it.
+    orchestrator.handed_back.update(at=time.time(), done=True)
+    await asyncio.wait_for(coordinator._handed(), timeout=5.0)
+    assert stopped == [True]
+
+
+async def test_a_list_from_the_stand_in_names_no_path(tmp_path):
+    from daemon import coordinator
+    from daemon.models.pool import PoolError
+
+    for bad in ({"running": ["../x"], "files": []},
+                {"running": [], "files": [{"job_id": "j1", "name": "../../pool.key", "bytes": 1, "sha256": ""}]},
+                {"running": [], "files": [{"job_id": ".", "name": "x", "bytes": 1, "sha256": ""}]}):
+        with pytest.raises(PoolError, match="not a file's name"):
+            coordinator.take_files(bad, tmp_path / "shards", b"k" * 32, lambda j, n: None)
 
 
 def test_what_a_machine_says_of_itself_is_kept_as_its_types_and_nothing_else():

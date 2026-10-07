@@ -23,9 +23,11 @@ cases both are held to, made by `tests/unit/test_election.py`.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Any
+from pathlib import Path
+from typing import Any, BinaryIO
 
 from daemon.models import identity
 from daemon.models.pool import Pool, PoolError, verify_statement
@@ -234,31 +236,23 @@ def ask_back(pool: Pool, at: float | None = None) -> tuple[dict[str, Any], Any]:
     return {"at": when, "ephemeral": ephemeral, "signature": signature.hex()}, mine
 
 
-def _sealer(mine: Any, theirs_hex: str, pool_id: str) -> Any:
+def _derive(key: bytes, info: str) -> bytes:
     from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info.encode()).derive(key)
+
+
+def _shared(mine: Any, theirs_hex: str, pool_id: str) -> bytes:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+
     shared = mine.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(theirs_hex)))
-    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
-               info=f"{HANDOVER_PREFIX}:{pool_id}".encode()).derive(shared)
-    return AESGCM(key)
+    return _derive(shared, f"{HANDOVER_PREFIX}:{pool_id}")
 
 
-def hand_over(regent: Regent, asked: dict[str, Any], state: bytes,
-              at: float | None = None) -> dict[str, Any]:
-    """The stand-in's answer: its state, sealed to the one machine that holds
-    the pool's key, under a key exchange the stand-in signs with its own.
-
-    Refused unless the pool's key signed the request in the last two
-    minutes. Nobody else can ask, and nobody who reads the network can read
-    the answer or put another database in its place.
-    """
-    import os
-
-    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-
+def check_asked(regent: Regent, asked: dict[str, Any], at: float | None = None) -> str:
+    """Whether the pool's key signed this request for the pool in the last
+    two minutes. Returns the asker's half of the key exchange."""
     try:
         when, ephemeral = int(asked["at"]), str(asked["ephemeral"])
         signature = bytes.fromhex(str(asked["signature"]))
@@ -271,24 +265,46 @@ def hand_over(regent: Regent, asked: dict[str, Any], state: bytes,
     pool_key = bytes.fromhex(str((regent.claim or {})["statement"]["pool_key"]))
     if not identity.verify(pool_key, signature, handover_message(regent.pool_id, when, ephemeral)):
         raise PoolError("that request is not signed by the pool's key")
+    return ephemeral
+
+
+def hand_over(regent: Regent, asked: dict[str, Any], state: bytes,
+              at: float | None = None) -> tuple[dict[str, Any], bytes]:
+    """The stand-in's answer: its state, sealed to the one machine that holds
+    the pool's key, under a key exchange the stand-in signs with its own.
+    And the key both ends now share, which the job files are sent under.
+
+    Refused unless the pool's key signed the request in the last two
+    minutes. Nobody else can ask, and nobody who reads the network can read
+    the answer or put another database in its place.
+    """
+    import os
+
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    ephemeral = check_asked(regent, asked, at)
     mine = X25519PrivateKey.generate()
     theirs = mine.public_key().public_bytes_raw().hex()
+    key = _shared(mine, ephemeral, regent.pool_id)
     nonce = os.urandom(12)
-    sealed = _sealer(mine, ephemeral, regent.pool_id).encrypt(nonce, state, None)
+    sealed = AESGCM(key).encrypt(nonce, state, None)
     return {
         "term": regent.term,
         "ephemeral": theirs,
         "signature": regent.sign(handed_message(regent.pool_id, regent.term, ephemeral, theirs)).hex(),
         "nonce": nonce.hex(),
         "state": sealed.hex(),
-    }
+    }, key
 
 
 def taken_back(pool_id: str, counted: Tally, mine: Any, asked: dict[str, Any],
-               answer: dict[str, Any]) -> bytes:
+               answer: dict[str, Any]) -> tuple[bytes, bytes]:
     """The stand-in's state, opened by the machine that asked for it, after
-    checking that the machine the claim names is the one that sealed it."""
+    checking that the machine the claim names is the one that sealed it.
+    And the key the job files come under."""
     from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     try:
         theirs, term = str(answer["ephemeral"]), int(answer["term"])
@@ -296,10 +312,63 @@ def taken_back(pool_id: str, counted: Tally, mine: Any, asked: dict[str, Any],
         if term != counted.term or not identity.verify(
                 bytes.fromhex(counted.device_key), bytes.fromhex(str(answer["signature"])), said):
             raise PoolError("the answer is not from the machine coordinating the pool")
-        return bytes(_sealer(mine, theirs, pool_id).decrypt(
-            bytes.fromhex(str(answer["nonce"])), bytes.fromhex(str(answer["state"])), None))
+        key = _shared(mine, theirs, pool_id)
+        return bytes(AESGCM(key).decrypt(
+            bytes.fromhex(str(answer["nonce"])), bytes.fromhex(str(answer["state"])), None)), key
     except (KeyError, TypeError, ValueError, InvalidTag) as exc:
         raise PoolError(f"the pool's state did not arrive whole: {exc}") from exc
+
+
+# A job's file goes in pieces of this, each sealed on its own: a file is up to
+# a model's weights, and neither end holds one whole in memory.
+FILE_CHUNK = 1 << 22
+
+
+def _file_sealer(key: bytes, job_id: str, name: str) -> Any:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    # A key of the file's own, so a piece of one file is no piece of another.
+    return AESGCM(_derive(key, f"{HANDOVER_PREFIX}:file:{job_id}/{name}"))
+
+
+def seal_file(key: bytes, job_id: str, name: str, path: Path) -> Iterator[bytes]:
+    """One of the stand-in's job files, as the pieces it is sent in: the
+    length of each, then the piece sealed under its number. What is missing
+    or out of order at the end is caught by the digest the state carries."""
+    aead = _file_sealer(key, job_id, name)
+    with path.open("rb") as fh:
+        n = 0
+        while chunk := fh.read(FILE_CHUNK):
+            sealed = aead.encrypt(n.to_bytes(12, "big"), chunk, None)
+            yield len(sealed).to_bytes(4, "big") + sealed
+            n += 1
+
+
+def open_file(key: bytes, job_id: str, name: str, read: Callable[[int], bytes],
+              out: BinaryIO) -> None:
+    """The pieces `seal_file` sent, opened and written to `out` in order."""
+    from cryptography.exceptions import InvalidTag
+
+    def exactly(size: int) -> bytes:
+        got = b""
+        while len(got) < size:
+            more = read(size - len(got))
+            if not more:
+                raise PoolError(f"{job_id}/{name} ended in the middle of a piece")
+            got += more
+        return got
+
+    aead = _file_sealer(key, job_id, name)
+    n = 0
+    while head := read(4):
+        size = int.from_bytes(head + exactly(4 - len(head)), "big")
+        if size > FILE_CHUNK + 16:
+            raise PoolError(f"{job_id}/{name}: a piece larger than any sent")
+        try:
+            out.write(aead.decrypt(n.to_bytes(12, "big"), exactly(size), None))
+        except InvalidTag as exc:
+            raise PoolError(f"{job_id}/{name} was changed on the way") from exc
+        n += 1
 
 
 class Regent(Pool):
