@@ -528,8 +528,17 @@ class JobQueue:
         # ended up and never how it got there - which is the question asked
         # after a run goes wrong, and the one nothing could answer.
         self._audited: dict[str, JobState] = {}
+        # The outer step each job was at in a copy of the pool's state this
+        # queue was started on (`started_from_copy`), and nothing otherwise.
+        self._copied: dict[str, int] = {}
         if store is not None:
             self._restore(store)
+
+    @guarded
+    def started_from_copy(self) -> None:
+        """This queue's state is a copy another coordinator kept (D37), which
+        can be behind its machines: `_sync_store` may catch a job up."""
+        self._copied = {j: self.sync_step(job) for j, job in self._jobs.items()}
 
     @guarded
     def _restore(self, store: Store) -> None:
@@ -3201,6 +3210,22 @@ class JobQueue:
         if stage is None:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
         current = self.sync_step(job)
+        # A coordinator started on a copy of the pool's state is up to a
+        # heartbeat behind the machines (D37): the steps between were closed by
+        # the coordinator that is gone, and nobody will upload for them again.
+        # So the first upload it is sent, past the step the copy held, says
+        # where the job is, and it catches up. Only then: the copy's own rows
+        # cannot tell, since a copy made while a step was open holds uploads
+        # for that step. Its global weights stay the older ones until the next
+        # close, which at the default outer momentum of 0 is the groups' mean
+        # and reads none.
+        if (outer_step > current and self._copied.get(job.job_id) == current
+                and not job.sync_arrived
+                and self.store.advance_outer_step(job.job_id, outer_step)):
+            audit().info("outer step caught up", job_id=job.job_id, was=current,
+                         now=outer_step, by=node_id)
+            job.sync_arrived.clear()
+            current = outer_step
         if outer_step < current:
             late = self._late_store(job, node_id, outer_step, current, path, size, at)
             if late is not None:

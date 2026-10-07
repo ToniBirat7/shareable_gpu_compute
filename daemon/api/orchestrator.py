@@ -243,6 +243,7 @@ def took_over(pool: pools.Pool) -> None:
     claim = pool.claim or {}
     if _store is not None:
         _store.raise_term(int(claim["term"]))
+    _jobs.started_from_copy()
     audit().info("pool taken over", term=claim.get("term"),
                  ballots=len(claim.get("ballots", [])),
                  roster=len(claim.get("roster", {}).get("ids", [])))

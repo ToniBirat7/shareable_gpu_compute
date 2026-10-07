@@ -384,8 +384,8 @@ fn stand_in(home: &Path, joined: &Joined, tried: &mut Vec<String>) -> Option<Str
         // Its own interfaces first on its own machine: the address the roster
         // has for it is the one the pool saw, which a firewall may not let
         // this machine reach itself by.
-        let own = (entry.id == mine).then(|| "127.0.0.1".to_string());
-        for addr in own.iter().chain(&entry.addrs) {
+        let own = (entry.id == mine).then_some("127.0.0.1");
+        for addr in own.into_iter().chain(entry.places()) {
             let base = base_of(addr, port);
             let Some(shown) = plain
                 .get(format!("{base}/api/v1/pool/claim"))

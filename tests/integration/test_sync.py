@@ -666,6 +666,54 @@ async def test_a_late_stage_is_told_the_step_already_closed(client, tmp_path):
     assert body["reason"] == "already closed"
 
 
+async def test_a_coordinator_whose_copy_is_behind_catches_up_with_the_stages(client, tmp_path):
+    """The takeover rehearsal (U5, 2026-10-07): the stand-in's copy said outer
+    step 2 and every stage was at 4, served steps 2 and 3 by the coordinator
+    that was gone. Their uploads were kept as ahead and never counted, so no
+    step closed again and every stage trained on alone."""
+    from daemon.api import orchestrator
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    groups = sorted(by_group)
+    for step in range(2):
+        for g in groups:
+            for node, layers in by_group[g]:
+                await upload(client, job["job_id"], node, step, 1.0, layers)
+    # The copy is made while step 2 is open: it holds the first group's upload.
+    for node, layers in by_group[groups[0]]:
+        await upload(client, job["job_id"], node, 2, 1.0, layers)
+    state = lambda: client.get(f"/api/v1/jobs/{job['job_id']}")  # noqa: E731
+    assert (await state()).json()["sync"]["outer_step"] == 2
+    # An upload ahead is kept for its step and moves nothing on a coordinator
+    # whose state is its own.
+    node, layers = by_group[groups[1]][0]
+    await upload(client, job["job_id"], node, 4, 3.0, layers)
+    assert (await state()).json()["sync"]["outer_step"] == 2
+
+    # Another machine coordinates, on that copy.
+    orchestrator.reset_state(str(tmp_path / "orch.db"))
+    orchestrator._jobs.started_from_copy()
+    for node, layers in by_group[groups[0]]:
+        r = await upload(client, job["job_id"], node, 4, 3.0, layers)
+        assert r.status_code == 200 and r.json()["closed"] is False, r.text
+    assert (await state()).json()["sync"]["outer_step"] == 4
+    last = None
+    for g in groups[1:]:
+        for node, layers in by_group[g]:
+            last = await upload(client, job["job_id"], node, 4, 5.0, layers)
+    assert last is not None and last.json()["closed"] is True and last.json()["outer_step"] == 5
+
+    # A stage ahead while the step already has an upload is not a coordinator
+    # behind: it is kept for its step, and nobody skips one.
+    node, layers = by_group[groups[0]][0]
+    await upload(client, job["job_id"], node, 5, 1.0, layers)
+    node, layers = by_group[groups[1]][0]
+    r = await upload(client, job["job_id"], node, 6, 1.0, layers)
+    assert r.json()["closed"] is False
+    assert (await state()).json()["sync"]["outer_step"] == 5
+
+
 # ──────────────────────── what the run survives ────────────────────────
 
 
@@ -697,6 +745,19 @@ async def test_two_outer_steps_run_back_to_back(client, tmp_path):
     # its drift is zero by construction. The second has the groups four away
     # from where the global weights were left, and that is the pseudo-gradient.
     assert state["drift"] == pytest.approx(4.0)
+
+
+async def test_the_interval_the_planner_chose_survives_a_restart(client, tmp_path):
+    """The planner sets a job's interval after its row is first written, and
+    the row's update left it out: restarted, or taken over from a copy, a job
+    that had been syncing refused every upload as one that never syncs."""
+    from daemon.api import orchestrator
+
+    job = await planned_job(client, tmp_path)
+    assert job["sync"]["every"] > 0
+    orchestrator.reset_state(str(tmp_path / "orch.db"))
+    again = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()
+    assert again["sync"]["enabled"] is True and again["sync"]["every"] == job["sync"]["every"]
 
 
 async def test_the_global_weights_survive_an_orchestrator_restart(tmp_path):

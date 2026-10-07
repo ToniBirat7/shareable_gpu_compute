@@ -46,6 +46,24 @@ pub struct Entry {
     /// Where the others would find it, if it were the one.
     #[serde(default)]
     pub addrs: Vec<String>,
+    /// The address the pool saw it at. A machine whose interfaces the worker
+    /// does not tell apart reports no `addrs`, and this is then all there is.
+    #[serde(default)]
+    pub host: String,
+}
+
+impl Entry {
+    /// Every address to try it at: its own first, then the one the pool saw,
+    /// each once. The coordinator asks in the same order (`election.moved_on`).
+    pub fn places(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for a in self.addrs.iter().map(String::as_str).chain(std::iter::once(self.host.as_str())) {
+            if !a.is_empty() && !out.contains(&a) {
+                out.push(a);
+            }
+        }
+        out
+    }
 }
 
 /// Where a machine stands among those that could coordinate.
@@ -116,6 +134,19 @@ pub fn place(roster_file: &std::path::Path, node_id: &str, pool_id: &str, now: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_is_tried_at_its_own_addresses_then_where_the_pool_saw_it() {
+        let row = |addrs: &[&str], host: &str| -> Entry {
+            serde_json::from_value(serde_json::json!({"id": "x", "addrs": addrs, "host": host})).unwrap()
+        };
+        assert_eq!(row(&["10.0.0.5", "fe80::1"], "10.0.0.5").places(), ["10.0.0.5", "fe80::1"]);
+        assert_eq!(row(&[], "10.77.0.11").places(), ["10.77.0.11"]);
+        assert_eq!(row(&["10.0.0.5"], "").places(), ["10.0.0.5"]);
+        // A row from before `host` was read has none.
+        let old: Entry = serde_json::from_value(serde_json::json!({"id": "x"})).unwrap();
+        assert!(old.places().is_empty());
+    }
 
     #[derive(Deserialize)]
     struct Case {

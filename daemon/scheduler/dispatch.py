@@ -174,6 +174,16 @@ class DispatchReport:
 # before it is condemned rather than waited out: three missed heartbeats.
 BARRIER_QUIET_S = 90.0
 
+# How long a machine a job names has, from this dispatcher's first pass, to
+# come back to it before it counts as quiet since that pass. A coordinator that
+# restarted, or that took the pool over (D37), has never watched the old
+# machines answer, and "only a machine this dispatcher has watched answer can
+# stop answering" left a machine that never came back owed by every outer step
+# for good: the takeover rehearsal's steps 4 and 5 waited on the old
+# coordinator's own group until the trainers gave up on them. Four heartbeats,
+# so a machine that restarts with it or follows a takeover is back first.
+ABSENT_AFTER_START_S = 120.0
+
 # How long a machine may be silent at a sync boundary and still be read as
 # waiting there: the trainer's own `--sync-timeout` default, past which even the
 # trainer has stopped waiting.
@@ -322,6 +332,8 @@ class Dispatcher:
         # names stages that were alive under the previous process, and absence
         # from a registry that has never seen anyone is not evidence they died.
         self._seen_live: set[str] = set()
+        # When this dispatcher first looked (`ABSENT_AFTER_START_S`).
+        self._first_tick: float | None = None
         # node_id -> when it was first seen yielded, cleared when it comes back.
         self._yielded_since: dict[str, float] = {}
         # node_id -> when it stopped being dispatchable, cleared when it returns.
@@ -396,6 +408,16 @@ class Dispatcher:
         self._note_health(t)
         live = {p.node_id for p in self.registry.dispatchable_peers(t)}
         self._seen_live |= live
+        if self._first_tick is None:
+            self._first_tick = t
+        elif t - self._first_tick > ABSENT_AFTER_START_S:
+            # A machine a job names that never came back to this process went
+            # quiet, as far as anyone here can know, when this process started.
+            for j in self.queue.all():
+                if j.state in (JobState.RUNNING, JobState.DRAINING):
+                    for node in set(j.progress.stages) - self._seen_live:
+                        self._seen_live.add(node)
+                        self._quiet_since.setdefault(node, self._first_tick)
         # A machine that stepped aside under D18 has not died, and the detector
         # reports that distinctly. Held separately so `_tend_running` can give it
         # its grace instead of condemning it on the next tick.

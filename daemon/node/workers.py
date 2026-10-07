@@ -379,11 +379,11 @@ class WorkerRegistry:
         """One of D18's guards fired, or released. Not a failure."""
         if node_id not in self._workers:
             raise KeyError(f"{node_id} has not registered")
-        self.detector.set_yielded(node_id, yielded, reason)
-        log.info(
-            "worker yielded" if yielded else "worker released",
-            node_id=node_id, reason=reason or None,
-        )
+        if self.detector.set_yielded(node_id, yielded, reason):
+            log.info(
+                "worker yielded" if yielded else "worker released",
+                node_id=node_id, reason=reason or None,
+            )
 
     @guarded
     def drop(self, node_id: str, said_goodbye: bool = True) -> None:

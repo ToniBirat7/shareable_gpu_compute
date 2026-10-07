@@ -35,6 +35,13 @@ audit log: never failed, no restart, one hibernate-and-wake per night, a group
 excused and one admitted, the held-out curve never back at its start, shards
 and the orchestrator's memory bounded. Then the job is cancelled, the one
 planned intervention, and every device must have been paid.
+
+**`--takeover`** runs a different afternoon (U5, D37): the pool made from the
+binary as a person makes it, `c` coordinating and every machine joined by an
+invitation, then `c`'s coordinator killed in the middle of an interval and its
+link gone with it. `a` and `b` must elect one of themselves, the job must go on
+training under the stand-in from where the copy left it, and when `c` comes
+back its agent must follow the stand-in and its coordinator stand aside.
 """
 
 from __future__ import annotations
@@ -47,6 +54,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -319,6 +327,268 @@ def rehearse(args: argparse.Namespace) -> int:
             os.kill(pid, signal.SIGTERM)
 
 
+COORD_PORT = 47615
+# How old a machine's copy of the pool's state may be: a heartbeat, and the
+# coordinator's spacing between copies (`REPLICA_MIN_S`), with room for both.
+COPY_LAG_S = 45.0
+# A coordinator's interpreter, built once outside the namespaces (they have no
+# network) by the binary's own first start, and linked into every home.
+COORD_VENV = DATA / "dscp" / "tmp" / "pilot-coordinator"
+CAN_SERVE = "import fastapi, uvicorn, pydantic_settings, numpy, cryptography, psutil"
+# Nothing a person would not have on a machine that joined by a link.
+UNSET = ("DSCP_ORCHESTRATOR", "DSCP_NODE_ID", "DSCP_TIER", "DSCP_ENROLMENT_SECRET",
+         "DSCP_OPERATOR_TOKEN", "DSCP_WEB_DIR", "DSCP_TRAINER")
+
+
+def coordinator_venv(worker: str) -> Path:
+    """The coordinator's interpreter, built here with the network if needed."""
+    py = COORD_VENV / "coordinator" / "venv" / "bin" / "python3"
+    if py.exists() and subprocess.call([str(py), "-c", CAN_SERVE], stderr=subprocess.DEVNULL) == 0:
+        return py.parent.parent
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    COORD_VENV.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k not in UNSET}
+    proc = subprocess.Popen([worker, "coordinator", "--host", "127.0.0.1", "--port", str(port)],
+                            env={**env, "DSCP_HOME": str(COORD_VENV), "DSCP_LOAD_MODEL": "0"},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        sw.until("the coordinator's interpreter",
+                 lambda: py.exists() and subprocess.call(
+                     ["curl", "-sf", "-o", "/dev/null", f"http://127.0.0.1:{port}/health"]) == 0, 600, 5)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=60)
+    return py.parent.parent
+
+
+class Pooled(Pool):
+    """The same three machines in a pool made from the binary (D36), whose
+    coordinator any of them may become (D37)."""
+
+    def __init__(self, args: argparse.Namespace, run: Path, pids: dict[str, int]):
+        super().__init__(args, run, pids)
+        # As `sw.build` numbers them: the first name is .9 when no hub is first.
+        self.addr = {n: f"{sw.NET}.{10 + i - 1}" for i, n in enumerate(["c", "a", "b"])}
+        self.coordinator: subprocess.Popen | None = None
+
+    def home(self, name: str) -> Path:
+        h = self.run / f"home-{name}"
+        if not h.exists():
+            super().home(name)
+            (h / "coordinator").mkdir()
+            (h / "coordinator" / "venv").symlink_to(COORD_VENV / "coordinator" / "venv")
+        return h
+
+    def env(self, name: str) -> dict[str, str]:
+        base = {k: v for k, v in os.environ.items() if k not in UNSET}
+        return {**base, "DSCP_HOME": str(self.home(name)), "DSCP_REPO": str(REPO), "DSCP_GUARD": "0",
+                "DSCP_VRAM_LIMIT_GB": self.args.vram, "DSCP_LOAD_MODEL": "0"}
+
+    def binary(self, name: str, *argv: str, timeout: float = 120) -> str:
+        out = subprocess.run(["nsenter", "-t", str(self.pids[name]), "-n", self.args.worker, *argv],
+                             env=self.env(name), capture_output=True, text=True, timeout=timeout, cwd=REPO)
+        if out.returncode != 0:
+            raise SystemExit(f"{name}: dscp {' '.join(argv)} failed: {out.stdout}{out.stderr}")
+        return out.stdout
+
+    def serve(self) -> None:
+        """`c` coordinates the pool it made, on the pool's own port."""
+        log = open(self.run / "coordinator-c.log", "a")  # noqa: SIM115 - lives with the process
+        self.coordinator = subprocess.Popen(
+            ["nsenter", "-t", str(self.pids["c"]), "-n", self.args.worker, "coordinator",
+             "--host", "0.0.0.0"], env=self.env("c"), stdout=log, stderr=subprocess.STDOUT, cwd=REPO)
+
+    def start(self, name: str) -> None:
+        log = open(self.run / f"worker-{name}.log", "a")  # noqa: SIM115 - lives with the process
+        self.workers[name] = subprocess.Popen(
+            ["nsenter", "-t", str(self.pids[name]), "-n", self.args.worker, "agent"],
+            env=self.env(name), stdout=log, stderr=subprocess.STDOUT, cwd=REPO)
+
+    def terms(self) -> dict[str, int]:
+        """The term each machine coordinates at, for those that answer."""
+        out = {}
+        for n, a in self.addr.items():
+            try:
+                with urllib.request.urlopen(f"http://{a}:{COORD_PORT}/api/v1/pool", timeout=3) as r:
+                    out[n] = int(json.load(r).get("term") or 1)
+            except (OSError, ValueError):
+                pass
+        return out
+
+    def serving(self) -> str | None:
+        terms = self.terms()
+        return max(terms, key=lambda n: terms[n]) if terms else None
+
+    def call(self, path: str, body: dict | None = None, method: str | None = None) -> dict:
+        """The pool's API wherever it is served, as that machine's operator.
+
+        A stand-in makes its own secrets: the maker's operator token is not
+        good there, and nothing carries it across."""
+        n = self.serving()
+        if n is None:
+            raise OSError("nobody coordinates the pool")
+        token = json.loads((self.home(n) / "coordinator" / "secrets.json").read_text())["operator_token"]
+        req = urllib.request.Request(
+            f"http://{self.addr[n]}:{COORD_PORT}/api/v1{path}",
+            method=method or ("POST" if body is not None else "GET"),
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"content-type": "application/json", "authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+
+    def job(self, jid: str) -> dict:
+        return self.call(f"/jobs/{jid}")
+
+    def word(self, name: str) -> bool:
+        """Whether the pool has said this machine may stand in for it."""
+        try:
+            held = json.loads((self.home(name) / "data/replica/roster.json").read_text())
+        except (OSError, ValueError):
+            return False
+        mine = [e for e in held.get("roster", []) if e.get("node_id") == f"pilot-{name}"]
+        return bool(mine) and "may_coordinate" in mine[0] and (self.home(name) / "data/replica/replica.json").exists()
+
+
+def logs(run: Path) -> str:
+    return "".join(f.read_text(errors="replace") for f in sorted(run.glob("*.log")))
+
+
+def takeover(args: argparse.Namespace) -> int:
+    names = ["c", "a", "b"]
+    pids = sw.build(names, args.rate)
+    sw.sh("ip", "addr", "add", f"{sw.NET}.254/24", "dev", "sw")
+    run = DATA / "dscp" / "tmp" / f"takeover-{int(time.time())}"
+    run.mkdir(parents=True)
+    pool = Pooled(args, run, pids)
+    checks: dict[str, bool] = {}
+    notes: dict[str, object] = {}
+    try:
+        pool.serve()
+        pool.wait("the coordinator", lambda: pool.serving() == "c", 180)
+        for n in names:
+            inv = pool.binary("c", "coordinator", "invite", *(["--anchor"] if TIERS[n] == 1 else []))
+            link = re.search(r"dscp join (http\S+)", inv)
+            if link is None:
+                raise SystemExit(f"no link in the invitation: {inv}")
+            pool.binary(n, "join", link.group(1), "--name", f"pilot-{n}")
+        for n in names:
+            pool.start(n)
+        pool.wait("three workers", lambda: {f"pilot-{n}" for n in names} <= {
+            w["node_id"] for w in pool.call("/workers").get("workers", [])}, 180)
+
+        model = "SmolLM2-135M"
+        job = pool.call("/jobs", {
+            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+            "recompute": "block", "loss_chunk": 128,
+            "steps": 100000, "sync_every": args.sync_every, "eval_every": 5, "eval_batches": 2,
+            "dataset": DATASET,
+            "config": json.loads((DATA / f"dscp/models/{model}/config.json").read_text()),
+        })
+        jid = job["job_id"]
+        pool.say(f"job {jid} {job['state']} groups={(job.get('plan') or {}).get('groups')}")
+        seen = {"outer": 0}
+        # (when, outer step) as the coordinator answered, to say what a copy should hold.
+        history: list[tuple[float, int]] = []
+
+        def outer() -> int:
+            """The job's outer step as whoever coordinates sees it; the last
+            one seen while nobody does. A job that ended ends the run."""
+            try:
+                j = pool.job(jid)
+            except OSError:
+                return seen["outer"]
+            if j["state"] in ("failed", "rejected", "cancelled"):
+                raise SystemExit(f"the job was {j['state']}: {j.get('reason')}")
+            seen["outer"] = int((j.get("sync") or {}).get("outer_step") or 0)
+            history.append((time.time(), seen["outer"]))
+            return seen["outer"]
+
+        pool.wait("two outer steps", lambda: outer() >= 2, args.timeout)
+        pool.wait("the pool's word for a and b", lambda: pool.word("a") and pool.word("b"), 300)
+        # The middle of an interval: one outer step, then half of the next.
+        k = outer()
+        pool.wait("the next outer step", lambda k=k: outer() >= k + 1, args.timeout)
+        time.sleep(args.half)
+        at_kill = outer()
+        killed_at = time.time()
+        notes["outer step at the kill"] = at_kill
+        pool.say(f"--- c goes: link down, coordinator killed at outer step {at_kill} ---")
+        pool.lid("c", up=False)
+        assert pool.coordinator is not None
+        pool.coordinator.kill()
+        pool.coordinator.wait()
+        t0 = time.time()
+        stand = pool.wait("a stand-in", lambda: pool.serving() in ("a", "b"), 600)
+        notes["stand-in"] = stand
+        notes["seconds to a stand-in"] = round(time.time() - t0)
+        checks["the machines left elected a stand-in"] = "elected: " in logs(run)
+        first = outer()
+        notes["outer step the stand-in started from"] = first
+        # A machine fetches the copy at each heartbeat, so the stand-in holds
+        # the job as it was one heartbeat and the copy's own spacing before the
+        # kill. In steps that depends on how long a step takes; here they are
+        # seconds, and in the pilot's job minutes.
+        owed = max((o for when, o in history if when <= killed_at - COPY_LAG_S), default=0)
+        notes["outer step a copy had to hold"] = owed
+        checks["the stand-in remembered the job as of a heartbeat before the kill"] = first >= owed
+        pool.wait("two outer steps under the stand-in", lambda: outer() >= max(first, at_kill) + 2, args.timeout)
+        notes["seconds to train again"] = round(time.time() - t0)
+        checks["the job went on training under the stand-in"] = True
+
+        pool.say("--- c comes back ---")
+        pool.lid("c", up=True)
+
+        def followed() -> bool:
+            try:
+                return int(json.loads((pool.home("c") / "pool.json").read_text()).get("term") or 1) >= 2
+            except (OSError, ValueError):
+                return False
+
+        checks["c's agent followed the stand-in"] = bool(sw.until("c to follow", followed, 300, 5))
+        pool.serve()
+        try:
+            code = pool.coordinator.wait(timeout=300)
+        except subprocess.TimeoutExpired:
+            code = None
+        checks["c's coordinator stood aside (exit 3)"] = code == 3
+        k = outer()
+        pool.wait("two outer steps with c back", lambda k=k: outer() >= k + 2, args.timeout)
+        final = pool.job(jid)
+        notes["restarts"] = final.get("restarts")
+        notes["groups at the end"] = sorted({s.get("group") for s in (final.get("progress") or {}).get("stages", [])})
+
+        pool.call(f"/jobs/{jid}", method="DELETE")
+        pool.wait("the cancel to settle", lambda: pool.job(jid)["state"] == "cancelled", 120)
+        everything = logs(run)
+        checks["never failed or rejected"] = not re.search(r"now=(failed|rejected)", everything)
+        paid = {m.group(1) for line in everything.splitlines() if "credit settled" in line and jid in line
+                for m in [re.search(r"node_id=(\S+)", line)] if m}
+        checks["every device that took part was paid"] = {f"pilot-{n}" for n in names} <= paid
+        notes["paid"] = sorted(paid)
+    except SystemExit as e:
+        checks["ran to the end"] = False
+        notes["stopped"] = str(e)
+    finally:
+        for n in list(pool.workers):
+            pool.leave(n)
+        if pool.coordinator is not None and pool.coordinator.poll() is None:
+            pool.coordinator.terminate()
+            pool.coordinator.wait(timeout=60)
+        for pid in pids.values():
+            os.kill(pid, signal.SIGTERM)
+    (run / "result.json").write_text(json.dumps({"checks": checks, "notes": notes}, indent=1))
+    print("\nchecks:")
+    for name, ok in checks.items():
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+    print(f"notes: {json.dumps(notes)}")
+    print(f"run directory: {run}")
+    return 0 if checks and all(checks.values()) else 1
+
+
 def urllib_delete(path: str) -> dict:
     import urllib.request
 
@@ -341,9 +611,15 @@ def main() -> int:
     ap.add_argument("--corpus-home", default=str(DATA / "o1-a"),
                     help="a worker home whose datasets/corpora holds the FineWeb corpus")
     ap.add_argument("--worker", default=str(DATA / "dscp/target/x86_64-unknown-linux-gnu/release/dscp-worker"))
+    ap.add_argument("--takeover", action="store_true",
+                    help="kill the coordinator mid-interval and have the pool carry on under a stand-in")
+    ap.add_argument("--half", type=float, default=30.0,
+                    help="--takeover: seconds into an interval the coordinator is killed")
     args = ap.parse_args()
     if os.environ.get("DSCP_PILOT_INSIDE") == "1":
-        return rehearse(args)
+        return takeover(args) if args.takeover else rehearse(args)
+    if args.takeover:
+        coordinator_venv(args.worker)
     os.environ["DSCP_PILOT_INSIDE"] = "1"
     return subprocess.call(["unshare", "--user", "--map-root-user", "--net",
                             sys.executable, __file__, *sys.argv[1:]])

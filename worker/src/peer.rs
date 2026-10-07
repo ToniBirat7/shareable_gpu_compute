@@ -658,10 +658,16 @@ mod tests {
         }
     }
 
+    /// One the system has just handed out. A number made from the process id
+    /// was in the range it hands out, and another test held it once.
+    fn a_free_port() -> u16 {
+        std::net::TcpListener::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port()
+    }
+
     #[test]
     fn waiting_stops_as_soon_as_the_step_goes_to_the_hub() {
         let d = tmp("abandon");
-        let port = 46_000 + (std::process::id() % 900) as u16;
+        let port = a_free_port();
         let plan = plan_for(0, port, &["a", "b"]);
         let mut inbox = Inbox::open(&plan, "job", 3, &d).unwrap();
         let began = Instant::now();
@@ -678,7 +684,7 @@ mod tests {
     #[test]
     fn a_file_crosses_whole_and_a_wrong_token_is_refused() {
         let d = tmp("wire");
-        let port = 47_000 + (std::process::id() % 900) as u16;
+        let port = a_free_port();
         let plan = plan_for(0, port, &["a", "b"]);
         let mut inbox = Inbox::open(&plan, "job", 3, &d).unwrap();
         let file = d.join("src.safetensors");

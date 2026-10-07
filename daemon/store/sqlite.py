@@ -897,6 +897,8 @@ class Store:
                     state=excluded.state, reason=excluded.reason,
                     problem=excluded.problem,
                     warnings=excluded.warnings, plan=excluded.plan,
+                    -- The planner's, set after the row is first written.
+                    sync_every=excluded.sync_every,
                     group_resume=excluded.group_resume,
                     group_restarts=excluded.group_restarts,
                     group_skip=excluded.group_skip,
@@ -1854,6 +1856,18 @@ class Store:
         if row is None or not row["weights_path"]:
             return None
         return Path(row["weights_path"]), Path(row["momentum_path"])
+
+    def advance_outer_step(self, job_id: str, outer_step: int) -> bool:
+        """Move a job's outer step on to `outer_step` without new weights, for
+        steps another coordinator closed (`JobQueue._sync_store`). False when
+        the job has no outer step yet, or one at least as far."""
+        with self._lock:
+            moved = self._db.execute(
+                "UPDATE sync SET outer_step = ? WHERE job_id = ? AND outer_step < ?",
+                (outer_step, job_id, outer_step),
+            ).rowcount
+            self._db.commit()
+        return moved > 0
 
     def keep_step_weights(self, job_id: str, step: int) -> None:
         """Keep the current global weights as outer step `step`'s, beside them.

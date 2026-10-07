@@ -646,6 +646,42 @@ def test_a_quiet_machine_the_step_is_waiting_for_is_let_go_after_three_heartbeat
     assert q.sync_step(job) == step + 1
 
 
+def test_a_machine_that_never_came_back_to_a_new_coordinator_is_let_go(running):
+    """The takeover rehearsal (U5, 2026-10-07): the stand-in's dispatcher had
+    never watched the old coordinator's own machine answer, so nothing called
+    it gone, and outer steps 4 and 5 each waited on its group until the
+    trainers gave up and trained on alone."""
+    from daemon.scheduler.dispatch import ABSENT_AFTER_START_S
+    from daemon.scheduler.jobs import close_stalled_sync
+
+    _, q, job, reg, ids, _ = running
+    _no_spares(reg, ids, job)
+    groups = group_nodes(q, job)
+    lost_group, *others = sorted(groups)
+    step = q.sync_step(job)
+    for g in others:
+        for n in groups[g]:
+            span = next((s.layer_start, s.layer_end) for grp in job.plan.groups
+                        if grp.group_id == g for s in grp.stages if s.node_id == n)
+            accept_sync(q, job, n, adapter_bytes(range(*span)), step, at=2.0)
+    for n in groups[lost_group]:
+        reg.drop(n, said_goodbye=False)
+    # A new coordinator: this dispatcher has seen none of them.
+    d = Dispatcher(reg, q)
+    t0 = 430.0
+    beat(reg, [n for n in ids if reg.report(n)], t0 + 400, start=t0)
+    d.tick(now=t0)
+    d.tick(now=t0 + ABSENT_AFTER_START_S - 1)
+    assert lost_group not in job.excused_groups, "a machine following the new coordinator has time to"
+    d.tick(now=t0 + ABSENT_AFTER_START_S + 1)
+    assert lost_group in job.excused_groups, job.reason
+    assert job.restarts == 0
+
+    answer = close_stalled_sync(q, job, step, at=3.0)
+    assert answer is not None and answer["closed"]
+    assert q.sync_step(job) == step + 1
+
+
 # ───────────── the room empties a group at a time (the 2026-10-01 rehearsal) ─────────────
 
 

@@ -18,7 +18,7 @@ Read `docs/DECISIONS.md` (39 locked decisions) before changing anything.
 - **Wire + Wi-Fi (D28):** cable for heavy data, Wi-Fi for control, zero config via IPv6 link-local.
   E2E without a second machine: `uv run scripts/ops/netns_pair.py --scenario pipeline|sync|reach` (`reach` = a real firewall); a shaped gigabit
   switch `netns_switch.py [--train|--drill]`; the pilot's week in 25 minutes `netns_pilot.py` (run it after any
-  scheduler, barrier or credit change).
+  scheduler, barrier or credit change; `--takeover` after any change to D37's election, follow or copy).
 - **Desktop app (D31):** `desktop/`, Tauri tray + window over the agent; talks to it only through files
   in `$DSCP_HOME` (`status.json`, `paused`, `pair.request`). Imports the dashboard's components, never copies.
 

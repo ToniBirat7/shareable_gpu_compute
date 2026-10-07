@@ -167,8 +167,9 @@ class PhiDetector:
         # Arriving at all means it found its way back.
         state.migrating = False
 
-    def set_yielded(self, node_id: str, yielded: bool = True, reason: str = "") -> None:
-        """PAUSE_YIELD, or its release. Told to us, never inferred.
+    def set_yielded(self, node_id: str, yielded: bool = True, reason: str = "") -> bool:
+        """PAUSE_YIELD, or its release. Told to us, never inferred. Returns
+        whether that changed anything: a worker says it at every heartbeat.
 
         The reason is cleared on release rather than kept as history. A machine
         that is taking work again and still says "battery" reads as one that is
@@ -176,8 +177,10 @@ class PhiDetector:
         difference between that and a stale field.
         """
         state = self._nodes.setdefault(node_id, _NodeState(last_seen=time.monotonic()))
+        before = (state.yielded, state.yield_reason)
         state.yielded = yielded
         state.yield_reason = reason if yielded else ""
+        return (state.yielded, state.yield_reason) != before
 
     def set_migrating(self, node_id: str, migrating: bool = True) -> None:
         """Transport reports a connection migration in progress."""

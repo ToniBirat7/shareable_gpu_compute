@@ -375,8 +375,8 @@ fn candidate(
     http: &reqwest::blocking::Client, entry: &crate::succession::Entry, me: &Identity, port: u16,
 ) -> Option<(String, Offer)> {
     // Its own interfaces first on its own machine, as when following.
-    let own = (entry.id == me.device_id).then(|| "127.0.0.1".to_string());
-    own.iter().chain(&entry.addrs).find_map(|addr| {
+    let own = (entry.id == me.device_id).then_some("127.0.0.1");
+    own.into_iter().chain(entry.places()).find_map(|addr| {
         let base = crate::pool::base_of(addr, port);
         let offer = standing(http, &base).filter(|o| o.statement.device_id == entry.id)?;
         Some((base, offer))
@@ -1042,7 +1042,15 @@ mod tests {
             } else {
                 "other"
             };
-            row["addrs"] = json!([addr_of(who)]);
+            if who == "second" {
+                // It reports no interfaces of its own, as a machine whose
+                // interfaces the worker cannot tell apart does: it is found
+                // at the address the pool saw it at.
+                row["addrs"] = json!([]);
+                row["host"] = addr_of(who).into();
+            } else {
+                row["addrs"] = json!([addr_of(who)]);
+            }
         }
         std::fs::write(&file, held.to_string()).unwrap();
         (first, second)

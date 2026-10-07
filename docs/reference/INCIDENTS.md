@@ -5,6 +5,22 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The takeover rehearsal (Sprint U, 2026-10-07)
+
+`uv run scripts/ops/netns_pilot.py --takeover`: three machines in namespaces on node-a's one GPU, a pool made from the binary as a person makes it, a LoRA job of SmolLM2-135M in three groups, and the coordinator's machine (`c`) cut off in the middle of an interval.
+Six runs; the sixth passed every check: a stand-in elected in 140 s, the job training again 284 s after the cut with no restart, `c`'s agent following the stand-in on its return and its coordinator standing aside (exit 3), and every machine paid.
+Each of the first five stopped on something real:
+
+- **The pilot's own addresses were wrong** (`.10`-`.12` for machines `netns_switch.build` puts at `.9`-`.11`), so it never saw the coordinator.
+- **The machines never elected anybody.** Each stood, nobody saw another standing, and each voted for itself, one of three, term after term. The worker dialled a candidate only at the addresses its row lists as its interfaces, and a machine whose interfaces the worker does not tell apart (a veth here; anything it classes as skipped) lists none; the address the pool saw it at was in the row and never read. The coordinator's side (`election.moved_on`) already tried both. `Entry::places` now gives its interfaces and then that address, to the vote and to finding a stand-in alike; `vote.rs`'s split-vote test holds a machine reachable only that way.
+- **The stand-in never let the old coordinator's machine go.** Its dispatcher condemns only a machine it has watched answer, and it never watched `c`, so every outer step was owed `c`'s group until the trainers gave up on it and trained on alone. A machine a job names that has not come back within 120 s of the dispatcher's first look now counts as quiet since that look (`ABSENT_AFTER_START_S`), which a plain restart needed too.
+- **The stand-in waited for uploads nobody would send again.** Its copy said outer step 2 or 3; the machines were at 4, served the steps between by the coordinator that was gone, and an upload ahead of the coordinator's step is kept and never counted. A queue started from a copy (`started_from_copy`, at `took_over`) now catches up to the first upload past the step the copy held, before anything else has arrived (`outer step caught up`). The copy's own rows could not have said it: one made while a step was open holds uploads for that step.
+- **A job's outer interval was lost at every restart, when the planner chose it.** `save_job`'s update left `sync_every` out and the planner sets it after the row is first written, so a restarted or taken-over coordinator refused every sync upload of such a job as one that does not sync. Found writing the test for the item above; the pilot sets the interval at submit, which is why it did not show there.
+- **"Within one outer step" was the wrong measure of the copy.** A machine fetches the copy at each heartbeat, so it is up to 30 s and the copy's spacing behind; with outer steps 25 s apart here that is two steps. The check is now the step the pool was at 45 s before the cut.
+
+Also: `worker released` was logged at every heartbeat, since a worker says it is not yielded each time; now only on a change.
+Not done here: two real machines, and a job whose interval is minutes rather than seconds.
+
 ## A job in flight across a takeover, read before it was run (Sprint U, 2026-10-07)
 
 An outside review of the code paths a takeover crosses, each claim checked here against the code before anything changed.
