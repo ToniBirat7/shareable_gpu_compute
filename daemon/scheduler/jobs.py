@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import random
 import secrets
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -53,7 +55,7 @@ from daemon.data.schedule import Schedule, Span
 from daemon.models import diloco, manifest
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.models.diloco import OUTER_MOMENTUM
-from daemon.models.merger import MergeError, merge_to
+from daemon.models.merger import MergeError, merge_to, plan
 from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
 from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
 from daemon.scheduler import peer_sync, rates
@@ -2151,15 +2153,17 @@ class JobQueue:
             int(r["step"]) for r in picked.values()
         ) == step:
             when = at if at is not None else time.time()
+            # Moments only from the same checkpoint as the weights, or none:
+            # a later stage's moments over earlier weights is not a resume.
+            moments = self.store.adapter_history(job.job_id, "optimizer")
+            same = {
+                n: next((r for r in moments.get(n, [])
+                         if int(r["step"]) == int(picked[n]["step"])), None)
+                for n in picked
+            }
+            if self._pend_rows(job, picked, same, step, when):
+                return True
             if self._freeze_rows(job, picked, "adapter", step, when):
-                # Moments only from the same checkpoint as the weights, or none:
-                # a later stage's moments over earlier weights is not a resume.
-                moments = self.store.adapter_history(job.job_id, "optimizer")
-                same = {
-                    n: next((r for r in moments.get(n, [])
-                             if int(r["step"]) == int(picked[n]["step"])), None)
-                    for n in picked
-                }
                 if all(same.values()):
                     self._freeze_rows(
                         job, {n: r for n, r in same.items() if r is not None},
@@ -2171,6 +2175,34 @@ class JobQueue:
             if meta is not None and int(meta["outer_step"]) * job.sync_every == step:
                 return True
         return False
+
+    @guarded
+    def _pend_rows(self, job: Job, picked: dict[str, dict[str, Any]],
+                   same: dict[str, dict[str, Any] | None], step: int,
+                   when: float) -> bool:
+        """`_pend` for a rollback's rows, when they are all files that make a model."""
+        assert self.store is not None
+        if self.store.freezing(job.job_id) is None or not all(
+            r["path"] for r in picked.values()
+        ):
+            return False
+        kinds = {"adapter": {n: Path(r["path"]) for n, r in picked.items()}}
+        try:
+            plan(kinds["adapter"], job.profile.num_layers)
+        except (MergeError, OSError) as exc:
+            log.warning("cannot freeze the rollback checkpoint", job_id=job.job_id,
+                        kind="adapter", step=step, why=str(exc))
+            return False
+        if all(r is not None and r["path"] for r in same.values()):
+            moments = {n: Path(r["path"]) for n, r in same.items() if r is not None}
+            try:
+                plan(moments, job.profile.num_layers)
+                kinds["optimizer"] = moments
+            except (MergeError, OSError) as exc:
+                log.warning("cannot freeze the rollback checkpoint", job_id=job.job_id,
+                            kind="optimizer", step=step, why=str(exc))
+        self._pend(job, step, when, kinds, chosen=None)
+        return True
 
     @guarded
     def _freeze_rows(self, job: Job, rows: dict[str, dict[str, Any]], kind: str,
@@ -2230,55 +2262,91 @@ class JobQueue:
         if not wanted or not wanted.issubset(paths):
             return None
 
+        # Only the headers are read here: whether these shards make a whole
+        # model is decided now, and the merge itself, which at 1-2B is tens of
+        # seconds of disk, waits for `settle_freezes` with no lock held.
         try:
-            entries, _ = merge_to(
-                {n: paths[n] for n in wanted}, out, job.profile.num_layers
-            )
+            plan({n: paths[n] for n in wanted}, job.profile.num_layers)
         except (MergeError, OSError) as exc:
             # Incomplete or overlapping. Not a checkpoint, and pretending it is
             # would resume some layers from a point they never reached.
             log.warning("cannot freeze a checkpoint", job_id=job.job_id, why=str(exc))
             return -1
-        self.store.put_resume(job.job_id, b"", step, when, path=str(out))
+        kinds = {"adapter": {n: paths[n] for n in wanted}}
 
-        moment_count = 0
         moment_paths = {
             n: Path(p)
             for n, p in self.store.adapter_paths(job.job_id, "optimizer").items()
         }
         if wanted.issubset(moment_paths):
-            m_out = self.store.scratch(job.job_id, "resume.optim.safetensors")
-            if m_out is not None:
-                try:
-                    m_entries, _ = merge_to(
-                        {n: moment_paths[n] for n in wanted}, m_out,
-                        job.profile.num_layers,
-                    )
-                except (MergeError, OSError) as exc:
-                    log.warning(
-                        "optimiser state incomplete; resuming with fresh moments",
-                        job_id=job.job_id, why=str(exc),
-                    )
-                else:
-                    self.store.put_resume(
-                        job.job_id, b"", step, when, kind="optimizer",
-                        path=str(m_out),
-                    )
-                    moment_count = len(m_entries)
-        # Last, and from the table `merge_to` already worked out on its way past.
-        # Building it from anything else would be a second opinion about the
-        # file that was just written.
+            moments = {n: moment_paths[n] for n in wanted}
+            try:
+                plan(moments, job.profile.num_layers)
+            except (MergeError, OSError) as exc:
+                log.warning(
+                    "optimiser state incomplete; resuming with fresh moments",
+                    job_id=job.job_id, why=str(exc),
+                )
+            else:
+                kinds["optimizer"] = moments
         chosen = 0
         if len(by_group) > 1:
             chosen = next(
                 (g for g, nodes in by_group.items() if set(nodes) == wanted), 0
             )
-        self._write_manifest(
-            job, step, when, entries, chosen=chosen,
-            optimizer_tensors=moment_count,
-            sources={paths[n].name: n for n in wanted},
-        )
+        self._pend(job, step, when, kinds, chosen=chosen)
         return step
+
+    @guarded
+    def _pend(self, job: Job, step: int, when: float,
+              kinds: dict[str, dict[str, Path]], *, chosen: int | None) -> None:
+        """Hold the shards a freeze chose, for `settle_freezes` to merge.
+
+        Hard links, so a re-plan that clears the shards the moment this returns
+        takes nothing the merge still needs, and a file on disk with what to do
+        with them, so an orchestrator stopped before the merge does it at its
+        next start. `chosen` None is a freeze that writes no manifest.
+        """
+        assert self.store is not None
+        held = self.store.freezing(job.job_id)
+        assert held is not None
+        at = held / f"{time.time_ns():020d}"
+        at.mkdir(parents=True)
+        listed: dict[str, dict[str, str]] = {}
+        for kind, shards in kinds.items():
+            listed[kind] = {}
+            for i, (node, src) in enumerate(sorted(shards.items())):
+                name = f"{kind}.{i}.safetensors"
+                try:
+                    os.link(src, at / name)
+                except OSError:
+                    shutil.copyfile(src, at / name)
+                listed[kind][node] = name
+        (at / "pending.json").write_text(json.dumps({
+            "step": step, "when": when, "chosen": chosen, "kinds": listed,
+            # The manifest names a tensor's machine by the file it came from,
+            # and the merge reads these links.
+            "sources": {f: n for n, f in listed.get("adapter", {}).items()},
+        }))
+
+    @guarded
+    def _commit_freeze(self, job_id: str, step: int, when: float,
+                       written: dict[str, tuple[Path, int]], entries: Any,
+                       chosen: int | None, sources: dict[str, str]) -> None:
+        """Make the merged files the resume point: `settle_freezes`' last step."""
+        assert self.store is not None
+        for kind, (out, _) in written.items():
+            self.store.put_resume(job_id, b"", step, when, kind=kind, path=str(out))
+        job = self._jobs.get(job_id)
+        if job is not None and chosen is not None and entries is not None:
+            # From the table `merge_to` worked out on its way past. Building it
+            # from anything else would be a second opinion about the file that
+            # was just written.
+            self._write_manifest(
+                job, step, when, entries, chosen=chosen,
+                optimizer_tensors=written.get("optimizer", (None, 0))[1],
+                sources=sources,
+            )
 
     @guarded
     def clear_shards(self, job: Job) -> None:
@@ -2529,19 +2597,18 @@ class JobQueue:
         return blob, warnings
 
     @guarded
-    def merged_adapter_to(self, job: Job, out: Path) -> list[str]:
-        """Write the finished artefact to `out`. Peak memory is one 8 MB buffer.
-
-        The streaming twin of `merged_adapter`, and the one an HTTP download
-        should use: that returns `bytes`, so a full-weight artefact is a whole
-        model resident on an orchestrator that has 7 GB of RAM and the shards
-        already read into it besides.
+    def artefact_sources(
+        self, job: Job
+    ) -> tuple[dict[str, Path], int | None, list[int]]:
+        """The shard files the finished artefact is merged from (`merge_artefact_to`).
 
         `merger.merge_to` refuses the same two things `merge` does - a layer
         claimed twice, and a layer claimed by nobody - because both produce a
         file that loads perfectly and is a different model. It needs the shards
-        as paths, so a job whose shards predate them falls back to the in-memory
-        merge rather than failing: an old artefact is still somebody's artefact.
+        as paths, so a job whose shards predate them raises `_NotOnDisk` and the
+        caller falls back to the in-memory merge: an old artefact is still
+        somebody's artefact. Returns the paths, the group chosen (None for one
+        group), and the groups left out.
         """
         if self.store is None:
             raise AdapterError("this orchestrator has no store; nothing was kept")
@@ -2555,27 +2622,24 @@ class JobQueue:
                 raise AdapterError("no stage has uploaded its adapter yet")
             chosen, redundant = self.assemble_from(job, shards)
             wanted = set(by_group[chosen])
-        else:
-            chosen, redundant, wanted = None, [], set(job.progress.stages)
-
-        missing_paths = wanted - set(paths)
-        if missing_paths:
-            raise _NotOnDisk(sorted(missing_paths))
-
-        entries, warnings = merge_to(
-            {n: p for n, p in paths.items() if n in wanted}, out,
-            job.profile.num_layers,
-        )
-        del entries
-        if chosen is not None:
-            warnings.append(self.redundancy_note(job, chosen, redundant))
             audit().info(
                 "adapter assembled from one group",
                 job_id=job.job_id, group=chosen, redundant_groups=redundant,
                 stages_used=by_group[chosen],
                 stages_redundant=[n for g in redundant for n in by_group[g]],
             )
-        return warnings
+        else:
+            chosen, redundant, wanted = None, [], set(job.progress.stages)
+
+        missing_paths = wanted - set(paths)
+        if missing_paths:
+            raise _NotOnDisk(sorted(missing_paths))
+        return {n: p for n, p in paths.items() if n in wanted}, chosen, redundant
+
+    @guarded
+    def layers_of(self, job_id: str) -> int:
+        """How many layers this job's model has, for a merge done outside the lock."""
+        return self._jobs[job_id].profile.num_layers
 
     # ───────────── spot-checked arithmetic (#33, D14) ─────────────
     #
@@ -4386,6 +4450,91 @@ class _NotOnDisk(Exception):
     def __init__(self, nodes: list[str]):
         super().__init__(", ".join(nodes))
         self.nodes = nodes
+
+
+_settling: dict[str, threading.Lock] = {}
+_settling_lock = threading.Lock()
+
+
+def settle_freezes(queue: JobQueue, job_id: str | None = None) -> None:
+    """Merge the checkpoints a freeze held aside, with the shared lock not held.
+
+    `freeze_checkpoint` runs inside the dispatcher's pass, which holds the lock
+    every heartbeat needs, and merging there held it for 10 s per 3 GB on an
+    NVMe (2026-10-07): a 1-2B job with its optimiser moments is about 50 s, past
+    a heartbeat's 10 s timeout, and on a lab machine's disk past the 90 s after
+    which the machines elect another coordinator. So a freeze only checks the
+    headers and links the shards (`_pend`), and this does the merge: after every
+    pass, and before `/resume` serves, which therefore never serves the point
+    before a freeze it was asked after. One merge per job at a time; a caller
+    that finds one running waits for it.
+    """
+    store = queue.store
+    if store is None:
+        return
+    ids = [job_id] if job_id is not None else [j.job_id for j in queue.all()]
+    for jid in ids:
+        held = store.freezing(jid)
+        if held is None or not held.is_dir():
+            continue
+        with _settling_lock:
+            lock = _settling.setdefault(jid, threading.Lock())
+        with lock:
+            _settle(queue, jid, held)
+
+
+def _settle(queue: JobQueue, job_id: str, held: Path) -> None:
+    assert queue.store is not None
+    pending = sorted(d for d in held.iterdir() if (d / "pending.json").exists())
+    if not pending:
+        shutil.rmtree(held, ignore_errors=True)
+        return
+    # The newest is the resume point; anything older it replaces unmerged.
+    at = pending[-1]
+    try:
+        said = json.loads((at / "pending.json").read_text())
+        layers = queue.layers_of(job_id)
+        written: dict[str, tuple[Path, int]] = {}
+        entries: Any = None
+        for kind, files in said["kinds"].items():
+            name = "resume.safetensors" if kind == "adapter" else "resume.optim.safetensors"
+            out = queue.store.scratch(job_id, name)
+            assert out is not None
+            try:
+                merged, _ = merge_to({n: at / f for n, f in files.items()}, out, layers)
+            except (MergeError, OSError) as exc:
+                if kind == "adapter":
+                    raise
+                log.warning("optimiser state incomplete; resuming with fresh moments",
+                            job_id=job_id, why=str(exc))
+                continue
+            written[kind] = (out, len(merged))
+            if kind == "adapter":
+                entries = merged
+        queue._commit_freeze(                    # noqa: SLF001 - same module
+            job_id, int(said["step"]), float(said["when"]), written, entries,
+            said.get("chosen"), said.get("sources", {}),
+        )
+    except (MergeError, OSError, ValueError, KeyError) as exc:
+        # The headers were whole when the freeze looked; a merge that fails now
+        # is a disk that failed under it, and the last resume point stands.
+        log.error("could not merge a frozen checkpoint", job_id=job_id,
+                  why=f"{type(exc).__name__}: {exc}")
+    for d in pending:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def merge_artefact_to(queue: JobQueue, job: Job, out: Path) -> list[str]:
+    """Write the finished artefact to `out`, with the shared lock not held.
+
+    Peak memory is one 8 MB buffer, and the merge is the whole model's bytes,
+    so it is done outside the lock every heartbeat needs (`settle_freezes`).
+    """
+    paths, chosen, redundant = queue.artefact_sources(job)
+    _, warnings = merge_to(paths, out, job.profile.num_layers)
+    if chosen is not None:
+        warnings.append(queue.redundancy_note(job, chosen, redundant))
+    return warnings
 
 
 def _global_here(queue: JobQueue, job: Job) -> tuple[Path, Path] | None:

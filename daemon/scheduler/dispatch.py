@@ -65,6 +65,7 @@ from daemon.scheduler.jobs import (
     JobQueue,
     JobState,
     assignments_for_plan,
+    settle_freezes,
 )
 from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
@@ -401,8 +402,19 @@ class Dispatcher:
 
     # ───────────────────────── one pass ─────────────────────────
 
-    @guarded
     def tick(self, now: float | None = None) -> DispatchReport:
+        """One pass, then the merges its freezes left, with the lock not held.
+
+        A freeze in the pass only links the shards it chose; merging a 1-2B
+        checkpoint there held the lock every heartbeat needs for most of a
+        minute (`settle_freezes`).
+        """
+        report = self._pass(now)
+        settle_freezes(self.queue)
+        return report
+
+    @guarded
+    def _pass(self, now: float | None = None) -> DispatchReport:
         t = time.monotonic() if now is None else now
         report = DispatchReport()
         self._note_health(t)

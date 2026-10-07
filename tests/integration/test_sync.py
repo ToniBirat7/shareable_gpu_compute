@@ -875,9 +875,15 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
         )
         assert r.status_code == 200, r.text
 
+    from daemon.scheduler.jobs import settle_freezes
+
     assert q.freeze_checkpoint(live, at=5.0) == 20
     store = q.store
     assert store is not None
+    # Under the lock the freeze only links the shards; the merge is settled
+    # after, with the lock not held.
+    assert store.resume_path(job["job_id"]) is None
+    settle_freezes(q)
     row = next(iter(store._db.execute(
         "SELECT blob, path FROM resume WHERE job_id = ? AND kind = 'adapter'",
         (job["job_id"],))))
@@ -910,6 +916,67 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
     assert {t["from"] for t in said["tensors"].values()} <= {
         n for g in groups.values() for n, _ in g
     }, "provenance is a file name, not the machine that trained it"
+
+
+async def test_a_freeze_merges_with_the_lock_free_and_survives_its_shards_going(
+    client, tmp_path, monkeypatch
+):
+    """The dispatcher's pass holds the lock every heartbeat needs, and merging a
+    1-2B checkpoint there held it for most of a minute (2026-10-07: 10.4 s per
+    3 GB on an NVMe). The pass now links the shards; the merge waits for the
+    lock to be let go. A re-plan clears the shards in the same pass, so the
+    links are what the merge reads."""
+    import threading
+
+    from daemon.api.orchestrator import get_queue
+    from daemon.scheduler import jobs as jobs_mod
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    q = get_queue()
+    live = q.get(job["job_id"])
+    assert live is not None
+    for node, layers in [s for g in groups.values() for s in g]:
+        q.record_progress(live, node, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 20, "loss": 1.5},
+        ])
+        r = await client.post(
+            f"/api/v1/jobs/{job['job_id']}/adapter",
+            params={"node_id": node, "step": 20},
+            content=weights(layers, 1.0),
+        )
+        assert r.status_code == 200, r.text
+
+    with q.lock:                      # as the dispatcher's pass holds it
+        assert q.freeze_checkpoint(live, at=5.0) == 20
+        q.clear_shards(live)
+
+    free: list[bool] = []
+    real = jobs_mod.merge_to
+
+    def a_heartbeat() -> None:
+        took = q.lock.acquire(timeout=2)
+        if took:
+            q.lock.release()
+        free.append(took)
+
+    def watched(*args, **kwargs):
+        t = threading.Thread(target=a_heartbeat)
+        t.start()
+        t.join()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_mod, "merge_to", watched)
+    # `/resume` settles what the pass left before it serves.
+    got = await client.get(f"/api/v1/jobs/{job['job_id']}/resume")
+    assert got.status_code == 200, got.text
+    assert got.headers["x-dscp-step"] == "20"
+    assert free and all(free), "the merge ran holding the shared lock"
+    store = q.store
+    assert store is not None
+    held = store.freezing(job["job_id"])
+    assert held is not None and not any(held.glob("*/pending.json")), "a merged freeze is left"
 
 
 async def test_polling_an_open_barrier_never_reads_the_weights(client, tmp_path):

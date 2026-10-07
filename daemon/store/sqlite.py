@@ -1914,6 +1914,12 @@ class Store:
         directory.mkdir(parents=True, exist_ok=True)
         return directory / name
 
+    def freezing(self, job_id: str) -> Path | None:
+        """Where a freeze holds the shards it chose until they are merged, or None
+        for an in-memory store. Not created here."""
+        directory = self._blob_dir(job_id)
+        return None if directory is None else directory / "freezing"
+
     def _blob_dir(self, job_id: str) -> Path | None:
         """Where this job's large blobs live, or None for an in-memory store.
 

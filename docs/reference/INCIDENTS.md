@@ -5,6 +5,17 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A freeze held the coordinator's lock for most of a minute (2026-10-07)
+
+Found by reading, measured before fixing: `freeze_checkpoint` merged a job's shards inside the dispatcher's pass, which holds the one lock every heartbeat takes.
+`merge_to` over 3 GB of shards took 10.4 s on node-a's NVMe, already the worker's 10 s heartbeat timeout.
+A 1-2B job adds its optimiser moments, about four times the weights, so a hibernate or a recovery held the lock for about 50 s, and on a lab machine's slower disk past the 90 s after which the machines elect another coordinator.
+Removing `@guarded` from the freeze would not have helped: `tick` holds the lock (an `RLock`) around the call.
+Fixed: under the lock a freeze reads only the shards' headers (`merger.plan`) and hard-links the ones it chose into `shards/<job>/freezing/<time>/` with a `pending.json`.
+`settle_freezes` merges them with the lock not held, after every pass and before `/resume` serves, one merge per job at a time; an orchestrator stopped in between merges at its next pass.
+The finished artefact's download (`merge_artefact_to`) and a rollback's freeze moved out of the lock the same way.
+`test_a_freeze_merges_with_the_lock_free_and_survives_its_shards_going` holds it.
+
 ## The takeover rehearsal (Sprint U, 2026-10-07)
 
 `uv run scripts/ops/netns_pilot.py --takeover`: three machines in namespaces on node-a's one GPU, a pool made from the binary as a person makes it, a LoRA job of SmolLM2-135M in three groups, and the coordinator's machine (`c`) cut off in the middle of an interval.

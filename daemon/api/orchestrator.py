@@ -84,7 +84,9 @@ from daemon.scheduler.jobs import (
     accept_sync,
     close_peer_step,
     close_stalled_sync,
+    merge_artefact_to,
     problem_now,
+    settle_freezes,
 )
 from daemon.scheduler.serving import EVENTS as SERVING_EVENTS
 from daemon.scheduler.serving import Ask, Serving
@@ -1969,7 +1971,7 @@ def download_adapter(job_id: str, request: Request) -> Response:
     # full-weight artefact is a whole model, on an orchestrator with 7 GB.
     out = _shard_dir(job_id) / f"merged-{uuid.uuid4().hex[:8]}.safetensors"
     try:
-        warnings = _jobs.merged_adapter_to(job, out)
+        warnings = merge_artefact_to(_jobs, job, out)
     except MergeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except _NotOnDisk:
@@ -2052,7 +2054,7 @@ def served_adapter(job_id: str, adapter_id: str, node_id: str, request: Request)
     adapter = found[0][0]
     out = _shard_dir(adapter.job_id) / f"merged-{uuid.uuid4().hex[:8]}.safetensors"
     try:
-        _jobs.merged_adapter_to(adapter, out)
+        merge_artefact_to(_jobs, adapter, out)
     except (MergeError, AdapterError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except _NotOnDisk:
@@ -2369,6 +2371,9 @@ def download_resume(
     # `step` is where the asking worker resumes (its assignment's
     # `resume_step`): nothing newer is served, because after a rollback newer is
     # the weights that spiked. An older worker does not send it.
+    # A freeze the dispatcher's pass made is merged here if its own settle has
+    # not got to it, so what is served is never the point before it.
+    settle_freezes(_jobs, job_id)
     on_disk = _jobs.resume_checkpoint_path(job, kind, step)
     if on_disk is not None and on_disk[0].exists():
         return FileResponse(
