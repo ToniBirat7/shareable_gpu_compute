@@ -284,6 +284,7 @@ None of this is engineering depth, and all of it blocks an outside user's first 
 - **CI back**, since it was removed in August 2026: `verify.sh --fast` on every push, the full run and a release build on a tag. An open project without it cannot take a contribution.
 - **`SECURITY.md`** (how to report, what the trust model is and is not: one premise, not the open internet) and a code of conduct beside the existing `CONTRIBUTING.md`.
 - **History checked for secrets** before the switch; the release key's private half has never been in the tree, and that should be confirmed rather than assumed.
+  **Checked 2026-10-09** with `scripts/ops/history_check.sh`, to be run again at the switch: 921 commits on every branch, gitleaks' 144 findings all public keys or test placeholders (allowed by name in `scripts/ops/gitleaks.toml` and `gitleaks.ignore`), and the release key's private half in none of 4261 objects in six forms it could have been pasted as.
 - **A quickstart that is the acceptance test of section 1**, at the top of `README.md`, and nothing else on the first screen.
 - **No telemetry.** A framework run inside institutions should not phone home, and saying so is a feature.
 

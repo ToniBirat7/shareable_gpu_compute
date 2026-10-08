@@ -1,0 +1,8 @@
+# What scripts/ops/history_check.sh tells gitleaks besides its own rules.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "An Ed25519 public key, named by its field: what a pool, a device or a voter signs with is public by design"
+regexTarget = "line"
+regexes = ['''"(pool_key|device_key|voter_key)":\s*"[0-9a-f]{64}"''']

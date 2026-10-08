@@ -39,7 +39,7 @@ None of it has run on two real machines, and a release that carries it changes w
 2. **A release**, on the owner's word only: `master` carries T and U, which change what a pool's machines say at start, so it goes to a whole pool together.
 3. **0.2 and 0.3**, the moment the office network is there: they are worth more than anything below.
 4. **The rest of P**: the worker moving itself to the pool's version is built (2026-10-08); left is the coordinator's own upgrade, which drains running jobs first.
-5. **N8**, a Python of its own: built 2026-10-08; left is the coordinator mirroring it and the wheels.
+5. **N8**, a Python of its own: built 2026-10-08, and the coordinator hands it on (an agent and a machine building the coordinator's environment ahead ask the pool before GitHub); left is the wheels, which waits for the owner (a coordinator serving wheels runs code on every machine).
 6. **What is left of T**: an owner's certificate for the page, `cargo fuzz` on the Rust parsers (the Python readers are fuzzed by coverage in `verify.sh` since 2026-10-08; the desktop app's reads are sealed and the page says whether it is, since 2026-10-08).
 7. **R**, then **S**. What is left of T is small and waits for none of them.
 What can be done from the office network and nowhere else is 0.2 and 0.3, and they are worth more than any of the above the day that network is there.

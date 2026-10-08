@@ -1,0 +1,7 @@
+# Findings read and found not to be secrets, by gitleaks' fingerprint.
+# A placeholder corpus key in a test.
+40348e449fd068eb43ae21730dae35fc849f1143:tests/integration/test_corpus_build.py:generic-api-key:25
+# A made-up invitation in a parser's test.
+6e66fe9776429657fe8a0d1f0da5ce9ceb269184:worker/src/pool.rs:generic-api-key:411
+# Prose: "bytes per vocab entry per token across SmolLM2-135M, ...".
+4667b8c87b1c83191c47bff7c5b76abadeadc7ad:daemon/models/profiler.py:generic-api-key:372
