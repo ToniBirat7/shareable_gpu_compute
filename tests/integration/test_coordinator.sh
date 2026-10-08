@@ -206,20 +206,20 @@ else
   bad "\`coordinator link\` did not print the owner's link for port $PORT" "$link"
 fi
 BROWSER=$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)
+command -v node >/dev/null 2>&1 || BROWSER=""
 if grep -q "web page : not in this build" "$WORK/log" || [ -z "$BROWSER" ]; then
-  echo "  note  no page in this build, or no Chromium here; the page was not opened in a browser"
+  echo "  note  no page in this build, or no Chromium or Node here; the page was not opened in a browser"
 else
-  shot() {  # the DOM after the page's scripts have run and its requests have answered
-    timeout 60 "$BROWSER" --headless --disable-gpu --no-first-run --user-data-dir="$WORK/profile" \
-      --virtual-time-budget=8000 --dump-dom "$1" 2>/dev/null
+  shot() {  # the DOM once it holds $2, or after $3 ms; the page keeps a stream open, so no virtual time
+    timeout 60 node tests/integration/dom.mjs "$BROWSER" "$WORK/profile" "$1" "${2:-}" "${3:-8000}"
   }
-  dom=$(shot "$URL/fleet/")
+  dom=$(shot "$URL/fleet/" "No workers have joined")
   if printf '%s' "$dom" | grep -q "No workers have joined"; then
     ok "in a browser, the page reads the pool from the port it was served on"
   else
     bad "the fleet page did not show the pool" "$(printf '%s' "$dom" | grep -o 'Cannot reach the orchestrator[^<]*' | head -1)"
   fi
-  shot "$URL/#operator=$token" >/dev/null
+  shot "$URL/#operator=$token" "" 3000 >/dev/null
   # In its local storage, not merely in its history, which keeps the address.
   if grep -raqs "$token" "$WORK/profile/Default/Local Storage"; then
     ok "opening the owner's link leaves the token in that browser"
@@ -298,7 +298,7 @@ esac
 
 # Opened in a browser, on a machine that may have nothing installed yet.
 if ! grep -q "web page : not in this build" "$WORK/log" && [ -n "$BROWSER" ]; then
-  dom=$(shot "$jlink")
+  dom=$(shot "$jlink" "You have been invited")
   if printf '%s' "$dom" | grep -q "dscp join http://127.0.0.1:$PORT/join" \
      && printf '%s' "$dom" | grep -q "You have been invited"; then
     ok "opened in a browser, the link is a page that says how to join with it"
