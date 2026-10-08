@@ -533,6 +533,23 @@ The mirror supplies bytes and nothing more: the signature still has to verify
 against the compiled-in key, so an untrustworthy mirror can withhold an upgrade
 but cannot supply one.
 
+### Building for Windows and macOS (O13)
+
+Not released and not run on either: what is checked is that the worker builds, so a change that breaks one of them is seen on Linux.
+It needs a rustup toolchain with the two targets and `cargo-zigbuild`, which lends zig as the C compiler and linker that `ring` needs; the system `cargo` has neither.
+On node-a both live on the data partition, outside `PATH`:
+
+```bash
+R="/run/media/tonibirat/New Volume/dscp/rust"   # rustup, cargo, and a venv with ziglang and cargo-zigbuild
+export RUSTUP_HOME="$R/rustup" CARGO_HOME="$R/cargo" PATH="$R/zig/bin:$R/cargo/bin:$PATH"
+cd worker
+CARGO_TARGET_DIR="$R/target-win" cargo-zigbuild zigbuild --release --target x86_64-pc-windows-gnu   # a PE32+ .exe
+CARGO_TARGET_DIR="$R/target-mac" cargo-zigbuild clippy --target aarch64-apple-darwin --all-targets -- -D warnings
+```
+
+Separate target directories, so the Linux build that every harness runs is never rebuilt by a cross build.
+A macOS binary is checked and not linked: that needs Apple's SDK.
+
 ## Runbook: the three-node run
 
 Verified 2026-08-25 up to the point of node-b's weights. The reachability matrix in

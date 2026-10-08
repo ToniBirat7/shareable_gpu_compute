@@ -179,7 +179,7 @@ pub fn sweep_stale(dir: &Path) -> usize {
             continue;
         }
         let maker = name.rsplit('-').next().and_then(|p| p.parse::<u32>().ok());
-        if maker.is_some_and(|p| p != std::process::id() && Path::new(&format!("/proc/{p}")).exists()) {
+        if maker.is_some_and(|p| p != std::process::id() && alive(p)) {
             continue;
         }
         let path = entry.path();
@@ -193,6 +193,16 @@ pub fn sweep_stale(dir: &Path) -> usize {
         cleared += 1;
     }
     cleared
+}
+
+/// Whether process `pid` is still running. Where that cannot be asked yet, it
+/// is: a leftover kept costs disk, a build in progress deleted costs the build.
+fn alive(pid: u32) -> bool {
+    if cfg!(target_os = "linux") {
+        Path::new(&format!("/proc/{pid}")).exists()
+    } else {
+        true
+    }
 }
 
 pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
@@ -646,6 +656,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_sweep_clears_only_the_leftovers() {
         let root = std::env::temp_dir().join(format!("dscp-sweep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

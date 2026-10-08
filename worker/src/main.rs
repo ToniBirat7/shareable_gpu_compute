@@ -327,7 +327,12 @@ fn doctor() -> Diagnosis {
     //    instead, which is why this is a warning and not a failure.
     let link = h.join(".link_probe");
     let _ = std::fs::remove_file(&link);
-    match std::os::unix::fs::symlink("/tmp", &link) {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink("/tmp", &link);
+    // A file link, which `remove_file` takes away on Windows as well.
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file("link_probe_target", &link);
+    match made {
         Ok(_) => {
             println!("  symlinks         : yes");
             let _ = std::fs::remove_file(&link);
@@ -1837,7 +1842,10 @@ fn align_to(base: &str, version: &str) -> String {
         format!("aligned to {version}, and could not start it ({e}); start the agent again")
     }
     #[cfg(not(unix))]
-    format!("aligned to {version}; start the agent again to run it")
+    {
+        let _ = exe;
+        format!("aligned to {version}; start the agent again to run it")
+    }
 }
 
 fn agent() -> Result<(), String> {

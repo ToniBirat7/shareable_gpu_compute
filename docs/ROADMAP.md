@@ -768,6 +768,7 @@ None of it is a condition of the dry run or the pilot.
   - [x] The owner's answers (2026-10-08): the operator's token stays with the maker (D37), and a large job closes on the groups' mean at a stand-in (D39).
   - [ ] Left: the takeover on two real machines.
 - [ ] **R. Windows and macOS** (O13).
+  - [x] The worker builds for both from Linux (2026-10-09): a Windows `.exe` linked, macOS checked with clippy; `storage move` refuses up front where it cannot link the old path, and a leftover stage is no longer taken for dead where `/proc` is not there to ask. Run on neither.
 - [ ] **S. Public**: a container image for lab servers (4.14); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check (passed 2026-10-09, `scripts/ops/history_check.sh`; run again at the switch), the quickstart, the repository made public.
 
 Six decisions it needs first are in its section 9, two of which amend D8 and D28.

@@ -45,7 +45,10 @@ pub struct Folder {
     pub what: &'static str,
     pub kind: Kind,
     /// Readable by this user alone. A key is a file here, not a keystore entry
-    /// (`SECURITY.md`), so the directory is the only fence it has.
+    /// (`SECURITY.md`), so the directory is the only fence it has. Applied on
+    /// Unix only: on Windows the profile the home sits in is its user's by
+    /// default, and nothing narrows it further yet (R).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub private: bool,
 }
 
@@ -163,6 +166,7 @@ pub fn report(home: &Path, free_bytes: Option<u64>) -> Report {
 
 /// `\040` is how the kernel writes a space in a mount point, and node-a's is
 /// mounted at `New Volume`.
+#[cfg(any(target_os = "linux", test))]
 fn unescape(field: &str) -> String {
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -183,6 +187,7 @@ fn unescape(field: &str) -> String {
 
 /// The `major:minor` of the filesystem a path is on, from the text of
 /// `/proc/self/mountinfo`: the mount whose point is the longest prefix.
+#[cfg(any(target_os = "linux", test))]
 fn device_of(mountinfo: &str, path: &Path) -> Option<String> {
     mountinfo
         .lines()
@@ -315,6 +320,20 @@ fn copy_checked(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Leave `home` a link to `dest`: made beside the path and renamed onto it, so
+/// the path is never absent. `home` is either gone (it was the tree) or a link
+/// from an earlier move, and a rename replaces a link.
+#[cfg(unix)]
+fn point(home: &Path, dest: &Path) -> std::io::Result<()> {
+    let link = home.with_file_name(format!(".dscp-link-{}", std::process::id()));
+    std::os::unix::fs::symlink(dest, &link).and_then(|_| std::fs::rename(&link, home))
+}
+
+#[cfg(not(unix))]
+fn point(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// Move everything to another place, and leave the old path pointing at it.
 ///
 /// The link is what makes this one step: the units, the desktop app and the
@@ -324,6 +343,11 @@ fn copy_checked(from: &Path, to: &Path) -> Result<(), String> {
 pub fn move_to(home: &Path, dest: &Path, free: impl Fn(&Path) -> Option<u64>) -> Result<(), String> {
     if let Some((pid, _)) = agent(home) {
         return Err(format!("the agent is running here (pid {pid}); stop it, move, and start it again"));
+    }
+    // Before anything is copied: what leaves the old path working is a link
+    // (`point`), and there is none here yet.
+    if cfg!(not(unix)) {
+        return Err("moving the root is not built for this platform yet".into());
     }
     if !dest.is_absolute() {
         return Err(format!("{} is not a full path", dest.display()));
@@ -372,18 +396,7 @@ pub fn move_to(home: &Path, dest: &Path, free: impl Fn(&Path) -> Option<u64>) ->
         };
         e
     };
-    // A link made beside the path and renamed onto it, so the path is never
-    // absent: `home` is either gone (it was the tree) or a link from an
-    // earlier move, and a rename replaces a link.
-    #[cfg(unix)]
-    {
-        let link = home.with_file_name(format!(".dscp-link-{}", std::process::id()));
-        std::os::unix::fs::symlink(&dest, &link)
-            .and_then(|_| std::fs::rename(&link, home))
-            .map_err(|e| undo(format!("cannot point {} at {}: {e}", home.display(), dest.display())))?;
-    }
-    #[cfg(not(unix))]
-    return Err(undo("moving the root is not built for this platform yet".to_string()));
+    point(home, &dest).map_err(|e| undo(format!("cannot point {} at {}: {e}", home.display(), dest.display())))?;
     if let Some(old) = aside {
         std::fs::remove_dir_all(&old).map_err(|e| format!("moved, but {} is left: {e}", old.display()))?;
     }

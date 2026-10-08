@@ -325,7 +325,7 @@ The top lever was the number of bytes per boundary, so a job may now ask for `bo
 It is opt-in until O14 (a LoRA A/B, then a timed two-laptop Wi-Fi run). Same day: pre-training jobs serve their `config.json` beside the weights (loads with `from_pretrained`), and a resumed run stops at its step target.
 **On the next hardware day, add to the list above:** one two-stage pre-train over Wi-Fi with `boundary_codec` `none` and then `int8`, comparing s/step (O14).
 
-**Then: Windows and macOS (O13)**, worker and desktop app together. The networking code is portable and the app's installers are configured (NSIS with the firewall rule, a macOS bundle with the Local Network string); neither system has had a build. The agent also needs a graceful stop on Windows, where there is no SIGTERM.
+**Then: Windows and macOS (O13)**, worker and desktop app together. The networking code is portable and the app's installers are configured (NSIS with the firewall rule, a macOS bundle with the Local Network string); the worker builds for both from Linux since 2026-10-09 (a Windows `.exe` linked, macOS checked; `reference/DEPLOYMENT.md`, *Building for Windows and macOS*) and has run on neither. The agent also needs a graceful stop on Windows, where there is no SIGTERM.
 
 **When on campus Wi-Fi with two laptops: O12**, whether the access point honours the AF41 mark on inference links; if not, the mark goes (D30).
 
