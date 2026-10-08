@@ -183,6 +183,7 @@ That does not mean a person has to know the word.
 - **It happens on first need, with a progress bar**, not as a command: the agent provisions when it first starts without a runtime, the app shows the download, and a machine with a partial runtime resumes rather than restarts (the staging rename is already atomic; resume granularity is one wheel, and the coordinator's mirror makes those LAN-speed).
   **Built 2026-10-08, without the bar**: an agent with no runtime installs one before it joins, says `runtime-building` while it does and `runtime-failed` with the reason if it cannot; run in a container with no Python, from nothing to waiting for its pool. The app shows the sentence, not a percentage.
 - **`datasets` and everything a corpus build imports are in the runtime**, checked by the same self-check that imports `transformers` today.
+  **Built 2026-10-08**: `datasets` 5.1.0 in every new runtime, and added in place by the agent to one built before (beside the cipher, on the same thread); a Hub dataset streamed from a fresh runtime in a container. Not in the self-check, so an older runtime is not rebuilt whole for it.
 - **The coordinator mirrors wheels as it mirrors weights**, so thirty laptops on campus Wi-Fi pull PyTorch once from the Hub and twenty-nine times from the room.
 - **The wheel follows the card** (the existing table, cu126 or cu129 by compute capability), and a card with no supported wheel is a named problem (4.6), not a matmul failing minutes into a job.
 

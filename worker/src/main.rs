@@ -1096,16 +1096,50 @@ fn add_cipher(py: &Path) -> Result<(), String> {
     }
 }
 
+/// Add `datasets` to a runtime that has none, in place, saying so.
+fn add_datasets(py: &Path) {
+    let has = |py: &Path| {
+        Command::new(py)
+            .args(["-c", "import datasets"])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    if has(py) {
+        return;
+    }
+    let tmp = home().join("tmp");
+    let spec = format!("datasets=={DATASETS_VERSION}");
+    let added = std::fs::create_dir_all(&tmp)
+        .map_err(|e| e.to_string())
+        .and_then(|()| pip_install(py, &[&spec], &tmp));
+    match added {
+        Ok(()) if has(py) => println!("  added what an `hf:` dataset is streamed with"),
+        Ok(()) => eprintln!("  datasets installed and cannot be imported: an `hf:` dataset will not stream here"),
+        Err(e) => eprintln!("  could not add datasets ({e}): an `hf:` dataset will not stream here"),
+    }
+}
+
 /// An agent whose runtime has no cipher gets one, once, without being asked.
 ///
 /// On a thread, because it is a download and the pool should not wait for it
 /// to hear from this machine. Until it lands, and for good if it cannot, the
 /// machine works with its links in the clear and says so: a stage with no
 /// cipher is still a stage, and both ends of a link report which it is.
+///
+/// Then the package an `hf:` dataset is streamed with, which a runtime built
+/// before 2026-10-08 lacks: on the same thread, so two pips never write one
+/// runtime at once. Without it such a job fails on this machine and says why.
 fn watch_seal() {
     thread::spawn(|| {
         let py = python_path();
-        if !py.exists() || can_seal(&py) {
+        if !py.exists() {
+            status::clear("links-unsealed");
+            return;
+        }
+        add_datasets(&py);
+        if can_seal(&py) {
             status::clear("links-unsealed");
             return;
         }
@@ -1360,7 +1394,8 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
     let bnb = format!("bitsandbytes=={BITSANDBYTES_VERSION}");
     let acc = format!("accelerate=={ACCELERATE_VERSION}");
     let aead = format!("cryptography=={CRYPTOGRAPHY_VERSION}");
-    let mut pkgs = vec![tf.as_str(), st.as_str(), aead.as_str()];
+    let data = format!("datasets=={DATASETS_VERSION}");
+    let mut pkgs = vec![tf.as_str(), st.as_str(), aead.as_str(), data.as_str()];
     if want_gpu {
         pkgs.extend([bnb.as_str(), acc.as_str()]);
     }
@@ -3580,6 +3615,8 @@ const ACCELERATE_VERSION: &str = "1.14.0";
 /// What the data plane is sealed with (`daemon/net/wire.py`, `Seal`). The
 /// coordinator's runtime pins the same one (`coordinator.rs`).
 const CRYPTOGRAPHY_VERSION: &str = "50.0.2";
+/// What a job's `hf:` dataset is streamed with (`daemon/data/source.py`).
+const DATASETS_VERSION: &str = "5.1.0";
 
 const TRAINER_GRACE: Duration = Duration::from_secs(30);
 
