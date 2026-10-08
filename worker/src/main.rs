@@ -1145,14 +1145,6 @@ fn base_interpreter() -> Option<PathBuf> {
     None
 }
 
-/// Run one pip install, retrying a transfer that stalls or breaks.
-///
-/// Resumability is real but its granularity is a wheel: `PIP_CACHE_DIR` lives
-/// outside the staging directory on purpose, so a wheel that finished on the
-/// first attempt is not fetched again on the second, and a retry only re-pulls
-/// whatever was in flight when the network went. For the 2.5 GB torch wheel
-/// that still means starting that one file over, which is the best pip offers -
-/// it has no range-resume of its own.
 /// Have `cmd` stopped when this process ends. An agent stopped while it built
 /// a runtime ahead (`vote.rs`) left pip downloading into a stage nobody would
 /// use, for as long as the download took: the agent was gone, so nothing sent
@@ -1179,6 +1171,14 @@ fn dies_with_us(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Run one pip install, retrying a transfer that stalls or breaks.
+///
+/// Resumability is real but its granularity is a wheel: `PIP_CACHE_DIR` lives
+/// outside the staging directory on purpose, so a wheel that finished on the
+/// first attempt is not fetched again on the second, and a retry only re-pulls
+/// whatever was in flight when the network went. For the 2.5 GB torch wheel
+/// that still means starting that one file over, which is the best pip offers -
+/// it has no range-resume of its own.
 fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
     let mut base: Vec<&str> = vec![
         "-m",

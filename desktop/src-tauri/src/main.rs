@@ -168,6 +168,18 @@ fn tray_line(v: Option<&Value>) -> String {
     }
 }
 
+/// What to tell the person when the agent replaced itself with the pool's
+/// version at its last start (D36: a service aligns without asking, and the
+/// app does and says so), once per agent process: its pid and the words.
+fn aligned_note(v: &Value) -> Option<(u64, String)> {
+    let from = v["aligned_from"].as_str().filter(|f| !f.is_empty())?;
+    if v["fresh"].as_bool() != Some(true) {
+        return None;
+    }
+    let to = v["version"].as_str().unwrap_or("the pool's version");
+    Some((v["pid"].as_u64()?, format!("Updated itself from {from} to {to}, the version your pool runs.")))
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let line = MenuItem::with_id(app, "status", "Starting", false, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", "Pause sharing", true, None::<&str>)?;
@@ -200,10 +212,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
     // Keep the tray's words current. A thread, not a timer in the page: the
     // page usually does not exist.
+    let notes = app.clone();
     std::thread::spawn(move || {
         let mut last = String::new();
+        let mut told = 0u64;
         loop {
             let v = agent::read_status();
+            if let Some((pid, said)) = v.as_ref().and_then(aligned_note).filter(|(pid, _)| *pid != told) {
+                use tauri_plugin_notification::NotificationExt;
+                let _ = notes.notification().builder().title("DSCP").body(said).show();
+                told = pid;
+            }
             let text = tray_line(v.as_ref());
             if text != last {
                 let _ = line.set_text(&text);
@@ -224,6 +243,7 @@ fn main() {
         // second agent supervisor.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
@@ -276,6 +296,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_that_aligned_itself_is_said_once_by_its_pid() {
+        let v = serde_json::json!({
+            "fresh": true, "pid": 41, "version": "0.12.0", "aligned_from": "0.11.1",
+        });
+        let (pid, said) = aligned_note(&v).unwrap();
+        assert_eq!(pid, 41);
+        assert_eq!(said, "Updated itself from 0.11.1 to 0.12.0, the version your pool runs.");
+        // Nothing when it did not, or when the agent is gone.
+        assert!(aligned_note(&serde_json::json!({"fresh": true, "pid": 41, "aligned_from": ""})).is_none());
+        assert!(aligned_note(&serde_json::json!({"fresh": false, "pid": 41, "aligned_from": "0.11.1"})).is_none());
+    }
 
     #[test]
     fn the_tray_says_what_the_window_says() {
