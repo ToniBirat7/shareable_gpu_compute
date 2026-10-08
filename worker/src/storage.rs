@@ -471,6 +471,7 @@ mod tests {
         let models = told["folders"].as_array().unwrap().iter()
             .find(|f| f["name"] == "models").unwrap();
         assert_eq!((models["bytes"].as_u64(), models["kind"].as_str()), (Some(4096), Some("cache")));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

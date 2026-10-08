@@ -2648,10 +2648,20 @@ mod corpus_tests {
         assert_eq!(sent["version"], env!("CARGO_PKG_VERSION"));
     }
 
-    fn scratch(name: &str) -> PathBuf {
+    /// A test's own folder, removed when the test ends, whether it passed.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> (Scratch, PathBuf) {
         let dir = std::env::temp_dir().join(format!("dscp-corpus-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        dir.join("corpora").join(NAME)
+        let path = dir.join("corpora").join(NAME);
+        (Scratch(dir), path)
     }
 
     #[test]
@@ -2661,7 +2671,7 @@ mod corpus_tests {
         let (c, served) = orchestrator(vec![reply(
             "200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &body,
         )]);
-        let into = scratch("whole");
+        let (_scratch, into) = scratch("whole");
         assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Got(300_000))));
         assert_eq!(std::fs::read(&into).unwrap(), body);
         assert!(!into.with_extension("part").exists());
@@ -2685,7 +2695,7 @@ mod corpus_tests {
             reply("200 OK", "x-dscp-sha256: 00\r\nx-dscp-term: 1\r\nx-dscp-seq: 8\r\n", &second),
             sent(&second, 9),
         ]);
-        let dir = scratch("replica");
+        let (_scratch, dir) = scratch("replica");
         let _ = std::fs::remove_dir_all(&dir);
         let held = || std::fs::read(dir.join("orchestrator.db")).unwrap();
         let noted = || -> serde_json::Value {
@@ -2731,7 +2741,7 @@ mod corpus_tests {
             // And a pool that names a path is not obeyed.
             json(r#"{"files":[{"path":"shards/../../identity/key","bytes":1,"sha256":"00"}]}"#.to_string()),
         ]);
-        let dir = scratch("replica-files");
+        let (_scratch, dir) = scratch("replica-files");
         let _ = std::fs::remove_dir_all(&dir);
         let local = dir.join("shards/j1/global-weights.safetensors");
         let dataset = dir.join("datasets/abc.jsonl");
@@ -2758,7 +2768,8 @@ mod corpus_tests {
             reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &body[..39_000]),
             reply("202 Accepted", "content-type: application/json\r\n", br#"{"state": "whole"}"#),
         ]);
-        let into = scratch("span").with_extension("1.40-60.span");
+        let (_scratch, into) = scratch("span");
+        let into = into.with_extension("1.40-60.span");
         let query = [("width", "513".to_string()), ("start", "40".to_string())];
         assert_eq!(c.fetch_span(NAME, &query, &into), Ok(Some(40_000)));
         assert_eq!(std::fs::read(&into).unwrap(), body);
@@ -2782,7 +2793,7 @@ mod corpus_tests {
         let (c, served) = orchestrator(vec![reply(
             "200 OK", &format!("x-dscp-sha256: {}\r\n", "0".repeat(64)), b"not those bytes",
         )]);
-        let into = scratch("damaged");
+        let (_scratch, into) = scratch("damaged");
         let err = c.fetch_corpus(NAME, &into).err().expect("accepted a damaged corpus");
         assert!(err.contains("damaged"), "{err}");
         assert!(!into.exists() && !into.with_extension("part").exists());
@@ -2804,7 +2815,7 @@ mod corpus_tests {
             cut,
             reply("206 Partial Content", &digest, &body[200_000..]),
         ]);
-        let into = scratch("cut");
+        let (_scratch, into) = scratch("cut");
         assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Got(300_000))));
         assert_eq!(std::fs::read(&into).unwrap(), body);
         assert!(!into.with_extension("part").exists());
@@ -2823,7 +2834,8 @@ mod corpus_tests {
         cut.extend_from_slice(&body[..70_000]);
         let (c, served) =
             orchestrator(vec![cut, reply("206 Partial Content", &digest, &body[70_000..])]);
-        let into = scratch("dataset").with_file_name("ab12.jsonl");
+        let (_scratch, into) = scratch("dataset");
+        let into = into.with_file_name("ab12.jsonl");
         let _ = std::fs::remove_file(&into);
         assert_eq!(c.fetch_dataset("ab12.jsonl", &into), Ok(120_000));
         assert_eq!(std::fs::read(&into).unwrap(), body);
@@ -2849,7 +2861,7 @@ mod corpus_tests {
         // to the part would be a corpus with its first bytes twice.
         let body: Vec<u8> = (0..50_000u32).map(|i| (i % 239) as u8).collect();
         let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
-        let into = scratch("stale");
+        let (_scratch, into) = scratch("stale");
         std::fs::create_dir_all(into.parent().unwrap()).unwrap();
         std::fs::write(into.with_extension("part"), b"left by another corpus").unwrap();
         let (c, served) = orchestrator(vec![reply("200 OK", &digest, &body)]);
@@ -2876,7 +2888,7 @@ mod corpus_tests {
             reply("202 Accepted", "content-type: application/json\r\n",
                   br#"{"state": "build", "builder": "lab0"}"#),
         ]);
-        let into = scratch("who");
+        let (_scratch, into) = scratch("who");
         assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Wait)));
         assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Build)));
         assert!(!into.exists());
@@ -2888,13 +2900,14 @@ mod corpus_tests {
         // The caller builds on an error. Reading a 404 as "wait" would leave a
         // new worker waiting on an old orchestrator for a corpus nobody builds.
         let (c, served) = orchestrator(vec![reply("404 Not Found", "", b"{}")]);
-        assert!(c.fetch_corpus(NAME, &scratch("old")).is_err());
+        let (_scratch, into) = scratch("old");
+        assert!(c.fetch_corpus(NAME, &into).is_err());
         served.join().unwrap();
     }
 
     #[test]
     fn a_corpus_is_sent_only_to_a_pool_that_lacks_it() {
-        let into = scratch("send");
+        let (_scratch, into) = scratch("send");
         std::fs::create_dir_all(into.parent().unwrap()).unwrap();
         let body: Vec<u8> = (0..200_000u32).map(|i| (i % 241) as u8).collect();
         std::fs::write(&into, &body).unwrap();
@@ -2935,7 +2948,8 @@ mod corpus_tests {
             cut,
             reply("206 Partial Content", &headers, &body[70_000..]),
         ]);
-        let into = scratch("sync").with_file_name("sync-3.safetensors");
+        let (_scratch, into) = scratch("sync");
+        let into = into.with_file_name("sync-3.safetensors");
         assert_eq!(c.fetch_sync("j", 3, &into), Ok(None));
         assert!(!into.exists());
         assert_eq!(c.fetch_sync("j", 3, &into), Ok(Some(120_000)));
@@ -2953,7 +2967,8 @@ mod corpus_tests {
 
     #[test]
     fn outer_sync_weights_that_arrive_wrong_or_unchecked_are_never_placed() {
-        let into = scratch("syncbad").with_file_name("sync-0.safetensors");
+        let (_scratch, into) = scratch("syncbad");
+        let into = into.with_file_name("sync-0.safetensors");
         let (c, served) = orchestrator(vec![reply(
             "200 OK", &format!("x-dscp-sha256: {}\r\n", "0".repeat(64)), b"not those weights",
         )]);
@@ -2974,7 +2989,8 @@ mod corpus_tests {
         // is honoured, the whole does not hash, and it is fetched once more.
         let body: Vec<u8> = (0..50_000u32).map(|i| (i % 227) as u8).collect();
         let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
-        let into = scratch("resume").with_file_name("j-resume.safetensors");
+        let (_scratch, into) = scratch("resume");
+        let into = into.with_file_name("j-resume.safetensors");
         std::fs::create_dir_all(into.parent().unwrap()).unwrap();
         std::fs::write(into.with_extension("part"), b"ten bytes!").unwrap();
         let (c, served) = orchestrator(vec![
@@ -3000,7 +3016,8 @@ mod corpus_tests {
 
     #[test]
     fn an_upload_declares_its_digest_and_one_that_is_cut_sends_only_the_rest() {
-        let path = scratch("upload").with_file_name("sync-out.safetensors");
+        let (_scratch, path) = scratch("upload");
+        let path = path.with_file_name("sync-out.safetensors");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let body: Vec<u8> = (0..8_000_000u32).map(|i| (i % 247) as u8).collect();
         std::fs::write(&path, &body).unwrap();
@@ -3037,7 +3054,8 @@ mod corpus_tests {
 
     #[test]
     fn an_upload_the_orchestrator_refuses_is_not_sent_again() {
-        let path = scratch("refused").with_file_name("adapter.safetensors");
+        let (_scratch, path) = scratch("refused");
+        let path = path.with_file_name("adapter.safetensors");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"lora weights").unwrap();
         let (c, served) = orchestrator(vec![reply(
