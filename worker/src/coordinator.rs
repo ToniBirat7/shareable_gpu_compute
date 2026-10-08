@@ -89,27 +89,9 @@ fn build(home: &Path) -> Result<PathBuf, String> {
     let staged = root.join(format!(".staging-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staged);
 
-    let base = super::base_interpreter().ok_or_else(|| {
-        "no python3 on this machine. The coordinator needs one (3.10 to 3.14) until \
-         the runtime carries its own; install it and start the coordinator again."
-            .to_string()
-    })?;
     println!("  first start: building the coordinator's runtime (a few tens of MB, no PyTorch)");
-    let made = Command::new(&base)
-        .arg("-m")
-        .arg("venv")
-        .arg(&staged)
-        .status()
-        .map_err(|e| format!("cannot run `{} -m venv`: {e}", base.display()))?;
-    if !made.success() {
-        let _ = std::fs::remove_dir_all(&staged);
-        return Err(format!(
-            "could not create a Python environment at {}.\n\
-             A venv needs symlinks, which NTFS and exFAT do not have: put DSCP_HOME on \
-             a native filesystem. On Debian and Ubuntu it also needs `python3-venv`.",
-            staged.display()
-        ));
-    }
+    let from = super::python_at(&staged)?;
+    println!("    on {from}");
     let py = staged.join("bin/python3");
     let tmp = home.join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;

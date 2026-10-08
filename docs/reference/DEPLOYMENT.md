@@ -139,9 +139,13 @@ It used to be two.
 A bash script created the venv and `provision` filled it, which meant the
 documented setup had a step a user could complete and a step they could skip -
 and the machine looked provisioned either way.
-`provision` now finds a base interpreter itself (3.12 first, then 3.13, 3.11,
-3.10, 3.14, `python3`; CPython versions need not match across nodes, the torch
-version must) and builds the whole thing.
+`provision` builds the whole thing on its own Python (N8, since 2026-10-08):
+python-build-standalone's CPython 3.12.15, pinned by digest in `worker/src/main.rs`
+(`CPYTHON`), fetched once into `pip-cache/` and unpacked as the runtime itself, so
+a machine needs no Python of its own.
+Only when that cannot be had (no route to GitHub) does it fall back to a venv
+over a base interpreter it finds (3.12 first, then 3.13, 3.11, 3.10, 3.14,
+`python3`; CPython versions need not match across nodes, the torch version must).
 
 **It builds somewhere else and moves it into place when it works.** The runtime
 is assembled at `runtime/.staging-<pid>`, asked to prove itself there, and only
@@ -287,7 +291,7 @@ It makes the enrolment secret and the operator token itself (`coordinator/secret
 Arguments after `coordinator` go to `daemon.coordinator`, so `dscp coordinator --port 8010` keeps an existing pool's port.
 The page and the API share the port, so the page needs no address; the owner's link carries the operator token in the URL's fragment, which a browser sends to no server, and the page keeps it in that browser.
 `service install` writes user units that call the binary, refuses beside a hand-made `dscp-orchestrator.service` (two orchestrators on one database), and says so if it cannot turn lingering on.
-It still needs a `python3` on the machine (3.10 to 3.14) until Sprint N.
+Its runtime is built on the same standalone Python as a worker's, so it needs no `python3` on the machine either (since 2026-10-08).
 
 The rest of this section is the same orchestrator from a checkout, which is what development and the rehearsals use.
 

@@ -1129,6 +1129,101 @@ fn watch_seal() {
 /// Preference order is closest-to-the-pool first, then descending. CPython
 /// versions do not have to match across nodes; the torch version does, because
 /// that is what fixes the CUDA kernels, and `runtime_ready` checks it.
+/// The CPython every runtime is built on (N8): python-build-standalone's
+/// relocatable build, pinned by digest. A machine then needs no Python of its
+/// own, and every machine of a pool runs the same interpreter rather than
+/// whichever its distribution happened to ship.
+const CPYTHON: &str = "cpython-3.12.15+20261003-x86_64-unknown-linux-gnu-install_only.tar.gz";
+const CPYTHON_URL: &str = "https://github.com/astral-sh/python-build-standalone/releases/download/20261003/cpython-3.12.15%2B20261003-x86_64-unknown-linux-gnu-install_only.tar.gz";
+const CPYTHON_SHA256: &str = "f937814031eab4698ca6d07ec606ede1825768f3f3e99af76d9db3900bee03c5";
+
+/// Unpack the pinned CPython at `staged`, an empty folder to be: fetched once
+/// into `pip-cache` (a cache: clearing it costs one download), checked against
+/// its digest, and made a private interpreter pip may install into.
+fn standalone_python(staged: &Path) -> Result<(), String> {
+    let cache = home().join("pip-cache");
+    std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    let tarball = cache.join(CPYTHON);
+    if release::digest_file(&tarball).ok().as_deref() != Some(CPYTHON_SHA256) {
+        println!("  fetching Python 3.12 (67 MB, once per machine)");
+        let part = cache.join(format!(".{CPYTHON}.{}.part", std::process::id()));
+        let fetched = release::fetch_to(CPYTHON_URL, &part).and_then(|_| release::digest_file(&part));
+        match fetched {
+            Ok(got) if got == CPYTHON_SHA256 => std::fs::rename(&part, &tarball)
+                .map_err(|e| format!("cannot keep {}: {e}", tarball.display()))?,
+            Ok(got) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(format!("the Python download hashes to {got}, not {CPYTHON_SHA256}"));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
+        }
+    }
+    std::fs::create_dir_all(staged).map_err(|e| format!("cannot create {}: {e}", staged.display()))?;
+    // The archive holds one folder, `python/`, which becomes the stage itself.
+    let out = Command::new("tar")
+        .arg("-xzf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(staged)
+        .arg("--strip-components=1")
+        .output()
+        .map_err(|e| format!("cannot run tar to unpack Python: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("unpacking Python failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    // It ships EXTERNALLY-MANAGED (PEP 668): correct for a system Python,
+    // wrong for a private one no package manager touches.
+    for found in walk_files(staged) {
+        if found.file_name().map(|n| n == "EXTERNALLY-MANAGED").unwrap_or(false) {
+            let _ = std::fs::remove_file(&found);
+        }
+    }
+    Ok(())
+}
+
+/// A Python at `staged` to build on: the pinned standalone one, or a venv
+/// over this machine's own when that cannot be had (no network to GitHub, a
+/// platform it is not built for). Says which.
+fn python_at(staged: &Path) -> Result<String, String> {
+    let standalone = match standalone_python(staged) {
+        Ok(()) => return Ok("Python 3.12.15, standalone".into()),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(staged);
+            e
+        }
+    };
+    let Some(base) = base_interpreter() else {
+        return Err(format!(
+            "no Python to build on: the standalone one could not be had ({standalone}) and this \
+             machine has none of its own (3.10 to 3.14)"
+        ));
+    };
+    println!("  the standalone Python could not be had ({standalone}); building on this machine's");
+    let made = Command::new(&base)
+        .arg("-m")
+        .arg("venv")
+        .arg(staged)
+        .status()
+        .map_err(|e| format!("cannot run `{} -m venv`: {e}", base.display()))?;
+    if !made.success() {
+        return Err(format!(
+            "venv creation failed at {}.\n\
+             A venv needs symlinks, which NTFS and exFAT do not have: put DSCP_HOME on a \
+             native filesystem. On Debian and Ubuntu it also needs `python3-venv`.",
+            staged.display()
+        ));
+    }
+    let version = Command::new(&base)
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    Ok(format!("a venv over {} ({version})", base.display()))
+}
+
 fn base_interpreter() -> Option<PathBuf> {
     for cand in [
         "python3.12", "python3.13", "python3.11", "python3.10", "python3.14", "python3",
@@ -1226,40 +1321,8 @@ fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
 /// Build a complete runtime at `staged`. Nothing outside `staged` and the pip
 /// cache is touched, so a failure here costs a directory and no more.
 fn build_runtime(staged: &Path, index: &str, want_gpu: bool) -> Result<(), String> {
-    let base = base_interpreter().ok_or_else(|| {
-        "no python3 on this machine at all. Install one (3.10 to 3.14; the pool \
-         runs 3.12) and re-run `provision`."
-            .to_string()
-    })?;
-    let version = Command::new(&base)
-        .arg("--version")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    println!("  building a runtime from {} ({version})", base.display());
-
-    let made = Command::new(&base)
-        .arg("-m")
-        .arg("venv")
-        .arg(staged)
-        .status()
-        .map_err(|e| format!("cannot run `python -m venv`: {e}"))?;
-    if !made.success() {
-        return Err(format!(
-            "venv creation failed at {}.\n\
-             This is the Spike 3 filesystem case: venv needs symlinks and \
-             NTFS/exFAT do not have them. Put DSCP_HOME on a native filesystem, \
-             or copy a relocatable interpreter into runtime/ with `cp -rL`.",
-            staged.display()
-        ));
-    }
-    // A standalone interpreter ships EXTERNALLY-MANAGED (PEP 668). Correct for
-    // a system Python, wrong for a private runtime no package manager touches.
-    for found in walk_files(staged) {
-        if found.file_name().map(|n| n == "EXTERNALLY-MANAGED").unwrap_or(false) {
-            let _ = std::fs::remove_file(&found);
-        }
-    }
+    let from = python_at(staged)?;
+    println!("  building a runtime on {from}");
 
     let py = staged.join("bin/python3");
 

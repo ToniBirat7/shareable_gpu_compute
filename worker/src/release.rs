@@ -273,6 +273,11 @@ fn download_to(
     Ok(done)
 }
 
+/// Download `url` to `dest`, with the progress `upgrade` prints.
+pub fn fetch_to(url: &str, dest: &Path) -> Result<u64, String> {
+    download_to(&http()?, url, dest)
+}
+
 fn latest_version(client: &reqwest::blocking::Client) -> Result<String, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let body = get_bytes(client, &url).map_err(|e| {

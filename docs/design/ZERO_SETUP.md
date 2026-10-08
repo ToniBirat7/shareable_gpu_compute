@@ -179,6 +179,7 @@ That does not mean a person has to know the word.
 
 - **No system Python.**
   `provision` fetches a pinned standalone CPython build (verified by digest, mirrored by the coordinator like any model file) instead of looking for an interpreter. D4 already asks for a relocatable interpreter rather than a venv over the system's.
+  **Built 2026-10-08** (`reference/DEPLOYMENT.md`): python-build-standalone 3.12.15 by digest, unpacked as the runtime and as the coordinator's, a machine's own Python only when that cannot be fetched; `provision` ran to its self-check in a `debian:bookworm-slim` container with no Python. Not yet mirrored by the coordinator, and not run to a job's first step in such a container (node-a's Docker has no GPU runtime, and a machine without a GPU is assigned nothing).
 - **It happens on first need, with a progress bar**, not as a command: the agent provisions when it first starts without a runtime, the app shows the download, and a machine with a partial runtime resumes rather than restarts (the staging rename is already atomic; resume granularity is one wheel, and the coordinator's mirror makes those LAN-speed).
 - **`datasets` and everything a corpus build imports are in the runtime**, checked by the same self-check that imports `transformers` today.
 - **The coordinator mirrors wheels as it mirrors weights**, so thirty laptops on campus Wi-Fi pull PyTorch once from the Hub and twenty-nine times from the room.
