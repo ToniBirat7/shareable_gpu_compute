@@ -215,7 +215,7 @@ Machines on different versions fail as `FrameTooLarge`, far from the cause.
 
 - **The coordinator states the version the pool runs** in the registration reply.
 - **A worker on another version upgrades or downgrades itself to it** before taking work, through the existing signed `upgrade` path, fetching the release from the coordinator's mirror so a closed network needs no internet.
-  **Built 2026-10-08** (`reference/API.md`, *A machine turned away aligns itself*): the coordinator serves the signed release it is, and an agent turned away replaces itself and starts again as the pool's version; the desktop app says so on *This machine*, not yet as a system notification. Not run on two real machines on two versions.
+  **Built 2026-10-08** (`reference/API.md`, *A machine turned away aligns itself*): the coordinator serves the signed release it is, and an agent turned away replaces itself and starts again as the pool's version; the desktop app says so on *This machine* and in a system notification. Not run on two real machines on two versions.
 - **The coordinator's own upgrade is explicit** (a button for the pool's owner), drains running jobs to a boundary and hibernates them, restarts, and the workers follow.
 - **The desktop package updates the same way**, since it carries the worker; Tauri's updater checks the same signature chain.
 

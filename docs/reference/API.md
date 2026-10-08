@@ -364,7 +364,7 @@ Unset (a coordinator from a checkout), `pool_version` is empty and nothing is re
 - **An agent turned away with a 409** fetches the list, its signature and its asset from the coordinator over the connection it already uses (pinned where the pool is sealed), puts the asset in place of its own binary as `upgrade` does, and starts again as it with the same arguments (the same process, `exec`). Only before any work: at its start, or when idle after the pool came back on another version.
 - **Once per version.** A release that, started, is still not the pool's version is not fetched again (`DSCP_ALIGNED_TO`); the machine says so and stays turned away.
 - **A build of one's own does not align** (it would be overwritten by the release); `DSCP_ALIGN=1` makes it, `DSCP_ALIGN=0` stops a release from doing so.
-- **`status.json` `aligned_from`** names the version an agent ran before it aligned at this start; the desktop app says so on *This machine*.
+- **`status.json` `aligned_from`** names the version an agent ran before it aligned at this start; the desktop app says so on *This machine* and in a notification.
 - `tests/integration/test_align.sh` checks all of it from the binary, with the release signing key.
 
 ## Health, metrics and the audit trail
