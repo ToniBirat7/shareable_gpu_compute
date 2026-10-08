@@ -666,3 +666,19 @@ def test_an_int8_job_is_served_int8_slices(running_three_groups, tmp_path):
     kinds = {e.dtype for e in read_header(tmp_path / "slice.safetensors")[0]}
     assert kinds == {"I8", "F32"}
     assert {e.dtype for e in read_header(store.sync_paths(job.job_id)[0])[0]} == {"F32"}
+
+
+def test_the_page_is_told_who_sits_out_and_for_how_long(running_three_groups, monkeypatch):
+    """Said as a fact (4.8): which group sits out this sync, how many it has
+    missed in a row, and how many it may before it is let go (D33)."""
+    from daemon.api import orchestrator
+
+    reg, store, q, job = running_three_groups
+    q.excuse_group(job, 2, why="lab2 stepped aside")
+    job.group_missed_syncs[2] = 1
+    monkeypatch.setattr(orchestrator, "_registry", reg)
+    monkeypatch.setattr(orchestrator, "_jobs", q)
+    said = orchestrator._job_json(job)
+    assert said["excused_groups"] == [2]
+    assert said["group_missed_syncs"] == {"2": 1}
+    assert said["max_missed_syncs"] == job.max_missed_syncs

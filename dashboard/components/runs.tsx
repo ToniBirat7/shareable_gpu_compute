@@ -176,6 +176,32 @@ export function RunRule({ job, m }: { job: Job; m: RunMetrics }) {
 
 // ───────────────────────── who is in the room ─────────────────────────
 
+/** Each group sitting out this outer step, said as the coordinator holds it
+ *  (4.8): who stood aside and why, and that the group rejoins at the next
+ *  sync, or is let go after so many missed in a row. */
+export function standingAside(job: Job, fleet?: Fleet): string[] {
+  const byId = new Map((fleet?.workers ?? []).map((w) => [w.node_id, w]));
+  const most = job.max_missed_syncs ?? 2;
+  return (job.excused_groups ?? []).map((g) => {
+    const nodes = (job.plan?.assignments.find((a) => a.group === g)?.stages ?? []).map((s) => s.node_id);
+    const why = nodes
+      .map((id) => {
+        const w = byId.get(id);
+        if (w?.health === "yielded") return `${id} stepped aside (${w.yield_reason ? yieldText(w.yield_reason) : "in use"})`;
+        if (!w || !w.dispatchable) return `${id} is away`;
+        return "";
+      })
+      .filter(Boolean);
+    const missed = job.group_missed_syncs?.[String(g)] ?? 0;
+    const left = Math.max(most - missed, 0);
+    const who = why.length ? `: ${why.join(", ")}` : "";
+    const after = left > 0
+      ? `It rejoins at the next sync, and is let go after ${left === 1 ? "one more" : `${left} more`} missed.`
+      : "It is let go at the next sync it misses.";
+    return `Group ${g} sits out this sync${who}. ${after}`;
+  });
+}
+
 export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
   const byId = new Map((fleet?.workers ?? []).map((w) => [w.node_id, w]));
   // Everyone the plan expects, plus anyone who has reported - a machine that

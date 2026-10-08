@@ -257,6 +257,11 @@ export interface Job {
   resume_step: number;
   /** When it went to sleep, seconds since the epoch; 0 unless it is hibernating. */
   asleep_since?: number;
+  /** Groups sitting out the open outer step (D33), the outer steps each has
+   *  missed in a row, and how many it may before it is let go. */
+  excused_groups?: number[];
+  group_missed_syncs?: Record<string, number>;
+  max_missed_syncs?: number;
   progress: {
     stages: StageProgress[];
     losses: Record<string, LossCurve>;

@@ -1232,6 +1232,9 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "group_restarts": {str(g): n for g, n in sorted(job.group_restarts.items())},
         "excused_groups": sorted(job.excused_groups),
         "group_missed_syncs": {str(g): n for g, n in sorted(job.group_missed_syncs.items())},
+        # How many in a row a group may miss before it is let go, so the page
+        # can say when an excused group rejoins and when it would not (D33).
+        "max_missed_syncs": job.max_missed_syncs,
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
