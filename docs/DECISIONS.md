@@ -1231,6 +1231,10 @@ The design is `design/ZERO_SETUP.md` sections 4.9, 4.12, 4.13, 4.14 and 4.15.
 - **The pool's word that a machine may coordinate lasts seven days.** A weekend without the coordinator still has an heir; a machine refused on Monday is no heir by the Monday after; and a pool whose maker has been gone a week cannot be taken over without it.
 - **A machine in the pool's place runs the jobs and serves, and does not grow the pool.** It invites nobody and gives no machine the word that it may coordinate, because both are signatures under the pool's key, which it does not hold.
 
+**Confirmed by the owner 2026-10-08: the operator token stays on the machine that made the pool.** Neither the token nor a hash of it travels in the copy every machine holds.
+While a stand-in coordinates, submitting and cancelling take the token that stand-in made for itself, which only a person at that machine reads (`dscp coordinator secrets`); what was running keeps running, and the maker's token works again once it takes the pool back (`coordinator reclaim`).
+Rejected: the token in the copy, which puts the pool's operator credential on every machine the pool said may coordinate, laptops included; and a hash of it in the copy, which is the same credential for anyone who can guess or has seen it, for a convenience used only while the maker is away.
+
 And one thing the decision implied and did not say: **the majority is of the roster the pool itself signed.** A candidate that could say how many it had to convince could always say one.
 
 **Rejected:**
@@ -1288,6 +1292,12 @@ The design is `design/ZERO_SETUP.md` section 4.16.
 
 - **Mirroring large jobs to the best-ranked standby alone.** Half the bytes of mirroring to all, still a model an interval over the same links the sync uses, and the one machine holding it is one machine.
 - **Raising the cap until everything fits.** The cap is what keeps a laptop that joined to lend a card from being sent 8 GB every ten minutes.
+
+**Amended 2026-10-08, confirmed by the owner: a stand-in without a large job's global weights closes the next step on the plain average of the groups' weights, instead of collecting from the stages the weights they were last served.**
+At outer momentum 0, which is every job's unless it sets one, the outer step is the plain average of the groups (`diloco.apply`), so closing on that average is exactly what collecting the last-served weights and updating against them would give, with no extra transfer and no question of which step the groups agree on.
+The stages still keep the last global weights they were served (`<stem>.global-<step>.safetensors`), and a group that rejoins resumes from the outer boundary as before.
+What it loses is what collecting would have lost too: the outer momentum, which restarts at zero.
+Built 2026-10-07 (`reference/API.md`, *A large job's weights at a stand-in*; `test_a_close_without_the_global_weights_here_is_the_groups_mean`).
 
 **Revisit if:** a takeover finds groups that disagree on the step they were last served often enough to matter (the lowest common step is then older than the last close); or a job with outer momentum is common, which would make the buffer worth a mirror of its own.
 

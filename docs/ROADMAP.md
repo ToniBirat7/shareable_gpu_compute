@@ -762,7 +762,8 @@ None of it is a condition of the dry run or the pilot.
   - [x] A job in flight across a takeover, the acceptance test (2026-10-07, `netns_pilot.py --takeover`, every check), and `coordinator reclaim` bringing the stand-in's job files back (same day), and a stand-in standing aside for a later term (same day).
   - [x] A large job's next close at a stand-in on the groups' mean (D39, 2026-10-07), a corpus reaching a stand-in from the stages and an uploaded dataset held by every standby (U2, same day).
   - [x] `dscp follow <machine>`: a person's word on a second machine to go to a stand-in nobody voted for (2026-10-07).
-  - [ ] Left: the takeover on two real machines, and the owner's answer on the operator's token at a stand-in.
+  - [x] The owner's answers (2026-10-08): the operator's token stays with the maker (D37), and a large job closes on the groups' mean at a stand-in (D39).
+  - [ ] Left: the takeover on two real machines.
 - [ ] **R. Windows and macOS** (O13).
 - [ ] **S. Public**: a container image for lab servers (4.14); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check, the quickstart, the repository made public.
 
