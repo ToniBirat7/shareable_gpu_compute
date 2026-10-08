@@ -2,7 +2,7 @@
 # Everything that can say this repo is broken, in one command.
 #
 #   ./scripts/ops/verify.sh            # all of it
-#   ./scripts/ops/verify.sh --fast     # skip the torch image and the dashboard
+#   ./scripts/ops/verify.sh --fast     # skip the torch image, the dashboard and the wiped machine
 #
 # CI was removed in August 2026, so verification is local only. That is a
 # defensible choice for a project with three machines and no runners, but it
@@ -104,6 +104,13 @@ if [ "$FAST" -eq 0 ] && [ -d desktop/node_modules ] && command -v cargo >/dev/nu
   stage "desktop clippy"  cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 elif [ "$FAST" -eq 0 ]; then
   NAMES+=("desktop"); RESULTS+=("skipped: desktop/node_modules absent, run npm install there")
+fi
+
+# A container with no Python and no checkout joins a pool from a link and is
+# registered and idle (ZERO_SETUP section 7). Last, because the first run on a
+# machine downloads PyTorch; it builds the static worker itself.
+if [ "$FAST" -eq 0 ]; then
+  stage "wiped"         ./tests/integration/test_wiped.sh
 fi
 
 printf '\n\033[1m── summary ──\033[0m\n'

@@ -547,6 +547,7 @@ They test whether the system holds for a week, which is a different question fro
 
 - **`scripts/ops/netns_pilot.py` and `netns_switch.py` stay the control-plane rehearsal**, extended as each sprint lands (a worker that arrives on the wrong version, a machine with a closed port, a coordinator handover in the middle of a day).
 - **A wiped-machine harness**: a container with no Python, no repository and no `$DSCP_HOME`, in which the release binary alone must reach "registered and idle", run in `verify.sh` so that a change which reintroduces a prerequisite fails locally.
+  **Built 2026-10-09** (`tests/integration/test_wiped.sh`, the last stage of `verify.sh`): `debian:bookworm-slim` on the host's network, the static binary, an empty home; it joins by link, builds its runtime on first need on the Python its pool hands it, and is registered and idle with nothing wrong.
 - **The same three surfaces are asserted together**: a test that injects each catalogue problem and checks the CLI text, `status.json` and the API agree, so they cannot drift.
 - **The acceptance test itself is run on node-a and a second laptop**, wiped, before each release that claims a sprint.
 
