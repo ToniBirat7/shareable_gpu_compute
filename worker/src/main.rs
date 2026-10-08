@@ -1153,6 +1153,32 @@ fn base_interpreter() -> Option<PathBuf> {
 /// whatever was in flight when the network went. For the 2.5 GB torch wheel
 /// that still means starting that one file over, which is the best pip offers -
 /// it has no range-resume of its own.
+/// Have `cmd` stopped when this process ends. An agent stopped while it built
+/// a runtime ahead (`vote.rs`) left pip downloading into a stage nobody would
+/// use, for as long as the download took: the agent was gone, so nothing sent
+/// it the signal a unit's stop or a Ctrl-C would have.
+fn dies_with_us(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: between fork and exec, only `prctl` and `getppid`, both
+        // async-signal-safe, and nothing of the parent's memory is touched.
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                // Gone before the line above took effect: nothing will send it.
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::other("the agent stopped"));
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
 fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
     let mut base: Vec<&str> = vec![
         "-m",
@@ -1172,12 +1198,10 @@ fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
 
     let mut last = String::new();
     for attempt in 1..=PIP_ATTEMPTS {
-        let status = Command::new(py)
-            .args(&base)
-            .env("PIP_CACHE_DIR", home().join("pip-cache"))
-            .env("TMPDIR", tmp)
-            .status()
-            .map_err(|e| format!("pip failed to start: {e}"))?;
+        let mut cmd = Command::new(py);
+        cmd.args(&base).env("PIP_CACHE_DIR", home().join("pip-cache")).env("TMPDIR", tmp);
+        dies_with_us(&mut cmd);
+        let status = cmd.status().map_err(|e| format!("pip failed to start: {e}"))?;
         if status.success() {
             return Ok(());
         }

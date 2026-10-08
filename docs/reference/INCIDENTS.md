@@ -5,6 +5,12 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A stopped agent left pip downloading (2026-10-08)
+
+Found in a scratch pool: an agent stopped with SIGTERM a minute after it joined, while it was building the coordinator's runtime ahead of need (`vote.rs`), and its `pip install` ran on with no parent, into a stage nothing would use.
+A unit's stop or a Ctrl-C reaches every process of the group and never showed it; the desktop app stops its agent with a SIGTERM to that one process, which is how a laptop's agent is stopped.
+Fixed on Linux: everything `pip_install` starts is asked to receive SIGTERM when the agent ends (`PR_SET_PDEATHSIG`, `dies_with_us`); macOS and Windows, which have no such call, still leave it.
+
 ## The desktop app could not read a sealed pool (2026-10-08)
 
 Found reading the app's network code while putting it on `GET /events`.
