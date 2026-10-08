@@ -79,6 +79,11 @@ stage "firewall pkg"    ./tests/integration/test_firewall_pkg.sh
 # one is the failure this catches, and neither tsc nor a screenshot would.
 stage "contrast"        uv run scripts/ops/contrast.py
 
+# Coverage-guided fuzzing of what reads a stranger's bytes (4.15): every
+# target 15 s, which is millions of inputs each. `uv run --with atheris` fetches
+# the fuzzer the first time.
+stage "fuzz"            uv run -q --with atheris scripts/ops/fuzz.py
+
 # Known vulnerabilities in the Python, Rust and npm trees (ZERO_SETUP 4.15).
 # Needs the network for the advisory databases, and passes with a line saying
 # so when there is none.

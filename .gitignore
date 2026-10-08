@@ -75,3 +75,6 @@ desktop/src-tauri/target/
 
 # A pool's signing key, made beside its database on first start (D36).
 pool.key
+
+# What scripts/ops/fuzz.py found: inputs to read, not to commit.
+fuzz-findings/

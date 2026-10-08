@@ -753,7 +753,8 @@ None of it is a condition of the dry run or the pilot.
   - [x] The desktop app's reads over the sealed port (2026-10-08).
   - [x] The page saying whether it is sealed (2026-10-08).
   - [ ] An owner's certificate for the page.
-  - [ ] A coverage-guided fuzzer, and the dashboard off Next 14 (its remaining advisories need a new major).
+  - [x] A coverage-guided fuzzer for the Python readers (2026-10-08, `scripts/ops/fuzz.py`, a stage of `verify.sh`).
+  - [ ] `cargo fuzz` on the Rust parsers, and the dashboard off Next 14 (its remaining advisories need a new major).
 - [ ] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `RESUME.md`.
   - [x] U1, on `master` since 2026-10-05: every agent holds a numbered, checked copy of the coordinator's database (`GET /replica`). Nothing reads it yet.
   - [x] U2, on `master` since 2026-10-05 for a job's own files: listed by digest, mirrored by every agent under a cap of 2 GB a job, and found by a store opened on a copy. Not the dataset or the corpus, and not a job over the cap.
