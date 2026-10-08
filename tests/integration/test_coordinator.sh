@@ -388,11 +388,24 @@ if out=$(joiner home5 "$BIN" join "${jlink%,s=*}" --name early-pc 2>&1) \
       && { moved=1; break; }
     sleep 1
   done
+  # And says which key it pinned, which the desktop app reads the pool with.
+  pool_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pool_id"])' "$WORK/home5/pool.json" 2>/dev/null)
+  said=""
+  for _ in $(seq 1 15); do
+    said=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pin", ""))' "$WORK/home5/status.json" 2>/dev/null)
+    [ -n "$pool_id" ] && [ "$said" = "$pool_id" ] && break
+    sleep 1
+  done
   kill -TERM "$EARLY" 2>/dev/null; wait "$EARLY" 2>/dev/null
   if [ "$moved" = 1 ]; then
     ok "a machine that joined in the clear moves to the sealed port by itself, and stays"
   else
     bad "a plainly joined machine did not move to the sealed port" "$(cat "$WORK/home5/pool.json"; tail -8 "$WORK/agent5.log")"
+  fi
+  if [ -n "$pool_id" ] && [ "$said" = "$pool_id" ]; then
+    ok "its status names the key it pinned, the pool's own"
+  else
+    bad "the status does not name the pool's key as pinned" "pool $pool_id, status pin '$said'"
   fi
 else
   bad "a link with no sealed port could not be joined in the clear" "$out"

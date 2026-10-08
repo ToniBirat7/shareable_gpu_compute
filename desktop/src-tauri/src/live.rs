@@ -51,24 +51,24 @@ fn window_open(app: &AppHandle) -> bool {
 /// Hold the stream while the window is open, for as long as the app runs.
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
-        let Ok(http) = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .read_timeout(SILENT)
-            .build()
-        else {
-            return;
-        };
+        // Made again when the key the pool answers on changes.
+        let mut held: Option<(Option<String>, reqwest::Client)> = None;
         loop {
             if window_open(&app) {
-                let url = format!(
-                    "{}/api/v1/events",
-                    crate::agent::orchestrator(&crate::agent::load_settings())
-                );
-                let emit = |name: &str, v: Value| {
-                    let _ = app.emit(name, v);
-                };
-                tauri::async_runtime::block_on(follow(&url, &http, &emit, &|| window_open(&app)));
-                let _ = app.emit("pool-live", false);
+                let at = crate::agent::endpoint(&crate::agent::load_settings());
+                if held.as_ref().map(|(pin, _)| pin) != Some(&at.pin) {
+                    held = crate::agent::client(at.pin.as_deref(), None, Some(SILENT))
+                        .ok()
+                        .map(|c| (at.pin.clone(), c));
+                }
+                if let Some((_, http)) = &held {
+                    let url = format!("{}/api/v1/events", at.url);
+                    let emit = |name: &str, v: Value| {
+                        let _ = app.emit(name, v);
+                    };
+                    tauri::async_runtime::block_on(follow(&url, http, &emit, &|| window_open(&app)));
+                    let _ = app.emit("pool-live", false);
+                }
             }
             std::thread::sleep(RETRY);
         }

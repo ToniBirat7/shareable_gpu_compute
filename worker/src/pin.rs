@@ -15,7 +15,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::{DigitallySignedStruct, Error, SignatureScheme};
 
-use crate::identity;
+use crate::hashid;
 
 /// How an Ed25519 key is written in a certificate: this, then its 32 bytes.
 const ED25519: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
@@ -45,7 +45,7 @@ impl ServerCertVerifier for Pinned {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        if identity::device_id(&key_of(end_entity)?) != self.pool_id {
+        if hashid::device_id(&key_of(end_entity)?) != self.pool_id {
             return Err(Error::General(
                 "whoever answered is a different pool from the one this machine was given".into(),
             ));

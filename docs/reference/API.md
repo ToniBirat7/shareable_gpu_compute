@@ -176,7 +176,7 @@ Its certificate is the pool's Ed25519 key signed by itself, made at each start; 
 - **A link with `s=` is followed there only.** The invitation is never said in the clear to a pool that can hear it sealed.
 - **`pool.json` gains `sealed`**, the same addresses as `bases` over TLS. Once it is there the agent uses nothing else: a pool that stops answering sealed is not answered in the clear.
 - **A machine that joined before** reads `sealed_port`, proves the pool there, and writes `sealed` itself at its next start.
-- **The plain port stays**, for the page (a browser cannot pin, and does not accept an Ed25519 certificate at all), for the app's reads, and for machines from before this.
+- **The plain port stays**, for the page (a browser cannot pin, and does not accept an Ed25519 certificate at all) and for machines from before this. The desktop app reads over the sealed port with the worker's own pin (since 2026-10-08).
 - **A sealed port that cannot be bound** is said at start (`sealed: no`) and the pool runs plain, with no `s=` in its links.
 - The cable's bulk route (D28) uses the scheme of the base it stands in for.
 

@@ -317,17 +317,56 @@ impl Agent {
     }
 }
 
+/// Where to ask the pool, and the id of the key it answers TLS on when the
+/// address is sealed (`worker/src/pin.rs`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Endpoint {
+    pub url: String,
+    pub pin: Option<String>,
+}
+
 /// The orchestrator to ask: the one the running agent is attached to, which is
-/// the pool this machine is actually in; else the pool it joined, at the
-/// address that worked when it did; else the configured one.
-pub fn orchestrator(s: &Settings) -> String {
-    read_status()
-        .filter(|v| v["fresh"].as_bool() == Some(true))
-        .and_then(|v| v["orchestrator"].as_str().map(str::to_string))
-        .or_else(|| pool().and_then(|p| p["bases"][0].as_str().map(str::to_string)))
-        .unwrap_or_else(|| s.orchestrator.clone())
-        .trim_end_matches('/')
-        .to_string()
+/// the pool this machine is actually in, on the key the agent pinned (a
+/// stand-in's own, D37); else the pool it joined, sealed where it was seen to
+/// answer sealed and on the pool's key; else the configured one.
+pub fn endpoint(s: &Settings) -> Endpoint {
+    endpoint_from(read_status().filter(|v| v["fresh"].as_bool() == Some(true)), pool(), s)
+}
+
+fn endpoint_from(status: Option<Value>, pool: Option<Value>, s: &Settings) -> Endpoint {
+    let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_string);
+    let pool_id = pool.as_ref().and_then(|p| text(&p["pool_id"]));
+    let (url, pin) = if let Some(url) = status.as_ref().and_then(|v| text(&v["orchestrator"])) {
+        // An agent from before `pin` was published pinned the pool's own key.
+        let pin = status.as_ref().and_then(|v| text(&v["pin"])).or(pool_id);
+        (url, pin)
+    } else if let Some(url) = pool.as_ref().and_then(|p| text(&p["sealed"][0])) {
+        (url, pool_id)
+    } else if let Some(url) = pool.as_ref().and_then(|p| text(&p["bases"][0])) {
+        (url, None)
+    } else {
+        (s.orchestrator.clone(), None)
+    };
+    // A pin means nothing to a plain address, and a sealed one with none
+    // cannot be checked: it is asked anyway and refused by the CA check.
+    let pin = pin.filter(|_| url.starts_with("https://"));
+    Endpoint { url: url.trim_end_matches('/').to_string(), pin }
+}
+
+/// A client for `pin`: on a sealed pool, one that takes that pool's key and no
+/// other's, as the worker does; else an ordinary one.
+pub fn client(pin: Option<&str>, timeout: Option<Duration>, read: Option<Duration>) -> Result<reqwest::Client, String> {
+    let mut b = reqwest::Client::builder().connect_timeout(Duration::from_secs(8));
+    if let Some(t) = timeout {
+        b = b.timeout(t);
+    }
+    if let Some(t) = read {
+        b = b.read_timeout(t);
+    }
+    if let Some(id) = pin {
+        b = b.use_preconfigured_tls(crate::pin::config(id)?);
+    }
+    b.build().map_err(|e| format!("an HTTP client: {e}"))
 }
 
 /// A path under `/api/v1`, or an error. The page names what it wants and this
@@ -349,6 +388,113 @@ pub fn api_path(path: &str) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_sealed_pool_is_asked_sealed_on_the_key_it_answers_on() {
+        let s = Settings { orchestrator: "http://configured:8000".into(), ..Default::default() };
+        let joined = json!({
+            "pool_id": "p1", "bases": ["http://10.0.0.5:47615"], "sealed": ["https://10.0.0.5:47616/"],
+        });
+        let at = |status, pool| endpoint_from(status, pool, &s);
+        let ep = |url: &str, pin: Option<&str>| Endpoint { url: url.into(), pin: pin.map(Into::into) };
+
+        // A running agent's address and the key it pinned: a stand-in's own.
+        let agent = json!({ "orchestrator": "https://10.0.0.9:47616", "pin": "standin" });
+        assert_eq!(at(Some(agent), Some(joined.clone())), ep("https://10.0.0.9:47616", Some("standin")));
+        // An agent from before `pin` was published pinned the pool's key.
+        let older = json!({ "orchestrator": "https://10.0.0.5:47616" });
+        assert_eq!(at(Some(older), Some(joined.clone())), ep("https://10.0.0.5:47616", Some("p1")));
+        // A plain address is never pinned.
+        let plain = json!({ "orchestrator": "http://10.0.0.5:47615", "pin": "" });
+        assert_eq!(at(Some(plain), Some(joined.clone())), ep("http://10.0.0.5:47615", None));
+        // No agent: sealed where the pool was seen to answer sealed, never in the clear.
+        assert_eq!(at(None, Some(joined)), ep("https://10.0.0.5:47616", Some("p1")));
+        let unsealed = json!({ "pool_id": "p1", "bases": ["http://10.0.0.5:47615"] });
+        assert_eq!(at(None, Some(unsealed)), ep("http://10.0.0.5:47615", None));
+        assert_eq!(at(None, None), ep("http://configured:8000", None));
+    }
+
+    /// A TLS server on the certificate `Pool(bytes(range(32))).certificate()`
+    /// made, answering one request with `{"ok": true}`.
+    fn a_sealed_pool() -> String {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        let cert = hex::decode(include_str!("../../../worker/pin.selftest.hex").trim()).unwrap();
+        // PKCS#8 for an Ed25519 seed, the seed being the pool's key: 0..32.
+        let mut key = hex::decode("302e020100300506032b657004220420").unwrap();
+        key.extend(0u8..32);
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.into()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
+            )
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for tcp in listener.incoming().flatten() {
+                let conn = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, tcp);
+                let mut req = [0u8; 2048];
+                if tls.read(&mut req).is_ok() {
+                    let body = r#"{"ok": true}"#;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = tls.write_all(head.as_bytes());
+                    let _ = tls.write_all(body.as_bytes());
+                    let _ = tls.flush();
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn the_pools_key_is_answered_and_no_other_is() {
+        let url = a_sealed_pool();
+        let pool_id = include_str!("../../../worker/pin.selftest.id").trim();
+        let rt = tauri::async_runtime::block_on(async {
+            let ask = |pin: Option<&str>| {
+                let c = client(pin, Some(Duration::from_secs(5)), None).unwrap();
+                let url = url.clone();
+                async move { c.get(format!("{url}/api/v1/workers")).send().await }
+            };
+            let pinned = ask(Some(pool_id)).await.unwrap().json::<Value>().await.unwrap();
+            let other = ask(Some("0123456789abcdef0123456789abcdef")).await;
+            let unpinned = ask(None).await;
+            (pinned, other.is_err(), unpinned.is_err())
+        });
+        assert_eq!(rt, (json!({"ok": true}), true, true));
+    }
+
+    /// By hand, against a machine that joined a sealed pool (`dscp join` from a
+    /// coordinator started with `--tls-port`):
+    /// `DSCP_HOME=<its home> cargo test -- --ignored reads_its_sealed_pool`.
+    #[test]
+    #[ignore]
+    fn a_joined_machine_reads_its_sealed_pool() {
+        let at = endpoint(&load_settings());
+        assert!(at.url.starts_with("https://") && at.pin.is_some(), "{at:?}");
+        let (got, stream) = tauri::async_runtime::block_on(async {
+            let c = client(at.pin.as_deref(), None, Some(Duration::from_secs(40))).unwrap();
+            let got = c.get(format!("{}/api/v1/workers", at.url)).send().await.unwrap();
+            let mut events = c.get(format!("{}/api/v1/events", at.url)).send().await.unwrap();
+            let first = events.chunk().await.unwrap().unwrap_or_default();
+            (got.json::<Value>().await.unwrap(), String::from_utf8_lossy(&first).into_owned())
+        });
+        assert!(got["workers"].is_array(), "{got}");
+        // What `live.rs` holds, on the same client.
+        assert!(stream.starts_with("event: "), "{stream}");
+    }
 
     #[test]
     fn the_page_can_ask_for_routes_and_nothing_else() {

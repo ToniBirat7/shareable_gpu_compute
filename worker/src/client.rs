@@ -742,10 +742,16 @@ struct OrchestratorAddrs {
 /// on a machine that was pointed at an address by hand.
 static PINNED: RwLock<String> = RwLock::new(String::new());
 
+/// The id `pin_to` was last told, or empty.
+pub fn pinned() -> String {
+    PINNED.read().map(|p| p.clone()).unwrap_or_default()
+}
+
 pub fn pin_to(pool_id: &str) {
     if let Ok(mut slot) = PINNED.write() {
         *slot = pool_id.to_string();
     }
+    crate::status::update(|s| s.pin = pool_id.to_string());
 }
 
 /// Where the pool is now, when that is not where this agent first found it,

@@ -32,6 +32,7 @@ mod client;
 mod coordinator;
 mod embedded;
 mod guard;
+mod hashid;
 mod identity;
 mod peer;
 mod pin;

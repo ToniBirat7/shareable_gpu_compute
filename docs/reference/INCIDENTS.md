@@ -5,6 +5,14 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The desktop app could not read a sealed pool (2026-10-08)
+
+Found reading the app's network code while putting it on `GET /events`.
+An agent on a sealed pool publishes `https://host:port+1` as its `orchestrator`, and the app asked that address with a client that checks certificates against the web's authorities, which a pool's own Ed25519 certificate is not signed by: every page read and the stream failed the handshake.
+With the agent stopped the app fell back to `bases[0]`, the plain port, which a pool that answers sealed should not be asked on.
+Fixed: the app compiles the worker's `pin.rs` and `hashid.rs` as they are, the agent publishes the id of the key it pinned (`status.json` `pin`, a stand-in's own after D37), and the app asks over a client pinned to that, or to `pool.json`'s `pool_id` at `sealed[0]` when no agent runs, made again when the pin changes.
+Checked against a coordinator started with `--tls-port` and a machine that joined it: workers and the event stream read through the pin with the agent running and stopped; another pool's id and an unpinned client are refused by a TLS server on the pool's own certificate (`desktop/src-tauri/src/agent.rs` tests).
+
 ## The dashboard's stream could not tell a dead coordinator from a quiet one (2026-10-08)
 
 Found putting the dashboard's pages on `GET /events` instead of 26 SWR pollers.

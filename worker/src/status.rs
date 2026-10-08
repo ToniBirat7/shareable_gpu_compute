@@ -78,6 +78,10 @@ pub struct Status {
     pub node_id: String,
     pub device_id: String,
     pub orchestrator: String,
+    /// The id of the key `orchestrator` answers TLS on, when it is `https`:
+    /// the pool's, or a stand-in's (D37). Empty on a plain address. The
+    /// desktop app checks the coordinator's certificate against it.
+    pub pin: String,
     pub tier: u8,
     /// `starting`, `idle`, `training`, `paused`, `yielded`, `offline` or
     /// `stopped`. Derived from the fields below by `settle`, never set directly,
@@ -117,6 +121,8 @@ impl Status {
             node_id: node_id.to_string(),
             device_id: String::new(),
             orchestrator: orchestrator.to_string(),
+            // Pinned while the pool was found, before there was a status.
+            pin: if orchestrator.starts_with("https://") { crate::client::pinned() } else { String::new() },
             tier,
             state: "starting",
             connected: false,

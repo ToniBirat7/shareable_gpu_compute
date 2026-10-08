@@ -19,6 +19,12 @@ serde_json = "1"
 # CORS and never holds an address it could be pointed elsewhere with. rustls,
 # as the worker uses, so the app needs no system OpenSSL either.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# A sealed pool is answered on its own key, not a CA's: the worker's `pin.rs`
+# and `hashid.rs`, compiled in here as they are (`src/main.rs`), with what they
+# need. The same rustls reqwest already carries.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+blake2 = { version = "0.10", default-features = false }
+hex = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM to the agent this app started: the agent stops its trainer cleanly on

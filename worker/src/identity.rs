@@ -28,8 +28,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use blake2::digest::{Update, VariableOutput};
-use blake2::Blake2bVar;
 use ed25519_dalek::{Signer, SigningKey};
 
 /// Kept identical to `identity.RESUME_PREFIX`. The version is inside the signed
@@ -40,19 +38,8 @@ pub const RESUME_PREFIX: &str = "DSCP-RESUME-V1";
 /// `identity.HWID_FIELDS`. Order is part of the definition.
 pub const HWID_PREFIX: &str = "DSCP-HWID-V1";
 
-/// `blake2b`, 16 bytes, hex. The same digest size the orchestrator uses.
-fn blake16(bytes: &[u8]) -> String {
-    let mut h = Blake2bVar::new(16).expect("16 is a valid blake2b length");
-    h.update(bytes);
-    let mut out = [0u8; 16];
-    h.finalize_variable(&mut out).expect("16 bytes out");
-    hex::encode(out)
-}
-
-/// What this machine is, as the orchestrator will name it.
-pub fn device_id(public_key: &[u8; 32]) -> String {
-    blake16(public_key)
-}
+pub use crate::hashid::device_id;
+use crate::hashid::blake16;
 
 /// The canonical text a fingerprint is the hash of.
 ///

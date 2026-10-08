@@ -76,7 +76,8 @@ The sections below say what is checked and what is taken on trust.
 - **A file between two groups is sealed with a key of its own** (since 2026-10-08).
   Each end offers an X25519 key for that file, the receiver's answer is proved by the job's token, and the file is sealed under what the two make, so somebody who records it and later learns the token cannot open it.
 - **What a machine sends the coordinator at an outer sync is as private as the control plane**: sealed where the pool has a sealed port, plain where it has not.
-- **The web page and the app's reads are not sealed.**
+- **The desktop app reads a sealed pool sealed** (since 2026-10-08), on the key its agent pinned, or the pool's when no agent runs, with the worker's own check (`worker/src/pin.rs`, compiled into the app).
+- **The web page is not sealed.**
   A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.
   Use the page from the coordinator's own machine, or put a campus certificate in front of it, when the network is not one you trust.
   A join code typed with `--at` is exchanged for its link in the clear as well; a link is not.

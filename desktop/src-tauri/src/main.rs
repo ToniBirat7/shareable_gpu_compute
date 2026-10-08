@@ -8,7 +8,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+// The worker's own check of a pool's certificate, not a copy of it.
+#[path = "../../../worker/src/hashid.rs"]
+mod hashid;
 mod live;
+#[path = "../../../worker/src/pin.rs"]
+mod pin;
 
 use std::time::Duration;
 
@@ -22,7 +27,24 @@ use agent::{Agent, Settings};
 /// How often the tray re-reads the agent's status. One small local file.
 const TRAY_EVERY: Duration = Duration::from_secs(3);
 
-struct Http(reqwest::Client);
+/// The client for the pool's GETs, made again when the key the pool is to
+/// answer on changes: a join, a leave, or the agent following a stand-in.
+#[derive(Default)]
+struct Http(std::sync::Mutex<Option<(Option<String>, reqwest::Client)>>);
+
+impl Http {
+    fn for_pin(&self, pin: &Option<String>) -> Result<reqwest::Client, String> {
+        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((had, c)) = held.as_ref() {
+            if had == pin {
+                return Ok(c.clone());
+            }
+        }
+        let c = agent::client(pin.as_deref(), Some(Duration::from_secs(8)), None)?;
+        *held = Some((pin.clone(), c.clone()));
+        Ok(c)
+    }
+}
 
 #[tauri::command]
 fn local_status(agent: State<Agent>) -> Option<Value> {
@@ -101,8 +123,9 @@ fn start_agent(agent: State<Agent>) -> Result<(), String> {
 #[tauri::command]
 async fn api_get(path: String, http: State<'_, Http>) -> Result<Value, String> {
     let path = agent::api_path(&path)?;
-    let url = format!("{}/api/v1/{path}", agent::orchestrator(&agent::load_settings()));
-    let r = http.0.get(&url).send().await.map_err(|e| format!("cannot reach the coordinator: {e}"))?;
+    let at = agent::endpoint(&agent::load_settings());
+    let url = format!("{}/api/v1/{path}", at.url);
+    let r = http.for_pin(&at.pin)?.get(&url).send().await.map_err(|e| format!("cannot reach the coordinator: {e}"))?;
     let status = r.status();
     if !status.is_success() {
         return Err(format!("{status} from {url}"));
@@ -206,12 +229,7 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .manage(Agent::default())
-        .manage(Http(
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(8))
-                .build()
-                .expect("an HTTP client"),
-        ))
+        .manage(Http::default())
         .invoke_handler(tauri::generate_handler![
             local_status, set_paused, request_pairing, get_settings, save_settings,
             start_agent, api_get, get_pool, join_pool, leave_pool,
