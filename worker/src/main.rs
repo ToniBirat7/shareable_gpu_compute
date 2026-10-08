@@ -144,7 +144,7 @@ fn python_path_in(runtime: &Path) -> PathBuf {
 
 /// The NVIDIA driver version, as reported by the kernel module.
 fn driver_version() -> Option<f64> {
-    let out = Command::new("nvidia-smi")
+    let out = client::smi()
         .args(["--query-gpu=driver_version", "--format=csv,noheader"])
         .output()
         .ok()?;
@@ -169,7 +169,7 @@ fn driver_version() -> Option<f64> {
 /// kernels keep the numerical tolerance in D14 tight.
 /// The card's compute capability as a number: 8.6 for Ampere, 12.0 for Blackwell.
 fn compute_capability() -> Option<f64> {
-    let out = Command::new("nvidia-smi")
+    let out = client::smi()
         .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
         .output()
         .ok()?;
@@ -467,7 +467,7 @@ fn doctor() -> Diagnosis {
 
     // 4. GPU. Absence is not fatal: CPU is a valid, if slow, contribution, and
     //    per D4 the kernel driver cannot be auto-installed by anyone.
-    match Command::new("nvidia-smi")
+    match client::smi()
         .args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"])
         .output()
     {
@@ -480,9 +480,15 @@ fn doctor() -> Diagnosis {
             let (idx, why) = torch_index();
             println!("  wheel index      : {idx}\n\x20                     ({why})");
         }
-        _ => println!(
-            "  gpu              : none detected (CPU-only contribution is still valid)"
-        ),
+        _ => match client::card_missing() {
+            Some(why) => {
+                println!("  gpu              : BLOCKED: {why}");
+                ok = false;
+            }
+            None => println!(
+                "  gpu              : none detected (CPU-only contribution is still valid)"
+            ),
+        },
     }
 
     // 5. Disk and the model cache (D15, #30). A machine that passes every
@@ -1656,6 +1662,9 @@ fn agent() -> Result<(), String> {
     let joined = pool::load(&home());
     // The same folders on every machine, before anything is put in one (D37).
     storage::ensure(&home())?;
+    if let Some(why) = client::card_missing() {
+        return Err(why);
+    }
     // A machine that took its pool over runs the pool's coordinator from its
     // agent, so after a reboot it is this that starts it again.
     if let (Err(_), Some(j)) = (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
@@ -3662,6 +3671,7 @@ fn add_link(cmd: &mut Command, side: &str, link: Option<&client::Link>) -> Resul
 }
 
 fn main() {
+    client::confine_to_card();
     let arg = std::env::args().nth(1).unwrap_or_default();
     let result = match arg.as_str() {
         // A doctor that prints BLOCKED and exits zero is worse than no doctor:

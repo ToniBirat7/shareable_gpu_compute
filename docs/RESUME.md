@@ -163,7 +163,7 @@ What U does not do with two machines is choose by itself: one machine is not a m
 | A switch and three machines | `sync_path: auto` across real ports (O11 step 3) |
 | A second laptop and a cable | O11 levels 2 and 3 ([`reference/CABLE_TEST.md`](reference/CABLE_TEST.md)) |
 | About 23 GB on node-c, and asking first | a 14B split; nothing above 14B has run, so every figure for 30B and beyond is arithmetic |
-| A machine with two cards | O15: a card selector for the probe, the guard and the trainer, then one worker per card, then layers across the cards; tensor parallelism only if Q1's account on that machine asks for it |
+| A machine with two cards | O15: a card selector for the probe, the guard and the trainer (**built 2026-10-08**, `DSCP_GPU`; not yet run on a machine with two), then one worker per card, then layers across the cards; tensor parallelism only if Q1's account on that machine asks for it |
 | A Windows and a macOS machine | Sprint R |
 
 ## One paragraph

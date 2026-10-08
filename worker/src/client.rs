@@ -500,9 +500,70 @@ pub struct HostFacts {
     pub gpu_uuid: String,
 }
 
+/// The card this worker uses, when a person chose one (`DSCP_GPU`): its index
+/// as `nvidia-smi` numbers them, or its UUID. O15's first step: on a machine
+/// with several cards, one worker per card, each told which. Unset is the
+/// first card, as it always was.
+pub fn card() -> Option<String> {
+    std::env::var("DSCP_GPU").ok().map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
+}
+
+/// `nvidia-smi`, asking about this worker's card only when one was chosen.
+pub fn smi() -> Command {
+    smi_on(card())
+}
+
+fn smi_on(card: Option<String>) -> Command {
+    let mut cmd = Command::new("nvidia-smi");
+    if let Some(c) = card {
+        cmd.arg("-i").arg(c);
+    }
+    cmd
+}
+
+/// Make the chosen card the only one every program this worker starts can see.
+///
+/// Set in this process's environment at its start, before any thread, so the
+/// trainer, a provision's check and a verification all inherit it.
+/// `PCI_BUS_ID` because CUDA otherwise numbers the fastest card first and
+/// `nvidia-smi` by bus, and index 1 would be two different cards.
+/// Why the card a person chose is not one this worker can use, or None.
+///
+/// Said rather than run on the CPU: a worker told to use card 5 on a machine
+/// with two is a mistake in its unit, and contributing CPU in silence would
+/// hide it for as long as nobody looked at the pool's list.
+pub fn card_missing() -> Option<String> {
+    let c = card()?;
+    let ok = smi()
+        .args(["--query-gpu=index", "--format=csv,noheader"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if ok {
+        return None;
+    }
+    let listed = Command::new("nvidia-smi")
+        .arg("-L")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| "nvidia-smi lists no card".to_string());
+    Some(format!(
+        "DSCP_GPU={c} names no card on this machine. Use an index or a UUID of these:\n{listed}"
+    ))
+}
+
+pub fn confine_to_card() {
+    if let Some(c) = card() {
+        std::env::set_var("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+        std::env::set_var("CUDA_VISIBLE_DEVICES", c);
+    }
+}
+
 pub fn probe_host() -> HostFacts {
     let mut facts = HostFacts::default();
-    if let Ok(out) = Command::new("nvidia-smi")
+    if let Ok(out) = smi()
         .args([
             "--query-gpu=name,memory.free,memory.total,compute_cap,uuid",
             "--format=csv,noheader,nounits",
@@ -2427,6 +2488,19 @@ mod assignment_tests {
 #[cfg(test)]
 mod bulk_tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_card_is_the_only_one_nvidia_smi_is_asked_about() {
+        let args = |c: Option<&str>| {
+            smi_on(c.map(str::to_string))
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(args(None).is_empty());
+        assert_eq!(args(Some("1")), ["-i", "1"]);
+        assert_eq!(args(Some("GPU-8f2c")), ["-i", "GPU-8f2c"]);
+    }
 
     fn local(name: &str, kind: netif::Kind, addrs: &[&str]) -> netif::Local {
         netif::Local {

@@ -548,7 +548,9 @@ impl Gpu {
 }
 
 fn gpu() -> Option<Gpu> {
-    let out = Command::new("nvidia-smi")
+    // This worker's card only: another worker's training on the card beside
+    // it is not load this one should step aside for.
+    let out = crate::client::smi()
         .args([
             "--query-gpu=temperature.gpu,utilization.gpu,\
              clocks_throttle_reasons.sw_thermal_slowdown,\
