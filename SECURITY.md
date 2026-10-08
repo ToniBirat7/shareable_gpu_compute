@@ -73,8 +73,8 @@ The sections below say what is checked and what is taken on trust.
   A runtime built before 2026-10-05 has no cipher. The worker adds it at its next start without rebuilding the runtime; a machine that cannot fetch it still takes work, its links are in the clear, and the job's page says `not encrypted` beside each of them.
   Nobody in the path can cause that: each end's offer is under its proof, and a greeting with the offer taken out fails.
   A pool with no secret (`dscp coordinator` always has one; a hand-run orchestrator may not) has no token, so no greeting and no seal.
-- **A file between two groups is sealed without forward secrecy.**
-  It is one message with no answer to make a key from, so its key comes from the job's token and a salt sent with it. Somebody who records it and later learns the token can open it.
+- **A file between two groups is sealed with a key of its own** (since 2026-10-08).
+  Each end offers an X25519 key for that file, the receiver's answer is proved by the job's token, and the file is sealed under what the two make, so somebody who records it and later learns the token cannot open it.
 - **What a machine sends the coordinator at an outer sync is as private as the control plane**: sealed where the pool has a sealed port, plain where it has not.
 - **The web page and the app's reads are not sealed.**
   A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.

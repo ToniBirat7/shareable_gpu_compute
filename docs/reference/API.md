@@ -1167,11 +1167,15 @@ as a bad checksum does (`wire.Seal`, `tests/unit/test_seal.py`).
 - **No token, no seal.** An orchestrator run by hand with no secret hands out no job token, so
   there is no greeting to carry a key.
 
-A file sent between groups at a peer outer sync (`worker/src/peer.rs`) is sealed too, by a
-different rule because it is one message with no answer: its greeting carries a random `salt`
-under the proof, the key is `HMAC(token, "dscp-sync-seal:<job>:<step>:<from>:<kind>:<len>:<sha256>:<salt>")`,
-and the file crosses in pieces of 8 MiB, each sealed under its number. That has no forward
-secrecy: the token opens a recording.
+A file sent between groups at a peer outer sync (`worker/src/peer.rs`) is sealed too.
+Its greeting carries a random `salt` and the sender's X25519 key for this file alone, both under
+the proof; the receiver answers `e`, its own key for the file and `HMAC(token, "dscp-sync-answer:<greeting>:<its key>")`,
+or `x` for a greeting it refuses, and the sender checks that before a byte of the file. The key is
+`HMAC(token, "dscp-sync-seal:<greeting>:<what the two keys make>")`, and the file crosses in pieces
+of 8 MiB, each sealed under its number. Since 2026-10-08 a recording does not open for whoever
+learns the token later. A connection's file is written under a name of its own until it is whole and
+checked, so a second connection for the same file, or a greeting replayed off the wire, cannot cut
+it short or remove it.
 
 Derived rather than distributed: every stage of a group is handed the same `job_id` and
 `group_id`, and both ends of a boundary are in the same group, so this needs no extra field on the

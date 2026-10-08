@@ -411,7 +411,7 @@ That is acceptable for a pilot among people who share a corridor and not for a f
   **Built 2026-10-05** (`reference/API.md`, *Sealed links*): each end offers an X25519 key in its greeting, under the proof, and every frame after is ChaCha20-Poly1305 under what the two make, a key each way, numbered.
   The cipher is `cryptography`, which `provision` installs and an agent adds to a runtime that lacks it, in place.
   A link whose two ends cannot both seal runs in the clear and says so on the job's page; the offer cannot be taken out from the path.
-  Files between groups at a peer sync are sealed in `peer.rs` with a key from the token and a salt, which has no forward secrecy.
+  Files between groups at a peer sync are sealed in `peer.rs` under a key each file's two ends make (X25519, the answer proved by the token), since 2026-10-08; before, a key from the token and a salt, which a recording and the token opened.
   Accepted in `netns_pair.py`: a tap on the cable during split inference sees the greeting and cannot find a single message, and the same run with `DSCP_SEAL=0` fails that check.
 - **Every route has an owner.**
   One test walks every route and asserts which of the four credentials (none, a device's token, a person's key, the owner's token) it accepts, so a new route cannot be open by accident.

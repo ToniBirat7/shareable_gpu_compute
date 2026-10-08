@@ -13,7 +13,7 @@
 //! caller, which tells the orchestrator and uploads to the hub as always.
 
 use crate::{netif, probe};
-use ring::aead;
+use ring::{aead, agreement};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -181,15 +181,24 @@ struct Hello {
     /// Sixteen random bytes, new for every file, that the key the file is
     /// sealed with is made from. Under the proof with the rest.
     salt: String,
+    /// The sender's X25519 key for this file alone, under the proof. The
+    /// receiver answers with its own (`answer`), and the file is sealed under
+    /// what the two make, so a recording of it does not open for whoever
+    /// learns the token later (2026-10-08).
+    eph: String,
+    /// The private half, kept by the sender until the answer comes.
+    #[serde(skip)]
+    mine: Option<agreement::EphemeralPrivateKey>,
 }
 
 impl Hello {
     fn signed(token: &str, job: &str, step: u32, from: &str, kind: &str, len: u64, sha256: String) -> Result<Self, String> {
         let mut salt = [0u8; 16];
         getrandom::getrandom(&mut salt).map_err(|e| format!("no entropy: {e}"))?;
+        let (mine, eph) = ephemeral()?;
         let mut h = Self {
             proof: String::new(), job: job.into(), step, from: from.into(), kind: kind.into(), len, sha256,
-            salt: hex::encode(salt),
+            salt: hex::encode(salt), eph: hex::encode(eph), mine: Some(mine),
         };
         h.proof = h.proof_with(token);
         Ok(h)
@@ -197,7 +206,8 @@ impl Hello {
 
     fn said(&self) -> String {
         format!(
-            "{}:{}:{}:{}:{}:{}:{}", self.job, self.step, self.from, self.kind, self.len, self.sha256, self.salt,
+            "{}:{}:{}:{}:{}:{}:{}:{}",
+            self.job, self.step, self.from, self.kind, self.len, self.sha256, self.salt, self.eph,
         )
     }
 
@@ -205,20 +215,60 @@ impl Hello {
         hex::encode(crate::probe::hmac(token.as_bytes(), format!("dscp-sync:{}", self.said()).as_bytes()))
     }
 
-    /// What this file is sealed with: the token's, and this file's alone.
+    /// What the receiver's answer is proved with: the token, over this hello
+    /// and the receiver's key, so only a member of the plan can answer.
+    fn answer_proof(&self, token: &str, theirs: &[u8]) -> [u8; 32] {
+        crate::probe::hmac(
+            token.as_bytes(),
+            format!("dscp-sync-answer:{}:{}", self.said(), hex::encode(theirs)).as_bytes(),
+        )
+    }
+
+    /// What this file is sealed with: the token's, this file's alone, and
+    /// what the two ends' keys for it made (`shared`).
     ///
     /// The weights a group trained are what crosses here, and until
     /// 2026-10-05 they crossed readable by anyone on the switch. Sealed in
     /// pieces of `COPY`, each numbered, so a piece changed, dropped or moved
     /// does not open; the length is in the greeting, so neither does a file
-    /// cut short. Not what the stages' links have: there is one message and
-    /// no answer to make a key from, so learning the token later opens a
-    /// recording of this (`SECURITY.md`).
-    fn seal(&self, token: &str) -> Sealer {
-        let key = crate::probe::hmac(token.as_bytes(), format!("dscp-sync-seal:{}", self.said()).as_bytes());
+    /// cut short. Until 2026-10-08 there was no answer to make a key from,
+    /// and learning the token later opened a recording of this; now the
+    /// receiver answers with a key of its own, as the stages' links do.
+    fn seal(&self, token: &str, shared: &[u8]) -> Sealer {
+        let key = crate::probe::hmac(
+            token.as_bytes(),
+            format!("dscp-sync-seal:{}:{}", self.said(), hex::encode(shared)).as_bytes(),
+        );
         let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &key).expect("a MAC is a key's length");
         Sealer { key: aead::LessSafeKey::new(key), count: 0 }
     }
+}
+
+/// A new X25519 key: the private half, and the public half to send.
+fn ephemeral() -> Result<(agreement::EphemeralPrivateKey, Vec<u8>), String> {
+    let rng = ring::rand::SystemRandom::new();
+    let mine = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng)
+        .map_err(|_| "no entropy for a key".to_string())?;
+    let public = mine.compute_public_key().map_err(|_| "no public key".to_string())?.as_ref().to_vec();
+    Ok((mine, public))
+}
+
+/// What `mine` and the other end's public key make together.
+fn shared(mine: agreement::EphemeralPrivateKey, theirs: &[u8]) -> Result<Vec<u8>, String> {
+    agreement::agree_ephemeral(mine, &agreement::UnparsedPublicKey::new(&agreement::X25519, theirs), |k| k.to_vec())
+        .map_err(|_| "the other end's key is not a key".to_string())
+}
+
+/// The receiver's half of the exchange for `h`: what it sends back, and
+/// what the two keys make. `e`, its key, and the proof over both.
+fn answer(h: &Hello, token: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let theirs = hex::decode(&h.eph).map_err(|_| "a hello with no key".to_string())?;
+    let (mine, public) = ephemeral()?;
+    let made = shared(mine, &theirs)?;
+    let mut reply = vec![b'e'];
+    reply.extend_from_slice(&public);
+    reply.extend_from_slice(&h.answer_proof(token, &public));
+    Ok((reply, made))
 }
 
 struct Sealer {
@@ -289,18 +339,33 @@ fn dial(to: &Member, deadline: Instant, hub: &impl Hub) -> Result<TcpStream, Str
     }
 }
 
-fn send(to: &Member, token: &str, hello: &Hello, file: &Path, deadline: Instant, hub: &impl Hub) -> Result<(), String> {
+fn send(to: &Member, token: &str, mut hello: Hello, file: &Path, deadline: Instant, hub: &impl Hub) -> Result<(), String> {
     let mut s = dial(to, deadline, hub)?;
     let io = |e: std::io::Error| format!("sending to {}: {e}", to.node);
     s.set_write_timeout(Some(IO_TIMEOUT)).map_err(io)?;
     s.set_read_timeout(Some(IO_TIMEOUT)).map_err(io)?;
-    let head = serde_json::to_vec(hello).map_err(|e| e.to_string())?;
+    let head = serde_json::to_vec(&hello).map_err(|e| e.to_string())?;
     let mut w = BufWriter::with_capacity(COPY, &s);
     w.write_all(MAGIC).map_err(io)?;
     w.write_all(&(head.len() as u32).to_be_bytes()).map_err(io)?;
     w.write_all(&head).map_err(io)?;
+    w.flush().map_err(io)?;
+    // The receiver's key, proved by the token, before a byte of the file.
+    let mut said = [0u8; 1];
+    (&s).read_exact(&mut said).map_err(io)?;
+    if said[0] != b'e' {
+        return Err(format!("{} refused the {}", to.node, hello.kind));
+    }
+    let mut theirs = [0u8; 64];
+    (&s).read_exact(&mut theirs).map_err(io)?;
+    let (public, proof) = theirs.split_at(32);
+    let want = hello.answer_proof(token, public);
+    if proof.iter().zip(want.iter()).fold(0u8, |d, (a, b)| d | (a ^ b)) != 0 {
+        return Err(format!("{} answered with a key the plan's token does not prove", to.node));
+    }
+    let made = shared(hello.mine.take().ok_or("a hello sent twice")?, public)?;
     let mut f = File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let mut sealer = hello.seal(token);
+    let mut sealer = hello.seal(token, &made);
     let mut left = hello.len as usize;
     let mut piece = Vec::with_capacity(COPY + TAG);
     while left > 0 {
@@ -344,36 +409,56 @@ fn receive(mut s: TcpStream, plan: &Plan, job: &str, step: u32, dir: &Path) -> R
         let _ = s.write_all(b"x");
         return Err(format!("refused a {} from {:?}", h.kind, h.from));
     }
+    let (reply, made) = match answer(&h, &plan.token) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = s.write_all(b"x");
+            return Err(format!("the {} from {}: {e}", h.kind, h.from));
+        }
+    };
+    s.write_all(&reply).map_err(io)?;
     let path = dir.join(format!("{}-{}.safetensors", h.kind, h.from));
-    let staging = path.with_extension("partial");
-    let mut f = BufWriter::with_capacity(COPY, File::create(&staging).map_err(io)?);
+    // Its own name for each connection, from this end's new key: a second
+    // connection for the same file, a retry or a hello replayed off the
+    // wire, must neither truncate nor remove the one a transfer is writing.
+    let staging = dir.join(format!("{}-{}.{}.partial", h.kind, h.from, hex::encode(&reply[1..9])));
+    if let Err(e) = take(&mut s, &h, &plan.token, &made, &staging) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("the {} from {}: {e}", h.kind, h.from));
+    }
+    std::fs::rename(&staging, &path).map_err(io)?;
+    s.write_all(b"k").map_err(io)?;
+    Ok((h.kind, h.from, path))
+}
+
+/// The sealed pieces of `h`'s file, opened, checked against its hash and
+/// written to `staging`. The caller removes `staging` on any error: a sender
+/// gone part way, or one that could not check the answer and went before a
+/// byte of the file, leaves nothing behind.
+fn take(s: &mut TcpStream, h: &Hello, token: &str, made: &[u8], staging: &Path) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    let mut f = BufWriter::with_capacity(COPY, File::create(staging).map_err(io)?);
     let mut hash = Sha256::new();
-    let mut sealer = h.seal(&plan.token);
+    let mut sealer = h.seal(token, made);
     let mut left = h.len as usize;
     let mut buf = vec![0u8; COPY + TAG];
     while left > 0 {
         let k = left.min(COPY);
         s.read_exact(&mut buf[..k + TAG]).map_err(io)?;
         if let Err(e) = sealer.open(&mut buf[..k + TAG]) {
-            drop(f);
-            let _ = std::fs::remove_file(&staging);
             let _ = s.write_all(b"x");
-            return Err(format!("the {} from {}: {e}", h.kind, h.from));
+            return Err(e);
         }
         hash.update(&buf[..k]);
         f.write_all(&buf[..k]).map_err(io)?;
         left -= k;
     }
     f.flush().map_err(io)?;
-    drop(f);
     if hex::encode(hash.finalize()) != h.sha256 {
-        let _ = std::fs::remove_file(&staging);
         let _ = s.write_all(b"x");
-        return Err(format!("the {} from {} did not match its hash", h.kind, h.from));
+        return Err("it did not match its hash".into());
     }
-    std::fs::rename(&staging, &path).map_err(io)?;
-    s.write_all(b"k").map_err(io)?;
-    Ok((h.kind, h.from, path))
+    Ok(())
 }
 
 /// The listener, for as long as the exchange runs. Stops when dropped.
@@ -478,7 +563,7 @@ fn to_everyone(
                 s.spawn(move || -> Result<(), String> {
                     let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
                     let hello = Hello::signed(&plan.token, job, step, &me, kind, size, sha256_of(file)?)?;
-                    send(m, &plan.token, &hello, file, deadline, hub)
+                    send(m, &plan.token, hello, file, deadline, hub)
                 })
             })
             .collect();
@@ -692,18 +777,27 @@ mod tests {
         let to = plan.members[0].clone();
         let deadline = Instant::now() + Duration::from_secs(10);
         let hello = |token: &str| Hello::signed(token, "job", 3, "b", "part", 3 << 20, sha256_of(&file).unwrap()).unwrap();
-        assert!(send(&to, "wrong", &hello("wrong"), &file, deadline, &Quiet).is_err());
+        assert!(send(&to, "wrong", hello("wrong"), &file, deadline, &Quiet).is_err());
         // The token is not what is sent, and what is sent is for this file
         // only: the same proof under another step, or another hash, is refused.
         assert!(!serde_json::to_string(&hello("t0k3n")).unwrap().contains("t0k3n"));
         let moved = Hello { step: 4, ..hello("t0k3n") };
         assert_ne!(moved.proof, moved.proof_with("t0k3n"));
-        assert!(send(&to, "t0k3n", &Hello { sha256: "00".repeat(32), ..hello("t0k3n") }, &file, deadline, &Quiet).is_err());
-        // A greeting that proves itself, over a file sealed by somebody who
-        // does not hold the token: it does not open, and nothing is kept.
-        assert!(send(&to, "wrong", &hello("t0k3n"), &file, deadline, &Quiet).is_err());
-        assert!(!d.join("part-b.partial").exists() && !d.join("part-b.safetensors").exists());
-        send(&to, "t0k3n", &hello("t0k3n"), &file, deadline, &Quiet).unwrap();
+        assert!(send(&to, "t0k3n", Hello { sha256: "00".repeat(32), ..hello("t0k3n") }, &file, deadline, &Quiet).is_err());
+        // A greeting that proves itself, from somebody who does not hold the
+        // token: the answer it gets is not one it can check, and nothing is kept.
+        assert!(send(&to, "wrong", hello("t0k3n"), &file, deadline, &Quiet).is_err());
+        // The receiver hears the sender go on its own thread, a moment later.
+        let kept = || {
+            d.join("part-b.safetensors").exists()
+                || std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+        };
+        let until = Instant::now() + Duration::from_secs(3);
+        while kept() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!kept());
+        send(&to, "t0k3n", hello("t0k3n"), &file, deadline, &Quiet).unwrap();
         inbox.wait("part", &["b"], deadline, &Quiet).unwrap();
         assert_eq!(std::fs::read(inbox.path("part", "b")).unwrap(), std::fs::read(&file).unwrap());
         drop(inbox);
@@ -716,20 +810,24 @@ mod tests {
         let (one, same) = (hello("part"), hello("part"));
         // Two sends of one file are two salts, so two keys.
         assert_ne!(one.salt, same.salt);
+        let made = [7u8; 32];
         let said = b"the weights".to_vec();
         let mut first = said.clone();
-        one.seal("t0k3n").seal(&mut first).unwrap();
+        one.seal("t0k3n", &made).seal(&mut first).unwrap();
         assert_eq!(first.len(), said.len() + TAG);
         assert!(!first.windows(4).any(|w| w == b"weig"));
-        assert_eq!(one.seal("t0k3n").open(&mut first.clone()).unwrap(), said.len());
+        assert_eq!(one.seal("t0k3n", &made).open(&mut first.clone()).unwrap(), said.len());
         // Not by the same token for another file, not by another token, not
-        // changed, and not as the second piece when it was sent as the first.
-        assert!(same.seal("t0k3n").open(&mut first.clone()).is_err());
-        assert!(one.seal("other").open(&mut first.clone()).is_err());
+        // by the token without what the two ends' keys made (a recording and
+        // the token learned later), not changed, and not as the second piece
+        // when it was sent as the first.
+        assert!(same.seal("t0k3n", &made).open(&mut first.clone()).is_err());
+        assert!(one.seal("other", &made).open(&mut first.clone()).is_err());
+        assert!(one.seal("t0k3n", &[8u8; 32]).open(&mut first.clone()).is_err());
         let mut changed = first.clone();
         changed[0] ^= 1;
-        assert!(one.seal("t0k3n").open(&mut changed).is_err());
-        let mut later = one.seal("t0k3n");
+        assert!(one.seal("t0k3n", &made).open(&mut changed).is_err());
+        let mut later = one.seal("t0k3n", &made);
         later.count = 1;
         assert!(later.open(&mut first.clone()).is_err());
     }
@@ -737,29 +835,41 @@ mod tests {
     #[test]
     fn what_crosses_between_two_machines_is_not_the_file() {
         let d = tmp("tap");
+        let port = a_free_port();
+        let plan = plan_for(0, port, &["a", "b"]);
+        let mut inbox = Inbox::open(&plan, "job", 3, &d).unwrap();
         let file = d.join("src.safetensors");
         std::fs::write(&file, b"the weights a group trained".repeat(4096)).unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        // A tap on the cable: everything the sender says passes through it to
+        // the receiver, and it keeps a copy.
+        let tap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tap_port = tap.local_addr().unwrap().port();
         let heard = thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
+            let (from, _) = tap.accept().unwrap();
+            let to = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (mut back_from, mut back_to) = (to.try_clone().unwrap(), from.try_clone().unwrap());
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut back_from, &mut back_to);
+            });
+            let (mut from, mut to) = (from, to);
             let mut all = Vec::new();
             let mut buf = [0u8; 65536];
-            // Until the sender has said everything and waits for its answer.
-            s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
+            while let Ok(n) = from.read(&mut buf) {
+                if n == 0 || to.write_all(&buf[..n]).is_err() {
                     break;
                 }
                 all.extend_from_slice(&buf[..n]);
             }
-            let _ = s.write_all(b"k");
             all
         });
-        let to = plan_for(0, port, &["a", "b"]).members[0].clone();
+        let to = plan_for(0, tap_port, &["a", "b"]).members[0].clone();
         let size = std::fs::metadata(&file).unwrap().len();
         let hello = Hello::signed("t0k3n", "job", 3, "b", "part", size, sha256_of(&file).unwrap()).unwrap();
-        send(&to, "t0k3n", &hello, &file, Instant::now() + Duration::from_secs(10), &Quiet).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        send(&to, "t0k3n", hello, &file, deadline, &Quiet).unwrap();
+        inbox.wait("part", &["b"], deadline, &Quiet).unwrap();
+        assert_eq!(std::fs::read(inbox.path("part", "b")).unwrap(), std::fs::read(&file).unwrap());
+        drop(inbox);
         let heard = heard.join().unwrap();
         assert!(heard.len() as u64 > size);
         assert!(!heard.windows(11).any(|w| w == b"the weights"));
