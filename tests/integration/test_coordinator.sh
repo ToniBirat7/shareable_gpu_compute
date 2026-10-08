@@ -379,7 +379,7 @@ fi
 if out=$(joiner home5 "$BIN" join "${jlink%,s=*}" --name early-pc 2>&1) \
     && ! grep -qs sealed "$WORK/home5/pool.json"; then
   ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
-      -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home5" \
+      -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_HOME="$WORK/home5" \
       "$BIN" agent ) > "$WORK/agent5.log" 2>&1 &
   EARLY=$!
   moved=0
@@ -440,7 +440,7 @@ fi
 # builds a coordinator's environment from is the cache the first used.
 ln -s "$CACHE" "$WORK/home2/pip-cache"
 ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
-    -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
+    -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_HOME="$WORK/home2" \
     "$BIN" agent ) > "$WORK/agent.log" 2>&1 &
 AGENT=$!
 seen=0
@@ -571,7 +571,7 @@ fi
 out=$(clean "$BIN" coordinator admit lab-pc 2>&1)
 kill -0 "$AGENT" 2>/dev/null || {
   ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
-      -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
+      -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_HOME="$WORK/home2" \
       "$BIN" agent ) >> "$WORK/agent.log" 2>&1 &
   AGENT=$!
 }
@@ -654,7 +654,7 @@ POOL_ID=$(api /pool | field 'd["pool_id"]')
 
 # Running again, so that it is there when the coordinator goes.
 ( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
-    -u DSCP_WEB_DIR -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
+    -u DSCP_WEB_DIR -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_HOME="$WORK/home2" \
     "$BIN" agent ) > "$WORK/agent-vote.log" 2>&1 &
 AGENT=$!
 for _ in $(seq 1 30); do has_worker "('lab-pc', 2)" && break; sleep 1; done
@@ -749,7 +749,7 @@ fi
 # Its own agent finds it: not at the address it joined by a key it can no
 # longer check, but by the claim, counted against the pool's id.
 ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
-    -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_HOME="$WORK/home2" \
+    -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_HOME="$WORK/home2" \
     "$BIN" agent ) >> "$WORK/agent2.log" 2>&1 &
 AGENT=$!
 back=0

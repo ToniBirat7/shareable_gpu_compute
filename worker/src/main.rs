@@ -1855,6 +1855,20 @@ fn agent() -> Result<(), String> {
     println!("  status           : {}", status::file(&home()).display());
 
     watch_for_shutdown();
+    // On first need (4.4): a machine with no runtime installs one before it
+    // joins, rather than joining and failing at its first job. Said where the
+    // app and `status` look, since it is minutes of downloading.
+    // `DSCP_PROVISION=0` is a home whose runtime is somebody else's to place:
+    // the tests, whose agents never train.
+    if !python_path().exists() && std::env::var("DSCP_PROVISION").as_deref() != Ok("0") {
+        status::raise(problems::say("runtime-building", &[]));
+        let built = provision();
+        status::clear("runtime-building");
+        if let Err(e) = built {
+            status::raise(problems::say("runtime-failed", &[("why", &e)]));
+            return Err(e);
+        }
+    }
     if named && !wait_for(&base) {
         return Ok(());
     }

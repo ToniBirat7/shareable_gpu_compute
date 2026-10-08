@@ -49,6 +49,16 @@
     "sentence": "This machine's runtime has no cipher, and it could not be fetched: what this machine and another send each other during a job is not encrypted. It still takes work.",
     "remedy": "dscp provision"
   },
+  "runtime-building": {
+    "kind": "fixing-itself",
+    "sentence": "This machine is installing what it trains with, once: Python and PyTorch, a few GB. It joins the pool when that is done.",
+    "remedy": ""
+  },
+  "runtime-failed": {
+    "kind": "one-action",
+    "sentence": "This machine could not install what it trains with, so it has not joined the pool: {why}",
+    "remedy": "dscp provision"
+  },
   "device-refused": {
     "kind": "one-action",
     "sentence": "The owner of this pool has refused this machine. It is not in the pool, and it is not let back in until they say so.",

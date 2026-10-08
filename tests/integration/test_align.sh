@@ -103,7 +103,7 @@ agent() {
   mkdir -p "$WORK/install" "$WORK/home"
   cp "$BIN" "$WORK/install/dscp-worker"
   ( cd "$WORK/install" && "${CLEAN[@]}" DSCP_HOME="$WORK/home" DSCP_ORCHESTRATOR="$URL" DSCP_NODE_ID=old-pc \
-      DSCP_GUARD=0 "$@" timeout 120 ./dscp-worker agent ) > "$WORK/agent.log" 2>&1
+      DSCP_GUARD=0 DSCP_PROVISION=0 "$@" timeout 120 ./dscp-worker agent ) > "$WORK/agent.log" 2>&1
 }
 replaced() { grep -q "the pool release marker" "$WORK/install/dscp-worker"; }
 litter() { ls -A "$WORK/install" | grep -E '^\.(staging|old)-' ; }
