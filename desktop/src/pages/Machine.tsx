@@ -79,6 +79,11 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
               {st.word}
             </div>
             <p className="mt-3 max-w-lg text-[13px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
+            {live && status.aligned_from ? (
+              <p className="mt-2 max-w-lg text-[12px] text-[var(--ink-3)]">
+                Updated itself from {status.aligned_from} to {status.version}, the version the pool runs.
+              </p>
+            ) : null}
             {status?.problems ? (
               <ProblemList problems={status.problems} className="mt-3 max-w-lg" />
             ) : status?.problem ? (

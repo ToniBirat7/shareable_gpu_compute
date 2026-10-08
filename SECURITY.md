@@ -41,6 +41,7 @@ The sections below say what is checked and what is taken on trust.
 - **What gets installed.**
   Releases are signed with Ed25519.
   `install.sh` and `upgrade` verify the signature over the checksums and the checksum of the binary before anything is replaced, and the public key is in the installer and in the binary.
+  A machine on another version than its pool's replaces itself with the release its coordinator holds (since 2026-10-08), under the same check: a coordinator can choose which signed release, not supply an unsigned one.
 - **What a contributor's machine is asked to do.**
   It runs the trainer that ships inside the signed binary, on model weights and data the coordinator names.
   It does not run code a job submits.
@@ -116,6 +117,7 @@ The sections below say what is checked and what is taken on trust.
 - **The coordinator is trusted by everyone.**
   It names the weights, the data and the peers.
   Whoever controls it controls what every contributor's GPU runs within the trainer's limits, and sees every result.
+  It also says which version the pool runs, so it can move a machine to an older signed release, with whatever that release did not yet fix; on a pool that is not sealed, so can whoever sits between them.
 - **A built corpus is trusted as far as the machine that built it.**
   One machine tokenises a job's dataset and the others train on that file.
   The digest sent with it shows the transfer was whole, not that the builder tokenised what the job named.

@@ -100,6 +100,7 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   at `New Volume`, so **the path contains a space**: `pool.sh` builds its launch env as an array
   because `env $env` word-splits.
 - CI was removed Aug 2026. Verification is local only.
+- **A release build replaces itself with its pool's version when turned away (D36, `test_align.sh`); a debug build never does** (`DSCP_ALIGN=1` forces it), so a dev build in `target/` is not overwritten.
 - **`core.filemode` is false**, so a new script's exec bit is not recorded unless you run
   `git update-index --chmod=+x <file>`. Without it a clone cannot run `./scripts/ops/...`.
 - **Build the worker from `worker/`.** cargo finds `worker/.cargo/config.toml` from the cwd, so a

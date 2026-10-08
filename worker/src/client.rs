@@ -742,6 +742,14 @@ struct OrchestratorAddrs {
 /// on a machine that was pointed at an address by hand.
 static PINNED: RwLock<String> = RwLock::new(String::new());
 
+/// The version the pool said it runs when it turned this machine away for
+/// running another (`register`, 409), for the agent to align to.
+static POOL_RUNS: RwLock<Option<String>> = RwLock::new(None);
+
+pub fn pool_runs() -> Option<String> {
+    POOL_RUNS.read().ok().and_then(|v| v.clone())
+}
+
 /// The id `pin_to` was last told, or empty.
 pub fn pinned() -> String {
     PINNED.read().map(|p| p.clone()).unwrap_or_default()
@@ -791,7 +799,7 @@ pub fn follow(base: &str) -> bool {
 }
 
 /// A client builder for talking to the pool: pinned to it when there is a pin.
-fn to_pool() -> Result<reqwest::blocking::ClientBuilder, String> {
+pub(crate) fn to_pool() -> Result<reqwest::blocking::ClientBuilder, String> {
     let pool_id = PINNED.read().map(|p| p.clone()).unwrap_or_default();
     let b = reqwest::blocking::Client::builder();
     if pool_id.is_empty() {
@@ -939,7 +947,7 @@ impl Client {
         (conn.base.clone(), conn.http.clone())
     }
 
-    fn base(&self) -> String {
+    pub(crate) fn base(&self) -> String {
         self.conn().0
     }
 
@@ -1223,8 +1231,11 @@ impl Client {
         if resp.status().as_u16() == 409 {
             // Another version than the pool's. The coordinator's sentence
             // names both and the command, so it is passed on as it is.
-            let pool = resp.headers().get("x-dscp-pool-version")
-                .and_then(|v| v.to_str().ok()).unwrap_or("another version").to_string();
+            let named = resp.headers().get("x-dscp-pool-version").and_then(|v| v.to_str().ok());
+            if let (Some(v), Ok(mut slot)) = (named, POOL_RUNS.write()) {
+                *slot = Some(v.to_string());
+            }
+            let pool = named.unwrap_or("another version").to_string();
             let p = problems::say(
                 "version-differs", &[("pool", &pool), ("mine", env!("CARGO_PKG_VERSION"))],
             );
@@ -1248,6 +1259,9 @@ impl Client {
             let (code, text) = (resp.status(), resp.text().unwrap_or_default());
             status::raise(problems::say("register-refused", &[("why", &format!("{code} {text}"))]));
             return Err(format!("register rejected with {code}: {text}"));
+        }
+        if let Ok(mut slot) = POOL_RUNS.write() {
+            *slot = None;
         }
         for settled in [
             "pool-unreachable", "version-differs", "register-refused", "pool-forgot", "device-refused",

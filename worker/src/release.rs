@@ -51,7 +51,7 @@ use sha2::{Digest, Sha256};
 const PUBKEY_HEX: &str = include_str!("../release-key.hex");
 
 const REPO: &str = "ToniBirat7/shareable_gpu_compute";
-const ASSET: &str = "dscp-worker-x86_64-unknown-linux";
+pub const ASSET: &str = "dscp-worker-x86_64-unknown-linux";
 
 /// A download that stalls is the normal failure on a campus network, so this is
 /// a read timeout on the whole transfer rather than a connect timeout.
@@ -308,12 +308,6 @@ fn latest_version(client: &reqwest::blocking::Client) -> Result<String, String> 
 pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot find this binary's own path: {e}"))?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| format!("{} has no parent directory", exe.display()))?
-        .to_path_buf();
-    sweep_stale(&dir);
-
     let client = http()?;
     // A departmental mirror, for the case this project keeps running into: a
     // closed campus network, or a private repository whose releases an
@@ -340,10 +334,36 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
         }
     };
     println!("==> {version}");
+    replace_from(&client, &base, &exe)?;
+    println!("    installed {version} at {}", exe.display());
+    println!("\nRestart any running `dscp-worker agent` to pick it up.");
+    Ok(())
+}
 
-    let sums = String::from_utf8(get_bytes(&client, &format!("{base}/SHA256SUMS"))?)
+/// Replace this binary with the release the pool runs, from its coordinator
+/// (4.7, D36), over the connection the agent uses: pinned to the pool's key
+/// where it is sealed. Returns the path to start again from.
+///
+/// The coordinator is trusted for which version, as it is for everything a
+/// machine does in its pool, and for nothing about the bytes: they are checked
+/// against the key compiled in here, as `upgrade`'s are.
+pub fn align(pool: &str) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot find this binary's own path: {e}"))?;
+    let client = crate::client::to_pool()?
+        .timeout(FETCH_TIMEOUT)
+        .user_agent(concat!("dscp-worker/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
+    replace_from(&client, &format!("{pool}/api/v1/release"), &exe)?;
+    Ok(exe)
+}
+
+/// `SHA256SUMS` and its signature from `base`, checked.
+fn signed_sums(client: &reqwest::blocking::Client, base: &str) -> Result<(String, Vec<u8>), String> {
+    let sums = String::from_utf8(get_bytes(client, &format!("{base}/SHA256SUMS"))?)
         .map_err(|_| "SHA256SUMS is not text".to_string())?;
-    let sig = get_bytes(&client, &format!("{base}/SHA256SUMS.sig")).map_err(|e| {
+    let sig = get_bytes(client, &format!("{base}/SHA256SUMS.sig")).map_err(|e| {
         format!(
             "{e}\nThis release is not signed. Releases published before signing \
              existed cannot be verified, and this refuses to install one rather \
@@ -351,6 +371,19 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
         )
     })?;
     verify_sums(sums.as_bytes(), &sig)?;
+    Ok((sums, sig))
+}
+
+/// Put `base`'s signed asset where `exe` is, and keep the list that vouched
+/// for it, so a coordinator on this machine can hand the same release on.
+fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path) -> Result<(), String> {
+    let dir = exe
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", exe.display()))?
+        .to_path_buf();
+    sweep_stale(&dir);
+
+    let (sums, sig) = signed_sums(client, base)?;
     println!("    signature ok");
 
     let want = want_digest(&sums, ASSET)
@@ -360,7 +393,7 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
     // rename on one filesystem, and /tmp is very often a different one.
     let staged = dir.join(format!(".staging-{}", std::process::id()));
     let result = (|| -> Result<(), String> {
-        download_to(&client, &format!("{base}/{ASSET}"), &staged)?;
+        download_to(client, &format!("{base}/{ASSET}"), &staged)?;
         let got = digest_file(&staged)?;
         if got != want {
             return Err(format!(
@@ -389,10 +422,65 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
 
     // Renaming over a running executable is fine on Linux: the kernel keeps the
     // old inode alive for this process, and the next launch gets the new one.
-    replace_atomically(&staged, &exe)?;
-    println!("    installed {version} at {}", exe.display());
-    println!("\nRestart any running `dscp-worker agent` to pick it up.");
+    replace_atomically(&staged, exe)?;
+    keep(&kept(&crate::home()), &sums, &sig);
     Ok(())
+}
+
+/// Where a machine keeps the signed list of the release it runs.
+fn kept(home: &Path) -> PathBuf {
+    home.join("release")
+}
+
+/// Best effort: a machine that cannot keep the list only cannot pass the
+/// release on, which `mirror` says when it is asked to.
+fn keep(dir: &Path, sums: &str, sig: &[u8]) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join("SHA256SUMS"), sums);
+    let _ = std::fs::write(dir.join("SHA256SUMS.sig"), sig);
+}
+
+/// The folder a coordinator serves its own release from, so a machine on
+/// another version aligns to the pool's without the internet (4.7): the
+/// signed list this binary was installed or upgraded with, else the one
+/// published for this version, and this binary itself as the asset. `None`
+/// when no signed list names this binary, a build of one's own included,
+/// which is then said and nothing is served.
+pub fn mirror(home: &Path) -> Option<PathBuf> {
+    let dir = kept(home);
+    let exe = std::env::current_exe().ok()?;
+    let mine = digest_file(&exe).ok()?;
+    let names_me = |(sums, sig): &(String, Vec<u8>)| {
+        verify_sums(sums.as_bytes(), sig).is_ok() && want_digest(sums, ASSET).as_deref() == Some(mine.as_str())
+    };
+    let held = std::fs::read_to_string(dir.join("SHA256SUMS"))
+        .ok()
+        .zip(std::fs::read(dir.join("SHA256SUMS.sig")).ok())
+        .filter(names_me);
+    if held.is_none() {
+        // A build of one's own is in no published list, so it does not ask.
+        if cfg!(debug_assertions) {
+            return None;
+        }
+        let base = format!("https://github.com/{REPO}/releases/download/v{}", env!("CARGO_PKG_VERSION"));
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .user_agent(concat!("dscp-worker/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .ok()?;
+        let (sums, sig) = signed_sums(&client, &base).ok().filter(names_me)?;
+        keep(&dir, &sums, &sig);
+    }
+    let asset = dir.join(ASSET);
+    if digest_file(&asset).ok().as_deref() != Some(mine.as_str()) {
+        let staged = dir.join(format!(".staging-{}", std::process::id()));
+        std::fs::copy(&exe, &staged).ok()?;
+        if replace_atomically(&staged, &asset).is_err() {
+            let _ = std::fs::remove_file(&staged);
+            return None;
+        }
+    }
+    Some(dir)
 }
 
 /// The public key this binary trusts, for `doctor` to print.

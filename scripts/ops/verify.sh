@@ -68,6 +68,9 @@ stage "upgrade"         ./tests/integration/test_upgrade.sh
 # A coordinator from the binary alone, in an empty home (D36). Uses the debug
 # build the cargo stage just made, and skips itself without one.
 stage "coordinator"     ./tests/integration/test_coordinator.sh
+# A machine on another version aligns to the pool's release (4.7). Needs the
+# signing key, and skips itself without it.
+stage "align"           ./tests/integration/test_align.sh
 # What the desktop package's scripts do to a firewall, against stand-ins.
 stage "firewall pkg"    ./tests/integration/test_firewall_pkg.sh
 

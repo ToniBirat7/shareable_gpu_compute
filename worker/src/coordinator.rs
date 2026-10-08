@@ -555,6 +555,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
     println!();
 
     let mut cmd = command(&home, &src, &py, &s, args);
+    // This binary, signed, for a machine on another version to align to (4.7).
+    match crate::release::mirror(&home) {
+        Some(dir) => {
+            println!("  release  : {} held for machines on another version", env!("CARGO_PKG_VERSION"));
+            cmd.env("DSCP_RELEASE_DIR", dir);
+        }
+        None => println!(
+            "  release  : not held (no signed list names this binary); a machine on another \
+             version is told to run `dscp upgrade`"
+        ),
+    }
     #[cfg(unix)]
     {
         // Become the orchestrator, so a signal sent to this process (a unit

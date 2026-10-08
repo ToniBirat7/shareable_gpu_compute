@@ -84,3 +84,21 @@ async def test_what_a_machine_says_is_wrong_is_shown_and_then_gone(client):
     await client.post("/api/v1/workers/heartbeat", json={"node_id": "lab0", "problems": []})
     (worker,) = (await client.get("/api/v1/workers")).json()["workers"]
     assert worker["problems"] == []
+
+
+async def test_the_pools_release_is_served_to_a_machine_on_another_version(client, monkeypatch, tmp_path):
+    # What `dscp coordinator` holds (`worker/src/release.rs`, `mirror`): the
+    # signed list and the assets it names, and nothing else in that folder.
+    asset = "dscp-worker-x86_64-unknown-linux"
+    (tmp_path / "SHA256SUMS").write_text(f"{'ab' * 32}  {asset}\n")
+    (tmp_path / "SHA256SUMS.sig").write_bytes(b"\x01" * 64)
+    (tmp_path / asset).write_bytes(b"the release")
+    (tmp_path / "secrets.json").write_text("{}")
+    r = await client.get(f"/api/v1/release/{asset}")
+    assert r.status_code == 404 and "holds no release" in r.json()["detail"]
+
+    monkeypatch.setenv("DSCP_RELEASE_DIR", str(tmp_path))
+    assert (await client.get(f"/api/v1/release/{asset}")).content == b"the release"
+    assert (await client.get("/api/v1/release/SHA256SUMS.sig")).content == b"\x01" * 64
+    for name in ["secrets.json", "..%2Fsecrets.json", "missing"]:
+        assert (await client.get(f"/api/v1/release/{name}")).status_code == 404, name

@@ -353,6 +353,20 @@ Not built yet, and so true today: a person on a second machine has no command to
 The pool's version is `DSCP_POOL_VERSION`, which `dscp coordinator` sets to its own.
 Unset (a coordinator from a checkout), `pool_version` is empty and nothing is refused.
 
+### A machine turned away aligns itself (since 2026-10-08)
+
+    GET  /api/v1/release/SHA256SUMS        the signed list of the release the coordinator is
+    GET  /api/v1/release/SHA256SUMS.sig
+    GET  /api/v1/release/<asset>           an asset the list names; 404 for anything else
+
+- **The coordinator holds the release it is.** At start `dscp coordinator` looks for a signed list that names its own binary: the one `dscp upgrade` (or an earlier alignment) kept in `$DSCP_HOME/release/`, else the one published for its version. Found, it copies itself beside it and serves the folder (`DSCP_RELEASE_DIR`); not found (a build of one's own, a private repository), it says `release  : not held` and machines are told to run `dscp upgrade`.
+- **Open to anyone**, as the published release is: the bytes are checked against the key the asking binary carries, never trusted for where they came from.
+- **An agent turned away with a 409** fetches the list, its signature and its asset from the coordinator over the connection it already uses (pinned where the pool is sealed), puts the asset in place of its own binary as `upgrade` does, and starts again as it with the same arguments (the same process, `exec`). Only before any work: at its start, or when idle after the pool came back on another version.
+- **Once per version.** A release that, started, is still not the pool's version is not fetched again (`DSCP_ALIGNED_TO`); the machine says so and stays turned away.
+- **A build of one's own does not align** (it would be overwritten by the release); `DSCP_ALIGN=1` makes it, `DSCP_ALIGN=0` stops a release from doing so.
+- **`status.json` `aligned_from`** names the version an agent ran before it aligned at this start; the desktop app says so on *This machine*.
+- `tests/integration/test_align.sh` checks all of it from the binary, with the release signing key.
+
 ## Health, metrics and the audit trail
 
 The inference-era `/health` above answers 200 whatever is happening behind it.

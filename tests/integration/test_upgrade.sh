@@ -72,7 +72,8 @@ run() {
   rm -rf "$WORK/install"
   mkdir -p "$WORK/install"
   cp "$BIN" "$WORK/install/dscp-worker"
-  out=$(cd "$WORK/install" && DSCP_RELEASE_BASE="http://127.0.0.1:$PORT" \
+  # Its own home: an upgrade keeps the signed list it was installed by there.
+  out=$(cd "$WORK/install" && DSCP_HOME="$WORK/home" DSCP_RELEASE_BASE="http://127.0.0.1:$PORT" \
         ./dscp-worker upgrade 2>&1)
   rc=$?
   got=ok

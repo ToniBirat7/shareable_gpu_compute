@@ -82,6 +82,9 @@ pub struct Status {
     /// the pool's, or a stand-in's (D37). Empty on a plain address. The
     /// desktop app checks the coordinator's certificate against it.
     pub pin: String,
+    /// The version this agent ran before it replaced itself with the pool's
+    /// release at this start (4.7), for the app to say so. Empty otherwise.
+    pub aligned_from: String,
     pub tier: u8,
     /// `starting`, `idle`, `training`, `paused`, `yielded`, `offline` or
     /// `stopped`. Derived from the fields below by `settle`, never set directly,
@@ -123,6 +126,10 @@ impl Status {
             orchestrator: orchestrator.to_string(),
             // Pinned while the pool was found, before there was a status.
             pin: if orchestrator.starts_with("https://") { crate::client::pinned() } else { String::new() },
+            aligned_from: match std::env::var("DSCP_ALIGNED_TO") {
+                Ok(to) if to == env!("CARGO_PKG_VERSION") => std::env::var("DSCP_ALIGNED_FROM").unwrap_or_default(),
+                _ => String::new(),
+            },
             tier,
             state: "starting",
             connected: false,

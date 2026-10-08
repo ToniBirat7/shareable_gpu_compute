@@ -1680,6 +1680,51 @@ fn wait_for(base: &str) -> bool {
     true
 }
 
+/// Whether this binary replaces itself with the pool's release: always, as a
+/// release (D36: a machine on another version cannot take work at all), and
+/// never as a build of one's own, which a pool's release would overwrite.
+/// `DSCP_ALIGN=0|1` says otherwise.
+fn aligns() -> bool {
+    match std::env::var("DSCP_ALIGN").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => !cfg!(debug_assertions),
+    }
+}
+
+/// Become the release the pool runs (4.7): fetched from its coordinator,
+/// checked against the key compiled in, put in place of this binary and
+/// started in place of this process with the same arguments. Returns only
+/// when it did not, saying why.
+fn align_to(base: &str, version: &str) -> String {
+    if !aligns() {
+        return format!("not aligning to {version} by itself: this is a build of its own (DSCP_ALIGN=1 to)");
+    }
+    // Once per version: a release that, started, still is not what the pool
+    // runs is not fetched again and again.
+    if std::env::var("DSCP_ALIGNED_TO").ok().as_deref() == Some(version) {
+        return format!("aligned to the pool's release once already and still not {version}");
+    }
+    println!("  the pool runs {version}; aligning this machine to it");
+    let exe = match release::align(base) {
+        Ok(exe) => exe,
+        Err(e) => return format!("could not align to {version}: {e}"),
+    };
+    println!("  aligned to {version}; starting again as it");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = Command::new(&exe)
+            .args(std::env::args_os().skip(1))
+            .env("DSCP_ALIGNED_TO", version)
+            .env("DSCP_ALIGNED_FROM", env!("CARGO_PKG_VERSION"))
+            .exec();
+        format!("aligned to {version}, and could not start it ({e}); start the agent again")
+    }
+    #[cfg(not(unix))]
+    format!("aligned to {version}; start the agent again to run it")
+}
+
 fn agent() -> Result<(), String> {
     // Where the pool is (D36). What an administrator set in the environment
     // first, which is how an imaged lab fleet is told; then the pool this
@@ -1801,7 +1846,11 @@ fn agent() -> Result<(), String> {
     }
 
     status::update(|s| s.device_id = device_id.clone());
-    c.register().map_err(|e| {
+    c.register().map_err(|e| match client::pool_runs() {
+        // Before any work, so nothing is running that a restart would stop.
+        Some(v) => format!("{e}\n  {}", align_to(&c.base(), &v)),
+        None => e,
+    }).map_err(|e| {
         // `register` has said what is wrong where the owner looks, not only
         // in a service's log: a machine the pool will not take is otherwise
         // just "not connected".
@@ -1971,6 +2020,12 @@ fn agent() -> Result<(), String> {
                 }
             }
             Ok(None) => {
+                // The coordinator came back on another version while this
+                // machine was in the pool (its heartbeat registered again and
+                // was turned away). Idle, so nothing is stopped by aligning.
+                if let Some(v) = client::pool_runs() {
+                    error!("  {}", align_to(&poller.base(), &v));
+                }
                 // Idle, so measure links. On its own thread: a round is a few
                 // seconds per peer, and an assignment must not wait behind it.
                 if last_probe.is_none_or(|t| t.elapsed() >= PROBE_EVERY)

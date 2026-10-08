@@ -2970,6 +2970,33 @@ def replica_file(job_id: str, name: str, request: Request, node_id: str = "") ->
     )
 
 
+# What a release is made of, beside the assets its SHA256SUMS names.
+RELEASE_FILES = ("SHA256SUMS", "SHA256SUMS.sig")
+
+
+@router.get("/release/{name}")
+def release_file(name: str) -> Response:
+    """The pool's own release, for a machine on another version to align to.
+
+    The binary's coordinator holds the signed release it is (`DSCP_RELEASE_DIR`,
+    `worker/src/release.rs`, `mirror`), so a pool on a closed network needs no
+    internet to keep one version (4.7). Open to anyone, as GitHub's copy is:
+    the bytes are trusted for their signature, checked against the key the
+    asking binary carries, and never for where they came from.
+    """
+    held = os.environ.get("DSCP_RELEASE_DIR", "").strip()
+    folder = Path(held) if held else None
+    sums = folder / "SHA256SUMS" if folder else None
+    if folder is None or sums is None or not sums.is_file():
+        raise HTTPException(status_code=404, detail="this coordinator holds no release")
+    # Only what SHA256SUMS names, matched by name and never joined as a path.
+    named = {line.split()[-1] for line in sums.read_text().splitlines() if len(line.split()) == 2}
+    path = folder / name
+    if name not in (*RELEASE_FILES, *named) or "/" in name or not path.is_file():
+        raise HTTPException(status_code=404, detail=f"no {name} in this coordinator's release")
+    return FileResponse(path, media_type="application/octet-stream")
+
+
 @router.get("/corpora/{name}")
 def fetch_corpus(
     name: str, request: Request, node_id: str = "", probe: bool = False,

@@ -105,6 +105,8 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", f"{V1}/health"): ANYONE,
     ("GET", f"{V1}/pool"): ANYONE,
     ("GET", f"{V1}/pool/claim"): ANYONE,
+    # Signed bytes, trusted for the signature the asker checks.
+    ("GET", f"{V1}/release/{{name}}"): ANYONE,
     ("GET", f"{V1}/endpoints"): ANYONE,
     ("GET", f"{V1}/events"): ANYONE,
     ("GET", f"{V1}/metrics"): ANYONE,

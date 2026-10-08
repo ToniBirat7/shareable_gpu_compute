@@ -15,6 +15,8 @@ export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in w
 export interface LocalStatus {
   schema: number;
   version: string;
+  /** The version this agent ran before it aligned itself to the pool's, at this start. */
+  aligned_from?: string;
   pid: number;
   started_at: number;
   updated_at: number;
