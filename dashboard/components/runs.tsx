@@ -31,10 +31,7 @@ export function runState(job: Job): { tone: Tone; label: string; says: string } 
     case "running":
       return { tone: "signal", label: "Training", says: "Machines are attached and stepping." };
     case "hibernating":
-      return {
-        tone: "neutral", label: "Resting",
-        says: "Nobody is attached. The run is holding its place and will carry on when a machine joins.",
-      };
+      return { tone: "neutral", label: "Resting", says: asleep(job) };
     case "draining":
       return {
         tone: "warn", label: "Winding down",
@@ -53,6 +50,18 @@ export function runState(job: Job): { tone: Tone; label: string; says: string } 
     default:
       return { tone: "neutral", label: "Queued", says: "Waiting to be placed." };
   }
+}
+
+/** A resting run, said as the facts the coordinator holds (4.8): since when,
+ *  and the step it resumes from, rather than left to be read from a gap. */
+export function asleep(job: Pick<Job, "asleep_since" | "resume_step">, now = new Date()): string {
+  const since = job.asleep_since ? new Date(job.asleep_since * 1000) : null;
+  const when = !since ? ""
+    : since.toDateString() === now.toDateString()
+      ? ` since ${since.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      : ` since ${since.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`;
+  const from = job.resume_step >= 0 ? `from step ${job.resume_step.toLocaleString()}` : "from the start";
+  return `Asleep${when}: nobody is attached. It resumes ${from} when a machine joins.`;
 }
 
 // ───────────────────────── the arithmetic, in one place ─────────────────────────

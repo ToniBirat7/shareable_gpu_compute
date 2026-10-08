@@ -381,6 +381,11 @@ class Job:
     # than started again or abandoned.
     restarts: int = 0
     resume_step: int = -1
+    # When it last went to sleep (D23), on the wall clock, so the page can say
+    # "asleep since 18:02" rather than leave it to be inferred from a gap.
+    # Persisted, as a night outlasts a coordinator restart. Meaningful only
+    # while the job is hibernating; the next hibernation sets it again.
+    asleep_since: float = 0.0
     # D25's ledger, as JSON. Persisted for the reason `restarts` is: a ledger
     # that forgets re-issues `[0, ...)` after a restart and retrains the corpus
     # from the beginning.
@@ -622,6 +627,7 @@ class JobQueue:
                 # allowance and a resume point that means "from zero".
                 restarts=int(row.get("restarts") or 0),
                 resume_step=int(row["resume_step"]) if row.get("resume_step") is not None else -1,
+                asleep_since=float(row.get("asleep_since") or 0.0),
                 ledger=str(row.get("ledger") or ""),
                 group_missed_syncs={
                     int(k): int(v)

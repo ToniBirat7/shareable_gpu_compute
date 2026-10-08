@@ -1172,6 +1172,9 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "layers": job.profile.num_layers,
         "restarts": job.restarts,
         "resume_step": job.resume_step,
+        # Said as a fact on the page (4.8): asleep since when, resuming from
+        # `resume_step`. Zero unless it is hibernating now.
+        "asleep_since": job.asleep_since if job.state is JobState.HIBERNATING else 0.0,
         # How long the run is meant to be. `stages[].steps` carries the same
         # number, but only once a trainer has reported it, so a job that has
         # been planned and not yet started could not say how far it had to go -

@@ -971,8 +971,10 @@ def test_a_restored_job_can_sleep_and_wake_across_an_orchestrator_restart(tmp_pa
         q.record_progress(job, n, [{"event": "step", "step": 10}], at=300.0)
     d = Dispatcher(reg, q)
     d.tick(now=300.0)
+    before = time.time()
     d.tick(now=300.0 + d.stall_after_s + 1)
     assert job.state is JobState.HIBERNATING
+    assert before <= job.asleep_since <= time.time(), "when it went to sleep, on the wall clock"
     q.store.close()
 
     back = JobQueue(WorkerRegistry(), Store(db))
@@ -981,6 +983,8 @@ def test_a_restored_job_can_sleep_and_wake_across_an_orchestrator_restart(tmp_pa
     assert restored.state is JobState.HIBERNATING
     assert restored.restarts == 0
     assert restored.last_report_at is None, "a restored sleeper must not be judged"
+    # The page says "asleep since" after a night that outlasted the coordinator.
+    assert restored.asleep_since == job.asleep_since
 
 
 # ───────────────────── D23: a room emptying, not N crashes ─────────────────────

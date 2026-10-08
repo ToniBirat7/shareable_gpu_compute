@@ -118,6 +118,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- these exist for.
     restarts        INTEGER NOT NULL DEFAULT 0,
     resume_step     INTEGER NOT NULL DEFAULT -1,
+    -- When a hibernating job went to sleep, on the wall clock (D23).
+    asleep_since    REAL NOT NULL DEFAULT 0,
     -- D25's lease ledger, as JSON: which positions of the corpus are spoken
     -- for, by whom, and how far the cursor has got. Here for the same reason
     -- `restarts` is - a ledger that forgets re-issues `[0, ...)` to the first
@@ -665,6 +667,7 @@ class Store:
         ("jobs", "corpus_seed", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "restarts", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "resume_step", "INTEGER NOT NULL DEFAULT -1"),
+        ("jobs", "asleep_since", "REAL NOT NULL DEFAULT 0"),
         ("jobs", "ledger", "TEXT NOT NULL DEFAULT ''"),
         ("jobs", "group_missed_syncs", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "max_missed_syncs", "INTEGER NOT NULL DEFAULT 2"),
@@ -888,11 +891,11 @@ class Store:
                                   group_resume, group_restarts,
                                   group_skip, group_rollbacks, group_spiked_at,
                                   corpus_windows, corpus_seed,
-                                  restarts, resume_step, ledger,
+                                  restarts, resume_step, asleep_since, ledger,
                                   group_missed_syncs, max_missed_syncs, excused_groups,
                                   group_rates,
                                   state, reason, problem, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     problem=excluded.problem,
@@ -908,6 +911,7 @@ class Store:
                     corpus_seed=excluded.corpus_seed,
                     restarts=excluded.restarts,
                     resume_step=excluded.resume_step,
+                    asleep_since=excluded.asleep_since,
                     ledger=excluded.ledger,
                     group_missed_syncs=excluded.group_missed_syncs,
                     max_missed_syncs=excluded.max_missed_syncs,
@@ -937,7 +941,7 @@ class Store:
                     json.dumps({str(k): v for k, v in job.group_rollbacks.items()}),
                     json.dumps({str(k): v for k, v in job.group_spiked_at.items()}),
                     job.corpus_windows, job.corpus_seed,
-                    job.restarts, job.resume_step, job.ledger,
+                    job.restarts, job.resume_step, float(getattr(job, "asleep_since", 0.0)), job.ledger,
                     json.dumps({str(k): v for k, v in getattr(job, "group_missed_syncs", {}).items()}),
                     int(getattr(job, "max_missed_syncs", 2)),
                     json.dumps(sorted(getattr(job, "excused_groups", set()))),

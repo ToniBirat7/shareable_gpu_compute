@@ -1015,6 +1015,7 @@ class Dispatcher:
         if step >= 0:
             job.resume_step = step
         job.state = JobState.HIBERNATING
+        job.asleep_since = time.time()
         job.reason = (
             f"{why}; hibernating at step {step}" if step >= 0
             else f"{why}; hibernating with nothing checkpointed yet"

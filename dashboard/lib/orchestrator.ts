@@ -255,6 +255,8 @@ export interface Job {
   steps?: number;
   restarts: number;
   resume_step: number;
+  /** When it went to sleep, seconds since the epoch; 0 unless it is hibernating. */
+  asleep_since?: number;
   progress: {
     stages: StageProgress[];
     losses: Record<string, LossCurve>;
