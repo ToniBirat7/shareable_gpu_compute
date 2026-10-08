@@ -578,6 +578,7 @@ def takeover(args: argparse.Namespace) -> int:
         if pool.coordinator is not None and pool.coordinator.poll() is None:
             pool.coordinator.terminate()
             pool.coordinator.wait(timeout=60)
+        stop_left_behind(run)
         for pid in pids.values():
             os.kill(pid, signal.SIGTERM)
     (run / "result.json").write_text(json.dumps({"checks": checks, "notes": notes}, indent=1))
@@ -587,6 +588,34 @@ def takeover(args: argparse.Namespace) -> int:
     print(f"notes: {json.dumps(notes)}")
     print(f"run directory: {run}")
     return 0 if checks and all(checks.values()) else 1
+
+
+def stop_left_behind(run: Path) -> None:
+    """Stop what the machines started and their agents leave running on purpose.
+
+    An agent stopped by hand leaves the coordinator it started serving the pool
+    (`tests/integration/test_coordinator.sh`), so a stand-in's outlived the
+    pilot twice on 2026-10-08, on the pool's port, reparented to the session.
+    TERM, as everything here is asked to stop.
+    """
+    mine = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            args = (proc / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if any(str(run).encode() in a for a in args) and b"daemon.coordinator" in args:
+            mine.append(int(proc.name))
+    for pid in mine:
+        print(f"stopping a coordinator left behind: {pid}")
+        os.kill(pid, signal.SIGTERM)
+    for pid in mine:
+        for _ in range(60):
+            if not Path(f"/proc/{pid}").exists():
+                break
+            time.sleep(0.5)
 
 
 def urllib_delete(path: str) -> dict:

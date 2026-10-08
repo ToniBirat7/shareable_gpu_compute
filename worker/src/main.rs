@@ -1606,6 +1606,49 @@ fn find_pool(joined: &pool::Joined) -> String {
     }
 }
 
+/// Whether anything listens at `base`'s host and port. Not whether it is a
+/// pool: the first request says that, as it always did.
+fn answers(base: &str) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Ok(url) = reqwest::Url::parse(base) else { return true };
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return true;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    (host, port).to_socket_addrs().is_ok_and(|mut addrs| {
+        addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok())
+    })
+}
+
+/// The pool an administrator named (`DSCP_ORCHESTRATOR`), waited for.
+///
+/// It used to be asked once and the agent exit when it did not answer, so a
+/// lab machine that booted before its coordinator, or a laptop taken home,
+/// was restarted by its service every 30 s for as long as that lasted
+/// (node-a at home, 2026-10-08: 18 restarts in 9 minutes). A machine that
+/// joined by a link already waited (`find_pool`). False when the machine was
+/// asked to stop while waiting.
+fn wait_for(base: &str) -> bool {
+    let mut said = false;
+    while !answers(base) {
+        if !said {
+            said = true;
+            warn!("{base} does not answer. Waiting for it.");
+            status::raise(problems::say("pool-unreachable", &[]));
+        }
+        for _ in 0..client::HEARTBEAT_INTERVAL.as_secs() {
+            if shutting_down() {
+                return false;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+    if said {
+        status::clear("pool-unreachable");
+    }
+    true
+}
+
 fn agent() -> Result<(), String> {
     // Where the pool is (D36). What an administrator set in the environment
     // first, which is how an imaged lab fleet is told; then the pool this
@@ -1618,6 +1661,7 @@ fn agent() -> Result<(), String> {
     if let (Err(_), Some(j)) = (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
         vote::resume(&home(), j);
     }
+    let named = std::env::var("DSCP_ORCHESTRATOR").is_ok();
     let base = match (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
         (Ok(base), _) => base,
         (Err(_), Some(j)) => find_pool(j),
@@ -1669,6 +1713,9 @@ fn agent() -> Result<(), String> {
     println!("  status           : {}", status::file(&home()).display());
 
     watch_for_shutdown();
+    if named && !wait_for(&base) {
+        return Ok(());
+    }
     let mut c = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
 
     // D24. The key first, then registration, because the registration carries
@@ -3688,6 +3735,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_named_by_address_is_waited_for_until_something_listens() {
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = open.local_addr().unwrap().port();
+        assert!(answers(&format!("http://127.0.0.1:{port}")));
+        drop(open);
+        assert!(!answers(&format!("http://127.0.0.1:{port}")));
+    }
 
     #[test]
     fn a_port_the_pool_could_not_open_is_said_with_the_command() {

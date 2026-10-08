@@ -5,6 +5,21 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A stand-in's coordinator outlived the pilot (2026-10-08)
+
+Both `netns_pilot.py --takeover` runs after the lock fix passed every check and left the stand-in's Python coordinator running after the pilot exited, reparented to `systemd --user`, on the pool's port.
+That is the design, not a fault: an agent stopped by hand leaves the coordinator it started serving the pool, so stopping one person's agent does not send every machine back to a vote (`test_coordinator.sh` holds it; a service unit stops both together).
+A first fix stopped the coordinator with its agent and that check failed, so it was taken back; the pilot now stops what its machines left running when it ends (`stop_left_behind`).
+The same day's week (`netns_pilot.py`, after the freeze change) passed all eleven checks, a hibernate and a wake each night through the new merge-after-the-pass path, and the takeover all seven (a stand-in in 157 s, training again in 309 s, no restart).
+
+## A machine named its pool by address and was restarted every 30 s away from it (2026-10-08)
+
+node-a at home, off the office network: its `dscp-worker` service names node-c's coordinator by address (`DSCP_ORCHESTRATOR`), the first register failed, the agent exited 1, and systemd restarted it every 30 s, 18 times in 9 minutes.
+A machine that joined by a link already waited for its pool (`find_pool`); one named by address, which is how an imaged lab fleet is told, did not, so a lab machine that boots before its coordinator would do the same.
+Fixed: an agent named its pool by address waits until something listens there, says `pool-unreachable` once (in `status.json`, so the desktop app shows it), clears it when it answers, and stops at once on SIGTERM.
+Checked with the binary: alive and waiting at a closed port, exit 0 one second after SIGTERM, and on to registration once a listener came up.
+node-a's own service runs an older binary and is the owner's; it waits only once upgraded.
+
 ## A freeze held the coordinator's lock for most of a minute (2026-10-07)
 
 Found by reading, measured before fixing: `freeze_checkpoint` merged a job's shards inside the dispatcher's pass, which holds the one lock every heartbeat takes.
