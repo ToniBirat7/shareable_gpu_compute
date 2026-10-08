@@ -79,6 +79,7 @@ The sections below say what is checked and what is taken on trust.
 - **The desktop app reads a sealed pool sealed** (since 2026-10-08), on the key its agent pinned, or the pool's when no agent runs, with the worker's own check (`worker/src/pin.rs`, compiled into the app).
 - **The web page is not sealed.**
   A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.
+  The page says so in its header (`not encrypted`) when it was reached across a network.
   Use the page from the coordinator's own machine, or put a campus certificate in front of it, when the network is not one you trust.
   A join code typed with `--at` is exchanged for its link in the clear as well; a link is not.
 - **Every machine of a pool holds a copy of the pool's state.**

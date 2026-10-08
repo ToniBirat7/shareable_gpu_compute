@@ -751,7 +751,8 @@ None of it is a condition of the dry run or the pilot.
   - [x] On `master` since 2026-10-05, not released: the route-ownership test (73 routes), `audit.sh` as a stage of `verify.sh`, seeded fuzzing of the parsers, `dscp coordinator refuse` and `admit`, a ceiling of requests per machine, and the control plane over TLS on the pool's own key for the worker (`SECURITY.md`, `reference/API.md`).
   - [x] The data plane sealed per connection (2026-10-05, on `master`, not released): X25519 in the greeting, ChaCha20-Poly1305 a frame, the cipher added to a runtime in place, peer sync files sealed in `peer.rs`, and each link's state on the job's page. A tap in `netns_pair.py` reads nothing. Not captured between two real machines.
   - [x] The desktop app's reads over the sealed port (2026-10-08).
-  - [ ] The page saying whether it is sealed, and an owner's certificate for it.
+  - [x] The page saying whether it is sealed (2026-10-08).
+  - [ ] An owner's certificate for the page.
   - [ ] A coverage-guided fuzzer, and the dashboard off Next 14 (its remaining advisories need a new major).
 - [ ] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `RESUME.md`.
   - [x] U1, on `master` since 2026-10-05: every agent holds a numbered, checked copy of the coordinator's database (`GET /replica`). Nothing reads it yet.

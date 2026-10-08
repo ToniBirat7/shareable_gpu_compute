@@ -5,6 +5,7 @@ import { Live } from "@/components/live";
 import { OperatorLink } from "@/components/operator";
 import { Rail, RailStrip } from "@/components/rail";
 import { ThemeScript, ThemeToggle } from "@/components/theme";
+import { Transport } from "@/components/transport";
 
 /* IBM Plex Mono carries the interface and every figure on it. A monospaced UI
    is a deliberate choice for a console: node ids, layer ranges, ports and
@@ -61,7 +62,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                   machines and student laptops
                 </span>
               </span>
-              <ThemeToggle />
+              <span className="flex shrink-0 items-center gap-2">
+                <Transport />
+                <ThemeToggle />
+              </span>
             </header>
             <RailStrip />
             <main id="main" tabIndex={-1} className="min-w-0 flex-1">{children}</main>
