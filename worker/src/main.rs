@@ -1140,26 +1140,12 @@ const CPYTHON_SHA256: &str = "f937814031eab4698ca6d07ec606ede1825768f3f3e99af76d
 /// Unpack the pinned CPython at `staged`, an empty folder to be: fetched once
 /// into `pip-cache` (a cache: clearing it costs one download), checked against
 /// its digest, and made a private interpreter pip may install into.
-fn standalone_python(staged: &Path) -> Result<(), String> {
+fn standalone_python(staged: &Path, pool: Option<&str>) -> Result<(), String> {
     let cache = home().join("pip-cache");
     std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
     let tarball = cache.join(CPYTHON);
     if release::digest_file(&tarball).ok().as_deref() != Some(CPYTHON_SHA256) {
-        println!("  fetching Python 3.12 (67 MB, once per machine)");
-        let part = cache.join(format!(".{CPYTHON}.{}.part", std::process::id()));
-        let fetched = release::fetch_to(CPYTHON_URL, &part).and_then(|_| release::digest_file(&part));
-        match fetched {
-            Ok(got) if got == CPYTHON_SHA256 => std::fs::rename(&part, &tarball)
-                .map_err(|e| format!("cannot keep {}: {e}", tarball.display()))?,
-            Ok(got) => {
-                let _ = std::fs::remove_file(&part);
-                return Err(format!("the Python download hashes to {got}, not {CPYTHON_SHA256}"));
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&part);
-                return Err(e);
-            }
-        }
+        fetch_python(&cache, &tarball, pool)?;
     }
     std::fs::create_dir_all(staged).map_err(|e| format!("cannot create {}: {e}", staged.display()))?;
     // The archive holds one folder, `python/`, which becomes the stage itself.
@@ -1184,11 +1170,37 @@ fn standalone_python(staged: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The pinned CPython into `tarball`: from the pool's coordinator first, which
+/// holds the one it built on, so thirty laptops in a room fetch it from the
+/// room; else from where it is published. Trusted for its digest only, so
+/// where it came from does not matter.
+fn fetch_python(cache: &Path, tarball: &Path, pool: Option<&str>) -> Result<(), String> {
+    let part = cache.join(format!(".{CPYTHON}.{}.part", std::process::id()));
+    let from_pool = pool.map(|p| format!("{p}/api/v1/runtime/{}", CPYTHON.replace('+', "%2B")));
+    let mut why = Vec::new();
+    for (url, said) in from_pool.iter().map(|u| (u.as_str(), "the pool")).chain([(CPYTHON_URL, "GitHub")]) {
+        println!("  fetching Python 3.12 from {said} (67 MB, once per machine)");
+        let client = if said == "the pool" { client::to_pool().and_then(release::for_downloads) } else { release::http() };
+        let fetched = client
+            .and_then(|c| release::download_to(&c, url, &part))
+            .and_then(|_| release::digest_file(&part));
+        match fetched {
+            Ok(got) if got == CPYTHON_SHA256 => {
+                return std::fs::rename(&part, tarball).map_err(|e| format!("cannot keep {}: {e}", tarball.display()));
+            }
+            Ok(got) => why.push(format!("{said}'s copy hashes to {got}, not {CPYTHON_SHA256}")),
+            Err(e) => why.push(format!("{said}: {e}")),
+        }
+        let _ = std::fs::remove_file(&part);
+    }
+    Err(why.join("; "))
+}
+
 /// A Python at `staged` to build on: the pinned standalone one, or a venv
 /// over this machine's own when that cannot be had (no network to GitHub, a
 /// platform it is not built for). Says which.
-fn python_at(staged: &Path) -> Result<String, String> {
-    let standalone = match standalone_python(staged) {
+fn python_at(staged: &Path, pool: Option<&str>) -> Result<String, String> {
+    let standalone = match standalone_python(staged, pool) {
         Ok(()) => return Ok("Python 3.12.15, standalone".into()),
         Err(e) => {
             let _ = std::fs::remove_dir_all(staged);
@@ -1320,8 +1332,8 @@ fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
 
 /// Build a complete runtime at `staged`. Nothing outside `staged` and the pip
 /// cache is touched, so a failure here costs a directory and no more.
-fn build_runtime(staged: &Path, index: &str, want_gpu: bool) -> Result<(), String> {
-    let from = python_at(staged)?;
+fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>) -> Result<(), String> {
+    let from = python_at(staged, pool)?;
     println!("  building a runtime on {from}");
 
     let py = staged.join("bin/python3");
@@ -1438,6 +1450,11 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
 /// could complete and a step they could skip, and the machine looked provisioned
 /// either way.
 fn provision() -> Result<(), String> {
+    provision_from(None)
+}
+
+/// `provision`, fetching what the pool at `pool` can hand on from there.
+fn provision_from(pool: Option<&str>) -> Result<(), String> {
     let (index, why) = torch_index();
     let want_gpu = index.ends_with("cu126") || index.ends_with("cu129");
 
@@ -1478,7 +1495,7 @@ fn provision() -> Result<(), String> {
     let staged = runtime.join(format!(".staging-{}", std::process::id()));
     let target = runtime.join(RUNTIME_NAME);
 
-    match build_runtime(&staged, &index, want_gpu) {
+    match build_runtime(&staged, &index, want_gpu, pool) {
         Err(e) => {
             // The whole point: the failure costs this directory and nothing
             // else. Whatever was at `target` never stopped working.
@@ -1862,7 +1879,7 @@ fn agent() -> Result<(), String> {
     // the tests, whose agents never train.
     if !python_path().exists() && std::env::var("DSCP_PROVISION").as_deref() != Ok("0") {
         status::raise(problems::say("runtime-building", &[]));
-        let built = provision();
+        let built = provision_from(Some(&base));
         status::clear("runtime-building");
         if let Err(e) = built {
             status::raise(problems::say("runtime-failed", &[("why", &e)]));

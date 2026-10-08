@@ -90,7 +90,7 @@ fn build(home: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&staged);
 
     println!("  first start: building the coordinator's runtime (a few tens of MB, no PyTorch)");
-    let from = super::python_at(&staged)?;
+    let from = super::python_at(&staged, None)?;
     println!("    on {from}");
     let py = staged.join("bin/python3");
     let tmp = home.join("tmp");
@@ -537,6 +537,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     println!();
 
     let mut cmd = command(&home, &src, &py, &s, args);
+    // The Python its runtime was built on, for a machine to build its own on
+    // from here (4.4): checked by the asker against the digest it carries.
+    cmd.env("DSCP_RUNTIME_DIR", home.join("pip-cache"));
     // This binary, signed, for a machine on another version to align to (4.7).
     match crate::release::mirror(&home) {
         Some(dir) => {

@@ -195,9 +195,13 @@ pub fn sweep_stale(dir: &Path) -> usize {
     cleared
 }
 
-fn http() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(FETCH_TIMEOUT)
+pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
+    for_downloads(reqwest::blocking::Client::builder())
+}
+
+/// `b`, made for a download: the timeout and the name `upgrade` uses.
+pub(crate) fn for_downloads(b: reqwest::blocking::ClientBuilder) -> Result<reqwest::blocking::Client, String> {
+    b.timeout(FETCH_TIMEOUT)
         // GitHub's API refuses a request with no User-Agent, with a 403 that
         // reads like an auth failure.
         .user_agent(concat!("dscp-worker/", env!("CARGO_PKG_VERSION")))
@@ -219,7 +223,7 @@ fn get_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, S
 }
 
 /// Stream a URL to a file, printing progress. Returns the bytes written.
-fn download_to(
+pub(crate) fn download_to(
     client: &reqwest::blocking::Client,
     url: &str,
     dest: &Path,
@@ -271,11 +275,6 @@ fn download_to(
         ));
     }
     Ok(done)
-}
-
-/// Download `url` to `dest`, with the progress `upgrade` prints.
-pub fn fetch_to(url: &str, dest: &Path) -> Result<u64, String> {
-    download_to(&http()?, url, dest)
 }
 
 fn latest_version(client: &reqwest::blocking::Client) -> Result<String, String> {
@@ -355,11 +354,7 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
 pub fn align(pool: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot find this binary's own path: {e}"))?;
-    let client = crate::client::to_pool()?
-        .timeout(FETCH_TIMEOUT)
-        .user_agent(concat!("dscp-worker/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
+    let client = for_downloads(crate::client::to_pool()?)?;
     replace_from(&client, &format!("{pool}/api/v1/release"), &exe)?;
     Ok(exe)
 }

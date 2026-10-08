@@ -367,6 +367,13 @@ Unset (a coordinator from a checkout), `pool_version` is empty and nothing is re
 - **`status.json` `aligned_from`** names the version an agent ran before it aligned at this start; the desktop app says so on *This machine* and in a notification.
 - `tests/integration/test_align.sh` checks all of it from the binary, with the release signing key.
 
+### The Python a runtime is built on (N8, since 2026-10-08)
+
+    GET  /api/v1/runtime/<build>           cpython-<version>+<date>-<platform>-install_only.tar.gz; 404 otherwise
+
+The coordinator serves the standalone CPython its own runtime was built on, from its `pip-cache/` (`DSCP_RUNTIME_DIR`).
+An agent with no runtime asks its pool for it before GitHub; either copy is checked against the digest the binary carries, so the route is open to anyone.
+
 ## Health, metrics and the audit trail
 
 The inference-era `/health` above answers 200 whatever is happening behind it.

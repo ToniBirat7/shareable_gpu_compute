@@ -102,3 +102,14 @@ async def test_the_pools_release_is_served_to_a_machine_on_another_version(clien
     assert (await client.get("/api/v1/release/SHA256SUMS.sig")).content == b"\x01" * 64
     for name in ["secrets.json", "..%2Fsecrets.json", "missing"]:
         assert (await client.get(f"/api/v1/release/{name}")).status_code == 404, name
+
+
+async def test_the_python_a_runtime_is_built_on_is_served_and_nothing_beside_it(client, monkeypatch, tmp_path):
+    build = "cpython-3.12.15+20261003-x86_64-unknown-linux-gnu-install_only.tar.gz"
+    (tmp_path / build).write_bytes(b"python")
+    (tmp_path / "secrets.json").write_text("{}")
+    assert (await client.get(f"/api/v1/runtime/{build}")).status_code == 404
+    monkeypatch.setenv("DSCP_RUNTIME_DIR", str(tmp_path))
+    assert (await client.get(f"/api/v1/runtime/{build.replace('+', '%2B')}")).content == b"python"
+    for name in ["secrets.json", "..%2Fsecrets.json", build.replace("3.12.15", "3.11.1")]:
+        assert (await client.get(f"/api/v1/runtime/{name}")).status_code == 404, name

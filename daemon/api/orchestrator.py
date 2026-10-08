@@ -2997,6 +2997,28 @@ def release_file(name: str) -> Response:
     return FileResponse(path, media_type="application/octet-stream")
 
 
+# The interpreter a runtime is built on (`worker/src/main.rs`, `CPYTHON`), as
+# python-build-standalone names its builds.
+STANDALONE = re.compile(r"cpython-[0-9.]+\+[0-9]+-[a-z0-9_]+(-[a-z0-9_]+)*-install_only\.tar\.gz")
+
+
+@router.get("/runtime/{name}")
+def runtime_file(name: str) -> Response:
+    """The Python the coordinator's runtime was built on, for a machine to
+    build its own from the room rather than the internet (4.4).
+
+    Open to anyone: the asker checks it against the digest it carries, so it
+    is trusted for that and never for where it came from. Only a file named as
+    such a build is served from the folder (`DSCP_RUNTIME_DIR`, the
+    coordinator's `pip-cache/`).
+    """
+    held = os.environ.get("DSCP_RUNTIME_DIR", "").strip()
+    path = Path(held) / name if held else None
+    if path is None or not STANDALONE.fullmatch(name) or not path.is_file():
+        raise HTTPException(status_code=404, detail=f"this coordinator holds no {name}")
+    return FileResponse(path, media_type="application/gzip")
+
+
 @router.get("/corpora/{name}")
 def fetch_corpus(
     name: str, request: Request, node_id: str = "", probe: bool = False,

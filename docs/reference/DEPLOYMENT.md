@@ -141,8 +141,9 @@ documented setup had a step a user could complete and a step they could skip -
 and the machine looked provisioned either way.
 `provision` builds the whole thing on its own Python (N8, since 2026-10-08):
 python-build-standalone's CPython 3.12.15, pinned by digest in `worker/src/main.rs`
-(`CPYTHON`), fetched once into `pip-cache/` and unpacked as the runtime itself, so
-a machine needs no Python of its own.
+(`CPYTHON`), fetched once into `pip-cache/` (from the pool's coordinator first,
+`GET /api/v1/runtime/<build>`, then GitHub; checked by digest either way) and
+unpacked as the runtime itself, so a machine needs no Python of its own.
 Only when that cannot be had (no route to GitHub) does it fall back to a venv
 over a base interpreter it finds (3.12 first, then 3.13, 3.11, 3.10, 3.14,
 `python3`; CPython versions need not match across nodes, the torch version must).
