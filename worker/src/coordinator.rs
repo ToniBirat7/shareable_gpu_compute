@@ -184,6 +184,11 @@ fn show_link(home: &Path) -> Result<(), String> {
     let port = recorded_port(home);
     println!("Open one of these in the browser of whoever runs this pool.");
     println!("It lets that browser submit and cancel jobs; treat it like a password.\n");
+    // A coordinator started on one address answers on that one alone.
+    if let Some(only) = recorded_host(home) {
+        println!("  http://{}:{port}/#operator={}   (the one address it answers on)", bracketed(&only), s.operator);
+        return Ok(());
+    }
     println!("  http://127.0.0.1:{port}/#operator={}   (this machine)", s.operator);
     for e in super::netif::endpoints() {
         println!("  http://{}:{port}/#operator={}   ({}, {})", bracketed(&e.addr), s.operator, e.kind, e.iface);
@@ -209,7 +214,7 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
         }
     }
     let s = secrets(home)?;
-    let base = format!("http://127.0.0.1:{}", recorded_port(home));
+    let base = local_base(home);
     let resp = reqwest::blocking::Client::new()
         .post(format!("{base}/api/v1/invites"))
         .bearer_auth(&s.operator)
@@ -247,6 +252,19 @@ fn recorded_port(home: &Path) -> String {
         .unwrap_or_else(|_| PORT.to_string())
 }
 
+/// The one address the running coordinator was started on, when it was not
+/// every address.
+fn recorded_host(home: &Path) -> Option<String> {
+    std::fs::read_to_string(dir(home).join("host")).ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty())
+}
+
+/// Where the commands on this machine reach the running coordinator: loopback,
+/// unless it answers on one other address only.
+fn local_base(home: &Path) -> String {
+    let host = recorded_host(home).unwrap_or_else(|| "127.0.0.1".into());
+    format!("http://{}:{}", bracketed(&host), recorded_port(home))
+}
+
 /// `coordinator backup` and `coordinator snapshot`: what the timers run.
 ///
 /// The scripts are carried and unpacked like the trainer, so their path
@@ -268,7 +286,7 @@ fn housekeeping(home: &Path, what: &str) -> Result<(), String> {
                 .arg("--out")
                 .arg(home.join("snapshots"))
                 .arg("--orchestrator")
-                .arg(format!("http://127.0.0.1:{}", recorded_port(home)))
+                .arg(local_base(home))
                 .arg("--data")
                 .arg(home.join("data"))
                 .env("DSCP_OPERATOR_TOKEN", secrets(home)?.operator);
@@ -348,7 +366,7 @@ fn key(home: &Path, args: &[String]) -> Result<(), String> {
     const USAGE: &str =
         "usage: coordinator key add <name> [--daily-tokens N] | key list | key revoke <id>";
     let s = secrets(home)?;
-    let base = format!("http://127.0.0.1:{}", recorded_port(home));
+    let base = local_base(home);
     let http = reqwest::blocking::Client::new();
     let url = format!("{base}/api/v1/keys");
     let req = match args.first().map(String::as_str) {
@@ -418,7 +436,7 @@ fn refuse(home: &Path, what: &str, args: &[String]) -> Result<(), String> {
                            if what == "refuse" { " [why]" } else { "" });
     let named = args.first().ok_or_else(usage)?;
     let s = secrets(home)?;
-    let base = format!("http://127.0.0.1:{}/api/v1/devices", recorded_port(home));
+    let base = format!("{}/api/v1/devices", local_base(home));
     let http = reqwest::blocking::Client::new();
     let down = |_| format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator");
     let listed: serde_json::Value = http.get(&base).send().map_err(down)?
@@ -459,6 +477,21 @@ fn refuse(home: &Path, what: &str, args: &[String]) -> Result<(), String> {
 }
 
 /// The port the coordinator will listen on: the last `--port` given, or ours.
+/// The address given with `--host`, when it is one address: `0.0.0.0` and
+/// `::` are every address, as the orchestrator reads them.
+fn host_of(extra: &[String]) -> Option<String> {
+    let mut host = None;
+    let mut it = extra.iter();
+    while let Some(a) = it.next() {
+        if let Some(v) = a.strip_prefix("--host=") {
+            host = Some(v.to_string());
+        } else if a == "--host" {
+            host = it.next().cloned();
+        }
+    }
+    host.filter(|h| !matches!(h.as_str(), "" | "0.0.0.0" | "::"))
+}
+
 fn port_of(extra: &[String]) -> String {
     let mut port = PORT.to_string();
     let mut it = extra.iter();
@@ -525,15 +558,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
     println!("=== coordinator ===");
     println!("  home     : {}", home.display());
     println!("  secrets  : {} (see `coordinator secrets`)", dir(&home).join("secrets.json").display());
-    // For `coordinator link`, which has to name the port this one is on.
+    // For `coordinator link`, `invite` and `key`, which have to reach this one.
+    let host = host_of(args);
     let _ = std::fs::write(dir(&home).join("port"), &port);
+    let _ = match &host {
+        Some(h) => std::fs::write(dir(&home).join("host"), h),
+        None => std::fs::remove_file(dir(&home).join("host")),
+    };
     if src.join("web/index.html").is_file() {
-        println!("  web page : http://127.0.0.1:{port}/ on this machine; `coordinator link` signs its owner in");
+        println!("  web page : {}/ on this machine; `coordinator link` signs its owner in", local_base(&home));
     } else {
         println!("  web page : not in this build (it was built without the dashboard's export)");
     }
-    for e in super::netif::endpoints() {
-        println!("  reachable: http://{}:{port}  ({}, {})", bracketed(&e.addr), e.kind, e.iface);
+    match &host {
+        Some(h) => println!("  reachable: http://{}:{port}  (the one address it was started on)", bracketed(h)),
+        None => {
+            for e in super::netif::endpoints() {
+                println!("  reachable: http://{}:{port}  ({}, {})", bracketed(&e.addr), e.kind, e.iface);
+            }
+        }
     }
     println!();
 
@@ -630,6 +673,16 @@ mod tests {
         assert_eq!(port_of(&args(&[])), PORT.to_string());
         assert_eq!(port_of(&args(&["--port", "8010"])), "8010");
         assert_eq!(port_of(&args(&["--port=9000", "--host", "::"])), "9000");
+    }
+
+    #[test]
+    fn one_address_on_the_command_line_is_the_only_one_offered() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(host_of(&args(&[])), None);
+        assert_eq!(host_of(&args(&["--host", "0.0.0.0"])), None);
+        assert_eq!(host_of(&args(&["--host=::"])), None);
+        assert_eq!(host_of(&args(&["--host", "127.0.0.1", "--port", "18611"])), Some("127.0.0.1".into()));
+        assert_eq!(host_of(&args(&["--host=0.0.0.0", "--host", "fe80::1"])), Some("fe80::1".into()));
     }
 
     #[test]

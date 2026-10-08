@@ -3947,16 +3947,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    match result {
-        // Output meant for a program is that program's alone.
-        Ok(()) if std::env::args().any(|a| a == "--json") => {}
-        Ok(()) => {
-            println!("\nPASS");
-        }
-        Err(e) => {
-            error!("\nFAIL: {e}");
-            std::process::exit(1);
-        }
+    if let Err(e) = result {
+        error!("\nFAIL: {e}");
+        std::process::exit(1);
     }
 }
 
