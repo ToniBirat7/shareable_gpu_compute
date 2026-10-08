@@ -19,6 +19,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
 
   const { data: device } = usePoll<Device | null>(
     () => (deviceId ? api<Device>(`devices/${deviceId}`) : Promise.resolve(null)), 15_000, deviceId,
+    (e) => e.kind === "cluster",
   );
   const { data: history } = usePoll<DeviceSessions | null>(
     () => (deviceId ? api<DeviceSessions>(`devices/${deviceId}/sessions`) : Promise.resolve(null)),
@@ -26,6 +27,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
   );
   const { data: job } = usePoll<Job | null>(
     () => (jobId ? api<Job>(`jobs/${jobId}`) : Promise.resolve(null)), 4_000, jobId,
+    (e) => e.kind !== "cluster" && e.data?.job_id === jobId,
   );
 
   const [busy, setBusy] = useState(false);

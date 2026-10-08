@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod live;
 
 use std::time::Duration;
 
@@ -217,6 +218,7 @@ fn main() {
         ])
         .setup(move |app| {
             build_tray(app.handle())?;
+            live::start(app.handle().clone());
             #[cfg(unix)]
             {
                 let handle = app.handle().clone();

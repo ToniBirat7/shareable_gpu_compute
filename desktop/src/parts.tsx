@@ -1,16 +1,55 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
 
-import type { LocalStatus } from "./api";
+import { inApp, type LocalStatus } from "./api";
+
+/** What the pool said changed (`src-tauri/src/live.rs`). */
+export interface PoolEvent {
+  kind: "cluster" | "job_state" | "job_progress";
+  data: { job_id?: string } | null;
+}
+
+/** How often a query is asked while the pool's stream says what changed. */
+const SLOW_MS = 30_000;
+/** At most one answer to events a second, per query: progress comes from every stage. */
+const THROTTLE_MS = 1_000;
+
+let streamOpen = false;
+// `null` is the stream opening or closing.
+const listeners = new Set<(e: PoolEvent | null) => void>();
+if (inApp) {
+  void listen<boolean>("pool-live", (e) => {
+    if (streamOpen === e.payload) return;
+    streamOpen = e.payload;
+    listeners.forEach((f) => f(null));
+  });
+  void listen<PoolEvent>("pool-event", (e) => {
+    // An event is a stream that is open, whether or not this page heard it open.
+    if (!streamOpen) {
+      streamOpen = true;
+      listeners.forEach((f) => f(null));
+    }
+    listeners.forEach((f) => f(e.payload));
+  });
+}
 
 /** Poll `fn` every `ms` while the window is visible, and not at all while it
- *  is hidden: a window nobody is looking at costs nothing (D31). */
-export function usePoll<T>(fn: () => Promise<T>, ms: number, key = "") {
+ *  is hidden: a window nobody is looking at costs nothing (D31).
+ *
+ *  A query that says which events make it stale (`stale`) is asked when one
+ *  arrives, and only every `SLOW_MS` otherwise while the pool's stream is
+ *  open; when it closes, at `ms` again. */
+export function usePoll<T>(
+  fn: () => Promise<T>, ms: number, key = "", stale?: (e: PoolEvent) => boolean,
+) {
   const [data, setData] = useState<T | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [nonce, setNonce] = useState(0);
   const fnRef = useRef(fn);
   fnRef.current = fn;
   const lastRef = useRef<string>("");
+  const staleRef = useRef(stale);
+  staleRef.current = stale;
 
   useEffect(() => {
     let alive = true;
@@ -31,8 +70,22 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, key = "") {
           if (alive) setError(e instanceof Error ? e.message : String(e));
         }
       }
-      if (alive) timer = window.setTimeout(run, ms);
+      if (alive) {
+        const every = streamOpen && staleRef.current ? Math.max(ms, SLOW_MS) : ms;
+        timer = window.setTimeout(run, every);
+      }
     };
+    let answered = 0;
+    const heard = (e: PoolEvent | null) => {
+      if (!staleRef.current) return;
+      if (e !== null && !staleRef.current(e)) return;
+      const now = Date.now();
+      if (e !== null && now - answered < THROTTLE_MS) return;
+      answered = now;
+      window.clearTimeout(timer);
+      void run();
+    };
+    listeners.add(heard);
     const wake = () => {
       if (document.visibilityState === "visible") {
         window.clearTimeout(timer);
@@ -45,6 +98,7 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, key = "") {
       alive = false;
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", wake);
+      listeners.delete(heard);
     };
   }, [ms, key, nonce]);
 

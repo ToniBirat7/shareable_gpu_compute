@@ -12,7 +12,7 @@ interface Links {
 
 /** D28, as its owner sees it: is there a cable, and is the pool using it. */
 export function Network({ status }: { status: LocalStatus | null | undefined }) {
-  const { data: links } = usePoll<Links>(() => api<Links>("workers/links"), 10_000);
+  const { data: links } = usePoll<Links>(() => api<Links>("workers/links"), 10_000, "", (e) => e.kind === "cluster");
   const me = status?.node_id ?? "";
   const ifaces = status?.interfaces ?? [];
   const cable = ifaces.find((i) => i.kind === "wired");

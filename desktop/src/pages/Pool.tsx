@@ -8,8 +8,8 @@ import { Frame, usePoll } from "../parts";
 /** The pool, from the same endpoints the web dashboard reads - which is what
  *  keeps the two in agreement: neither holds state of its own. */
 export function Pool({ status }: { status: LocalStatus | null | undefined }) {
-  const { data: fleet, error } = usePoll<Fleet>(() => api<Fleet>("workers"), 5_000);
-  const { data: jobs } = usePoll<{ jobs: Job[] }>(() => api<{ jobs: Job[] }>("jobs"), 8_000);
+  const { data: fleet, error } = usePoll<Fleet>(() => api<Fleet>("workers"), 5_000, "", (e) => e.kind === "cluster");
+  const { data: jobs } = usePoll<{ jobs: Job[] }>(() => api<{ jobs: Job[] }>("jobs"), 8_000, "", (e) => e.kind !== "cluster");
   const me = status?.node_id;
   const workers = fleet?.workers ?? [];
   const active = (jobs?.jobs ?? []).filter((j) => ["running", "planned", "admitted", "queued", "draining"].includes(j.state));
