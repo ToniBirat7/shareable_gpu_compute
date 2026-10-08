@@ -426,7 +426,7 @@ That is acceptable for a pilot among people who share a corridor and not for a f
   **Built 2026-10-05** as seeded mutation tests inside the suites (`tests/unit/test_wire_fuzz.py`, `probe.rs`, `pool.rs`), so they run in `verify.sh` with no new tool.
   Two defects on the first run, both a peer's frame raising something other than `WireError`: malformed JSON, and a tensor dimension past what torch will view.
   **A coverage-guided fuzzer on the Python side built 2026-10-08** (`scripts/ops/fuzz.py`, atheris, a stage of `verify.sh`): the frame reader, a JSON payload, the greeting, a sealed frame and the join link, 15 s each, no findings in about 11 million inputs.
-  `cargo fuzz` on the Rust parsers is left; it needs a nightly toolchain.
+  `cargo fuzz` on the Rust parsers is left: it fuzzes a library, and the worker is one binary crate whose parsers reach into the rest of it (`crate::`), so it waits for that split. The Rust readers are in safe code, where the worst a peer can cause is a panic.
 - **Refusing a device for good** (eviction today revokes a token and the key buys another), and a per-person quota, which `SECURITY.md` also lists as missing.
   **Refusing built 2026-10-05** (`reference/API.md`, *Refused for good*): kept on the device, asked at enrol, resume and register, said on the machine as `device-refused`; `tests/integration/test_coordinator.sh` refuses and admits a running agent from the binary.
   **A quota per machine built 2026-10-05**: 6000 requests a minute against each worker token (`DSCP_MACHINE_RPM`), `429` past it.
