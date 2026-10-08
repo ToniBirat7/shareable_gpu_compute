@@ -436,9 +436,10 @@ else
 fi
 
 # The agent, told nothing: no address, no secret, no tier. Guards off so that
-# what is on this machine's GPU does not decide what the test sees. What it
-# builds a coordinator's environment from is the cache the first used.
-ln -s "$CACHE" "$WORK/home2/pip-cache"
+# what is on this machine's GPU does not decide what the test sees. It shares
+# the first's wheels and not its Python, which it is to fetch from its pool.
+mkdir -p "$CACHE/http-v2" "$WORK/home2/pip-cache"
+ln -sfn "$CACHE/http-v2" "$WORK/home2/pip-cache/http-v2"
 ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
     -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_HOME="$WORK/home2" \
     "$BIN" agent ) > "$WORK/agent.log" 2>&1 &
@@ -614,8 +615,10 @@ held = json.load(open(sys.argv[1]))
 mine = [e for e in held["roster"] if e["node_id"] == "lab-pc"]
 print("may_coordinate" in mine[0], mine[0]["id"] in held["word"]["ids"], len(held["word"]["signature"]))' \
   "$WORK/home2/data/replica/roster.json" 2>&1; }
-for _ in $(seq 1 90); do [ "$(word)" = "True True 128" ] && break; sleep 1; done
-if [ "$(word)" = "True True 128" ] && joiner home2 "$BIN" status 2>&1 | grep -q "The pool has said it may"; then
+# The word comes with a heartbeat, every 30 s, once the copy and the room are said.
+given() { [ "$(word)" = "True True 128" ] && joiner home2 "$BIN" status 2>&1 | grep -q "The pool has said it may"; }
+for _ in $(seq 1 180); do given && break; sleep 1; done
+if given; then
   ok "the pool says the machine may stand in, and signs who is in the pool"
 else
   bad "the machine holds no word from the pool that it may stand in" "$(word)
@@ -626,10 +629,11 @@ fi
 # environment, so that taking over needs no network the outage may have taken.
 ahead=0
 for _ in $(seq 1 240); do grep -q "could coordinate its pool without the network" "$WORK/agent.log" && { ahead=1; break; }; sleep 1; done
-if [ "$ahead" = 1 ] && [ -x "$WORK/home2/coordinator/venv/bin/python3" ]; then
-  ok "a machine that may coordinate builds the coordinator's environment ahead"
+if [ "$ahead" = 1 ] && [ -x "$WORK/home2/coordinator/venv/bin/python3" ] \
+    && grep -q "fetching Python 3.12 from the pool" "$WORK/agent.log" && ! grep -q "from GitHub" "$WORK/agent.log"; then
+  ok "a machine that may coordinate builds the coordinator's environment ahead, on the Python its pool holds"
 else
-  bad "the coordinator's environment was not built ahead" "$(grep -i "runtime\|coordinat" "$WORK/agent.log" | tail -5)"
+  bad "the coordinator's environment was not built ahead" "$(grep -i "runtime\|coordinat\|python" "$WORK/agent.log" | tail -6)"
 fi
 
 kill -TERM "$AGENT"

@@ -2429,6 +2429,7 @@ impl Client {
             // After three of these unanswered the machines of the pool choose
             // one of themselves to coordinate it (`vote.rs`).
             if let Some(watch) = watch.as_mut() {
+                watch.pool = self.base();
                 watch.beat(reached);
             }
             match result {

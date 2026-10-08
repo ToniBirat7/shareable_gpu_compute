@@ -539,7 +539,10 @@ pub struct Watch {
     /// Point every client of this process at the pool's new address.
     follow: fn(&str) -> bool,
     /// An interpreter that can serve the coordinator, built if there is none.
-    ready: fn(&Path) -> Result<PathBuf, String>,
+    ready: fn(&Path, Option<&str>) -> Result<PathBuf, String>,
+    /// Where the pool last answered: its coordinator holds the Python the
+    /// interpreter is built on, nearer than where it is published.
+    pub pool: String,
     building: Option<std::thread::JoinHandle<Result<PathBuf, String>>>,
     /// When it next tries to have one; `u64::MAX` once it has.
     runtime_next: u64,
@@ -561,6 +564,7 @@ impl Watch {
             ready: crate::coordinator::interpreter,
             building: None,
             runtime_next: 0,
+            pool: String::new(),
         }
     }
 
@@ -590,8 +594,8 @@ impl Watch {
             return;
         }
         self.runtime_next = now + RUNTIME_RETRY_S;
-        let (home, ready) = (self.home.clone(), self.ready);
-        self.building = Some(std::thread::spawn(move || ready(&home)));
+        let (home, ready, pool) = (self.home.clone(), self.ready, self.pool.clone());
+        self.building = Some(std::thread::spawn(move || ready(&home, Some(pool.as_str()).filter(|p| !p.is_empty()))));
     }
 
     /// Called at every heartbeat with whether the pool answered it.
@@ -938,7 +942,7 @@ mod tests {
         let mut watch = Watch::new(home);
         watch.host = host.into();
         watch.follow = |_| true;
-        watch.ready = |_| Ok(PathBuf::new());
+        watch.ready = |_, _| Ok(PathBuf::new());
         watch.launch = Box::new(move |_, _| {
             told.store(true, Ordering::Relaxed);
             Ok(())
@@ -955,10 +959,12 @@ mod tests {
         static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let (home, _) = a_machine("runtime", 1, 1);
         let (mut watch, _) = a_watch(&home, "127.0.0.1");
-        watch.ready = |_| {
+        watch.ready = |_, pool| {
+            assert_eq!(pool, Some("https://10.0.0.5:47616"));
             BUILT.fetch_add(1, Ordering::Relaxed);
             Ok(PathBuf::from("/py"))
         };
+        watch.pool = "https://10.0.0.5:47616".into();
         // Silent heartbeats build nothing: the network may be what went.
         watch.beat(false);
         assert_eq!(BUILT.load(Ordering::Relaxed), 0);
@@ -976,7 +982,7 @@ mod tests {
         // A machine the pool gave no word builds nothing.
         let (other, _) = a_machine("runtime-no-word", 2, 5);
         let (mut theirs, _) = a_watch(&other, "127.0.0.1");
-        theirs.ready = |_| panic!("built on a machine with no word");
+        theirs.ready = |_, _| panic!("built on a machine with no word");
         theirs.beat(true);
         assert!(theirs.building.is_none());
         done(&[&home, &other]);

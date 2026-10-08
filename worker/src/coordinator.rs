@@ -65,8 +65,9 @@ fn can_serve(py: &Path) -> bool {
 }
 
 /// An interpreter that can serve the orchestrator: the coordinator's own, the
-/// training runtime if it happens to have what is needed, or one built now.
-pub(crate) fn interpreter(home: &Path) -> Result<PathBuf, String> {
+/// training runtime if it happens to have what is needed, or one built now,
+/// on the Python fetched from `pool` when there is one to ask.
+pub(crate) fn interpreter(home: &Path, pool: Option<&str>) -> Result<PathBuf, String> {
     let own = dir(home).join("venv/bin/python3");
     if can_serve(&own) {
         return Ok(own);
@@ -75,13 +76,13 @@ pub(crate) fn interpreter(home: &Path) -> Result<PathBuf, String> {
     if can_serve(&training) {
         return Ok(training);
     }
-    build(home)
+    build(home, pool)
 }
 
 /// Build the coordinator's interpreter beside its secrets, staged and renamed
 /// like the training runtime, so a download that breaks leaves nothing that
 /// looks finished.
-fn build(home: &Path) -> Result<PathBuf, String> {
+fn build(home: &Path, pool: Option<&str>) -> Result<PathBuf, String> {
     let root = dir(home);
     std::fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
     // An agent stopped while it built one ahead (`vote.rs`) leaves its stage.
@@ -90,7 +91,7 @@ fn build(home: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&staged);
 
     println!("  first start: building the coordinator's runtime (a few tens of MB, no PyTorch)");
-    let from = super::python_at(&staged, None)?;
+    let from = super::python_at(&staged, pool)?;
     println!("    on {from}");
     let py = staged.join("bin/python3");
     let tmp = home.join("tmp");
@@ -253,7 +254,7 @@ fn recorded_port(home: &Path) -> String {
 /// first upgrade. The units name this binary, and it finds them.
 fn housekeeping(home: &Path, what: &str) -> Result<(), String> {
     let src = super::repo_root();
-    let py = interpreter(home)?;
+    let py = interpreter(home, None)?;
     let mut cmd = Command::new(&py);
     match what {
         "backup" => {
@@ -517,7 +518,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             src.display()
         ));
     }
-    let py = interpreter(&home)?;
+    let py = interpreter(&home, None)?;
     let s = secrets(&home)?;
     let port = port_of(args);
 
