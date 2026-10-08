@@ -5,6 +5,15 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The dashboard's stream could not tell a dead coordinator from a quiet one (2026-10-08)
+
+Found putting the dashboard's pages on `GET /events` instead of 26 SWR pollers.
+Behind the dashboard's own proxy (a Next rewrite, as `docker compose up dashboard` runs it) a stopped coordinator left the browser's side of the stream open: curl stayed connected 12 s and more after the orchestrator was gone, and `EventSource` raised no error.
+The keepalive every 15 s was an SSE comment, which `EventSource` never shows a page, so the page could not see the silence either.
+And once it reconnected while the coordinator was down, the proxy answered 500, after which `EventSource` never tries again.
+Fixed: the keepalive is a named `ping` event (a client with no listener drops it); the page treats 40 s without one as a dead stream, and closes and reopens one that died or was refused, every 5 s.
+Measured in a browser: 0 requests to `/workers` and `/jobs` in 12 s with the stream open, polling back within the first 48 s of the coordinator stopping, the stream back and 2 requests in 20 s once it returned, and a newly registered machine on the page 0.6 s after it registered.
+
 ## A stand-in's coordinator outlived the pilot (2026-10-08)
 
 Both `netns_pilot.py --takeover` runs after the lock fix passed every check and left the stand-in's Python coordinator running after the pilot exited, reparented to `systemd --user`, on the pool's port.

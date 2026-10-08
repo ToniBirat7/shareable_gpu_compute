@@ -5,9 +5,10 @@ import { Page, Stat } from "@/components/ui";
 import { FleetGrid, Refused } from "@/components/fleet";
 import { InviteCard } from "@/components/invite";
 import { V1, fetcher, poolable, type Fleet } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 export default function FleetPage() {
-  const { data } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 3000 });
+  const { data } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
   const w = data?.workers ?? [];
   const lab = w.filter((x) => x.tier === 1).length;
   const pooled = poolable(w);

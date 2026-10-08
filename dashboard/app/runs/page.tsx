@@ -6,6 +6,7 @@ import { RunBoard, ASSUMED_HOURS_PER_DAY } from "@/components/runs";
 import {
   V1, fetcher, poolable, type Attendance, type Fleet, type Job,
 } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 /** The public board.
  *
@@ -17,13 +18,13 @@ import {
 export default function Runs() {
   // The list endpoint wraps its rows: `{ count, jobs }`, not a bare array.
   const { data, error } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
-    refreshInterval: 4000,
+    refreshInterval: every(4000),
   });
   const jobs = data?.jobs;
-  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 5000 });
+  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(5000) });
   // Attendance changes on the scale of a timetable, not a tick.
   const { data: attendance } = useSWR<Attendance>(`${V1}/sessions?limit=1`, fetcher, {
-    refreshInterval: 120000,
+    refreshInterval: every(120000),
   });
   const perDay = attendance?.attended?.hours_per_day ?? null;
 

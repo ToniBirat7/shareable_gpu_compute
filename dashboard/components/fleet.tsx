@@ -8,6 +8,7 @@ import {
   OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColor, shortGpu, yieldText,
   type DeviceList, type Fleet, type Worker,
 } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 /** Make a machine an anchor, or stop it being one (D16, D36).
  *
@@ -139,7 +140,7 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
 /** Machines that asked to join and were turned away. They never registered, so
  *  they are on no other list, and only the pool's owner is sent them. */
 export function Refused() {
-  const { data } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 3000 });
+  const { data } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
   const refused = data?.refused ?? [];
   if (refused.length === 0) return null;
   return (
@@ -164,10 +165,10 @@ export function Refused() {
 }
 
 export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
-  const { data, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 3000 });
+  const { data, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
   // Which device each machine is, for the owner's tier control. Only on the
   // full page: the desk's compact grid is for looking, not for deciding.
-  const { data: devices } = useSWR<DeviceList>(compactView ? null : `${V1}/devices`, fetcher, { refreshInterval: 15000 });
+  const { data: devices } = useSWR<DeviceList>(compactView ? null : `${V1}/devices`, fetcher, { refreshInterval: every(15000) });
   const deviceOf = new Map((devices?.devices ?? []).map((d) => [d.node_id, d]));
 
   return (

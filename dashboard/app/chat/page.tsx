@@ -20,6 +20,7 @@ import useSWR from "swr";
 
 import { Card, Empty, Page } from "@/components/ui";
 import { BASE, operatorToken } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 type Turn = { role: "user" | "assistant"; content: string; note?: string; failed?: boolean };
 type Models = { data: { id: string }[] };
@@ -72,7 +73,7 @@ export default function Chat() {
         if (!r.ok) throw new Error(String(r.status));
         return r.json();
       }),
-    { refreshInterval: 10000 },
+    { refreshInterval: every(10000) },
   );
   const names = (models?.data ?? []).map((m) => m.id);
   const chosen = names.includes(model) ? model : (names[0] ?? "");

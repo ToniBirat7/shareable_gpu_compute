@@ -220,7 +220,7 @@ Machines on different versions fail as `FrameTooLarge`, far from the cause.
 
 ### 4.8 Real time, everywhere, from one stream
 
-- **The pages subscribe to `GET /events`** (it exists, with keepalives and the proxy headers) and fall back to polling only when the stream drops; SWR's cache is updated from events, so no page is rewritten around it.
+- **The pages subscribe to `GET /events`** (it exists, with keepalives and the proxy headers) and fall back to polling only when the stream drops; SWR's cache is updated from events, so no page is rewritten around it. **Built for the dashboard 2026-10-08** (`dashboard/lib/live.ts`): an event revalidates the queries it touches, each query is asked at most every 30 s while the stream is open, and at its own interval when it is not.
 - **The same stream feeds the desktop app** through its Rust side, replacing the two-second poll of pool routes while the window is open.
 - **Resumption is shown as a fact, not inferred from a gap**: "asleep since 18:02, resumes from step 4,210 when a machine returns", "node-c stepped aside (card in use), its group rejoins at the next sync", each from state the coordinator already holds (D23, D33).
 - **Each person sees their own machine and the pool on the same screen**: what it is doing now, what it earned, and why it is idle when it is.

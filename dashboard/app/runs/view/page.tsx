@@ -11,6 +11,7 @@ import {
   ASSUMED_HOURS_PER_DAY, Figure, Presence, RunRule, metrics, runState,
 } from "@/components/runs";
 import { V1, fetcher, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 /** One run, for somebody who is contributing to it or thinking about it.
  *
@@ -20,11 +21,11 @@ import { V1, fetcher, type Attendance, type Fleet, type Job } from "@/lib/orches
 function Run() {
   const jobId = useSearchParams().get("job") ?? "";
   const { data: job, error } = useSWR<Job>(`${V1}/jobs/${jobId}`, fetcher, {
-    refreshInterval: 3000,
+    refreshInterval: every(3000),
   });
-  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 5000 });
+  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(5000) });
   const { data: attendance } = useSWR<Attendance>(`${V1}/sessions?limit=1`, fetcher, {
-    refreshInterval: 120000,
+    refreshInterval: every(120000),
   });
 
   if (error) {

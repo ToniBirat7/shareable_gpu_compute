@@ -16,6 +16,7 @@ import { DeviceCard, Headline, Timeline, deviceState } from "@/components/device
 import { Card, Chip, Empty, Page } from "@/components/ui";
 import type { Device, DeviceSessions } from "@/lib/orchestrator";
 import { duration, fetcher, forgetDevice, pairedDevice, V1 } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 export default function Me() {
   // Read after mount, never during render: `localStorage` does not exist on the
@@ -25,10 +26,10 @@ export default function Me() {
   useEffect(() => setId(pairedDevice()), []);
 
   const { data: device, error } = useSWR<Device>(
-    id ? `${V1}/devices/${id}` : null, fetcher, { refreshInterval: 10_000 },
+    id ? `${V1}/devices/${id}` : null, fetcher, { refreshInterval: every(10_000) },
   );
   const { data: history } = useSWR<DeviceSessions>(
-    id ? `${V1}/devices/${id}/sessions` : null, fetcher, { refreshInterval: 30_000 },
+    id ? `${V1}/devices/${id}/sessions` : null, fetcher, { refreshInterval: every(30_000) },
   );
   const now = Date.now() / 1000;
 

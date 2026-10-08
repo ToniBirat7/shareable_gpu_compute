@@ -70,9 +70,12 @@ QUEUE_DEPTH = 64
 # and silent looks exactly like one that has died.
 KEEPALIVE_S = 15.0
 
-# SSE has no framing beyond blank lines, so a comment is the only thing that can
-# be sent without inventing an event type a client has to know to ignore.
-PING = ": ping\n\n"
+# An event and not a comment, so a page can tell a quiet stream from a dead one.
+# A comment is never shown to `EventSource`, and the dashboard's proxy (a Next
+# rewrite) keeps the browser's side of a stream open after the coordinator's
+# has gone (2026-10-08): the page saw neither an error nor a ping, and waited.
+# A client with no listener for `ping` drops it, as it drops any unnamed kind.
+PING = "event: ping\ndata: {}\n\n"
 
 
 def frame(kind: str, data: dict[str, Any]) -> str:

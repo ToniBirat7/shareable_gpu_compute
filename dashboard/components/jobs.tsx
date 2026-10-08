@@ -9,6 +9,7 @@ import {
   OWNER_ONLY, V1, authHeaders, compact, download, fetcher, jobTone, nodeColor,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 const DTYPES = ["nf4", "int8", "bfloat16", "float16", "float32"];
 
@@ -679,7 +680,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
   const { data: credits } = useSWR<{ settled: boolean; entries: { node_id: string; credits: number; verified: boolean; kind: string }[] }>(
     job ? `${V1}/jobs/${job.job_id}/credits` : null,
     fetcher,
-    { refreshInterval: 5000 },
+    { refreshInterval: every(5000) },
   );
 
   if (!job) {
@@ -863,7 +864,7 @@ export function JobQueue({
   selected, onSelect, max,
 }: { selected: string | null; onSelect: (id: string) => void; max?: number }) {
   const { data, error } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
-    refreshInterval: 2000,
+    refreshInterval: every(2000),
   });
   const jobs = [...(data?.jobs ?? [])].reverse().slice(0, max);
 
@@ -884,7 +885,7 @@ export function JobQueue({
  *  job so the page is never empty when there is something to look at. */
 export function useSelectedJob(): [Job | undefined, string | null, (id: string) => void] {
   const [picked, setPicked] = useState<string | null>(null);
-  const { data } = useSWR<{ jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: 2000 });
+  const { data } = useSWR<{ jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: every(2000) });
   const jobs = [...(data?.jobs ?? [])].reverse();
   const job = jobs.find((j) => j.job_id === picked) ?? jobs[0];
   return [job, job?.job_id ?? null, setPicked];

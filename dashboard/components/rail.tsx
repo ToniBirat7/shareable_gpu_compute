@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import useSWR from "swr";
 import { Coins, Cpu, LaptopMinimal, LayoutGrid, Layers, MessageSquare, Radio } from "lucide-react";
 import { V1, fetcher, poolable, type DispatcherStatus, type Fleet } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 const NAV = [
   { href: "/", label: "Desk", icon: LayoutGrid, hint: "the whole array" },
@@ -55,9 +56,9 @@ export function RailStrip() {
 
 export function Rail() {
   const path = usePathname();
-  const { data: fleet, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 4000 });
+  const { data: fleet, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(4000) });
   const { data: disp } = useSWR<DispatcherStatus>(`${V1}/dispatcher`, fetcher, {
-    refreshInterval: 8000,
+    refreshInterval: every(8000),
   });
 
   const pooled = poolable(fleet?.workers ?? []);

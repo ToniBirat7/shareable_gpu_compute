@@ -152,13 +152,18 @@ async def test_a_stream_yields_what_is_published_to_it():
 
 async def test_an_idle_stream_says_something_before_a_nat_drops_it(monkeypatch):
     """A stream that is correct and silent looks exactly like one that died.
-    Campus NAT and any reverse proxy drop an idle connection in 30-120 s."""
+    Campus NAT and any reverse proxy drop an idle connection in 30-120 s.
+
+    An event, not a comment: `EventSource` never shows a page a comment, and
+    behind the dashboard's proxy a dead coordinator left the page's stream open
+    and silent, so the page could not tell (2026-10-08)."""
     monkeypatch.setattr(events, "KEEPALIVE_S", 0.01)
     hub = events.EventHub()
     stream = hub.stream()
     got = await asyncio.wait_for(anext(stream), timeout=1.0)  # type: ignore[arg-type]
     assert got == events.PING
-    assert got.startswith(":"), "a keepalive must be a comment, not an event"
+    kind, _ = parse(got)
+    assert kind == "ping", "a keepalive must be an event a page can see"
     await stream.aclose()
 
 

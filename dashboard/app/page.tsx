@@ -9,17 +9,18 @@ import {
   V1, compact, fetcher, jobTone, nodeColor, poolable,
   type DispatcherStatus, type Fleet, type Job,
 } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 export default function Desk() {
-  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 3000 });
+  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
   const { data: jobs } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
-    refreshInterval: 2000,
+    refreshInterval: every(2000),
   });
   const { data: credits } = useSWR<{ nodes: number; net: number }>(`${V1}/credits`, fetcher, {
-    refreshInterval: 6000,
+    refreshInterval: every(6000),
   });
   const { data: disp } = useSWR<DispatcherStatus>(`${V1}/dispatcher`, fetcher, {
-    refreshInterval: 6000,
+    refreshInterval: every(6000),
   });
   const [job, selected, select] = useSelectedJob();
 

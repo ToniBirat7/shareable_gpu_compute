@@ -19,18 +19,19 @@ import { StorageCard } from "@/components/storage";
 import { Card, Chip, Empty, Page, Row } from "@/components/ui";
 import type { Device, DeviceSessions, Fleet } from "@/lib/orchestrator";
 import { duration, fetcher, shortGpu, V1 } from "@/lib/orchestrator";
+import { every } from "@/lib/live";
 
 function DeviceDetail() {
   const id = useSearchParams().get("id");
   const { data: device, error } = useSWR<Device>(
-    id ? `${V1}/devices/${id}` : null, fetcher, { refreshInterval: 10_000 },
+    id ? `${V1}/devices/${id}` : null, fetcher, { refreshInterval: every(10_000) },
   );
   const { data: history } = useSWR<DeviceSessions>(
-    id ? `${V1}/devices/${id}/sessions` : null, fetcher, { refreshInterval: 30_000 },
+    id ? `${V1}/devices/${id}/sessions` : null, fetcher, { refreshInterval: every(30_000) },
   );
   // Its folders, from the fleet's view of the node: what the machine itself
   // measured and sent with a heartbeat. Absent while it is not attached.
-  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: 30_000 });
+  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(30_000) });
   const now = Date.now() / 1000;
 
   if (error) {
