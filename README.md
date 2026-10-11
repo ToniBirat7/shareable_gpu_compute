@@ -64,16 +64,17 @@ SmolLM2-360M from random initialisation on 127M tokens of FineWeb-Edu, as two da
 
 **Built:**
 
-- **The worker**: a signed, static 4.7 MB Rust binary (`provision`, `doctor`, `identity`, `agent`, `run`, `upgrade`) supervising an embedded Python trainer.
-  Released as v0.8.0 with an Ed25519-signed checksum file that both the installer and `upgrade` verify.
-  The same release carries the Linux desktop app (`dscp-desktop_0.1.0_amd64.deb`), listed in that signed file.
+- **The worker**: a signed, static Rust binary (`coordinator`, `join`, `agent`, `service`, `doctor`, `provision`, `upgrade`) supervising an embedded Python trainer.
+  It also carries the orchestrator and the dashboard, so a pool starts from that one file.
+  Each release has an Ed25519-signed checksum file that both the installer and `upgrade` verify, and carries the Linux desktop app, listed in that signed file.
+  The latest is v0.11.1; a machine turned away for running another version replaces itself from its pool's.
 - **Both D21 workloads**: LoRA over a frozen base, and full-weight pre-training from random init with `adamw8bit`, block recompute (gradient checkpointing), a warmup-stable-decay schedule, loss-spike rollback, and resumable optimiser and RNG state.
 - **The orchestrator**: admission and G x P planning, DiLoCo outer sync streamed to disk so the coordinator never holds a whole model, corpus leases so a group's data does not depend on how many groups exist, and phi-accrual failure detection.
 - **Elastic membership**: a group can join a running job at an outer-sync boundary, a departing machine excuses its group instead of restarting the job, and an emptied pool hibernates the job rather than failing it.
 - **Checkpoints that outlive their topology**: a run checkpointed as three groups of one stage resumes as two groups of two stages.
 - **Device identity**: each machine holds its own Ed25519 key and proves it, with pairing codes for a student's browser.
 - **A dashboard**: the operator console, and a participant portal (`/join`, `/me`) with measured colour contrast.
-- **1,961 Python tests and 51 Rust tests**, run locally by `./scripts/ops/verify.sh`.
+- **Over 2,500 Python tests and 160 Rust tests**, with end-to-end harnesses for the coordinator, a takeover, a wiped machine and a firewalled network, all run locally by `./scripts/ops/verify.sh`.
 
 **Not done, and worth knowing before you rely on it:**
 
@@ -82,9 +83,10 @@ SmolLM2-360M from random initialisation on 127M tokens of FineWeb-Edu, as two da
   See [`docs/research/RESEARCH_REGISTER.md`](docs/research/RESEARCH_REGISTER.md).
 - **The outer step holds the orchestrator.** Averaging two groups at 362M takes 9.2 s (D29; it was 108 s in an interpreted loop), and the orchestrator answers nothing else meanwhile.
 - **The largest from-scratch run is 362M.** D21's 1-2B target has not been attempted.
-- **Authentication exists and is off by default.** Set an enrolment secret and an operator token, or bind the orchestrator to loopback.
+- **A pool started with `dscp coordinator` is never open**: it makes its own enrolment secret and operator token.
+  The orchestrator run from a checkout is still open by default; set an enrolment secret and an operator token, or bind it to loopback.
   Device identity has not yet been accepted on hardware.
-- **Linux x86_64 and Nvidia only.** No Windows or macOS build yet. The Tier 2 tray client (`desktop/`, D31) builds and runs on Linux; its Windows and macOS installers are configured and unbuilt (O13).
+- **Linux x86_64 and Nvidia only.** The worker builds for Windows and macOS from Linux (O13) and has been run on neither. The Tier 2 tray client (`desktop/`, D31) builds and runs on Linux; its Windows and macOS installers are configured and unbuilt.
 - **The planner over-estimates a full-weight stage's memory by about 60%**, so it sometimes plans a deeper pipeline than the pool needs.
 
 Honest timeline to the full goal (~100 devices, one-click install), solo and part-time:
@@ -109,7 +111,7 @@ See [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
 
 ## Design decisions
 
-Thirty-two decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
+Thirty-nine decisions are locked in [`docs/DECISIONS.md`](docs/DECISIONS.md), each recording the
 alternative rejected and why. The load-bearing ones:
 
 - **PyTorch** for training. llama.cpp cannot train - its backward pass is
@@ -135,7 +137,36 @@ To pick up where work stopped, read [`docs/RESUME.md`](docs/RESUME.md).
 
 ---
 
-## Running the orchestrator
+## Quickstart
+
+Needs a Linux machine with an Nvidia card for each machine that trains, and one machine to hold the pool.
+No Python, Docker, Node or checkout on any of them.
+Until the repository is public the one-line installer cannot reach its release; use the offline route under *Licence* below.
+
+On the machine that will hold the pool:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
+dscp-worker service install --coordinator   # keeps the pool running, with a nightly backup
+dscp-worker coordinator link                # prints a link that signs your browser in as the pool's owner
+dscp-worker coordinator invite              # prints a link for each machine that will join
+```
+
+On every machine that lends its card, after the same install:
+
+```bash
+dscp-worker join <the link>                 # no secret is typed or stored
+dscp-worker service install                 # or `dscp-worker agent` to try it by hand
+```
+
+A machine with no Python builds its own runtime the first time it needs one, from the pool, and shows on the web page as idle when it is ready.
+`dscp-worker doctor` says what is missing on a machine that does not.
+Submit a job from the web page.
+The steps in full, with the options and the Windows and macOS builds, are in [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
+
+---
+
+## Running the orchestrator from a checkout
 
 Everything runs in Docker. No local Python or Node needed.
 
