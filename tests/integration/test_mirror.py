@@ -96,6 +96,9 @@ def served(mirror_dir, monkeypatch):
     port = server.servers[0].sockets[0].getsockname()[1]
     base = f"http://127.0.0.1:{port}/mirror"
     monkeypatch.setenv("DSCP_MODEL_MIRROR", base)
+    # Upstream is somewhere nothing listens, so no test here waits on the real
+    # Hub's latency; the one that wants a named upstream sets its own.
+    monkeypatch.setenv("DSCP_MIRROR_UPSTREAM", "http://127.0.0.1:9/nowhere")
     yield base, mirror_dir
     server.should_exit = True
     thread.join(timeout=10)
