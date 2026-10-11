@@ -196,7 +196,46 @@ if up "$URL" && grep -q "release  : not held" "$WORK/coord.log" \
 else
   bad "a coordinator served a release that is not itself" "$(grep "release  :" "$WORK/coord.log")"
 fi
+
+# ── `dscp coordinator upgrade`: the verified release in, the coordinator told ─
+# A copy of the binary stands for the installed one, since `upgrade` replaces
+# the file it runs from, and the release is the signed one made above. No
+# systemd for it to reach: a user bus nobody has is how this test keeps from
+# restarting a unit that is somebody's.
+mkdir -p "$WORK/none" "$WORK/inst"
+( cd "$WORK/mirror" && exec python3 -m http.server "$((PORT + 5))" --bind 127.0.0.1 ) > "$WORK/mirror.log" 2>&1 &
+MIRROR=$!
+sleep 1
+cp "$BIN" "$WORK/inst/dscp-worker"
+out=$("${CLEAN[@]}" XDG_RUNTIME_DIR="$WORK/none" DSCP_HOME="$WORK/coord" DSCP_RELEASE_BASE="http://127.0.0.1:$((PORT + 5))" \
+      "$WORK/inst/dscp-worker" coordinator upgrade 2>&1)
+if cmp -s "$WORK/inst/dscp-worker" "$WORK/mirror/$ASSET" \
+    && printf '%s' "$out" | grep -q "with 0 jobs running" \
+    && printf '%s' "$out" | grep -q "was not started by a unit, so it still runs the old version"; then
+  ok "\`coordinator upgrade\` installs the signed release, says what was running, and says a coordinator started by hand is the person's to restart"
+else
+  bad "coordinator upgrade did not do what it says" "$out"
+fi
 stop
+cp "$BIN" "$WORK/inst/dscp-worker"
+out=$("${CLEAN[@]}" XDG_RUNTIME_DIR="$WORK/none" DSCP_HOME="$WORK/coord" DSCP_RELEASE_BASE="http://127.0.0.1:$((PORT + 5))" \
+      "$WORK/inst/dscp-worker" coordinator upgrade 2>&1)
+if printf '%s' "$out" | grep -q "No coordinator is running here"; then
+  ok "and with no coordinator running it says the next start runs the new version"
+else
+  bad "coordinator upgrade said nothing true about a coordinator that is not running" "$out"
+fi
+# A release nobody signed is refused and the installed binary is left alone.
+cp "$BIN" "$WORK/inst/dscp-worker"
+printf 'tampered' >> "$WORK/mirror/$ASSET"
+out=$("${CLEAN[@]}" XDG_RUNTIME_DIR="$WORK/none" DSCP_HOME="$WORK/coord" DSCP_RELEASE_BASE="http://127.0.0.1:$((PORT + 5))" \
+      "$WORK/inst/dscp-worker" coordinator upgrade 2>&1)
+if cmp -s "$WORK/inst/dscp-worker" "$BIN" && ! printf '%s' "$out" | grep -q "restarted"; then
+  ok "a release whose bytes the signed list does not name is refused, and nothing is restarted"
+else
+  bad "coordinator upgrade took a release the signature does not cover" "$out"
+fi
+kill -TERM "$MIRROR" 2>/dev/null; wait "$MIRROR" 2>/dev/null
 
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

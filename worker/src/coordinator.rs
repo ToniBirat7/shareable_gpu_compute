@@ -203,6 +203,41 @@ fn show_link(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `coordinator upgrade [version]`: this binary replaced by the newest signed
+/// release, and the coordinator running from it started again at once.
+///
+/// There is no draining, on the owner's word (2026-10-11). The pool's state is
+/// in its database; a machine whose coordinator went away says so, keeps trying
+/// and comes back by its own key when it answers (`test_coordinator.sh` restarts
+/// one under a registered machine); and a machine on the old version is turned
+/// away by the new one and replaces itself from its mirror (4.7). A restart is
+/// seconds, which is the gap a job's machines have to ride out.
+fn upgrade(home: &Path, version: Option<&str>) -> Result<(), String> {
+    let base = local_base(home);
+    let before = running_jobs(&base);
+    if let Some(n) = before {
+        println!("A coordinator answers on this machine with {n} job{} running.", if n == 1 { "" } else { "s" });
+    }
+    crate::release::upgrade(version)?;
+    match crate::service::restart_coordinator()? {
+        true => println!("\nThe coordinator's unit was restarted and runs the new version."),
+        false if before.is_some() => println!(
+            "\nThe coordinator here was not started by a unit, so it still runs the old version.\n\
+             Stop it and start it again: dscp coordinator, or dscp service install --coordinator to keep it running."
+        ),
+        false => println!("\nNo coordinator is running here; the next `dscp coordinator` runs the new version."),
+    }
+    Ok(())
+}
+
+/// How many jobs the coordinator on this machine says are running, or None
+/// when none answers.
+fn running_jobs(base: &str) -> Option<u64> {
+    let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?;
+    let v: serde_json::Value = client.get(format!("{base}/health")).send().ok()?.json().ok()?;
+    v["jobs"]["running"].as_u64()
+}
+
 /// `coordinator invite`: a link and a code that let a machine join.
 ///
 /// Asked of the running coordinator rather than computed here, so there is one
@@ -543,6 +578,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(what @ ("refuse" | "admit")) => return refuse(&home, what, &args[1..]),
         Some(what @ ("backup" | "snapshot")) => return housekeeping(&home, what),
         Some("takeover") => return crate::takeover::run(&home, &args[1..]),
+        Some("upgrade") => return upgrade(&home, args.get(1).map(String::as_str)),
         _ => {}
     }
     // The machine that made the pool, taking it back from a stand-in (D37):

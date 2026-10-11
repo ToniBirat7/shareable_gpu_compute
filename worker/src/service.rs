@@ -160,6 +160,21 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Restart the coordinator's unit when it is running under systemd, and say
+/// whether there was one. `Ok(false)` is a coordinator started some other way,
+/// or none, which is the person's to restart.
+pub fn restart_coordinator() -> Result<bool, String> {
+    let active = Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", COORDINATOR])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !active {
+        return Ok(false);
+    }
+    systemctl(&["restart", COORDINATOR])?;
+    Ok(true)
+}
+
 /// Ask for this user's units to outlive their session. Says what to do when it
 /// cannot.
 fn linger() {

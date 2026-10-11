@@ -268,6 +268,7 @@ dscp service install --coordinator    # keep it running: the coordinator, a nigh
 dscp coordinator invite               # a link and a code that let a machine join; --anchor, --hours N
 dscp coordinator key add <name>       # a key for one person to use the served models (/v1); --daily-tokens N; also key list, key revoke <id>
 dscp coordinator refuse <machine>     # put a machine out for good: its key and its name are refused; admit <machine> lets it back
+dscp coordinator upgrade [version]    # the newest signed release in, and the coordinator's unit restarted at once; machines on the old version follow it
 ```
 
 And on a machine that contributes to it:

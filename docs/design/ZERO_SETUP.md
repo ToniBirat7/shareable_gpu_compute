@@ -219,7 +219,9 @@ Machines on different versions fail as `FrameTooLarge`, far from the cause.
 - **The coordinator states the version the pool runs** in the registration reply.
 - **A worker on another version upgrades or downgrades itself to it** before taking work, through the existing signed `upgrade` path, fetching the release from the coordinator's mirror so a closed network needs no internet.
   **Built 2026-10-08** (`reference/API.md`, *A machine turned away aligns itself*): the coordinator serves the signed release it is, and an agent turned away replaces itself and starts again as the pool's version; the desktop app says so on *This machine* and in a system notification. Not run on two real machines on two versions.
-- **The coordinator's own upgrade is explicit** (a button for the pool's owner), drains running jobs to a boundary and hibernates them, restarts, and the workers follow.
+- **The coordinator's own upgrade is explicit** (`dscp coordinator upgrade`, built 2026-10-11), installs the signed release, restarts the coordinator's unit at once, and the workers follow.
+  The first design drained running jobs to a boundary and hibernated them; the owner chose a plain restart on 2026-10-11, since the pool's state is in its database and every machine retries and re-registers by its own key, so the gap is seconds.
+  A button on the page is not built.
 - **The desktop package updates the same way**, since it carries the worker; Tauri's updater checks the same signature chain.
 
 ### 4.8 Real time, everywhere, from one stream
