@@ -188,7 +188,6 @@ That does not mean a person has to know the word.
   The design said it would, so thirty laptops on campus Wi-Fi pull PyTorch once and twenty-nine times from the room; it is not built, and not planned.
   A coordinator that served wheels would run its code on every machine of the pool, and a CUDA PyTorch is gigabytes per architecture, which every standby would hold a copy of.
   What the coordinator does hand on is the standalone CPython (`GET /api/v1/runtime/<build>`), a single file checked against a digest compiled into the binary.
-  A pool with no route to PyPI uses `DSCP_DIST` and the wheel cache (`pip-cache/`) an administrator seeds.
 - **The wheel follows the card** (the existing table, cu126 or cu129 by compute capability), and a card with no supported wheel is a named problem (4.6), not a matmul failing minutes into a job.
 
 ### 4.5 Ports and firewalls: test, fix, or say exactly what to run
