@@ -40,7 +40,7 @@ None of it has run on two real machines, and a release that carries it changes w
 3. **0.2 and 0.3**, the moment the office network is there: they are worth more than anything below.
 4. **The rest of P**: the worker moving itself to the pool's version is built (2026-10-08); left is the coordinator's own upgrade, which drains running jobs first.
 5. **N8**, a Python of its own: built 2026-10-08, and the coordinator hands it on (an agent and a machine building the coordinator's environment ahead ask the pool before GitHub); left is the wheels, which waits for the owner (a coordinator serving wheels runs code on every machine).
-6. **What is left of T**: an owner's certificate for the page, `cargo fuzz` on the Rust parsers (the Python readers are fuzzed by coverage in `verify.sh` since 2026-10-08; the desktop app's reads are sealed and the page says whether it is, since 2026-10-08).
+6. **What is left of T**: `cargo fuzz` on the Rust parsers (the Python readers are fuzzed by coverage in `verify.sh` since 2026-10-08; the desktop app's reads are sealed and the page says whether it is, since 2026-10-08).
 7. **R**, then **S**. What is left of T is small and waits for none of them.
 What can be done from the office network and nowhere else is 0.2 and 0.3, and they are worth more than any of the above the day that network is there.
 The cut between machines was checked again on 2026-10-03 ([`research/TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md)): layers, never matrices, on a cable as well as on Wi-Fi; it added Q6, a note on Q3 and one row to what waits for hardware, and reversed nothing.

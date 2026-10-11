@@ -296,6 +296,26 @@ Its runtime is built on the same standalone Python as a worker's, so it needs no
 
 The rest of this section is the same orchestrator from a checkout, which is what development and the rehearsals use.
 
+## The page over HTTPS (ZERO_SETUP 4.15)
+
+A browser cannot check a pool's own key, so the page is plain HTTP unless the owner supplies a certificate for it, one a campus already vouches for.
+Put the certificate (PEM, with its chain) and its private key in the coordinator's folder, both or neither, and restart the coordinator:
+
+```
+cp pool.campus.example.pem  $DSCP_HOME/coordinator/page-cert.pem
+cp pool.campus.example.key  $DSCP_HOME/coordinator/page-key.pem && chmod 600 $DSCP_HOME/coordinator/page-key.pem
+dscp service install --coordinator          # or restart it however it runs
+dscp coordinator link                       # now prints https://pool.campus.example:47617/#operator=...
+```
+
+- **A third listener, two ports above the coordinator's** (47617 by default, inside the 47599-47620 range every firewall rule opens), beside the plain one on 47615 and the pool-keyed one on 47616.
+  The pool-keyed one is what workers and the desktop app pin; this changes nothing about it.
+  `--page-port N` after `coordinator` moves it, as `--page-cert` and `--page-key` name other files.
+- **The page's header says `encrypted`** when it is reached this way, and `dscp coordinator link` prints the HTTPS address first, one per name the certificate answers for (its alternative names, else its common name), because a browser accepts it at those names and not at an IP address.
+- **A certificate that cannot be used costs the page its HTTPS and the pool nothing.**
+  A file that is not a PEM, a key that is not the certificate's, a missing file or a port somebody holds is said in the coordinator's output (`page certificate: not used (...)`) and the plain page and the pool go on as before.
+  Renewing is replacing the two files and restarting; the coordinator does not watch them.
+
 ## The lab-server image (ZERO_SETUP 4.14)
 
 For an administrator who already runs the NVIDIA container toolkit, or a cluster with a scheduler, where an image is the unit that gets deployed.

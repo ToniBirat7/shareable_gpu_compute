@@ -752,7 +752,7 @@ None of it is a condition of the dry run or the pilot.
   - [x] The data plane sealed per connection (2026-10-05, on `master`, not released): X25519 in the greeting, ChaCha20-Poly1305 a frame, the cipher added to a runtime in place, peer sync files sealed in `peer.rs`, and each link's state on the job's page. A tap in `netns_pair.py` reads nothing. Not captured between two real machines.
   - [x] The desktop app's reads over the sealed port (2026-10-08).
   - [x] The page saying whether it is sealed (2026-10-08).
-  - [ ] An owner's certificate for the page.
+  - [x] An owner's certificate for the page (2026-10-11, on the owner's word): two files in the coordinator's folder, served over HTTPS two ports above the coordinator's.
   - [x] A coverage-guided fuzzer for the Python readers (2026-10-08, `scripts/ops/fuzz.py`, a stage of `verify.sh`).
   - [ ] `cargo fuzz` on the Rust parsers, and the dashboard off Next 14 (its remaining advisories need a new major).
 - [ ] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `RESUME.md`.

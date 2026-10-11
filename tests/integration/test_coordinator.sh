@@ -551,6 +551,17 @@ else
   bad "another version was not refused with the fix" "$old"
 fi
 
+# The owner's certificate for the page (4.15): two files in the coordinator's
+# folder, taken up at the next start, which is the restart just below.
+HAVE_PAGE=0
+if command -v openssl >/dev/null 2>&1 && mkdir -p "$WORK/home/coordinator" \
+    && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+         -subj "/CN=pool.test.example" -addext "subjectAltName=DNS:pool.test.example,IP:127.0.0.1" \
+         -keyout "$WORK/home/coordinator/page-key.pem" -out "$WORK/home/coordinator/page-cert.pem" 2>/dev/null; then
+  chmod 600 "$WORK/home/coordinator/page-key.pem"
+  HAVE_PAGE=1
+fi
+
 # A restart voids every token and forgets every worker. The invitation is not
 # on the machine and no secret ever was: its key has to be enough.
 #
@@ -576,6 +587,20 @@ if [ "$seen" = 1 ]; then
   ok "after the coordinator restarts it comes back by itself"
 else
   bad "the agent did not come back after a restart" "$(tail -15 "$WORK/agent.log")"
+fi
+if [ "$HAVE_PAGE" = 1 ]; then
+  PAGE=$((PORT + 2))
+  page=$(curl -fs -m 5 --cacert "$WORK/home/coordinator/page-cert.pem" "https://127.0.0.1:$PAGE/health" 2>&1)
+  owner_link=$(clean "$BIN" coordinator link 2>&1 | sed 's/#operator=.*/#operator=<hidden>/')
+  if [ -n "$page" ] && printf '%s' "$owner_link" | grep -qF "https://pool.test.example:$PAGE/#operator=<hidden>"; then
+    ok "a certificate the owner put in the coordinator's folder serves the page over HTTPS, and the owner's link names it"
+  else
+    bad "the owner's certificate is not serving the page" "$page
+$owner_link
+$(grep -i "page certificate" "$WORK/log" | tail -3)"
+  fi
+else
+  echo "  skipped: no openssl, so no owner certificate to try"
 fi
 gone=0
 for _ in $(seq 1 45); do [ -z "$(wrong)" ] && { gone=1; break; }; sleep 1; done

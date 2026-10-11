@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import json
 import os
 import shutil
 import socket
@@ -502,16 +503,78 @@ def sealed(app: FastAPI, pool: Pool, host: str, port: int) -> tuple[uvicorn.Serv
     return _Second(config), sock
 
 
+def page_names(cert_pem: bytes) -> list[str]:
+    """The DNS names a certificate answers for, which is where a browser has to
+    go for it to be accepted: the subject alternative names, else the common name."""
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+
+    cert = x509.load_pem_x509_certificate(cert_pem)
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        names = san.value.get_values_for_type(x509.DNSName)
+    except x509.ExtensionNotFound:
+        names = [str(a.value) for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
+    return [str(n) for n in names]
+
+
+def owned(app: FastAPI, host: str, port: int, cert: Path, key: Path,
+          home: Path | None) -> tuple[uvicorn.Server, socket.socket] | None:
+    """The same app over HTTPS on a certificate the pool's owner supplies, or why not.
+
+    This is the page's answer to a browser, which cannot check a pool's own key
+    (4.15): a certificate for a name a campus already vouches for. It is a third
+    listener beside the plain one and the pool-keyed one, which workers pin and
+    which this changes nothing about. A certificate that cannot be read, a key
+    that is not its key, or a port that cannot be had is said and is not a
+    reason for the pool to be down.
+
+    The names it answers for are written to `page.json` beside the coordinator's
+    other files, so `dscp coordinator link` can print an address a browser accepts.
+    """
+    record = (home / "coordinator" / "page.json") if home is not None else None
+    if record is not None:
+        record.unlink(missing_ok=True)
+    try:
+        cert_pem = cert.read_bytes()
+        names = page_names(cert_pem)
+        config = uvicorn.Config(
+            app, log_level="info", timeout_keep_alive=KEEPALIVE_S, lifespan="off",
+            ssl_certfile=str(cert), ssl_keyfile=str(key),
+        )
+        config.load()
+    except Exception as exc:  # a PEM that is not one, a key that does not match, a missing file
+        print(f"  page certificate: not used ({type(exc).__name__}: {exc})", flush=True)
+        return None
+    try:
+        sock = _listener(host, port)
+    except OSError as exc:
+        print(f"  page certificate: not used, port {port} cannot be had ({exc.strerror})", flush=True)
+        return None
+    if record is not None:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"port": port, "names": names}))
+    print(f"  page certificate: port {port}, for {', '.join(names) or 'no name'}", flush=True)
+    return _Second(config), sock
+
+
 async def _serve(first: uvicorn.Server, sock: socket.socket,
-                 second: tuple[uvicorn.Server, socket.socket] | None) -> None:
-    _serving[:] = [first, *([second[0]] if second else [])]
-    other = asyncio.create_task(second[0].serve(sockets=[second[1]])) if second else None
+                 others: list[tuple[uvicorn.Server, socket.socket]]) -> None:
+    _serving[:] = [first, *(o[0] for o in others)]
+    running = [asyncio.create_task(o[0].serve(sockets=[o[1]])) for o in others]
     try:
         await first.serve(sockets=[sock])
     finally:
-        if second and other:
-            second[0].should_exit = True
-            await other
+        for o in others:
+            o[0].should_exit = True
+        for task in running:
+            await task
+
+
+def _home() -> Path | None:
+    """`$DSCP_HOME`, which the binary sets for the coordinator it starts."""
+    home = os.environ.get("DSCP_HOME")
+    return Path(home) if home else None
 
 
 def main() -> int:
@@ -539,6 +602,11 @@ def main() -> int:
                    help="take the pool back from the machine coordinating it in this one's place")
     p.add_argument("--tls-port", type=int, default=0,
                    help="also answer here over TLS on the pool's own key; 0 for not")
+    p.add_argument("--page-cert", default=None,
+                   help="a certificate (PEM) the owner supplies, to serve the page over HTTPS with")
+    p.add_argument("--page-key", default=None, help="the private key (PEM) of --page-cert")
+    p.add_argument("--page-port", type=int, default=0,
+                   help="where the page is served over HTTPS (default: two above --port)")
     p.add_argument("--pool-name", default=os.environ.get("DSCP_POOL_NAME") or socket.gethostname(),
                    help="what a joining machine is shown (default: this machine's name)")
     args = p.parse_args()
@@ -570,11 +638,19 @@ def main() -> int:
     sock = _listener(args.host, args.port, wait_s=60.0 if args.reclaim else 0.0)
     if args.host in ("::", "0.0.0.0", "") and sock.family == socket.AF_INET6:
         print("  listening on every address, IPv4 and IPv6", flush=True)
+    others = []
     second = sealed(app, pool, args.host, args.tls_port) if args.tls_port else None
     if second:
         print(f"  sealed: port {args.tls_port}, TLS on this pool's key", flush=True)
+        others.append(second)
+    if args.page_cert or args.page_key:
+        if not (args.page_cert and args.page_key):
+            print("  page certificate: not used (it needs both --page-cert and --page-key)", flush=True)
+        elif page := owned(app, args.host, args.page_port or args.port + 2,
+                           Path(args.page_cert), Path(args.page_key), _home()):
+            others.append(page)
     first = uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_keep_alive=KEEPALIVE_S))
-    asyncio.run(_serve(first, sock, second))
+    asyncio.run(_serve(first, sock, others))
     if orch.handed_back.get("done"):
         hand_back_done(args.db, args.successor)
         print(f"  handed the pool back to the machine that made it, at term {orch.handed_back['term']}",

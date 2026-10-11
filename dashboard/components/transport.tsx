@@ -31,7 +31,7 @@ const SAID: Record<Kind, { tone: "good" | "neutral" | "warn"; label: string; why
     why:
       "This page is served over plain HTTP: anything typed into it, the owner's token included, " +
       "crosses the network readable. A browser cannot check the pool's own key, so use the page " +
-      "from the coordinator's machine, or put a campus certificate in front of it (SECURITY.md). " +
+      "from the coordinator's machine, or give the coordinator one (DEPLOYMENT.md, the page certificate). " +
       "Machines and the desktop app talk to the pool encrypted either way.",
   },
 };

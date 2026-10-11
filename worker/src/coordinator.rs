@@ -184,6 +184,13 @@ fn show_link(home: &Path) -> Result<(), String> {
     let port = recorded_port(home);
     println!("Open one of these in the browser of whoever runs this pool.");
     println!("It lets that browser submit and cancel jobs; treat it like a password.\n");
+    // Over HTTPS first when there is a certificate: it is the one a browser
+    // accepts and the only one that keeps the token off the network.
+    if let Some((https, names)) = page_https(home) {
+        for name in &names {
+            println!("  https://{name}:{https}/#operator={}   (encrypted, on the certificate you supplied)", s.operator);
+        }
+    }
     // A coordinator started on one address answers on that one alone.
     if let Some(only) = recorded_host(home) {
         println!("  http://{}:{port}/#operator={}   (the one address it answers on)", bracketed(&only), s.operator);
@@ -300,6 +307,18 @@ fn housekeeping(home: &Path, what: &str) -> Result<(), String> {
     }
 }
 
+/// The owner's certificate for the page and its key, in the coordinator's folder.
+const PAGE_CERT: &str = "page-cert.pem";
+const PAGE_KEY: &str = "page-key.pem";
+
+/// Where the page is also served over HTTPS and for which names, when the
+/// coordinator is using a certificate the owner supplied (it writes this itself).
+fn page_https(home: &Path) -> Option<(u16, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir(home).join("page.json")).ok()?).ok()?;
+    let names = v["names"].as_array()?.iter().filter_map(|n| n.as_str().map(String::from)).collect();
+    Some((u16::try_from(v["port"].as_u64()?).ok()?, names))
+}
+
 /// An address as it is written in a URL: IPv6 in brackets.
 fn bracketed(addr: &str) -> String {
     if addr.contains(':') { format!("[{addr}]") } else { addr.to_string() }
@@ -329,6 +348,13 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
         }
     } else {
         cmd.arg("--pool-key").arg(dir(home).join("pool.key"));
+    }
+    // A certificate the owner supplies for the page (4.15): two files put in
+    // the coordinator's folder, and the page is then also served over HTTPS on a
+    // port of its own. Both or neither; the coordinator says when it cannot use them.
+    let (page_cert, page_key) = (dir(home).join(PAGE_CERT), dir(home).join(PAGE_KEY));
+    if page_cert.is_file() && page_key.is_file() {
+        cmd.arg("--page-cert").arg(&page_cert).arg("--page-key").arg(&page_key);
     }
     cmd
         // The same API over TLS on the pool's own key, one port up (4.15).
@@ -673,6 +699,28 @@ mod tests {
         assert_eq!(port_of(&args(&[])), PORT.to_string());
         assert_eq!(port_of(&args(&["--port", "8010"])), "8010");
         assert_eq!(port_of(&args(&["--port=9000", "--host", "::"])), "9000");
+    }
+
+    #[test]
+    fn the_page_certificate_is_offered_only_when_both_files_are_there_and_it_says_where() {
+        let home = scratch("page");
+        std::fs::create_dir_all(dir(&home)).unwrap();
+        let s = secrets(&home).unwrap();
+        let src = std::env::temp_dir();
+        let args = |c: &Command| c.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>();
+        assert!(!args(&command(&home, &src, Path::new("py"), &s, &[])).contains(&"--page-cert".into()));
+        std::fs::write(dir(&home).join(PAGE_CERT), "x").unwrap();
+        assert!(!args(&command(&home, &src, Path::new("py"), &s, &[])).contains(&"--page-cert".into()), "a cert alone");
+        std::fs::write(dir(&home).join(PAGE_KEY), "x").unwrap();
+        let given = args(&command(&home, &src, Path::new("py"), &s, &[]));
+        assert!(given.contains(&"--page-cert".into()) && given.contains(&"--page-key".into()));
+        // What the coordinator wrote is what the link reads, and nothing when it wrote none.
+        assert_eq!(page_https(&home), None);
+        std::fs::write(dir(&home).join("page.json"), r#"{"port": 47617, "names": ["pool.campus.example"]}"#).unwrap();
+        assert_eq!(page_https(&home), Some((47617, vec!["pool.campus.example".to_string()])));
+        std::fs::write(dir(&home).join("page.json"), "{").unwrap();
+        assert_eq!(page_https(&home), None);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

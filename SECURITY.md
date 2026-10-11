@@ -81,7 +81,8 @@ The sections below say what is checked and what is taken on trust.
 - **The web page is not sealed.**
   A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.
   The page says so in its header (`not encrypted`) when it was reached across a network.
-  Use the page from the coordinator's own machine, or put a campus certificate in front of it, when the network is not one you trust.
+  Use the page from the coordinator's own machine, or give the coordinator a certificate for it (`reference/DEPLOYMENT.md`, *The page over HTTPS*), when the network is not one you trust.
+  With one, the page is also served over HTTPS on the port two above the coordinator's, the header says `encrypted`, and `dscp coordinator link` prints the address a browser accepts.
   A join code typed with `--at` is exchanged for its link in the clear as well; a link is not.
 - **Every machine of a pool holds a copy of the pool's state.**
   That is what lets one of them stand in for a coordinator that is gone, and it means a machine you let in can read what the coordinator's database holds: the machines and their public keys, every job and its settings, what a generating job produced, the ledger, and the digests of people's keys (not the keys).
