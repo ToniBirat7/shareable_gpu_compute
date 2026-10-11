@@ -184,7 +184,11 @@ That does not mean a person has to know the word.
   **Built 2026-10-08, without the bar**: an agent with no runtime installs one before it joins, says `runtime-building` while it does and `runtime-failed` with the reason if it cannot; run in a container with no Python, from nothing to waiting for its pool. The app shows the sentence, not a percentage.
 - **`datasets` and everything a corpus build imports are in the runtime**, checked by the same self-check that imports `transformers` today.
   **Built 2026-10-08**: `datasets` 5.1.0 in every new runtime, and added in place by the agent to one built before (beside the cipher, on the same thread); a Hub dataset streamed from a fresh runtime in a container. Not in the self-check, so an older runtime is not rebuilt whole for it.
-- **The coordinator mirrors wheels as it mirrors weights**, so thirty laptops on campus Wi-Fi pull PyTorch once from the Hub and twenty-nine times from the room.
+- **The coordinator does not mirror wheels (decided 2026-10-11, the owner's word).**
+  The design said it would, so thirty laptops on campus Wi-Fi pull PyTorch once and twenty-nine times from the room; it is not built, and not planned.
+  A coordinator that served wheels would run its code on every machine of the pool, and a CUDA PyTorch is gigabytes per architecture, which every standby would hold a copy of.
+  What the coordinator does hand on is the standalone CPython (`GET /api/v1/runtime/<build>`), a single file checked against a digest compiled into the binary.
+  A pool with no route to PyPI uses `DSCP_DIST` and the wheel cache (`pip-cache/`) an administrator seeds.
 - **The wheel follows the card** (the existing table, cu126 or cu129 by compute capability), and a card with no supported wheel is a named problem (4.6), not a matmul failing minutes into a job.
 
 ### 4.5 Ports and firewalls: test, fix, or say exactly what to run
