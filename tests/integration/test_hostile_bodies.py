@@ -61,6 +61,13 @@ def _bodies(good: Any):
             yield {k: v for k, v in good.items() if k != name}
 
 
+async def _pool(client):
+    """The registered machine's token, so a device route has someone to ask as."""
+    return (await client.post(f"{V1}/workers/register", json={
+        "node_id": "lab0", "tier": 1, "vram_free_gb": 8.0,
+    }, headers={"authorization": f"Bearer {SECRET}"})).json()["token"]
+
+
 async def test_a_hostile_body_never_crashes_a_route():
     from daemon.coordinator import create_app
 
@@ -96,4 +103,62 @@ async def test_a_hostile_body_never_crashes_a_route():
         # meaningful, so "ab" is rarely a real id) or by a credential. Some get
         # to a handler, and this would notice if none did.
         assert reached > 50, f"only {reached} of {asked} reached a handler"
+    assert not crashed, "\n".join(sorted(set(crashed))[:40])
+
+
+ODD_PATHS = ["../../etc/passwd", "%2e%2e%2f", "a" * 3000, "%00", "-1", "2147483648"]
+ODD_QUERIES = ["", "-1", "9" * 40, "NaN", "../x", "a" * 3000, "%00"]
+RAW = [b"", b"\x00" * 64, b"{" * 5000, bytes(range(256)) * 8]
+
+
+async def test_a_hostile_path_query_or_raw_body_never_crashes_a_route():
+    """The other three places a stranger's text arrives: what stands where an
+    id goes, every query parameter, and a body that is bytes and not JSON."""
+    from daemon.coordinator import create_app
+
+    app = create_app()
+    spec = app.openapi()
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    crashed: list[str] = []
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        credentials = [OPERATOR, await _pool(client), SECRET]
+        asked = 0
+        for path, methods in sorted(spec["paths"].items()):
+            if path == f"{V1}/events":  # a stream that never ends
+                continue
+            for method, op in methods.items():
+                if (method.upper(), path) in SKIP:
+                    continue
+                queries = [p["name"] for p in op.get("parameters", []) if p["in"] == "query"]
+                raw = "application/json" not in op.get("requestBody", {}).get("content", {}) \
+                    and bool(op.get("requestBody"))
+                for odd in ODD_PATHS:
+                    url = re.sub(r"\{(\w+)\}", lambda _: odd, path) if "{" in path else None
+                    if url is None:
+                        break
+                    for token in credentials:
+                        r = await client.request(method, url, headers={"authorization": f"Bearer {token}"})
+                        asked += 1
+                        if r.status_code >= 500:
+                            crashed.append(f"{method.upper()} {path} as {odd[:20]!r} -> {r.status_code}")
+                base = re.sub(r"\{(\w+)\}", "1", path)
+                for q in ODD_QUERIES if queries else ():
+                    for token in credentials:
+                        r = await client.request(
+                            method, base, params={name: q for name in queries},
+                            headers={"authorization": f"Bearer {token}"},
+                        )
+                        asked += 1
+                        if r.status_code >= 500:
+                            crashed.append(f"{method.upper()} {path} ?{q[:20]!r} -> {r.status_code}")
+                for blob in RAW if raw else ():
+                    for token in credentials:
+                        r = await client.request(
+                            method, base, content=blob,
+                            headers={"authorization": f"Bearer {token}"},
+                        )
+                        asked += 1
+                        if r.status_code >= 500:
+                            crashed.append(f"{method.upper()} {path} raw {len(blob)} bytes -> {r.status_code}")
+        assert asked > 500
     assert not crashed, "\n".join(sorted(set(crashed))[:40])

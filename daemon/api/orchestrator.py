@@ -2625,8 +2625,12 @@ def download_dataset(dataset_id: str, request: Request) -> Response:
     auth.verify_worker(request)
     """The corpus itself, for a worker that was assigned a job naming it."""
     directory = _dataset_dir()
-    path = (directory / dataset_id).resolve()
-    if not path.is_relative_to(directory.resolve()) or not path.exists():
+    try:
+        path = (directory / dataset_id).resolve()
+        found = path.is_relative_to(directory.resolve()) and path.exists()
+    except (ValueError, OSError):  # a NUL, or a name too long to be a file
+        found = False
+    if not found:
         raise HTTPException(status_code=404, detail=f"no dataset {dataset_id}")
     # From the file, with its digest, so a worker streams it to disk, continues
     # a transfer that was cut, and checks the whole before a trainer reads it.
@@ -4106,7 +4110,7 @@ def admit_device(device_id: str, request: Request) -> dict[str, Any]:
 
 
 @router.get("/devices/{device_id}/sessions")
-def device_sessions(device_id: str, limit: int = 200) -> dict[str, Any]:
+def device_sessions(device_id: str, limit: int = Query(200, ge=1, le=100_000)) -> dict[str, Any]:
     """Every time this machine was attached, and what it worked on.
 
     The unit the requirement actually names: "I was here from 10 to 3" is a
