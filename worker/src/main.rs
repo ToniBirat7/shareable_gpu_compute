@@ -65,10 +65,14 @@ use std::time::{Duration, Instant};
 /// laptops. It used to be one developer's external drive, which is a fine
 /// default for exactly one machine and wrong for every other one.
 fn default_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".dscp")
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    // The cards after the first (O15) each keep a home of their own, since a
+    // home holds one machine's key, one pool.json and one status: two workers
+    // sharing it would be one worker twice.
+    match client::card_index() {
+        0 => home.join(".dscp"),
+        k => home.join(format!(".dscp-gpu{k}")),
+    }
 }
 const IPC_PORT: u16 = 47610;
 
@@ -82,6 +86,35 @@ const IPC_PORT: u16 = 47610;
 const DATA_PORT: u16 = 47600;
 /// One below the data plane, so a stage's `base + j` never collides with it.
 const PROBE_PORT: u16 = DATA_PORT - 1;
+
+/// How far a card's block of ports is from the first card's (O15, step two).
+///
+/// Every port this worker owns is in one block, 47599 to 47620: the probe, the
+/// data plane, the supervisor's own socket and the peer sync. Two workers on
+/// one machine, one per card, cannot share a block, so the card after the
+/// first moves its whole block up by this much and keeps its shape. Thirty is
+/// more than the block is wide (22), so no two cards' blocks meet, and the
+/// firewall rule a worker names is its own block's.
+const CARD_STRIDE: u16 = 30;
+
+fn port_shift() -> u16 {
+    client::card_index().saturating_mul(CARD_STRIDE)
+}
+
+/// Where this worker's peers reach it (card 0: 47600).
+fn data_port() -> u16 {
+    DATA_PORT + port_shift()
+}
+
+/// Where this worker answers link probes.
+fn probe_port() -> u16 {
+    PROBE_PORT + port_shift()
+}
+
+/// The loopback socket between this supervisor and its trainer.
+fn ipc_port() -> u16 {
+    IPC_PORT + port_shift()
+}
 /// How often an idle worker asks whether any link is due a measurement. The
 /// orchestrator decides which; this only bounds how often it is asked.
 const PROBE_EVERY: Duration = Duration::from_secs(60);
@@ -767,7 +800,7 @@ const REACH_EVERY: Duration = Duration::from_secs(600);
 /// The command that opens DSCP's ports in the firewall this machine runs, as
 /// far as that can be told without root.
 fn firewall_command() -> String {
-    let (lo, hi) = (PROBE_PORT, PROBE_PORT + 21);
+    let (lo, hi) = (probe_port(), probe_port() + 21);
     let ufw_on = std::fs::read_to_string("/etc/ufw/ufw.conf")
         .is_ok_and(|s| s.lines().any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes")));
     if ufw_on {
@@ -841,18 +874,18 @@ fn reach_from(base: &str) -> Vec<(Option<IpAddr>, String)> {
 /// address in turn, since the pool dials back only where it was asked from.
 fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
     thread::spawn(move || loop {
-        let held = probe::bind(DATA_PORT).ok();
+        let held = probe::bind(data_port()).ok();
         let mut ports = Vec::new();
         if probing {
-            ports.push(PROBE_PORT);
+            ports.push(probe_port());
         }
         if held.is_some() {
-            ports.push(DATA_PORT);
+            ports.push(data_port());
         }
         let mut seen = Vec::new();
         let mut failed = None;
         if !ports.is_empty() {
-            if let Ok(c) = client::Client::new(&base, &node_id, tier, DATA_PORT) {
+            if let Ok(c) = client::Client::new(&base, &node_id, tier, data_port()) {
                 let mut from = reach_from(&base);
                 // An address with no route to the pool is not one the pool
                 // could have dialled. If none has one, ask as before.
@@ -1590,7 +1623,7 @@ impl Trainer {
         let child = Command::new(python_path())
             .arg("-u")
             .arg(script)
-            .arg(IPC_PORT.to_string())
+            .arg(ipc_port().to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -1625,8 +1658,8 @@ fn run() -> Result<(), String> {
     }
 
     // Listen before spawning, so the child never races a missing socket.
-    let listener = TcpListener::bind(("127.0.0.1", IPC_PORT))
-        .map_err(|e| format!("could not bind IPC port {IPC_PORT}: {e}"))?;
+    let listener = TcpListener::bind(("127.0.0.1", ipc_port()))
+        .map_err(|e| format!("could not bind IPC port {}: {e}", ipc_port()))?;
     listener
         .set_nonblocking(false)
         .map_err(|e| e.to_string())?;
@@ -1876,14 +1909,7 @@ fn agent() -> Result<(), String> {
     let node_id = std::env::var("DSCP_NODE_ID")
         .ok()
         .or_else(|| joined.as_ref().map(|j| j.node_id.clone()))
-        .unwrap_or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|h| !h.is_empty())
-                .unwrap_or_else(|| "unnamed-worker".to_string())
-        });
+        .unwrap_or_else(pool::hostname);
     // Tier is declared, not detected. Whether a machine is departmental
     // infrastructure or somebody's laptop is an administrative fact (D16), and
     // guessing it from hardware would put a student's laptop in the anchor set.
@@ -1932,7 +1958,7 @@ fn agent() -> Result<(), String> {
     if named && !wait_for(&base) {
         return Ok(());
     }
-    let mut c = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+    let mut c = client::Client::new(&base, &node_id, tier, data_port())?;
 
     // D24. The key first, then registration, because the registration carries
     // the `device_id` and a session that opens without one belongs to a label
@@ -2012,13 +2038,13 @@ fn agent() -> Result<(), String> {
     });
     // Always on while the worker is: a peer probes whenever *it* is idle, which
     // is not a moment this machine chooses.
-    let listening = match probe::serve(PROBE_PORT, node_id.clone()) {
+    let listening = match probe::serve(probe_port(), node_id.clone()) {
         Ok(()) => {
-            println!("  link probes      : answered on {PROBE_PORT}");
+            println!("  link probes      : answered on {}", probe_port());
             true
         }
         Err(e) => {
-            warn!("  link probes      : cannot listen on {PROBE_PORT} ({e}); peers will not measure us");
+            warn!("  link probes      : cannot listen on {} ({e}); peers will not measure us", probe_port());
             false
         }
     };
@@ -2026,7 +2052,7 @@ fn agent() -> Result<(), String> {
     let probing = Arc::new(AtomicBool::new(false));
     let mut last_probe: Option<Instant> = None;
 
-    let poller = client::Client::new(&base, &node_id, tier, DATA_PORT)?.with_device(&device_id);
+    let poller = client::Client::new(&base, &node_id, tier, data_port())?.with_device(&device_id);
     // D18's guards (#35). Started before the first assignment poll, so a
     // machine that is already on battery or already running a game never takes
     // a job it would have to abandon four seconds later.
@@ -2047,7 +2073,7 @@ fn agent() -> Result<(), String> {
             "  guards           : {}",
             if on.is_empty() { "none enabled".to_string() } else { on.join(", ") },
         );
-        let announcer = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+        let announcer = client::Client::new(&base, &node_id, tier, data_port())?;
         let _watch = Arc::clone(&guards).watch(
             // On the edge, not on the next 30 s beat. A yield is only worth
             // more than a silent departure if it arrives before the departure.
@@ -2075,7 +2101,7 @@ fn agent() -> Result<(), String> {
     } else {
         println!("  guards           : off (DSCP_GUARD=0)");
     }
-    let requests = client::Client::new(&base, &node_id, tier, DATA_PORT)?;
+    let requests = client::Client::new(&base, &node_id, tier, data_port())?;
     thread::spawn(move || answer_requests(&requests, &device_id));
 
     loop {
@@ -2311,7 +2337,7 @@ fn show_status() -> Result<(), String> {
 /// Silent unless something was measured: a pool with nothing due asks every
 /// minute, and a log line per empty answer would bury the ones that matter.
 fn probe_round(base: &str, node_id: &str, tier: u8) {
-    let Ok(c) = client::Client::new(base, node_id, tier, DATA_PORT) else { return };
+    let Ok(c) = client::Client::new(base, node_id, tier, data_port()) else { return };
     let targets = match c.probe_targets() {
         Ok(t) => t,
         Err(e) => {
@@ -2410,7 +2436,7 @@ fn answer_challenge(
         ));
     }
 
-    let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
+    let c = client::Client::new(base, node_id, tier, data_port())?;
     // The weights that produced the claim. Named by the challenge rather than
     // taken from whatever is current, because the adapter moves every step.
     let adapter = home()
@@ -2708,7 +2734,7 @@ fn launch_trainer(
         // it never sends. Where the run is belongs to the job, not to the file.
         cmd.arg("--start-step").arg(a.resume_step.to_string());
         let resume = home().join("adapters").join(format!("{}-resume.safetensors", a.job_id));
-        let c = client::Client::new(base, node_id, tier, DATA_PORT)?;
+        let c = client::Client::new(base, node_id, tier, data_port())?;
         match c.fetch_adapter(&a.job_id, &resume, "adapter", Some(a.resume_step)) {
             Ok(bytes) => {
                 println!("  resuming from step {} ({bytes} bytes)", a.resume_step);
@@ -2925,7 +2951,7 @@ fn launch_trainer(
 fn carry_request(
     base: &str, node_id: &str, tier: u8, job_id: &str, inbox: &Path, gone: &AtomicBool,
 ) {
-    let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
+    let c = match client::Client::new(base, node_id, tier, data_port()) {
         Ok(c) => c,
         Err(e) => return error!("  serve: {e}"),
     };
@@ -2966,7 +2992,7 @@ fn carry_adapter(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_js
     if !plain || into.as_os_str().is_empty() {
         return error!("  adapter: the trainer named nothing fetchable");
     }
-    let got = client::Client::new(base, node_id, tier, DATA_PORT)
+    let got = client::Client::new(base, node_id, tier, data_port())
         .and_then(|c| c.fetch_served_adapter(job_id, name, &into));
     match got {
         Ok(n) => println!("  adapter {name}: {n} bytes from the pool"),
@@ -3016,7 +3042,7 @@ fn carry_corpus(
                 .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains("..")),
             v["dataset_dir"].as_str(),
         ) {
-            match client::Client::new(base, node_id, tier, DATA_PORT)
+            match client::Client::new(base, node_id, tier, data_port())
                 .and_then(|c| c.fetch_dataset(id, &PathBuf::from(dir).join(id)))
             {
                 Ok(n) => println!("  dataset {id}: {n} bytes"),
@@ -3027,7 +3053,7 @@ fn carry_corpus(
             error!("  corpus {name}: cannot tell the trainer to build: {e}");
         }
     };
-    let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
+    let c = match client::Client::new(base, node_id, tier, data_port()) {
         Ok(c) => c,
         Err(e) => return build(&format!("{e}; building it here")),
     };
@@ -3111,7 +3137,7 @@ fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
     let moved = client::moves();
     let (mut why, mut failing) = (String::new(), false);
     while !shutting_down() {
-        let got = client::Client::new(base, node_id, tier, DATA_PORT)
+        let got = client::Client::new(base, node_id, tier, data_port())
             .and_then(|c| c.fetch_span(name, &span_query(v), &into));
         match got {
             Ok(Some(_)) => {
@@ -3149,7 +3175,7 @@ fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
 fn share_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
     let name = v["corpus"].as_str().unwrap_or_default();
     let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
-    match client::Client::new(base, node_id, tier, DATA_PORT)
+    match client::Client::new(base, node_id, tier, data_port())
         .and_then(|c| c.share_corpus(name, &path))
     {
         Ok(Some(n)) => println!("  corpus {name}: shared with the pool ({n} bytes)"),
@@ -3163,7 +3189,7 @@ fn share_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
 
 /// Tell the pool this machine will not be handing over the corpus it claimed.
 fn release_corpus(base: &str, node_id: &str, tier: u8, name: &str) {
-    match client::Client::new(base, node_id, tier, DATA_PORT).and_then(|c| c.release_corpus(name)) {
+    match client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.release_corpus(name)) {
         Ok(true) => println!("  corpus {name}: gave up the claim to build it"),
         Ok(false) => {}
         Err(e) => warn!("  corpus {name}: {e}"),
@@ -3190,7 +3216,7 @@ fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json:
         return;
     }
 
-    let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
+    let c = match client::Client::new(base, node_id, tier, data_port()) {
         Ok(c) => c,
         Err(e) => {
             error!("  sync {outer_step} not sent: {e}");
@@ -3557,7 +3583,7 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
         step,
         kind,
     };
-    let sent = match client::Client::new(base, node_id, tier, DATA_PORT)
+    let sent = match client::Client::new(base, node_id, tier, data_port())
         .and_then(|c| c.upload_adapter(job_id, &path, &shard("adapter")))
     {
         Ok(what) => {
@@ -3580,7 +3606,7 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
             "{}.optim.safetensors",
             path.file_stem().and_then(|s| s.to_str()).unwrap_or("adapter")
         ));
-        match client::Client::new(base, node_id, tier, DATA_PORT)
+        match client::Client::new(base, node_id, tier, data_port())
             .and_then(|c| c.upload_adapter(job_id, &optim, &shard("optimizer")))
         {
             Ok(_) => println!("  optimiser state uploaded at step {step}"),
@@ -3690,7 +3716,7 @@ fn spawn_reporter(
     trainer: Running,
 ) -> Option<thread::JoinHandle<()>> {
     let Running { pid, gone, inbox } = trainer;
-    let c = match client::Client::new(base, node_id, tier, DATA_PORT) {
+    let c = match client::Client::new(base, node_id, tier, data_port()) {
         Ok(c) => c,
         Err(e) => {
             warn!("  not reporting progress: {e}");
@@ -4273,5 +4299,27 @@ mod tests {
     fn listening_twice_is_harmless() {
         super::watch_for_shutdown();
         super::watch_for_shutdown();
+    }
+
+    /// O15, step two: every port a worker owns is in its card's block, and no
+    /// two cards' blocks share a port.
+    #[test]
+    fn each_cards_block_of_ports_is_its_own() {
+        let block = |k: u16| {
+            let shift = k * CARD_STRIDE;
+            [PROBE_PORT, DATA_PORT, IPC_PORT, 47620].map(|p| p + shift)
+        };
+        // Whole span, the data plane's ten boundaries included.
+        let span = |k: u16| (PROBE_PORT + k * CARD_STRIDE)..=(47620 + k * CARD_STRIDE);
+        for k in 0..16u16 {
+            assert!(block(k).iter().all(|p| span(k).contains(p)));
+            assert!(*span(k).end() < 65535);
+            for j in 0..k {
+                assert!(span(j).end() < span(k).start(), "cards {j} and {k} overlap");
+            }
+        }
+        // With no card chosen nothing moves: the first card keeps its ports.
+        assert_eq!((data_port(), probe_port(), ipc_port()), (47600, 47599, 47610));
+        assert_eq!(CARD_STRIDE as usize, 47620 - 47599 + 1 + 8, "the guard band is eight ports");
     }
 }

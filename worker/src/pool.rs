@@ -488,13 +488,20 @@ fn stand_in(home: &Path, joined: &Joined, tried: &mut Vec<String>) -> Option<Str
     None
 }
 
-fn hostname() -> String {
-    std::process::Command::new("hostname")
+/// What a machine calls itself, and which card, when it runs a worker for each
+/// of several (O15): the cards after the first are `<host>-gpu<k>`, so the
+/// workers on one machine are told apart in the pool's list.
+pub(crate) fn hostname() -> String {
+    let host = std::process::Command::new("hostname")
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "unnamed-worker".to_string())
+        .unwrap_or_else(|| "unnamed-worker".to_string());
+    match crate::client::card_index() {
+        0 => host,
+        k => format!("{host}-gpu{k}"),
+    }
 }
 
 /// Turn a code read off a screen into the link it stands for.

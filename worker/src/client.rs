@@ -508,6 +508,29 @@ pub fn card() -> Option<String> {
     std::env::var("DSCP_GPU").ok().map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
 }
 
+/// Which card this is by `nvidia-smi`'s index: 0 when none was chosen, or when
+/// the one that was cannot be found (which `card_missing` says, at start).
+/// The first card keeps every port, folder and name it always had; each card
+/// after it moves to a block of its own (O15, step two).
+pub fn card_index() -> u16 {
+    static INDEX: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *INDEX.get_or_init(|| index_of(card().as_deref(), |c| {
+        smi_on(Some(c.to_string()))
+            .args(["--query-gpu=index", "--format=csv,noheader"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }))
+}
+
+/// A card's index from what a person wrote: the index itself, or what
+/// `nvidia-smi` says it is for a UUID or a bus id.
+fn index_of(card: Option<&str>, ask: impl FnOnce(&str) -> Option<String>) -> u16 {
+    let Some(card) = card else { return 0 };
+    card.parse().ok().or_else(|| ask(card).and_then(|i| i.lines().next()?.trim().parse().ok())).unwrap_or(0)
+}
+
 /// `nvidia-smi`, asking about this worker's card only when one was chosen.
 pub fn smi() -> Command {
     smi_on(card())
@@ -3115,5 +3138,16 @@ mod corpus_tests {
             .map(|f| f.trim().parse::<u64>().expect("a product of integers"))
             .product();
         assert_eq!(MAX_SHARED_CORPUS, theirs);
+    }
+
+    #[test]
+    fn a_card_is_its_index_whether_it_was_named_by_index_or_by_uuid() {
+        assert_eq!(index_of(None, |_| panic!("asked with no card")), 0);
+        assert_eq!(index_of(Some("3"), |_| panic!("asked for an index")), 3);
+        assert_eq!(index_of(Some("GPU-1a2b"), |c| { assert_eq!(c, "GPU-1a2b"); Some("2\n".into()) }), 2);
+        // A card nvidia-smi does not know is the first, and `card_missing`
+        // is what tells the person at start.
+        assert_eq!(index_of(Some("GPU-nope"), |_| None), 0);
+        assert_eq!(index_of(Some("GPU-nope"), |_| Some("not a number".into())), 0);
     }
 }

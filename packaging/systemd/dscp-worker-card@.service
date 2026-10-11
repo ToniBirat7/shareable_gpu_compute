@@ -1,0 +1,41 @@
+# One worker per card on a Tier 1 machine with several (O15). A *system* unit
+# like `dscp-worker@.service`, templated on the card's index as `nvidia-smi`
+# numbers it, and run as the account `dscp`.
+#
+#   sudo cp packaging/systemd/dscp-worker-card@.service /etc/systemd/system/
+#   sudo -u dscp env DSCP_GPU=1 DSCP_HOME=/home/dscp/.dscp-gpu1 dscp join <link>
+#   sudo systemctl enable --now dscp-worker-card@1
+#
+# Each card has its own home, because a home holds one machine's key and one
+# pool.json: two workers on one home would be one worker twice. Each card also
+# has its own block of ports, 30 higher per card, so card 1 uses 47629 to 47650
+# and its firewall rule is that range (`dscp-worker doctor` prints it).
+# Card 0 may run as `dscp-worker@dscp.service` as before; this template is for
+# the others, and works for card 0 too (home `.dscp-gpu0`).
+
+[Unit]
+Description=DSCP worker (Tier 1, card %i)
+Documentation=https://github.com/ToniBirat7/shareable_gpu_compute
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=dscp
+Group=dscp
+Environment=DSCP_TIER=1
+Environment=DSCP_GPU=%i
+Environment=DSCP_HOME=/home/dscp/.dscp-gpu%i
+ExecStart=/home/dscp/.local/bin/dscp-worker agent
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/dscp/.dscp-gpu%i
+
+[Install]
+WantedBy=multi-user.target

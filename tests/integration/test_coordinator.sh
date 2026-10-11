@@ -452,6 +452,49 @@ else
   bad "the joined agent never registered" "$(tail -15 "$WORK/agent.log")"
 fi
 
+# A machine with two cards runs a worker for each (O15): the second card's
+# block of ports is 30 higher, so it neither meets the first's nor needs another
+# firewall rule than its own. A stand-in `nvidia-smi` that knows card 1 only.
+mkdir -p "$WORK/smi"
+cat > "$WORK/smi/nvidia-smi" <<'SMI'
+#!/bin/sh
+case "$*" in
+  *--query-gpu=index*) echo 1 ;;
+  *--query-gpu=name*) echo "Stand-in Card, 8000, 8000, 8.6, GPU-standin-card-1" ;;
+esac
+exit 0
+SMI
+chmod +x "$WORK/smi/nvidia-smi"
+cardlink=$(clean "$BIN" coordinator invite 2>&1 | sed -n 's/^  dscp join \(http[^ ]*\)$/\1/p')
+mkdir -p "$WORK/home6/pip-cache"
+ln -sfn "$CACHE/http-v2" "$WORK/home6/pip-cache/http-v2"
+cardenv() { joiner home6 env PATH="$WORK/smi:$PATH" DSCP_GPU=1 DSCP_GUARD=0 DSCP_PROVISION=0 "$@"; }
+if cardenv "$BIN" join "$cardlink" > "$WORK/card-join.log" 2>&1; then
+  ( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+      -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_HOME="$WORK/home6" PATH="$WORK/smi:$PATH" \
+      DSCP_GPU=1 DSCP_GUARD=0 DSCP_PROVISION=0 "$BIN" agent ) > "$WORK/agent-card.log" 2>&1 &
+  CARD=$!
+  cport=""
+  for _ in $(seq 1 30); do
+    cport=$(api /workers | field '[w["port"] for w in d["workers"] if "-gpu1" in w["node_id"]][0]' 2>/dev/null)
+    [ -n "$cport" ] && break
+    sleep 1
+  done
+  probing=$(python3 -c 'import socket,sys
+s=socket.socket(); s.settimeout(2)
+try: s.connect(("127.0.0.1",47629)); print("open")
+except OSError: print("shut")' )
+  if [ "$cport" = 47630 ] && [ "$probing" = open ]; then
+    ok "the second card's worker is called for its card, registers a data port 30 higher, and answers probes there"
+  else
+    bad "the second card did not take its own block of ports" "data port '$cport', probe port $probing
+$(cat "$WORK/card-join.log"; tail -8 "$WORK/agent-card.log")"
+  fi
+  kill -TERM "$CARD" 2>/dev/null; wait "$CARD" 2>/dev/null
+else
+  bad "a machine told its card could not join" "$(cat "$WORK/card-join.log")"
+fi
+
 # Every machine holds the pool's state, because any of them may have to stand
 # in (D37): a copy from the coordinator, whole, numbered, and without the join
 # codes a holder of a copy should not have.

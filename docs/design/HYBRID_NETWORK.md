@@ -148,4 +148,4 @@ Two defects surfaced on the way and are fixed: a multi-group job with no dataset
 | `DSCP_SKIP_IFACES=a,b` | never advertise these |
 | `DSCP_VRAM_LIMIT_GB=n` | offer at most this much free VRAM: a lab machine whose owner keeps part of the card, or two workers sharing one GPU |
 | `DSCP_PROVISION=0` | an agent with no runtime does not install one before it joins (4.4); for a home whose runtime is placed by hand, and the tests |
-| `DSCP_GPU=i` | use this card only, by `nvidia-smi`'s index or its UUID: the probe, the guard and every program the worker starts see that card and no other (O15); a card that is not there is refused, naming the ones that are |
+| `DSCP_GPU=i` | use this card only, by `nvidia-smi`'s index or its UUID: the probe, the guard and every program the worker starts see that card and no other (O15); a card that is not there is refused, naming the ones that are; a card after the first also takes a block of ports 30 higher per card, a home `~/.dscp-gpu<k>` and the name `<host>-gpu<k>` (O15 step two, `reference/DEPLOYMENT.md`) |

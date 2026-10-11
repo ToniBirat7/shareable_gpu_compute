@@ -632,6 +632,23 @@ not anyone is logged in, because a job is sized against Tier 1 alone (D16).
 Both set `DSCP_ORCHESTRATOR` through `systemctl edit`, so an upgrade that replaces the unit does
 not take the address with it.
 
+### A machine with several cards (O15)
+
+One worker per card, each told its card by `DSCP_GPU` (`nvidia-smi`'s index, or a card's UUID).
+The first card is exactly what it was: `~/.dscp`, the machine's name, ports 47599 to 47620.
+Each card after it differs in three things, so that two workers on one machine are two machines to the pool:
+
+- **Its ports are 30 higher per card.** Card 1 has the probe on 47629, the data plane from 47630, its trainer's loopback socket on 47640 and its peer sync on 47650; card 2 is 60 higher.
+  Thirty is more than the block is wide (22), so no two cards meet; the orchestrator reads a worker's block from the data port it registers, so nothing else is told.
+  The firewall rule a card names, in `doctor` and in the problem the page shows, is its own block (`sudo ufw allow 47629:47650/tcp` for card 1).
+- **Its home is its own**, `~/.dscp-gpu<k>` unless `DSCP_HOME` says otherwise, because a home holds one machine's key, one `pool.json` and one status.
+  Each card therefore joins on its own: `DSCP_GPU=1 dscp join <link>` with a link, and the pool lists it as a machine of its own.
+- **Its name is `<host>-gpu<k>`** when nothing names it.
+
+Each home builds its own runtime, several GB; point them at one with `dscp storage move` if disk matters.
+`packaging/systemd/dscp-worker-card@.service` is the Tier 1 unit, templated on the card (`systemctl enable --now dscp-worker-card@1`).
+A job's stages on the cards of one machine reach each other over the loopback and the pool still counts them as separate machines, which is what step three (layers across the cards) will change.
+
 
 ## Model distribution and the cache (#30, D15)
 

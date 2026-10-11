@@ -726,7 +726,7 @@ Decisions: D30 (data plane) and D31 (desktop app). Design: `design/DESKTOP_APP.m
 - [x] **Released as v0.8.0** (2026-09-23): the worker, and the desktop `.deb` with the same worker inside, both listed in the signed `SHA256SUMS`.
 - [ ] **Windows and macOS installers** (O13): NSIS with the firewall rule and a macOS bundle are configured, neither is built. They wait on the worker builds.
 - [ ] **O12**: does an access point honour AF41 under load. If not, the marking goes.
-- [ ] **O15**: what a machine with several cards should run. Today the worker uses the first card, or the one `DSCP_GPU` names (step one, built 2026-10-08: the probe, the guard and the trainer all see that card only). One worker per card next, which needs a data port per worker, layers across the cards second, tensor parallelism last and only by Q1's account (`research/TENSOR_VS_PIPELINE.md`). Waits for a machine with two cards.
+- [ ] **O15**: what a machine with several cards should run. Today the worker uses the first card, or the one `DSCP_GPU` names (step one, built 2026-10-08: the probe, the guard and the trainer all see that card only). One worker per card, **built 2026-10-11** on the owner's word (a card's block of ports is 30 higher per card, its own home and name; `reference/DEPLOYMENT.md`, *A machine with several cards*), layers across the cards second, tensor parallelism last and only by Q1's account (`research/TENSOR_VS_PIPELINE.md`). Step two is tested with a stand-in `nvidia-smi` and not on a machine with two real cards.
 
 ---
 

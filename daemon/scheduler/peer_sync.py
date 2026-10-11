@@ -28,6 +28,15 @@ from daemon.scheduler.topology import WIRED_MB_S
 # (`docs/reference/DEPLOYMENT.md`), and far from the 47600 + j a pipeline's
 # boundaries take, so a sync and a boundary never meet on one socket.
 SYNC_PORT = 47620
+# The same place for a worker that registered another data port, which is how a
+# card after the first on one machine is told apart (O15): its whole block moves
+# by the same amount, so the sync stays this far above its data plane.
+SYNC_OFFSET = SYNC_PORT - 47600
+
+
+def sync_port(report: WorkerReport | None) -> int:
+    """Where this worker listens for a peer sync."""
+    return report.port + SYNC_OFFSET if report is not None else SYNC_PORT
 
 # From the plan to the last owner's share. Past it the step goes to the hub,
 # where the ordinary barrier and its deadline take over. A share at 1.7B on a
@@ -113,10 +122,10 @@ def plan(
                 host = r.host if r is not None and r.host else ""
                 seen = measured.get((me, other))
                 cands = dial_candidates(
-                    r.endpoints if r is not None else (), host, SYNC_PORT,
+                    r.endpoints if r is not None else (), host, sync_port(r),
                     measured_addr=seen.addr if seen is not None else "",
                 ) if j != i else []
                 peers.append({"node": other, "candidates": [c.as_dict() for c in cands]})
-            views[me] = {"path": "peer", "stage": s, "me": i, "port": SYNC_PORT,
+            views[me] = {"path": "peer", "stage": s, "me": i, "port": sync_port(reports.get(me)),
                          "token": token, "members": peers, "owners": owners}
     return views
