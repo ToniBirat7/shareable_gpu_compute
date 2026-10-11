@@ -91,13 +91,21 @@ fn header(path: &Path) -> Result<Vec<Entry>, String> {
     let v: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
     let base = 8 + n;
+    let size = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
     let mut out = Vec::new();
     for (name, e) in v {
         if name == "__metadata__" {
             continue;
         }
-        let off = e["data_offsets"].as_array().ok_or(format!("{name} has no offsets"))?;
-        let (a, b) = (off[0].as_u64().unwrap_or(0), off[1].as_u64().unwrap_or(0));
+        // A header is a stranger's text: offsets that run backwards, past the
+        // file, or that are not two numbers are refused here, so nothing after
+        // this subtracts them or sizes a read by them.
+        let bad = || format!("{}: {name} has offsets that are not a span of this file", path.display());
+        let span = e["data_offsets"].as_array().filter(|o| o.len() == 2).ok_or_else(bad)?;
+        let (a, b) = (span[0].as_u64().ok_or_else(bad)?, span[1].as_u64().ok_or_else(bad)?);
+        if a > b || base.checked_add(b).is_none_or(|end| end > size) {
+            return Err(bad());
+        }
         out.push(Entry {
             name,
             dtype: e["dtype"].as_str().unwrap_or_default().to_string(),
@@ -874,6 +882,69 @@ mod tests {
         assert!(heard.len() as u64 > size);
         assert!(!heard.windows(11).any(|w| w == b"the weights"));
         assert!(!heard.windows(5).any(|w| w == b"t0k3n"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A safetensors file whose header is `head`, followed by `data`.
+    fn raw_file(path: &Path, head: &str, data: &[u8]) {
+        let mut f = File::create(path).unwrap();
+        f.write_all(&(head.len() as u64).to_le_bytes()).unwrap();
+        f.write_all(head.as_bytes()).unwrap();
+        f.write_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_header_that_lies_is_an_error_and_not_a_panic() {
+        let d = tmp("hostile");
+        let p = d.join("w.safetensors");
+        let u = u64::MAX;
+        let heads = [
+            r#"{"a":{"dtype":"I8","shape":[4],"data_offsets":[]}}"#.to_string(),
+            r#"{"a":{"dtype":"I8","shape":[4],"data_offsets":[0]}}"#.to_string(),
+            r#"{"a":{"dtype":"I8","shape":[4],"data_offsets":[0,1,2]}}"#.to_string(),
+            r#"{"a":{"dtype":"I8","shape":[4],"data_offsets":[8,2]}}"#.to_string(),
+            r#"{"a":{"dtype":"I8","shape":[4],"data_offsets":["x",2]}}"#.to_string(),
+            r#"{"a":{"dtype":"I8","shape":[4],"data_offsets":[-1,2]}}"#.to_string(),
+            format!(r#"{{"a":{{"dtype":"I8","shape":[4],"data_offsets":[{u},{u}]}}}}"#),
+            format!(r#"{{"a":{{"dtype":"I8","shape":[4],"data_offsets":[0,{u}]}}}}"#),
+            r#"{"a":{"dtype":"I8","shape":[4],"data_offsets":[0,4000000000]}}"#.to_string(),
+            r#"{"a":7}"#.to_string(),
+            r#"{"a":null}"#.to_string(),
+            r#"[]"#.to_string(),
+        ];
+        for head in &heads {
+            raw_file(&p, head, &[1, 2, 3, 4]);
+            for call in [manifest(&p).map(|_| ()), part(&p, &["a".into()], &d.join("o.safetensors"))] {
+                assert!(call.is_err(), "{head} was accepted");
+            }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Not a fuzzer, a fixed set of damaged files: every single-byte change and
+    /// every truncation of a real one, which must end in a value, never a panic
+    /// and never a read of more than the file holds.
+    #[test]
+    fn a_damaged_file_never_panics_the_reader() {
+        let d = tmp("damaged");
+        let (p, out) = (d.join("w.safetensors"), d.join("o.safetensors"));
+        write(&p, &[("a", "I8", vec![7; 16]), ("a~scale", "BF16", vec![9; 4]), ("b", "BF16", vec![3; 6])]);
+        let good = std::fs::read(&p).unwrap();
+        let mut tried = 0;
+        for at in 0..good.len().min(300) {
+            for xor in [0x01u8, 0x20, 0x80, 0xff] {
+                let mut bad = good.clone();
+                bad[at] ^= xor;
+                std::fs::write(&p, &bad).unwrap();
+                let _ = manifest(&p);
+                let _ = part(&p, &["a".into()], &out);
+                tried += 1;
+            }
+            std::fs::write(&p, &good[..at]).unwrap();
+            let _ = manifest(&p);
+            let _ = part(&p, &["a".into()], &out);
+        }
+        assert_eq!(tried, 4 * good.len().min(300));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
