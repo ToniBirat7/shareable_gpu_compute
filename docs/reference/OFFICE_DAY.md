@@ -29,23 +29,36 @@ dscp-worker upgrade v0.12.0        # on each machine; verifies the signature bef
 If the repository is private to the machine, set `DSCP_RELEASE_BASE` to a folder holding the release assets (`reference/DEPLOYMENT.md`, *Upgrading a worker*).
 From here on a worker turned away replaces itself.
 
-## 2. A pool of two, with a home of its own
+## 2. A pool of two, with homes of their own
 
-On node-c (the Tier 1 anchor, as in the dry run), in a fresh home:
+The coordinator is not a worker: `dscp-worker coordinator` serves the pool and nothing trains on it.
+So node-c needs two homes, one for the coordinator and one for its agent, as `test_coordinator.sh` has it.
+An invitation is not used up by a join (it is a signed token, good until it expires), so one link joins both machines.
+
+First stop any `dscp-worker agent` already running on a card you are about to use, with SIGTERM (`systemctl --user stop dscp-worker`, or the supervisor after its trainer).
+A second agent on the same card binds the same ports (47599 and 47600) and the two fight over the GPU.
+Do not stop anything that is not yours; node-c's existing processes belong to its owner, who decides.
+
+On node-c (the Tier 1 anchor, as in the dry run):
 
 ```
-export DSCP_HOME=$HOME/.dscp-office
-dscp-worker coordinator --port 47615         # leave running, or: dscp-worker service install --coordinator
-dscp-worker coordinator invite --anchor      # prints a link
-dscp-worker coordinator link                 # the owner's link for the page
+DSCP_HOME=$HOME/.dscp-office-pool dscp-worker coordinator --port 47615   # leave running, or add: service install --coordinator
+DSCP_HOME=$HOME/.dscp-office-pool dscp-worker coordinator invite --anchor   # prints a link
+DSCP_HOME=$HOME/.dscp-office-pool dscp-worker coordinator link              # the owner's link for the page
 ```
 
-On node-a, a home of its own so the existing agent is left alone:
+Then the agent of node-c, and the agent of node-a, each with a home of its own:
 
 ```
-export DSCP_HOME=$HOME/dscp-office
-dscp-worker join <the link>                  # then: dscp-worker agent
+export DSCP_HOME=$HOME/.dscp-office            # node-a: $HOME/dscp-office
+mkdir -p "$DSCP_HOME"
+ln -s <the existing home>/runtime "$DSCP_HOME/runtime"   # the Python runtime already built, so PyTorch is not fetched again
+ln -s <the existing home>/models  "$DSCP_HOME/models"    # and the weights, which are gigabytes over office Wi-Fi
+dscp-worker join <the link> && dscp-worker agent
 ```
+
+Without the two links each machine spends its first quarter of an hour building a runtime and fetching a model.
+The pool's keys and state stay in the new home; only the files that can be rebuilt are shared.
 
 Look for: both machines on the Fleet page within a heartbeat; the page's header says the control plane is encrypted; `dscp-worker status` on each shows no problem.
 A closed port shows as `port-closed` with the firewall command to run; run it, do not guess.
@@ -67,11 +80,12 @@ Record: the time account the job report carries (compute, codec, wire, wait, per
 Needs a third thing to vote with, or a person's word: with two machines the roster has two, a majority is both, so the stand-in cannot be elected alone. Use the person's way.
 
 1. Start a job, let it reach its first outer sync.
-2. Stop the coordinator on node-c (SIGTERM; this is the pool's own coordinator, not the existing orchestrator).
-3. On node-a: `dscp-worker coordinator takeover`.
-4. Look for: node-a's agent keeps running without a restart; the job continues on node-a's coordinator; node-c's agent, once back, says who took over and names `dscp follow node-a`. Run that.
-5. Bring node-c's coordinator back and, on node-c, `dscp-worker coordinator reclaim`.
-6. Look for: the job finishes; `shards.before-reclaim/` holds the old set and no job resumed from the past.
+2. Before stopping anything, check node-a could stand in: `GET /api/v1/replica/roster` on the coordinator lists it with `dialable` true, enough `free_gb` and a `replica` past `[0, 0]` (its agent has fetched the database, which takes a heartbeat or two). It need not be an anchor: tier only ranks the machines that can.
+3. Stop the coordinator on node-c (SIGTERM; this is the pool's own coordinator in `.dscp-office-pool`, not the existing orchestrator).
+4. On node-a: `DSCP_HOME=$HOME/dscp-office dscp-worker coordinator takeover`.
+5. Look for: node-a's agent keeps running without a restart; the job continues on node-a's coordinator; node-c's agent says who took over and names `dscp follow node-a`; run that on node-c with the agent's home (`DSCP_HOME=$HOME/.dscp-office`), since a person's takeover is followed by another machine only on a person's word.
+6. On node-c, with the coordinator not running, `DSCP_HOME=$HOME/.dscp-office-pool dscp-worker coordinator reclaim`. It asks the stand-in for the pool, checks it and serves; do not start the coordinator first. Then `dscp follow off` on node-c's agent.
+7. Look for: the job finishes; `shards.before-reclaim/` holds the old set and no job resumed from the past.
 
 If anything stops answering for good: `dscp-worker coordinator takeover` and `reclaim` both leave the maker's own database as `*.before-reclaim`, so nothing is lost by trying again.
 
