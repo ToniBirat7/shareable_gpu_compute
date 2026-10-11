@@ -107,6 +107,21 @@ async def test_only_this_programs_ports_are_dialled_and_only_for_a_known_machine
                               json={"ports": [47599]})).status_code == 404
 
 
+async def test_a_second_cards_block_of_ports_is_dialled_and_only_its_own(client):
+    """O15: card 1 registers 47630, so 47629 to 47650 are its ports and the first card's are not."""
+    r = await client.post("/api/v1/workers/register", json={
+        "node_id": "lab0-gpu1", "tier": 1, "vram_free_gb": 8.0, "vram_total_gb": 8.0,
+        "tflops": 12.7, "gpu_name": "RTX 3060", "host": "10.0.0.9", "port": 47630,
+    })
+    assert r.status_code == 200, r.text
+    for ports in ([47629, 47630], [47650]):
+        r = await client.post("/api/v1/workers/lab0-gpu1/reachable", json={"ports": ports})
+        assert r.status_code == 200, (ports, r.text)
+    for ports in ([47599], [47600], [47651]):
+        r = await client.post("/api/v1/workers/lab0-gpu1/reachable", json={"ports": ports})
+        assert r.status_code == 422, (ports, r.text)
+
+
 def test_a_machine_open_at_one_address_is_one_a_peer_can_dial():
     """A peer is handed every address and tries them in turn, so the firewall
     that closes the Wi-Fi and leaves the cable has not closed the machine."""

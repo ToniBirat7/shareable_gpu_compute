@@ -796,6 +796,8 @@ class ReachBody(BaseModel):
 
 
 # What a machine may ask to have dialled: the probe port and the data plane's.
+# A card k above the first has the same block 30 * k higher (O15), so the
+# window follows the port the machine registered, not a constant.
 REACH_PORTS = range(47599, 47621)
 REACH_TIMEOUT_S = 2.0
 
@@ -825,10 +827,12 @@ def dial_back(node_id: str, body: ReachBody, request: Request) -> dict[str, Any]
     host = request.client.host if request.client else ""
     if not host:
         raise HTTPException(status_code=422, detail="cannot tell where this request came from")
-    if any(p not in REACH_PORTS for p in body.ports):
+    registered = _registry.report(node)
+    allowed = range(registered.port - 1, registered.port + 21) if registered is not None else REACH_PORTS
+    if any(p not in allowed for p in body.ports):
         raise HTTPException(
             status_code=422,
-            detail=f"only ports {REACH_PORTS.start} to {REACH_PORTS.stop - 1} are dialled back",
+            detail=f"only ports {allowed.start} to {allowed.stop - 1} are dialled back",
         )
     seen = {p: _dials(host, p) for p in dict.fromkeys(body.ports)}
     try:
