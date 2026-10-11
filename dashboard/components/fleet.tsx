@@ -82,8 +82,10 @@ function TierControl({ deviceId, tier }: { deviceId: string; tier: number }) {
 export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: string; tier: number } }) {
   return (
     <div className="rounded-[5px] border border-[var(--line)] bg-[var(--surface-2)] p-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+      {/* Wraps the state under the name rather than cutting both: "yielded ·
+          paused by owner" left "lab-ws..." and "RTX 306..." at 375 px. */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 basis-40 items-center gap-2">
           <span
             className="mt-[3px] h-2.5 w-2.5 shrink-0 rounded-[2px]"
             style={{ background: nodeColor(w.node_id) }}

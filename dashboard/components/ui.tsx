@@ -147,9 +147,10 @@ export function Gauge({ free, total }: { free: number; total: number }) {
 
 /** Honest empty state. Much of this system describes work that has not happened
  *  yet, and saying so beats drawing a chart of zeroes. */
+/** `hint` is something to type, set as code; `action` is something to press. */
 export function Empty({
-  title, body, hint,
-}: { title: string; body: string; hint?: ReactNode }) {
+  title, body, hint, action,
+}: { title: string; body: string; hint?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
       <h3 className="text-[14px] font-semibold text-[var(--ink-2)]">{title}</h3>
@@ -159,6 +160,7 @@ export function Empty({
           {hint}
         </div>
       )}
+      {action && <div className="mt-3.5">{action}</div>}
     </div>
   );
 }

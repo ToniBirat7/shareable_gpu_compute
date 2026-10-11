@@ -35,7 +35,7 @@ function Run() {
           <Empty
             title="No run with that id"
             body="It may have been removed, or the orchestrator may be off."
-            hint={<Link href="/runs" className="focusable">Back to the board</Link>}
+            action={<Link href="/runs" className="btn">Back to the board</Link>}
           />
         </Card>
       </Page>

@@ -41,7 +41,7 @@ function DeviceDetail() {
           <Empty
             title="No device with that id"
             body="It may belong to a coordinator whose database has been rebuilt."
-            hint={<Link className="btn" href="/me">Back to your machine</Link>}
+            action={<Link className="btn" href="/me">Back to your machine</Link>}
           />
         </Card>
       </Page>

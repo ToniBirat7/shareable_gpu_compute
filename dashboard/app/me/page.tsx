@@ -42,7 +42,7 @@ export default function Me() {
           <Empty
             title="This browser is not paired with a machine"
             body="Run the worker on the machine you want to lend, and it prints a code you type in once."
-            hint={<Link className="btn btn-primary" href="/join">Connect a machine</Link>}
+            action={<Link className="btn btn-primary" href="/join">Connect a machine</Link>}
           />
         </Card>
       </Page>
@@ -56,7 +56,7 @@ export default function Me() {
           <Empty
             title="The coordinator does not know this device"
             body="Its database may have been rebuilt, or this browser was paired with a different pool."
-            hint={
+            action={
               <button className="btn" onClick={() => { forgetDevice(); setId(null); }}>
                 Forget it and start again
               </button>

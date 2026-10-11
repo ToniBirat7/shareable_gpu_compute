@@ -53,7 +53,9 @@ export default function Desk() {
           sub={
             biggest > 0
               ? `largest single card, ${biggest.toFixed(1)} GB`
-              : "no cards reporting"
+              : workers.length > 0
+                ? "no card is taking work"
+                : "no cards reporting"
           }
           delay={0}
         />
