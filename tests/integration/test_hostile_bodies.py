@@ -162,3 +162,51 @@ async def test_a_hostile_path_query_or_raw_body_never_crashes_a_route():
                             crashed.append(f"{method.upper()} {path} raw {len(blob)} bytes -> {r.status_code}")
         assert asked > 500
     assert not crashed, "\n".join(sorted(set(crashed))[:40])
+
+
+ODD_HEADERS = [
+    ("content-range", "bytes 5-2/10"), ("content-range", "bytes */x"), ("content-range", "bytes */*"),
+    ("content-range", "bytes 0-99999999999999999999/1"), ("content-range", "bytes -1-3/4"),
+    ("content-range", "garbage"), ("content-range", "bytes 0-1/0"), ("content-range", "bytes " + "9" * 400 + "-1/2"),
+    ("range", "bytes=5-2"), ("range", "bytes=-"), ("range", "bytes=-0"), ("range", "bytes=0-99999999999999999999"),
+    ("range", "bytes=,"), ("range", "bytes=0-1,2-3,4-5"), ("range", "garbage"), ("range", "bytes=" + "9" * 400),
+    ("x-dscp-sha256", "x"), ("x-dscp-sha256", "0" * 64), ("x-dscp-sha256", "Z" * 5000),
+    ("x-dscp-node-id", "../../x"), ("x-dscp-node-id", "a" * 5000), ("x-request-id", "a" * 5000),
+    ("authorization", "Bearer"), ("authorization", "Bearer "), ("authorization", "Basic abc"),
+    ("authorization", "Bearer " + "a" * 5000), ("authorization", ""), ("content-length", "-1"),
+]
+
+
+async def test_a_hostile_header_never_crashes_a_route():
+    """Content-Range and Range are parsed by hand, and a few more headers are
+    read, so each is sent in forms nothing legitimate sends."""
+    from daemon.coordinator import create_app
+
+    app = create_app()
+    spec = app.openapi()
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    crashed: list[str] = []
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        credentials = [OPERATOR, await _pool(client)]
+        asked = 0
+        for path, methods in sorted(spec["paths"].items()):
+            if path == f"{V1}/events":
+                continue
+            for method, op in methods.items():
+                if (method.upper(), path) in SKIP:
+                    continue
+                base = re.sub(r"\{(\w+)\}", "1", path)
+                body = b"\x00" * 16 if op.get("requestBody") else None
+                for name, value in ODD_HEADERS:
+                    for token in credentials:
+                        headers = {"authorization": f"Bearer {token}"}
+                        headers[name] = value
+                        try:
+                            r = await client.request(method, base, content=body, headers=headers)
+                        except httpx.InvalidURL:
+                            continue
+                        asked += 1
+                        if r.status_code >= 500:
+                            crashed.append(f"{method.upper()} {path} {name}: {value[:30]!r} -> {r.status_code}")
+        assert asked > 500
+    assert not crashed, "\n".join(sorted(set(crashed))[:40])
