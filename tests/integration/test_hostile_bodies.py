@@ -133,7 +133,7 @@ async def test_a_hostile_path_query_or_raw_body_never_crashes_a_route():
                 raw = "application/json" not in op.get("requestBody", {}).get("content", {}) \
                     and bool(op.get("requestBody"))
                 for odd in ODD_PATHS:
-                    url = re.sub(r"\{(\w+)\}", lambda _: odd, path) if "{" in path else None
+                    url = re.sub(r"\{(\w+)\}", lambda _, odd=odd: odd, path) if "{" in path else None
                     if url is None:
                         break
                     for token in credentials:
