@@ -111,6 +111,8 @@ fi
 # machine downloads PyTorch; it builds the static worker itself.
 if [ "$FAST" -eq 0 ]; then
   stage "wiped"         ./tests/integration/test_wiped.sh
+  # The lab-server image, joined by link and idle (ZERO_SETUP 4.14).
+  stage "image"         ./tests/integration/test_image.sh
 fi
 
 printf '\n\033[1m── summary ──\033[0m\n'

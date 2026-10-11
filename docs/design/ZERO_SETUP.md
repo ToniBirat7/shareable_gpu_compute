@@ -549,6 +549,7 @@ They test whether the system holds for a week, which is a different question fro
 - **A wiped-machine harness**: a container with no Python, no repository and no `$DSCP_HOME`, in which the release binary alone must reach "registered and idle", run in `verify.sh` so that a change which reintroduces a prerequisite fails locally.
   **Built 2026-10-09** (`tests/integration/test_wiped.sh`, the last stage of `verify.sh`): `debian:bookworm-slim` on the host's network, the static binary, an empty home; it joins by link, builds its runtime on first need on the Python its pool hands it, and is registered and idle with nothing wrong.
 - **The same three surfaces are asserted together**: a test that injects each catalogue problem and checks the CLI text, `status.json` and the API agree, so they cannot drift.
+- **The lab-server image (4.14)** is **built 2026-10-11** (`packaging/container/Dockerfile`, `scripts/ops/image.sh`, `tests/integration/test_image.sh` in `verify.sh`): the binary on debian slim, `/data` as `$DSCP_HOME`, one run to `join` and one to be the agent. Documented in `reference/DEPLOYMENT.md`; it is not published to a registry, which waits for the repository to be public.
 - **The acceptance test itself is run on node-a and a second laptop**, wiped, before each release that claims a sprint.
 
 ## 8. What this plan deliberately leaves out

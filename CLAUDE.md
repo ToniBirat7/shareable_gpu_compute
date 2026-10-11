@@ -32,7 +32,7 @@ and says which to read for which question. Not duplicated here so the two cannot
 
 ## Commands (Python orchestrator)
 - **Everything: `./scripts/ops/verify.sh`** (ruff, mypy, both test images, cargo, tsc, `audit.sh`; `--fast` skips
-  the torch image, the dashboard and the wiped-machine container). A new route needs a row in `tests/integration/test_route_owners.py`. CI was removed, so this is the only thing that runs cargo.
+  the torch image, the dashboard and the two container stages, `wiped` and `image`). A new route needs a row in `tests/integration/test_route_owners.py`. CI was removed, so this is the only thing that runs cargo.
 - Tests: `./scripts/ops/test.sh` (wraps the compose run with every mount the suite needs).
   `--torch` swaps in an image with a CPU torch - without it the 25 trainer tests all skip.
 - Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`

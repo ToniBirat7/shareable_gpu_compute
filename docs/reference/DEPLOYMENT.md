@@ -296,6 +296,25 @@ Its runtime is built on the same standalone Python as a worker's, so it needs no
 
 The rest of this section is the same orchestrator from a checkout, which is what development and the rehearsals use.
 
+## The lab-server image (ZERO_SETUP 4.14)
+
+For an administrator who already runs the NVIDIA container toolkit, or a cluster with a scheduler, where an image is the unit that gets deployed.
+It is the static binary on `debian:bookworm-slim` and nothing else: no Python, no PyTorch, no checkout.
+A machine on Windows or a student's laptop should use the binary, not this (4.14 says why).
+
+```
+./scripts/ops/image.sh                         # builds dscp-lab:<version>; DSCP_WORKER_STATIC=<file> uses a release's own binary
+docker run --rm -v dscp:/data dscp-lab join <link>
+docker run -d --gpus all -v dscp:/data dscp-lab agent
+```
+
+`/data` is `$DSCP_HOME`: put it on a volume or the machine builds its runtime again at every start.
+The first `agent` run builds the runtime there from the pool's Python, which is several GB with PyTorch, and then reports idle.
+Run with no arguments the image runs `doctor`.
+`dscp coordinator` runs in the same image and wants `-p 47615:47615`.
+The image runs as whatever user it is started as (`--user`), and `/data` is writable by any.
+`tests/integration/test_image.sh` builds it, joins a pool from a link, and waits for idle; it runs in `verify.sh` and claims no GPU, because the Docker on node-a has no NVIDIA runtime (the GPU path is tested on node-c or not claimed).
+
 ## Running the orchestrator
 
 ```

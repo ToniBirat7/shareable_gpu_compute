@@ -769,7 +769,7 @@ None of it is a condition of the dry run or the pilot.
   - [ ] Left: the takeover on two real machines.
 - [ ] **R. Windows and macOS** (O13).
   - [x] The worker builds for both from Linux (2026-10-09): a Windows `.exe` linked, macOS checked with clippy; `storage move` refuses up front where it cannot link the old path, and a leftover stage is no longer taken for dead where `/proc` is not there to ask. Run on neither.
-- [ ] **S. Public**: a container image for lab servers (4.14); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check (passed 2026-10-09, `scripts/ops/history_check.sh`; run again at the switch), the quickstart (README, written 2026-10-11; it cannot be tried by a stranger until the repository is public), the repository made public.
+- [ ] **S. Public**: a container image for lab servers (4.14; built 2026-10-11, `scripts/ops/image.sh`, not yet published); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check (passed 2026-10-09, `scripts/ops/history_check.sh`; run again at the switch), the quickstart (README, written 2026-10-11; it cannot be tried by a stranger until the repository is public), the repository made public.
 
 Six decisions it needs first are in its section 9, two of which amend D8 and D28.
 **Built in this order from 2026-10-02** (D37, which also amends D26): N, Q, O, T, U, P, R, S.
