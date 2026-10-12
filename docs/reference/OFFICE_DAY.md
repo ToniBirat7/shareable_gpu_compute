@@ -26,7 +26,19 @@ The machines are at 0.11.1 or older, which cannot align themselves, so each is m
 dscp-worker upgrade v0.12.0        # on each machine; verifies the signature before it replaces itself
 ```
 
-If the repository is private to the machine, set `DSCP_RELEASE_BASE` to a folder holding the release assets (`reference/DEPLOYMENT.md`, *Upgrading a worker*).
+While the repository is private, `upgrade` cannot ask GitHub (it answers 404 and the binary carries no token), so give it the release from a disk or a web server:
+
+```
+python3 -m http.server 8099 --directory <the repository>/dist                    # on node-a, left running
+DSCP_RELEASE_BASE=http://127.0.0.1:8099 dscp-worker upgrade v0.12.0              # on node-a
+DSCP_RELEASE_BASE=http://<node-a's address>:8099 dscp-worker upgrade v0.12.0     # on node-c
+```
+
+The old binaries that do this first hop take an `http(s)://` address only.
+From the build after v0.12.0 `DSCP_RELEASE_BASE=file://<folder>` works too (a space in the path is written `%20`).
+Either way the signature is checked against the key compiled into the running binary, so a bad copy is refused.
+The upgrade keeps the signed list in `$DSCP_HOME/release/`, which is what a coordinator on that home hands to a machine on another version.
+So run node-c's upgrade once with `DSCP_HOME=$HOME/.dscp-office-pool` too (or copy `SHA256SUMS` and `SHA256SUMS.sig` there), or that coordinator asks GitHub for them and gets 404.
 From here on a worker turned away replaces itself.
 
 ## 2. A pool of two, with homes of their own

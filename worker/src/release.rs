@@ -219,7 +219,34 @@ pub(crate) fn for_downloads(b: reqwest::blocking::ClientBuilder) -> Result<reqwe
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
 }
 
+/// The file a `file://` URL names, for a release kept on a share or a disk
+/// (`DSCP_RELEASE_BASE=file:///mnt/share/dscp`). Spaces and the like arrive
+/// percent-encoded, as a URL carries them.
+fn local_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let raw = rest.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (raw[i], raw.get(i + 1).copied().and_then(hex), raw.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok().map(PathBuf::from)
+}
+
 fn get_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, String> {
+    if let Some(path) = local_path(url) {
+        return std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()));
+    }
     let resp = client
         .get(url)
         .send()
@@ -238,14 +265,22 @@ pub(crate) fn download_to(
     url: &str,
     dest: &Path,
 ) -> Result<u64, String> {
-    let mut resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("GET {url} failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GET {url} returned {}", resp.status()));
-    }
-    let total = resp.content_length().unwrap_or(0);
+    let (mut resp, total): (Box<dyn Read>, u64) = if let Some(path) = local_path(url) {
+        let src = std::fs::File::open(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let len = src.metadata().map(|m| m.len()).unwrap_or(0);
+        (Box::new(src), len)
+    } else {
+        let resp = client
+            .get(url)
+            .send()
+            .map_err(|e| format!("GET {url} failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("GET {url} returned {}", resp.status()));
+        }
+        let total = resp.content_length().unwrap_or(0);
+        (Box::new(resp), total)
+    };
     let mut file = std::fs::File::create(dest)
         .map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
     let mut buf = vec![0u8; 1 << 16];
@@ -546,6 +581,28 @@ mod tests {
     /// the public half.
     const SELFTEST: &[u8] = b"dscp release key self-test\n";
     const SELFTEST_SIG: &[u8] = include_bytes!("../release-key.selftest.sig");
+
+    #[test]
+    fn a_release_on_a_disk_is_read_from_its_file_url_spaces_and_all() {
+        assert_eq!(local_path("https://x/y"), None);
+        assert_eq!(
+            local_path("file:///run/media/New%20Volume/dist/SHA256SUMS"),
+            Some(PathBuf::from("/run/media/New Volume/dist/SHA256SUMS"))
+        );
+        // A stray percent is a percent, not a panic.
+        assert_eq!(local_path("file:///a%zz%"), Some(PathBuf::from("/a%zz%")));
+        let dir = std::env::temp_dir().join(format!("dscp-local-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("asset"), b"bytes").unwrap();
+        let client = reqwest::blocking::Client::new();
+        let url = format!("file://{}/asset", dir.display());
+        assert_eq!(get_bytes(&client, &url).unwrap(), b"bytes");
+        let copy = dir.join("copy");
+        assert_eq!(download_to(&client, &url, &copy).unwrap(), 5);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"bytes");
+        assert!(get_bytes(&client, &format!("file://{}/nope", dir.display())).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_compiled_in_key_is_a_valid_ed25519_key() {

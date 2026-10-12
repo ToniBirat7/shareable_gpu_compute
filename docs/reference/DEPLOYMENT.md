@@ -566,9 +566,10 @@ page.
 **On a private repository, `upgrade` with no argument cannot work.** GitHub
 returns 404 for a repository an unauthenticated caller cannot see, and this
 binary deliberately carries no token.
-Set `DSCP_RELEASE_BASE` to a directory holding the release assets - a
-departmental web server, or a share - which is also what a closed campus network
-needs.
+Set `DSCP_RELEASE_BASE` to where the release assets are: an `http(s)://` address
+(a departmental web server, or `python3 -m http.server` in `dist/`) or a
+`file://` path on the machine or a share, which is also what a closed campus
+network needs.
 The mirror supplies bytes and nothing more: the signature still has to verify
 against the compiled-in key, so an untrustworthy mirror can withhold an upgrade
 but cannot supply one.
