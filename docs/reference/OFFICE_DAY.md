@@ -12,7 +12,7 @@ Use a different `DSCP_HOME` on each machine than the one the existing processes 
 
 ## 0. Before leaving
 
-- The release is v0.12.0 and its assets verify against the committed key (done 2026-10-11). The binary has no `--version`; a machine's version is on the Fleet page and in `GET /api/v1/workers`.
+- The release is v0.12.0 and its assets verify against the committed key (done 2026-10-11). From the build after v0.12.0 `dscp-worker version` and `dscp-worker doctor` print the version; before that a machine's version is on the Fleet page and in `GET /api/v1/workers`.
 - The model the job names is in `models/` on both machines under its basename (`SmolLM2-360M`, not `HuggingFaceTB/SmolLM2-360M`).
 - `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` is empty on both before a run.
 - Plan for node-c's GPU to be free of anything else for the length of the run; ask its owner.
@@ -47,7 +47,7 @@ The coordinator is not a worker: `dscp-worker coordinator` serves the pool and n
 So node-c needs two homes, one for the coordinator and one for its agent, as `test_coordinator.sh` has it.
 An invitation is not used up by a join (it is a signed token, good until it expires), so one link joins both machines.
 
-First stop any `dscp-worker agent` already running on a card you are about to use, with SIGTERM (`systemctl --user stop dscp-worker`, or the supervisor after its trainer).
+First stop any `dscp-worker agent` already running on a card you are about to use (from the build after v0.12.0 `doctor` has a `ports` line that names the ports something holds), with SIGTERM (`systemctl --user stop dscp-worker`, or the supervisor after its trainer).
 A second agent on the same card binds the same ports (47599 and 47600) and the two fight over the GPU.
 Do not stop anything that is not yours; node-c's existing processes belong to its owner, who decides.
 

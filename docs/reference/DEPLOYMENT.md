@@ -740,6 +740,9 @@ its stored manifest. A model with no manifest reads **"present, unverified"** ra
 A damaged model blocks READY, because the alternative is discovering it minutes into a run after
 every peer has already loaded.
 
+It also prints the worker's `version` (so does `dscp-worker version`) and a `ports` line: this card's block of 22 ports (47599 to 47620, 30 higher per card above the first) free, or which of them something holds.
+That is information and not a failure, since an agent already on the card holds them; it is what tells a person that a second agent would fight the first.
+
 `doctor --fix` runs the same checks, then applies the three remedies that need nobody's judgement and checks again.
 It clears a `.staging-` or `.old-` directory whose maker is no longer running (one whose maker is alive is a build in progress and is left).
 It runs `provision` when the runtime is absent or cannot run a job, which builds beside the old one and swaps it in whole.

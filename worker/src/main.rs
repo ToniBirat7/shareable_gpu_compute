@@ -330,6 +330,14 @@ fn show_identity() -> Result<(), String> {
     Ok(())
 }
 
+/// Which of this card's block of ports (the probe's through the last a stage
+/// may listen on) something already holds.
+fn ports_in_use() -> Vec<u16> {
+    (probe_port()..probe_port() + 22)
+        .filter(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_err())
+        .collect()
+}
+
 fn doctor() -> Diagnosis {
     println!("=== dscp-worker doctor ===");
     let h = home();
@@ -338,6 +346,18 @@ fn doctor() -> Diagnosis {
     // cannot both be upgraded from the same release page, and finding that out
     // from `doctor` beats finding it out from one machine's `upgrade` failing.
     println!("  release key      : {}", release::key_fingerprint());
+    println!("  version          : {}", env!("CARGO_PKG_VERSION"));
+    // Not a failure: an agent already running on this card holds them. But a
+    // second one started beside it fights it for the card and the ports.
+    let taken = ports_in_use();
+    if taken.is_empty() {
+        println!("  ports            : {}-{} free", probe_port(), probe_port() + 21);
+    } else {
+        println!(
+            "  ports            : in use: {} (an agent already on this card? a second one would fight it)",
+            taken.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")
+        );
+    }
 
     let mut ok = true;
     let mut runtime = false;
@@ -3922,6 +3942,10 @@ fn main() {
         // A doctor that prints BLOCKED and exits zero is worse than no doctor:
         // `dscp-worker doctor && dscp-worker provision` sails straight past it,
         // and so does every setup script anyone writes around this.
+        "version" | "--version" | "-V" => {
+            println!("dscp-worker {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         "doctor" if std::env::args().any(|a| a == "--fix") => doctor_fix(),
         "doctor" => {
             if doctor().ok {
@@ -3968,7 +3992,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <doctor [--fix]|identity|net|provision|run|join <link>|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover|upgrade]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
+                "usage: dscp <version|doctor [--fix]|identity|net|provision|run|join <link>|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover|upgrade]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }
