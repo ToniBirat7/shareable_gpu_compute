@@ -861,6 +861,7 @@ printf 'from before the takeover' > "$WORK/home/data/shards/$JOB/global-weights.
 # to the pool's key, with every job file it holds, it stops, and the maker
 # coordinates at the next term on the pool's own key. The machine that voted
 # goes where the pool went.
+follow_log_start=$(wc -c < "$WORK/agent2.log")
 ( cd "$WORK" && exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
     -u DSCP_WEB_DIR DSCP_HOME="$WORK/home" "$BIN" coordinator reclaim --host 127.0.0.1 --port "$PORT" ) \
     >> "$WORK/reclaim.log" 2>&1 &
@@ -897,10 +898,12 @@ fi
 # term, and it registers there by its own key.
 home=0
 for _ in $(seq 1 180); do
-  grep -q "following the pool to" "$WORK/agent2.log" && has_worker "('lab-pc', 2)" && { home=1; break; }
+  tail -c +$((follow_log_start + 1)) "$WORK/agent2.log" | grep -q "following the pool to https://127.0.0.1:$SEALED" \
+    && has_worker "('lab-pc', 2)" && { home=1; break; }
   sleep 1
 done
-if [ "$home" = 1 ] && [ "$(api /pool | field 'd["term"]')" = 3 ]; then
+followed=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("term"))' "$WORK/home2/pool.json" 2>&1)
+if [ "$home" = 1 ] && [ "$(api /pool | field 'd["term"]')" = 3 ] && [ "$followed" = 3 ] && kill -0 "$AGENT" 2>/dev/null; then
   ok "the stand-in's own agent follows the pool back to the machine that made it"
 else
   bad "the stand-in's agent did not follow the pool back" "$(tail -10 "$WORK/agent2.log")"

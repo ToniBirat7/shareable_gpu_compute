@@ -317,22 +317,32 @@ pub fn reachable(home: &Path, joined: &Joined) -> Result<String, String> {
             // The machine that made the pool, back after another stood in
             // for it and this machine followed that one: it is the old
             // coordinator now, whatever key it holds.
-            Ok(_) if term_of(&http, base) < joined.term => tried.push(format!(
-                "  {base}: it is the machine that made the pool, and the pool has moved on to term {}",
-                joined.term
-            )),
-            Ok(_) if base.starts_with("https://") => {
-                crate::client::pin_to(&joined.pool_id);
-                return Ok(base.clone());
-            }
             Ok(_) => {
-                let Some(port) = sealed_port(&http, base) else { return Ok(base.clone()) };
+                let term = term_of(&http, base);
+                if term < joined.term {
+                    tried.push(format!(
+                        "  {base}: it is the machine that made the pool, and the pool has moved on to term {}",
+                        joined.term
+                    ));
+                    continue;
+                }
+                let current = Joined { term, ..joined.clone() };
+                if base.starts_with("https://") {
+                    if term > joined.term { let _ = save(home, &current); }
+                    crate::client::pin_to(&joined.pool_id);
+                    return Ok(base.clone());
+                }
+                let Some(port) = sealed_port(&http, base) else {
+                    if term > joined.term { let _ = save(home, &current); }
+                    return Ok(base.clone());
+                };
                 let sealed = seal(&http, &joined.bases, port, &joined.pool_id);
                 let Some(first) = sealed.first().cloned() else {
                     println!("  the pool says it answers sealed on port {port} and does not; staying on {base}");
+                    if term > joined.term { let _ = save(home, &current); }
                     return Ok(base.clone());
                 };
-                let _ = save(home, &Joined { sealed, ..joined.clone() });
+                let _ = save(home, &Joined { sealed, ..current });
                 crate::client::pin_to(&joined.pool_id);
                 return Ok(first);
             }

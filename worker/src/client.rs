@@ -790,10 +790,10 @@ pub fn pin_to(pool_id: &str) {
 /// it over answers at another address and on another key, and every client
 /// in this process, whichever thread built it and with whatever address,
 /// goes there from its next request.
-static FOLLOWED: RwLock<(u64, String)> = RwLock::new((0, String::new()));
+static FOLLOWED: RwLock<(u64, String, String)> = RwLock::new((0, String::new(), String::new()));
 
 fn followed() -> (u64, String) {
-    FOLLOWED.read().map(|f| f.clone()).unwrap_or_default()
+    FOLLOWED.read().map(|f| (f.0, f.1.clone())).unwrap_or_default()
 }
 
 /// How many times this process has followed its pool somewhere else. A
@@ -808,11 +808,12 @@ pub fn moves() -> u64 {
 /// process already goes.
 pub fn follow(base: &str) -> bool {
     let base = base.trim_end_matches('/');
+    let pin = pinned();
     let Ok(mut now) = FOLLOWED.write() else { return false };
-    if now.1 == base {
+    if now.1 == base && now.2 == pin {
         return false;
     }
-    *now = (now.0 + 1, base.to_string());
+    *now = (now.0 + 1, base.to_string(), pin);
     // The cable led to the coordinator that is gone.
     if let Ok(mut bulk) = BULK.write() {
         *bulk = None;
