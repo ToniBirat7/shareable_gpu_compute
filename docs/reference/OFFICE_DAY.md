@@ -106,8 +106,9 @@ Record: the time account the job report carries (compute, codec, wire, wait, per
 
 Two machines can elect, as long as both are in the roster: the roster is every agent registered with a key, and node-c's coordinator home is not one.
 `Tally.elected` is `votes * 2 > of`, so 2 of 2 is elected and 1 of 2 is a claim a person must stand behind (`daemon/models/election.py`).
-Both agents give their one ballot to the first of `succession::rank`: an anchor ranks before a contributor, so node-a, invited with `--anchor`, is first (`worker/src/succession.rs`).
+Both agents give their one ballot to the first of `succession::rank` whose copy of the pool's state is not older than their own: an anchor ranks before a contributor, so node-a, invited with `--anchor`, is asked first (`worker/src/succession.rs`), but a voter with a newer copy refuses it and the next machine wins. On 2026-10-12 that was node-c's own agent both times.
 So the election runs by itself, and the manual path is the fallback.
+For step 3 (one group on each machine) both machines must be Tier 1 unless a volunteer is there to make the second group (D16); `POST /devices/<id>/tier` changes it and the machine re-registers on its next heartbeat.
 
 1. Start a job, let it reach its first outer sync.
 2. Before stopping anything, check node-a could stand in: `GET /api/v1/replica/roster` on the coordinator lists it with `dialable` true, enough `free_gb` and a `replica` past `[0, 0]` (its agent has fetched the database, which takes a heartbeat or two), first in `order`.

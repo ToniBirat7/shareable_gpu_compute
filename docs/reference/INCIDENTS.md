@@ -5,6 +5,16 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## Two-machine takeover and reclaim (2026-10-12)
+
+The Tailscale pool on node-a and node-c finished two-group LoRA job `9ef09441ac17` with no restart. A second job, `097ab05131ac`, was running at outer sync 2 when node-c's office coordinator stopped. Node-a's replica was at `[1,14]` while node-c's was at `[1,15]`; each first voted for itself, then both elected node-c's separate office agent at term 3. The job finished at outer step 9 with no restart. The maker stood aside on a plain start and reclaimed the stand-in's state and 12 job files at term 4.
+Node-a's agent then stayed disconnected: the maker returned at the same TLS URL as the stand-in, but with the pool's key instead of the stand-in's key. `client::follow` compared only the URL, so its existing HTTP client kept the old pin. `pool::reachable` also left `pool.json` at term 3 after proving the maker at term 4. Restarting node-a's office agent restored contact, but this live run did not satisfy the no-restart reclaim check.
+The worker now rebuilds its connection when either URL or TLS pin changes and saves a proved maker's newer term. The loopback reclaim test checks for a fresh follow event and the new term on disk, so an earlier log line cannot pass it.
+Verified live the same evening on a release build of the fix: job `161009c55cda`, node-c's coordinator stopped at outer sync 37; elected 2 of 2 at term 6 after 313 s; `reclaim` took the pool back at term 7 with 23 files and `shards.before-reclaim/`; node-a's agent followed the maker in 20 s with the same pid and wrote term 7 to `pool.json`, and node-c's agent rejoined the same way; the job closed outer sync 39 and was cancelled, `restarts: 0`.
+Both elections chose node-c's own agent, not node-a: a voter gives no ballot to a candidate whose copy of the pool's state is older than its own, and node-a's copy trailed by one to seventeen copies after a Tailscale dropout excused its group. So node-a standing in for node-c has still not happened; the rule worked as written.
+Two more facts from the run: with node-c at tier 2 the planner still gave the job two groups, the second a volunteer's; and a job of two groups needs two Tier 1 machines when there is no volunteer (D16 limits groups to the anchors), which is why `9ef09441ac17` had node-c at tier 1.
+The binary is a release build of `master`, not a release; v0.12.0 itself still has the bug.
+
 ## A stopped agent left pip downloading (2026-10-08)
 
 Found in a scratch pool: an agent stopped with SIGTERM a minute after it joined, while it was building the coordinator's runtime ahead of need (`vote.rs`), and its `pip install` ran on with no parent, into a stage nothing would use.

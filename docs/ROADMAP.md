@@ -755,7 +755,7 @@ None of it is a condition of the dry run or the pilot.
   - [x] An owner's certificate for the page (2026-10-11, on the owner's word): two files in the coordinator's folder, served over HTTPS two ports above the coordinator's.
   - [x] A coverage-guided fuzzer for the Python readers (2026-10-08, `scripts/ops/fuzz.py`, a stage of `verify.sh`).
   - [ ] `cargo fuzz` on the Rust parsers, and the dashboard off Next 14 (its remaining advisories need a new major).
-- [ ] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `RESUME.md`.
+- [x] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `RESUME.md`.
   - [x] U1, on `master` since 2026-10-05: every agent holds a numbered, checked copy of the coordinator's database (`GET /replica`). Nothing reads it yet.
   - [x] U2, on `master` since 2026-10-05 for a job's own files: listed by digest, mirrored by every agent under a cap of 2 GB a job, and found by a store opened on a copy. Not the dataset or the corpus, and not a job over the cap.
   - [x] U3, on `master` since 2026-10-05: the roster in every copy, one ranking rule in Python and Rust held to shared cases, and `dscp status` saying where a machine stands.
@@ -766,7 +766,7 @@ None of it is a condition of the dry run or the pilot.
   - [x] A large job's next close at a stand-in on the groups' mean (D39, 2026-10-07), a corpus reaching a stand-in from the stages and an uploaded dataset held by every standby (U2, same day).
   - [x] `dscp follow <machine>`: a person's word on a second machine to go to a stand-in nobody voted for (2026-10-07).
   - [x] The owner's answers (2026-10-08): the operator's token stays with the maker (D37), and a large job closes on the groups' mean at a stand-in (D39).
-  - [ ] Left: the takeover on two real machines.
+  - [x] The takeover on two real machines (2026-10-12, node-a and node-c over Tailscale, `reference/INCIDENTS.md`): elected 2 of 2 at term 6 in 313 s, reclaimed at term 7 with 23 files, and both agents followed back without a restart after the same-URL TLS pin fix.
 - [ ] **R. Windows and macOS** (O13).
   - [x] The worker builds for both from Linux (2026-10-09): a Windows `.exe` linked, macOS checked with clippy; `storage move` refuses up front where it cannot link the old path, and a leftover stage is no longer taken for dead where `/proc` is not there to ask. Run on neither.
 - [ ] **S. Public**: a container image for lab servers (4.14; built 2026-10-11, `scripts/ops/image.sh`, not yet published); one licence in every manifest (done 2026-10-01: Apache-2.0, as `LICENSE` says), CI back, `SECURITY.md` (written 2026-10-02; private vulnerability reporting still has to be switched on in the repository's settings), a history check (passed 2026-10-09, `scripts/ops/history_check.sh`; run again at the switch), the quickstart (README, written 2026-10-11; it cannot be tried by a stranger until the repository is public), the repository made public.

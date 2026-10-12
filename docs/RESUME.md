@@ -16,7 +16,7 @@ Sprints A to M (first part) are built; the two-machine dry run passed its first 
 **v0.11.0 released 2026-10-04** (worker 0.11.0, desktop 0.3.0; tag at `1c5ce01`; signed, every asset checked after upload, latest on GitHub): Sprints L, M part one, `dscp storage`, the shared corpus, the streamed and verified transfers, the time account, Sprint Q, the version refusal, the problem catalogue and the installer's chooser.
 Its binary, in two fresh homes on one card and on the trainer it carries, ran a two-group pre-train to `done`; its coordinator passes `test_coordinator.sh` (44 checks).
 **It must reach every machine of a pool together, coordinator first**: a coordinator run from this binary refuses a worker at any other version.
-node-c is reachable only from the office network (`192.168.10.0/24`); from anywhere else the work is what node-a can do alone.
+node-c is reached from anywhere over Tailscale (node-a `100.121.115.47`, node-c `100.110.244.74`; ssh as `nworks-second`), so no step waits for the office network any more (2026-10-12).
 **Sprint Q is built (2026-10-04)**: a model split across machines answers at `/v1/chat/completions` in OpenAI's shape, eight conversations to a pass, a key per person with a fair queue and a day's quota, adapters the pool trained attached per conversation, and a chat page.
 Every step of it was accepted on node-a's one card with two workers; none of it has run on two real machines, with authentication on from the binary's coordinator, or above 360M.
 N6's leased spans, N7's card and chooser, Sprint P's refusal at the door, Sprint O's catalogue and its reachability self-test are built; N8, P's self-upgrade and the rest of O (each interface tested in turn, the package opening the port) is left, each with its reason in its row.
@@ -39,12 +39,12 @@ None of it has run on two real machines, and a release that carries it changes w
    - **The operator's token at a stand-in: settled 2026-10-08 by the owner** - it stays on the machine that made the pool, neither it nor a hash travels in the copy (D37). Nothing to build: that is how it works.
    - **Leads from the same review, not yet acted on**: `freeze_checkpoint` merging under the shared lock is **fixed 2026-10-07** (`reference/INCIDENTS.md`, *A freeze held the coordinator's lock*); `GET /jobs/{id}/requests` holding a server thread is not so (read 2026-10-08: it waits on the event loop, takes `Serving`'s own lock each 20 ms and the shared one once); the dashboard and desktop poll where `/api/v1/events` could tell them (both listen to it since 2026-10-08; the desktop app's window has not been run against a pool with it); a peer sync's key had no ephemeral exchange (T; it has since 2026-10-08, `peer.rs`); one GPU only, `nvidia-smi`'s first line (O15). Not taken: skipping the frame CRC on sealed frames, which changes the wire every machine of a pool must share.
 2. **A release**: v0.12.0 was cut on the owner's word 2026-10-11 and carries T and U; it goes to a whole pool together, coordinator first.
-3. **0.2 and 0.3**, the moment the office network is there: they are worth more than anything below. The day's steps, with what to look for at each, are in [`reference/OFFICE_DAY.md`](reference/OFFICE_DAY.md) (written 2026-10-11).
+3. **0.3**, the week: worth more than anything below. 0.2 and the two-machine takeover passed 2026-10-12 over Tailscale; the steps, with what to look for at each, are in [`reference/OFFICE_DAY.md`](reference/OFFICE_DAY.md). The pin fix they found is on `master` and not yet in a release.
 4. **The rest of P**: the worker moving itself to the pool's version is built (2026-10-08); the coordinator's own upgrade is built (2026-10-11): `dscp coordinator upgrade`, no drain, on the owner's word.
 5. **N8**, a Python of its own: built 2026-10-08, and the coordinator hands it on (an agent and a machine building the coordinator's environment ahead ask the pool before GitHub); the wheels through the coordinator are decided against (2026-10-11, the owner's word: a coordinator serving wheels runs code on every machine, and the files are gigabytes).
 6. **What is left of T**: `cargo fuzz` on the Rust parsers (the Python readers are fuzzed by coverage in `verify.sh` since 2026-10-08; the desktop app's reads are sealed and the page says whether it is, since 2026-10-08).
 7. **R**, then **S**. What is left of T is small and waits for none of them.
-What can be done from the office network and nowhere else is 0.2 and 0.3, and they are worth more than any of the above the day that network is there.
+0.3 needs both machines for a week and the owner's word on node-c's card; nothing else waits for a place.
 The cut between machines was checked again on 2026-10-03 ([`research/TENSOR_VS_PIPELINE.md`](research/TENSOR_VS_PIPELINE.md)): layers, never matrices, on a cable as well as on Wi-Fi; it added Q6, a note on Q3 and one row to what waits for hardware, and reversed nothing.
 
 ### Step 0: prove what is built but only unit-tested
@@ -52,7 +52,7 @@ The cut between machines was checked again on 2026-10-03 ([`research/TENSOR_VS_P
 | | What | Needs | Done when |
 |---|---|---|---|
 | 0.1 | **Done 2026-10-03** (job `c5de4beb090e`, `reference/INCIDENTS.md`). The shared corpus and the streamed uploads, as a real job | node-a's GPU, free | two workers with separate homes run one two-group job on a `file:` dataset; one log says `building it for the pool`, the other `bytes from the pool`; every outer sync closes; no `.tmp.` file is left in either home |
-| 0.2 | The same across two machines | node-a and node-c, office network | the same job with one group on each machine |
+| 0.2 | **Done 2026-10-12** (job `9ef09441ac17`, `reference/INCIDENTS.md`; over Tailscale from home). The same across two machines | node-a and node-c | the same job with one group on each machine |
 | 0.3 | The week of the dry run | both machines, Monday to Friday | [`design/PILOT.md`](design/PILOT.md)'s table, with the intervention log kept from the first minute |
 
 ### Step 1: Sprint N, what is left
@@ -161,7 +161,7 @@ What U does not do with two machines is choose by itself: one machine is not a m
 
 | Waits for | What |
 |---|---|
-| The office network | 0.2, 0.3, deploying a release to node-c |
+| Both machines for a week | 0.3 (node-c's card free of other work, on its owner's word) |
 | A switch and three machines | `sync_path: auto` across real ports (O11 step 3) |
 | A second laptop and a cable | O11 levels 2 and 3 ([`reference/CABLE_TEST.md`](reference/CABLE_TEST.md)) |
 | About 23 GB on node-c, and asking first | a 14B split; nothing above 14B has run, so every figure for 30B and beyond is arithmetic |
