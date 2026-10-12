@@ -5,6 +5,17 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## Two-machine checks after v0.12.1 (2026-10-12, night)
+
+node-a and node-c over Tailscale, the scratch pool in `~/.dscp-office-pool` on node-c.
+The link: 0.5 MB/s through the DERP relay in Bangalore, 127 ms round trip, no direct path.
+
+- **P, live.** node-c's coordinator upgraded to v0.12.1; both agents started at 0.12.0 were turned away, aligned to 0.12.1 from the coordinator and registered again, without a hand.
+- **A replica fetch stopped the heartbeat.** Job `ba7a8c293f56`: node-a's heartbeat thread also fetched the copy's files, one of 10 MB took minutes over the relay, the pool marked node-a draining and dropped its group, and its trainer ran on after the cancel because the agent heard nothing. **Fixed** in `d96527c`: the copy is kept on a thread of its own, woken by a heartbeat. `netns_pilot.py --takeover` 7/7, stand-in in 156 s.
+- **node-a stood in.** Job `7763ee14ac9c`, node-c at Tier 2: the coordinator was stopped when both copies read the same `seq` in `data/replica/replica.json` (123). Elected 2 of 2 at term 8 after 139 s; both agents followed; outer sync 19 closed under node-a; `reclaim` took it back at term 9 with 22 files (114 MB); node-a followed back; 0 restarts.
+- **Open: a copy's files never finish over a slow link.** Files named by step (`adapter-<node>-<step>`) rotate faster than 0.5 MB/s fetches them, so later fetches answer 404 and the copy holds the database without them. A stand-in elected then would start from rows whose files are missing. Codex's review raised the same window.
+- **Q, split across two machines.** `DSCP_VRAM_LIMIT_GB=4` on both so SmolLM2-1.7B (5.03 GB to serve, batch 8, context 1024) needs two stages: layers 0-12 on node-c, 12-24 on node-a, sealed over the tunnel (job `129bbc840dfd`). Serving needs Tier 1 on every stage. One client: first piece 2.7 s, 4.5 tokens a second. The eight-client and adapter runs were cut by the end of the day. The adapter is LoRA job `5d21af8ea60c` (SmolLM2-1.7B, 30 steps).
+
 ## Two-machine takeover and reclaim (2026-10-12)
 
 The Tailscale pool on node-a and node-c finished two-group LoRA job `9ef09441ac17` with no restart. A second job, `097ab05131ac`, was running at outer sync 2 when node-c's office coordinator stopped. Node-a's replica was at `[1,14]` while node-c's was at `[1,15]`; each first voted for itself, then both elected node-c's separate office agent at term 3. The job finished at outer step 9 with no restart. The maker stood aside on a plain start and reclaimed the stand-in's state and 12 job files at term 4.
