@@ -2406,9 +2406,23 @@ impl Client {
             }
             Err(_) => {}
         };
-        // Now, and not a heartbeat from now: a machine that has just joined
-        // is a standby from the moment it holds a copy.
-        keep(&self, false);
+        // On a thread of its own. Keeping the copy fetches files, and over a
+        // slow tunnel one of them takes minutes; on the heartbeat's thread that
+        // was minutes of silence, the machine marked draining and its group
+        // dropped (2026-10-12, Tailscale). A beat that reaches the pool wakes
+        // it; beats that arrive while it is still fetching are one wake, not a
+        // queue of them.
+        let this = Arc::new(self);
+        let (wake, woken) = std::sync::mpsc::sync_channel::<()>(1);
+        let keeper = Arc::clone(&this);
+        thread::spawn(move || {
+            // Now, and not a heartbeat from now: a machine that has just joined
+            // is a standby from the moment it holds a copy.
+            keep(&keeper, false);
+            while woken.recv().is_ok() {
+                keep(&keeper, true);
+            }
+        });
         thread::spawn(move || loop {
             // Sleep first. Registration already counts as a heartbeat, so
             // beating immediately after it records an interval of a fraction of
@@ -2426,11 +2440,11 @@ impl Client {
             let now = netif::endpoints();
             if ADVERTISED.read().map(|a| *a != now).unwrap_or(false) {
                 println!("  interfaces changed; registering again");
-                if let Err(e) = self.register() {
+                if let Err(e) = this.register() {
                     error!("  re-register failed: {e}");
                 }
             }
-            let result = self.heartbeat(guard.verdict().as_ref());
+            let result = this.heartbeat(guard.verdict().as_ref());
             // "Unregistered" is an answer: the orchestrator was reached, and
             // registering again is the next line, not an outage.
             let reached = match &result {
@@ -2446,21 +2460,21 @@ impl Client {
             });
             if reached {
                 status::clear("pool-unreachable");
-                keep(&self, true);
+                let _ = wake.try_send(());
             } else {
                 status::raise(problems::say("pool-unreachable", &[]));
             }
             // After three of these unanswered the machines of the pool choose
             // one of themselves to coordinate it (`vote.rs`).
             if let Some(watch) = watch.as_mut() {
-                watch.pool = self.base();
+                watch.pool = this.base();
                 watch.beat(reached);
             }
             match result {
                 Ok(()) => {}
                 Err(e) if e == "unregistered" => {
                     warn!("  orchestrator forgot us; registering again");
-                    if let Err(e) = self.register() {
+                    if let Err(e) = this.register() {
                         error!("  re-register failed: {e}");
                     }
                 }
