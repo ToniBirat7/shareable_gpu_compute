@@ -44,8 +44,11 @@ if [ ! -f "$KEY" ]; then
 else
   python3 - "$KEY" <<'PY' || FAIL=1
 import base64
+import re
 import subprocess
 import sys
+
+PEM = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
 pem = open(sys.argv[1]).read()
 body = "".join(line for line in pem.splitlines() if line and not line.startswith("-----"))
@@ -73,7 +76,8 @@ for blob in blobs:
     data = cat.stdout.read(size)
     cat.stdout.read(1)
     found += [f"{blob}: {name}" for name, form in forms.items() if form in data]
-    if b"PRIVATE KEY-----" in data:
+    # The whole header, so this script naming the marker is not itself a finding.
+    if PEM.search(data):
         found.append(f"{blob}: a PEM private key, not necessarily this one")
 cat.stdin.close()
 cat.wait()
