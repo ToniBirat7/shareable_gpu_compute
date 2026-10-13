@@ -2245,7 +2245,12 @@ fn agent() -> Result<(), String> {
             }
             Err(e) if e == "unregistered" => {
                 warn!("  orchestrator forgot us; registering again");
-                poller.register()?;
+                // Turned away for its version here, before the heartbeat was:
+                // this poll is the more frequent of the two. Idle, as below.
+                poller.register().map_err(|e| match client::pool_runs() {
+                    Some(v) => format!("{e}\n  {}", align_to(&poller.base(), &v)),
+                    None => e,
+                })?;
             }
             Err(e) => warn!("  {e}"),
         }

@@ -163,6 +163,39 @@ else
 fi
 stop
 
+# ── a machine already in the pool, when its coordinator comes back newer ─────
+# What `coordinator upgrade` does to every machine: the pool it joined enforced
+# nothing, the one that answers next knows nobody and runs 9.9.9. The agent is
+# idle and polling, and it is the poll that is told first.
+RUN=0
+orch() {
+  RUN=$((RUN + 1))
+  ( exec "${CLEAN[@]}" "$@" uv run -q scripts/ops/orchestrator.py --host 127.0.0.1 --port "$PORT" \
+      --db "$WORK/orch/again-$RUN.db" ) > "$WORK/orch.log" 2>&1 &
+  PID=$!
+  up "$URL"
+}
+orch DSCP_POOL_VERSION=
+rm -rf "$WORK/install" "$WORK/home"
+mkdir -p "$WORK/install" "$WORK/home"
+cp "$BIN" "$WORK/install/dscp-worker"
+( cd "$WORK/install" && "${CLEAN[@]}" DSCP_HOME="$WORK/home" DSCP_ORCHESTRATOR="$URL" DSCP_NODE_ID=old-pc \
+    DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_ALIGN=1 timeout 120 ./dscp-worker agent ) > "$WORK/agent.log" 2>&1 &
+AGENT=$!
+for _ in $(seq 1 60); do grep -q "heartbeating every" "$WORK/agent.log" && break; sleep 0.5; done
+stop
+orch DSCP_POOL_VERSION=9.9.9 DSCP_RELEASE_DIR="$WORK/mirror"
+for _ in $(seq 1 80); do grep -q "starting again as it" "$WORK/agent.log" && break; sleep 0.5; done
+if replaced && grep -q "orchestrator forgot us; registering again" "$WORK/agent.log" \
+    && grep -q "aligned to 9.9.9; starting again as it" "$WORK/agent.log"; then
+  ok "a machine in the pool aligns when its coordinator comes back on another version, without a person"
+else
+  bad "the machine in the pool did not align" "$(tail -12 "$WORK/agent.log")"
+fi
+kill "$AGENT" 2>/dev/null
+wait "$AGENT" 2>/dev/null
+stop
+
 # ── `dscp coordinator` holds the release it is ──────────────────────────────
 # Its own binary, under a signed list that names it, kept where `upgrade`
 # keeps one.
