@@ -39,6 +39,15 @@ python_tree() {
   return "$got"
 }
 crates() { (cd "$1" && cargo audit --quiet); }
+# One licence in every manifest, the one LICENSE holds.
+licences() {
+  local f bad=0
+  for f in pyproject.toml worker/Cargo.toml desktop/src-tauri/Cargo.toml \
+           desktop/src-tauri/tauri.conf.json desktop/package.json dashboard/package.json; do
+    grep -Eq '"?license"? *[=:] *(\{ *text *= *)?"Apache-2\.0"' "$f" || { echo "   $f names no Apache-2.0 licence"; bad=1; }
+  done
+  return "$bad"
+}
 
 check "python (uv.lock)" python_tree
 if cargo audit --version >/dev/null 2>&1; then
@@ -49,6 +58,7 @@ else
   failed=1
 fi
 check "desktop npm" npm --prefix desktop audit --omit=dev
+check "licences" licences
 
 printf '\n-- dashboard npm (reported, see the top of this file)\n'
 npm --prefix dashboard audit --omit=dev 2>&1 | tail -n 6
