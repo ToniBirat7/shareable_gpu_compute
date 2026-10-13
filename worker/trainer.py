@@ -75,6 +75,7 @@ from daemon.scheduler.spike import (  # noqa: E402
 from daemon.scheduler.spike import (  # noqa: E402
     SpikeDetector,
 )
+from daemon.utils import stop  # noqa: E402
 from daemon.utils.account import Account  # noqa: E402
 
 SEED = 1234
@@ -3666,6 +3667,10 @@ def main() -> int:
         raise SystemExit(f"stopped by signal {signum}")
 
     signal.signal(signal.SIGTERM, _asked_to_stop)
+    # Where the supervisor has no SIGTERM to send it makes a file instead
+    # (Windows), and that is taken as the same signal.
+    if stop_file := os.environ.get("DSCP_STOP_FILE"):
+        stop.watch(Path(stop_file))
 
     if args.adapter_out and (swept := sweep_unfinished(Path(args.adapter_out))):
         note(f"removed {swept} unfinished file(s) an earlier run left behind")

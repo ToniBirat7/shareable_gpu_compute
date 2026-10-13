@@ -2791,6 +2791,9 @@ fn launch_trainer(
     // trainer writes human notes there and they belong on the operator's
     // terminal unchanged.
     cmd.stdout(Stdio::piped());
+    // One left by a trainer that had to be ended would stop this one at once.
+    let _ = std::fs::remove_file(stop_file(&a.job_id));
+    cmd.env("DSCP_STOP_FILE", stop_file(&a.job_id));
     let mut child = cmd.spawn().map_err(|e| format!("could not start the trainer: {e}"))?;
     let stdout = child.stdout.take().ok_or("the trainer has no stdout")?;
 
@@ -3893,9 +3896,15 @@ fn flush(
 /// the card needing a reset - `nvidia-smi -q` then says "GPU requires reset",
 /// `torch.cuda.is_available()` goes false while the device is still listed, and
 /// nothing short of root fixes it. That happened to this pool.
+///
+/// Where there is no TERM to send (Windows) the trainer is asked by a file it
+/// watches for (`daemon/utils/stop.py`), which it takes as that signal.
 fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
     warn!("  {job_id}: {why}; asking {pid} to stop");
+    #[cfg(unix)]
     let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    #[cfg(not(unix))]
+    let _ = std::fs::write(stop_file(job_id), b"");
     let hard = Instant::now() + TRAINER_TERM_GRACE;
     while Instant::now() < hard {
         if gone.load(Ordering::Relaxed) {
@@ -3907,7 +3916,16 @@ fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
         return;
     }
     error!("  {job_id}: {pid} ignored SIGTERM; killing it, the card may need a reset");
+    #[cfg(unix)]
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    #[cfg(not(unix))]
+    let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).status();
+}
+
+/// The file whose appearing asks a job's trainer on this machine to stop.
+/// Named to every trainer and made only where there is no signal to send.
+fn stop_file(job_id: &str) -> PathBuf {
+    home().join(format!("stop-{job_id}"))
 }
 
 /// Translate one link into the trainer's flags. A link that is neither answered

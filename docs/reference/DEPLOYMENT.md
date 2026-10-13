@@ -591,6 +591,10 @@ CARGO_TARGET_DIR="$R/target-mac" cargo-zigbuild clippy --target aarch64-apple-da
 Separate target directories, so the Linux build that every harness runs is never rebuilt by a cross build.
 A macOS binary is checked and not linked: that needs Apple's SDK.
 
+A trainer is asked to stop by SIGTERM on Linux and macOS.
+On Windows the agent makes `$DSCP_HOME/stop-<job>` instead, which every trainer is told of (`DSCP_STOP_FILE`) and takes as that signal; one that has not gone in 15 s is ended with `taskkill /F`.
+A trainer waiting inside a call that does not return to Python is not woken by the file.
+
 ## Runbook: the three-node run
 
 Verified 2026-08-25 up to the point of node-b's weights. The reachability matrix in
