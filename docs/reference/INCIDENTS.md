@@ -5,6 +5,21 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## v0.12.2 on two machines, and an agent that ended where it should have aligned (2026-10-13, night)
+
+The scratch pool on node-c was upgraded from 0.12.1 to the signed v0.12.2 (`coordinator upgrade` with `DSCP_RELEASE_BASE=file://`, since the repository is private) and started again, with both agents idle in it.
+**Both agents ended** with `This pool runs 0.12.2 and this machine runs 0.12.1` and aligned nothing.
+The assignment poll runs every 5 s and the heartbeat every 30 s, so the poll is told first that the pool forgot the machine; it registered again, was answered 409, and returned that error out of the agent's loop.
+Only the heartbeat's path and the start's path aligned.
+Under a unit the restart aligns at start, which is why a service install heals; an agent started by hand stayed down.
+Fixed in `412d029` (not in v0.12.2): the poll's path aligns as the start's does.
+`test_align.sh` has the case now (14 checks): an agent in a pool that enforces nothing, the coordinator back on 9.9.9 with a database that does not know it; it failed with exactly the lines above before the fix.
+
+Started again by hand, both 0.12.1 agents aligned at start and were registered on 0.12.2 in 63 s, the 10 MB binary over the relay included.
+Job `cff4625eb02d` (SmolLM2-135M, two groups, one on each machine) then ran 26 outer syncs on the release binaries before it was cancelled.
+node-a showed `draining` once: one heartbeat failed while a sync shard, the optimiser state and an adapter were all going up a 0.3 MB/s link, and the next one was answered.
+That is the link full, not the thread: the job went on and no group was dropped.
+
 ## Two-machine checks after v0.12.1 (2026-10-12, night)
 
 node-a and node-c over Tailscale, the scratch pool in `~/.dscp-office-pool` on node-c.
