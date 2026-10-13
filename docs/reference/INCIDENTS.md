@@ -5,6 +5,27 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A pool beside a pool, and a check that found itself (2026-10-14)
+
+**node-a's unit named node-c by its office address** (`192.168.10.233:8010`), so away from the office it restarted every 30 s, 859 times before anyone looked.
+node-c answers the same port over Tailscale from anywhere; the unit now names `100.110.244.74` in a drop-in.
+An address that only works in one building is a defect in a unit for a laptop, whatever the laptop is doing that day.
+
+**The week's pool runs beside the standing one, and `service install` would not put it there.**
+It refuses a machine that already has `dscp-orchestrator.service` or a hand-made `dscp-worker.service`, which is the rule of one machine, one pool.
+The pilot's units were written by hand under `dscp-pilot-*` names, with the text `service.rs` writes and a home each.
+**Two workers on one machine share one block of ports**: the second to start logs `cannot listen on 47599 (Address already in use)` and runs on, unmeasured by its peers (`no path answered as that peer`).
+With the standing workers stopped, each pilot worker answered on 47599 and measured the other, 0.5 and 0.2 MB/s over the relay.
+The ports move only with the card's index (`CARD_STRIDE`), so two pools on one card cannot both be measured; the one that is to run a job has the port.
+
+**`history_check.sh` reported a private key in history, and the key was its own source.**
+It looked for the bytes `PRIVATE KEY-----` in every blob, and the script that says so is a blob since it was committed (`451e9c4`).
+It passed on 2026-10-09 because it had not been committed when it ran.
+It now looks for a whole PEM header, which its own text is not (`436d4a0`); 973 commits and 4419 objects, nothing found.
+
+**Three manifests named no licence** (`dashboard/package.json`, `desktop/package.json`, `tauri.conf.json`), while the roadmap said every manifest did since 2026-10-01.
+Nothing checked the claim; `audit.sh` does now (`3cc511c`).
+
 ## v0.12.2 on two machines, and an agent that ended where it should have aligned (2026-10-13, night)
 
 The scratch pool on node-c was upgraded from 0.12.1 to the signed v0.12.2 (`coordinator upgrade` with `DSCP_RELEASE_BASE=file://`, since the repository is private) and started again, with both agents idle in it.
