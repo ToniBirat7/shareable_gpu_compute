@@ -2098,6 +2098,7 @@ impl Client {
         };
         let mut now = std::collections::BTreeMap::new();
         let mut fetched = 0;
+        let (mut missed, mut first) = (0, None::<String>);
         for f in &listed.files {
             let parts: Vec<&str> = f.path.split('/').collect();
             // A job's own file, or an uploaded dataset a job reads (U2).
@@ -2113,11 +2114,25 @@ impl Client {
             let have = std::fs::metadata(&local).map(|m| m.len()).ok();
             if held.get(&f.path) != Some(&f.sha256) || have != Some(f.bytes) {
                 let ask = Ask { what: "replica file", route: &route, query: &[] };
-                self.fetch_resumed(&ask, &local, &|_| {})?;
+                // One file that cannot be had is not the others. Over a slow
+                // link a file named by its step is replaced before it arrives
+                // and its fetch answers 404; stopping there left every file
+                // after it unfetched, round after round (2026-10-12).
+                if let Err(e) = self.fetch_resumed(&ask, &local, &|_| {}) {
+                    missed += 1;
+                    first.get_or_insert(e);
+                    continue;
+                }
                 fetched += 1;
             }
             now.insert(f.path.clone(), f.sha256.clone());
         }
+        // A part of a file no longer listed is never asked for again.
+        let wanted: std::collections::BTreeSet<std::path::PathBuf> = listed
+            .files
+            .iter()
+            .map(|f| dir.join(&f.path).with_extension("part"))
+            .collect();
         // What is no longer listed is a job that ended, or one grown past
         // what a standby holds.
         for job in std::fs::read_dir(dir.join("shards")).into_iter().flatten().flatten() {
@@ -2125,7 +2140,8 @@ impl Client {
             for file in std::fs::read_dir(job.path()).into_iter().flatten().flatten() {
                 let rel = format!("shards/{name}/{}", file.file_name().to_string_lossy());
                 // A part is a transfer that was cut; the next round continues it.
-                if !now.contains_key(&rel) && !rel.ends_with(".part") {
+                let part = rel.ends_with(".part") && wanted.contains(&file.path());
+                if !now.contains_key(&rel) && !part {
                     let _ = std::fs::remove_file(file.path());
                 }
             }
@@ -2133,7 +2149,8 @@ impl Client {
         }
         for file in std::fs::read_dir(dir.join("datasets")).into_iter().flatten().flatten() {
             let rel = format!("datasets/{}", file.file_name().to_string_lossy());
-            if !now.contains_key(&rel) && !rel.ends_with(".part") {
+            let part = rel.ends_with(".part") && wanted.contains(&file.path());
+            if !now.contains_key(&rel) && !part {
                 let _ = std::fs::remove_file(file.path());
             }
         }
@@ -2143,6 +2160,9 @@ impl Client {
             .and_then(|_| std::fs::write(&temp, serde_json::to_vec_pretty(&said).unwrap_or_default()))
             .and_then(|_| std::fs::rename(&temp, &note))
             .map_err(|e| format!("cannot write {note:?}: {e}"))?;
+        if let Some(e) = first {
+            return Err(format!("{} of {} file(s) held, {missed} not fetched: {e}", now.len(), listed.files.len()));
+        }
         Ok((fetched, now.len()))
     }
 
@@ -2809,6 +2829,36 @@ mod corpus_tests {
         assert_eq!(seen[1].0, "GET /api/v1/replica/files/j1/global-weights.safetensors?node_id=lab0 HTTP/1.1");
         assert_eq!(seen[2].0, "GET /api/v1/replica/datasets/abc.jsonl?node_id=lab0 HTTP/1.1");
         assert_eq!(seen.len(), 6);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_replaced_before_it_arrived_does_not_keep_the_others_from_being_fetched() {
+        let weights: Vec<u8> = (0..50_000u32).map(|i| (i % 233) as u8).collect();
+        let digest = hex::encode(Sha256::digest(&weights));
+        let json = |body: String| reply("200 OK", "content-type: application/json\r\n", body.as_bytes());
+        let listing = format!(
+            r#"{{"files":[{{"path":"shards/j1/adapter-lab1-39.safetensors","bytes":9,"sha256":"00"}},{{"path":"shards/j1/global-weights.safetensors","bytes":50000,"sha256":"{digest}"}}],"left_out":[]}}"#
+        );
+        let (c, served) = orchestrator(vec![
+            json(listing),
+            reply("404 Not Found", "content-type: application/json\r\n", b"{\"detail\":\"no file\"}"),
+            reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &weights),
+        ]);
+        let (_scratch, dir) = scratch("replica-files-replaced");
+        let _ = std::fs::remove_dir_all(&dir);
+        // What a cut transfer of a step since replaced left behind.
+        let dead = dir.join("shards/j1/adapter-lab1-19.part");
+        std::fs::create_dir_all(dead.parent().unwrap()).unwrap();
+        std::fs::write(&dead, b"half").unwrap();
+        let said = c.keep_replica_files(&dir).unwrap_err();
+        assert!(said.starts_with("1 of 2 file(s) held, 1 not fetched"), "{said}");
+        assert_eq!(std::fs::read(dir.join("shards/j1/global-weights.safetensors")).unwrap(), weights);
+        assert!(!dead.exists());
+        let noted: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("files.json")).unwrap()).unwrap();
+        assert_eq!(noted["files"].as_object().unwrap().len(), 1);
+        assert_eq!(served.join().unwrap().len(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
