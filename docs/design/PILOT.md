@@ -35,6 +35,7 @@ Its first runs on 2026-09-30 found eight defects, each of which would have faile
 **Extended on 2026-10-01** with what the day before the dry run actually saw, machines that step aside (D18) while staying connected: a 20 s pause, a laptop aside for 150 s, and the anchor aside for 150 s while the laptops train on (about 25 minutes in all now).
 Those held, and the run found two more defects: a room that said goodbye one group at a time was rejected instead of put to sleep, and the orchestrator's memory grew with every group that joined, 108 to 150 MB in two compressed days (`../reference/INCIDENTS.md`).
 Both are fixed and all eleven checks pass (`../research/pilot-rehearsal-2026-10-01.json`); memory now stays between 74 and 89 MB across both days, and it is still the number to read from the hourly snapshots in the real week.
+**Run again on 2026-10-14 at 0.12.3**, eleven releases later and the week before the dry run: all eleven checks pass (`../research/pilot-rehearsal-2026-10-14.json`), 48 outer steps, no restart, memory between 73 and 97 MB, the shard directory never above 137 MB.
 
 **Stage 0, dry run.** node-c as the orchestrator and the Tier 1 anchor (D16), node-a as a Tier 2 laptop used normally by its owner: taken home, closed, on battery, gaming.
 Monday to Friday, same job and same checks as the real thing.
