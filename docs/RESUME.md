@@ -43,9 +43,10 @@ None of it has run on two real machines, and a release that carries it changes w
    **Resume here (2026-10-12 night)**, details in `reference/INCIDENTS.md`, *Two-machine checks after v0.12.1*:
    - v0.12.1 released (worker 0.12.1, desktop 0.4.1, signed, verified after upload).
    - Done live: P (both 0.12.0 agents aligned themselves to the 0.12.1 coordinator); node-a as stand-in (2 of 2, term 8, 139 s, reclaim term 9, 0 restarts); Q3 and Q5 across two machines (2026-10-13: SmolLM2-1.7B, stage 0 on node-c and stage 1 on node-a, eight clients 6.5 times one client's tokens a second, a pool-trained adapter answering beside the base).
-   - Fixes `d96527c` (heartbeat no longer waits on the replica file fetch) and `c22d60f` (one file that cannot be had no longer stops the rest of the copy) are on `master`, not in a release.
+   - Fixes `d96527c` (heartbeat no longer waits on the replica file fetch) and `c22d60f` (one file that cannot be had no longer stops the rest of the copy) are in v0.12.2.
    - `quinn-proto` 0.11.17 to 0.11.19 in the worker's lock (2026-10-13: three advisories of 2026-09-14 failed `audit.sh`); v0.12.1 was built with 0.11.17. reqwest's HTTP/3 feature is not enabled here.
-   - Open: 0.3, and a release carrying the two fixes, both on the owner's word. node-a's root disk is at 96%.
+   - **v0.12.2 released 2026-10-13** on the owner's word (worker 0.12.2, desktop 0.4.2; tag at `458dce5`; signed, every asset checked after upload, latest on GitHub): the two fixes above, `quinn-proto` 0.11.19, and the Windows stop file (`e37184b`). Checked before: `test_install.sh`, `test_upgrade.sh`, `netns_pair.py --scenario sync` with the release binary. No pool runs it yet.
+   - Open: 0.3, on the owner's word and a Monday to Friday window on node-c's card.
 4. **The rest of P**: the worker moving itself to the pool's version is built (2026-10-08); the coordinator's own upgrade is built (2026-10-11): `dscp coordinator upgrade`, no drain, on the owner's word.
 5. **N8**, a Python of its own: built 2026-10-08, and the coordinator hands it on (an agent and a machine building the coordinator's environment ahead ask the pool before GitHub); the wheels through the coordinator are decided against (2026-10-11, the owner's word: a coordinator serving wheels runs code on every machine, and the files are gigabytes).
 6. **What is left of T**: `cargo fuzz` on the Rust parsers (the Python readers are fuzzed by coverage in `verify.sh` since 2026-10-08; the desktop app's reads are sealed and the page says whether it is, since 2026-10-08).
