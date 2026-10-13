@@ -54,7 +54,9 @@ The sections below say what is checked and what is taken on trust.
 - **What reads a stranger's bytes.**
   The frame reader, the tensor manifest, a JSON frame, the probe's hello and the join link are each given thousands of damaged inputs on every run of the tests (`tests/unit/test_wire_fuzz.py`, and two tests in `worker/src/`).
   Each must answer with a value or with its own refusal, and never read more than its bound.
-  The inputs are seeded mutations of valid ones, not a coverage-guided fuzzer's: it found two ways a peer's frame could end a stage with a traceback, and it does not show there is no third.
+  Those inputs are seeded mutations of valid ones, which found two ways a peer's frame could end a stage with a traceback.
+  Since 2026-10-08 the Python readers (the frame, a JSON frame, the hello, a sealed frame and the join link) are also given to a coverage-guided fuzzer on every run of `verify.sh` (`scripts/ops/fuzz.py`, 15 s a target); the Rust readers are not yet.
+  Neither shows there is no third.
 
 - **What a machine says to its pool.**
   A coordinator started from the binary answers on a second port over TLS, with a certificate that is the pool's own key signed by itself.

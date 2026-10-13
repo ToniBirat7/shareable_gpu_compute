@@ -67,7 +67,7 @@ SmolLM2-360M from random initialisation on 127M tokens of FineWeb-Edu, as two da
 - **The worker**: a signed, static Rust binary (`coordinator`, `join`, `agent`, `service`, `doctor`, `provision`, `upgrade`) supervising an embedded Python trainer.
   It also carries the orchestrator and the dashboard, so a pool starts from that one file.
   Each release has an Ed25519-signed checksum file that both the installer and `upgrade` verify, and carries the Linux desktop app, listed in that signed file.
-  The latest is v0.12.0; a machine turned away for running another version replaces itself from its pool's.
+  A machine turned away for running another version replaces itself from its pool's.
 - **Both D21 workloads**: LoRA over a frozen base, and full-weight pre-training from random init with `adamw8bit`, block recompute (gradient checkpointing), a warmup-stable-decay schedule, loss-spike rollback, and resumable optimiser and RNG state.
 - **The orchestrator**: admission and G x P planning, DiLoCo outer sync streamed to disk so the coordinator never holds a whole model, corpus leases so a group's data does not depend on how many groups exist, and phi-accrual failure detection.
 - **Elastic membership**: a group can join a running job at an outer-sync boundary, a departing machine excuses its group instead of restarting the job, and an emptied pool hibernates the job rather than failing it.
@@ -124,7 +124,7 @@ alternative rejected and why. The load-bearing ones:
 - **Never one deep pipeline.** 100 stages is 49.7% bubble and 1.7 GB of in-flight activations per
   stage. Hybrid groups instead.
 - **Phi-accrual failure detection**, not fixed timeouts - and optimise *recovery*, not detection.
-- **Public training data only in v1**, plus `--tier1-only` for sensitive work. Sending activations
+- **Public training data only in v1**, plus `tier1_only` on a job for sensitive work. Sending activations
   to peers is architecturally split learning, where reconstruction attacks are real.
 
 ---
@@ -141,7 +141,7 @@ To pick up where work stopped, read [`docs/RESUME.md`](docs/RESUME.md).
 
 Needs a Linux machine with an Nvidia card for each machine that trains, and one machine to hold the pool.
 No Python, Docker, Node or checkout on any of them.
-Until the repository is public the one-line installer cannot reach its release; use the offline route under *Licence* below.
+Until the repository is public the one-line installer cannot reach its release; use the offline route under *Licence* above.
 
 On the machine that will hold the pool:
 
