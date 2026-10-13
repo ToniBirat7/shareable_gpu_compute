@@ -18,19 +18,5 @@
       "Bash(*PASSWORD*)",
       "Bash(*API_KEY*)"
     ]
-  },
-  "syncClaudeAiSkills": false,
-  "syncClaudeAiPlugins": false,
-  "enabledPlugins": {
-    "huggingface-skills@claude-plugins-official": false,
-    "logfire@claude-plugins-official": false,
-    "llm-wiki@llm-wiki": false,
-    "frontend-design@claude-plugins-official": false,
-    "typescript-lsp@claude-plugins-official": false,
-    "session-report@claude-plugins-official": false,
-    "pyright-lsp@claude-plugins-official": true,
-    "github@claude-plugins-official": true,
-    "caveman@caveman": true,
-    "andrej-karpathy-skills@karpathy-skills": true
   }
 }
