@@ -302,6 +302,48 @@ if [ "$(printf '%s' "$words" | wc -w)" = 4 ] && printf '%s\n' "$inv" | grep -qF 
 else
   bad "\`coordinator invite\` did not print the pool's words" "$words / $inv"
 fi
+# At a terminal, the same link as a QR code that a camera reads back; piped,
+# as above, no code at all.
+if command -v zbarimg >/dev/null 2>&1; then
+  cat > "$WORK/qr.py" <<'EOF'
+import os, pty, re, subprocess, sys
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+out = b""
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+os.waitpid(pid, 0)
+text = out.decode().replace("\r\n", "\n")
+link = re.search(r"^  dscp join (http\S+)$", text, re.M)
+# Half blocks back into pixels, eight to a module: a filled half is light.
+rows = [r for r in text.split("\n") if r and set(r) <= set(" █▀▄") and r.strip()]
+px = []
+for r in rows:
+    px.append([0 if c in "█▀" else 1 for c in r])
+    px.append([0 if c in "█▄" else 1 for c in r])
+pbm = os.path.join(os.path.dirname(sys.argv[0]), "qr.pbm")
+with open(pbm, "w") as f:
+    f.write(f"P1\n{len(px[0]) * 8 if px else 0} {len(px) * 8}\n")
+    for row in px:
+        f.write((" ".join(str(v) for v in row for _ in range(8)) + "\n") * 8)
+read = subprocess.run(["zbarimg", "-q", "--raw", pbm], capture_output=True, text=True).stdout.strip()
+print("same" if link and read == link.group(1) else f"link {link and link.group(1)}\nread {read}\n{text}")
+EOF
+  qr=$(DSCP_HOME="$WORK/home" python3 "$WORK/qr.py" "$BIN" coordinator invite 2>&1)
+  if [ "$qr" = same ] && ! printf '%s' "$inv" | grep -q "█"; then
+    ok "at a terminal it shows the link as a QR code a camera reads back"
+  else
+    bad "the QR code at a terminal did not read back as the link" "$qr"
+  fi
+fi
 
 # Opened in a browser, on a machine that may have nothing installed yet.
 if ! grep -q "web page : not in this build" "$WORK/log" && [ -n "$BROWSER" ]; then
