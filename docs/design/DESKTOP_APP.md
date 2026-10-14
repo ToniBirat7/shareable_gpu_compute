@@ -76,7 +76,11 @@ The app runs the bundled `dscp-worker join` with what was pasted, shows the work
 What was pasted is passed as arguments and never through a shell, and is refused before a process is started unless it is one word of the characters a link is made of.
 Once joined the card shows the pool's name, this machine's name and whether it is a contributor or an anchor, and the fields that said the same things by hand (coordinator, web address, machine name, secret) are not shown: the agent reads `pool.json`, and a name other than the one its key enrolled under is a registration the pool refuses.
 *Leave this pool* asks once, because coming back needs a new invitation; it removes `pool.json` and keeps the machine's key, so rejoining is the same machine.
-Not built: the `dscp://` scheme, so a link clicked in a browser does not yet open the app.
+**The `dscp://` scheme (2026-10-14).** The app registers it (`tauri-plugin-deep-link`: the `.desktop` file's `MimeType` and `Exec ... %u`, the Windows registry, the macOS plist), and `dscp://join/dscp1,...` opens the window on Settings with the link in the Join card and a line naming the coordinator it leads to.
+It is never joined by itself: a click on a stranger's page must not move a machine into a pool, so a person reads it and presses Join.
+A second launch hands its link to the running app (`tauri-plugin-single-instance` with `deep-link`); anything but a join link of the pasted kind is dropped (`offerable`, tested).
+The coordinator's join page has *Open this invitation in it* beside the command.
+Checked: the `.deb`'s entry, the Join card through the dev bridge (`?offer=<link>` stands in for the click), the join page at 1280 and 375 px. Not yet clicked in a browser with the package installed: node-a has no virtual display and the app's window would open on the owner's screens.
 
 ## Who runs the agent
 

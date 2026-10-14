@@ -104,6 +104,20 @@ export const joinPool = (link: string, at: string): Promise<JoinedPool> =>
     ? invoke<JoinedPool>("join_pool", { link, at })
     : dev<JoinedPool>(`join?link=${encodeURIComponent(link)}&at=${encodeURIComponent(at)}`);
 
+/** A `dscp://` join link the app was opened with, once; null when there is none. */
+export const takeOffered = (): Promise<string | null> =>
+  inApp
+    ? invoke<string | null>("take_offered")
+    // In a browser, `?offer=<link>` stands in for a link the app was opened with.
+    : Promise.resolve(new URLSearchParams(window.location.search).get("offer"));
+
+/** Called with each join link opened while the window is up. Returns the unsubscribe. */
+export async function onOffered(then: (link: string) => void): Promise<() => void> {
+  if (!inApp) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<string>("join-offered", (e) => then(e.payload));
+}
+
 export const leavePool = (): Promise<unknown> =>
   inApp ? invoke("leave_pool") : dev("leave");
 

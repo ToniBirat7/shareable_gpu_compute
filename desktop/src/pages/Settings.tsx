@@ -9,7 +9,9 @@ import {
 } from "../api";
 import { Frame } from "../parts";
 
-export function Settings({ status, onChange }: { status: LocalStatus | null | undefined; onChange: () => void }) {
+export function Settings({ status, onChange, offered = "", onOfferUsed }: {
+  status: LocalStatus | null | undefined; onChange: () => void; offered?: string; onOfferUsed?: () => void;
+}) {
   const [form, setForm] = useState<S | null>(null);
   const [saved, setSaved] = useState<S | null>(null);
   const [atLogin, setAtLogin] = useState(false);
@@ -45,7 +47,7 @@ export function Settings({ status, onChange }: { status: LocalStatus | null | un
   return (
     <Frame eyebrow="Settings" title="Settings" lede="Everything this app changes is written to the worker's home folder. Nothing is sent anywhere except the pool you name here.">
       <div className="grid grid-cols-5 gap-3">
-        <Pool pool={pool} onChange={(p) => { setPool(p); onChange(); }} />
+        <Pool pool={pool} offered={offered} onChange={(p) => { setPool(p); onChange(); if (p) onOfferUsed?.(); }} />
 
         <Card className="col-span-3" title={pool ? "This machine" : "Connection, set by hand"} delay={60}
               note={pool ? undefined : "Only for a pool that gave you an address instead of a link."}
@@ -138,8 +140,13 @@ export function Settings({ status, onChange }: { status: LocalStatus | null | un
  *  prove to be, and an invitation. A code needs the coordinator's address
  *  beside it, so the second field appears only when what was typed is a code.
  */
-function Pool({ pool, onChange }: { pool: JoinedPool | null; onChange: (p: JoinedPool | null) => void }) {
+function Pool({ pool, offered, onChange }: {
+  pool: JoinedPool | null; offered: string; onChange: (p: JoinedPool | null) => void;
+}) {
   const [link, setLink] = useState("");
+  // A `dscp://` link clicked elsewhere lands here to be read, never joined by itself.
+  useEffect(() => { if (offered) { setLink(offered); setError(""); } }, [offered]);
+  const from = link === offered && offered ? offeredAt(offered) : "";
   const [at, setAt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -192,6 +199,11 @@ function Pool({ pool, onChange }: { pool: JoinedPool | null; onChange: (p: Joine
             <button type="button" className="btn btn-ghost shrink-0" onClick={() => setLeaving(true)}>Leave this pool</button>
           )}
         </div>
+        {offered && (
+          <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+            You opened an invitation to a pool. A machine is in one pool at a time: leave this one first to use it.
+          </p>
+        )}
         {error && <p role="alert" className="mt-2 text-[11.5px] text-[var(--crit)]">{error}</p>}
       </Card>
     );
@@ -219,6 +231,12 @@ function Pool({ pool, onChange }: { pool: JoinedPool | null; onChange: (p: Joine
           {busy ? "Joining..." : "Join"}
         </button>
       </form>
+      {from && (
+        <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+          Opened from a link, for the coordinator at <span className="font-semibold text-[var(--ink)]">{from}</span>.
+          Join if you expected an invitation from it.
+        </p>
+      )}
       {error && (
         <p id="join-error" role="alert" className="mt-2.5 whitespace-pre-line text-[11.5px] leading-relaxed text-[var(--crit)]">
           {error}
@@ -226,6 +244,12 @@ function Pool({ pool, onChange }: { pool: JoinedPool | null; onChange: (p: Joine
       )}
     </Card>
   );
+}
+
+/** The first address a join link names, to say where it leads before joining. */
+function offeredAt(link: string): string {
+  const a = /[#,]a=([^,]+)/.exec(link)?.[1] ?? "";
+  return a.split("+")[0] ?? "";
 }
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {

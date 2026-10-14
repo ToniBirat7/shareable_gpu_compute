@@ -188,6 +188,15 @@ export default function Join() {
                 key of its own. There is no address to type and nothing secret is kept.
               </p>
               <Command text={`dscp join ${invited}`} />
+              {/* The desktop app registers `dscp://`, and fills its Join card with
+                  what follows; the person still presses Join there. */}
+              <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+                Installed the desktop app instead?{" "}
+                <a href={`dscp://join/${invited.split("#")[1] ?? ""}`}
+                   className="focusable font-semibold text-[var(--ink-2)] underline decoration-[var(--line)] underline-offset-2 hover:text-[var(--ink)]">
+                  Open this invitation in it
+                </a>.
+              </p>
             </Step>
             <Step n={3} title="Let it work when you are not">
               <p>

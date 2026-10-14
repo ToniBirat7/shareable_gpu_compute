@@ -1,9 +1,9 @@
 import { Cpu, LaptopMinimal, Network as NetIcon, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { ThemeToggle } from "@dash/components/theme";
 
-import { localStatus } from "./api";
+import { localStatus, onOffered, takeOffered } from "./api";
 import { Machine } from "./pages/Machine";
 import { Network } from "./pages/Network";
 import { Pool } from "./pages/Pool";
@@ -24,6 +24,14 @@ export function App() {
   // and it stops while the window is hidden.
   const { data: status, refresh } = usePoll(localStatus, 2_000);
   const st = describe(status);
+  // A join link clicked outside the app: shown on the Join card, not joined.
+  const [offered, setOffered] = useState("");
+  useEffect(() => {
+    const take = (link: string | null) => { if (link) { setOffered(link); setPage("settings"); } };
+    void takeOffered().then(take);
+    const off = onOffered((link) => { take(link); void takeOffered(); });
+    return () => { void off.then((f) => f()); };
+  }, []);
 
   return (
     <div className="flex h-screen overflow-hidden">
@@ -69,7 +77,7 @@ export function App() {
         {page === "machine" && <Machine status={status} onChange={refresh} />}
         {page === "network" && <Network status={status} />}
         {page === "pool" && <Pool status={status} />}
-        {page === "settings" && <Settings status={status} onChange={refresh} />}
+        {page === "settings" && <Settings status={status} onChange={refresh} offered={offered} onOfferUsed={() => setOffered("")} />}
       </main>
     </div>
   );

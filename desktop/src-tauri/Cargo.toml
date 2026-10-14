@@ -12,7 +12,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-autostart = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# `dscp://join/dscp1,...` opens the Join card with the link in it (Sprint M).
+tauri-plugin-deep-link = "2"
 # A machine that aligned itself to its pool's version says so (D36).
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }

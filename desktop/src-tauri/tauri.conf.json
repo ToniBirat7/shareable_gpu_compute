@@ -15,6 +15,9 @@
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["dscp"] } }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
@@ -25,6 +28,7 @@
     "externalBin": ["binaries/dscp-worker"],
     "linux": {
       "deb": {
+        "desktopTemplate": "linux/dscp.desktop",
         "files": {
           "/usr/bin/dscp": "dscp",
           "/etc/ufw/applications.d/dscp": "linux/dscp.ufw",
@@ -34,6 +38,7 @@
         "preRemoveScript": "linux/prerm.sh"
       },
       "rpm": {
+        "desktopTemplate": "linux/dscp.desktop",
         "files": {
           "/usr/bin/dscp": "dscp",
           "/etc/ufw/applications.d/dscp": "linux/dscp.ufw",

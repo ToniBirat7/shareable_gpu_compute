@@ -29,6 +29,36 @@ const TRAY_EVERY: Duration = Duration::from_secs(3);
 
 /// The client for the pool's GETs, made again when the key the pool is to
 /// answer on changes: a join, a leave, or the agent following a stand-in.
+/// A join link opened from outside the app (`dscp://join/dscp1,...`), held
+/// until the page takes it. The window is built only when shown, so an event
+/// alone would be lost when the click is what opens it.
+#[derive(Default)]
+struct Offered(std::sync::Mutex<Option<String>>);
+
+/// A link clicked in a browser or another app. Offered on the Join card, never
+/// joined: a click on a stranger's page must not move this machine into a
+/// pool, so a person reads the pool and presses Join.
+fn offer(app: &AppHandle, url: &str) {
+    if !offerable(url) {
+        return;
+    }
+    *app.state::<Offered>().0.lock().unwrap_or_else(|p| p.into_inner()) = Some(url.to_string());
+    show_main(app);
+    use tauri::Emitter;
+    let _ = app.emit("join-offered", url);
+}
+
+/// A join link, as the Join card would take it pasted; anything else a page
+/// put in a `dscp://` URL is dropped before a person sees it.
+fn offerable(url: &str) -> bool {
+    url.contains("dscp1,") && agent::join_args(url, "").is_some()
+}
+
+#[tauri::command]
+fn take_offered(offered: State<Offered>) -> Option<String> {
+    offered.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
+
 #[derive(Default)]
 struct Http(std::sync::Mutex<Option<(Option<String>, reqwest::Client)>>);
 
@@ -240,8 +270,10 @@ fn main() {
     let hidden = std::env::args().any(|a| a == "--hidden");
     let app = tauri::Builder::default()
         // First: a second launch shows this one's window rather than starting a
-        // second agent supervisor.
+        // second agent supervisor. With its `deep-link` feature, a link that
+        // launched the second one reaches this one's `on_open_url`.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
@@ -250,12 +282,30 @@ fn main() {
         ))
         .manage(Agent::default())
         .manage(Http::default())
+        .manage(Offered::default())
         .invoke_handler(tauri::generate_handler![
             local_status, set_paused, request_pairing, get_settings, save_settings,
-            start_agent, api_get, get_pool, join_pool, leave_pool,
+            start_agent, api_get, get_pool, join_pool, leave_pool, take_offered,
         ])
         .setup(move |app| {
             build_tray(app.handle())?;
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                // An installed app has the scheme from its package (`.desktop`,
+                // registry, Info.plist); a development build registers itself.
+                #[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
+                let _ = app.deep_link().register_all();
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |e| {
+                    for url in e.urls() {
+                        offer(&handle, url.as_str());
+                    }
+                });
+                // The link this process was started with.
+                for url in app.deep_link().get_current().ok().flatten().unwrap_or_default() {
+                    offer(app.handle(), url.as_str());
+                }
+            }
             live::start(app.handle().clone());
             #[cfg(unix)]
             {
@@ -296,6 +346,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_link_is_offered_and_nothing_else_a_url_can_carry() {
+        let fragment = "dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,a=192.168.10.5+2001:db8::7,t=inv1.4600.2.89913c18";
+        assert!(offerable(&format!("dscp://join/{fragment}")));
+        assert!(offerable(&format!("http://192.168.10.5:47615/join#{fragment}")));
+        assert!(!offerable("dscp://join/"));
+        assert!(!offerable("dscp://open/settings"));
+        // Not one word of the link's characters: never shown as a link to join.
+        assert!(!offerable(&format!("dscp://join/{fragment}%20--at%20evil")));
+        assert!(!offerable(&format!("dscp://join/{fragment} --at evil")));
+    }
 
     #[test]
     fn an_agent_that_aligned_itself_is_said_once_by_its_pid() {
