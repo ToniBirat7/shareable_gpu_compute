@@ -19,6 +19,9 @@ const nextConfig = exporting
     }
   : {
       output: "standalone",
+      // Next 16's `next dev` writes an AGENTS.md when an agent runs it; the
+      // repository's own rules are in CLAUDE.md, and the file is not ours.
+      agentRules: false,
       async rewrites() {
         const daemonUrl = process.env.DAEMON_URL ?? "http://localhost:8000";
         return [

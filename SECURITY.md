@@ -98,8 +98,6 @@ The sections below say what is checked and what is taken on trust.
 - **Reading is open.**
   Anyone who can reach the coordinator can read which machines are in the pool, the jobs and their progress, what a generating job produced, and the credit ledger, with no credential.
   The web page reads these before anybody signs in. Only changing something, fetching weights or data, and talking to a served model need one.
-- **The dashboard's build tool has open advisories.**
-  Every Next.js 14 release has advisories that only a new major clears. They concern a Next server; a pool serves the static export from the coordinator's own port, which has none. Somebody running `next dev` or `next start` on a shared network is exposed to them.
 - **Activations can leak training data.**
   A machine holding a stage sees the activations that cross it, and text can be partly reconstructed from them.
   This is why the first version is for public training data, and why a job can be restricted to anchors (D12).
