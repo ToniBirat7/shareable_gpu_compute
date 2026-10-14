@@ -97,11 +97,12 @@ export function InviteCard() {
     }
   };
 
-  const at = inv
-    ? inv.port === DEFAULT_PORT
-      ? inv.addresses[0]
-      : `${inv.addresses[0].includes(":") ? `[${inv.addresses[0]}]` : inv.addresses[0]}:${inv.port}`
-    : "";
+  const where = (a: string) =>
+    inv === null || inv.port === DEFAULT_PORT ? a : `${a.includes(":") ? `[${a}]` : a}:${inv.port}`;
+  const at = inv ? where(inv.addresses[0]) : "";
+  // The first is the address this page was opened on, or the first network
+  // card's; a joiner on another network needs one of the rest.
+  const others = inv ? inv.addresses.slice(1).map((a) => `--at ${where(a)}`) : [];
 
   return (
     <Card
@@ -140,6 +141,11 @@ export function InviteCard() {
           </p>
           <Copyable label="On the machine that is joining" text={`dscp join ${inv.link}`} />
           <Copyable label="Or, with the code" text={`dscp join ${inv.code} --at ${at}`} />
+          {others.length > 0 && (
+            <p className="-mt-2 break-words text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+              From another network: {others.join(" or ")}
+            </p>
+          )}
           <Copyable label="The link by itself, for a machine that still needs the program" text={inv.link} />
         </div>
       )}
