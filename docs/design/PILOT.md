@@ -70,6 +70,23 @@ Each of these is something the dry run would otherwise spend its first day disco
 5. **Disk on the orchestrator host**: at least three times the steady state the 1,000-step run measured, free. The admission check refuses a job past 80% of free space and is right to; it does not watch a running job.
 6. **Linux only.** There is no Windows or macOS worker (O13), so every participant needs a Linux laptop or a lab machine. That decides who can be asked.
 
+## Monday morning, on the pilot pool
+
+Written 2026-10-14 for the pool the owner chose that day: the 0.12.3 binary over Tailscale, with its own units, beside the standing pool and not replacing it (`../RESUME.md`, step 0.3).
+Read once that day: every unit active with no restart, authentication enforced, an hourly snapshot and a 03:30 backup already written, 25 GB free on node-c.
+Each command runs on the machine named, as its user; `op` is `python3 ~/.dscp-office-pool/op.py` on node-c, which sends the operator token, and every path it takes starts with `/api/v1`.
+
+1. **node-c's card is free.** nepali (`serve.py`) is stopped by node-c's owner, never by us. Check it, on node-c: `nvidia-smi --query-compute-apps=pid --format=csv,noheader` prints nothing.
+2. **The pilot workers take the port.** Two workers on one machine share one block of ports, and only the first to start listens on 47599. On both machines: `systemctl --user stop dscp-worker.service`, then `systemctl --user restart dscp-pilot-worker.service`.
+3. **Both are in the pool.** `op GET /api/v1/workers` answers `"count":2`, `"dispatchable":2` and `"unmeasured_links":0` within a minute or two.
+4. **Measure the rate, which also rehearses.** No route changes a running job's `steps`, so the week's length is measured by a job of its own before the week's job exists. Submit `~/.dscp-office-pool/pilot-job.json` with `steps` 200: `op POST /api/v1/jobs "$(python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); j["steps"]=200; print(json.dumps(j))' ~/.dscp-office-pool/pilot-job.json)"`.
+   Once it reaches `running`, read its `step` from `op GET /api/v1/jobs/<id>` twice, an hour apart; the first held-out value, the hourly snapshot with the job in it and a sync are the rehearsal's checks.
+   Then `op DELETE "/api/v1/jobs/<id>?reason=rehearsal"`.
+5. **Set the length and submit the week's job.** `steps` = 2 x (steps per hour) x 103, the hours from Monday 09:00 to Friday 16:00, written into `pilot-job.json`; then `op POST /api/v1/jobs "$(cat ~/.dscp-office-pool/pilot-job.json)"`, and its id into the intervention log as its first line.
+6. **The intervention log** is `~/.dscp-office-pool/interventions.log` on node-c, one line per act: when, who, what, why. Everything before the week's job is submitted is not an intervention.
+
+On Friday, after the checks of *What it has to show*: cancel the job, the one planned intervention, then on both machines `systemctl --user stop dscp-pilot-worker.service` and `systemctl --user start dscp-worker.service`, which gives the standing pool its port back.
+
 ## During the week
 
 **One snapshot a day, and at every morning wake**, written to a dated file, read-only against the orchestrator:

@@ -26,6 +26,15 @@ It now looks for a whole PEM header, which its own text is not (`436d4a0`); 973 
 **Three manifests named no licence** (`dashboard/package.json`, `desktop/package.json`, `tauri.conf.json`), while the roadmap said every manifest did since 2026-10-01.
 Nothing checked the claim; `audit.sh` does now (`3cc511c`).
 
+**Read for Monday, the pilot pool showed two things the week would have.**
+Its first nightly copy of the database was three files: SQLite's backup API carries WAL mode into the copy, the read-only `quick_check` cannot remove the `-wal` and `-shm` it opens, and pruning by `*.db` would have orphaned both every night.
+The copy is now made a single file before it is checked, and pruning takes a copy's sidecars with it (`373e2bc`); node-c runs the 0.12.3 script until a release carries it, which costs 32 KB a night.
+The runbook's submit command was `op.py POST /jobs`, which on a coordinator is the page and answers 404; every route is under `/api/v1`, and the steps for Monday are now in `design/PILOT.md` with that prefix.
+On the way, five operator routes had `require_operator` above their docstrings, so the docstrings were dead strings and their OpenAPI descriptions empty (`12dc7d6`).
+
+**The fuzzing entry points broke the desktop's clippy, and only the full run saw it.**
+`desktop/src-tauri` compiles `worker/src/pin.rs` by path, and did not declare `cfg(fuzzing)`; `verify.sh --fast` skips the desktop stages (`966f09b`).
+
 ## v0.12.2 on two machines, and an agent that ended where it should have aligned (2026-10-13, night)
 
 The scratch pool on node-c was upgraded from 0.12.1 to the signed v0.12.2 (`coordinator upgrade` with `DSCP_RELEASE_BASE=file://`, since the repository is private) and started again, with both agents idle in it.
