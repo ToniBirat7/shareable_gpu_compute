@@ -56,7 +56,7 @@ The sections below say what is checked and what is taken on trust.
   Each must answer with a value or with its own refusal, and never read more than its bound.
   Those inputs are seeded mutations of valid ones, which found two ways a peer's frame could end a stage with a traceback.
   Since 2026-10-08 the Python readers (the frame, a JSON frame, the hello, a sealed frame and the join link) are also given to a coverage-guided fuzzer on every run of `verify.sh` (`scripts/ops/fuzz.py`, 15 s a target).
-  The Rust readers (a join link, a pool's proof and word, the probe's hello, a weights file, a certificate, a request to a machine standing to coordinate) have the same since 2026-10-15, run by hand because it needs a nightly toolchain (`scripts/ops/fuzz_rust.sh`).
+  The Rust readers (a join link, a pool's proof and word, the probe's hello, a weights file, a certificate, a request to a machine standing to coordinate) have the same since 2026-10-14, run by hand because it needs a nightly toolchain (`scripts/ops/fuzz_rust.sh`).
   Neither shows there is no third.
 
 - **What a machine says to its pool.**
