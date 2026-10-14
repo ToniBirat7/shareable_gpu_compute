@@ -34,6 +34,9 @@ def backup(db: Path, dest: Path, keep: int) -> Path:
     dst = sqlite3.connect(out)
     try:
         src.backup(dst)
+        # The copy inherits WAL mode, and the read-only check below cannot
+        # remove the `-wal` and `-shm` it would open: make it one file.
+        dst.execute("PRAGMA journal_mode=DELETE")
     finally:
         dst.close()
         src.close()
@@ -50,6 +53,8 @@ def backup(db: Path, dest: Path, keep: int) -> Path:
     copies = sorted(dest.glob(f"{PREFIX}*.db"))
     for old in copies[: max(0, len(copies) - keep)]:
         old.unlink()
+        for side in ("-wal", "-shm"):
+            old.with_name(old.name + side).unlink(missing_ok=True)
     return out
 
 

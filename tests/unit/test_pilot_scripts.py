@@ -73,6 +73,28 @@ def test_only_the_newest_copies_are_kept(backup_db, tmp_path):
     assert (dest / "unrelated.db").exists(), "only its own copies are pruned"
 
 
+def test_a_copy_of_a_wal_database_is_one_file_and_leaves_nothing_when_pruned(backup_db, tmp_path):
+    """The backup API carries WAL mode into the copy, and the read-only check
+    cannot remove the `-wal` and `-shm` it opens; pruning by `*.db` then
+    orphaned two files a night (node-c, 2026-10-14)."""
+    db = tmp_path / "orchestrator.db"
+    live = sqlite3.connect(db)
+    live.execute("PRAGMA journal_mode=WAL")
+    live.execute("CREATE TABLE jobs (job_id TEXT)")
+    live.commit()
+    dest = tmp_path / "backups"
+    dest.mkdir()
+    old = dest / "orchestrator-20260101T000000Z.db"
+    old.write_bytes(b"")
+    for side in ("-wal", "-shm"):
+        (dest / f"{old.name}{side}").write_bytes(b"")
+
+    newest = backup_db.backup(db, dest, keep=1)
+    live.close()
+
+    assert sorted(p.name for p in dest.iterdir()) == [newest.name]
+
+
 def test_the_summary_reads_what_the_pilot_is_judged_on(snapshot):
     job = {
         "state": "hibernating", "reason": "the pool emptied", "restarts": 0,
