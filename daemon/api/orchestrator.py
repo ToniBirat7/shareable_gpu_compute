@@ -3574,6 +3574,7 @@ def pool_info() -> dict[str, Any]:
     return {
         "pool_id": pool.pool_id,
         "name": pool.name,
+        "words": pools.pool_words(pool.pool_id),
         "public_key": pool.public_key.hex(),
         "secured": auth.enabled(),
         # Where the same API answers over TLS on this pool's own key, or 0.
@@ -3770,6 +3771,7 @@ def mint_invite(body: InviteBody, request: Request) -> dict[str, Any]:
     return {
         **_invitation(token, request),
         "code": code,
+        "words": pools.pool_words(pool.pool_id),
         "tier": body.tier,
         "expires_at": expires,
         "pool_id": pool.pool_id,
