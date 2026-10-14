@@ -779,6 +779,20 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           )}
         </div>
         {stages.length > 0 && <PlanBar stages={stages} layers={job.layers} />}
+        {job.mode !== "generate" && job.plan && (
+          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-[var(--ink-3)]">
+            {job.plan.assignments.map((group) => {
+              const rate = job.progress.groups?.[String(group.group)]?.throughput;
+              return (
+                <span key={group.group} className="num">
+                  Group {group.group}: {rate
+                    ? `${rate.steps_s.toFixed(2)} step/s · ${rate.samples_s.toFixed(1)} samples/s · ${compact(rate.tokens_s)} tok/s`
+                    : "waiting for steps"}
+                </span>
+              );
+            })}
+          </div>
+        )}
         <OuterSync job={job} />
         {job.plan && (
           <div className="mt-3 grid gap-x-6 sm:grid-cols-2">

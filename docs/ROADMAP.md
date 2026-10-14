@@ -213,8 +213,7 @@ start one worker in the morning, and watch the run continue from its last outer 
 - [x] The duty cycle on the dashboard, measured rather than assumed. `GET /sessions` computes
       hours per machine per day over a week, and the board says which of the two numbers it is
       showing: a figure presented as measured when it was assumed is worse than no figure.
-- [ ] Per-group throughput in the progress stream. Deferred: the stage already reports `ms`, so
-      this is a presentation question rather than a measurement one, and Phase 4 is what needs it.
+- [x] Per-group throughput in job progress and the progress stream, with smoothed step, sample, and token rates on the dashboard (2026-10-14).
 
 **Not built, with the reason.** *Linux logind `PrepareForSleep`, and Windows
 `WM_POWERBROADCAST`.* Both need a D-Bus or Win32 event loop in a supervisor that is deliberately

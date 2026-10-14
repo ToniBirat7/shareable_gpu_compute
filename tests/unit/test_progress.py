@@ -121,6 +121,52 @@ def test_each_data_parallel_group_gets_its_own_curve():
     assert p.losses[1].points == [(0, 2.0)]
 
 
+def test_group_throughput_uses_completed_pipeline_steps_and_smooths_an_outlier():
+    p = JobProgress()
+    p.track("head", 0, 0)
+    p.track("tail", 0, 1)
+    p.track("idle", 1, 0)
+    p.accept("tail", {"event": "ready", "tokens_per_step": 128})
+
+    assert p.as_json(16)["groups"] == {
+        "0": {"throughput": None}, "1": {"throughput": None},
+    }
+    p.accept("head", {"event": "step", "step": 0, "ms": 50})
+    assert p.as_json(16)["groups"]["0"]["throughput"] is None
+    p.accept("tail", {"event": "step", "step": 0, "ms": 100})
+    expected = {"steps_s": 10.0, "samples_s": 80.0, "tokens_s": 1280.0}
+    assert p.as_json(16)["groups"]["0"]["throughput"] == expected
+
+    for step in range(1, 9):
+        p.accept("head", {"event": "step", "step": step, "ms": 50})
+        p.accept("tail", {
+            "event": "step", "step": step, "ms": 1000 if step == 8 else 100,
+        })
+    assert p.as_json(16)["groups"]["0"]["throughput"] == expected
+    assert p.as_json(16)["groups"]["1"]["throughput"] is None
+    assert p.accept("tail", {"event": "step", "step": 8, "ms": 1000}) is False
+
+
+def test_group_throughput_counts_extra_updates_as_extra_samples():
+    p = JobProgress()
+    p.track("solo", 0, 0)
+    p.accept("solo", {"event": "ready", "tokens_per_step": 128})
+    p.accept("solo", {"event": "step", "step": 0, "ms": 100, "updates": 2})
+    assert p.group_throughput(16)["0"] == {
+        "steps_s": 10.0, "samples_s": 160.0, "tokens_s": 2560.0,
+    }
+
+
+def test_group_throughput_uses_the_head_when_it_is_slower_than_the_tail():
+    p = two_stages()
+    p.accept("lab1", {"event": "ready", "tokens_per_step": 128})
+    p.accept("lab0", {"event": "step", "step": 0, "ms": 200})
+    p.accept("lab1", {"event": "step", "step": 0, "ms": 100})
+    assert p.group_throughput(16)["0"] == {
+        "steps_s": 5.0, "samples_s": 40.0, "tokens_s": 640.0,
+    }
+
+
 def test_an_unknown_event_kind_is_ignored_rather_than_refused():
     """A worker one version ahead must not cost us the steps around its new
     event. The applied count is what makes the skew visible."""

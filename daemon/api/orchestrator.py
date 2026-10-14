@@ -1220,7 +1220,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # not it has begun averaging. O1 varies exactly this and holds the rest,
         # and answering "which momentum is this run at" meant opening sqlite.
         "outer_momentum": job.outer_momentum,
-        "progress": job.progress.as_json(),
+        "progress": job.progress.as_json(job.seq_len),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.
         "adapter": {
@@ -3367,18 +3367,24 @@ def _job_event(job: Job) -> dict[str, Any]:
 
 def _publish_progress(job: Job, node_id: str) -> None:
     """One stage reported. The loss is the thing anybody is actually watching."""
-    stage = job.progress.stages.get(node_id)
-    series = job.progress.losses.get(stage.group_id) if stage else None
-    events.hub().publish("job_progress", {
-        **_job_event(job),
-        "node_id": node_id,
-        "group_id": stage.group_id if stage else -1,
-        "stage_step": stage.step if stage else -1,
-        # The last point of this group's curve, which is what a watcher is
-        # actually watching. None until a step reports one, and None for a
-        # non-finite loss - which crosses the wire as null on purpose (D21).
-        "loss": series.points[-1][1] if series and series.points else None,
-    })
+    with _registry.lock:
+        stage = job.progress.stages.get(node_id)
+        series = job.progress.losses.get(stage.group_id) if stage else None
+        payload = {
+            **_job_event(job),
+            "node_id": node_id,
+            "group_id": stage.group_id if stage else -1,
+            "stage_step": stage.step if stage else -1,
+            # The last point of this group's curve, which is what a watcher is
+            # actually watching. None until a step reports one, and None for a
+            # non-finite loss - which crosses the wire as null on purpose (D21).
+            "loss": series.points[-1][1] if series and series.points else None,
+            "throughput": (
+                job.progress.group_throughput(job.seq_len).get(str(stage.group_id))
+                if stage else None
+            ),
+        }
+    events.hub().publish("job_progress", payload)
 
 
 def _publish_state(job: Job) -> None:

@@ -24,6 +24,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}` | submit and inspect; `mode: "generate"` serves prompts and returns text in `progress.outputs` |
 | `DELETE /jobs/{id}` | cancel; idempotent, and it settles what was earned |
 | `POST /jobs/{id}/progress` | a worker forwards what its trainer said |
+| `GET /events` | live `job_progress` events, including the reporting group's `throughput` |
 | `GET /jobs/{id}/credits`, `GET /credits`, `GET /credits/{node}` | D14 settlement, **in FLOPs** |
 | `POST/GET /jobs/{id}/adapter`, `/adapter/config`, `/resume` | the artefact, and the checkpoint |
 | `POST /datasets`, `GET /datasets`, `GET /datasets/{id}` | the corpus a job trains on |
@@ -37,6 +38,10 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST`, `DELETE /devices/{id}/refuse` | the owner puts a machine out for good, or lets it back |
 | `GET /health`, `GET /metrics`, `/metrics/prometheus` | 503 when wedged; training counters |
 | `GET /dispatcher`, `POST /dispatcher/tick` | the watching loop |
+
+`GET /api/v1/jobs/{id}` includes `progress.groups[<id>].throughput` with `steps_s`, `samples_s`, and `tokens_s`, or `null` until every stage in that group has reported the same step.
+`job_progress` events carry that group's same `throughput` beside `group_id`.
+The rate is the median slowest-stage time over the last nine completed pipeline steps; sample and token rates count extra optimizer updates when a group runs faster under D35.
 
 There are **two credit systems in this process, in different units.** `/api/v1/credits` is D14:
 FLOPs of finished work, and the authority for anything the pool owes. `/credits` without the
