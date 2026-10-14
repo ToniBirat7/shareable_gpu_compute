@@ -9,8 +9,11 @@
 //!
 //! The orchestrator stays Python (D9). What moved is who launches it.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use qrcode::{render::unicode::Dense1x2, EcLevel, QrCode};
 
 /// Where the coordinator listens unless told otherwise.
 ///
@@ -238,6 +241,17 @@ fn running_jobs(base: &str) -> Option<u64> {
     v["jobs"]["running"].as_u64()
 }
 
+/// The link as a QR code in half blocks, or nothing when it would not fit an
+/// 80-column terminal: a wrapped code scans as nothing.
+fn qr(text: &str) -> Option<String> {
+    let code = QrCode::with_error_correction_level(text, EcLevel::L).ok()?;
+    if code.width() + 8 > 80 {
+        return None;
+    }
+    // Filled light modules keep the code visible on a dark terminal.
+    Some(code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build())
+}
+
 /// `coordinator invite`: a link and a code that let a machine join.
 ///
 /// Asked of the running coordinator rather than computed here, so there is one
@@ -276,7 +290,13 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
     );
     println!("Anyone who has it can add a machine until then.\n");
     println!("On the machine that is joining, either of:\n");
-    println!("  dscp join {}\n", text("link"));
+    let link = text("link");
+    println!("  dscp join {link}\n");
+    if std::io::stdout().is_terminal() {
+        if let Some(code) = qr(&link) {
+            println!("Point a phone or laptop camera at this code to open the same link:\n{code}\n");
+        }
+    }
     // The port only when it is not the one a joining machine assumes.
     let at = |addr: &str| match v["port"].as_u64() {
         Some(p) if p != u64::from(PORT) => format!("{}:{p}", bracketed(addr)),
@@ -689,6 +709,56 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // As `daemon/models/pool.py` writes one for a machine with four addresses.
+    const QR_LINK: &str = "http://100.110.244.74:47615/join#dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,\
+                           a=100.110.244.74+192.168.100.23+fd7a:115c:a1e0:ab12:4843:cd96:626e:f44a+\
+                           2400:1a00:b030:5c4e:9a3b:72ff:fe11:3c2d,t=A0b1C2d3E4f5G6h7I8j9K-L_mNoPqRsTuVwXyZ0123Q,s=47616";
+
+    #[test]
+    fn invite_qr_has_uniform_terminal_width_and_only_half_blocks() {
+        let rendered = qr(QR_LINK).unwrap();
+        let widths: Vec<_> = rendered.lines().map(|line| line.chars().count()).collect();
+        assert!(!widths.is_empty());
+        assert!(widths.iter().all(|&width| width == widths[0] && width <= 80));
+        assert!(rendered.lines().all(|line| line.chars().all(|ch| matches!(ch, ' ' | '█' | '▀' | '▄'))));
+    }
+
+    #[test]
+    fn invite_qr_matches_the_encoded_modules_inside_its_quiet_zone() {
+        let code = QrCode::with_error_correction_level(QR_LINK, EcLevel::L).unwrap();
+        let rendered = qr(QR_LINK).unwrap();
+        let rows: Vec<Vec<char>> = rendered.lines().map(|line| line.chars().collect()).collect();
+        let side = code.width() + 8;
+        assert_eq!(rows.len(), side.div_ceil(2));
+        assert!(rows.iter().all(|row| row.len() == side));
+        let colors = code.to_colors();
+
+        for y in 0..side {
+            for x in 0..side {
+                let (top_dark, bottom_dark) = match rows[y / 2][x] {
+                    ' ' => (true, true),
+                    '▄' => (true, false),
+                    '▀' => (false, true),
+                    '█' => (false, false),
+                    other => panic!("unexpected QR character: {other}"),
+                };
+                let dark = if y % 2 == 0 { top_dark } else { bottom_dark };
+                let expected = if (4..side - 4).contains(&x) && (4..side - 4).contains(&y) {
+                    colors[(y - 4) * code.width() + x - 4] == qrcode::Color::Dark
+                } else {
+                    false
+                };
+                assert_eq!(dark, expected, "module at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn invite_qr_returns_none_for_text_too_wide_or_too_long_to_encode() {
+        assert!(qr(&"x".repeat(600)).is_none());
+        assert!(qr(&"x".repeat(5000)).is_none());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dscp-coord-{name}-{}", std::process::id()));
