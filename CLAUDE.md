@@ -50,7 +50,7 @@ and says which to read for which question. Not duplicated here so the two cannot
   int8 boundaries (D32), cost and a same-seed quality A/B: `$DSCP_PY scripts/ops/bench_boundary.py cost|quality`
 - What an AEAD costs a frame (no torch): `uv run scripts/ops/bench_seal.py`
 - Fuzz the readers longer than `verify.sh` does: `uv run --with atheris scripts/ops/fuzz.py frame 600`; a finding lands in `fuzz-findings/`.
-  The Rust ones (nightly and cargo-fuzz, so not in `verify.sh`): `./scripts/ops/fuzz_rust.sh [seconds] [target]`; `worker/fuzz` repeats the worker's dependencies, so add a new one there too
+  The Rust ones (nightly and cargo-fuzz, so not in `verify.sh`): `./scripts/ops/fuzz_rust.sh [seconds] [target]`; `worker/fuzz` repeats the worker's dependencies, so add a new one there too; a new `cfg` in `worker/src` needs declaring in `desktop/src-tauri/Cargo.toml` too (it includes `pin.rs`, `hashid.rs`), which only the full `verify.sh` checks
 - Two-laptop cable test: `docs/reference/CABLE_TEST.md`; `scripts/ops/link_check.py` (stdlib, any OS, Python 3.8+:
   keep it that way), `cable_compare.py`, and `cable_kit.sh` for the second laptop
 
