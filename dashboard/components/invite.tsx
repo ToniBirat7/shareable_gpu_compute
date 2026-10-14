@@ -142,15 +142,15 @@ export function InviteCard() {
           </p>
           <Copyable label="On the machine that is joining" text={`dscp join ${inv.link}`} />
           <Copyable label="Or, with the code" text={`dscp join ${inv.code} --at ${at}`} />
-          <div className="-mt-2 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
-            <p>Pool words: <span className="font-semibold text-[var(--ink-2)]">{inv.words}</span></p>
-            <p>A machine that found this pool by itself shows the same four words before it joins.</p>
-          </div>
           {others.length > 0 && (
             <p className="-mt-2 break-words text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
               From another network: {others.join(" or ")}
             </p>
           )}
+          <div className="-mt-2 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+            <p>Pool words: <span className="font-semibold text-[var(--ink-2)]">{inv.words}</span></p>
+            <p>A machine that found this pool by itself shows the same four words before it joins.</p>
+          </div>
           <Copyable label="The link by itself, for a machine that still needs the program" text={inv.link} />
         </div>
       )}
