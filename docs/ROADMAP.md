@@ -755,7 +755,7 @@ None of it is a condition of the dry run or the pilot.
   - [x] An owner's certificate for the page (2026-10-11, on the owner's word): two files in the coordinator's folder, served over HTTPS two ports above the coordinator's.
   - [x] A coverage-guided fuzzer for the Python readers (2026-10-08, `scripts/ops/fuzz.py`, a stage of `verify.sh`).
   - [x] `cargo fuzz` on the Rust parsers (2026-10-14: `worker/fuzz`, six targets, `scripts/ops/fuzz_rust.sh`; no finding in about 660 million inputs).
-  - [ ] The dashboard off Next 14 (its remaining advisories need a new major).
+  - [x] The dashboard off Next 14 (2026-10-14): Next 16.4, React 19 and lucide 1.x in the dashboard and the desktop app; `npm audit --omit=dev` finds nothing in either, and `audit.sh` now fails on the dashboard as on the other trees.
 - [x] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `RESUME.md`.
   - [x] U1, on `master` since 2026-10-05: every agent holds a numbered, checked copy of the coordinator's database (`GET /replica`). Nothing reads it yet.
   - [x] U2, on `master` since 2026-10-05 for a job's own files: listed by digest, mirrored by every agent under a cap of 2 GB a job, and found by a store opened on a copy. Not the dataset or the corpus, and not a job over the cap.

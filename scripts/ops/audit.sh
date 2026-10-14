@@ -3,15 +3,11 @@
 #
 #   ./scripts/ops/audit.sh
 #
-# Four trees: Python (`uv.lock`), the worker's crates, the desktop app's
-# crates and its npm packages. Any advisory in one of them fails this, unless
-# it is listed with its reason in `worker/.cargo/audit.toml`.
-#
-# The dashboard's npm tree is reported and does not fail it. Every release of
-# Next.js 14 carries advisories that only a move to a new major clears, and
-# they are about a Next server (middleware, image optimisation, server
-# actions): what a pool serves is the static export, from the coordinator's
-# own port, with no Next server in it. `SECURITY.md` says the same.
+# Five trees: Python (`uv.lock`), the worker's crates, the desktop app's
+# crates and its npm packages, and the dashboard's npm packages. Any advisory
+# in one of them fails this, unless it is listed with its reason in
+# `worker/.cargo/audit.toml`. The dashboard was only reported while it was on
+# Next 14, whose advisories needed a new major; it is on 16 since 2026-10-14.
 #
 # The advisory databases are fetched, so with no network this says so and
 # passes: verification is local, and a train must not make it fail.
@@ -58,9 +54,7 @@ else
   failed=1
 fi
 check "desktop npm" npm --prefix desktop audit --omit=dev
+check "dashboard npm" npm --prefix dashboard audit --omit=dev
 check "licences" licences
-
-printf '\n-- dashboard npm (reported, see the top of this file)\n'
-npm --prefix dashboard audit --omit=dev 2>&1 | tail -n 6
 
 exit "$failed"

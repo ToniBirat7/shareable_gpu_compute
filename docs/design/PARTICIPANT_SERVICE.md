@@ -302,7 +302,7 @@ five-hours-a-day assumption is labelled as one on screen), and everything under 
 
 ### Technical choices
 
-Keep: Next.js 14 App Router, React 18, Tailwind 3 with tokens in CSS custom properties, SWR,
+Keep: Next.js 16 App Router, React 19 (14 and 18 until 2026-10-14), Tailwind 3 with tokens in CSS custom properties, SWR,
 Recharts, `lucide-react`, the standalone Docker output, the `/api/daemon` rewrite proxy.
 
 Add, and only these:
