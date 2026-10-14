@@ -158,7 +158,10 @@ A machine never joins a pool because something on the network said it was one.
   A name is a credential's scope, so an invitation cannot take one somebody holds: a second `lab-pc` becomes `lab-pc-2dcf`.
   And the code is `GPU-XXXX-XXXX`, twice the pairing code, because this one carries authority.
 - **The fingerprint check is a proof, not a comparison**: whoever answers signs a nonce, and the key has to hash to the id in the link. Over plain HTTP that stops a stale address, a second coordinator and a typo, and does not stop somebody who can rewrite the traffic; it is not TLS, and the page says nothing that implies it is.
-- **Left for the second part**: the QR code (a joining machine is a computer, which reads a link or a code more easily than a picture; it earns its place when the desktop app has a camera path), the DNS record, the cable and mDNS rungs with the four-word confirmation they need, and the role proposal of 4.3.
+- **Left for the second part**: the QR code (a joining machine is a computer, which reads a link or a code more easily than a picture; it earns its place when the desktop app has a camera path), the cable and mDNS rungs with the four-word confirmation they need, and the role proposal of 4.3.
+- **Rung 3, built 2026-10-14**: `dscp join <code>` with no `--at` looks up `_dscp._tcp` under the machine's search domains (lowest priority, then most weight).
+  Nothing is sent to what DNS named until it has proved the key of the pool it says it is and the person has typed yes to that pool's name and **four words** (`daemon/words.txt`, the EFF short list: four of 1296 from the pool id, 41 bits), which `coordinator invite` and the page print beside the code.
+  The code carries authority, so a forged answer from the network costs a refusal and never an invitation; with no terminal to ask at, it refuses and says to give the link or `--at`.
 - **The `dscp://` scheme, built 2026-10-14** (`DESKTOP_APP.md`): it fills the desktop app's Join card with the link, and a person presses Join.
 
 `tests/integration/test_coordinator.sh` carries it from an empty home: the link printed, opened in a browser, joined unquoted, nothing secret left behind, a forged pool refused, a code and a taken name, an agent told nothing registering at the invitation's tier, and coming back by its key after the coordinator restarts.

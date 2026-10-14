@@ -290,6 +290,11 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
         let rest: Vec<String> = addrs[1..].iter().map(|a| format!("--at {}", at(a))).collect();
         println!("  (from another network: {})", rest.join(" or "));
     }
+    // What a machine that found this pool through the network's DNS, with no
+    // address given, shows its person before it sends the code (rung 3).
+    if let Some(words) = v["words"].as_str().filter(|w| !w.is_empty()) {
+        println!("\nThis pool's words are \"{words}\". A machine that finds the pool by itself shows the same four before it joins.");
+    }
     Ok(())
 }
 

@@ -36,6 +36,14 @@ const PROOF_PREFIX: &str = "DSCP-POOL-V1";
 /// Kept identical to `pool.LINK_PREFIX`.
 const LINK_PREFIX: &str = "dscp1,";
 
+/// The list a pool's four words are drawn from, the same file
+/// `pool.pool_words` reads. Its order is part of every pool's words.
+const WORDS: &str = include_str!("../../daemon/words.txt");
+
+/// Rung 3 of the ladder (ZERO_SETUP 4.2): the record an administrator sets once
+/// in the campus DNS, looked up under this machine's search domains.
+const SRV_NAME: &str = "_dscp._tcp";
+
 /// Long enough for a coordinator on campus Wi-Fi, short enough that five dead
 /// addresses in a link cost seconds rather than a minute.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(4);
@@ -563,7 +571,84 @@ fn claim(code: &str, at: &str) -> Result<String, String> {
     }
 }
 
-const USAGE: &str = "usage: dscp join <link>\n       dscp join <code> --at <coordinator's address>\n       \
+/// A pool's four words: what a person compares on two screens when this
+/// machine found the coordinator by itself, with no link to hold it to.
+/// The same as `pool.pool_words`, held to the same vectors.
+pub fn words(pool_id: &str) -> String {
+    let list: Vec<&str> = WORDS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let n = pool_id.get(..16).and_then(|h| u64::from_str_radix(h, 16).ok()).unwrap_or(0);
+    let size = list.len() as u64;
+    (0..4).map(|i| list[((n / size.pow(i)) % size) as usize]).collect::<Vec<_>>().join(" ")
+}
+
+/// The coordinator a `_dscp._tcp` SRV record names, as `host:port`, or None
+/// when the network's DNS names none.
+fn from_dns() -> Option<String> {
+    // hickory is async and this supervisor is not (as `client::pool_ip`).
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    rt.block_on(async {
+        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+        srv(&resolver, SRV_NAME).await
+    })
+}
+
+/// The best target of an SRV lookup: lowest priority, then highest weight.
+async fn srv<P: hickory_resolver::name_server::ConnectionProvider>(
+    resolver: &hickory_resolver::Resolver<P>,
+    name: &str,
+) -> Option<String> {
+    let found = resolver.srv_lookup(name).await.ok()?;
+    let best = found.iter().min_by_key(|r| (r.priority(), std::cmp::Reverse(r.weight())))?;
+    let host = best.target().to_utf8();
+    let host = host.trim_end_matches('.');
+    (!host.is_empty() && best.port() > 0).then(|| format!("{}:{}", bracketed_host(host), best.port()))
+}
+
+fn bracketed_host(host: &str) -> String {
+    if host.contains(':') { format!("[{host}]") } else { host.to_string() }
+}
+
+/// What DNS named, checked before anything is sent to it: it must prove the
+/// key of the pool it says it is, and the person must recognise that pool by
+/// its name and words. Only then does the code, which carries authority, go to
+/// it. A wrong answer from the network costs a refusal, never an invitation.
+fn found_by_dns(at: &str) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Pool {
+        pool_id: String,
+    }
+    let base = format!("http://{at}");
+    let http = http()?;
+    let pool: Pool = http
+        .get(format!("{base}/api/v1/pool"))
+        .send()
+        .and_then(|r| r.json())
+        .map_err(|e| format!("the coordinator the network's DNS names ({at}) did not answer ({})", root_cause(&e)))?;
+    let name = prove(&http, &base, &pool.pool_id)?;
+    let words = words(&pool.pool_id);
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return Err(format!(
+            "the network's DNS names the pool {name} ({words}) at {at}, and joining a pool found that way              needs a person to say it is the one they meant. Run this in a terminal, or give the link,              or the code with --at {at}."
+        ));
+    }
+    if confirmed(&name, &words, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
+        Ok(())
+    } else {
+        Err("not joined: that is not the pool you meant. Ask for the link instead.".into())
+    }
+}
+
+/// Shows the pool and asks; yes only for a typed yes.
+fn confirmed(name: &str, words: &str, input: &mut impl std::io::BufRead, out: &mut impl std::io::Write) -> bool {
+    let _ = writeln!(out, "\nThe network's DNS names a coordinator for the pool\n\n  {name}\n  {words}\n");
+    let _ = write!(out, "These four words are shown beside the code you were given. Are they the same? [y/N] ");
+    let _ = out.flush();
+    let mut line = String::new();
+    input.read_line(&mut line).is_ok() && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+const USAGE: &str = "usage: dscp join <link>\n       dscp join <code> [--at <coordinator's address>]\n       \
                      [--name <what to call this machine>]";
 
 /// `dscp join`: find the pool, check it is the pool, enrol this machine's key.
@@ -586,7 +671,18 @@ pub fn join(args: &[String]) -> Result<(), String> {
     let link = if given.contains(LINK_PREFIX) {
         parse_link(&given)?
     } else {
-        let at = at.ok_or_else(|| format!("a code needs the coordinator's address too.\n{USAGE}"))?;
+        let at = match at {
+            Some(at) => at,
+            // No address: what the network's DNS says, if it says anything,
+            // and only once the pool there is the one the person meant.
+            None => {
+                let at = from_dns().ok_or_else(|| {
+                    format!("a code needs the coordinator's address too, and this network's DNS names none ({SRV_NAME}).\n{USAGE}")
+                })?;
+                found_by_dns(&at)?;
+                at
+            }
+        };
         parse_link(&claim(&given, &at)?)?
     };
 
@@ -749,6 +845,86 @@ mod tests {
             .contains("another pool's"));
         assert!(fails(good.clone(), "00000000000000000000000000000000", at).contains("another pool's"));
         assert!(fails(Statement { signature: "00".into(), ..good }, &pool_id, at).contains("64 bytes"));
+    }
+
+    #[test]
+    fn a_pools_words_are_the_ones_the_coordinator_shows() {
+        // The vectors `tests/unit/test_pool.py` holds `pool.pool_words` to.
+        assert_eq!(words(POOL_ID), "scuff syrup zesty clash");
+        assert_eq!(words("00000000000000000000000000000000"), "acid acid acid acid");
+        assert_eq!(words("ffffffffffffffffffffffffffffffff"), "snack snap colt area");
+    }
+
+    #[test]
+    fn a_pool_found_by_dns_is_joined_only_on_a_typed_yes() {
+        let ask = |typed: &str| {
+            let mut out = Vec::new();
+            let yes = confirmed("Physics lab", "scuff syrup zesty clash", &mut typed.as_bytes(), &mut out);
+            let said = String::from_utf8(out).unwrap();
+            assert!(said.contains("Physics lab") && said.contains("scuff syrup zesty clash"), "{said}");
+            yes
+        };
+        assert!(ask("y\n"));
+        assert!(ask(" YES \n"));
+        assert!(!ask("\n"));
+        assert!(!ask("n\n"));
+        assert!(!ask(""));
+        assert!(!ask("yess\n"));
+    }
+
+    /// A DNS server that answers every question with the same SRV records.
+    fn fake_dns(records: &'static [(u16, u16, u16, &'static str)]) -> std::net::SocketAddr {
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = sock.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut q = [0u8; 512];
+            while let Ok((n, from)) = sock.recv_from(&mut q) {
+                // The question ends at its name's zero byte, then type and class.
+                let mut end = 12;
+                while end < n && q[end] != 0 {
+                    end += q[end] as usize + 1;
+                }
+                end += 5;
+                let mut r = q[..2].to_vec();
+                r.extend([0x81, 0x80, 0, 1, 0, records.len() as u8, 0, 0, 0, 0]);
+                r.extend(&q[12..end]);
+                for (priority, weight, port, target) in records {
+                    let mut name = Vec::new();
+                    for label in target.split('.') {
+                        name.push(label.len() as u8);
+                        name.extend(label.as_bytes());
+                    }
+                    name.push(0);
+                    r.extend([0xc0, 0x0c, 0, 33, 0, 1, 0, 0, 0, 60]);
+                    r.extend(((6 + name.len()) as u16).to_be_bytes());
+                    for v in [priority, weight, port] {
+                        r.extend(v.to_be_bytes());
+                    }
+                    r.extend(name);
+                }
+                let _ = sock.send_to(&r, from);
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn the_record_with_the_lowest_priority_and_then_the_most_weight_is_the_coordinator() {
+        use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig};
+        use hickory_resolver::name_server::TokioConnectionProvider;
+        let at = fake_dns(&[
+            (10, 50, 47615, "backup.lab.example"),
+            (1, 1, 47615, "slow.lab.example"),
+            (1, 9, 47620, "coord.lab.example"),
+        ]);
+        let group = NameServerConfigGroup::from_ips_clear(&[at.ip()], at.port(), true);
+        let config = ResolverConfig::from_parts(None, vec![], group);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let found = rt.block_on(async {
+            let resolver = hickory_resolver::Resolver::builder_with_config(config, TokioConnectionProvider::default()).build();
+            srv(&resolver, "_dscp._tcp.lab.example.").await
+        });
+        assert_eq!(found.as_deref(), Some("coord.lab.example:47620"));
     }
 
     #[test]
