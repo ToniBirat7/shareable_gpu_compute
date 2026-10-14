@@ -36,6 +36,7 @@ import ipaddress
 import os
 import secrets
 import time
+from functools import cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,22 @@ _NONCE_MIN, _NONCE_MAX = 16, 128
 
 class PoolError(ValueError):
     """A key file, nonce, invitation or link that is not usable."""
+
+
+@cache
+def _pool_word_list() -> tuple[str, ...]:
+    return tuple(
+        line.strip() for line in (Path(__file__).parent.parent / "words.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    )
+
+
+def pool_words(pool_id: str) -> str:
+    """Four words a person compares on two screens when DNS found the coordinator,
+    without a link. The word list's order is part of the contract."""
+    words = _pool_word_list()
+    n = int(pool_id[:16], 16)
+    return " ".join(words[(n // 1296**i) % 1296] for i in range(4))
 
 
 # What the pool signs to say a machine may coordinate it (D37).

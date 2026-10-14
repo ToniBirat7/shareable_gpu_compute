@@ -1128,6 +1128,8 @@ An **invitation** is what a person is handed instead.
 | `GET /pool` | open. `pool_id`, `name`, `public_key`, `secured` |
 | `POST /pool/prove` `{nonce}` | open, rate limited. A signature over `DSCP-POOL-V1:<nonce>`; the nonce must be 16 to 128 hex characters |
 
+Both `POST /invites` and `GET /pool` return `words`, the four-word pool fingerprint a person compares on both screens after linkless discovery.
+
 The link is `http://<address>:<port>/join#dscp1,p=<pool id>,o=<port>,a=<address>+<address>,t=<invitation>`.
 It is one shell word (nothing in it needs quoting), it opens in a browser as the coordinator's own join page, and its fragment never reaches a server.
 `pool_id` is `blake2b(public_key)`, the derivation a device uses, so a joining machine checks whoever answers against the id in its link before it presents anything.

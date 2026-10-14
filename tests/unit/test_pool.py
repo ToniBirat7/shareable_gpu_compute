@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import stat
 
+import httpx
 import pytest
 
 from daemon.models import identity
@@ -14,11 +15,49 @@ from daemon.models.pool import (
     is_invite_code,
     normalise_invite_code,
     parse_link,
+    pool_words,
     proof_message,
 )
 
 SEED = bytes(range(32))
 NONCE = "00112233445566778899aabbccddeeff"
+
+
+@pytest.mark.parametrize(("pool_id", "expected"), [
+    ("40bca4eaf9d2b097ff8dbaa4d61767ed", "scuff syrup zesty clash"),
+    ("00000000000000000000000000000000", "acid acid acid acid"),
+    ("ffffffffffffffffffffffffffffffff", "snack snap colt area"),
+])
+def test_a_pool_id_has_four_words(pool_id, expected):
+    assert pool_words(pool_id) == expected
+
+
+@pytest.mark.asyncio
+async def test_the_invite_and_pool_routes_show_the_same_words():
+    from daemon.api import auth, orchestrator
+    from daemon.api.server import create_app
+
+    pool = Pool(SEED, "lab", port=47615, host="127.0.0.1")
+    orchestrator.reset_state()
+    orchestrator.configure_pool(pool)
+    auth.configure("enrol", "operator")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app()), base_url="http://127.0.0.1:47615"
+        ) as client:
+            invite = await client.post(
+                "/api/v1/invites", json={"tier": 2},
+                headers={"authorization": "Bearer operator"},
+            )
+            assert invite.status_code == 200, invite.text
+            assert invite.json()["words"] == "scuff syrup zesty clash"
+            info = await client.get("/api/v1/pool")
+            assert info.status_code == 200, info.text
+            assert info.json()["words"] == invite.json()["words"]
+    finally:
+        auth.configure("", "")
+        orchestrator.configure_pool(None)
+        orchestrator.reset_state()
 
 
 def test_a_pool_is_named_by_its_key():
