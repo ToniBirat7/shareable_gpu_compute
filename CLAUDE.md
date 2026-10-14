@@ -65,7 +65,7 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
 - **The frame header is `!QBI`** (length, kind, CRC-32 over kind+payload). Changing it breaks the
   wire, and an old stage talking to a new one fails as `FrameTooLarge`, not as a mismatch - so
   every machine in a pool runs one version. The worker binary carries its own trainer and
-  `daemon/` (`worker/build.rs`, unpacked to `$DSCP_HOME/src/`); `DSCP_REPO` overrides that, and a
+  `daemon/` (`worker/build.rs`, unpacked to `$DSCP_HOME/src/`; only `.py`, `.json` and `.txt` are carried, so a file of another kind passes pytest and is missing from the binary); `DSCP_REPO` overrides that, and a
   stale override is now the only way to run a trainer from another version.
   A kind with `0x80` set is the same frame sealed (`wire.Seal`); `DSCP_SEAL=0` is for measuring, and
   `netns_pair.py` fails two checks under it on purpose.

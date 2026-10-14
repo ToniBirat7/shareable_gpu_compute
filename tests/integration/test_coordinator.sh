@@ -295,6 +295,13 @@ case "$jlink" in
     ok "\`coordinator invite\` prints a link to the one address this coordinator answers on" ;;
   *) bad "\`coordinator invite\` printed no usable link" "$inv" ;;
 esac
+# What a machine that found the pool through DNS shows its person (rung 3).
+words=$(api /pool | field 'd["words"]')
+if [ "$(printf '%s' "$words" | wc -w)" = 4 ] && printf '%s\n' "$inv" | grep -qF "This pool's words are \"$words\""; then
+  ok "it prints the pool's four words, the ones \`GET /pool\` gives ($words)"
+else
+  bad "\`coordinator invite\` did not print the pool's words" "$words / $inv"
+fi
 
 # Opened in a browser, on a machine that may have nothing installed yet.
 if ! grep -q "web page : not in this build" "$WORK/log" && [ -n "$BROWSER" ]; then

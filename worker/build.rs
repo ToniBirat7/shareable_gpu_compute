@@ -63,8 +63,8 @@ fn main() {
     fs::write(dest, out).expect("writing the packed sources");
 }
 
-/// Every file under `rel` (only `.py`, and the `.json` a module reads beside
-/// itself, when `python_only`), skipping bytecode
+/// Every file under `rel` (only `.py`, and the `.json` or `.txt` a module reads
+/// beside itself, when `python_only`), skipping bytecode
 /// caches. Each directory is also a rerun trigger, so a new file is picked up
 /// and not only an edited one.
 fn walk(root: &Path, rel: &Path, files: &mut Vec<PathBuf>, python_only: bool) {
@@ -82,7 +82,7 @@ fn walk(root: &Path, rel: &Path, files: &mut Vec<PathBuf>, python_only: bool) {
             if name != "__pycache__" {
                 walk(root, &child, files, python_only);
             }
-        } else if !python_only || child.extension().is_some_and(|x| x == "py" || x == "json") {
+        } else if !python_only || child.extension().is_some_and(|x| x == "py" || x == "json" || x == "txt") {
             files.push(child);
         }
     }
