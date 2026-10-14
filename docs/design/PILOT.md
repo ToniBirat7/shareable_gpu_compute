@@ -88,7 +88,7 @@ Planned offline that day with both machines' free memory, the job starts on node
 
 6. **The intervention log** is `~/.dscp-office-pool/interventions.log` on node-c, one line per act: when, who, what, why. Everything before the week's job is submitted is not an intervention.
 
-On Friday, after the checks of *What it has to show*: cancel the job, the one planned intervention, then on both machines `systemctl --user stop dscp-pilot-worker.service` and `systemctl --user start dscp-worker.service`, which gives the standing pool its port back.
+On Friday: cancel the job, the one planned intervention, and then read the table from the record: `python3 scripts/ops/pilot_verdict.py <job> --snapshots ~/.dscp-office-pool/snapshots --audit ~/.dscp-office-pool/logs/audit.jsonl --json verdict.json` on node-c, from a checkout or a copy (it is standard library only). It is after the cancel because the cancel settles the credit; the state, the curve, the shards and the memory are read from the last snapshots with the job live. Every row but the intervention log is decided there, with its numbers. Then, then on both machines `systemctl --user stop dscp-pilot-worker.service` and `systemctl --user start dscp-worker.service`, which gives the standing pool its port back.
 
 ## During the week
 
@@ -115,5 +115,5 @@ Measured for free by a week of real use, and each is an open question in [`../re
 
 ## After
 
-A result document beside the spikes', with the table above filled in from the snapshots, the intervention log as it was, and each open question's number.
+A result document beside the spikes', with the table above filled in from the snapshots (`pilot_verdict.py --json`), the intervention log as it was, and each open question's number.
 If it passed, the ROADMAP's v2.0 test is ticked with a link to it; if it did not, the reason becomes the next sprint.

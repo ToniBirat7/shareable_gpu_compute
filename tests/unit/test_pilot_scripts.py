@@ -151,3 +151,79 @@ def test_memory_is_read_from_the_orchestrator_of_this_data_and_not_a_neighbour(s
     finally:
         for p in procs:
             p.kill()
+
+
+@pytest.fixture(scope="module")
+def verdict():
+    return _load("pilot_verdict")
+
+
+def _week(state="running", restarts=0, curve=(3.0, 2.8, 2.6, 2.5), nights=4, excused=True, rss_end=90.0):
+    """Five days of hourly snapshots and the audit lines a passing week writes."""
+    job = "j1"
+    stages = [{"group": 0, "node_id": "gpu-vm", "step": 9}, {"group": 1, "node_id": "tonibirat", "step": 9}]
+    snaps = []
+    for h in range(0, 5 * 24, 6):
+        end = h >= 5 * 24 - 6
+        rec = {
+            "summary": {"state": state if end else "running", "restarts": restarts},
+            "job": {"progress": {"stages": stages,
+                                 "eval_losses": {"0": {"points": [{"loss": v} for v in curve]}}}},
+            "shard_bytes": 400_000_000,
+        }
+        snaps.append({"at": h * 3600.0, "rec": rec, "rss": rss_end if end else 80.0})
+    snaps.append({"at": snaps[-1]["at"] + 600, "rss": 80.0,
+                  "rec": {**snaps[-1]["rec"], "summary": {"state": "cancelled", "restarts": restarts}}})
+
+    def ev(event, **kw):
+        return {"logger": "dscp.audit", "event": event, "job_id": job, **kw}
+
+    events = [ev("job state changed", was="queued", now="planned"), ev("job state changed", was="planned", now="running")]
+    for _ in range(nights):
+        events += [ev("job state changed", was="running", now="hibernating"),
+                   ev("job state changed", was="hibernating", now="planned"),
+                   ev("job state changed", was="planned", now="running")]
+    events.append(ev("group admitted", group_id=1))
+    if excused:
+        events.append(ev("group excused", group_id=1))
+    events += [ev("job state changed", was="running", now="cancelled"), ev("job settled"),
+               ev("credit settled", node_id="gpu-vm"), ev("credit settled", node_id="tonibirat")]
+    return snaps, events
+
+
+def _failed(rows):
+    return {k for k, (ok, _) in rows.items() if ok is False}
+
+
+def test_a_week_that_did_everything_passes_every_row(verdict):
+    rows = verdict.judge(*_week(), nights=4)
+    assert not _failed(rows), rows
+    assert rows["no human intervention"][0] is None, "a person reads that log, not this"
+
+
+def test_each_clause_fails_on_its_own(verdict):
+    assert _failed(verdict.judge(*_week(restarts=1), nights=4)) == {"no restart of the run"}
+    assert _failed(verdict.judge(*_week(curve=(3.0, 2.5, 3.1, 2.9)), nights=4)) == {"it trained"}
+    assert _failed(verdict.judge(*_week(nights=3), nights=4)) == {"4 nights of an empty pool"}
+    assert _failed(verdict.judge(*_week(excused=False), nights=4)) == {"arrivals and departures"}
+    assert _failed(verdict.judge(*_week(rss_end=120.0), nights=4)) == {"nothing grows without bound"}
+
+
+def test_a_cancel_before_the_end_is_a_failure_and_friday_s_is_not(verdict):
+    snaps, events = _week()
+    early = [{**events[1], "now": "cancelled", "was": "running"}] + events
+    assert "never failed or rejected, cancelled only at the end" in _failed(verdict.judge(snaps, early, nights=4))
+
+
+def test_the_files_are_read_as_the_coordinator_writes_them(verdict, tmp_path):
+    snaps, events = _week()
+    (tmp_path / "snaps").mkdir()
+    for i, s in enumerate(snaps):
+        body = {"at": s["at"], "jobs": {"j1": s["rec"]}, "orchestrator_rss_mb": s["rss"]}
+        (tmp_path / "snaps" / f"2026101{i:03d}.json").write_text(__import__("json").dumps(body))
+    audit = tmp_path / "audit.jsonl"
+    other = {"logger": "dscp.audit", "event": "group excused", "job_id": "someone-else"}
+    audit.write_text("\n".join(__import__("json").dumps(e) for e in [other, *events]) + "\nnot json\n")
+    rows = verdict.judge(verdict.load_snapshots(tmp_path / "snaps", "j1"),
+                         verdict.load_audit(audit, "j1"), nights=4)
+    assert not _failed(rows), rows
