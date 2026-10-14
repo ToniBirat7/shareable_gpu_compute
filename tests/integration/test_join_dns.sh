@@ -61,6 +61,9 @@ if [ "${1:-}" != --inside ]; then
   done
   kill -TERM "$PID" 2>/dev/null
   for _ in $(seq 1 20); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
+  # Gone before its home is used again or removed.
+  kill -KILL "$PID" 2>/dev/null
+  wait "$PID" 2>/dev/null
   PID=""
   if [ "$up" != 1 ]; then
     bad "the coordinator did not start outside the namespace" "$(tail -20 "$WORK/coord.log")"
@@ -77,7 +80,7 @@ BIN="$3"
 H="$WORK/coord"
 DNS=""
 PID=""
-trap 'for p in $PID $DNS; do kill "$p" 2>/dev/null; done' EXIT
+trap 'for p in $PID $DNS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done' EXIT
 ip link set lo up 2>/dev/null || python3 -c '
 import fcntl, socket, struct
 s = socket.socket()
@@ -125,7 +128,7 @@ EOF
 
 # `dscp join <code>` at a real terminal, answering its question with argv[4].
 cat > "$WORK/terminal.py" <<'EOF'
-import os, pty, sys, time
+import os, pty, select, signal, sys, time
 
 binary, home, code, answer = sys.argv[1:5]
 pid, fd = pty.fork()
@@ -135,7 +138,13 @@ if pid == 0:
 out = b""
 answered = False
 deadline = time.time() + 90
-while time.time() < deadline:
+while True:
+    left = deadline - time.time()
+    # A join that hangs silently is ended, not waited on for ever.
+    if left <= 0 or not select.select([fd], [], [], left)[0]:
+        os.kill(pid, signal.SIGKILL)
+        out += b"\n[the join was still running after 90 s]"
+        break
     try:
         chunk = os.read(fd, 4096)
     except OSError:
@@ -152,7 +161,10 @@ sys.exit(os.waitstatus_to_exitcode(status))
 EOF
 
 printf 'nameserver 127.0.0.1\nsearch lab.example\noptions ndots:1\n' > "$WORK/resolv.conf"
-mount --bind "$WORK/resolv.conf" /etc/resolv.conf
+if ! mount --bind "$WORK/resolv.conf" /etc/resolv.conf 2>/dev/null; then
+  echo "  skipped: this kernel does not let the namespace mount over /etc/resolv.conf"
+  exit 0
+fi
 python3 "$WORK/dns.py" "$WORK/dns.log" &
 DNS=$!
 ( exec env DSCP_HOME="$H" "$BIN" coordinator --host 127.0.0.1 --port 47615 ) >> "$WORK/coord.log" 2>&1 &

@@ -5,6 +5,7 @@
 ; By port, the block the .deb's ufw and firewalld profiles open, not by
 ; program: the trainer and the peer sync listen from Python, not from
 ; dscp-worker.exe. Deleted first, so a reinstall does not add a second.
+; The first card's block only, as on Linux: a second card's moves up by 30.
 ; Unverified: no Windows build has been run yet (docs/design/DESKTOP_APP.md).
 !macro NSIS_HOOK_POSTINSTALL
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="DSCP worker"'

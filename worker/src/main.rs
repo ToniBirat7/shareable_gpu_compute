@@ -1725,12 +1725,19 @@ pub fn shutting_down() -> bool {
 /// listen for a signal still works; it just departs the old way, which is the
 /// way every worker departed until now.
 fn watch_for_shutdown() {
-    watch_for_shutdown_at(home().join("stop"));
+    watch_for_shutdown_at(stop_request(std::process::id()));
 }
 
-/// The same, with the stop file named: Windows has no TERM to send, so the
-/// desktop app asks by this file. An old one is removed first, so a request
-/// the last run never read does not stop this one.
+/// Where the desktop app asks the agent it started to stop, on Windows, which
+/// has no TERM to send. Named by the agent's pid: a service's agent in the
+/// same home is not asked, and a file left by an earlier run names another
+/// process, so nothing has to be deleted at start, where a request made in
+/// that moment would have been deleted with it.
+fn stop_request(pid: u32) -> PathBuf {
+    home().join(format!("agent-stop-{pid}"))
+}
+
+/// The same, with the file named.
 fn watch_for_shutdown_at(stop: PathBuf) {
     WATCH_SHUTDOWN.get_or_init(|| {
         for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -1738,7 +1745,6 @@ fn watch_for_shutdown_at(stop: PathBuf) {
                 warn!("  could not listen for signal {signal}: {e}");
             }
         }
-        let _ = std::fs::remove_file(&stop);
         let flag = Arc::clone(shutdown_flag());
         thread::spawn(move || loop {
             if stop.exists() {
@@ -4274,13 +4280,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("dscp-stop-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir(&root).unwrap();
-        let stop = root.join("stop");
-        std::fs::write(&stop, b"").unwrap();
+        let stop = root.join("agent-stop-1");
         assert!(!super::shutting_down(), "the flag starts clear");
         // Twice, as a restarted agent loop would: one handler, one watcher.
         super::watch_for_shutdown_at(stop.clone());
         super::watch_for_shutdown_at(stop.clone());
-        assert!(!stop.exists(), "a stale stop file must be removed at startup");
         assert!(!super::shutting_down(), "registering must not set it");
 
         std::fs::write(&stop, b"").unwrap();

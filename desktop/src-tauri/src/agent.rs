@@ -3,7 +3,7 @@
 //! The agent is the same `dscp-worker agent` a lab machine runs as a service,
 //! and it stays the only thing that talks to the pool as this machine. The app
 //! reads what it publishes (`status.json`), leaves it the files it watches
-//! (`paused`, `pair.request`, `stop`), and - when nothing else is running it - starts
+//! (`paused`, `pair.request`, `agent-stop-<pid>`), and - when nothing else is running it - starts
 //! it and stops it. `worker/src/status.rs` is the other half of this.
 
 use std::fs::File;
@@ -291,9 +291,12 @@ impl Agent {
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
         }
-        // Windows has no SIGTERM for a console-less child.
+        // Windows has no SIGTERM for a console-less child. Named by its pid,
+        // so only this child reads it (`stop_request` in the worker).
         #[cfg(not(unix))]
-        let _ = std::fs::write(home().join("stop"), b"");
+        let request = home().join(format!("agent-stop-{}", child.id()));
+        #[cfg(not(unix))]
+        let _ = std::fs::write(&request, b"");
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
@@ -302,8 +305,12 @@ impl Agent {
             std::thread::sleep(Duration::from_millis(100));
         }
         #[cfg(not(unix))]
-        if !matches!(child.try_wait(), Ok(Some(_))) {
-            let _ = child.kill();
+        {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+            }
+            // An agent that read it deleted it; one ended here did not.
+            let _ = std::fs::remove_file(&request);
         }
     }
 

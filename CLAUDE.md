@@ -20,7 +20,7 @@ Read `docs/DECISIONS.md` (39 locked decisions) before changing anything.
   switch `netns_switch.py [--train|--drill]`; the pilot's week in 25 minutes `netns_pilot.py` (run it after any
   scheduler, barrier or credit change; `--takeover` after any change to D37's election, follow or copy).
 - **Desktop app (D31):** `desktop/`, Tauri tray + window over the agent; talks to it only through files
-  in `$DSCP_HOME` (`status.json`, `paused`, `pair.request`, `stop`). Imports the dashboard's components, never copies.
+  in `$DSCP_HOME` (`status.json`, `paused`, `pair.request`, `agent-stop-<pid>`). Imports the dashboard's components, never copies.
 
 
 ## Key docs

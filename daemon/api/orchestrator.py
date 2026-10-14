@@ -2575,6 +2575,7 @@ MAX_DATASET_BYTES = 2 * 1024 * 1024 * 1024
 
 
 _scratch_datasets: Path | None = None
+_scratch_lock = threading.Lock()
 
 
 def _dataset_dir() -> Path:
@@ -2584,10 +2585,12 @@ def _dataset_dir() -> Path:
     and the next run's test of an absent corpus found it."""
     global _scratch_datasets
     if _store is None or _store.path == ":memory:":
-        if _scratch_datasets is None:
-            _scratch_datasets = Path(tempfile.mkdtemp(prefix="dscp-datasets-"))
-            atexit.register(shutil.rmtree, _scratch_datasets, ignore_errors=True)
-        return _scratch_datasets
+        # Requests run on threads: two making one each would lose an upload.
+        with _scratch_lock:
+            if _scratch_datasets is None:
+                _scratch_datasets = Path(tempfile.mkdtemp(prefix="dscp-datasets-"))
+                atexit.register(shutil.rmtree, _scratch_datasets, ignore_errors=True)
+            return _scratch_datasets
     return Path(_store.path).resolve().parent / "datasets"
 
 
