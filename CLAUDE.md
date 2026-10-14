@@ -32,7 +32,7 @@ and says which to read for which question. Not duplicated here so the two cannot
 
 ## Commands (Python orchestrator)
 - **Everything: `./scripts/ops/verify.sh`** (ruff, mypy, both test images, cargo, tsc, `audit.sh`; `--fast` skips
-  the torch image, the dashboard and the two container stages, `wiped` and `image`). A new route needs a row in `tests/integration/test_route_owners.py`. CI was removed, so this is the only thing that runs cargo.
+  the torch image, the dashboard and the two container stages, `wiped` and `image`). A new route needs a row in `tests/integration/test_route_owners.py`. `.github/workflows/ci.yml` runs most of `--fast` on pull requests only (2026-10-15); a push to master runs nothing.
 - Tests: `./scripts/ops/test.sh` (wraps the compose run with every mount the suite needs).
   `--torch` swaps in an image with a CPU torch - without it the 25 trainer tests all skip.
 - Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`
@@ -101,7 +101,7 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   mid-run, silently. Nothing a run or a build depends on lives there now. The partition is mounted
   at `New Volume`, so **the path contains a space**: `pool.sh` builds its launch env as an array
   because `env $env` word-splits.
-- CI was removed Aug 2026. Verification is local only.
+- CI runs on pull requests and by hand only, never on a push, while the repository is private (minutes). `cargo fmt --check` is enforced (root `rustfmt.toml`, 120 columns).
 - **A release build replaces itself with its pool's version when turned away (D36, `test_align.sh`); a debug build never does** (`DSCP_ALIGN=1` forces it), so a dev build in `target/` is not overwritten.
 - **`core.filemode` is false**, so a new script's exec bit is not recorded unless you run
   `git update-index --chmod=+x <file>`. Without it a clone cannot run `./scripts/ops/...`.

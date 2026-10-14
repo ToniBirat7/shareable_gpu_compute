@@ -191,7 +191,7 @@ Documented rather than hidden, here and in [`docs/reference/GOTCHAS.md`](docs/re
 
 `POST /shard` has no callers. `allocate_layers()` sorts on VRAM only and ignores latency; it serves
 the inference-era dispatcher, not training. `runner.py` base64-encodes tensors (33% waste) and
-predates the current transformers layer API. CI was removed in Aug 2026; verification is local.
+predates the current transformers layer API. Verification is `scripts/ops/verify.sh`; CI runs on pull requests (`.github/workflows/ci.yml`).
 
 ---
 

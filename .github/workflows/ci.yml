@@ -1,0 +1,145 @@
+# What `scripts/ops/verify.sh --fast` checks, on a runner (Sprint S).
+#
+# On pull requests and by hand only while the repository is private: a push
+# to master runs nothing, because this repository pushes to master many times
+# a day and private minutes are what removed CI in August 2026. Add `push` at
+# the switch to public, where minutes are free.
+#
+# The cargo target directory in worker/.cargo/config.toml and
+# desktop/src-tauri/.cargo/config.toml is a path on one developer's machine;
+# CARGO_TARGET_DIR overrides it here. The container stages (`wiped`, `image`)
+# and the shell integration tests stay local: they need docker or user
+# namespaces and a coordinator's Python environment from the network.
+name: ci
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  DSCP_LOAD_MODEL: "0"
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: worker-${{ runner.os }}-${{ hashFiles('worker/Cargo.lock') }}
+          restore-keys: worker-${{ runner.os }}-
+      - name: cargo fmt
+        working-directory: worker
+        run: cargo fmt --check
+      - name: cargo clippy
+        working-directory: worker
+        run: cargo clippy -- -D warnings
+      - name: cargo test
+        working-directory: worker
+        run: cargo test
+
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            dashboard/package-lock.json
+            desktop/package-lock.json
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: desktop-${{ runner.os }}-${{ hashFiles('worker/Cargo.lock', 'desktop/src-tauri/Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-
+      # The desktop imports the dashboard's components (D31), so both trees.
+      - name: npm ci
+        run: |
+          npm ci --prefix dashboard
+          npm ci --prefix desktop
+      - name: dashboard tsc
+        run: npx --prefix dashboard tsc --noEmit --project dashboard
+      - name: desktop tsc
+        run: npx --prefix desktop tsc --noEmit --project desktop
+      # Tauri embeds ../dist at compile time, and bundles the worker beside it.
+      - name: desktop pages
+        run: npm --prefix desktop run build
+      - name: sidecar
+        run: ./desktop/scripts/sidecar.sh
+      - name: cargo fmt
+        working-directory: desktop/src-tauri
+        run: cargo fmt --check
+      - name: cargo clippy
+        run: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+  orchestrator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: astral-sh/setup-uv@e92bafb6253dcd438e0484186d7669ea7a8ca1cc # v6.4.3
+        with:
+          enable-cache: true
+      - name: uv sync
+        run: uv sync --python 3.12 --extra dev --frozen
+      - name: ruff
+        run: uv run --frozen ruff check daemon/ tests/ scripts/
+      - name: mypy
+        run: uv run --frozen mypy daemon/
+      - name: pytest
+        run: uv run --frozen pytest tests/ -q
+
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # history_check.sh reads every commit of every branch.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@e92bafb6253dcd438e0484186d7669ea7a8ca1cc # v6.4.3
+      - uses: taiki-e/install-action@aa2649f25ee7099207734772f5393fd30167cb73 # v2.58.0
+        with:
+          tool: cargo-audit
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: audit
+        run: ./scripts/ops/audit.sh
+      - name: history check
+        run: ./scripts/ops/history_check.sh

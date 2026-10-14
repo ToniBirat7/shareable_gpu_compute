@@ -1,0 +1,2 @@
+# cargo fmt over every crate, nothing else changed (git config blame.ignoreRevsFile .git-blame-ignore-revs)
+95278b61b5c5c56f550e21effc006eae48ca657d

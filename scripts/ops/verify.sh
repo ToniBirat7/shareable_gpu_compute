@@ -4,11 +4,11 @@
 #   ./scripts/ops/verify.sh            # all of it
 #   ./scripts/ops/verify.sh --fast     # skip the torch image, the dashboard and the wiped machine
 #
-# CI was removed in August 2026, so verification is local only. That is a
-# defensible choice for a project with three machines and no runners, but it
-# only works if there is one thing to run: before this, `cargo test` ran in no
-# automation at all and the trainer ran in none either, so "the tests pass"
-# meant the Python suite and nothing else.
+# CI was removed in August 2026 and is back on pull requests only
+# (`.github/workflows/ci.yml`), so a push to master is verified here or not at
+# all. That only works if there is one thing to run: before this, `cargo test`
+# ran in no automation at all and the trainer ran in none either, so "the
+# tests pass" meant the Python suite and nothing else.
 #
 # Every stage runs even if an earlier one fails, and the summary at the end says
 # which. Stopping at the first failure hides the other three, and a person who
@@ -55,6 +55,7 @@ if command -v cargo >/dev/null 2>&1; then
   stage "cargo build"   cargo build --manifest-path worker/Cargo.toml
   stage "cargo test"    cargo test --manifest-path worker/Cargo.toml
   stage "cargo clippy"  cargo clippy --manifest-path worker/Cargo.toml -- -D warnings
+  stage "cargo fmt"     cargo fmt --manifest-path worker/Cargo.toml --check
 else
   NAMES+=("cargo"); RESULTS+=("skipped: no cargo on this machine")
 fi
@@ -105,6 +106,7 @@ if [ "$FAST" -eq 0 ] && [ -d desktop/node_modules ] && command -v cargo >/dev/nu
   stage "desktop sidecar" ./desktop/scripts/sidecar.sh
   stage "desktop test"    cargo test --manifest-path desktop/src-tauri/Cargo.toml
   stage "desktop clippy"  cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+  stage "desktop fmt"     cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --check
 elif [ "$FAST" -eq 0 ]; then
   NAMES+=("desktop"); RESULTS+=("skipped: desktop/node_modules absent, run npm install there")
 fi
