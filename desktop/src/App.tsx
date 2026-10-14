@@ -28,8 +28,10 @@ export function App() {
   const [offered, setOffered] = useState("");
   useEffect(() => {
     const take = (link: string | null) => { if (link) { setOffered(link); setPage("settings"); } };
-    void takeOffered().then(take);
+    // Listening first, then taking what is held: a link that lands between
+    // the two is either heard or still held, never neither.
     const off = onOffered((link) => { take(link); void takeOffered(); });
+    void off.then(() => takeOffered()).then(take);
     return () => { void off.then((f) => f()); };
   }, []);
 

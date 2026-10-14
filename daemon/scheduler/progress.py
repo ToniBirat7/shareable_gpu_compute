@@ -525,15 +525,19 @@ class JobProgress:
             # Each stage's ms includes pipeline waits, but stages run at the
             # same time. Their times must not be added: the slowest stage bounds
             # a completed group step, including its network and compute waits.
-            ms = statistics.median(max(r[step][0] for r in reports) for step in steps)
-            steps_s = 1000.0 / ms
-            updates = sum(reports[-1][step][1] for step in steps) / len(steps)
-            tokens = last.tokens_per_step * updates
-            result[str(group_id)] = {
+            # A rate per step, then the median of each: a slow outlier moves
+            # nothing, and a step's updates (D35) stay paired with its time.
+            per_step = [(max(r[step][0] for r in reports), reports[-1][step][1]) for step in steps]
+            steps_s = statistics.median(1000.0 / ms for ms, _ in per_step)
+            updates_s = statistics.median(1000.0 * updates / ms for ms, updates in per_step)
+            rates = {
                 "steps_s": steps_s,
-                "samples_s": steps_s * tokens / seq_len,
-                "tokens_s": steps_s * tokens,
+                "samples_s": updates_s * last.tokens_per_step / seq_len,
+                "tokens_s": updates_s * last.tokens_per_step,
             }
+            # A positive but absurd ms (1e-320) divides to infinity, which
+            # strict JSON refuses: no rate rather than an unreadable page.
+            result[str(group_id)] = rates if all(math.isfinite(v) for v in rates.values()) else None
         return result
 
     def as_json(self, seq_len: int = 0) -> dict[str, Any]:

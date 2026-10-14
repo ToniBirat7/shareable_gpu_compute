@@ -157,6 +157,29 @@ def test_group_throughput_counts_extra_updates_as_extra_samples():
     }
 
 
+def test_group_throughput_keeps_each_steps_updates_with_its_own_time():
+    """D35 alternating: one update in 100 ms, then two in 200 ms. Every step
+    trains at 10 updates a second; a median step rate times the mean updates
+    said 14.4 (review of 2026-10-14)."""
+    p = JobProgress()
+    p.track("solo", 0, 0)
+    p.accept("solo", {"event": "ready", "tokens_per_step": 128})
+    for step in range(9):
+        two = step % 2 == 1
+        p.accept("solo", {"event": "step", "step": step, "ms": 200 if two else 100,
+                          "updates": 2 if two else 1})
+    assert p.group_throughput(16)["0"]["tokens_s"] == 1280.0
+
+
+def test_a_timing_that_divides_to_infinity_is_no_rate():
+    """Strict JSON refuses infinity, and the job's page would go with it."""
+    p = JobProgress()
+    p.track("solo", 0, 0)
+    p.accept("solo", {"event": "ready", "tokens_per_step": 128})
+    p.accept("solo", {"event": "step", "step": 0, "ms": 1e-320})
+    assert p.group_throughput(16)["0"] is None
+
+
 def test_group_throughput_uses_the_head_when_it_is_slower_than_the_tail():
     p = two_stages()
     p.accept("lab1", {"event": "ready", "tokens_per_step": 128})

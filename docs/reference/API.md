@@ -41,7 +41,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 
 `GET /api/v1/jobs/{id}` includes `progress.groups[<id>].throughput` with `steps_s`, `samples_s`, and `tokens_s`, or `null` until every stage in that group has reported the same step.
 `job_progress` events carry that group's same `throughput` beside `group_id`.
-The rate is the median slowest-stage time over the last nine completed pipeline steps; sample and token rates count extra optimizer updates when a group runs faster under D35.
+Each rate is the median, over the last nine steps every stage of the group reported, of that step's own rate: its slowest stage's time, and for samples and tokens the updates it made (D35). A rate that would not be finite is `null`.
 
 There are **two credit systems in this process, in different units.** `/api/v1/credits` is D14:
 FLOPs of finished work, and the authority for anything the pool owes. `/credits` without the
