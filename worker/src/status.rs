@@ -206,9 +206,10 @@ pub fn raise(problem: Problem) {
 
 /// It is no longer so. Writes nothing when it was not raised.
 pub fn clear(code: &str) {
-    let raised = CURRENT.lock().ok().is_some_and(|slot| {
-        slot.as_ref().is_some_and(|(_, s)| s.problems.iter().any(|p| p.code == code))
-    });
+    let raised = CURRENT
+        .lock()
+        .ok()
+        .is_some_and(|slot| slot.as_ref().is_some_and(|(_, s)| s.problems.iter().any(|p| p.code == code)));
     if raised {
         update(|s| s.problems.retain(|p| p.code != code));
     }
@@ -267,8 +268,14 @@ mod tests {
         assert_eq!(s.state, "idle");
 
         s.job = Some(Job {
-            job_id: "j".into(), model: "m".into(), mode: "lora".into(), group: 0,
-            stage: 0, total_stages: 2, layers: [0, 16], started_at: 1,
+            job_id: "j".into(),
+            model: "m".into(),
+            mode: "lora".into(),
+            group: 0,
+            stage: 0,
+            total_stages: 2,
+            layers: [0, 16],
+            started_at: 1,
         });
         s.settle();
         assert_eq!(s.state, "training");

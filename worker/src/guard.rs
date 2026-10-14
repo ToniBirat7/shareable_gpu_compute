@@ -191,14 +191,10 @@ impl Config {
     /// turns it on for a Tier 1 machine that shares a desk with somebody.
     pub fn from_env(tier: u8) -> Self {
         let flag = |name: &str, default: bool| {
-            std::env::var(name)
-                .ok()
-                .map(|v| !matches!(v.trim(), "0" | "false" | "no" | ""))
-                .unwrap_or(default)
+            std::env::var(name).ok().map(|v| !matches!(v.trim(), "0" | "false" | "no" | "")).unwrap_or(default)
         };
-        let num = |name: &str, default: f64| {
-            std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
-        };
+        let num =
+            |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default);
         Self {
             enabled: flag("DSCP_GUARD", true),
             // D18: "battery guard (pause on battery by default)".
@@ -365,8 +361,7 @@ impl Guard {
     }
 
     fn training(&self) -> bool {
-        self.committed.load(Ordering::Relaxed)
-            || self.running.lock().map(|s| s.is_some()).unwrap_or(false)
+        self.committed.load(Ordering::Relaxed) || self.running.lock().map(|s| s.is_some()).unwrap_or(false)
     }
 
     /// Which guards are firing right now, before any debouncing.
@@ -515,8 +510,7 @@ pub fn on_battery() -> Option<bool> {
 /// The decision, split from the sysfs read so it can be tested against a
 /// desktop, a plugged-in laptop and an unplugged one without any of the three.
 pub fn on_battery_from(supplies: &[(String, String)]) -> Option<bool> {
-    let mains: Vec<&(String, String)> =
-        supplies.iter().filter(|(kind, _)| kind == "Mains").collect();
+    let mains: Vec<&(String, String)> = supplies.iter().filter(|(kind, _)| kind == "Mains").collect();
     if mains.is_empty() {
         return None;
     }
@@ -542,8 +536,7 @@ impl Gpu {
     /// throttling *and* the thermometer is close enough for that to be about
     /// heat. See `THROTTLE_MARGIN_C` for why the second half needs the first.
     pub fn is_hot(&self, temp_c: f64) -> bool {
-        self.temp_c >= temp_c
-            || (self.thermal_throttled && self.temp_c >= temp_c - THROTTLE_MARGIN_C)
+        self.temp_c >= temp_c || (self.thermal_throttled && self.temp_c >= temp_c - THROTTLE_MARGIN_C)
     }
 }
 
@@ -954,9 +947,7 @@ mod tests {
 
     #[test]
     fn x11_fullscreen_is_the_atom_d18_names() {
-        assert!(x11_fullscreen(
-            "_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED, _NET_WM_STATE_FULLSCREEN"
-        ));
+        assert!(x11_fullscreen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED, _NET_WM_STATE_FULLSCREEN"));
         assert!(!x11_fullscreen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_MAXIMIZED_VERT"));
         assert!(!x11_fullscreen("_NET_WM_STATE:  not found."));
     }

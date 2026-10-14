@@ -55,15 +55,10 @@ pub fn word(home: &Path, me: &Identity) -> Result<(crate::pool::Statement, elect
         "the roster this machine keeps is not signed by the pool, so nobody could check a claim \
          against it. The pool's coordinator was older than this version.",
     )?;
-    let statement = held
-        .roster
-        .iter()
-        .find(|e| e.id == me.device_id)
-        .and_then(|e| e.may_coordinate.clone())
-        .ok_or(
-            "the pool never said this machine may coordinate it. It says so of a machine with a \
+    let statement = held.roster.iter().find(|e| e.id == me.device_id).and_then(|e| e.may_coordinate.clone()).ok_or(
+        "the pool never said this machine may coordinate it. It says so of a machine with a \
              port the pool could open, a copy of its state, and 5 GB free: see `dscp status`.",
-        )?;
+    )?;
     Ok((statement, roster))
 }
 
@@ -174,8 +169,10 @@ pub fn run(home: &Path, args: &[String]) -> Result<(), String> {
                 joined.node_id
             );
         }
-        println!("  It runs the jobs and serves the pool. It cannot invite a machine: only the\n  \
-                  machine that made the pool can.");
+        println!(
+            "  It runs the jobs and serves the pool. It cannot invite a machine: only the\n  \
+                  machine that made the pool can."
+        );
     }
     crate::coordinator::run(args)
 }
@@ -190,8 +187,7 @@ pub(crate) mod tests {
     pub(crate) fn a_machine(name: &str, k: u8, size: usize) -> (PathBuf, Joined) {
         let home = std::env::temp_dir().join(format!("dscp-takeover-{name}-{k}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../../daemon/election.json")).unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../daemon/election.json")).unwrap();
         let pool_id = cases["pool_id"].as_str().unwrap().to_string();
         std::fs::create_dir_all(home.join("identity")).unwrap();
         std::fs::write(crate::identity::key_path(&home), [k; 32]).unwrap();

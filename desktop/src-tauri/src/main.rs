@@ -186,10 +186,7 @@ fn tray_line(v: Option<&Value>) -> String {
         return "Not sharing - worker not running".into();
     };
     match v["state"].as_str().unwrap_or("") {
-        "training" => format!(
-            "Sharing - {}",
-            v["job"]["model"].as_str().unwrap_or("a job"),
-        ),
+        "training" => format!("Sharing - {}", v["job"]["model"].as_str().unwrap_or("a job"),),
         "idle" => "Ready - waiting for work".into(),
         "paused" => "Paused by you".into(),
         "yielded" => format!("Stepped aside - {}", v["yield_reason"].as_str().unwrap_or("")),
@@ -215,17 +212,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let pause = MenuItem::with_id(app, "pause", "Pause sharing", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open DSCP", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit DSCP", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[
-        &line,
-        &PredefinedMenuItem::separator(app)?,
-        &pause,
-        &open,
-        &PredefinedMenuItem::separator(app)?,
-        &quit,
-    ])?;
-    let icon = app.default_window_icon().cloned().ok_or(tauri::Error::InvalidIcon(
-        std::io::Error::other("no icon"),
-    ))?;
+    let menu = Menu::with_items(
+        app,
+        &[&line, &PredefinedMenuItem::separator(app)?, &pause, &open, &PredefinedMenuItem::separator(app)?, &quit],
+    )?;
+    let icon = app.default_window_icon().cloned().ok_or(tauri::Error::InvalidIcon(std::io::Error::other("no icon")))?;
     let tray = TrayIconBuilder::with_id("dscp")
         .icon(icon)
         .tooltip("DSCP")
@@ -284,8 +275,17 @@ fn main() {
         .manage(Http::default())
         .manage(Offered::default())
         .invoke_handler(tauri::generate_handler![
-            local_status, set_paused, request_pairing, get_settings, save_settings,
-            start_agent, api_get, get_pool, join_pool, leave_pool, take_offered,
+            local_status,
+            set_paused,
+            request_pairing,
+            get_settings,
+            save_settings,
+            start_agent,
+            api_get,
+            get_pool,
+            join_pool,
+            leave_pool,
+            take_offered,
         ])
         .setup(move |app| {
             build_tray(app.handle())?;
@@ -310,10 +310,8 @@ fn main() {
             #[cfg(unix)]
             {
                 let handle = app.handle().clone();
-                let mut signals = signal_hook::iterator::Signals::new([
-                    signal_hook::consts::SIGTERM,
-                    signal_hook::consts::SIGINT,
-                ])?;
+                let mut signals =
+                    signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])?;
                 std::thread::spawn(move || {
                     if signals.forever().next().is_some() {
                         handle.exit(0);
@@ -349,7 +347,8 @@ mod tests {
 
     #[test]
     fn a_join_link_is_offered_and_nothing_else_a_url_can_carry() {
-        let fragment = "dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,a=192.168.10.5+2001:db8::7,t=inv1.4600.2.89913c18";
+        let fragment =
+            "dscp1,p=40bca4eaf9d2b097ff8dbaa4d61767ed,o=47615,a=192.168.10.5+2001:db8::7,t=inv1.4600.2.89913c18";
         assert!(offerable(&format!("dscp://join/{fragment}")));
         assert!(offerable(&format!("http://192.168.10.5:47615/join#{fragment}")));
         assert!(!offerable("dscp://join/"));

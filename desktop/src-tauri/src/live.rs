@@ -57,9 +57,8 @@ pub fn start(app: AppHandle) {
             if window_open(&app) {
                 let at = crate::agent::endpoint(&crate::agent::load_settings());
                 if held.as_ref().map(|(pin, _)| pin) != Some(&at.pin) {
-                    held = crate::agent::client(at.pin.as_deref(), None, Some(SILENT))
-                        .ok()
-                        .map(|c| (at.pin.clone(), c));
+                    held =
+                        crate::agent::client(at.pin.as_deref(), None, Some(SILENT)).ok().map(|c| (at.pin.clone(), c));
                 }
                 if let Some((_, http)) = &held {
                     let url = format!("{}/api/v1/events", at.url);
@@ -77,12 +76,7 @@ pub fn start(app: AppHandle) {
 
 /// One stream, until it ends, falls silent (the client's read timeout), or
 /// the window closes.
-async fn follow(
-    url: &str,
-    http: &reqwest::Client,
-    emit: &dyn Fn(&str, Value),
-    open: &dyn Fn() -> bool,
-) {
+async fn follow(url: &str, http: &reqwest::Client, emit: &dyn Fn(&str, Value), open: &dyn Fn() -> bool) {
     let Ok(mut r) = http.get(url).send().await else { return };
     if !r.status().is_success() {
         return;
@@ -138,10 +132,7 @@ mod tests {
             "event: cluster\ndata: {\"why\": \"a joined\"}\n\nevent: ping\ndata: {}\n\n\
              event: job_state\ndata: {\"job_id\": \"j\"}\n\n",
         );
-        let http = reqwest::Client::builder()
-            .read_timeout(Duration::from_millis(500))
-            .build()
-            .unwrap();
+        let http = reqwest::Client::builder().read_timeout(Duration::from_millis(500)).build().unwrap();
         let said = Mutex::new(Vec::<(String, Value)>::new());
         let emit = |name: &str, v: Value| said.lock().unwrap().push((name.to_string(), v));
         let began = Instant::now();
@@ -165,10 +156,7 @@ mod tests {
         let got = frames(&mut buf);
         assert_eq!(
             got,
-            [
-                ("cluster".to_string(), "{\"why\": \"a joined\"}".to_string()),
-                ("ping".to_string(), "{}".to_string()),
-            ]
+            [("cluster".to_string(), "{\"why\": \"a joined\"}".to_string()), ("ping".to_string(), "{}".to_string()),]
         );
         assert_eq!(buf, "event: job_st");
         buf.push_str("ate\ndata: {\"job_id\": \"j\"}\n\n");

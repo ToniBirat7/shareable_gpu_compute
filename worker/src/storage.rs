@@ -57,10 +57,30 @@ pub struct Folder {
 pub const TREE: &[Folder] = &[
     Folder { name: "identity", what: "this machine's key", kind: Kind::Kept, private: true },
     Folder { name: "models", what: "base model weights", kind: Kind::Cache, private: false },
-    Folder { name: "datasets", what: "the parts of a dataset leased to this machine", kind: Kind::Cache, private: false },
-    Folder { name: "adapters", what: "what this machine trained, and what resumes it", kind: Kind::Kept, private: false },
-    Folder { name: "data", what: "a pool's state: its own when this machine coordinates, a copy in case it must", kind: Kind::Kept, private: true },
-    Folder { name: "coordinator", what: "a pool's keys, when this machine coordinates", kind: Kind::Kept, private: true },
+    Folder {
+        name: "datasets",
+        what: "the parts of a dataset leased to this machine",
+        kind: Kind::Cache,
+        private: false,
+    },
+    Folder {
+        name: "adapters",
+        what: "what this machine trained, and what resumes it",
+        kind: Kind::Kept,
+        private: false,
+    },
+    Folder {
+        name: "data",
+        what: "a pool's state: its own when this machine coordinates, a copy in case it must",
+        kind: Kind::Kept,
+        private: true,
+    },
+    Folder {
+        name: "coordinator",
+        what: "a pool's keys, when this machine coordinates",
+        kind: Kind::Kept,
+        private: true,
+    },
     Folder { name: "backups", what: "copies of a pool's state", kind: Kind::Kept, private: true },
     Folder { name: "snapshots", what: "hourly records of unfinished jobs", kind: Kind::Kept, private: false },
     Folder { name: "runtime", what: "Python and PyTorch", kind: Kind::Rebuilt, private: false },
@@ -94,9 +114,7 @@ fn size(path: &Path) -> u64 {
     if !meta.is_dir() {
         return meta.len();
     }
-    std::fs::read_dir(path)
-        .map(|entries| entries.filter_map(|e| e.ok()).map(|e| size(&e.path())).sum())
-        .unwrap_or(0)
+    std::fs::read_dir(path).map(|entries| entries.filter_map(|e| e.ok()).map(|e| size(&e.path())).sum()).unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -367,10 +385,7 @@ pub fn move_to(home: &Path, dest: &Path, free: impl Fn(&Path) -> Option<u64>) ->
         Err(e) => return Err(format!("{}: {e}", dest.display())),
     }
     if removable(&parent) == Some(true) {
-        return Err(format!(
-            "{} is on a USB disk: unplugging it stops a job and the program with it",
-            dest.display()
-        ));
+        return Err(format!("{} is on a USB disk: unplugging it stops a job and the program with it", dest.display()));
     }
 
     // On one disk a rename is the whole move. Across two it is a copy, read
@@ -379,7 +394,12 @@ pub fn move_to(home: &Path, dest: &Path, free: impl Fn(&Path) -> Option<u64>) ->
     if std::fs::rename(&real, &dest).is_err() {
         let need = size(&real);
         if free(&parent).is_some_and(|have| have < need) {
-            return Err(format!("{} has {} free and this needs {}", parent.display(), human(free(&parent).unwrap_or(0)), human(need)));
+            return Err(format!(
+                "{} has {} free and this needs {}",
+                parent.display(),
+                human(free(&parent).unwrap_or(0)),
+                human(need)
+            ));
         }
         if let Err(e) = copy_checked(&real, &dest) {
             let _ = std::fs::remove_dir_all(&dest);
@@ -415,7 +435,12 @@ pub fn run(home: &Path, free: impl Fn(&Path) -> Option<u64>, args: &[String]) ->
         Some("clear") => {
             println!("name what to clear: dscp storage clear <folder>...");
             for f in TREE.iter().filter(|f| f.kind != Kind::Kept) {
-                println!("  {:<13} {:>9}   {}", format!("{}/", f.name), human(size(&home.join(f.name))), f.kind.advice());
+                println!(
+                    "  {:<13} {:>9}   {}",
+                    format!("{}/", f.name),
+                    human(size(&home.join(f.name))),
+                    f.kind.advice()
+                );
             }
             return Ok(());
         }
@@ -481,8 +506,7 @@ mod tests {
         assert!(!told.to_string().contains(home.to_str().unwrap()));
         assert_eq!(told["free_bytes"], 7_000);
         assert_eq!(told["total_bytes"], report.total_bytes);
-        let models = told["folders"].as_array().unwrap().iter()
-            .find(|f| f["name"] == "models").unwrap();
+        let models = told["folders"].as_array().unwrap().iter().find(|f| f["name"] == "models").unwrap();
         assert_eq!((models["bytes"].as_u64(), models["kind"].as_str()), (Some(4096), Some("cache")));
         std::fs::remove_dir_all(&home).unwrap();
     }

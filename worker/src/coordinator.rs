@@ -127,8 +127,7 @@ pub struct Secrets {
 pub fn secrets(home: &Path) -> Result<Secrets, String> {
     let path = dir(home).join("secrets.json");
     if let Ok(text) = std::fs::read_to_string(&path) {
-        let v: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let get = |k: &str| v[k].as_str().filter(|s| s.len() >= 32).map(str::to_string);
         return match (get("enrolment_secret"), get("operator_token")) {
             (Some(enrolment), Some(operator)) => Ok(Secrets { enrolment, operator }),
@@ -191,7 +190,10 @@ fn show_link(home: &Path) -> Result<(), String> {
     // accepts and the only one that keeps the token off the network.
     if let Some((https, names)) = page_https(home) {
         for name in &names {
-            println!("  https://{name}:{https}/#operator={}   (encrypted, on the certificate you supplied)", s.operator);
+            println!(
+                "  https://{name}:{https}/#operator={}   (encrypted, on the certificate you supplied)",
+                s.operator
+            );
         }
     }
     // A coordinator started on one address answers on that one alone.
@@ -320,9 +322,7 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
 
 /// The port the running coordinator said it was on, or ours.
 fn recorded_port(home: &Path) -> String {
-    std::fs::read_to_string(dir(home).join("port"))
-        .map(|p| p.trim().to_string())
-        .unwrap_or_else(|_| PORT.to_string())
+    std::fs::read_to_string(dir(home).join("port")).map(|p| p.trim().to_string()).unwrap_or_else(|_| PORT.to_string())
 }
 
 /// The one address the running coordinator was started on, when it was not
@@ -380,14 +380,19 @@ const PAGE_KEY: &str = "page-key.pem";
 /// Where the page is also served over HTTPS and for which names, when the
 /// coordinator is using a certificate the owner supplied (it writes this itself).
 fn page_https(home: &Path) -> Option<(u16, Vec<String>)> {
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir(home).join("page.json")).ok()?).ok()?;
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir(home).join("page.json")).ok()?).ok()?;
     let names = v["names"].as_array()?.iter().filter_map(|n| n.as_str().map(String::from)).collect();
     Some((u16::try_from(v["port"].as_u64()?).ok()?, names))
 }
 
 /// An address as it is written in a URL: IPv6 in brackets.
 fn bracketed(addr: &str) -> String {
-    if addr.contains(':') { format!("[{addr}]") } else { addr.to_string() }
+    if addr.contains(':') {
+        format!("[{addr}]")
+    } else {
+        addr.to_string()
+    }
 }
 
 /// The command that serves the orchestrator, ready to run.
@@ -455,8 +460,7 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
 /// keys live in its memory and its database, and a second process writing the
 /// database would be a key the running one had never heard of.
 fn key(home: &Path, args: &[String]) -> Result<(), String> {
-    const USAGE: &str =
-        "usage: coordinator key add <name> [--daily-tokens N] | key list | key revoke <id>";
+    const USAGE: &str = "usage: coordinator key add <name> [--daily-tokens N] | key list | key revoke <id>";
     let s = secrets(home)?;
     let base = local_base(home);
     let http = reqwest::blocking::Client::new();
@@ -466,9 +470,7 @@ fn key(home: &Path, args: &[String]) -> Result<(), String> {
             let name = args.get(1).filter(|n| !n.starts_with("--")).ok_or(USAGE)?;
             let daily: u64 = match args.get(2).map(String::as_str) {
                 None => 0,
-                Some("--daily-tokens") => {
-                    args.get(3).and_then(|n| n.parse().ok()).ok_or(USAGE)?
-                }
+                Some("--daily-tokens") => args.get(3).and_then(|n| n.parse().ok()).ok_or(USAGE)?,
                 Some(_) => return Err(USAGE.into()),
             };
             http.post(&url).json(&serde_json::json!({ "name": name, "daily_tokens": daily }))
@@ -477,15 +479,13 @@ fn key(home: &Path, args: &[String]) -> Result<(), String> {
         Some("revoke") => http.delete(format!("{url}/{}", args.get(1).ok_or(USAGE)?)),
         _ => return Err(USAGE.into()),
     };
-    let resp = req.bearer_auth(&s.operator).send().map_err(|_| {
-        format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator")
-    })?;
+    let resp = req
+        .bearer_auth(&s.operator)
+        .send()
+        .map_err(|_| format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator"))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!(
-            "the coordinator refused ({status}): {}",
-            resp.text().unwrap_or_default()
-        ));
+        return Err(format!("the coordinator refused ({status}): {}", resp.text().unwrap_or_default()));
     }
     let v: serde_json::Value = resp.json().map_err(|e| format!("bad answer: {e}"))?;
     match args[0].as_str() {
@@ -524,15 +524,19 @@ fn key(home: &Path, args: &[String]) -> Result<(), String> {
 /// pool for good, or let it back. The machine is named as the Fleet page
 /// names it, or by its device id.
 fn refuse(home: &Path, what: &str, args: &[String]) -> Result<(), String> {
-    let usage = || format!("usage: coordinator {what} <machine's name or device id>{}",
-                           if what == "refuse" { " [why]" } else { "" });
+    let usage = || {
+        format!(
+            "usage: coordinator {what} <machine's name or device id>{}",
+            if what == "refuse" { " [why]" } else { "" }
+        )
+    };
     let named = args.first().ok_or_else(usage)?;
     let s = secrets(home)?;
     let base = format!("{}/api/v1/devices", local_base(home));
     let http = reqwest::blocking::Client::new();
     let down = |_| format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator");
-    let listed: serde_json::Value = http.get(&base).send().map_err(down)?
-        .json().map_err(|e| format!("bad answer: {e}"))?;
+    let listed: serde_json::Value =
+        http.get(&base).send().map_err(down)?.json().map_err(|e| format!("bad answer: {e}"))?;
     let devices = listed["devices"].as_array().cloned().unwrap_or_default();
     let found: Vec<_> = devices
         .iter()
@@ -540,12 +544,18 @@ fn refuse(home: &Path, what: &str, args: &[String]) -> Result<(), String> {
         .collect();
     let device = match found.as_slice() {
         [one] => one["device_id"].as_str().unwrap_or_default().to_string(),
-        [] => return Err(format!("this pool knows no machine called {named}. See them: the Fleet page, or GET /api/v1/devices")),
-        many => return Err(format!(
-            "{} machines have been called {named}. Name one by its device id: {}",
-            many.len(),
-            many.iter().filter_map(|d| d["device_id"].as_str()).collect::<Vec<_>>().join(", "),
-        )),
+        [] => {
+            return Err(format!(
+                "this pool knows no machine called {named}. See them: the Fleet page, or GET /api/v1/devices"
+            ))
+        }
+        many => {
+            return Err(format!(
+                "{} machines have been called {named}. Name one by its device id: {}",
+                many.len(),
+                many.iter().filter_map(|d| d["device_id"].as_str()).collect::<Vec<_>>().join(", "),
+            ))
+        }
     };
     let url = format!("{base}/{device}/refuse");
     let req = if what == "refuse" {
@@ -799,10 +809,7 @@ mod tests {
     fn the_pins_are_the_lockfiles() {
         // Two languages, one set of versions: the orchestrator is tested
         // against `uv.lock`, so that is what a coordinator must install.
-        let lock = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../uv.lock"),
-        )
-        .expect("uv.lock");
+        let lock = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../uv.lock")).expect("uv.lock");
         for pin in PINS {
             let (name, version) = pin.split_once("==").unwrap();
             let entry = format!("name = \"{name}\"\nversion = \"{version}\"");
@@ -861,7 +868,8 @@ mod tests {
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert_eq!(&args[..3], ["-m", "daemon.coordinator", "--host"]);
         // The caller's port comes after ours, so argparse keeps theirs.
-        let ports: Vec<_> = args.iter().enumerate().filter(|(_, a)| *a == "--port").map(|(i, _)| args[i + 1].clone()).collect();
+        let ports: Vec<_> =
+            args.iter().enumerate().filter(|(_, a)| *a == "--port").map(|(i, _)| args[i + 1].clone()).collect();
         assert_eq!(ports, [PORT.to_string(), "8010".to_string()]);
         let env: std::collections::HashMap<_, _> = cmd
             .get_envs()

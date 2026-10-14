@@ -152,11 +152,7 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "`systemctl --user {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        Err(format!("`systemctl --user {}` failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
     }
 }
 
@@ -179,11 +175,8 @@ pub fn restart_coordinator() -> Result<bool, String> {
 /// cannot.
 fn linger() {
     let user = std::env::var("USER").unwrap_or_default();
-    let lingering = Command::new("loginctl")
-        .args(["enable-linger", &user])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let lingering =
+        Command::new("loginctl").args(["enable-linger", &user]).status().map(|s| s.success()).unwrap_or(false);
     if lingering {
         println!("  kept running after logout and across reboots (lingering is on for {user})");
     } else {

@@ -70,10 +70,15 @@ mod tests {
             ("runtime-building", &[]),
             ("runtime-failed", &[("why", "no route to download.pytorch.org")]),
             ("port-closed", &[("ports", "47599 and 47600"), ("command", "sudo ufw allow 47599:47620/tcp")]),
-            ("port-closed-on", &[
-                ("open", "10.0.0.5 (enp3s0)"), ("closed", "10.0.1.5 (wlan0)"),
-                ("ports", "47599"), ("command", "sudo ufw allow 47599:47620/tcp"),
-            ]),
+            (
+                "port-closed-on",
+                &[
+                    ("open", "10.0.0.5 (enp3s0)"),
+                    ("closed", "10.0.1.5 (wlan0)"),
+                    ("ports", "47599"),
+                    ("command", "sudo ufw allow 47599:47620/tcp"),
+                ],
+            ),
         ];
         for (code, fields) in used {
             let p = say(code, fields);

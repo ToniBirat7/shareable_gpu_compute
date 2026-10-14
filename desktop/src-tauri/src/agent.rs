@@ -46,8 +46,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let orchestrator = std::env::var("DSCP_ORCHESTRATOR")
-            .unwrap_or_else(|_| "http://127.0.0.1:8000".to_string());
+        let orchestrator = std::env::var("DSCP_ORCHESTRATOR").unwrap_or_else(|_| "http://127.0.0.1:8000".to_string());
         Self {
             web_url: default_web(&orchestrator),
             orchestrator,
@@ -70,10 +69,7 @@ fn settings_file() -> PathBuf {
 }
 
 pub fn load_settings() -> Settings {
-    std::fs::read(settings_file())
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    std::fs::read(settings_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 pub fn save_settings(s: &Settings) -> Result<(), String> {
@@ -168,13 +164,12 @@ pub fn join_args(given: &str, at: &str) -> Option<Vec<String>> {
 
 /// The line of the worker's output a person should read when joining failed.
 fn join_failure(output: &str) -> String {
-    let said = output
-        .split("FAIL: ")
-        .nth(1)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| output.trim());
-    if said.is_empty() { "joining did not finish, and the worker said nothing".into() } else { said.to_string() }
+    let said = output.split("FAIL: ").nth(1).map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| output.trim());
+    if said.is_empty() {
+        "joining did not finish, and the worker said nothing".into()
+    } else {
+        said.to_string()
+    }
 }
 
 /// Run `dscp join` for this home. The pool as recorded, on success.
@@ -214,9 +209,7 @@ fn worker_binary() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.exists())
-    })
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.exists()))
 }
 
 /// The agent this app started, if it started one.
@@ -431,10 +424,7 @@ mod tests {
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.into()],
-                rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
-            )
+            .with_single_cert(vec![cert.into()], rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()))
             .unwrap();
         let config = Arc::new(config);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

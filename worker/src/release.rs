@@ -58,21 +58,16 @@ pub const ASSET: &str = "dscp-worker-x86_64-unknown-linux";
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 fn verifying_key() -> Result<VerifyingKey, String> {
-    let raw = hex::decode(PUBKEY_HEX.trim())
-        .map_err(|e| format!("release-key.hex is not hex: {e}"))?;
-    let bytes: [u8; 32] = raw
-        .try_into()
-        .map_err(|_| "release-key.hex is not 32 bytes; re-run `release.sh keygen`".to_string())?;
-    VerifyingKey::from_bytes(&bytes)
-        .map_err(|e| format!("release-key.hex is not a valid Ed25519 key: {e}"))
+    let raw = hex::decode(PUBKEY_HEX.trim()).map_err(|e| format!("release-key.hex is not hex: {e}"))?;
+    let bytes: [u8; 32] =
+        raw.try_into().map_err(|_| "release-key.hex is not 32 bytes; re-run `release.sh keygen`".to_string())?;
+    VerifyingKey::from_bytes(&bytes).map_err(|e| format!("release-key.hex is not a valid Ed25519 key: {e}"))
 }
 
 /// Check an Ed25519 signature over the exact bytes of `SHA256SUMS`.
 pub fn verify_sums(sums: &[u8], sig: &[u8]) -> Result<(), String> {
     let key = verifying_key()?;
-    let sig: [u8; 64] = sig
-        .try_into()
-        .map_err(|_| format!("signature is {} bytes, not 64", sig.len()))?;
+    let sig: [u8; 64] = sig.try_into().map_err(|_| format!("signature is {} bytes, not 64", sig.len()))?;
     key.verify(sums, &Signature::from_bytes(&sig))
         .map_err(|_| "signature does not match this binary's release key".to_string())
 }
@@ -94,14 +89,11 @@ pub fn want_digest(sums: &str, name: &str) -> Option<String> {
 /// SHA-256 of a file, streamed. A release asset is tens of megabytes and a
 /// model shard is gigabytes; neither belongs in memory to be hashed.
 pub fn digest_file(path: &Path) -> Result<String, String> {
-    let mut file =
-        std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let n = file.read(&mut buf).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         if n == 0 {
             break;
         }
@@ -123,11 +115,8 @@ pub fn digest_file(path: &Path) -> Result<String, String> {
 /// Both paths must be on the same filesystem, which is why every caller stages
 /// inside the target's own parent directory rather than in `/tmp`.
 pub fn replace_atomically(staged: &Path, target: &Path) -> Result<(), String> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| format!("{} has no parent directory", target.display()))?;
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    let parent = target.parent().ok_or_else(|| format!("{} has no parent directory", target.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
 
     let displaced = parent.join(format!(
         ".old-{}-{}",
@@ -136,9 +125,7 @@ pub fn replace_atomically(staged: &Path, target: &Path) -> Result<(), String> {
     ));
     let had_target = target.exists();
     if had_target {
-        std::fs::rename(target, &displaced).map_err(|e| {
-            format!("cannot move {} aside: {e}", target.display())
-        })?;
+        std::fs::rename(target, &displaced).map_err(|e| format!("cannot move {} aside: {e}", target.display()))?;
     }
     if let Err(e) = std::fs::rename(staged, target) {
         // Put back what was there. Failing an upgrade is acceptable; failing an
@@ -146,11 +133,7 @@ pub fn replace_atomically(staged: &Path, target: &Path) -> Result<(), String> {
         if had_target {
             let _ = std::fs::rename(&displaced, target);
         }
-        return Err(format!(
-            "cannot move {} into place at {}: {e}",
-            staged.display(),
-            target.display()
-        ));
+        return Err(format!("cannot move {} into place at {}: {e}", staged.display(), target.display()));
     }
     if had_target {
         if displaced.is_dir() {
@@ -184,11 +167,7 @@ pub fn sweep_stale(dir: &Path) -> usize {
         }
         let path = entry.path();
         let freed = path.is_dir();
-        let _ = if freed {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
+        let _ = if freed { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
         println!("  cleared a leftover from an interrupted run: {name}");
         cleared += 1;
     }
@@ -247,54 +226,37 @@ fn get_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, S
     if let Some(path) = local_path(url) {
         return std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()));
     }
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("GET {url} failed: {e}"))?;
+    let resp = client.get(url).send().map_err(|e| format!("GET {url} failed: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("GET {url} returned {}", resp.status()));
     }
-    resp.bytes()
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("reading {url} failed: {e}"))
+    resp.bytes().map(|b| b.to_vec()).map_err(|e| format!("reading {url} failed: {e}"))
 }
 
 /// Stream a URL to a file, printing progress. Returns the bytes written.
-pub(crate) fn download_to(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    dest: &Path,
-) -> Result<u64, String> {
+pub(crate) fn download_to(client: &reqwest::blocking::Client, url: &str, dest: &Path) -> Result<u64, String> {
     let (mut resp, total): (Box<dyn Read>, u64) = if let Some(path) = local_path(url) {
-        let src = std::fs::File::open(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let src = std::fs::File::open(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let len = src.metadata().map(|m| m.len()).unwrap_or(0);
         (Box::new(src), len)
     } else {
-        let resp = client
-            .get(url)
-            .send()
-            .map_err(|e| format!("GET {url} failed: {e}"))?;
+        let resp = client.get(url).send().map_err(|e| format!("GET {url} failed: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("GET {url} returned {}", resp.status()));
         }
         let total = resp.content_length().unwrap_or(0);
         (Box::new(resp), total)
     };
-    let mut file = std::fs::File::create(dest)
-        .map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    let mut file = std::fs::File::create(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
     let mut buf = vec![0u8; 1 << 16];
     let mut done: u64 = 0;
     let mut last_shown = 0u64;
     loop {
-        let n = resp
-            .read(&mut buf)
-            .map_err(|e| format!("download of {url} broke off after {done} bytes: {e}"))?;
+        let n = resp.read(&mut buf).map_err(|e| format!("download of {url} broke off after {done} bytes: {e}"))?;
         if n == 0 {
             break;
         }
-        file.write_all(&buf[..n])
-            .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+        file.write_all(&buf[..n]).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
         done += n as u64;
         // Every 4 MB rather than every chunk: a progress line per 64 KB is
         // thousands of lines in a log file nobody can then read.
@@ -312,12 +274,9 @@ pub(crate) fn download_to(
             }
         }
     }
-    file.sync_all()
-        .map_err(|e| format!("cannot flush {}: {e}", dest.display()))?;
+    file.sync_all().map_err(|e| format!("cannot flush {}: {e}", dest.display()))?;
     if total > 0 && done != total {
-        return Err(format!(
-            "expected {total} bytes and got {done}; the download was cut short"
-        ));
+        return Err(format!("expected {total} bytes and got {done}; the download was cut short"));
     }
     Ok(done)
 }
@@ -341,8 +300,8 @@ fn latest_version(client: &reqwest::blocking::Client) -> Result<String, String> 
             e
         }
     })?;
-    let v: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|e| format!("GitHub's release listing was not JSON: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| format!("GitHub's release listing was not JSON: {e}"))?;
     v.get("tag_name")
         .and_then(|t| t.as_str())
         .map(|s| s.to_string())
@@ -355,8 +314,7 @@ fn latest_version(client: &reqwest::blocking::Client) -> Result<String, String> 
 /// a failure at either step deletes what was downloaded rather than leaving it
 /// next to the real binary for somebody to find and run.
 pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("cannot find this binary's own path: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary's own path: {e}"))?;
     let client = http()?;
     // A departmental mirror, for the case this project keeps running into: a
     // closed campus network, or a private repository whose releases an
@@ -376,10 +334,7 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
                     latest_version(&client)?
                 }
             };
-            (
-                format!("https://github.com/{REPO}/releases/download/{version}"),
-                version,
-            )
+            (format!("https://github.com/{REPO}/releases/download/{version}"), version)
         }
     };
     println!("==> {version}");
@@ -397,8 +352,7 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
 /// machine does in its pool, and for nothing about the bytes: they are checked
 /// against the key compiled in here, as `upgrade`'s are.
 pub fn align(pool: &str) -> Result<PathBuf, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("cannot find this binary's own path: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary's own path: {e}"))?;
     let client = for_downloads(crate::client::to_pool()?)?;
     replace_from(&client, &format!("{pool}/api/v1/release"), &exe)?;
     Ok(exe)
@@ -422,17 +376,13 @@ fn signed_sums(client: &reqwest::blocking::Client, base: &str) -> Result<(String
 /// Put `base`'s signed asset where `exe` is, and keep the list that vouched
 /// for it, so a coordinator on this machine can hand the same release on.
 fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path) -> Result<(), String> {
-    let dir = exe
-        .parent()
-        .ok_or_else(|| format!("{} has no parent directory", exe.display()))?
-        .to_path_buf();
+    let dir = exe.parent().ok_or_else(|| format!("{} has no parent directory", exe.display()))?.to_path_buf();
     sweep_stale(&dir);
 
     let (sums, sig) = signed_sums(client, base)?;
     println!("    signature ok");
 
-    let want = want_digest(&sums, ASSET)
-        .ok_or_else(|| format!("SHA256SUMS has no entry for {ASSET}"))?;
+    let want = want_digest(&sums, ASSET).ok_or_else(|| format!("SHA256SUMS has no entry for {ASSET}"))?;
 
     // Staged beside the binary, not in /tmp: the move into place has to be a
     // rename on one filesystem, and /tmp is very often a different one.

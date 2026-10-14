@@ -170,8 +170,7 @@ pub fn tally(pool_id: &str, claim: &Claim, now: u64, not_before: u64) -> Result<
 
 /// `tally` of a claim as it arrives, which may not be a claim at all.
 pub fn read(pool_id: &str, claim: &serde_json::Value, now: u64, not_before: u64) -> Result<Tally, String> {
-    let claim: Claim =
-        serde_json::from_value(claim.clone()).map_err(|e| format!("the claim is not one: {e}"))?;
+    let claim: Claim = serde_json::from_value(claim.clone()).map_err(|e| format!("the claim is not one: {e}"))?;
     tally(pool_id, &claim, now, not_before)
 }
 

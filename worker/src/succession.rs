@@ -124,11 +124,7 @@ pub fn place(roster_file: &std::path::Path, node_id: &str, pool_id: &str, now: u
         .as_ref()
         .filter(|s| s.device_id == mine.id && crate::pool::verify_statement(pool_id, s, now).is_ok())
         .map(|s| s.expires);
-    Some(Place {
-        place: order.iter().position(|id| *id == mine.id).map(|i| i + 1),
-        of: order.len(),
-        word_until,
-    })
+    Some(Place { place: order.iter().position(|id| *id == mine.id).map(|i| i + 1), of: order.len(), word_until })
 }
 
 #[cfg(test)]
@@ -197,8 +193,7 @@ mod tests {
         assert!(cases.cases.len() >= 5);
         for case in cases.cases {
             assert_eq!(rank(&case.roster), case.order, "{}", case.name);
-            let mut unable: Vec<String> =
-                case.roster.iter().filter(|e| !able(e)).map(|e| e.id.clone()).collect();
+            let mut unable: Vec<String> = case.roster.iter().filter(|e| !able(e)).map(|e| e.id.clone()).collect();
             unable.sort();
             assert_eq!(unable, case.unable, "{}", case.name);
             // In whatever order a machine read the roster out of its copy.

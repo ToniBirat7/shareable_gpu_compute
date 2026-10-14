@@ -248,12 +248,7 @@ pub fn measure(
             let timeout = Duration::from_millis(if quick { 1500 } else { 3000 });
             let Ok(mut s) = TcpStream::connect_timeout(&addr, timeout) else { continue };
             if let Some(mb_s) = time_link(&mut s, me, &t.node_id) {
-                return Some(Measured {
-                    dst: t.node_id.clone(),
-                    via_addr: c.addr.clone(),
-                    via_kind: kind,
-                    mb_s,
-                });
+                return Some(Measured { dst: t.node_id.clone(), via_addr: c.addr.clone(), via_kind: kind, mb_s });
             }
         }
     }
@@ -356,10 +351,7 @@ mod tests {
     fn hmac_matches_the_published_test_vector() {
         // RFC 4231, test case 2.
         let got = hmac(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(
-            hex::encode(got),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
+        assert_eq!(hex::encode(got), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
     }
 
     #[test]
@@ -392,7 +384,10 @@ mod tests {
         let t = Target {
             node_id: "the-peer-we-wanted".into(),
             candidates: vec![netif::Candidate {
-                addr: "127.0.0.1".into(), port, kind: "wired".into(), link_local: false,
+                addr: "127.0.0.1".into(),
+                port,
+                kind: "wired".into(),
+                link_local: false,
             }],
         };
         assert_eq!(measure("dialler", &t, &[], |_| None), None);

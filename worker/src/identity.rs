@@ -38,8 +38,8 @@ pub const RESUME_PREFIX: &str = "DSCP-RESUME-V1";
 /// `identity.HWID_FIELDS`. Order is part of the definition.
 pub const HWID_PREFIX: &str = "DSCP-HWID-V1";
 
-pub use crate::hashid::device_id;
 use crate::hashid::blake16;
+pub use crate::hashid::device_id;
 
 /// The canonical text a fingerprint is the hash of.
 ///
@@ -136,11 +136,8 @@ fn write_private(path: &Path, seed: &[u8; 32]) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut fh = opts
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    fh.write_all(seed)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut fh = opts.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    fh.write_all(seed).map_err(|e| format!("{}: {e}", path.display()))?;
     fh.sync_all().map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(())
 }
@@ -167,9 +164,7 @@ fn read_trimmed(path: &str) -> Option<String> {
 }
 
 fn cpu_model() -> String {
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(0);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
     let model = fs::read_to_string("/proc/cpuinfo")
         .ok()
         .and_then(|text| {
@@ -244,10 +239,7 @@ mod tests {
         let dir = tempdir("sign");
         let me = Identity::load_or_create(&dir).expect("key");
         let msg = resume_message("cafe", &me.device_id);
-        assert_eq!(
-            String::from_utf8(msg.clone()).unwrap(),
-            format!("DSCP-RESUME-V1:cafe:{}", me.device_id)
-        );
+        assert_eq!(String::from_utf8(msg.clone()).unwrap(), format!("DSCP-RESUME-V1:cafe:{}", me.device_id));
         assert_eq!(me.sign_hex(&msg).len(), 128);
         fs::remove_dir_all(&dir).ok();
     }
@@ -274,17 +266,11 @@ mod tests {
             hex::encode(sk.verifying_key().to_bytes()),
             "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
         );
-        assert_eq!(
-            device_id(&sk.verifying_key().to_bytes()),
-            "3fc6400554884a5a14367e32e3e46885"
-        );
+        assert_eq!(device_id(&sk.verifying_key().to_bytes()), "3fc6400554884a5a14367e32e3e46885");
     }
 
     fn tempdir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "dscp-identity-{tag}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("dscp-identity-{tag}-{}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).expect("temp dir");
         dir

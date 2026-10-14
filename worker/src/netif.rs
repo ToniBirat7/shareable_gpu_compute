@@ -86,15 +86,13 @@ pub struct Local {
 /// veth pairs report as Ethernet, and advertising them sends a peer dialling
 /// into a container network it cannot reach.
 const VIRTUAL_PREFIXES: &[&str] = &[
-    "docker", "br-", "veth", "virbr", "vboxnet", "vmnet", "cni", "flannel", "lxc",
-    "lxd", "podman", "cali", "vnet", "kube", "tap",
+    "docker", "br-", "veth", "virbr", "vboxnet", "vmnet", "cni", "flannel", "lxc", "lxd", "podman", "cali", "vnet",
+    "kube", "tap",
 ];
 const TUNNEL_PREFIXES: &[&str] = &["tailscale", "wg", "tun", "utun", "zt", "ppp", "ipsec", "nordlynx"];
 
 fn listed(env: &str, name: &str) -> bool {
-    std::env::var(env)
-        .map(|v| v.split(',').any(|n| n.trim() == name))
-        .unwrap_or(false)
+    std::env::var(env).map(|v| v.split(',').any(|n| n.trim() == name)).unwrap_or(false)
 }
 
 /// The rule, separated from `netdev` so it can be tested against the cases that
@@ -149,8 +147,7 @@ pub fn locals() -> Vec<Local> {
         .map(|i| {
             let ethernet = matches!(
                 i.if_type,
-                T::Ethernet | T::GigabitEthernet | T::FastEthernetT | T::FastEthernetFx
-                    | T::Ethernet3Megabit
+                T::Ethernet | T::GigabitEthernet | T::FastEthernetT | T::FastEthernetFx | T::Ethernet3Megabit
             );
             let kind = classify(
                 &i.name,
@@ -239,11 +236,8 @@ pub fn zones_from(locals: &[Local]) -> Vec<(u32, String)> {
 /// connect, which sends nothing. `None` when there is no route, or the route
 /// leaves through an address this list does not hold.
 pub fn egress_kind(ip: IpAddr, locals: &[Local]) -> Option<Kind> {
-    let bind: SocketAddr = if ip.is_ipv4() {
-        (Ipv4Addr::UNSPECIFIED, 0).into()
-    } else {
-        (Ipv6Addr::UNSPECIFIED, 0).into()
-    };
+    let bind: SocketAddr =
+        if ip.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
     let s = UdpSocket::bind(bind).ok()?;
     s.connect((ip, 9)).ok()?;
     let here = s.local_addr().ok()?.ip();
@@ -308,9 +302,7 @@ pub fn dial_list(
 /// interface name with a comma, `=` or space in it (Windows friendly names have
 /// spaces) is reduced to something the parser cannot misread.
 fn sanitise(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
-        .collect()
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect()
 }
 
 #[cfg(test)]
@@ -401,11 +393,9 @@ mod tests {
     fn a_wired_peer_reached_from_wifi_is_wifi() {
         // node-c's VM NIC advertises as wired; node-a reaches it over its radio.
         // That boundary was reported as a cable (2026-09-29).
-        let cands = vec![Candidate { addr: "192.168.10.233".into(), port: 47600, kind: "wired".into(), link_local: false }];
-        assert_eq!(
-            dial_list(&cands, &[], |_| Some(Kind::Wireless)).unwrap(),
-            "wireless=192.168.10.233:47600"
-        );
+        let cands =
+            vec![Candidate { addr: "192.168.10.233".into(), port: 47600, kind: "wired".into(), link_local: false }];
+        assert_eq!(dial_list(&cands, &[], |_| Some(Kind::Wireless)).unwrap(), "wireless=192.168.10.233:47600");
         assert_eq!(dial_list(&cands, &[], |_| Some(Kind::Wired)).unwrap(), "wired=192.168.10.233:47600");
     }
 

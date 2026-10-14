@@ -190,9 +190,8 @@ struct Standby {
 fn standby() -> Standby {
     static SAID: std::sync::OnceLock<Standby> = std::sync::OnceLock::new();
     *SAID.get_or_init(|| {
-        let up = std::fs::read_to_string("/proc/uptime")
-            .ok()
-            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
+        let up =
+            std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
         Standby {
             battery: guard::on_battery().is_some(),
             boot_at: up.map(|u| crate::status::now().saturating_sub(u as u64)).unwrap_or(0),
@@ -514,14 +513,16 @@ pub fn card() -> Option<String> {
 /// after it moves to a block of its own (O15, step two).
 pub fn card_index() -> u16 {
     static INDEX: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    *INDEX.get_or_init(|| index_of(card().as_deref(), |c| {
-        smi_on(Some(c.to_string()))
-            .args(["--query-gpu=index", "--format=csv,noheader"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    }))
+    *INDEX.get_or_init(|| {
+        index_of(card().as_deref(), |c| {
+            smi_on(Some(c.to_string()))
+                .args(["--query-gpu=index", "--format=csv,noheader"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        })
+    })
 }
 
 /// A card's index from what a person wrote: the index itself, or what
@@ -557,10 +558,7 @@ fn smi_on(card: Option<String>) -> Command {
 /// hide it for as long as nobody looked at the pool's list.
 pub fn card_missing() -> Option<String> {
     let c = card()?;
-    let ok = smi()
-        .args(["--query-gpu=index", "--format=csv,noheader"])
-        .output()
-        .is_ok_and(|o| o.status.success());
+    let ok = smi().args(["--query-gpu=index", "--format=csv,noheader"]).output().is_ok_and(|o| o.status.success());
     if ok {
         return None;
     }
@@ -572,9 +570,7 @@ pub fn card_missing() -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| "nvidia-smi lists no card".to_string());
-    Some(format!(
-        "DSCP_GPU={c} names no card on this machine. Use an index or a UUID of these:\n{listed}"
-    ))
+    Some(format!("DSCP_GPU={c} names no card on this machine. Use an index or a UUID of these:\n{listed}"))
 }
 
 pub fn confine_to_card() {
@@ -587,10 +583,7 @@ pub fn confine_to_card() {
 pub fn probe_host() -> HostFacts {
     let mut facts = HostFacts::default();
     if let Ok(out) = smi()
-        .args([
-            "--query-gpu=name,memory.free,memory.total,compute_cap,uuid",
-            "--format=csv,noheader,nounits",
-        ])
+        .args(["--query-gpu=name,memory.free,memory.total,compute_cap,uuid", "--format=csv,noheader,nounits"])
         .output()
     {
         if out.status.success() {
@@ -603,8 +596,7 @@ pub fn probe_host() -> HostFacts {
                     facts.vram_free_gb = f[1].parse::<f64>().unwrap_or(0.0) * 1.048576 / 1000.0;
                     facts.vram_total_gb = f[2].parse::<f64>().unwrap_or(0.0) * 1.048576 / 1000.0;
                     // "8.6" becomes "sm_86", which is how everything else names it.
-                    facts.compute_capability =
-                        format!("sm_{}", f[3].replace('.', ""));
+                    facts.compute_capability = format!("sm_{}", f[3].replace('.', ""));
                     // Absent on an older driver, which is the empty string
                     // rather than a guess: a fingerprint that varied with the
                     // driver version would identify a driver, not a laptop.
@@ -833,13 +825,7 @@ pub(crate) fn to_pool() -> Result<reqwest::blocking::ClientBuilder, String> {
 }
 
 fn bulk_client(sa: SocketAddr, timeout: Duration) -> Option<reqwest::blocking::Client> {
-    to_pool()
-        .ok()?
-        .timeout(timeout)
-        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-        .resolve(BULK_HOST, sa)
-        .build()
-        .ok()
+    to_pool().ok()?.timeout(timeout).pool_idle_timeout(POOL_IDLE_TIMEOUT).resolve(BULK_HOST, sa).build().ok()
 }
 
 /// The addresses of the orchestrator this machine would reach through a cable:
@@ -1005,14 +991,8 @@ impl Client {
         gpu_name: String,
         vram_total_mb: u64,
     ) -> Result<Enrolled, String> {
-        let body = EnrolBody {
-            public_key,
-            fingerprint,
-            node_id: &self.node_id,
-            tier: self.tier,
-            gpu_name,
-            vram_total_mb,
-        };
+        let body =
+            EnrolBody { public_key, fingerprint, node_id: &self.node_id, tier: self.tier, gpu_name, vram_total_mb };
         let mut rb = self.http().post(self.url("/devices/enrol")).json(&body);
         let secret = enrolment_secret();
         if !secret.is_empty() {
@@ -1022,9 +1002,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("enrol refused with {}", resp.status()));
         }
-        let got: Enrolled = resp
-            .json()
-            .map_err(|e| format!("enrol reply is not JSON: {e}"))?;
+        let got: Enrolled = resp.json().map_err(|e| format!("enrol reply is not JSON: {e}"))?;
         self.device_id = got.device_id.clone();
         Ok(got)
     }
@@ -1040,22 +1018,14 @@ impl Client {
     /// Returns the `node_id` the orchestrator has on file, which may not be the
     /// one this process was started with - the device is what is durable and
     /// the label is not.
-    pub fn resume_device(
-        &mut self,
-        device_id: &str,
-        sign: impl FnOnce(&[u8]) -> String,
-    ) -> Result<String, String> {
+    pub fn resume_device(&mut self, device_id: &str, sign: impl FnOnce(&[u8]) -> String) -> Result<String, String> {
         let node_id = self.prove_device(device_id, sign)?;
         self.device_id = device_id.to_string();
         Ok(node_id)
     }
 
     /// The challenge and the signature, and the token they buy.
-    fn prove_device(
-        &self,
-        device_id: &str,
-        sign: impl FnOnce(&[u8]) -> String,
-    ) -> Result<String, String> {
+    fn prove_device(&self, device_id: &str, sign: impl FnOnce(&[u8]) -> String) -> Result<String, String> {
         #[derive(Serialize)]
         struct ChallengeBody<'a> {
             device_id: &'a str,
@@ -1091,19 +1061,13 @@ impl Client {
         let resp = self
             .http()
             .post(self.url("/devices/resume"))
-            .json(&ResumeBody {
-                device_id,
-                nonce: &ch.nonce,
-                signature: &signature,
-            })
+            .json(&ResumeBody { device_id, nonce: &ch.nonce, signature: &signature })
             .send()
             .map_err(|e| format!("resume failed: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("resume refused with {}", resp.status()));
         }
-        let got: ResumeReply = resp
-            .json()
-            .map_err(|e| format!("resume reply is not JSON: {e}"))?;
+        let got: ResumeReply = resp.json().map_err(|e| format!("resume reply is not JSON: {e}"))?;
         if !got.token.is_empty() {
             if let Ok(mut slot) = TOKEN.write() {
                 *slot = got.token.clone();
@@ -1260,9 +1224,7 @@ impl Client {
                 *slot = Some(v.to_string());
             }
             let pool = named.unwrap_or("another version").to_string();
-            let p = problems::say(
-                "version-differs", &[("pool", &pool), ("mine", env!("CARGO_PKG_VERSION"))],
-            );
+            let p = problems::say("version-differs", &[("pool", &pool), ("mine", env!("CARGO_PKG_VERSION"))]);
             let said = p.lines();
             status::raise(p);
             return Err(said);
@@ -1287,9 +1249,7 @@ impl Client {
         if let Ok(mut slot) = POOL_RUNS.write() {
             *slot = None;
         }
-        for settled in [
-            "pool-unreachable", "version-differs", "register-refused", "pool-forgot", "device-refused",
-        ] {
+        for settled in ["pool-unreachable", "version-differs", "register-refused", "pool-forgot", "device-refused"] {
             status::clear(settled);
         }
         // The credential for every other route. An open pool returns none, and
@@ -1355,7 +1315,10 @@ impl Client {
     /// so a machine with two addresses asks once from each (`from`), and
     /// `first` marks the one that starts a round.
     pub fn reachable(
-        &self, ports: &[u16], from: Option<IpAddr>, first: bool,
+        &self,
+        ports: &[u16],
+        from: Option<IpAddr>,
+        first: bool,
     ) -> Result<Option<Vec<(u16, bool)>>, String> {
         let bound;
         let http = match from {
@@ -1381,9 +1344,7 @@ impl Client {
             return Err(format!("dial-back rejected with {}", resp.status()));
         }
         let v: serde_json::Value = resp.json().map_err(|e| format!("dial-back: {e}"))?;
-        Ok(Some(
-            ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect(),
-        ))
+        Ok(Some(ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect()))
     }
 
     /// Report one measured link, and which of the peer's addresses carried it.
@@ -1412,14 +1373,13 @@ impl Client {
             yielded: verdict.map(|v| v.yielded),
             // Sent only with a yield. A reason attached to `yielded: false`
             // would be a stale one the orchestrator then has to know to ignore.
-            yield_reason: verdict
-                .filter(|v| v.yielded && !v.reason.is_empty())
-                .map(|v| v.reason.as_str()),
+            yield_reason: verdict.filter(|v| v.yielded && !v.reason.is_empty()).map(|v| v.reason.as_str()),
             storage: STORAGE.read().ok().and_then(|s| s.clone()),
             problems: status::problems(),
             standby: standby(),
         };
-        let resp = self.authed(self.http().post(self.url("/workers/heartbeat")))
+        let resp = self
+            .authed(self.http().post(self.url("/workers/heartbeat")))
             .json(&body)
             .send()
             .map_err(|e| format!("heartbeat failed: {e}"))?;
@@ -1488,7 +1448,8 @@ impl Client {
     }
 
     pub fn assignment(&self) -> Result<Option<Assignment>, String> {
-        let resp = self.authed(self.http().get(self.url(&format!("/workers/{}/assignment", self.node_id))))
+        let resp = self
+            .authed(self.http().get(self.url(&format!("/workers/{}/assignment", self.node_id))))
             .send()
             .map_err(|e| format!("assignment poll failed: {e}"))?;
         if matches!(resp.status().as_u16(), 401 | 409) {
@@ -1497,9 +1458,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("assignment poll rejected with {}", resp.status()));
         }
-        let a: Assignment = resp
-            .json()
-            .map_err(|e| format!("assignment was not what we expected: {e}"))?;
+        let a: Assignment = resp.json().map_err(|e| format!("assignment was not what we expected: {e}"))?;
         Ok(if a.assigned { Some(a) } else { None })
     }
 
@@ -1518,15 +1477,12 @@ impl Client {
     /// couple of seconds, and the reply comes back down the channel the work is
     /// already reporting on. Nothing new has to be reachable, which matters on
     /// a pool where half the machines cannot be dialled at all.
-    pub fn report_progress(
-        &self,
-        job_id: &str,
-        events: &[serde_json::Value],
-    ) -> Result<Reply, String> {
+    pub fn report_progress(&self, job_id: &str, events: &[serde_json::Value]) -> Result<Reply, String> {
         // An empty list is still sent: it is the supervisor's keepalive, and
         // the reply is what it is for.
         let body = ProgressBody { node_id: &self.node_id, events };
-        let resp = self.authed(self.http().post(self.url(&format!("/jobs/{job_id}/progress"))))
+        let resp = self
+            .authed(self.http().post(self.url(&format!("/jobs/{job_id}/progress"))))
             .json(&body)
             .send()
             .map_err(|e| format!("progress report failed: {e}"))?;
@@ -1560,10 +1516,7 @@ impl Client {
     /// so `None` is the ordinary answer of an idle model and the caller asks
     /// again. The second value is the job's state, which is how a first stage
     /// with nothing to do learns that it was cancelled.
-    pub fn next_request(
-        &self,
-        job_id: &str,
-    ) -> Result<(Option<serde_json::Value>, String), String> {
+    pub fn next_request(&self, job_id: &str) -> Result<(Option<serde_json::Value>, String), String> {
         let resp = self
             .authed(
                 self.http()
@@ -1590,15 +1543,8 @@ impl Client {
     /// This is the artefact the job exists to produce (D2: the submitter owns
     /// these weights, not the machines that computed them), so a failure here
     /// is reported loudly even though the training itself succeeded.
-    pub fn upload_adapter(
-        &self,
-        job_id: &str,
-        path: &std::path::Path,
-        shard: &Shard,
-    ) -> Result<String, String> {
-        let bytes = std::fs::metadata(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
-            .len();
+    pub fn upload_adapter(&self, job_id: &str, path: &std::path::Path, shard: &Shard) -> Result<String, String> {
+        let bytes = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?.len();
         let query = [
             ("rank", shard.rank.to_string()),
             ("alpha", shard.alpha.to_string()),
@@ -1667,8 +1613,7 @@ impl Client {
                     // wrong place, which asking again puts right. Any other
                     // refusal is an answer, and sending again will not change it.
                     let misplaced = status == reqwest::StatusCode::CONFLICT
-                        && serde_json::from_str::<serde_json::Value>(&text)
-                            .is_ok_and(|v| v["detail"]["held"].is_u64());
+                        && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v["detail"]["held"].is_u64());
                     if !misplaced {
                         return Err(format!("{what} rejected with {status}: {text}"));
                     }
@@ -1704,14 +1649,10 @@ impl Client {
     ///
     /// Returns whether the step closed on this upload. Not an error either way:
     /// a stage that is not last simply waits, and the caller polls.
-    pub fn upload_sync(
-        &self, job_id: &str, outer_step: u32, path: &std::path::Path,
-    ) -> Result<bool, String> {
-        let body = self.send_file(
-            "sync upload", &format!("/jobs/{job_id}/sync/{outer_step}"), &[], path,
-        )?;
-        let v: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|e| format!("sync upload reply was not JSON: {e}"))?;
+    pub fn upload_sync(&self, job_id: &str, outer_step: u32, path: &std::path::Path) -> Result<bool, String> {
+        let body = self.send_file("sync upload", &format!("/jobs/{job_id}/sync/{outer_step}"), &[], path)?;
+        let v: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("sync upload reply was not JSON: {e}"))?;
         // `accepted: false` means this stage was late and the step is already
         // closed - which is a reason to go and fetch, not a reason to fail.
         Ok(v["closed"].as_bool().unwrap_or(false) || !v["accepted"].as_bool().unwrap_or(true))
@@ -1722,9 +1663,7 @@ impl Client {
     /// `Ok(None)` while the step is still open, which is the normal answer for
     /// however long the slowest group takes. Written by rename so the trainer,
     /// which is watching for the file, cannot read a half-written one.
-    pub fn fetch_sync(
-        &self, job_id: &str, outer_step: u32, into: &std::path::Path,
-    ) -> Result<Option<u64>, String> {
+    pub fn fetch_sync(&self, job_id: &str, outer_step: u32, into: &std::path::Path) -> Result<Option<u64>, String> {
         // What the weights came with, written before they take their name: the
         // trainer is polling for exactly that path and reads this beside it.
         let beside = |headers: &reqwest::header::HeaderMap| {
@@ -1742,19 +1681,13 @@ impl Client {
             let reseed = text("x-dscp-reseed").is_some_and(|s| s == "1" || s == "true");
             // D35: the group's updates per step for the interval these weights start.
             let rate = text("x-dscp-rate").and_then(|s| s.parse::<f64>().ok());
-            let served = text("x-dscp-outer-step")
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(outer_step + 1);
+            let served = text("x-dscp-outer-step").and_then(|s| s.parse::<u32>().ok()).unwrap_or(outer_step + 1);
             write_served(into, served, reseed, rate, span);
         };
         // Streamed beside and renamed once its digest matches, so the trainer
         // cannot load whatever had arrived so far, and a fetch that is cut asks
         // for the rest: a stage's slice at 1.7B is over a gigabyte.
-        let ask = Ask {
-            what: "sync",
-            route: &format!("/jobs/{job_id}/sync/{outer_step}"),
-            query: &[],
-        };
+        let ask = Ask { what: "sync", route: &format!("/jobs/{job_id}/sync/{outer_step}"), query: &[] };
         match self.fetch_resumed(&ask, into, &beside)? {
             Fetched::Whole(n) => Ok(Some(n)),
             // 202: the step is still open.
@@ -1767,7 +1700,10 @@ impl Client {
     /// this step; false, including an orchestrator that predates the endpoint,
     /// means the hub.
     pub fn peer_manifest(
-        &self, job_id: &str, outer_step: u32, tensors: &std::collections::BTreeMap<String, u64>,
+        &self,
+        job_id: &str,
+        outer_step: u32,
+        tensors: &std::collections::BTreeMap<String, u64>,
     ) -> bool {
         let body = serde_json::json!({ "tensors": tensors });
         let Ok(resp) = self.heavy(|http, api| {
@@ -1779,15 +1715,12 @@ impl Client {
         }) else {
             return false;
         };
-        resp.status().is_success()
-            && resp.json::<serde_json::Value>().map(|v| v["path"] == "peer").unwrap_or(false)
+        resp.status().is_success() && resp.json::<serde_json::Value>().map(|v| v["path"] == "peer").unwrap_or(false)
     }
 
     /// `GET .../sync/{step}/{what}` (`plan` or `served`): `None` while the
     /// orchestrator answers 202.
-    pub fn peer_poll(
-        &self, job_id: &str, outer_step: u32, what: &str,
-    ) -> Result<Option<serde_json::Value>, String> {
+    pub fn peer_poll(&self, job_id: &str, outer_step: u32, what: &str) -> Result<Option<serde_json::Value>, String> {
         let resp = self
             .heavy(|http, api| {
                 Ok(http
@@ -1819,10 +1752,7 @@ impl Client {
 
     /// This owner's averaged tensors: its part of the step's record.
     pub fn peer_share(&self, job_id: &str, outer_step: u32, path: &std::path::Path) -> Result<(), String> {
-        self.send_file(
-            "share upload", &format!("/jobs/{job_id}/sync/{outer_step}/share"), &[], path,
-        )
-        .map(|_| ())
+        self.send_file("share upload", &format!("/jobs/{job_id}/sync/{outer_step}/share"), &[], path).map(|_| ())
     }
 
     /// One spot-check to run, or nothing (#33, D14).
@@ -1847,16 +1777,12 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("verification work rejected with {}", resp.status()));
         }
-        let v: serde_json::Value = resp
-            .json()
-            .map_err(|e| format!("verification work was not JSON: {e}"))?;
+        let v: serde_json::Value = resp.json().map_err(|e| format!("verification work was not JSON: {e}"))?;
         let first = match v["work"].as_array().and_then(|a| a.first()) {
             Some(one) => one.clone(),
             None => return Ok(None),
         };
-        serde_json::from_value(first)
-            .map(Some)
-            .map_err(|e| format!("unusable challenge: {e}"))
+        serde_json::from_value(first).map(Some).map_err(|e| format!("unusable challenge: {e}"))
     }
 
     /// Send what this machine computed for a challenged micro-batch.
@@ -1864,24 +1790,16 @@ impl Client {
     /// The evidence and not the tensor: a real boundary activation is around a
     /// million floats. And no verdict - the orchestrator compares against the
     /// claim, so a verifier can decline to answer but cannot decide an answer.
-    pub fn submit_verdict(
-        &self, job_id: &str, body: &serde_json::Value,
-    ) -> Result<bool, String> {
+    pub fn submit_verdict(&self, job_id: &str, body: &serde_json::Value) -> Result<bool, String> {
         let resp = self
             .authed(self.http().post(self.url(&format!("/jobs/{job_id}/verdict"))))
             .json(body)
             .send()
             .map_err(|e| format!("submitting a verdict failed: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!(
-                "verdict rejected with {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
+            return Err(format!("verdict rejected with {}: {}", resp.status(), resp.text().unwrap_or_default()));
         }
-        let v: serde_json::Value = resp
-            .json()
-            .map_err(|e| format!("the verdict reply was not JSON: {e}"))?;
+        let v: serde_json::Value = resp.json().map_err(|e| format!("the verdict reply was not JSON: {e}"))?;
         Ok(v["ok"].as_bool().unwrap_or(false))
     }
 
@@ -1895,7 +1813,11 @@ impl Client {
     /// nothing newer: after a loss-spike rollback, newer is the weights that
     /// spiked.
     pub fn fetch_adapter(
-        &self, job_id: &str, into: &std::path::Path, kind: &str, at_step: Option<i64>
+        &self,
+        job_id: &str,
+        into: &std::path::Path,
+        kind: &str,
+        at_step: Option<i64>,
     ) -> Result<u64, String> {
         let mut query = vec![("kind", kind.to_string())];
         if let Some(step) = at_step {
@@ -1917,14 +1839,8 @@ impl Client {
     /// The whole model's adapter, from the serving job's own route: a worker
     /// has no operator token, and holding a stage of the serving job is what
     /// entitles it. Streamed beside, checked by digest, renamed.
-    pub fn fetch_served_adapter(
-        &self, job_id: &str, adapter: &str, into: &std::path::Path,
-    ) -> Result<u64, String> {
-        let ask = Ask {
-            what: "adapter",
-            route: &format!("/jobs/{job_id}/adapters/{adapter}"),
-            query: &[],
-        };
+    pub fn fetch_served_adapter(&self, job_id: &str, adapter: &str, into: &std::path::Path) -> Result<u64, String> {
+        let ask = Ask { what: "adapter", route: &format!("/jobs/{job_id}/adapters/{adapter}"), query: &[] };
         match self.fetch_resumed(&ask, into, &|_| {})? {
             Fetched::Whole(n) => Ok(n),
             Fetched::Told(v) => Err(format!("adapter fetch answered {v} where the file was expected")),
@@ -1977,7 +1893,10 @@ impl Client {
     /// Checked and placed as a corpus is, so the trainer watching for `into`
     /// sees a whole span or none.
     pub fn fetch_span(
-        &self, name: &str, query: &[(&str, String)], into: &std::path::Path,
+        &self,
+        name: &str,
+        query: &[(&str, String)],
+        into: &std::path::Path,
     ) -> Result<Option<u64>, String> {
         let ask = Ask { what: "span", route: &format!("/corpora/{name}/span"), query };
         Ok(match self.fetch_resumed(&ask, into, &|_| {})? {
@@ -1999,10 +1918,8 @@ impl Client {
     /// asks again, which is the safe way round.
     pub fn keep_replica(&self, dir: &std::path::Path) -> Result<Option<(u64, u64)>, String> {
         let note = dir.join("replica.json");
-        let held: serde_json::Value = std::fs::read(&note)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let held: serde_json::Value =
+            std::fs::read(&note).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let db = dir.join("orchestrator.db");
         let have = match (held["term"].as_u64(), held["seq"].as_u64()) {
             (Some(term), Some(seq)) if db.exists() => format!("{term}.{seq}"),
@@ -2093,9 +2010,7 @@ impl Client {
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| serde_json::from_value(v["files"].clone()).ok())
             .unwrap_or_default();
-        let plain = |part: &str| {
-            !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\'])
-        };
+        let plain = |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\']);
         let mut now = std::collections::BTreeMap::new();
         let mut fetched = 0;
         let (mut missed, mut first) = (0, None::<String>);
@@ -2128,11 +2043,8 @@ impl Client {
             now.insert(f.path.clone(), f.sha256.clone());
         }
         // A part of a file no longer listed is never asked for again.
-        let wanted: std::collections::BTreeSet<std::path::PathBuf> = listed
-            .files
-            .iter()
-            .map(|f| dir.join(&f.path).with_extension("part"))
-            .collect();
+        let wanted: std::collections::BTreeSet<std::path::PathBuf> =
+            listed.files.iter().map(|f| dir.join(&f.path).with_extension("part")).collect();
         // What is no longer listed is a job that ended, or one grown past
         // what a standby holds.
         for job in std::fs::read_dir(dir.join("shards")).into_iter().flatten().flatten() {
@@ -2226,9 +2138,8 @@ impl Client {
         if status == reqwest::StatusCode::ACCEPTED {
             // The pool no longer has what a kept part came from.
             let _ = std::fs::remove_file(temp);
-            let v: serde_json::Value = resp
-                .json()
-                .map_err(|e| Failed::Refused(format!("{what} reply was not JSON: {e}")))?;
+            let v: serde_json::Value =
+                resp.json().map_err(|e| Failed::Refused(format!("{what} reply was not JSON: {e}")))?;
             return Ok(Fetched::Told(v));
         }
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
@@ -2243,11 +2154,7 @@ impl Client {
             )));
         }
         let headers = resp.headers().clone();
-        let want = headers
-            .get("x-dscp-sha256")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
+        let want = headers.get("x-dscp-sha256").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
         if want.is_empty() {
             // Not placed unchecked: every machine in a pool runs one version,
             // and a file nothing verified is what this exists to stop.
@@ -2256,8 +2163,7 @@ impl Client {
             )));
         }
         if let Some(dir) = into.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| Failed::Refused(format!("cannot create {dir:?}: {e}")))?;
+            std::fs::create_dir_all(dir).map_err(|e| Failed::Refused(format!("cannot create {dir:?}: {e}")))?;
         }
         let disk = |e: std::io::Error| Failed::Refused(format!("cannot write {temp:?}: {e}"));
         let mut hash = Sha256::new();
@@ -2304,13 +2210,10 @@ impl Client {
                 // again from the start, once, since nothing is kept now.
                 return self.fetch_once(ask, into, temp, placed);
             }
-            return Err(Failed::Refused(format!(
-                "the {what} arrived damaged ({total} bytes, digest does not match)"
-            )));
+            return Err(Failed::Refused(format!("the {what} arrived damaged ({total} bytes, digest does not match)")));
         }
         placed(&headers);
-        std::fs::rename(temp, into)
-            .map_err(|e| Failed::Refused(format!("cannot place {into:?}: {e}")))?;
+        std::fs::rename(temp, into).map_err(|e| Failed::Refused(format!("cannot place {into:?}: {e}")))?;
         Ok(Fetched::Whole(total))
     }
 
@@ -2319,9 +2222,7 @@ impl Client {
     /// `Ok(None)` when the pool had it. Asked first because the alternative is
     /// sending the whole file to be told it was not needed.
     pub fn share_corpus(&self, name: &str, path: &std::path::Path) -> Result<Option<u64>, String> {
-        let bytes = std::fs::metadata(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
-            .len();
+        let bytes = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?.len();
         if bytes > MAX_SHARED_CORPUS {
             return Err(format!(
                 "{bytes} bytes is over the {MAX_SHARED_CORPUS} the pool carries; \
@@ -2341,8 +2242,7 @@ impl Client {
         }
         let resp = self
             .heavy(|http, api| {
-                let file = std::fs::File::open(path)
-                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                let file = std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 Ok(http
                     .put(format!("{api}/corpora/{name}"))
                     .query(&[("node_id", self.node_id.as_str())])
@@ -2352,11 +2252,7 @@ impl Client {
             })
             .map_err(|e| format!("corpus upload failed: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!(
-                "corpus upload rejected with {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
+            return Err(format!("corpus upload rejected with {}: {}", resp.status(), resp.text().unwrap_or_default()));
         }
         Ok(Some(bytes))
     }
@@ -2382,7 +2278,10 @@ impl Client {
     /// as rising suspicion, not death, and a worker that exits on one missed
     /// request would turn a two-second Wi-Fi spike into a group drain.
     pub fn spawn_heartbeat(
-        self, guard: Arc<guard::Guard>, replica: std::path::PathBuf, mut watch: Option<crate::vote::Watch>,
+        self,
+        guard: Arc<guard::Guard>,
+        replica: std::path::PathBuf,
+        mut watch: Option<crate::vote::Watch>,
     ) -> thread::JoinHandle<()> {
         // Said once: a pool with no database to copy answers the same every
         // time, and thirty seconds apart that is a log of nothing else.
@@ -2504,13 +2403,15 @@ impl Client {
     }
 }
 
-
 /// What the trainer reads beside a sync's weights: which outer step they are,
 /// whether they re-seed the group (D33), its rate (D35), and a renewed lease
 /// (D25). Each written and renamed *before* the weights, since the trainer
 /// polls for the weights and must never see them without these.
 pub fn write_served(
-    into: &std::path::Path, served: u32, reseed: bool, rate: Option<f64>,
+    into: &std::path::Path,
+    served: u32,
+    reseed: bool,
+    rate: Option<f64>,
     span: Option<(i64, i64, u64)>,
 ) {
     let stem = into.file_stem().and_then(|s| s.to_str()).unwrap_or("sync");
@@ -2571,10 +2472,7 @@ mod bulk_tests {
     #[test]
     fn a_chosen_card_is_the_only_one_nvidia_smi_is_asked_about() {
         let args = |c: Option<&str>| {
-            smi_on(c.map(str::to_string))
-                .get_args()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
+            smi_on(c.map(str::to_string)).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
         };
         assert!(args(None).is_empty());
         assert_eq!(args(Some("1")), ["-i", "1"]);
@@ -2623,11 +2521,9 @@ mod pool_tests {
         // mentioned the other, so reqwest's 90 s default sat opposite uvicorn's
         // 5 s and every request slower than five seconds - which is every
         // assignment poll - was handed an already-closed socket.
-        let src = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../daemon/coordinator.py"),
-        )
-        .expect("daemon/coordinator.py");
+        let src =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../daemon/coordinator.py"))
+                .expect("daemon/coordinator.py");
         let keepalive: u64 = src
             .lines()
             .find_map(|l| l.trim().strip_prefix("KEEPALIVE_S = "))
@@ -2679,8 +2575,11 @@ mod corpus_tests {
                         let head = String::from_utf8_lossy(&raw[..at]).to_string();
                         let length = head
                             .lines()
-                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap()))
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
                             .unwrap_or(0);
                         raw.drain(..at + 4);
                         break (head, length);
@@ -2698,20 +2597,17 @@ mod corpus_tests {
     }
 
     fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
-        let mut out = format!(
-            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n",
-            body.len()
-        )
-        .into_bytes();
+        let mut out =
+            format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n", body.len())
+                .into_bytes();
         out.extend_from_slice(body);
         out
     }
 
     #[test]
     fn a_pool_at_another_version_is_named_with_the_command() {
-        let (c, served) = orchestrator(vec![reply(
-            "409 Conflict", "x-dscp-pool-version: 9.9.9\r\n", b"{\"detail\": \"no\"}",
-        )]);
+        let (c, served) =
+            orchestrator(vec![reply("409 Conflict", "x-dscp-pool-version: 9.9.9\r\n", b"{\"detail\": \"no\"}")]);
         let said = c.register().unwrap_err();
         assert!(said.starts_with("This pool runs 9.9.9 and this machine runs "), "{said}");
         assert!(said.contains(env!("CARGO_PKG_VERSION")), "{said}");
@@ -2741,9 +2637,7 @@ mod corpus_tests {
     fn a_corpus_the_pool_has_lands_whole_under_its_name() {
         let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         let digest = hex::encode(Sha256::digest(&body));
-        let (c, served) = orchestrator(vec![reply(
-            "200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &body,
-        )]);
+        let (c, served) = orchestrator(vec![reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &body)]);
         let (_scratch, into) = scratch("whole");
         assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Got(300_000))));
         assert_eq!(std::fs::read(&into).unwrap(), body);
@@ -2756,11 +2650,16 @@ mod corpus_tests {
     fn the_pools_state_is_kept_whole_numbered_and_asked_for_by_what_is_held() {
         let first: Vec<u8> = (0..70_000u32).map(|i| (i % 241) as u8).collect();
         let second: Vec<u8> = (0..90_000u32).map(|i| (i % 239) as u8).collect();
-        let sent = |body: &[u8], seq: u32| reply(
-            "200 OK",
-            &format!("x-dscp-sha256: {}\r\nx-dscp-term: 1\r\nx-dscp-seq: {seq}\r\n", hex::encode(Sha256::digest(body))),
-            body,
-        );
+        let sent = |body: &[u8], seq: u32| {
+            reply(
+                "200 OK",
+                &format!(
+                    "x-dscp-sha256: {}\r\nx-dscp-term: 1\r\nx-dscp-seq: {seq}\r\n",
+                    hex::encode(Sha256::digest(body))
+                ),
+                body,
+            )
+        };
         let (c, served) = orchestrator(vec![
             sent(&first, 7),
             reply("202 Accepted", "content-type: application/json\r\n", br#"{"state":"current","term":1,"seq":7}"#),
@@ -2855,8 +2754,7 @@ mod corpus_tests {
         assert!(said.starts_with("1 of 2 file(s) held, 1 not fetched"), "{said}");
         assert_eq!(std::fs::read(dir.join("shards/j1/global-weights.safetensors")).unwrap(), weights);
         assert!(!dead.exists());
-        let noted: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join("files.json")).unwrap()).unwrap();
+        let noted: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("files.json")).unwrap()).unwrap();
         assert_eq!(noted["files"].as_object().unwrap().len(), 1);
         assert_eq!(served.join().unwrap().len(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2883,19 +2781,15 @@ mod corpus_tests {
         // And a pool with no span to send is not an error: the corpus is asked for.
         assert_eq!(c.fetch_span(NAME, &query, &into), Ok(None));
         let seen = served.join().unwrap();
-        assert_eq!(
-            seen[0].0,
-            format!("GET /api/v1/corpora/{NAME}/span?node_id=lab0&width=513&start=40 HTTP/1.1")
-        );
+        assert_eq!(seen[0].0, format!("GET /api/v1/corpora/{NAME}/span?node_id=lab0&width=513&start=40 HTTP/1.1"));
     }
 
     #[test]
     fn a_corpus_that_arrives_damaged_is_no_file_at_all() {
         // The trainer is watching for this path. A short or altered corpus
         // placed there reads as a smaller dataset and trains without a word.
-        let (c, served) = orchestrator(vec![reply(
-            "200 OK", &format!("x-dscp-sha256: {}\r\n", "0".repeat(64)), b"not those bytes",
-        )]);
+        let (c, served) =
+            orchestrator(vec![reply("200 OK", &format!("x-dscp-sha256: {}\r\n", "0".repeat(64)), b"not those bytes")]);
         let (_scratch, into) = scratch("damaged");
         let err = c.fetch_corpus(NAME, &into).err().expect("accepted a damaged corpus");
         assert!(err.contains("damaged"), "{err}");
@@ -2909,15 +2803,10 @@ mod corpus_tests {
         // kept, the rest is asked for by range, and the digest is of the whole.
         let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
-        let mut cut = format!(
-            "HTTP/1.1 200 OK\r\ncontent-length: 300000\r\nconnection: close\r\n{digest}\r\n"
-        )
-        .into_bytes();
+        let mut cut =
+            format!("HTTP/1.1 200 OK\r\ncontent-length: 300000\r\nconnection: close\r\n{digest}\r\n").into_bytes();
         cut.extend_from_slice(&body[..200_000]);
-        let (c, served) = orchestrator(vec![
-            cut,
-            reply("206 Partial Content", &digest, &body[200_000..]),
-        ]);
+        let (c, served) = orchestrator(vec![cut, reply("206 Partial Content", &digest, &body[200_000..])]);
         let (_scratch, into) = scratch("cut");
         assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Got(300_000))));
         assert_eq!(std::fs::read(&into).unwrap(), body);
@@ -2932,11 +2821,9 @@ mod corpus_tests {
         let body: Vec<u8> = (0..120_000u32).map(|i| (i % 233) as u8).collect();
         let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
         let mut cut =
-            format!("HTTP/1.1 200 OK\r\ncontent-length: 120000\r\nconnection: close\r\n{digest}\r\n")
-                .into_bytes();
+            format!("HTTP/1.1 200 OK\r\ncontent-length: 120000\r\nconnection: close\r\n{digest}\r\n").into_bytes();
         cut.extend_from_slice(&body[..70_000]);
-        let (c, served) =
-            orchestrator(vec![cut, reply("206 Partial Content", &digest, &body[70_000..])]);
+        let (c, served) = orchestrator(vec![cut, reply("206 Partial Content", &digest, &body[70_000..])]);
         let (_scratch, into) = scratch("dataset");
         let into = into.with_file_name("ab12.jsonl");
         let _ = std::fs::remove_file(&into);
@@ -2975,9 +2862,8 @@ mod corpus_tests {
         // And a part with no corpus behind it any more is not kept for later.
         std::fs::remove_file(&into).unwrap();
         std::fs::write(into.with_extension("part"), b"left by another corpus").unwrap();
-        let (c, served) = orchestrator(vec![reply(
-            "202 Accepted", "content-type: application/json\r\n", br#"{"state": "build"}"#,
-        )]);
+        let (c, served) =
+            orchestrator(vec![reply("202 Accepted", "content-type: application/json\r\n", br#"{"state": "build"}"#)]);
         assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Build)));
         assert!(!into.with_extension("part").exists());
         served.join().unwrap();
@@ -2986,10 +2872,8 @@ mod corpus_tests {
     #[test]
     fn the_pool_says_who_builds() {
         let (c, served) = orchestrator(vec![
-            reply("202 Accepted", "content-type: application/json\r\n",
-                  br#"{"state": "wait", "builder": "lab1"}"#),
-            reply("202 Accepted", "content-type: application/json\r\n",
-                  br#"{"state": "build", "builder": "lab0"}"#),
+            reply("202 Accepted", "content-type: application/json\r\n", br#"{"state": "wait", "builder": "lab1"}"#),
+            reply("202 Accepted", "content-type: application/json\r\n", br#"{"state": "build", "builder": "lab0"}"#),
         ]);
         let (_scratch, into) = scratch("who");
         assert!(matches!(c.fetch_corpus(NAME, &into), Ok(Shared::Wait)));
@@ -3026,9 +2910,8 @@ mod corpus_tests {
         assert_eq!(seen[1].0, format!("PUT /api/v1/corpora/{NAME}?node_id=lab0 HTTP/1.1"));
         assert_eq!(seen[1].1, body);
 
-        let (c, served) = orchestrator(vec![reply(
-            "200 OK", "content-type: application/json\r\n", br#"{"state": "ready"}"#,
-        )]);
+        let (c, served) =
+            orchestrator(vec![reply("200 OK", "content-type: application/json\r\n", br#"{"state": "ready"}"#)]);
         assert_eq!(c.share_corpus(NAME, &into), Ok(None));
         assert_eq!(served.join().unwrap().len(), 1);
     }
@@ -3043,8 +2926,7 @@ mod corpus_tests {
             hex::encode(Sha256::digest(&body)),
         );
         let mut cut =
-            format!("HTTP/1.1 200 OK\r\ncontent-length: 120000\r\nconnection: close\r\n{headers}\r\n")
-                .into_bytes();
+            format!("HTTP/1.1 200 OK\r\ncontent-length: 120000\r\nconnection: close\r\n{headers}\r\n").into_bytes();
         cut.extend_from_slice(&body[..70_000]);
         let (c, served) = orchestrator(vec![
             reply("202 Accepted", "content-type: application/json\r\n", br#"{"ready": false}"#),
@@ -3058,10 +2940,8 @@ mod corpus_tests {
         assert_eq!(c.fetch_sync("j", 3, &into), Ok(Some(120_000)));
         assert_eq!(std::fs::read(&into).unwrap(), body);
         assert!(!into.with_extension("part").exists());
-        let note: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(into.with_file_name("sync-3.served.json")).unwrap(),
-        )
-        .unwrap();
+        let note: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(into.with_file_name("sync-3.served.json")).unwrap()).unwrap();
         assert_eq!((note["outer_step"].as_u64(), note["rate"].as_f64()), (Some(7), Some(2.5)));
         let seen = served.join().unwrap();
         assert_eq!(seen[1].0, "GET /api/v1/jobs/j/sync/3?node_id=lab0 HTTP/1.1");
@@ -3073,7 +2953,9 @@ mod corpus_tests {
         let (_scratch, into) = scratch("syncbad");
         let into = into.with_file_name("sync-0.safetensors");
         let (c, served) = orchestrator(vec![reply(
-            "200 OK", &format!("x-dscp-sha256: {}\r\n", "0".repeat(64)), b"not those weights",
+            "200 OK",
+            &format!("x-dscp-sha256: {}\r\n", "0".repeat(64)),
+            b"not those weights",
         )]);
         assert!(c.fetch_sync("j", 0, &into).unwrap_err().contains("damaged"));
         served.join().unwrap();
@@ -3096,17 +2978,12 @@ mod corpus_tests {
         let into = into.with_file_name("j-resume.safetensors");
         std::fs::create_dir_all(into.parent().unwrap()).unwrap();
         std::fs::write(into.with_extension("part"), b"ten bytes!").unwrap();
-        let (c, served) = orchestrator(vec![
-            reply("206 Partial Content", &digest, &body[10..]),
-            reply("200 OK", &digest, &body),
-        ]);
+        let (c, served) =
+            orchestrator(vec![reply("206 Partial Content", &digest, &body[10..]), reply("200 OK", &digest, &body)]);
         assert_eq!(c.fetch_adapter("j", &into, "optimizer", Some(40)), Ok(50_000));
         assert_eq!(std::fs::read(&into).unwrap(), body);
         let seen = served.join().unwrap();
-        assert_eq!(
-            seen[0].0,
-            "GET /api/v1/jobs/j/resume?node_id=lab0&kind=optimizer&step=40 HTTP/1.1"
-        );
+        assert_eq!(seen[0].0, "GET /api/v1/jobs/j/resume?node_id=lab0&kind=optimizer&step=40 HTTP/1.1");
         assert!(seen[0].2.to_ascii_lowercase().contains("range: bytes=10-"));
         assert!(!seen[1].2.to_ascii_lowercase().contains("range:"));
 
@@ -3127,8 +3004,7 @@ mod corpus_tests {
         let digest = format!("x-dscp-sha256: {}", hex::encode(Sha256::digest(&body)));
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let c = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "lab0", 1, 47600)
-            .unwrap();
+        let c = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "lab0", 1, 47600).unwrap();
         let served = thread::spawn(move || {
             // The first connection goes away a megabyte into the body.
             let (mut sock, _) = listener.accept().unwrap();
@@ -3138,10 +3014,13 @@ mod corpus_tests {
                 got += sock.read(&mut buf).unwrap();
             }
             drop(sock);
-            serve(&listener, vec![
-                reply("200 OK", "content-type: application/json\r\n", br#"{"held": 1000000}"#),
-                reply("200 OK", "content-type: application/json\r\n", br#"{"closed": true}"#),
-            ])
+            serve(
+                &listener,
+                vec![
+                    reply("200 OK", "content-type: application/json\r\n", br#"{"held": 1000000}"#),
+                    reply("200 OK", "content-type: application/json\r\n", br#"{"closed": true}"#),
+                ],
+            )
         });
         assert_eq!(c.upload_sync("j", 3, &path), Ok(true));
         let seen = served.join().unwrap();
@@ -3161,9 +3040,8 @@ mod corpus_tests {
         let path = path.with_file_name("adapter.safetensors");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"lora weights").unwrap();
-        let (c, served) = orchestrator(vec![reply(
-            "422 Unprocessable Entity", "", b"the body's SHA-256 is not the one declared",
-        )]);
+        let (c, served) =
+            orchestrator(vec![reply("422 Unprocessable Entity", "", b"the body's SHA-256 is not the one declared")]);
         let shard = Shard { rank: 8, alpha: 16, targets: "q_proj".into(), step: 20, kind: "adapter" };
         let err = c.upload_adapter("j", &path, &shard).unwrap_err();
         assert!(err.starts_with("adapter upload rejected with 422"), "{err}");
@@ -3209,7 +3087,13 @@ mod corpus_tests {
     fn a_card_is_its_index_whether_it_was_named_by_index_or_by_uuid() {
         assert_eq!(index_of(None, |_| panic!("asked with no card")), 0);
         assert_eq!(index_of(Some("3"), |_| panic!("asked for an index")), 3);
-        assert_eq!(index_of(Some("GPU-1a2b"), |c| { assert_eq!(c, "GPU-1a2b"); Some("2\n".into()) }), 2);
+        assert_eq!(
+            index_of(Some("GPU-1a2b"), |c| {
+                assert_eq!(c, "GPU-1a2b");
+                Some("2\n".into())
+            }),
+            2
+        );
         // A card nvidia-smi does not know is the first, and `card_missing`
         // is what tells the person at start.
         assert_eq!(index_of(Some("GPU-nope"), |_| None), 0);

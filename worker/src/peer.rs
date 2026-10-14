@@ -148,19 +148,20 @@ pub fn manifest(path: &Path) -> Result<BTreeMap<String, u64>, String> {
 
 /// The tensors named in `names`, and their scales, from `src` into `out`.
 pub fn part(src: &Path, names: &[String], out: &Path) -> Result<(), String> {
-    let want: std::collections::HashSet<String> = names
-        .iter()
-        .flat_map(|n| [n.clone(), format!("{n}~scale")])
-        .collect();
+    let want: std::collections::HashSet<String> =
+        names.iter().flat_map(|n| [n.clone(), format!("{n}~scale")]).collect();
     let mut entries: Vec<Entry> = header(src)?.into_iter().filter(|e| want.contains(&e.name)).collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     let mut head = serde_json::Map::new();
     let mut offset = 0u64;
     for e in &entries {
         let n = e.end - e.begin;
-        head.insert(e.name.clone(), serde_json::json!({
-            "dtype": e.dtype, "shape": e.shape, "data_offsets": [offset, offset + n],
-        }));
+        head.insert(
+            e.name.clone(),
+            serde_json::json!({
+                "dtype": e.dtype, "shape": e.shape, "data_offsets": [offset, offset + n],
+            }),
+        );
         offset += n;
     }
     head.insert("__metadata__".into(), serde_json::json!({"format": "pt"}));
@@ -217,13 +218,29 @@ struct Hello {
 }
 
 impl Hello {
-    fn signed(token: &str, job: &str, step: u32, from: &str, kind: &str, len: u64, sha256: String) -> Result<Self, String> {
+    fn signed(
+        token: &str,
+        job: &str,
+        step: u32,
+        from: &str,
+        kind: &str,
+        len: u64,
+        sha256: String,
+    ) -> Result<Self, String> {
         let mut salt = [0u8; 16];
         getrandom::getrandom(&mut salt).map_err(|e| format!("no entropy: {e}"))?;
         let (mine, eph) = ephemeral()?;
         let mut h = Self {
-            proof: String::new(), job: job.into(), step, from: from.into(), kind: kind.into(), len, sha256,
-            salt: hex::encode(salt), eph: hex::encode(eph), mine: Some(mine),
+            proof: String::new(),
+            job: job.into(),
+            step,
+            from: from.into(),
+            kind: kind.into(),
+            len,
+            sha256,
+            salt: hex::encode(salt),
+            eph: hex::encode(eph),
+            mine: Some(mine),
         };
         h.proof = h.proof_with(token);
         Ok(h)
@@ -312,14 +329,16 @@ impl Sealer {
     /// `piece` in, `piece` and its tag out.
     fn seal(&mut self, piece: &mut Vec<u8>) -> Result<(), String> {
         let nonce = self.nonce();
-        self.key.seal_in_place_append_tag(nonce, aead::Aad::empty(), piece)
+        self.key
+            .seal_in_place_append_tag(nonce, aead::Aad::empty(), piece)
             .map_err(|_| "could not seal a piece".to_string())
     }
 
     /// A piece and its tag in; how many of its bytes are the piece.
     fn open(&mut self, piece: &mut [u8]) -> Result<usize, String> {
         let nonce = self.nonce();
-        self.key.open_in_place(nonce, aead::Aad::empty(), piece)
+        self.key
+            .open_in_place(nonce, aead::Aad::empty(), piece)
             .map(|plain| plain.len())
             .map_err(|_| "a piece does not open: it was changed in transit, or is not the sender's".to_string())
     }
@@ -364,7 +383,14 @@ fn dial(to: &Member, deadline: Instant, hub: &impl Hub) -> Result<TcpStream, Str
     }
 }
 
-fn send(to: &Member, token: &str, mut hello: Hello, file: &Path, deadline: Instant, hub: &impl Hub) -> Result<(), String> {
+fn send(
+    to: &Member,
+    token: &str,
+    mut hello: Hello,
+    file: &Path,
+    deadline: Instant,
+    hub: &impl Hub,
+) -> Result<(), String> {
     let mut s = dial(to, deadline, hub)?;
     let io = |e: std::io::Error| format!("sending to {}: {e}", to.node);
     s.set_write_timeout(Some(IO_TIMEOUT)).map_err(io)?;
@@ -411,7 +437,13 @@ fn send(to: &Member, token: &str, mut hello: Hello, file: &Path, deadline: Insta
 }
 
 /// Read one file off an accepted connection, check it, and keep it.
-fn receive(mut s: TcpStream, plan: &Plan, job: &str, step: u32, dir: &Path) -> Result<(String, String, PathBuf), String> {
+fn receive(
+    mut s: TcpStream,
+    plan: &Plan,
+    job: &str,
+    step: u32,
+    dir: &Path,
+) -> Result<(String, String, PathBuf), String> {
     let io = |e: std::io::Error| e.to_string();
     s.set_nonblocking(false).map_err(io)?;
     s.set_read_timeout(Some(IO_TIMEOUT)).map_err(io)?;
@@ -428,7 +460,10 @@ fn receive(mut s: TcpStream, plan: &Plan, job: &str, step: u32, dir: &Path) -> R
     s.read_exact(&mut raw).map_err(io)?;
     let h: Hello = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
     let known = plan.members.iter().enumerate().any(|(i, m)| i != plan.me && m.node == h.from);
-    if h.proof != h.proof_with(&plan.token) || h.job != job || h.step != step || !known
+    if h.proof != h.proof_with(&plan.token)
+        || h.job != job
+        || h.step != step
+        || !known
         || !(h.kind == "part" || h.kind == "share")
     {
         let _ = s.write_all(b"x");
@@ -562,7 +597,8 @@ pub struct Python<'a> {
 fn python(py: &Python, args: &[&std::ffi::OsStr]) -> Result<(), String> {
     let (exe, repo) = (py.exe, py.repo);
     let out = Command::new(exe)
-        .arg("-m").arg("daemon.models.peer_share")
+        .arg("-m")
+        .arg("daemon.models.peer_share")
         .args(args)
         .env("PYTHONPATH", repo)
         .current_dir(repo)
@@ -576,11 +612,20 @@ fn python(py: &Python, args: &[&std::ffi::OsStr]) -> Result<(), String> {
 
 /// Send `file` to every member but this one, at once.
 fn to_everyone(
-    plan: &Plan, job: &str, step: u32, kind: &str, files: &[PathBuf], deadline: Instant, hub: &impl Hub,
+    plan: &Plan,
+    job: &str,
+    step: u32,
+    kind: &str,
+    files: &[PathBuf],
+    deadline: Instant,
+    hub: &impl Hub,
 ) -> Result<(), String> {
     let me = plan.members[plan.me].node.clone();
     thread::scope(|s| {
-        let handles: Vec<_> = plan.members.iter().enumerate()
+        let handles: Vec<_> = plan
+            .members
+            .iter()
+            .enumerate()
             .filter(|(j, _)| *j != plan.me)
             .map(|(j, m)| {
                 let file = &files[j];
@@ -618,8 +663,8 @@ pub fn exchange(
     // Where the seconds go, for the log line: the one number a slow step needs.
     let mut marks: Vec<(&str, Instant)> = vec![("start", Instant::now())];
     let me = plan.members[plan.me].node.as_str();
-    let others: Vec<&str> = plan.members.iter().enumerate()
-        .filter(|(j, _)| *j != plan.me).map(|(_, m)| m.node.as_str()).collect();
+    let others: Vec<&str> =
+        plan.members.iter().enumerate().filter(|(j, _)| *j != plan.me).map(|(_, m)| m.node.as_str()).collect();
 
     // Reduce-scatter: every owner its tensors from this member's weights.
     let parts: Vec<PathBuf> = (0..n).map(|j| work.join(format!("for-{j}.safetensors"))).collect();
@@ -663,9 +708,8 @@ pub fn exchange(
     }
     python(py, &args.iter().map(|a| a.as_os_str()).collect::<Vec<_>>())?;
     marks.push(("stitched", Instant::now()));
-    let phases: Vec<String> = marks.windows(2)
-        .map(|w| format!("{} {:.1}s", w[1].0, (w[1].1 - w[0].1).as_secs_f64()))
-        .collect();
+    let phases: Vec<String> =
+        marks.windows(2).map(|w| format!("{} {:.1}s", w[1].0, (w[1].1 - w[0].1).as_secs_f64())).collect();
     println!("  peer sync {step}: {}", phases.join(", "));
     Ok(stage)
 }
@@ -686,9 +730,12 @@ mod tests {
         let mut head = serde_json::Map::new();
         let mut off = 0u64;
         for (name, dtype, data) in tensors {
-            head.insert(name.to_string(), serde_json::json!({
-                "dtype": dtype, "shape": [data.len()], "data_offsets": [off, off + data.len() as u64],
-            }));
+            head.insert(
+                name.to_string(),
+                serde_json::json!({
+                    "dtype": dtype, "shape": [data.len()], "data_offsets": [off, off + data.len() as u64],
+                }),
+            );
             off += data.len() as u64;
         }
         let mut raw = serde_json::to_vec(&head).unwrap();
@@ -719,17 +766,26 @@ mod tests {
     fn a_part_is_exactly_the_named_tensors_and_their_scales() {
         let d = tmp("part");
         let (src, out) = (d.join("w.safetensors"), d.join("p.safetensors"));
-        write(&src, &[
-            ("a", "I8", vec![7; 64]), ("a~scale", "BF16", vec![9; 4]),
-            ("b", "BF16", (0..10).collect()), ("c", "BF16", vec![3; 6]),
-        ]);
+        write(
+            &src,
+            &[
+                ("a", "I8", vec![7; 64]),
+                ("a~scale", "BF16", vec![9; 4]),
+                ("b", "BF16", (0..10).collect()),
+                ("c", "BF16", vec![3; 6]),
+            ],
+        );
         part(&src, &["a".into(), "c".into()], &out).unwrap();
         let got = header(&out).unwrap();
         let names: Vec<_> = got.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["a", "a~scale", "c"]);
         let bytes = std::fs::read(&out).unwrap();
         for e in &got {
-            let want: &[u8] = match e.name.as_str() { "a" => &[7; 64], "a~scale" => &[9; 4], _ => &[3; 6] };
+            let want: &[u8] = match e.name.as_str() {
+                "a" => &[7; 64],
+                "a~scale" => &[9; 4],
+                _ => &[3; 6],
+            };
             assert_eq!(&bytes[e.begin as usize..e.end as usize], want, "{}", e.name);
         }
         std::fs::remove_dir_all(&d).unwrap();
@@ -737,13 +793,21 @@ mod tests {
 
     fn plan_for(me: usize, port: u16, nodes: &[&str]) -> Plan {
         Plan {
-            me, port, token: "t0k3n".into(),
-            members: nodes.iter().map(|n| Member {
-                node: n.to_string(),
-                candidates: vec![netif::Candidate {
-                    addr: "127.0.0.1".into(), port, kind: "wired".into(), link_local: false,
-                }],
-            }).collect(),
+            me,
+            port,
+            token: "t0k3n".into(),
+            members: nodes
+                .iter()
+                .map(|n| Member {
+                    node: n.to_string(),
+                    candidates: vec![netif::Candidate {
+                        addr: "127.0.0.1".into(),
+                        port,
+                        kind: "wired".into(),
+                        link_local: false,
+                    }],
+                })
+                .collect(),
             owners: vec![vec![]; nodes.len()],
         }
     }
@@ -801,21 +865,27 @@ mod tests {
         std::fs::write(&file, (0..=255u8).cycle().take(3 << 20).collect::<Vec<_>>()).unwrap();
         let to = plan.members[0].clone();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let hello = |token: &str| Hello::signed(token, "job", 3, "b", "part", 3 << 20, sha256_of(&file).unwrap()).unwrap();
+        let hello =
+            |token: &str| Hello::signed(token, "job", 3, "b", "part", 3 << 20, sha256_of(&file).unwrap()).unwrap();
         assert!(send(&to, "wrong", hello("wrong"), &file, deadline, &Quiet).is_err());
         // The token is not what is sent, and what is sent is for this file
         // only: the same proof under another step, or another hash, is refused.
         assert!(!serde_json::to_string(&hello("t0k3n")).unwrap().contains("t0k3n"));
         let moved = Hello { step: 4, ..hello("t0k3n") };
         assert_ne!(moved.proof, moved.proof_with("t0k3n"));
-        assert!(send(&to, "t0k3n", Hello { sha256: "00".repeat(32), ..hello("t0k3n") }, &file, deadline, &Quiet).is_err());
+        assert!(
+            send(&to, "t0k3n", Hello { sha256: "00".repeat(32), ..hello("t0k3n") }, &file, deadline, &Quiet).is_err()
+        );
         // A greeting that proves itself, from somebody who does not hold the
         // token: the answer it gets is not one it can check, and nothing is kept.
         assert!(send(&to, "wrong", hello("t0k3n"), &file, deadline, &Quiet).is_err());
         // The receiver hears the sender go on its own thread, a moment later.
         let kept = || {
             d.join("part-b.safetensors").exists()
-                || std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+                || std::fs::read_dir(&d)
+                    .unwrap()
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().ends_with(".partial"))
         };
         let until = Instant::now() + Duration::from_secs(3);
         while kept() && Instant::now() < until {

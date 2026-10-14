@@ -34,6 +34,7 @@ mod probe;
 
 mod client;
 mod coordinator;
+mod election;
 mod embedded;
 mod guard;
 mod hashid;
@@ -46,7 +47,6 @@ mod release;
 mod service;
 mod status;
 mod storage;
-mod election;
 mod succession;
 mod takeover;
 mod vote;
@@ -124,9 +124,7 @@ fn ipc_port() -> u16 {
 const PROBE_EVERY: Duration = Duration::from_secs(60);
 
 fn home() -> PathBuf {
-    std::env::var_os("DSCP_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(default_home)
+    std::env::var_os("DSCP_HOME").map(PathBuf::from).unwrap_or_else(default_home)
 }
 
 /// The embedded interpreter, whichever version provisioning settled on.
@@ -157,11 +155,7 @@ fn python_path_in(runtime: &Path) -> PathBuf {
                 // unfinished runtime to the working one - which is the exact
                 // failure atomic staging exists to prevent, reintroduced by the
                 // lookup rather than by the install.
-                .filter(|p| {
-                    !p.file_name()
-                        .map(|n| n.to_string_lossy().starts_with('.'))
-                        .unwrap_or(true)
-                })
+                .filter(|p| !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true))
                 .collect()
         })
         .unwrap_or_default();
@@ -182,10 +176,7 @@ fn python_path_in(runtime: &Path) -> PathBuf {
 
 /// The NVIDIA driver version, as reported by the kernel module.
 fn driver_version() -> Option<f64> {
-    let out = client::smi()
-        .args(["--query-gpu=driver_version", "--format=csv,noheader"])
-        .output()
-        .ok()?;
+    let out = client::smi().args(["--query-gpu=driver_version", "--format=csv,noheader"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -207,10 +198,7 @@ fn driver_version() -> Option<f64> {
 /// kernels keep the numerical tolerance in D14 tight.
 /// The card's compute capability as a number: 8.6 for Ampere, 12.0 for Blackwell.
 fn compute_capability() -> Option<f64> {
-    let out = client::smi()
-        .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
-        .output()
-        .ok()?;
+    let out = client::smi().args(["--query-gpu=compute_cap", "--format=csv,noheader"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -242,8 +230,7 @@ fn torch_index() -> (String, String) {
         // when the operator implementations match.
         (Some(cc), Some(v)) if cc >= 10.0 => (
             "https://download.pytorch.org/whl/cu129".into(),
-            format!("sm_{} needs cu129 for this torch version (driver {v})",
-                    (cc * 10.0).round() as u32),
+            format!("sm_{} needs cu129 for this torch version (driver {v})", (cc * 10.0).round() as u32),
         ),
         // Everything from Turing through Hopper.
         (Some(cc), Some(v)) if v >= 525.60 => (
@@ -261,10 +248,7 @@ fn torch_index() -> (String, String) {
             "https://download.pytorch.org/whl/cu126".into(),
             format!("driver {v} supports CUDA 12.x; compute capability unreadable"),
         ),
-        _ => (
-            "https://download.pytorch.org/whl/cpu".into(),
-            "no NVIDIA driver detected".into(),
-        ),
+        _ => ("https://download.pytorch.org/whl/cpu".into(), "no NVIDIA driver detected".into()),
     }
 }
 
@@ -337,9 +321,7 @@ fn show_identity() -> Result<(), String> {
 /// Which of this card's block of ports (the probe's through the last a stage
 /// may listen on) something already holds.
 fn ports_in_use() -> Vec<u16> {
-    (probe_port()..probe_port() + 22)
-        .filter(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_err())
-        .collect()
+    (probe_port()..probe_port() + 22).filter(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_err()).collect()
 }
 
 fn doctor() -> Diagnosis {
@@ -405,10 +387,7 @@ fn doctor() -> Diagnosis {
     let py = python_path();
     if py.exists() {
         match Command::new(&py).arg("--version").output() {
-            Ok(o) => println!(
-                "  python runtime   : {}",
-                String::from_utf8_lossy(&o.stdout).trim()
-            ),
+            Ok(o) => println!("  python runtime   : {}", String::from_utf8_lossy(&o.stdout).trim()),
             Err(e) => {
                 println!("  python runtime   : present but not executable ({e})");
                 ok = false;
@@ -530,10 +509,7 @@ fn doctor() -> Diagnosis {
 
     // 4. GPU. Absence is not fatal: CPU is a valid, if slow, contribution, and
     //    per D4 the kernel driver cannot be auto-installed by anyone.
-    match client::smi()
-        .args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"])
-        .output()
-    {
+    match client::smi().args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"]).output() {
         Ok(o) if o.status.success() => {
             let s = String::from_utf8_lossy(&o.stdout);
             println!("  gpu              : {}", s.trim());
@@ -548,9 +524,7 @@ fn doctor() -> Diagnosis {
                 println!("  gpu              : BLOCKED: {why}");
                 ok = false;
             }
-            None => println!(
-                "  gpu              : none detected (CPU-only contribution is still valid)"
-            ),
+            None => println!("  gpu              : none detected (CPU-only contribution is still valid)"),
         },
     }
 
@@ -698,12 +672,8 @@ fn report_guards(tier: u8) {
         Some(false) => println!("  battery guard    : on, mains connected"),
     }
     if !cfg.fullscreen {
-        println!(
-            "  fullscreen guard : off for tier 1 - departmental infrastructure does not step"
-        );
-        println!(
-            "\x20                    aside for a video. DSCP_GUARD_FULLSCREEN=1 enables it"
-        );
+        println!("  fullscreen guard : off for tier 1 - departmental infrastructure does not step");
+        println!("\x20                    aside for a video. DSCP_GUARD_FULLSCREEN=1 enables it");
     } else {
         match guard::fullscreen() {
             Some(true) => println!("  fullscreen guard : on, and something is fullscreen now"),
@@ -713,12 +683,8 @@ fn report_guards(tier: u8) {
             // D18's primary signal, and the alternative to saying so is a
             // student wondering why their game stutters.
             None => {
-                println!(
-                    "  fullscreen guard : UNAVAILABLE - this session will not say what is focused"
-                );
-                println!(
-                    "\x20                    so only battery, thermal and GPU load can yield here"
-                );
+                println!("  fullscreen guard : UNAVAILABLE - this session will not say what is focused");
+                println!("\x20                    so only battery, thermal and GPU load can yield here");
             }
         }
     }
@@ -751,8 +717,7 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
         ));
     }
     let root = model_dir.parent().unwrap_or(&models_dir()).to_path_buf();
-    let name = model_dir.file_name().map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| model_name.to_string());
+    let name = model_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| model_name.to_string());
 
     let mut cmd = Command::new(&py);
     // The campus mirror (#34), when the orchestrator is running one. Pointing
@@ -772,9 +737,12 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     if !token.is_empty() {
         cmd.env("DSCP_MIRROR_TOKEN", token);
     }
-    cmd.arg("-m").arg("daemon.models.fetch")
-        .arg(&repo).arg(&root)
-        .arg("--name").arg(&name)
+    cmd.arg("-m")
+        .arg("daemon.models.fetch")
+        .arg(&repo)
+        .arg(&root)
+        .arg("--name")
+        .arg(&name)
         .env("PYTHONPATH", repo_root())
         .current_dir(repo_root());
     if let Ok(cap) = std::env::var("DSCP_MAX_CACHE_GB") {
@@ -791,9 +759,7 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
 
 /// Where cached base models live. One directory, so D15's cap means something.
 fn models_dir() -> PathBuf {
-    std::env::var("DSCP_MODEL_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home().join("models"))
+    std::env::var("DSCP_MODEL_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join("models"))
 }
 
 /// Free and total gigabytes on the filesystem holding `path`.
@@ -860,17 +826,17 @@ fn reach_round(seen: &[(String, Vec<(u16, bool)>)], command: &str) -> Option<pro
     if closed.is_empty() {
         return None;
     }
-    let names = |of: &[&(String, Vec<(u16, bool)>)]| {
-        of.iter().map(|(at, _)| at.as_str()).collect::<Vec<_>>().join(" and ")
-    };
+    let names =
+        |of: &[&(String, Vec<(u16, bool)>)]| of.iter().map(|(at, _)| at.as_str()).collect::<Vec<_>>().join(" and ");
     let mut ports: Vec<u16> =
         closed.iter().flat_map(|(_, p)| p.iter().filter(|(_, ok)| !ok).map(|(p, _)| *p)).collect();
     ports.sort_unstable();
     ports.dedup();
     let ports = ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" and ");
-    Some(problems::say("port-closed-on", &[
-        ("open", &names(&open)), ("closed", &names(&closed)), ("ports", &ports), ("command", command),
-    ]))
+    Some(problems::say(
+        "port-closed-on",
+        &[("open", &names(&open)), ("closed", &names(&closed)), ("ports", &ports), ("command", command)],
+    ))
 }
 
 /// The addresses to ask from: each one this machine advertises that could
@@ -885,7 +851,11 @@ fn reach_from(base: &str) -> Vec<(Option<IpAddr>, String)> {
                 .then(|| (Some(ip), format!("{} ({})", e.addr, e.iface)))
         })
         .collect();
-    if from.is_empty() { vec![(None, String::new())] } else { from }
+    if from.is_empty() {
+        vec![(None, String::new())]
+    } else {
+        from
+    }
 }
 
 /// Ask the pool to dial this machine back, now and every `REACH_EVERY`.
@@ -948,8 +918,11 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
                     None => println!(
                         "  dialled back      : the pool reached port {} at {}",
                         ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" and "),
-                        seen.iter().map(|(at, _)| at.as_str()).filter(|a| !a.is_empty())
-                            .collect::<Vec<_>>().join(" and "),
+                        seen.iter()
+                            .map(|(at, _)| at.as_str())
+                            .filter(|a| !a.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" and "),
                     ),
                 }
             }
@@ -961,9 +934,7 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
 fn watch_storage() {
     thread::spawn(|| loop {
         let home = home();
-        let report = storage::report(
-            &home, disk_free_gb(&home).map(|(free, _)| (free * 1e9) as u64),
-        );
+        let report = storage::report(&home, disk_free_gb(&home).map(|(free, _)| (free * 1e9) as u64));
         client::set_storage(report.for_the_pool());
         // Said before it is the reason a download fails halfway.
         match report.free_bytes {
@@ -998,9 +969,7 @@ fn disk_free_gb(path: &std::path::Path) -> Option<(f64, f64)> {
 /// format live: duplicating either here would be a second implementation to
 /// keep in step, and the first sign of drift would be a worker calling good
 /// weights damaged.
-fn verify_models(
-    models: &std::path::Path,
-) -> Result<Vec<(String, bool, Vec<String>)>, String> {
+fn verify_models(models: &std::path::Path) -> Result<Vec<(String, bool, Vec<String>)>, String> {
     if !models.exists() {
         return Ok(Vec::new());
     }
@@ -1030,8 +999,7 @@ fn verify_models(
         let got = Command::new(&py).args(["-c", &script]).output();
         let (checked, problems) = match got {
             Ok(o) if o.status.success() => {
-                let v: serde_json::Value =
-                    serde_json::from_slice(&o.stdout).unwrap_or_default();
+                let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
                 (
                     v.get("checked").and_then(|c| c.as_bool()).unwrap_or(false),
                     v.get("problems")
@@ -1114,9 +1082,8 @@ const PIP_ATTEMPTS: u32 = 4;
 /// The version is part of "provisioned". Importing successfully only says a
 /// torch is here, not that it is the one the pool agreed on.
 fn runtime_ready(py: &Path, want_gpu: bool) -> bool {
-    let want_torch = format!(
-        "import torch;assert torch.__version__.split('+')[0]=='{TORCH_VERSION}',torch.__version__"
-    );
+    let want_torch =
+        format!("import torch;assert torch.__version__.split('+')[0]=='{TORCH_VERSION}',torch.__version__");
     let probe = if want_gpu {
         format!("{want_torch};import transformers,bitsandbytes;assert torch.cuda.is_available()")
     } else {
@@ -1124,11 +1091,7 @@ fn runtime_ready(py: &Path, want_gpu: bool) -> bool {
         // not going to be asked for a quantised stage.
         format!("{want_torch};import transformers")
     };
-    Command::new(py)
-        .args(["-c", probe.as_str()])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    Command::new(py).args(["-c", probe.as_str()]).status().map(|s| s.success()).unwrap_or(false)
 }
 
 /// Whether this runtime can seal a link to another stage.
@@ -1173,9 +1136,7 @@ fn add_datasets(py: &Path) {
     }
     let tmp = home().join("tmp");
     let spec = format!("datasets=={DATASETS_VERSION}");
-    let added = std::fs::create_dir_all(&tmp)
-        .map_err(|e| e.to_string())
-        .and_then(|()| pip_install(py, &[&spec], &tmp));
+    let added = std::fs::create_dir_all(&tmp).map_err(|e| e.to_string()).and_then(|()| pip_install(py, &[&spec], &tmp));
     match added {
         Ok(()) if has(py) => println!("  added what an `hf:` dataset is streamed with"),
         Ok(()) => eprintln!("  datasets installed and cannot be imported: an `hf:` dataset will not stream here"),
@@ -1276,10 +1237,10 @@ fn fetch_python(cache: &Path, tarball: &Path, pool: Option<&str>) -> Result<(), 
     let mut why = Vec::new();
     for (url, said) in from_pool.iter().map(|u| (u.as_str(), "the pool")).chain([(CPYTHON_URL, "GitHub")]) {
         println!("  fetching Python 3.12 from {said} (67 MB, once per machine)");
-        let client = if said == "the pool" { client::to_pool().and_then(release::for_downloads) } else { release::http() };
-        let fetched = client
-            .and_then(|c| release::download_to(&c, url, &part))
-            .and_then(|_| release::digest_file(&part));
+        let client =
+            if said == "the pool" { client::to_pool().and_then(release::for_downloads) } else { release::http() };
+        let fetched =
+            client.and_then(|c| release::download_to(&c, url, &part)).and_then(|_| release::digest_file(&part));
         match fetched {
             Ok(got) if got == CPYTHON_SHA256 => {
                 return std::fs::rename(&part, tarball).map_err(|e| format!("cannot keep {}: {e}", tarball.display()));
@@ -1333,14 +1294,8 @@ fn python_at(staged: &Path, pool: Option<&str>) -> Result<String, String> {
 }
 
 fn base_interpreter() -> Option<PathBuf> {
-    for cand in [
-        "python3.12", "python3.13", "python3.11", "python3.10", "python3.14", "python3",
-    ] {
-        let ok = Command::new(cand)
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+    for cand in ["python3.12", "python3.13", "python3.11", "python3.10", "python3.14", "python3"] {
+        let ok = Command::new(cand).arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
         if ok {
             return Some(PathBuf::from(cand));
         }
@@ -1443,8 +1398,7 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
 
     println!("  torch {TORCH_VERSION} from {index}");
     let spec = format!("torch=={TORCH_VERSION}");
-    pip_install(&py, &[&spec, "--index-url", index], &tmp)
-        .map_err(|e| format!("installing torch failed: {e}"))?;
+    pip_install(&py, &[&spec, "--index-url", index], &tmp).map_err(|e| format!("installing torch failed: {e}"))?;
 
     // transformers comes from PyPI, not the torch index, which carries only the
     // torch stack. bitsandbytes and accelerate come with it: QLoRA (D2) is the
@@ -1461,8 +1415,7 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
     if want_gpu {
         pkgs.extend([bnb.as_str(), acc.as_str()]);
     }
-    pip_install(&py, &pkgs, &tmp)
-        .map_err(|e| format!("installing transformers failed: {e}"))?;
+    pip_install(&py, &pkgs, &tmp).map_err(|e| format!("installing transformers failed: {e}"))?;
 
     // ── the self-check, run before this becomes the runtime ──────────────────
     //
@@ -1566,8 +1519,7 @@ fn provision_from(pool: Option<&str>) -> Result<(), String> {
     }
 
     let runtime = home().join("runtime");
-    std::fs::create_dir_all(&runtime)
-        .map_err(|e| format!("cannot create {}: {e}", runtime.display()))?;
+    std::fs::create_dir_all(&runtime).map_err(|e| format!("cannot create {}: {e}", runtime.display()))?;
     // Whatever a killed run left behind, before measuring free space against it.
     release::sweep_stale(&runtime);
 
@@ -1674,9 +1626,7 @@ fn run() -> Result<(), String> {
     provision()?;
     println!();
 
-    let script = std::env::current_dir()
-        .map_err(|e| e.to_string())?
-        .join("worker/trainer.py");
+    let script = std::env::current_dir().map_err(|e| e.to_string())?.join("worker/trainer.py");
     if !script.exists() {
         return Err(format!("trainer not found at {}", script.display()));
     }
@@ -1684,9 +1634,7 @@ fn run() -> Result<(), String> {
     // Listen before spawning, so the child never races a missing socket.
     let listener = TcpListener::bind(("127.0.0.1", ipc_port()))
         .map_err(|e| format!("could not bind IPC port {}: {e}", ipc_port()))?;
-    listener
-        .set_nonblocking(false)
-        .map_err(|e| e.to_string())?;
+    listener.set_nonblocking(false).map_err(|e| e.to_string())?;
 
     println!("=== supervising trainer ===");
     let t0 = Instant::now();
@@ -1711,8 +1659,7 @@ fn run() -> Result<(), String> {
     }
 
     let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
-    sock.set_read_timeout(Some(Duration::from_secs(180)))
-        .map_err(|e| e.to_string())?;
+    sock.set_read_timeout(Some(Duration::from_secs(180))).map_err(|e| e.to_string())?;
     println!("  trainer connected in {:?}", t0.elapsed());
 
     // One training step, requested by the supervisor and executed by Python.
@@ -1720,8 +1667,7 @@ fn run() -> Result<(), String> {
     send_frame(&mut sock, req.to_string().as_bytes()).map_err(|e| format!("send: {e}"))?;
 
     let raw = recv_frame(&mut sock).map_err(|e| format!("recv: {e}"))?;
-    let resp: serde_json::Value =
-        serde_json::from_slice(&raw).map_err(|e| format!("bad response: {e}"))?;
+    let resp: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| format!("bad response: {e}"))?;
 
     println!();
     println!("=== result ===");
@@ -1737,14 +1683,13 @@ fn run() -> Result<(), String> {
     println!("  trainer exited : {code}");
     println!("  total elapsed  : {:?}", t0.elapsed());
 
-    let ok = resp["loss"].as_f64().is_some_and(|v| v.is_finite())
-        && resp["grad_norm"].as_f64().is_some_and(|v| v > 0.0);
+    let ok =
+        resp["loss"].as_f64().is_some_and(|v| v.is_finite()) && resp["grad_norm"].as_f64().is_some_and(|v| v > 0.0);
     if !ok {
         return Err("trainer returned a non-finite loss or a zero gradient".into());
     }
     Ok(())
 }
-
 
 // ─────────────────────── orchestrator agent ───────────────────────
 
@@ -1824,7 +1769,9 @@ fn find_pool(joined: &pool::Joined) -> String {
             Ok(base) => return base,
             Err(why) if !said => {
                 said = true;
-                warn!("{why}\nWaiting for it, and for the machines of the pool to choose a coordinator if it has none.");
+                warn!(
+                    "{why}\nWaiting for it, and for the machines of the pool to choose a coordinator if it has none."
+                );
                 status::raise(problems::say("pool-unreachable", &[]));
             }
             Err(_) => {}
@@ -1843,9 +1790,9 @@ fn answers(base: &str) -> bool {
         return true;
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    (host, port).to_socket_addrs().is_ok_and(|mut addrs| {
-        addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok())
-    })
+    (host, port)
+        .to_socket_addrs()
+        .is_ok_and(|mut addrs| addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok()))
 }
 
 /// The pool an administrator named (`DSCP_ORCHESTRATOR`), waited for.
@@ -2053,28 +2000,30 @@ fn agent() -> Result<(), String> {
     }
 
     status::update(|s| s.device_id = device_id.clone());
-    c.register().map_err(|e| match client::pool_runs() {
-        // Before any work, so nothing is running that a restart would stop.
-        Some(v) => format!("{e}\n  {}", align_to(&c.base(), &v)),
-        None => e,
-    }).map_err(|e| {
-        // `register` has said what is wrong where the owner looks, not only
-        // in a service's log: a machine the pool will not take is otherwise
-        // just "not connected".
-        if status::problems().iter().any(|p| p.code == "device-refused") {
-            // Said already, and it is not that the pool forgot.
-            e
-        } else if joined.is_some() && device_id.is_empty() {
-            // Its key was refused and it holds nothing else to present.
-            let p = problems::say("pool-forgot", &[]);
-            let said = format!("{e}\n{}", p.lines());
-            status::clear("register-refused");
-            status::raise(p);
-            said
-        } else {
-            e
-        }
-    })?;
+    c.register()
+        .map_err(|e| match client::pool_runs() {
+            // Before any work, so nothing is running that a restart would stop.
+            Some(v) => format!("{e}\n  {}", align_to(&c.base(), &v)),
+            None => e,
+        })
+        .map_err(|e| {
+            // `register` has said what is wrong where the owner looks, not only
+            // in a service's log: a machine the pool will not take is otherwise
+            // just "not connected".
+            if status::problems().iter().any(|p| p.code == "device-refused") {
+                // Said already, and it is not that the pool forgot.
+                e
+            } else if joined.is_some() && device_id.is_empty() {
+                // Its key was refused and it holds nothing else to present.
+                let p = problems::say("pool-forgot", &[]);
+                let said = format!("{e}\n{}", p.lines());
+                status::clear("register-refused");
+                status::raise(p);
+                said
+            } else {
+                e
+            }
+        })?;
     println!("  registered");
     status::update(|s| {
         s.connected = true;
@@ -2113,10 +2062,7 @@ fn agent() -> Result<(), String> {
     println!("  heartbeating every {}s", client::HEARTBEAT_INTERVAL.as_secs());
     if guards.enabled() {
         let on = guards.active();
-        println!(
-            "  guards           : {}",
-            if on.is_empty() { "none enabled".to_string() } else { on.join(", ") },
-        );
+        println!("  guards           : {}", if on.is_empty() { "none enabled".to_string() } else { on.join(", ") },);
         let announcer = client::Client::new(&base, &node_id, tier, data_port())?;
         let _watch = Arc::clone(&guards).watch(
             // On the edge, not on the next 30 s beat. A yield is only worth
@@ -2176,8 +2122,7 @@ fn agent() -> Result<(), String> {
             Ok(Some(a)) => {
                 println!(
                     "\n  assigned {} layers [{}:{}] of {} ({}) as stage {} of {}",
-                    a.job_id, a.layer_start, a.layer_end, a.model_name, a.dtype,
-                    a.stage_index, a.total_stages
+                    a.job_id, a.layer_start, a.layer_end, a.model_name, a.dtype, a.stage_index, a.total_stages
                 );
                 let job = a.job_id.clone();
                 // Stay in the loop. Returning here meant a machine served one
@@ -2235,9 +2180,7 @@ fn agent() -> Result<(), String> {
                 }
                 // Idle, so measure links. On its own thread: a round is a few
                 // seconds per peer, and an assignment must not wait behind it.
-                if last_probe.is_none_or(|t| t.elapsed() >= PROBE_EVERY)
-                    && !probing.swap(true, Ordering::SeqCst)
-                {
+                if last_probe.is_none_or(|t| t.elapsed() >= PROBE_EVERY) && !probing.swap(true, Ordering::SeqCst) {
                     last_probe = Some(Instant::now());
                     let (b, n, flag) = (base.clone(), node_id.clone(), Arc::clone(&probing));
                     thread::spawn(move || {
@@ -2402,10 +2345,7 @@ fn probe_round(base: &str, node_id: &str, tier: u8) {
     for t in &targets {
         match probe::measure(node_id, t, &zones, |ip| netif::egress_kind(ip, &locals)) {
             Some(m) => {
-                println!(
-                    "  link to {:<12} {:>8.1} MB/s over {} ({})",
-                    m.dst, m.mb_s, m.via_kind, m.via_addr
-                );
+                println!("  link to {:<12} {:>8.1} MB/s over {} ({})", m.dst, m.mb_s, m.via_kind, m.via_addr);
                 if let Err(e) = c.record_link(&m) {
                     warn!("  {e}");
                 }
@@ -2461,16 +2401,13 @@ fn show_network() -> Result<(), String> {
 /// same layer range, and the adapter as it was at the challenged step. A
 /// verifier that used its own defaults would recompute a different micro-batch
 /// and condemn a stage that did its work.
-fn answer_challenge(
-    ch: &client::Challenge, base: &str, node_id: &str, tier: u8,
-) -> Result<(), String> {
+fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
         return Err(format!("no runtime at {}; run `provision` first", py.display()));
     }
-    let script = std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| {
-        repo_root().join("worker/trainer.py")
-    });
+    let script =
+        std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| repo_root().join("worker/trainer.py"));
     if !script.exists() {
         return Err(format!("no trainer at {}", script.display()));
     }
@@ -2480,33 +2417,41 @@ fn answer_challenge(
         // Not an error worth shouting about: a machine that has never held this
         // model has nothing to verify with, and fetching several gigabytes to
         // check one micro-batch is a worse trade than skipping it.
-        return Err(format!(
-            "no local copy of {}; skipping this check", ch.model_name
-        ));
+        return Err(format!("no local copy of {}; skipping this check", ch.model_name));
     }
 
     let c = client::Client::new(base, node_id, tier, data_port())?;
     // The weights that produced the claim. Named by the challenge rather than
     // taken from whatever is current, because the adapter moves every step.
-    let adapter = home()
-        .join("adapters")
-        .join(format!("{}-verify-{}.safetensors", ch.job_id, ch.weights_at));
+    let adapter = home().join("adapters").join(format!("{}-verify-{}.safetensors", ch.job_id, ch.weights_at));
     c.fetch_adapter(&ch.job_id, &adapter, "adapter", None)?;
 
     let mut cmd = Command::new(&py);
     cmd.arg(&script)
-        .arg("--job-id").arg(&ch.job_id)
-        .arg("--model-dir").arg(&model_dir)
-        .arg("--layer-start").arg(ch.layers.0.to_string())
-        .arg("--layer-end").arg(ch.layers.1.to_string())
-        .arg("--verify-node").arg(&ch.node_id)
-        .arg("--step").arg(ch.step.to_string())
-        .arg("--microbatch").arg(ch.microbatch.to_string())
-        .arg("--microbatches").arg(ch.microbatches.to_string())
-        .arg("--batch").arg(ch.batch.to_string())
-        .arg("--group-id").arg(ch.group_id.to_string())
-        .arg("--groups").arg(ch.groups.to_string())
-        .arg("--adapter-in").arg(&adapter)
+        .arg("--job-id")
+        .arg(&ch.job_id)
+        .arg("--model-dir")
+        .arg(&model_dir)
+        .arg("--layer-start")
+        .arg(ch.layers.0.to_string())
+        .arg("--layer-end")
+        .arg(ch.layers.1.to_string())
+        .arg("--verify-node")
+        .arg(&ch.node_id)
+        .arg("--step")
+        .arg(ch.step.to_string())
+        .arg("--microbatch")
+        .arg(ch.microbatch.to_string())
+        .arg("--microbatches")
+        .arg(ch.microbatches.to_string())
+        .arg("--batch")
+        .arg(ch.batch.to_string())
+        .arg("--group-id")
+        .arg(ch.group_id.to_string())
+        .arg("--groups")
+        .arg(ch.groups.to_string())
+        .arg("--adapter-in")
+        .arg(&adapter)
         .env("PYTHONPATH", repo_root())
         .current_dir(repo_root());
     if ch.seq_len > 0 {
@@ -2528,8 +2473,7 @@ fn answer_challenge(
     // and passing `--dataset` for it would have the verifier parse an empty
     // spec instead of rebuilding the batches the claimant actually used.
     if let Some(spec) = ch.dataset.as_ref().filter(|s| s.is_object()) {
-        cmd.arg("--dataset").arg(spec.to_string())
-            .arg("--dataset-dir").arg(home().join("datasets"));
+        cmd.arg("--dataset").arg(spec.to_string()).arg("--dataset-dir").arg(home().join("datasets"));
     }
 
     let out = cmd
@@ -2560,10 +2504,7 @@ fn answer_challenge(
     }
 
     match c.submit_verdict(&ch.job_id, &body) {
-        Ok(true) => println!(
-            "  spot-check: {} step {} micro-batch {} agrees",
-            ch.node_id, ch.step, ch.microbatch
-        ),
+        Ok(true) => println!("  spot-check: {} step {} micro-batch {} agrees", ch.node_id, ch.step, ch.microbatch),
         Ok(false) => error!(
             "  spot-check FAILED: {} step {} micro-batch {} does not match what \
              it committed to; the orchestrator has refused its credit",
@@ -2594,18 +2535,17 @@ fn launch_trainer(
     // Where the trainer lives differs by machine: a peer gets a synced subset
     // under DSCP_HOME, a development box runs it from the repo. Both are
     // legitimate, so it is configurable rather than assumed.
-    let script = std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| {
-        repo_root().join("worker/trainer.py")
-    });
+    let script =
+        std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| repo_root().join("worker/trainer.py"));
     if !script.exists() {
         return Err(format!(
             "no trainer at {}. This binary carries one; DSCP_REPO or DSCP_TRAINER is pointing elsewhere",
             script.display()
         ));
     }
-    let model_dir = std::env::var("DSCP_MODEL_DIR").map(PathBuf::from).unwrap_or_else(|_| {
-        home().join("models").join(&a.model_name)
-    });
+    let model_dir = std::env::var("DSCP_MODEL_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join("models").join(&a.model_name));
     if !model_dir.exists() {
         // Fetch rather than refuse. D17 admits a new group by transferring the
         // whole model to each of its nodes, and until now that was a person
@@ -2627,16 +2567,26 @@ fn launch_trainer(
         cmd.env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True");
     }
     cmd.arg(&script)
-        .arg("--job-id").arg(&a.job_id)
-        .arg("--stage-idx").arg(a.stage_index.to_string())
-        .arg("--total-stages").arg(a.total_stages.to_string())
-        .arg("--model-dir").arg(&model_dir)
-        .arg("--layer-start").arg(a.layer_start.to_string())
-        .arg("--layer-end").arg(a.layer_end.to_string())
-        .arg("--steps").arg(a.steps.to_string())
-        .arg("--microbatches").arg(a.microbatches.to_string())
-        .arg("--batch").arg(a.batch.to_string())
-        .arg("--seq").arg(a.seq_len.to_string());
+        .arg("--job-id")
+        .arg(&a.job_id)
+        .arg("--stage-idx")
+        .arg(a.stage_index.to_string())
+        .arg("--total-stages")
+        .arg(a.total_stages.to_string())
+        .arg("--model-dir")
+        .arg(&model_dir)
+        .arg("--layer-start")
+        .arg(a.layer_start.to_string())
+        .arg("--layer-end")
+        .arg(a.layer_end.to_string())
+        .arg("--steps")
+        .arg(a.steps.to_string())
+        .arg("--microbatches")
+        .arg(a.microbatches.to_string())
+        .arg("--batch")
+        .arg(a.batch.to_string())
+        .arg("--seq")
+        .arg(a.seq_len.to_string());
     if a.gradient_checkpointing {
         cmd.arg("--gradient-checkpointing");
     }
@@ -2645,9 +2595,7 @@ fn launch_trainer(
     // `pretrained` are the trainer's own defaults and naming them makes the
     // command line say what the run is - which is what an operator reading a
     // stuck process sees.
-    cmd.arg("--mode").arg(&a.mode)
-        .arg("--init").arg(&a.init)
-        .arg("--optimizer").arg(&a.optimizer);
+    cmd.arg("--mode").arg(&a.mode).arg("--init").arg(&a.init).arg("--optimizer").arg(&a.optimizer);
     // Sprint E. Named on the command line rather than left to the trainer's own
     // default for the reason `--mode` is: what an operator reads off a stuck
     // process should say what the run actually is.
@@ -2701,25 +2649,29 @@ fn launch_trainer(
         // the windows it is leased, never reads it. `carry_corpus` fetches it
         // when this machine turns out to be the builder.
         let datasets = home().join("datasets");
-        cmd.arg("--dataset").arg(spec.to_string())
-            .arg("--dataset-dir").arg(&datasets)
+        cmd.arg("--dataset")
+            .arg(spec.to_string())
+            .arg("--dataset-dir")
+            .arg(&datasets)
             // The trainer asks for the built corpus before building it, and
             // `carry_corpus` below answers: one machine in a pool builds.
             .arg("--corpus-share")
-            .arg("--eval-every").arg(a.eval_every.to_string())
-            .arg("--eval-batches").arg(a.eval_batches.to_string());
+            .arg("--eval-every")
+            .arg(a.eval_every.to_string())
+            .arg("--eval-batches")
+            .arg(a.eval_batches.to_string());
         // D25. Passed only when the orchestrator actually leased a span. Not
         // sending it is what keeps a worker one release ahead of an
         // orchestrator that has never heard of leases behaving as it always
         // did: the trainer then derives the span from `--groups`.
         if a.span_end > a.span_start && a.span_start >= 0 {
-            println!(
-                "  leased corpus positions [{}, {}) of epoch {}",
-                a.span_start, a.span_end, a.span_epoch,
-            );
-            cmd.arg("--span-start").arg(a.span_start.to_string())
-                .arg("--span-end").arg(a.span_end.to_string())
-                .arg("--span-epoch").arg(a.span_epoch.to_string());
+            println!("  leased corpus positions [{}, {}) of epoch {}", a.span_start, a.span_end, a.span_epoch,);
+            cmd.arg("--span-start")
+                .arg(a.span_start.to_string())
+                .arg("--span-end")
+                .arg(a.span_end.to_string())
+                .arg("--span-epoch")
+                .arg(a.span_epoch.to_string());
         }
     }
     // Which group this stage is in, and how many there are - always, not only
@@ -2727,8 +2679,7 @@ fn launch_trainer(
     // dataset passed `--sync-every` to a trainer that believed it was alone
     // (`--groups` defaults to 1) and never once synced: two groups trained
     // side by side and nothing said so. Found by `netns_pair.py --scenario sync`.
-    cmd.arg("--group-id").arg(a.group_id.to_string())
-        .arg("--groups").arg(a.groups.to_string());
+    cmd.arg("--group-id").arg(a.group_id.to_string()).arg("--groups").arg(a.groups.to_string());
     // DiLoCo (#31). Outside the dataset block on purpose: a job with no
     // dataset still has groups. And not only when there is more than one: a
     // lone group syncs when the job asks, because an outer close is the only
@@ -2750,8 +2701,7 @@ fn launch_trainer(
         .map(|_| home().join("serve").join(&a.job_id));
     if let Some(dir) = &inbox {
         let _ = std::fs::remove_dir_all(dir);
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         cmd.arg("--serve-dir").arg(dir);
     }
     if !a.dtype.is_empty() {
@@ -2762,9 +2712,7 @@ fn launch_trainer(
 
     // Where this stage writes the weights it trained. Named by job and stage so
     // two jobs on one machine cannot overwrite each other's output.
-    let adapter = home()
-        .join("adapters")
-        .join(format!("{}-stage{}.safetensors", a.job_id, a.stage_index));
+    let adapter = home().join("adapters").join(format!("{}-stage{}.safetensors", a.job_id, a.stage_index));
     cmd.arg("--adapter-out").arg(&adapter);
     // Checkpoint during the run, not only at the end, because the end is
     // exactly what a machine that goes away never reaches. The interval is a
@@ -2798,9 +2746,7 @@ fn launch_trainer(
                 // Best effort, and a 404 is ordinary: a job checkpointed before
                 // moments were kept has none. Resuming without them is correct,
                 // just slower to settle.
-                let optim = home()
-                    .join("adapters")
-                    .join(format!("{}-resume.optim.safetensors", a.job_id));
+                let optim = home().join("adapters").join(format!("{}-resume.optim.safetensors", a.job_id));
                 match c.fetch_adapter(&a.job_id, &optim, "optimizer", Some(a.resume_step)) {
                     Ok(n) => {
                         println!("  optimiser state restored ({n} bytes)");
@@ -2831,7 +2777,11 @@ fn launch_trainer(
     // The corpus this machine was told to build for the pool, until it has one.
     let claimed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let reporter = spawn_reporter(
-        rx, base, node_id, tier, &a.job_id,
+        rx,
+        base,
+        node_id,
+        tier,
+        &a.job_id,
         Running { pid: child.id(), gone: Arc::clone(&gone), inbox: inbox.clone() },
     );
     // Two things the guard thread needs this for: to know that the load on the
@@ -2894,18 +2844,14 @@ fn launch_trainer(
                     // this produces, and doing it here would stop draining its
                     // stdout - which is how a slow orchestrator becomes a
                     // deadlocked run.
-                    let (b, n, j, val) = (
-                        base.to_string(), node_id.to_string(), a.job_id.clone(), v.clone(),
-                    );
+                    let (b, n, j, val) = (base.to_string(), node_id.to_string(), a.job_id.clone(), v.clone());
                     thread::spawn(move || carry_sync(&b, &n, tier, &j, &val));
                 }
                 if v["event"] == "corpus_want" {
                     // On a thread for the same reason: the trainer is waiting
                     // on the answer, and the answer can be a long download.
-                    let (b, n, val, g, c) = (
-                        base.to_string(), node_id.to_string(), v.clone(), Arc::clone(&gone),
-                        Arc::clone(&claimed),
-                    );
+                    let (b, n, val, g, c) =
+                        (base.to_string(), node_id.to_string(), v.clone(), Arc::clone(&gone), Arc::clone(&claimed));
                     thread::spawn(move || carry_corpus(&b, &n, tier, &val, &g, &c));
                 }
                 if v["event"] == "span_want" {
@@ -2925,10 +2871,8 @@ fn launch_trainer(
                     // supervisor, and the fetch itself is what the coordinator
                     // hears.
                     if let Some(dir) = &inbox {
-                        let (b, n, j, d, g) = (
-                            base.to_string(), node_id.to_string(), a.job_id.clone(),
-                            dir.clone(), Arc::clone(&gone),
-                        );
+                        let (b, n, j, d, g) =
+                            (base.to_string(), node_id.to_string(), a.job_id.clone(), dir.clone(), Arc::clone(&gone));
                         thread::spawn(move || carry_request(&b, &n, tier, &j, &d, &g));
                     }
                     continue;
@@ -2936,9 +2880,7 @@ fn launch_trainer(
                 if v["event"] == "adapter_want" {
                     // A request named an adapter this stage has not got. On a
                     // thread, and not forwarded, as a request is.
-                    let (b, n, j, val) = (
-                        base.to_string(), node_id.to_string(), a.job_id.clone(), v.clone(),
-                    );
+                    let (b, n, j, val) = (base.to_string(), node_id.to_string(), a.job_id.clone(), v.clone());
                     thread::spawn(move || carry_adapter(&b, &n, tier, &j, &val));
                     continue;
                 }
@@ -3000,9 +2942,7 @@ fn launch_trainer(
 /// beside and renamed, so it never reads half a request. Asking again after an
 /// empty answer is the whole loop: the coordinator holds each ask open, and the
 /// asking is what tells it an idle model is still there.
-fn carry_request(
-    base: &str, node_id: &str, tier: u8, job_id: &str, inbox: &Path, gone: &AtomicBool,
-) {
+fn carry_request(base: &str, node_id: &str, tier: u8, job_id: &str, inbox: &Path, gone: &AtomicBool) {
     let c = match client::Client::new(base, node_id, tier, data_port()) {
         Ok(c) => c,
         Err(e) => return error!("  serve: {e}"),
@@ -3038,14 +2978,13 @@ fn carry_request(
 fn carry_adapter(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value) {
     let name = v["adapter"].as_str().unwrap_or_default();
     let into = PathBuf::from(v["into"].as_str().unwrap_or_default());
-    let plain = !name.is_empty()
-        && name.len() <= 64
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let plain =
+        !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !plain || into.as_os_str().is_empty() {
         return error!("  adapter: the trainer named nothing fetchable");
     }
-    let got = client::Client::new(base, node_id, tier, data_port())
-        .and_then(|c| c.fetch_served_adapter(job_id, name, &into));
+    let got =
+        client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.fetch_served_adapter(job_id, name, &into));
     match got {
         Ok(n) => println!("  adapter {name}: {n} bytes from the pool"),
         Err(e) => {
@@ -3066,9 +3005,7 @@ fn spoken(v: &serde_json::Value) -> bool {
 /// a path is still not something to take on trust.
 fn mark_dropped(inbox: &Path, dropped: &[String]) {
     for id in dropped {
-        let plain = !id.is_empty()
-            && id.len() <= 80
-            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        let plain = !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
         if plain {
             let _ = std::fs::write(inbox.join(format!("{id}.drop")), b"");
         }
@@ -3076,7 +3013,11 @@ fn mark_dropped(inbox: &Path, dropped: &[String]) {
 }
 
 fn carry_corpus(
-    base: &str, node_id: &str, tier: u8, v: &serde_json::Value, gone: &AtomicBool,
+    base: &str,
+    node_id: &str,
+    tier: u8,
+    v: &serde_json::Value,
+    gone: &AtomicBool,
     claimed: &Mutex<Option<String>>,
 ) {
     let name = v["corpus"].as_str().unwrap_or_default();
@@ -3090,7 +3031,9 @@ fn carry_corpus(
         // What it is built from, if that is an upload the pool holds.
         if let (Some(id), Some(dir)) = (
             // A name, never a path: it is joined to this machine's folder.
-            v["source"].as_str().and_then(|s| s.strip_prefix("file:"))
+            v["source"]
+                .as_str()
+                .and_then(|s| s.strip_prefix("file:"))
                 .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains("..")),
             v["dataset_dir"].as_str(),
         ) {
@@ -3227,9 +3170,7 @@ fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
 fn share_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
     let name = v["corpus"].as_str().unwrap_or_default();
     let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
-    match client::Client::new(base, node_id, tier, data_port())
-        .and_then(|c| c.share_corpus(name, &path))
-    {
+    match client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.share_corpus(name, &path)) {
         Ok(Some(n)) => println!("  corpus {name}: shared with the pool ({n} bytes)"),
         Ok(None) => {}
         Err(e) => {
@@ -3405,7 +3346,11 @@ fn carry_peer(c: &client::Client, job_id: &str, step: u32, mine: &Path, want: &P
     let began = Instant::now();
     let hub = PeerHub { c, job_id, step, asked: std::sync::Mutex::new(None) };
     let stage = match peer::exchange(
-        &plan, job_id, step, mine, &work,
+        &plan,
+        job_id,
+        step,
+        mine,
+        &work,
         &peer::Python { exe: &python_path(), repo: &repo_root() },
         &hub,
     ) {
@@ -3419,12 +3364,10 @@ fn carry_peer(c: &client::Client, job_id: &str, step: u32, mine: &Path, want: &P
         match c.peer_poll(job_id, step, "served") {
             Ok(Some(v)) if v["path"] == "peer" => {
                 let served = v["outer_step"].as_u64().unwrap_or(step as u64 + 1) as u32;
-                let span = v["span"].as_array().and_then(|s| {
-                    Some((s.first()?.as_i64()?, s.get(1)?.as_i64()?, s.get(2)?.as_u64()?))
-                });
-                client::write_served(
-                    want, served, v["reseed"].as_bool().unwrap_or(false), v["rate"].as_f64(), span,
-                );
+                let span = v["span"]
+                    .as_array()
+                    .and_then(|s| Some((s.first()?.as_i64()?, s.get(1)?.as_i64()?, s.get(2)?.as_u64()?)));
+                client::write_served(want, served, v["reseed"].as_bool().unwrap_or(false), v["rate"].as_f64(), span);
                 let moved = std::fs::rename(&stage, want);
                 clean();
                 if moved.is_err() {
@@ -3432,7 +3375,9 @@ fn carry_peer(c: &client::Client, job_id: &str, step: u32, mine: &Path, want: &P
                 }
                 println!(
                     "  outer sync {step} applied among {} peers in {:.1}s ({:.1}s from the manifest)",
-                    plan.members.len(), began.elapsed().as_secs_f64(), asked.elapsed().as_secs_f64()
+                    plan.members.len(),
+                    began.elapsed().as_secs_f64(),
+                    asked.elapsed().as_secs_f64()
                 );
                 return true;
             }
@@ -3493,10 +3438,7 @@ impl Pending {
     fn offer(&self, v: serde_json::Value) {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = slot.0.replace(v) {
-            println!(
-                "  checkpoint at step {} superseded before it was sent",
-                old["step"].as_i64().unwrap_or(-1)
-            );
+            println!("  checkpoint at step {} superseded before it was sent", old["step"].as_i64().unwrap_or(-1));
             remove_checkpoint(&old);
         }
         self.ready.notify_one();
@@ -3545,8 +3487,7 @@ impl Checkpoints {
         let (pending, _) = self.queue.get_or_insert_with(|| {
             let pending = Arc::new(Pending::default());
             let p = Arc::clone(&pending);
-            let (b, n, t, j) =
-                (self.base.clone(), self.node_id.clone(), self.tier, self.job_id.clone());
+            let (b, n, t, j) = (self.base.clone(), self.node_id.clone(), self.tier, self.job_id.clone());
             let handle = thread::spawn(move || {
                 while let Some(v) = p.take() {
                     if upload(&b, &n, t, &j, &v) {
@@ -3593,10 +3534,7 @@ fn snapshot_checkpoint(v: &serde_json::Value) -> serde_json::Value {
     }
     let optim = path.with_file_name(format!("{stem}.optim.safetensors"));
     if optim.exists() {
-        let _ = std::fs::rename(
-            &optim,
-            path.with_file_name(format!("{stem}.ckpt-{step}.optim.safetensors")),
-        );
+        let _ = std::fs::rename(&optim, path.with_file_name(format!("{stem}.ckpt-{step}.optim.safetensors")));
     }
     let mut out = v.clone();
     out["path"] = serde_json::Value::from(aside.to_string_lossy().into_owned());
@@ -3831,10 +3769,7 @@ fn spawn_reporter(
                 // nothing on a card somebody else could use.
                 if (reply.state == "cancelled" || reply.state == "failed") && !stopping {
                     stopping = true;
-                    stop_trainer(
-                        pid, &job_id, &gone,
-                        &format!("the job is {} at the orchestrator", reply.state),
-                    );
+                    stop_trainer(pid, &job_id, &gone, &format!("the job is {} at the orchestrator", reply.state));
                 }
                 // And where a loss-spike rollback arrives, for the same reason.
                 // Stopping is the whole action: the agent loop then asks for an
@@ -3843,9 +3778,10 @@ fn spawn_reporter(
                 if reply.restart_at > client::NO_RESTART && !stopping {
                     stopping = true;
                     stop_trainer(
-                        pid, &job_id, &gone,
-                        &format!("rewinding to step {} after a loss spike",
-                                 reply.restart_at),
+                        pid,
+                        &job_id,
+                        &gone,
+                        &format!("rewinding to step {} after a loss spike", reply.restart_at),
                     );
                 }
                 sent_at = Instant::now();
@@ -3862,8 +3798,7 @@ fn spawn_reporter(
 /// filled a batch of 64, which is half a minute of a dashboard showing a job
 /// that had been training the whole time.
 fn should_flush(pending: usize, since_sent: Duration) -> bool {
-    (pending > 0 && (pending >= PROGRESS_BATCH || since_sent >= PROGRESS_FLUSH))
-        || since_sent >= PROGRESS_KEEPALIVE
+    (pending > 0 && (pending >= PROGRESS_BATCH || since_sent >= PROGRESS_FLUSH)) || since_sent >= PROGRESS_KEEPALIVE
 }
 
 /// Kill a trainer that reported an error and then would not leave.
@@ -3890,10 +3825,7 @@ fn arm_watchdog(pid: u32, job_id: String, gone: Arc<AtomicBool>) {
             pid,
             &job_id,
             &gone,
-            &format!(
-                "trainer reported an error {}s ago and has not exited",
-                TRAINER_GRACE.as_secs()
-            ),
+            &format!("trainer reported an error {}s ago and has not exited", TRAINER_GRACE.as_secs()),
         );
     });
 }
@@ -3901,9 +3833,7 @@ fn arm_watchdog(pid: u32, job_id: String, gone: Arc<AtomicBool>) {
 /// Send a batch, or keep it for the next attempt if the orchestrator is not
 /// answering. Dropping the oldest costs resolution on a chart: the `done` event
 /// carries the whole curve, so the end result is complete either way.
-fn flush(
-    c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>,
-) -> client::Reply {
+fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -> client::Reply {
     match c.report_progress(job_id, batch) {
         Ok(reply) => {
             batch.clear();
@@ -4062,7 +3992,6 @@ fn main() {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4125,10 +4054,7 @@ mod tests {
         std::fs::write(&live, b"weights at 39").unwrap();
         assert_eq!(std::fs::read(&aside).unwrap(), b"weights at 19");
         // `upload` finds the moments by the adapter's stem, so they moved with it.
-        assert_eq!(
-            std::fs::read(root.join("j-stage0.ckpt-19.optim.safetensors")).unwrap(),
-            b"moments at 19"
-        );
+        assert_eq!(std::fs::read(root.join("j-stage0.ckpt-19.optim.safetensors")).unwrap(), b"moments at 19");
 
         remove_checkpoint(&held);
         assert!(!aside.exists() && !root.join("j-stage0.ckpt-19.optim.safetensors").exists());
@@ -4146,8 +4072,7 @@ mod tests {
         let at = |step: i64| {
             let path = root.join(format!("j-stage0.ckpt-{step}.safetensors"));
             std::fs::write(&path, b"w").unwrap();
-            std::fs::write(root.join(format!("j-stage0.ckpt-{step}.optim.safetensors")), b"m")
-                .unwrap();
+            std::fs::write(root.join(format!("j-stage0.ckpt-{step}.optim.safetensors")), b"m").unwrap();
             serde_json::json!({"path": path.to_str().unwrap(), "step": step})
         };
         let pending = Pending::default();
@@ -4183,10 +4108,7 @@ mod tests {
         // from a random initialisation, with no spike recorded anywhere.
         let absent = client::Reply::default();
         assert_eq!(absent.restart_at, client::NO_RESTART);
-        assert!(
-            !(absent.restart_at > client::NO_RESTART),
-            "an absent reply must not look like a rollback to step 0"
-        );
+        assert!(!(absent.restart_at > client::NO_RESTART), "an absent reply must not look like a rollback to step 0");
 
         // Zero is a real rewind target and must still be honoured when the
         // orchestrator actually sends it.
@@ -4294,10 +4216,9 @@ mod tests {
         //
         // Read from the deployer rather than restated here, because a constant
         // asserted against itself is what let this drift in the first place.
-        let deploy = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ops/deploy.sh"),
-        )
-        .expect("deploy.sh");
+        let deploy =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ops/deploy.sh"))
+                .expect("deploy.sh");
         let subdir = deploy
             .lines()
             .find_map(|l| l.trim().strip_prefix("cp worker/trainer.py \"$h/"))
@@ -4309,10 +4230,7 @@ mod tests {
             home.join(subdir),
             "the supervisor looks for the repo somewhere the deployer does not write it"
         );
-        assert_eq!(
-            default_repo_root(home).join("worker/trainer.py"),
-            home.join(subdir).join("worker/trainer.py"),
-        );
+        assert_eq!(default_repo_root(home).join("worker/trainer.py"), home.join(subdir).join("worker/trainer.py"),);
     }
 
     #[test]
@@ -4328,11 +4246,7 @@ mod tests {
         let target = root.join("py312");
         std::fs::create_dir_all(staged.join("bin")).unwrap();
         let pip = staged.join("bin/pip");
-        std::fs::write(
-            &pip,
-            format!("#!{}/bin/python3\nprint('hi')\n", staged.display()),
-        )
-        .unwrap();
+        std::fs::write(&pip, format!("#!{}/bin/python3\nprint('hi')\n", staged.display())).unwrap();
         // A real binary sitting in bin/ must be stepped over, not mangled.
         std::fs::write(staged.join("bin/python3"), [0x7f, b'E', b'L', b'F', 0, 1, 2]).unwrap();
 
@@ -4341,10 +4255,7 @@ mod tests {
         let got = std::fs::read_to_string(&pip).unwrap();
         assert!(got.starts_with(&format!("#!{}/bin/python3", target.display())), "{got}");
         assert!(!got.contains(".staging-7"));
-        assert_eq!(
-            std::fs::read(staged.join("bin/python3")).unwrap(),
-            [0x7f, b'E', b'L', b'F', 0, 1, 2]
-        );
+        assert_eq!(std::fs::read(staged.join("bin/python3")).unwrap(), [0x7f, b'E', b'L', b'F', 0, 1, 2]);
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -105,8 +105,13 @@ mod tests {
     #[test]
     fn the_binary_carries_the_trainer_and_what_it_imports() {
         let files: std::collections::HashMap<_, _> = entries(ARCHIVE).unwrap().into_iter().collect();
-        for name in ["worker/trainer.py", "daemon/__init__.py", "daemon/scheduler/rates.py",
-                     "daemon/net/codec.py", "daemon/data/corpus.py"] {
+        for name in [
+            "worker/trainer.py",
+            "daemon/__init__.py",
+            "daemon/scheduler/rates.py",
+            "daemon/net/codec.py",
+            "daemon/data/corpus.py",
+        ] {
             let carried = files.get(name).unwrap_or_else(|| panic!("{name} is not embedded"));
             assert_eq!(*carried, std::fs::read(repo().join(name)).unwrap(), "{name} is stale");
         }

@@ -160,10 +160,8 @@ pub fn base_of(addr: &str, port: u16) -> String {
 /// Does this signature show that `public_key` signed our nonce, and does that
 /// key hash to the pool we were told to expect?
 pub fn verify_proof(pool_id: &str, public_key: &str, nonce: &str, signature: &str) -> Result<(), String> {
-    let key: [u8; 32] = hex::decode(public_key)
-        .ok()
-        .and_then(|b| b.try_into().ok())
-        .ok_or("the pool's key is not 32 bytes of hex")?;
+    let key: [u8; 32] =
+        hex::decode(public_key).ok().and_then(|b| b.try_into().ok()).ok_or("the pool's key is not 32 bytes of hex")?;
     if identity::device_id(&key) != pool_id {
         return Err("it is a different pool from the one in the link".into());
     }
@@ -301,11 +299,10 @@ fn prove(http: &reqwest::blocking::Client, base: &str, pool_id: &str) -> Result<
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).map_err(|e| format!("no entropy: {e}"))?;
     let nonce = hex::encode(bytes);
-    let resp = http
-        .post(format!("{base}/api/v1/pool/prove"))
-        .json(&serde_json::json!({ "nonce": nonce }))
-        .send()
-        .map_err(|e| if e.is_timeout() { "no answer".to_string() } else { format!("unreachable ({})", root_cause(&e)) })?;
+    let resp =
+        http.post(format!("{base}/api/v1/pool/prove")).json(&serde_json::json!({ "nonce": nonce })).send().map_err(
+            |e| if e.is_timeout() { "no answer".to_string() } else { format!("unreachable ({})", root_cause(&e)) },
+        )?;
     if resp.status().as_u16() == 404 {
         return Err("something answers there, and it is not a coordinator this version can join".into());
     }
@@ -359,18 +356,24 @@ pub fn reachable(home: &Path, joined: &Joined) -> Result<String, String> {
                 }
                 let current = Joined { term, ..joined.clone() };
                 if base.starts_with("https://") {
-                    if term > joined.term { let _ = save(home, &current); }
+                    if term > joined.term {
+                        let _ = save(home, &current);
+                    }
                     crate::client::pin_to(&joined.pool_id);
                     return Ok(base.clone());
                 }
                 let Some(port) = sealed_port(&http, base) else {
-                    if term > joined.term { let _ = save(home, &current); }
+                    if term > joined.term {
+                        let _ = save(home, &current);
+                    }
                     return Ok(base.clone());
                 };
                 let sealed = seal(&http, &joined.bases, port, &joined.pool_id);
                 let Some(first) = sealed.first().cloned() else {
                     println!("  the pool says it answers sealed on port {port} and does not; staying on {base}");
-                    if term > joined.term { let _ = save(home, &current); }
+                    if term > joined.term {
+                        let _ = save(home, &current);
+                    }
                     return Ok(base.clone());
                 };
                 let _ = save(home, &Joined { sealed, ..current });
@@ -448,7 +451,8 @@ pub fn follow(home: &Path, args: &[String]) -> Result<(), String> {
         .find(|e| e.node_id == *name || e.id == *name)
         .ok_or_else(|| format!("{name} is not a machine in this pool's last roster"))?;
     std::fs::create_dir_all(crate::takeover::replica(home)).map_err(|e| e.to_string())?;
-    std::fs::write(follow_file(home), &entry.id).map_err(|e| format!("cannot write {}: {e}", follow_file(home).display()))?;
+    std::fs::write(follow_file(home), &entry.id)
+        .map_err(|e| format!("cannot write {}: {e}", follow_file(home).display()))?;
     println!(
         "  when the pool's coordinator is silent, this machine goes to {} ({}) if it shows a\n  \
          claim to the pool, voted for or not. It still checks that claim against the pool's word.",
@@ -483,13 +487,14 @@ fn stand_in(home: &Path, joined: &Joined, tried: &mut Vec<String>) -> Option<Str
             else {
                 continue;
             };
-            let counted = match crate::election::read(&joined.pool_id, &shown["claim"], crate::status::now(), not_before) {
-                Ok(counted) => counted,
-                Err(why) => {
-                    tried.push(format!("  {base}: it says it took the pool over, and {why}"));
-                    continue;
-                }
-            };
+            let counted =
+                match crate::election::read(&joined.pool_id, &shown["claim"], crate::status::now(), not_before) {
+                    Ok(counted) => counted,
+                    Err(why) => {
+                        tried.push(format!("  {base}: it says it took the pool over, and {why}"));
+                        continue;
+                    }
+                };
             if counted.device_id != entry.id || counted.term < joined.term {
                 tried.push(format!("  {base}: what it shows is another machine's claim, or an older term's"));
                 continue;
@@ -605,7 +610,11 @@ async fn srv<P: hickory_resolver::name_server::ConnectionProvider>(
 }
 
 fn bracketed_host(host: &str) -> String {
-    if host.contains(':') { format!("[{host}]") } else { host.to_string() }
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
 }
 
 /// What DNS named, checked before anything is sent to it: it must prove the
@@ -619,11 +628,10 @@ fn found_by_dns(at: &str) -> Result<(), String> {
     }
     let base = format!("http://{at}");
     let http = http()?;
-    let pool: Pool = http
-        .get(format!("{base}/api/v1/pool"))
-        .send()
-        .and_then(|r| r.json())
-        .map_err(|e| format!("the coordinator the network's DNS names ({at}) did not answer ({})", root_cause(&e)))?;
+    let pool: Pool =
+        http.get(format!("{base}/api/v1/pool")).send().and_then(|r| r.json()).map_err(|e| {
+            format!("the coordinator the network's DNS names ({at}) did not answer ({})", root_cause(&e))
+        })?;
     let name = prove(&http, &base, &pool.pool_id)?;
     let words = words(&pool.pool_id);
     use std::io::IsTerminal;
@@ -764,7 +772,10 @@ pub fn join(args: &[String]) -> Result<(), String> {
     // The address that worked first, then the rest: a laptop that moves from
     // the cable to Wi-Fi finds its coordinator on another of them.
     let is_sealed = base.starts_with("https://");
-    let first = link.addrs.iter().map(|a| base_of(a, link.port))
+    let first = link
+        .addrs
+        .iter()
+        .map(|a| base_of(a, link.port))
         .find(|b| link.sealed.and_then(|p| sealed_base(b, p)).as_deref() == Some(base.as_str()))
         .unwrap_or_else(|| base.clone());
     let mut bases = vec![first];
@@ -777,18 +788,29 @@ pub fn join(args: &[String]) -> Result<(), String> {
         Some(port) if is_sealed => bases.iter().filter_map(|b| sealed_base(b, port)).collect(),
         _ => Vec::new(),
     };
-    save(&home, &Joined {
-        pool_id: link.pool_id, name: pool_name.clone(), bases, sealed, node_id: node_id.clone(), tier,
-        term: 0,
-    })?;
+    save(
+        &home,
+        &Joined {
+            pool_id: link.pool_id,
+            name: pool_name.clone(),
+            bases,
+            sealed,
+            node_id: node_id.clone(),
+            tier,
+            term: 0,
+        },
+    )?;
 
     println!();
     println!("  pool      : {}", if pool_name.is_empty() { "(unnamed)" } else { &pool_name });
-    println!("  this machine is {node_id}, {}", if tier == 1 {
-        "an anchor: the pool counts on it staying on"
-    } else {
-        "a contributor: it works when idle and stops when you need it"
-    });
+    println!(
+        "  this machine is {node_id}, {}",
+        if tier == 1 {
+            "an anchor: the pool counts on it staying on"
+        } else {
+            "a contributor: it works when idle and stops when you need it"
+        }
+    );
     println!("  recorded in {}; nothing secret is kept there", file(&home).display());
     println!();
     println!("  To start contributing now      : dscp agent");
@@ -839,12 +861,10 @@ mod tests {
         assert!(fails(Statement { device_key: stranger.into(), ..good.clone() }, &pool_id, at)
             .contains("not that device's"));
         let theirs = identity::device_id(&hex::decode(stranger).unwrap().try_into().unwrap());
-        assert!(fails(
-            Statement { device_key: stranger.into(), device_id: theirs, ..good.clone() }, &pool_id, at,
-        ).contains("not signed by the pool"));
+        assert!(fails(Statement { device_key: stranger.into(), device_id: theirs, ..good.clone() }, &pool_id, at,)
+            .contains("not signed by the pool"));
         // A statement a stranger signed with its own key, as that pool.
-        assert!(fails(Statement { pool_key: stranger.into(), ..good.clone() }, &pool_id, at)
-            .contains("another pool's"));
+        assert!(fails(Statement { pool_key: stranger.into(), ..good.clone() }, &pool_id, at).contains("another pool's"));
         assert!(fails(good.clone(), "00000000000000000000000000000000", at).contains("another pool's"));
         assert!(fails(Statement { signature: "00".into(), ..good }, &pool_id, at).contains("64 bytes"));
     }
@@ -923,7 +943,8 @@ mod tests {
         let config = ResolverConfig::from_parts(None, vec![], group);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let found = rt.block_on(async {
-            let resolver = hickory_resolver::Resolver::builder_with_config(config, TokioConnectionProvider::default()).build();
+            let resolver =
+                hickory_resolver::Resolver::builder_with_config(config, TokioConnectionProvider::default()).build();
             srv(&resolver, "_dscp._tcp.lab.example.").await
         });
         assert_eq!(found.as_deref(), Some("coord.lab.example:47620"));
@@ -989,7 +1010,9 @@ mod tests {
                 let at = (next() as usize) % sent.len().max(1);
                 match next() % 4 {
                     0 => sent.truncate(at),
-                    1 => { sent.remove(at); }
+                    1 => {
+                        sent.remove(at);
+                    }
                     2 => sent.splice(at..at, odd[(next() as usize) % odd.len()].chars()).for_each(drop),
                     _ => sent[at] = char::from_u32((next() % 0x2000) as u32).unwrap_or('?'),
                 }

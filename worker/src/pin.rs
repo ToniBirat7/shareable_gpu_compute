@@ -62,13 +62,19 @@ impl ServerCertVerifier for Pinned {
     // That the far end holds the key, not just its certificate, is what the
     // handshake's signature proves, and it is checked as any TLS client would.
     fn verify_tls12_signature(
-        &self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct,
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
         verify_tls12_signature(message, cert, dss, &self.algs)
     }
 
     fn verify_tls13_signature(
-        &self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct,
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
         verify_tls13_signature(message, cert, dss, &self.algs)
     }
@@ -106,7 +112,11 @@ mod tests {
     fn check(pool_id: &str, cert: &CertificateDer<'_>) -> Result<ServerCertVerified, Error> {
         let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
         Pinned { pool_id: pool_id.into(), algs }.verify_server_cert(
-            cert, &[], &ServerName::try_from("10.0.0.1").unwrap(), &[], UnixTime::now(),
+            cert,
+            &[],
+            &ServerName::try_from("10.0.0.1").unwrap(),
+            &[],
+            UnixTime::now(),
         )
     }
 

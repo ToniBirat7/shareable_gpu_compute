@@ -268,7 +268,8 @@ pub fn fuzz(mut data: &[u8]) {
     let floor = FLOOR.get_or_init(|| {
         let made: Value = serde_json::from_str(include_str!("../coord.selftest.json")).unwrap();
         let statement: Statement = serde_json::from_value(made["statement"].clone()).unwrap();
-        let roster = Roster { pool_key: statement.pool_key.clone(), made: 0, ids: Vec::new(), signature: String::new() };
+        let roster =
+            Roster { pool_key: statement.pool_key.clone(), made: 0, ids: Vec::new(), signature: String::new() };
         let pool_id = made["pool_id"].as_str().unwrap_or_default();
         Mutex::new(Floor::new(pool_id, Offer { term: 1, replica: (0, 0), statement, roster }))
     });
@@ -309,7 +310,10 @@ impl Stand {
     /// `yields` is asked between requests: a person's `takeover` on this
     /// machine needs the port this is holding.
     pub fn open(
-        floor: Floor, host: &str, port: u16, yields: impl Fn() -> bool + Send + 'static,
+        floor: Floor,
+        host: &str,
+        port: u16,
+        yields: impl Fn() -> bool + Send + 'static,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind((host, port)).map_err(|e| format!("port {port}: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -373,7 +377,10 @@ fn acceptable(home: &Path, joined: &Joined, id: &str, offer: &Offer, now: u64) -
     }
     let mine = copy(home);
     if offer.replica < mine {
-        return Err(format!("its copy of the pool's state ({:?}) is older than this machine's ({mine:?})", offer.replica));
+        return Err(format!(
+            "its copy of the pool's state ({:?}) is older than this machine's ({mine:?})",
+            offer.replica
+        ));
     }
     if offer.term <= mine.0.max(joined.term) {
         return Err(format!("term {} is not after the one this machine knows", offer.term));
@@ -389,7 +396,10 @@ fn acceptable(home: &Path, joined: &Joined, id: &str, offer: &Offer, now: u64) -
 /// Where roster machine `entry` is standing, and with what, as far as this
 /// machine can dial it. Whoever else answers at its address is not it.
 fn candidate(
-    http: &reqwest::blocking::Client, entry: &crate::succession::Entry, me: &Identity, port: u16,
+    http: &reqwest::blocking::Client,
+    entry: &crate::succession::Entry,
+    me: &Identity,
+    port: u16,
 ) -> Option<(String, Offer)> {
     // Its own interfaces first on its own machine, as when following.
     let own = (entry.id == me.device_id).then_some("127.0.0.1");
@@ -687,7 +697,9 @@ impl Watch {
         let offer = match offer(&self.home, joined, me, now) {
             Ok(offer) => Offer { term: offer.term.max(self.floor_term), ..offer },
             Err(why) => {
-                println!("  the pool has not answered for {silent_s}s. This machine does not stand to coordinate it: {why}");
+                println!(
+                    "  the pool has not answered for {silent_s}s. This machine does not stand to coordinate it: {why}"
+                );
                 return None;
             }
         };
@@ -923,7 +935,9 @@ mod tests {
             reply
         };
         assert!(send(b"\x16\x03\x01 not http at all\r\n\r\n").starts_with("HTTP/1.1 4"));
-        assert!(send(b"POST /api/v1/pool/ballot HTTP/1.1\r\ncontent-length: 99999999\r\n\r\n").starts_with("HTTP/1.1 400"));
+        assert!(
+            send(b"POST /api/v1/pool/ballot HTTP/1.1\r\ncontent-length: 99999999\r\n\r\n").starts_with("HTTP/1.1 400")
+        );
         assert!(send(b"POST /api/v1/pool/ballot HTTP/1.1\r\ncontent-length: many\r\n\r\n").starts_with("HTTP/1.1 400"));
         let _ = send(&[b'a'; 9_000]);
         // And it still answers the next machine that asks properly.
