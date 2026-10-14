@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from daemon.api import events
+from daemon.scheduler.progress import JobProgress
 
 pytestmark = pytest.mark.asyncio
 
@@ -49,6 +51,30 @@ async def test_an_event_reaches_everybody_listening():
         kind, data = parse(q.get_nowait())
         assert kind == "job_progress"
         assert data["job_id"] == "j" and data["step"] == 12
+
+
+async def test_job_progress_event_carries_the_reporting_groups_throughput(monkeypatch):
+    from daemon.api import orchestrator
+
+    progress = JobProgress()
+    progress.track("solo", 0, 0)
+    progress.accept("solo", {"event": "ready", "tokens_per_step": 128})
+    progress.accept("solo", {"event": "step", "step": 0, "ms": 100})
+    job = SimpleNamespace(
+        job_id="j", state=SimpleNamespace(value="running"), model_name="m",
+        steps=10, plan=None, restarts=0, seq_len=16, progress=progress,
+    )
+    hub = events.EventHub()
+    q = hub.subscribe()
+    monkeypatch.setattr(events, "hub", lambda: hub)
+
+    orchestrator._publish_progress(job, "solo")
+    kind, data = parse(q.get_nowait())
+    assert kind == "job_progress"
+    assert data["group_id"] == 0
+    assert data["throughput"] == {
+        "steps_s": 10.0, "samples_s": 80.0, "tokens_s": 1280.0,
+    }
 
 
 async def test_every_event_is_stamped_by_the_orchestrator():

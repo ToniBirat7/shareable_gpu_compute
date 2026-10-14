@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -48,6 +49,8 @@ SERIES_CAPACITY = 512
 SPIKES_KEPT = 32
 # Steps of per-update timing a stage keeps for D35's rate: a median over this many.
 UPDATE_MS_KEPT = 9
+# Recent completed steps used for each pipeline's displayed throughput.
+THROUGHPUT_STEPS_KEPT = 9
 # A sync failure's message comes from a worker and is kept; bounded like any field that is.
 SYNC_ERROR_MAX = 500
 
@@ -183,6 +186,9 @@ class StageProgress:
     # (a checkpoint write, a garbage collection) does not set a whole interval.
     # Not stored: an orchestrator that restarts measures again.
     update_ms: list[float] = field(default_factory=list)
+    # Recent step timings, aligned by step across the group's stages. Rebuilt
+    # from new reports after an orchestrator restart, like update_ms.
+    step_ms: list[tuple[int, float, int]] = field(default_factory=list)
     # Seconds spent at outer-sync barriers, from the trainer's `synced` events:
     # waiting for the other groups and the averaging. What D35 exists to shrink,
     # and without it the only sign was a stage that went quiet.
@@ -371,9 +377,11 @@ class JobProgress:
             sp.ms = float(event.get("ms", 0.0))
             updates = max(1, int(event.get("updates", 1) or 1))
             sp.updates_extra += updates - 1
-            if sp.ms > 0:
+            if math.isfinite(sp.ms) and sp.ms > 0:
                 sp.update_ms.append(sp.ms / updates)
                 del sp.update_ms[:-UPDATE_MS_KEPT]
+                sp.step_ms.append((step, sp.ms, updates))
+                del sp.step_ms[:-THROUGHPUT_STEPS_KEPT]
             sp.vram_mb = float(event.get("vram_mb", 0.0))
             if event.get("loss") is not None:
                 series = self.losses.setdefault(sp.group_id, LossSeries())
@@ -499,7 +507,36 @@ class JobProgress:
         """
         return bool(self.stages) and all(s.state == "done" for s in self.stages.values())
 
-    def as_json(self) -> dict[str, Any]:
+    def group_throughput(self, seq_len: int) -> dict[str, dict[str, float] | None]:
+        groups: dict[int, list[StageProgress]] = {}
+        for stage in self.stages.values():
+            groups.setdefault(stage.group_id, []).append(stage)
+        result: dict[str, dict[str, float] | None] = {}
+        for group_id, stages in sorted(groups.items()):
+            stages.sort(key=lambda s: s.stage_index)
+            reports = [dict((step, (ms, updates)) for step, ms, updates in s.step_ms)
+                       for s in stages]
+            common = set.intersection(*(set(r) for r in reports)) if reports else set()
+            last = max(stages, key=lambda s: s.stage_index)
+            if not common or seq_len <= 0 or last.tokens_per_step <= 0:
+                result[str(group_id)] = None
+                continue
+            steps = sorted(common)[-THROUGHPUT_STEPS_KEPT:]
+            # Each stage's ms includes pipeline waits, but stages run at the
+            # same time. Their times must not be added: the slowest stage bounds
+            # a completed group step, including its network and compute waits.
+            ms = statistics.median(max(r[step][0] for r in reports) for step in steps)
+            steps_s = 1000.0 / ms
+            updates = sum(reports[-1][step][1] for step in steps) / len(steps)
+            tokens = last.tokens_per_step * updates
+            result[str(group_id)] = {
+                "steps_s": steps_s,
+                "samples_s": steps_s * tokens / seq_len,
+                "tokens_s": steps_s * tokens,
+            }
+        return result
+
+    def as_json(self, seq_len: int = 0) -> dict[str, Any]:
         return {
             "stages": [s.as_json() for s in sorted(
                 self.stages.values(), key=lambda s: (s.group_id, s.stage_index)
@@ -511,6 +548,10 @@ class JobProgress:
             "spikes": [s.as_json() for s in self.spikes],
             "outputs": list(self.outputs),
             "boundaries": self.boundaries(),
+            "groups": {
+                group: {"throughput": throughput}
+                for group, throughput in self.group_throughput(seq_len).items()
+            },
         }
 
     def boundaries(self) -> list[dict[str, Any]]:

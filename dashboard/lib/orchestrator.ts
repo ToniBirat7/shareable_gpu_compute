@@ -185,6 +185,12 @@ export interface LossCurve {
   points: { step: number; loss: number }[];
 }
 
+export interface GroupThroughput {
+  steps_s: number;
+  samples_s: number;
+  tokens_s: number;
+}
+
 export interface PlanStage {
   node_id: string;
   layers: [number, number];
@@ -264,6 +270,7 @@ export interface Job {
   max_missed_syncs?: number;
   progress: {
     stages: StageProgress[];
+    groups?: Record<string, { throughput: GroupThroughput | null }>;
     losses: Record<string, LossCurve>;
     // Held out, and kept separate from the training curve. They are measured on
     // different data at different frequencies, and the only reason to have both
