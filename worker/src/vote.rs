@@ -226,7 +226,7 @@ pub fn answer(floor: &Mutex<Floor>, method: &str, path: &str, body: &[u8], now: 
 
 /// One request off the wire: method, path and body. `None` for anything that
 /// is not a small, whole HTTP request.
-fn request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+fn request(stream: &mut impl Read) -> Option<(String, String, Vec<u8>)> {
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
@@ -258,6 +258,23 @@ fn request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
     }
     body.truncate(length);
     Some((method, path, body))
+}
+
+/// What anybody on the network may send a machine that stands: a request,
+/// and what it asks of the floor.
+#[cfg(fuzzing)]
+pub fn fuzz(mut data: &[u8]) {
+    static FLOOR: std::sync::OnceLock<Mutex<Floor>> = std::sync::OnceLock::new();
+    let floor = FLOOR.get_or_init(|| {
+        let made: Value = serde_json::from_str(include_str!("../coord.selftest.json")).unwrap();
+        let statement: Statement = serde_json::from_value(made["statement"].clone()).unwrap();
+        let roster = Roster { pool_key: statement.pool_key.clone(), made: 0, ids: Vec::new(), signature: String::new() };
+        let pool_id = made["pool_id"].as_str().unwrap_or_default();
+        Mutex::new(Floor::new(pool_id, Offer { term: 1, replica: (0, 0), statement, roster }))
+    });
+    if let Some((method, path, body)) = request(&mut data) {
+        let _ = answer(floor, &method, &path, &body, 0);
+    }
 }
 
 fn serve(mut stream: TcpStream, floor: &Mutex<Floor>) {

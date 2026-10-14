@@ -30,6 +30,12 @@ fn key_of(cert: &CertificateDer<'_>) -> Result<[u8; 32], Error> {
         .ok_or_else(|| Error::General("the certificate is not for a pool's key".into()))
 }
 
+/// A certificate as whoever answered on the pool's port presented it.
+#[cfg(fuzzing)]
+pub fn fuzz(data: &[u8]) {
+    let _ = key_of(&CertificateDer::from(data));
+}
+
 #[derive(Debug)]
 struct Pinned {
     pool_id: String,

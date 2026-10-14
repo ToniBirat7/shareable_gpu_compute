@@ -117,6 +117,23 @@ fn header(path: &Path) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
+/// A weights file as another machine sent it.
+#[cfg(fuzzing)]
+pub fn fuzz(data: &[u8]) {
+    let dir = std::env::temp_dir();
+    let (src, out) = (
+        dir.join(format!("dscp-fuzz-{}.safetensors", std::process::id())),
+        dir.join(format!("dscp-fuzz-{}.part", std::process::id())),
+    );
+    if std::fs::write(&src, data).is_err() {
+        return;
+    }
+    if let Ok(names) = manifest(&src) {
+        let names: Vec<String> = names.into_keys().collect();
+        let _ = part(&src, &names, &out);
+    }
+}
+
 /// Each tensor's name and bytes, which is what the orchestrator splits owners
 /// by. An int8 scale (`name~scale`) is counted into its tensor rather than
 /// listed, because it has to go wherever its tensor goes.

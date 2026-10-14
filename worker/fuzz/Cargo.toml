@@ -1,0 +1,88 @@
+# The worker's own sources built as a library, so that libFuzzer can call what
+# reads a stranger's bytes (`dscp_worker::fuzzing`, at the end of
+# `../src/main.rs`). Not a member of anything and never released.
+#
+#   ./scripts/ops/fuzz_rust.sh [seconds per target]
+#
+# The dependencies below are the worker's, line for line: a dependency added
+# there and not here fails this build, which is how the two are kept alike.
+[package]
+name = "dscp-worker-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+build = "../build.rs"
+
+[package.metadata]
+cargo-fuzz = true
+
+[lib]
+name = "dscp_worker"
+path = "../src/main.rs"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "hickory-dns"] }
+hickory-resolver = "0.25"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+signal-hook = { version = "0.3", default-features = false }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+netdev = { version = "0.46", default-features = false, features = ["gateway", "apple-system-configuration-extra"] }
+socket2 = "0.6"
+sha2 = "0.10"
+hex = "0.4"
+getrandom = "0.2"
+blake2 = { version = "0.10", default-features = false }
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "link"
+path = "fuzz_targets/link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "word"
+path = "fuzz_targets/word.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hello"
+path = "fuzz_targets/hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file"
+path = "fuzz_targets/file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "certificate"
+path = "fuzz_targets/certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ballot"
+path = "fuzz_targets/ballot.rs"
+test = false
+doc = false
+bench = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
+[workspace]

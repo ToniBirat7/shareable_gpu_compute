@@ -16,7 +16,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
+    // The directory above this crate, or two above when `worker/fuzz` builds
+    // these same sources as its library.
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let root = manifest
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join("daemon").is_dir())
+        .expect("a checkout with daemon/ above this crate")
+        .to_path_buf();
     let mut files = vec![
         PathBuf::from("worker/trainer.py"),
         // What a coordinator's timers run (`coordinator backup`, `snapshot`).

@@ -109,6 +109,12 @@ fn recv_hello(s: &mut impl Read) -> std::io::Result<Hello> {
     serde_json::from_slice(&body).map_err(std::io::Error::other)
 }
 
+/// The first bytes a listener reads from whoever dialled it.
+#[cfg(fuzzing)]
+pub fn fuzz(mut data: &[u8]) {
+    let _ = recv_hello(&mut data);
+}
+
 // ───────────────────────── listening ─────────────────────────
 
 /// A dual-stack listener: IPv4 over Wi-Fi and IPv6 link-local over a cable on

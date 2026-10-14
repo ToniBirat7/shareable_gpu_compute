@@ -23,6 +23,10 @@
 //!
 //! Everything it owns lives under `~/.dscp`; override with DSCP_HOME.
 
+// `worker/fuzz` builds this file as a library and calls `fuzzing` alone, so
+// everything else here is unused in that build and in no other.
+#![cfg_attr(fuzzing, allow(dead_code, unused_imports))]
+
 #[macro_use]
 mod log;
 mod netif;
@@ -3956,6 +3960,18 @@ fn add_link(cmd: &mut Command, side: &str, link: Option<&client::Link>) -> Resul
         _ => return Err(format!("{side} link is neither answered nor dialled")),
     }
     Ok(())
+}
+
+/// What reads a stranger's bytes, each by one name, for `worker/fuzz`
+/// (`scripts/ops/fuzz_rust.sh`). Whatever arrives, each must come back: a
+/// panic is the finding.
+#[cfg(fuzzing)]
+pub mod fuzzing {
+    pub use crate::peer::fuzz as file;
+    pub use crate::pin::fuzz as certificate;
+    pub use crate::pool::{fuzz_link as link, fuzz_word as word};
+    pub use crate::probe::fuzz as hello;
+    pub use crate::vote::fuzz as ballot;
 }
 
 fn main() {

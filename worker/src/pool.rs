@@ -185,6 +185,29 @@ pub struct Statement {
 
 const COORD_PREFIX: &str = "DSCP-COORD-V1";
 
+/// A join link as somebody pasted it.
+#[cfg(fuzzing)]
+pub fn fuzz_link(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = parse_link(text);
+    }
+}
+
+/// A pool's proof and its word that a machine may coordinate, as a machine
+/// that claims to be the pool sent them. The pool id is the one the key in
+/// the input hashes to, so the reader is taken past its first refusal.
+#[cfg(fuzzing)]
+pub fn fuzz_word(data: &[u8]) {
+    let id_of = |key: &str| {
+        let key: Option<[u8; 32]> = hex::decode(key).ok().and_then(|b| b.try_into().ok());
+        key.map(|k| identity::device_id(&k)).unwrap_or_default()
+    };
+    if let Ok(s) = serde_json::from_slice::<Statement>(data) {
+        let _ = verify_statement(&id_of(&s.pool_key), &s, 0);
+        let _ = verify_proof(&id_of(&s.pool_key), &s.pool_key, &s.device_id, &s.signature);
+    }
+}
+
 /// Is `s` the word of the pool `pool_id`, about the device it names, and
 /// still good at `now`? Says which part is not.
 pub fn verify_statement(pool_id: &str, s: &Statement, now: u64) -> Result<(), String> {

@@ -65,6 +65,10 @@ blake2 = { version = "0.10", default-features = false }
 # PR_SET_PDEATHSIG, so a pip an agent started stops with it (`dies_with_us`).
 libc = "0.2"
 
+# `fuzzing` is what cargo-fuzz sets when `worker/fuzz` builds these sources.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
 [profile.release]
 opt-level = "z"
 lto = true
