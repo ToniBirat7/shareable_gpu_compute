@@ -36,6 +36,7 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | `status.json` | agent | app, `dscp-worker status` | what the agent is doing; schema below |
 | `paused` | app, `dscp-worker pause` | agent (guard, every 2 s) | exists = the owner paused sharing |
 | `pair.request` | app | agent (every 1 s) | mint a pairing code; the agent deletes it and answers in `status.json` |
+| `stop` | app, on Windows | agent (every 1 s) | exists = stop, as SIGTERM asks where there is one; the agent deletes it, stops its trainer and detaches |
 | `desktop.json` | app | app | the app's settings: coordinator, web URL, name, memory limit, whether it runs the agent |
 | `pool.json` | `dscp-worker join`, which the app runs | agent, app | the pool this machine joined: its id, name and addresses, this machine's name and tier; nothing secret (D36) |
 | `agent.log` | agent started by the app | a person | its output, truncated on each start |
@@ -86,7 +87,7 @@ Checked: the `.deb`'s entry, the Join card through the dev bridge (`?offer=<link
 
 With *Run the worker from this app* on (the default), the app starts the bundled `dscp-worker agent` at launch when no live agent is publishing, with the settings as environment (`DSCP_ORCHESTRATOR`, `DSCP_NODE_ID`, `DSCP_VRAM_LIMIT_GB`, `DSCP_ENROLMENT_SECRET`, `DSCP_TIER=2`).
 On a machine that joined by link only the memory limit is passed, and the other four are removed from the agent's environment, since any of them would win over `pool.json`.
-Quit in the tray, or SIGTERM to the app (a logout), sends the agent SIGTERM; the agent stops its trainer and detaches from the orchestrator.
+Quit in the tray, or SIGTERM to the app (a logout), asks the agent to stop by SIGTERM on Unix or the `stop` file on Windows; the agent stops its trainer and detaches from the orchestrator.
 An agent that something else started - a lab machine's service - is watched and never started twice or stopped.
 Changing the coordinator, name, memory limit or secret restarts an agent the app started.
 
@@ -129,7 +130,7 @@ Developing the page without the app: `DSCP_HOME=... DSCP_ORCHESTRATOR=... npm ru
 | | Built | What the installer does |
 |---|---|---|
 | **Linux** | yes, `.deb`; `.rpm` and AppImage configured | app and worker in `/usr/bin`, desktop entry, icons, and a `ufw` profile and a `firewalld` service for ports 47599 to 47620, allowed by the package where a firewall is on (`src-tauri/linux/`) |
-| **Windows** | no | NSIS, per machine, adds an inbound firewall rule for `dscp-worker.exe` (D28: a bare cable is a Public network) in `src-tauri/windows/hooks.nsh`; start-at-login is a per-user logon entry, consistent with D20. Needs a Windows worker build first, and a graceful stop for the agent (Windows has no SIGTERM; the app currently kills it) |
+| **Windows** | no | NSIS, per machine, adds an inbound firewall rule for `dscp-worker.exe` (D28: a bare cable is a Public network) in `src-tauri/windows/hooks.nsh`; start-at-login is a per-user logon entry, consistent with D20. Needs a Windows worker build to verify the file based stop. |
 | **macOS** | no | `Info.plist` carries the Local Network usage string macOS 15 asks for before reaching a cable peer. Needs a macOS worker build; training there is MPS, v2 (D3) |
 
 ## What was verified

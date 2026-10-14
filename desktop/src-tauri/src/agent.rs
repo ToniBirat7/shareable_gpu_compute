@@ -2,8 +2,8 @@
 //!
 //! The agent is the same `dscp-worker agent` a lab machine runs as a service,
 //! and it stays the only thing that talks to the pool as this machine. The app
-//! reads what it publishes (`status.json`), leaves it the two files it watches
-//! (`paused`, `pair.request`), and - when nothing else is running it - starts
+//! reads what it publishes (`status.json`), leaves it the files it watches
+//! (`paused`, `pair.request`, `stop`), and - when nothing else is running it - starts
 //! it and stops it. `worker/src/status.rs` is the other half of this.
 
 use std::fs::File;
@@ -288,9 +288,9 @@ impl Agent {
         Ok(())
     }
 
-    /// Stop the agent this app started. SIGTERM, which the agent answers by
-    /// stopping its trainer and telling the orchestrator it is going; never
-    /// SIGKILL, which would leave the trainer holding the GPU.
+    /// Stop the agent this app started. SIGTERM on Unix or a file on Windows
+    /// lets it stop its trainer and tell the orchestrator it is going.
+    /// On Windows, kill only if it has not exited after 20 seconds.
     pub fn stop(&self) {
         let Ok(mut slot) = self.child.lock() else { return };
         let Some(mut child) = slot.take() else { return };
@@ -298,16 +298,19 @@ impl Agent {
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
         }
-        // Windows has no SIGTERM for a console-less child. Unverified there:
-        // there is no Windows worker build yet (docs/design/DESKTOP_APP.md).
+        // Windows has no SIGTERM for a console-less child.
         #[cfg(not(unix))]
-        let _ = child.kill();
+        let _ = std::fs::write(home().join("stop"), b"");
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+        #[cfg(not(unix))]
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            let _ = child.kill();
         }
     }
 

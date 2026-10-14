@@ -1750,13 +1750,14 @@ fn run() -> Result<(), String> {
 
 /// Join an orchestrator and stay joined.
 ///
-/// Set by SIGTERM or SIGINT, read everywhere that can act on it.
+/// Set by SIGTERM, SIGINT or the stop file, read everywhere that can act on it.
 ///
 /// A handler may only touch async-signal-safe state, so it sets this and
 /// nothing else. Everything that matters - stopping the trainer, saying
 /// goodbye - happens back on a normal thread, which is also the only place it
 /// is safe to make an HTTP request from.
 static SHUTDOWN: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static WATCH_SHUTDOWN: OnceLock<()> = OnceLock::new();
 
 fn shutdown_flag() -> &'static Arc<AtomicBool> {
     SHUTDOWN.get_or_init(|| Arc::new(AtomicBool::new(false)))
@@ -1767,7 +1768,7 @@ pub fn shutting_down() -> bool {
     shutdown_flag().load(Ordering::Relaxed)
 }
 
-/// Listen for the two signals that mean "stop", so the pool hears about it.
+/// Listen for the signals and stop file that mean "stop", so the pool hears about it.
 ///
 /// D23. Before this the supervisor had no handler at all, so `systemctl stop`,
 /// a closing lid, a power cut and a crash were one event to the orchestrator:
@@ -1779,11 +1780,30 @@ pub fn shutting_down() -> bool {
 /// listen for a signal still works; it just departs the old way, which is the
 /// way every worker departed until now.
 fn watch_for_shutdown() {
-    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
-        if let Err(e) = signal_hook::flag::register(signal, Arc::clone(shutdown_flag())) {
-            warn!("  could not listen for signal {signal}: {e}");
+    watch_for_shutdown_at(home().join("stop"));
+}
+
+/// The same, with the stop file named: Windows has no TERM to send, so the
+/// desktop app asks by this file. An old one is removed first, so a request
+/// the last run never read does not stop this one.
+fn watch_for_shutdown_at(stop: PathBuf) {
+    WATCH_SHUTDOWN.get_or_init(|| {
+        for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+            if let Err(e) = signal_hook::flag::register(signal, Arc::clone(shutdown_flag())) {
+                warn!("  could not listen for signal {signal}: {e}");
+            }
         }
-    }
+        let _ = std::fs::remove_file(&stop);
+        let flag = Arc::clone(shutdown_flag());
+        thread::spawn(move || loop {
+            if stop.exists() {
+                let _ = std::fs::remove_file(&stop);
+                flag.store(true, Ordering::Relaxed);
+                return;
+            }
+            thread::sleep(Duration::from_secs(1));
+        });
+    });
 }
 
 /// Registers, heartbeats on a background thread, then polls for an assignment
@@ -4340,28 +4360,40 @@ mod tests {
     /// moment nobody is watching.
     #[test]
     fn a_term_signal_is_noticed_rather_than_killing_the_supervisor_outright() {
+        let root = std::env::temp_dir().join(format!("dscp-stop-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let stop = root.join("stop");
+        std::fs::write(&stop, b"").unwrap();
         assert!(!super::shutting_down(), "the flag starts clear");
-        super::watch_for_shutdown();
+        // Twice, as a restarted agent loop would: one handler, one watcher.
+        super::watch_for_shutdown_at(stop.clone());
+        super::watch_for_shutdown_at(stop.clone());
+        assert!(!stop.exists(), "a stale stop file must be removed at startup");
         assert!(!super::shutting_down(), "registering must not set it");
+
+        std::fs::write(&stop, b"").unwrap();
+        for _ in 0..400 {
+            if super::shutting_down() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(super::shutting_down(), "the stop file was not noticed");
+        assert!(!stop.exists(), "the stop file must be removed");
+        super::shutdown_flag().store(false, std::sync::atomic::Ordering::Relaxed);
 
         signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
         // Delivery is not instantaneous, and a test that assumed it was would
         // fail once a fortnight on a loaded machine.
         for _ in 0..200 {
             if super::shutting_down() {
+                let _ = std::fs::remove_dir_all(&root);
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("SIGTERM was raised and the supervisor did not notice");
-    }
-
-    /// Registering twice is what a restarted agent loop would do, and it must
-    /// not replace the handler with one that does nothing.
-    #[test]
-    fn listening_twice_is_harmless() {
-        super::watch_for_shutdown();
-        super::watch_for_shutdown();
     }
 
     /// O15, step two: every port a worker owns is in its card's block, and no
