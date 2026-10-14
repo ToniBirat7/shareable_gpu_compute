@@ -199,7 +199,9 @@ fi
 # Proof it runs at all before anyone downloads it. `doctor` touches storage,
 # the GPU and the runtime, which is most of what could be wrong with a build.
 echo "==> smoke test"
-DSCP_HOME="$(mktemp -d)" "$DIST/$ASSET" doctor | sed 's/^/    /' || true
+smoke_home=$(mktemp -d)
+DSCP_HOME="$smoke_home" "$DIST/$ASSET" doctor | sed 's/^/    /' || true
+rm -rf "$smoke_home"
 
 if [ -n "$VERSION" ]; then
   # An unsigned publish is the one thing this script will not help with. The

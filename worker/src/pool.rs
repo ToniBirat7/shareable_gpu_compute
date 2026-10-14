@@ -629,7 +629,9 @@ fn found_by_dns(at: &str) -> Result<(), String> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         return Err(format!(
-            "the network's DNS names the pool {name} ({words}) at {at}, and joining a pool found that way              needs a person to say it is the one they meant. Run this in a terminal, or give the link,              or the code with --at {at}."
+            "the network's DNS names the pool {name} ({words}) at {at}, and joining a pool found that way \
+             needs a person to say it is the one they meant. Run this in a terminal, or give the link, \
+             or the code with --at {at}."
         ));
     }
     if confirmed(&name, &words, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
