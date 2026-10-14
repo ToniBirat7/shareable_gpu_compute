@@ -31,6 +31,8 @@ Its first nightly copy of the database was three files: SQLite's backup API carr
 The copy is now made a single file before it is checked, and pruning takes a copy's sidecars with it (`373e2bc`); node-c runs the 0.12.3 script until a release carries it, which costs 32 KB a night.
 The runbook's submit command was `op.py POST /jobs`, which on a coordinator is the page and answers 404; every route is under `/api/v1`, and the steps for Monday are now in `design/PILOT.md` with that prefix.
 `coordinator invite` printed one `--at`, the first network card's address: on node-c that is the office LAN, which a machine at home cannot reach, while the link itself carried all three. It now prints every address, the first as before.
+**Every hourly snapshot of the pilot pool recorded the other pool's memory.** `pilot_snapshot.py` took the first process that looked like an orchestrator, and node-c runs two: it wrote 64 MB, the standing orchestrator's, while the pilot's coordinator held 88.
+The week's "memory flat" row would have been judged on a process the week never touched. It now takes the orchestrator whose `--db` is in the data directory it was given; run on node-c from master it read 87 MB for the pilot and 64 for the standing pool. 0.12.3 still carries the old script.
 On the way, five operator routes had `require_operator` above their docstrings, so the docstrings were dead strings and their OpenAPI descriptions empty (`12dc7d6`).
 
 **The fuzzing entry points broke the desktop's clippy, and only the full run saw it.**

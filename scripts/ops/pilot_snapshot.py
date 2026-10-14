@@ -46,9 +46,12 @@ def tree_bytes(path: Path) -> int:
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) if path.is_dir() else 0
 
 
-def orchestrator_rss_mb() -> float | None:
-    """Resident memory of the orchestrator's process, from /proc: started as
-    `orchestrator.py` from a checkout or as `-m daemon.coordinator` by the binary."""
+def orchestrator_rss_mb(data: Path) -> float | None:
+    """Resident memory of the orchestrator whose `--db` is in `data`, from /proc:
+    started as `orchestrator.py` from a checkout or as `-m daemon.coordinator` by
+    the binary. By its database, because a machine can run two: the pilot pool
+    beside the standing one on node-c (2026-10-14)."""
+    want = (data / "orchestrator.db").resolve()
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             cmd = (proc / "cmdline").read_bytes().split(b"\0")
@@ -56,6 +59,10 @@ def orchestrator_rss_mb() -> float | None:
                 continue
             if cmd and cmd[0].endswith(b"uv"):
                 continue    # the `uv run` wrapper, not the interpreter under it
+            args = [part.decode(errors="replace") for part in cmd]
+            db = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--db"), None)
+            if db is None or ((proc / "cwd").resolve() / db).resolve() != want:
+                continue
             for line in (proc / "status").read_text().splitlines():
                 if line.startswith("VmRSS:"):
                     return int(line.split()[1]) / 1024
@@ -121,7 +128,7 @@ def main() -> int:
         "dispatcher": get(base, "/dispatcher"),
         "health": get(base, "/health"),
         "disk_free_bytes": shutil.disk_usage(args.data).free,
-        "orchestrator_rss_mb": orchestrator_rss_mb(),
+        "orchestrator_rss_mb": orchestrator_rss_mb(args.data),
     }
     args.out.mkdir(parents=True, exist_ok=True)
     name = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())

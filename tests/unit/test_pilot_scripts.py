@@ -126,3 +126,28 @@ def test_with_no_job_named_every_unfinished_job_is_watched(snapshot):
     assert snapshot.live_jobs(listing) == ["a", "b", "e"]
     assert snapshot.live_jobs([{"job_id": "x", "state": "draining"}]) == ["x"]
     assert snapshot.live_jobs({"error": "URLError"}) == []
+
+
+def test_memory_is_read_from_the_orchestrator_of_this_data_and_not_a_neighbour(snapshot, tmp_path):
+    """node-c, 2026-10-14: the pilot pool's coordinator runs beside the
+    standing orchestrator, and every snapshot recorded the standing one's
+    memory, 64 MB against the pilot's 88."""
+    import subprocess
+    import time
+
+    body = "import sys, time\nheld = bytearray(int(sys.argv[1]) << 20)\ntime.sleep(60)\n"
+    procs = []
+    for name, mb in (("neighbour", 1), ("ours", 80)):
+        d = tmp_path / name
+        (d / "data").mkdir(parents=True)
+        (d / "orchestrator.py").write_text(body)
+        procs.append(subprocess.Popen(
+            [sys.executable, str(d / "orchestrator.py"), str(mb), "--db", "data/orchestrator.db"], cwd=d))
+    try:
+        time.sleep(1.5)
+        rss = snapshot.orchestrator_rss_mb(tmp_path / "ours" / "data")
+        assert rss is not None and rss > 60, rss
+        assert snapshot.orchestrator_rss_mb(tmp_path / "nobody" / "data") is None
+    finally:
+        for p in procs:
+            p.kill()
