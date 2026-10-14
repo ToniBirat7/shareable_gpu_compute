@@ -175,6 +175,7 @@ static CURRENT: Mutex<Option<(PathBuf, Status)>> = Mutex::new(None);
 /// the one-shot subcommands never write a status for an agent that is not
 /// running.
 pub fn start(home: &Path, status: Status) {
+    sweep(home);
     if let Ok(mut slot) = CURRENT.lock() {
         *slot = Some((file(home), status));
     }
@@ -216,6 +217,23 @@ pub fn clear(code: &str) {
 /// What is wrong now, for the heartbeat to tell the pool.
 pub fn problems() -> Vec<Problem> {
     CURRENT.lock().ok().and_then(|slot| slot.as_ref().map(|(_, s)| s.problems.clone())).unwrap_or_default()
+}
+
+/// Remove the temporary files of agents that were stopped between writing and
+/// renaming. Each is named by its process, so without this every such stop
+/// leaves one more (node-a, 2026-10-14).
+fn sweep(home: &Path) {
+    let Ok(entries) = std::fs::read_dir(home) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(pid) = name.strip_prefix("status.json.").and_then(|r| r.strip_suffix(".tmp")) else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else { continue };
+        if pid != std::process::id() && !crate::release::alive(pid) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn write(path: &Path, status: &Status) -> std::io::Result<()> {
@@ -289,6 +307,22 @@ mod tests {
         // No temporary file is left behind to be mistaken for state.
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, vec![std::ffi::OsString::from("status.json")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_stopped_agents_temporary_file_is_swept_and_a_running_ones_kept() {
+        let dir = std::env::temp_dir().join(format!("dscp-status-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Above Linux's largest pid, so never running; 1 always is.
+        for name in ["status.json.4194305.tmp", "status.json.1.tmp", "status.json.x.tmp", "other.4194305.tmp"] {
+            std::fs::write(dir.join(name), b"{}").unwrap();
+        }
+        sweep(&dir);
+        let mut left: Vec<_> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        left.sort();
+        assert_eq!(left, ["other.4194305.tmp", "status.json.1.tmp", "status.json.x.tmp"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

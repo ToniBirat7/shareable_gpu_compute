@@ -197,7 +197,7 @@ pub fn sweep_stale(dir: &Path) -> usize {
 
 /// Whether process `pid` is still running. Where that cannot be asked yet, it
 /// is: a leftover kept costs disk, a build in progress deleted costs the build.
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     if cfg!(target_os = "linux") {
         Path::new(&format!("/proc/{pid}")).exists()
     } else {
