@@ -78,7 +78,7 @@ Each command runs on the machine named, as its user; `op` is `python3 ~/.dscp-of
 
 1. **node-c's card is free.** nepali (`serve.py`) is stopped by node-c's owner, never by us. Check it, on node-c: `nvidia-smi --query-compute-apps=pid --format=csv,noheader` prints nothing.
 2. **The pilot workers take the port.** Two workers on one machine share one block of ports, and only the first to start listens on 47599. On both machines: `systemctl --user stop dscp-worker.service`, then `systemctl --user restart dscp-pilot-worker.service`.
-3. **Both are in the pool.** `op GET /api/v1/workers` answers `"count":2`, `"dispatchable":2` and `"unmeasured_links":0` within a minute or two.
+3. **Both are in the pool.** `op GET /api/v1/workers` answers `"count":2`, `"dispatchable":2` and `"unmeasured_links":0` within a minute or two. Every machine runs 0.12.4, the release that carries `df1de53`: `~/dscp-office-bin/coord/dscp-worker version` on node-c and `~/dscp-office-bin/dscp-worker version` on both (an agent aligns to its coordinator's version when it starts).
 4. **Measure the rate, which also rehearses.** No route changes a running job's `steps`, so the week's length is measured by a job of its own before the week's job exists. Submit `~/.dscp-office-pool/pilot-job.json` with `steps` 200: `op POST /api/v1/jobs "$(python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); j["steps"]=200; print(json.dumps(j))' ~/.dscp-office-pool/pilot-job.json)"`.
    Once it reaches `running`, read its `step` from `op GET /api/v1/jobs/<id>` twice, an hour apart; the first held-out value, the hourly snapshot with the job in it and a sync are the rehearsal's checks.
    Then `op DELETE "/api/v1/jobs/<id>?reason=rehearsal"`.
