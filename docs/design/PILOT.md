@@ -83,6 +83,10 @@ Each command runs on the machine named, as its user; `op` is `python3 ~/.dscp-of
    Once it reaches `running`, read its `step` from `op GET /api/v1/jobs/<id>` twice, an hour apart; the first held-out value, the hourly snapshot with the job in it and a sync are the rehearsal's checks.
    Then `op DELETE "/api/v1/jobs/<id>?reason=rehearsal"`.
 5. **Set the length and submit the week's job.** `steps` = 2 x (steps per hour) x 103, the hours from Monday 09:00 to Friday 16:00, written into `pilot-job.json`; then `op POST /api/v1/jobs "$(cat ~/.dscp-office-pool/pilot-job.json)"`, and its id into the intervention log as its first line.
+**Open, the owner's: node-a's tier.** It joined the pilot pool at Tier 1, while Stage 0 above has it as a Tier 2 laptop.
+Planned offline on 2026-10-14 with both machines' free memory: at Tier 1 the job starts as two groups; at Tier 2 it starts on node-c alone and node-a joins at an outer sync, which is the path the *arrivals and departures* row is about.
+The tier is the invite's, so changing it is a new `coordinator invite` without `--anchor` and a `join` on node-a with it, before step 2.
+
 6. **The intervention log** is `~/.dscp-office-pool/interventions.log` on node-c, one line per act: when, who, what, why. Everything before the week's job is submitted is not an intervention.
 
 On Friday, after the checks of *What it has to show*: cancel the job, the one planned intervention, then on both machines `systemctl --user stop dscp-pilot-worker.service` and `systemctl --user start dscp-worker.service`, which gives the standing pool its port back.
