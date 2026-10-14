@@ -1392,7 +1392,6 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
 
 @router.delete("/jobs/{job_id}")
 def cancel_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any]:
-    auth.require_operator(request)
     """Stop a job. Idempotent, and it settles what was already earned.
 
     The workers are not told directly. A stage that is training is not polling
@@ -1403,6 +1402,7 @@ def cancel_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any
     Nothing new has to be reachable, which matters on a pool where half the
     machines cannot be dialled at all.
     """
+    auth.require_operator(request)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -1674,8 +1674,8 @@ def dispatcher_status() -> dict[str, Any]:
 
 @router.post("/dispatcher/tick")
 def dispatcher_tick(request: Request) -> dict[str, Any]:
-    auth.require_operator(request)
     """Run one pass now. For operators and for tests; the loop runs anyway."""
+    auth.require_operator(request)
     r = _dispatcher.tick()
     return {
         "planned": r.planned,
@@ -1961,13 +1961,13 @@ async def upload_adapter(
 def download_adapter(job_id: str, request: Request) -> Response:
     # The artefact. D2 says the submitter owns these weights, and until now
     # anyone who could reach the port could take them.
-    auth.require_operator(request)
     """The finished adapter, or a refusal that says what is missing.
 
     409 rather than a partial file. A merged adapter with a hole in it loads
     perfectly and behaves as the untouched base for the missing layers, so
     handing one over would be handing over a different model without saying so.
     """
+    auth.require_operator(request)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -2534,12 +2534,12 @@ def submit_verdict(
 
 @router.get("/jobs/{job_id}/adapter/config")
 def adapter_config(job_id: str, request: Request) -> Response:
-    auth.require_operator(request)
     """The config that loads beside the artefact, so the pair loads anywhere.
 
     `adapter_config.json` in PEFT's schema for an adapter; the model's own
     `config.json` for a pre-training job, whose artefact is the whole model.
     """
+    auth.require_operator(request)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -2583,7 +2583,6 @@ def _dataset_dir() -> Path:
 
 @router.post("/datasets")
 async def upload_dataset(request: Request) -> dict[str, Any]:
-    auth.require_operator(request)
     """Store a corpus and return the id a job names it by.
 
     Streamed to disk with a running hash, so the cap applies while reading and a
@@ -2591,6 +2590,7 @@ async def upload_dataset(request: Request) -> dict[str, Any]:
     same corpus twice is idempotent, and a job's `file:<id>` cannot silently
     come to mean different bytes.
     """
+    auth.require_operator(request)
     directory = _dataset_dir()
     directory.mkdir(parents=True, exist_ok=True)
     digest = hashlib.blake2b(digest_size=16)
