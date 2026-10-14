@@ -30,6 +30,7 @@ Nothing checked the claim; `audit.sh` does now (`3cc511c`).
 Its first nightly copy of the database was three files: SQLite's backup API carries WAL mode into the copy, the read-only `quick_check` cannot remove the `-wal` and `-shm` it opens, and pruning by `*.db` would have orphaned both every night.
 The copy is now made a single file before it is checked, and pruning takes a copy's sidecars with it (`373e2bc`); node-c runs the 0.12.3 script until a release carries it, which costs 32 KB a night.
 The runbook's submit command was `op.py POST /jobs`, which on a coordinator is the page and answers 404; every route is under `/api/v1`, and the steps for Monday are now in `design/PILOT.md` with that prefix.
+`coordinator invite` printed one `--at`, the first network card's address: on node-c that is the office LAN, which a machine at home cannot reach, while the link itself carried all three. It now prints every address, the first as before.
 On the way, five operator routes had `require_operator` above their docstrings, so the docstrings were dead strings and their OpenAPI descriptions empty (`12dc7d6`).
 
 **The fuzzing entry points broke the desktop's clippy, and only the full run saw it.**

@@ -278,12 +278,18 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
     println!("On the machine that is joining, either of:\n");
     println!("  dscp join {}\n", text("link"));
     // The port only when it is not the one a joining machine assumes.
-    let addr = v["addresses"][0].as_str().unwrap_or("<this machine's address>");
-    let at = match v["port"].as_u64() {
+    let at = |addr: &str| match v["port"].as_u64() {
         Some(p) if p != u64::from(PORT) => format!("{}:{p}", bracketed(addr)),
         _ => addr.to_string(),
     };
-    println!("  dscp join {} --at {at}", text("code"));
+    let addrs: Vec<&str> = v["addresses"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+    println!("  dscp join {} --at {}", text("code"), at(addrs.first().copied().unwrap_or("<this machine's address>")));
+    // The first is whichever network card was listed first, not the one the
+    // joiner shares: an office address is no use from home (node-c, 2026-10-14).
+    if addrs.len() > 1 {
+        let rest: Vec<String> = addrs[1..].iter().map(|a| format!("--at {}", at(a))).collect();
+        println!("  (from another network: {})", rest.join(" or "));
+    }
     Ok(())
 }
 
