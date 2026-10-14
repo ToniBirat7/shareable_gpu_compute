@@ -23,6 +23,7 @@ machine is present when nothing has heard from it since before the restart.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextlib
 import hashlib
 import hmac
@@ -2573,11 +2574,20 @@ def adapter_config(job_id: str, request: Request) -> Response:
 MAX_DATASET_BYTES = 2 * 1024 * 1024 * 1024
 
 
+_scratch_datasets: Path | None = None
+
+
 def _dataset_dir() -> Path:
     """Beside the store, so one path configures both. `:memory:` gets a temp
-    directory, which is right for a run that is deliberately keeping nothing."""
+    directory of this process's own, removed when it exits: a run that is
+    deliberately keeping nothing. One shared path kept a corpus one run wrote,
+    and the next run's test of an absent corpus found it."""
+    global _scratch_datasets
     if _store is None or _store.path == ":memory:":
-        return Path(tempfile.gettempdir()) / "dscp-datasets"
+        if _scratch_datasets is None:
+            _scratch_datasets = Path(tempfile.mkdtemp(prefix="dscp-datasets-"))
+            atexit.register(shutil.rmtree, _scratch_datasets, ignore_errors=True)
+        return _scratch_datasets
     return Path(_store.path).resolve().parent / "datasets"
 
 
