@@ -1,4 +1,6 @@
-# The same target dir as the worker, on the NVMe data partition (see CLAUDE.md),
-# which also lets the two share compiled dependencies.
+# On the NVMe data partition (see CLAUDE.md), and not the worker's target dir:
+# tauri-build copies the bundled sidecar beside the app as `debug/dscp-worker`,
+# which in a shared directory replaced the worker's own debug build with the
+# sidecar's, and every harness after it ran that old binary (2026-10-15).
 [build]
-target-dir = "/run/media/tonibirat/New Volume/dscp/target"
+target-dir = "/run/media/tonibirat/New Volume/dscp/target-desktop"

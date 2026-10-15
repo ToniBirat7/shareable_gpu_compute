@@ -477,7 +477,7 @@ heavy transfer that fails over the cable retries the usual way.
 ./scripts/ops/release.sh v0.8.0
 # with the desktop app: build it now (it bundles the worker just built), then sign both
 (cd desktop && ./scripts/sidecar.sh --no-build && npx tauri build --bundles deb)
-cp "/run/media/tonibirat/New Volume/dscp/target/release/bundle/deb/DSCP_0.1.0_amd64.deb" dist/dscp-desktop_0.1.0_amd64.deb
+cp "/run/media/tonibirat/New Volume/dscp/target-desktop/release/bundle/deb/DSCP_0.1.0_amd64.deb" dist/dscp-desktop_0.1.0_amd64.deb
 ./scripts/ops/release.sh v0.8.0
 ```
 
@@ -590,6 +590,8 @@ CARGO_TARGET_DIR="$R/target-mac" cargo-zigbuild clippy --target aarch64-apple-da
 
 Separate target directories, so the Linux build that every harness runs is never rebuilt by a cross build.
 A macOS binary is checked and not linked: that needs Apple's SDK.
+The desktop app is checked the same way from `desktop/src-tauri`, with an empty file standing in for the sidecar (`binaries/dscp-worker-x86_64-pc-windows-gnu.exe`) and `llvm-windres` on `PATH` as `x86_64-w64-mingw32-windres`, which the icon resource needs.
+Its macOS check needs Apple's SDK too: `mac-notification-sys` compiles Objective-C against `Cocoa.h`.
 
 A trainer is asked to stop by SIGTERM on Linux and macOS.
 On Windows the agent makes `$DSCP_HOME/stop-<job>` instead, which every trainer is told of (`DSCP_STOP_FILE`) and takes as that signal; one that has not gone in 15 s is ended with `taskkill /F`.

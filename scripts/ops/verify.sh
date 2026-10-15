@@ -104,8 +104,11 @@ fi
 if [ "$FAST" -eq 0 ] && [ -d desktop/node_modules ] && command -v cargo >/dev/null 2>&1; then
   stage "desktop tsc"     npx --prefix desktop tsc --noEmit --project desktop
   stage "desktop sidecar" ./desktop/scripts/sidecar.sh
-  stage "desktop test"    cargo test --manifest-path desktop/src-tauri/Cargo.toml
-  stage "desktop clippy"  cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+  # Its own target dir, read from its config as the worker's is: the sidecar is
+  # copied beside the app as `debug/dscp-worker`, the worker's own debug build.
+  DESKTOP_TARGET=$(sed -n 's/^target-dir *= *"\(.*\)"/\1/p' desktop/src-tauri/.cargo/config.toml)
+  stage "desktop test"    env CARGO_TARGET_DIR="$DESKTOP_TARGET" cargo test --manifest-path desktop/src-tauri/Cargo.toml
+  stage "desktop clippy"  env CARGO_TARGET_DIR="$DESKTOP_TARGET" cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
   stage "desktop fmt"     cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --check
 elif [ "$FAST" -eq 0 ]; then
   NAMES+=("desktop"); RESULTS+=("skipped: desktop/node_modules absent, run npm install there")

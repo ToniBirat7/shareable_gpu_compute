@@ -107,6 +107,7 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   `git update-index --chmod=+x <file>`. Without it a clone cannot run `./scripts/ops/...`.
 - **Build the worker from `worker/`.** cargo finds `worker/.cargo/config.toml` from the cwd, so a
   build from the repo root lands in `worker/target/` and everything else runs the old binary.
+  The desktop has its own target dir (`target-desktop`): tauri-build copies the sidecar to `debug/dscp-worker`, which in a shared one silently replaced the worker's debug build.
 - `ruff format --check` fails under ruff >= 0.16: code was formatted with 0.4.4 (pinned in
   `.pre-commit-config.yaml`) while `pyproject.toml` leaves `ruff>=0.4.4` unpinned.
 - `get_settings()` is `lru_cache`'d; set env vars before first import. Tests override via
