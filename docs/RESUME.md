@@ -1,8 +1,53 @@
-# Where we stopped: 2026-10-11
+# Where we stopped: 2026-10-29
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
 Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
+
+## The plan, from 2026-10-29
+
+This is the order from here; the 2026-10-03 plan below stays as the record of how the sprints were built.
+Everything a stranger needs (Sprints L to U) is built on `master`; what is missing is proof on real machines, the second half of M, R and S.
+
+**Four rules that hold through every phase.**
+- A claim is done when it ran on two real machines, not when a namespace test passed.
+- One version per pool: no release reaches the pilot pool while a pilot job runs.
+- Nothing this project needs lives only on node-a's NTFS data partition (2026-10-29: a crash left it dirty, Linux refused to mount it, two files of the pilot home went unreadable).
+- Nothing of this project starts at boot on node-a; units there are started and stopped by hand.
+
+### Phase 0: the shortened dry run, 2026-10-29 evening to 2026-10-30 16:00
+
+The owner's word 2026-10-29: a short run now rather than waiting for Monday, judged with `pilot_verdict.py --nights 1`.
+1. node-c's card free: nepali stopped by its owner, and its cron watchdog (`run_server.sh --watch`, every 5 minutes) commented out, since killing the process alone brought it back in 5 minutes.
+2. The rate job (`d864906461a3`, 200 steps): it took two groups at once and ended in minutes, so the rate is read from its own record, not from two readings an hour apart as `design/PILOT.md` step 4 assumed.
+3. The run's job: `steps` = 2 x steps per hour x hours to Friday 16:00; its id the first line of `~/.dscp-office-pool/interventions.log` on node-c.
+4. node-a is off at night (the owner's laptop): that is the *departure* row, and node-c trains alone until it comes back.
+5. The *nights* row cannot pass: the pool empties only when node-c goes, and node-c stays up. Read it as not exercised, not as a pass.
+6. Friday 16:00: cancel, `pilot_verdict.py <job> --nights 1`, the verdict into `research/`; then nepali's owner uncomments the watchdog.
+During the run nothing touches node-c but the intervention log and reads.
+
+### Phase 1: in parallel with the run, no pool contact
+
+- **Track A (Claude, the pool's only operator):** the run; merging the other tracks; this file, `ROADMAP.md` and `CLAUDE.md` (which is past its 50-line budget).
+- **Track B (Antigravity, its own worktree and branch):** the documents' truth against the code, a research refresh, and Sprint O's acceptance walk; brief in the session record of 2026-10-29.
+- **Track C (Codex, from its quota reset):** M part two: rung 4 (link-local first contact on a cable), rung 5 (mDNS, never required) and the role proposal (4.3), each answered yes in D36.
+
+### Phase 2: after the verdict
+
+1. A release (0.12.5) carrying what `master` holds past 0.12.4: rung 3 end to end, the QR code, the Windows stop and firewall, `rustls` 0.23.46, and whatever Phase 1 merged. A whole pool together, coordinator first.
+2. The full dry run, Monday to Friday, once the short one passes all but *nights*; the owner decides whether node-c goes off one night so that row is exercised.
+3. T's capture between two real machines during a job (`tcpdump` on node-a needs root: the owner's).
+
+### Phase 3: platforms and public
+
+R needs a Windows machine or a Windows runner (NSIS) and a Mac; S needs CI's first run on a pull request, the image published, private reporting switched on, and the switch to public, after the pilot (D36). Each spends money or changes who can see the work, so each is the owner's word.
+
+### Robustness backlog found 2026-10-29
+
+- The repository (935 MB), `dscp/runtime` (6.8 GB) and the cargo trees (15 GB) are on the NTFS partition; moving them to btrfs needs the owner's word, since paths in configs and docs name `New Volume`.
+- A GPU tenant can come back by itself: step 1 of `design/PILOT.md` checks processes, it should check watchdogs too (crontab, units). DSCP sets no VRAM ceiling; the *foreign GPU load* guard exists and has not been seen yielding to a tenant that appears mid-job.
+- `pilot_verdict.py` fails the *nights* row where the anchor never sleeps; it should say not exercised.
+- `design/PILOT.md` step 4's hour between two readings does not fit a job this fast.
 
 ## The plan, from 2026-10-03
 
