@@ -10,7 +10,7 @@ Three pieces, each testable on its own:
 |---|---|
 | `daemon/pipeline/schedule.py` | which microbatch a stage touches and when. Pure ordering, no tensors |
 | `daemon/net/channel.py` | duplex framed I/O on background threads, so compute never blocks on the network |
-| `scripts/spike6_distributed_lora.py` | drives both against real weights |
+| `scripts/spikes/spike6_distributed_lora.py` | drives both against real weights |
 
 ## What microbatching buys, and what 1F1B buys
 
