@@ -241,6 +241,65 @@ def test_rejection_problem_populated_when_discrete_stage_exceeds_vram():
     assert "{" not in said["sentence"] + said["remedy"]
 
 
+def test_rejection_problem_populated_when_no_machines_left_to_plan():
+    """An admitted job that has no machines left when planning must carry code
+    'job-no-machines' and the catalogue sentence."""
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0, vram=8.0)])
+    q = JobQueue(reg)
+    job = q.admit(q.submit("m", model(layers=1, layer_gb=1.0)), now=t)
+    assert job.state is JobState.ADMITTED
+    # Advance time beyond heartbeat timeout so the node is no longer dispatchable
+    job = q.plan(job, now=t + 100.0, soft=False)
+    assert job.state is JobState.REJECTED
+    said = problem_now(job)
+    assert said["code"] == "job-no-machines"
+    assert said["kind"] == "cannot-run"
+    assert said["sentence"] == "No machine in the pool is online to run this job."
+    assert said["remedy"] == "Bring a machine in: dscp coordinator invite"
+
+
+def test_rejection_problem_populated_when_disk_shortfall(tmp_path, monkeypatch):
+    """A full-weight run that exceeds orchestrator disk must carry code
+    'job-no-disk' and the catalogue sentence."""
+    import dataclasses
+    import shutil as shutil_mod
+    from collections import namedtuple
+
+    from daemon.store.sqlite import Store
+
+    Usage = namedtuple("Usage", "total used free")
+    store = Store(tmp_path / "o.db")
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0, vram=8.0)])
+    q = JobQueue(reg, store)
+    prof = dataclasses.replace(model(layers=1, layer_gb=1.0), weight_bytes_per_param=2.0)
+    monkeypatch.setattr(shutil_mod, "disk_usage", lambda p: Usage(0, 0, 1_000_000))
+    job = q.plan(q.submit("m", prof, dtype="bfloat16", mode="pretrain"), now=t)
+    assert job.state is JobState.REJECTED
+    said = problem_now(job)
+    assert said["code"] == "job-no-disk"
+    assert said["kind"] == "one-action"
+    assert "coordinator's disk" in said["sentence"]
+    assert "Free space" in said["remedy"]
+
+
+def test_rejection_problem_populated_when_insufficient_credit():
+    """A job submitted with insufficient credit past the overdraft floor must
+    carry code 'job-no-credit' and the catalogue sentence."""
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(i, vram=8.0) for i in range(4)])
+    all_links(reg)
+    q = JobQueue(reg, max_overdraft=1.0)
+    job = q.plan(q.submit("m", model(), submitter_id="broke"), now=t)
+    assert job.state is JobState.REJECTED
+    said = problem_now(job)
+    assert said["code"] == "job-no-credit"
+    assert said["kind"] == "one-action"
+    assert "broke holds 0.00 credits" in said["sentence"]
+    assert "Lend a machine" in said["remedy"]
+
+
 def test_a_problem_stands_only_while_it_is_still_the_reason(tmp_path):
     """A job refused for now and placed later must not go on showing why it
     once could not be, and a restart must not lose why a job was turned away."""
