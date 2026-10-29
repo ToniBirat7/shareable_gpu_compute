@@ -100,7 +100,8 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   device node, taking every open handle with it - and with them the trainer *and* its supervisor,
   mid-run, silently. Nothing a run or a build depends on lives there now. The partition is mounted
   at `New Volume`, so **the path contains a space**: `pool.sh` builds its launch env as an array
-  because `env $env` word-splits.
+  because `env $env` word-splits. That partition is NTFS (ntfs3): a crash leaves it dirty, Linux then
+  refuses to mount it and files went unreadable (2026-10-29), so the pilot home is `~/.local/share/dscp-office` (btrfs).
 - CI runs on pull requests and by hand only, never on a push, while the repository is private (minutes). `cargo fmt --check` is enforced (root `rustfmt.toml`, 120 columns).
 - **A release build replaces itself with its pool's version when turned away (D36, `test_align.sh`); a debug build never does** (`DSCP_ALIGN=1` forces it), so a dev build in `target/` is not overwritten.
 - **`core.filemode` is false**, so a new script's exec bit is not recorded unless you run
