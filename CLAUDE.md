@@ -102,6 +102,8 @@ ones by topic: `docs/reference/GOTCHAS.md`. Evergreen ones below.
   at `New Volume`, so **the path contains a space**: `pool.sh` builds its launch env as an array
   because `env $env` word-splits. That partition is NTFS (ntfs3): a crash leaves it dirty, Linux then
   refuses to mount it and files went unreadable (2026-10-29), so the pilot home is `~/.local/share/dscp-office` (btrfs).
+- **Nothing of this project starts at boot on node-a (owner rule, strict).** Units there are on-demand launchers
+  (`systemctl --user start|stop dscp-pilot-worker`); never `enable`, never `service install`, no timers or autostart entries.
 - CI runs on pull requests and by hand only, never on a push, while the repository is private (minutes). `cargo fmt --check` is enforced (root `rustfmt.toml`, 120 columns).
 - **A release build replaces itself with its pool's version when turned away (D36, `test_align.sh`); a debug build never does** (`DSCP_ALIGN=1` forces it), so a dev build in `target/` is not overwritten.
 - **`core.filemode` is false**, so a new script's exec bit is not recorded unless you run
