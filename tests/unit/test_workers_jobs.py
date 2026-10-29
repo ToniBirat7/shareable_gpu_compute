@@ -211,6 +211,36 @@ def test_a_job_that_only_fits_with_volunteers_is_rejected():
     assert "{" not in said["sentence"] + said["remedy"]
 
 
+def test_rejection_problem_populated_when_discrete_stage_exceeds_vram():
+    """Reproduce 3825a6a76ff2: a model fits _min_stages on total bytes, but
+    discrete stage allocation exceeds usable VRAM. The rejection must carry
+    code 'job-too-large' and a catalogue sentence, not an empty problem."""
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0, vram=3.50)])  # 3.50 - 0.70 = 2.80 GB usable
+    q = JobQueue(reg)
+    # Total model weights = 2.67 + 0.08 + 0.05 = 2.80 GB (fits _min_stages),
+    # but discrete stage adds activations (30 MB) -> 2.83 GB > 2.80 GB.
+    m = ModelProfile(
+        name="SmolLM2-360M",
+        hidden_size=2048,
+        per_layer_bytes=(int(2.67 * 1e9),),
+        per_layer_kv_bytes=(0,),
+        embedding_bytes=int(0.08 * 1e9),
+        lm_head_bytes=int(0.05 * 1e9),
+        activation_bytes_per_token=58593,
+    )
+    job = q.admit(q.submit("repro", m), now=t)
+    assert job.state is JobState.REJECTED
+    said = problem_now(job)
+    assert said is not None, "problem must not be empty on discrete stage overflow"
+    assert said["code"] == "job-too-large"
+    assert said["kind"] == "cannot-run"
+    assert "2.83 GB" in said["sentence"]
+    assert "2.80 GB" in said["sentence"]
+    assert "1 machine" in said["sentence"]
+    assert "{" not in said["sentence"] + said["remedy"]
+
+
 def test_a_problem_stands_only_while_it_is_still_the_reason(tmp_path):
     """A job refused for now and placed later must not go on showing why it
     once could not be, and a restart must not lose why a job was turned away."""

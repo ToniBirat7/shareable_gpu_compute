@@ -277,6 +277,34 @@ async def test_the_owner_makes_a_machine_an_anchor_and_it_holds_at_once(client):
     assert beat.status_code == 401
 
 
+async def test_demoting_machine_tier_updates_registry_immediately(client):
+    """Reproduce 3825a6a76ff2: demoting an anchor machine from Tier 1 to Tier 2
+    must update WorkerRegistry immediately, without waiting for the worker's
+    next heartbeat, so admission does not plan against it as Tier 1."""
+    from daemon.api.orchestrator import get_registry
+
+    # Join and register an anchor machine (Tier 1)
+    token = token_of((await invite(client, tier=1))["link"])
+    _, _, r = await join(client, token, "anchor-node")
+    got = r.json()
+    device_id = got["device_id"]
+    worker_token = got["token"]
+    assert (await register(client, "anchor-node", worker_token, tier=1, device_id=device_id)).status_code == 200
+
+    reg = get_registry()
+    assert any(p.node_id == "anchor-node" for p in reg.tier1_peers()), "must be Tier 1 initially"
+
+    # Demote to Tier 2 as operator
+    path = f"/api/v1/devices/{device_id}/tier"
+    res = await client.post(path, json={"tier": 2}, headers=bearer(OPERATOR))
+    assert res.status_code == 200
+
+    # Registry must reflect demotion immediately
+    assert not any(p.node_id == "anchor-node" for p in reg.tier1_peers()), (
+        "anchor-node must be excluded from tier1_peers immediately upon demotion"
+    )
+
+
 async def test_a_refused_machine_stays_out_by_every_door_until_it_is_admitted(client):
     """Evicting revokes a token and the key buys another. Refusing is kept on
     the device, so the key, the name and the token all stop buying anything."""
