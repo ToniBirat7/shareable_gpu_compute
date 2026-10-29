@@ -10,7 +10,7 @@ Two files describing one project is how that happens, so there is only one now.
 
 Before changing anything:
 
-1. [`docs/DECISIONS.md`](docs/DECISIONS.md) is the authority. Twenty-seven decisions are locked
+1. [`docs/DECISIONS.md`](docs/DECISIONS.md) is the authority. Thirty-nine decisions are locked
    there with what each rejected. If anything contradicts it, the other thing is stale.
 2. [`docs/README.md`](docs/README.md) maps every document and says which to read for which
    question.
