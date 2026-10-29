@@ -4083,6 +4083,7 @@ def set_device_tier(device_id: str, body: TierBody, request: Request) -> dict[st
     _store.set_device_tier(device_id, body.tier)
     node = str(row["node_id"] or "")
     if node:
+        _registry.set_tier(node, body.tier)
         auth.revoke(node)
     audit().info("device tier set", device_id=device_id, node_id=node, tier=body.tier)
     return {"device_id": device_id, "tier": body.tier}

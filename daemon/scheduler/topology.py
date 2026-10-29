@@ -278,6 +278,14 @@ def training_bytes_per_param(
     return weight_bytes + moments
 
 
+def _gb_strings(need_gb: float, have_gb: float) -> tuple[str, str]:
+    need_s = f"{need_gb:.1f} GB"
+    have_s = f"{have_gb:.1f} GB"
+    if need_s == have_s:
+        return f"{need_gb:.2f} GB", f"{have_gb:.2f} GB"
+    return need_s, have_s
+
+
 def _min_stages(
     model: ModelProfile, peers: list[Peer], train_per_param: float = 0.0
 ) -> int:
@@ -299,11 +307,12 @@ def _min_stages(
         running += p.usable_gb
         if running >= total_gb:
             return i
+    need_s, have_s = _gb_strings(total_gb, running)
     raise TopologyError(
         f"{model.name} needs {total_gb:.2f} GB but the pool offers only "
         f"{running:.2f} GB across {len(peers)} peers",
-        "job-too-large", model=model.name, need=f"{total_gb:.1f} GB",
-        have=f"{running:.1f} GB",
+        "job-too-large", model=model.name, need=need_s,
+        have=have_s,
         machines="1 machine" if len(peers) == 1 else f"{len(peers)} machines",
     )
 
@@ -390,9 +399,15 @@ def _assign_layers(
     ]
     total_cap = sum(capacity)
     if total_cap <= 0:
+        need_s, have_s = _gb_strings(model.total_bytes() / 1e9, sum(p.usable_gb for p in members))
         raise TopologyError(
             "no usable VRAM across the group's members once the embedding and "
-            "head are accounted for"
+            "head are accounted for",
+            "job-too-large",
+            model=model.name,
+            need=need_s,
+            have=have_s,
+            machines="1 machine" if len(members) == 1 else f"{len(members)} machines",
         )
 
     # proportional share, at least one layer each
@@ -425,7 +440,17 @@ def _assign_layers(
         if rest:
             rest_cap = sum(capacity[i] for i in rest)
             if rest_cap <= 0:
-                raise TopologyError("no usable VRAM outside the submitter's stage")
+                need_s, have_s = _gb_strings(
+                    model.total_bytes() / 1e9, sum(members[i].usable_gb for i in rest)
+                )
+                raise TopologyError(
+                    "no usable VRAM outside the submitter's stage",
+                    "job-too-large",
+                    model=model.name,
+                    need=need_s,
+                    have=have_s,
+                    machines="1 machine" if len(rest) == 1 else f"{len(rest)} machines",
+                )
             for i in rest:
                 shares[i] = max(int(remaining * capacity[i] / rest_cap), 1)
             # Rounding leaves the total off by a layer or two either way. Correct
@@ -528,9 +553,15 @@ def _assign_layers(
         holds_embed = idx == 0
         holds_head = idx == last
         if need / 1e9 > peer.usable_gb:
+            need_s, have_s = _gb_strings(need / 1e9, peer.usable_gb)
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
-                f"but only {peer.usable_gb:.2f} GB is usable"
+                f"but only {peer.usable_gb:.2f} GB is usable",
+                "job-too-large",
+                model=model.name,
+                need=need_s,
+                have=have_s,
+                machines="1 machine" if len(members) == 1 else f"{len(members)} machines",
             )
         stages.append(
             Stage(peer.node_id, lo, hi, holds_embed, holds_head, need)
@@ -909,9 +940,17 @@ def solve(
     # for why there is no floor.
     p_min = _min_stages(model, peers, train_per_param)
     if p_min > len(peers):
+        total_gb = model.total_bytes() / 1e9
+        running = sum(p.usable_gb for p in peers)
+        need_s, have_s = _gb_strings(total_gb, running)
         raise TopologyError(
             f"{model.name} needs {p_min} stages but only "
-            f"{len(peers)} peers are available"
+            f"{len(peers)} peers are available",
+            "job-too-large",
+            model=model.name,
+            need=need_s,
+            have=have_s,
+            machines="1 machine" if len(peers) == 1 else f"{len(peers)} machines",
         )
 
     # `_min_stages` answers "how few stages could hold this model" and cannot

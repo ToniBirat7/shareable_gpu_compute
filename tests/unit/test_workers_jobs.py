@@ -218,12 +218,12 @@ def test_rejection_problem_populated_when_discrete_stage_exceeds_vram():
     reg = WorkerRegistry()
     t = populate(reg, [lab(0, vram=3.50)])  # 3.50 - 0.70 = 2.80 GB usable
     q = JobQueue(reg)
-    # Total model weights = 2.67 + 0.08 + 0.05 = 2.80 GB (fits _min_stages),
-    # but discrete stage adds activations (30 MB) -> 2.83 GB > 2.80 GB.
+    # Total model weights = 2.46 + 0.08 + 0.05 = 2.59 GB (fits _min_stages),
+    # but discrete stage adds activations and head -> 2.83 GB > 2.80 GB.
     m = ModelProfile(
         name="SmolLM2-360M",
         hidden_size=2048,
-        per_layer_bytes=(int(2.67 * 1e9),),
+        per_layer_bytes=(int(2.46 * 1e9),),
         per_layer_kv_bytes=(0,),
         embedding_bytes=int(0.08 * 1e9),
         lm_head_bytes=int(0.05 * 1e9),

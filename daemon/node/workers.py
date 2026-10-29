@@ -230,6 +230,13 @@ class WorkerRegistry:
         log.debug("worker heartbeat", node_id=node_id, vram_free_gb=vram_free_gb)
 
     @guarded
+    def set_tier(self, node_id: str, tier: int) -> None:
+        """Update a worker's tier immediately."""
+        w = self._workers.get(node_id)
+        if w is not None:
+            self._workers[node_id] = replace(w, tier=tier)
+
+    @guarded
     def set_storage(self, node_id: str, storage: dict[str, Any]) -> None:
         """What a worker says its disk holds. Kept as said, minus what is not a number.
 
