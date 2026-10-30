@@ -3,7 +3,7 @@
 Start here. Every document in this project, what it answers, and the order it makes sense in.
 
 One rule governs the whole set: **`DECISIONS.md` wins.** If any other document disagrees with it,
-the other document is stale and should be fixed. Thirty-six decisions are locked there, each with
+the other document is stale and should be fixed. Thirty-nine decisions are locked there, each with
 what it rejected and why.
 
 ## Read this first, depending on what you need
@@ -87,8 +87,8 @@ graph TD
     S6 --> ORCH
 ```
 
-Dotted edges are the ones worth noticing: **three of six spikes sent a decision back for
-revision.** That is the point of running them before building.
+Dotted edges are the ones worth noticing: **three of the eight spikes sent a decision back for
+revision, and a fourth calibrated one.** That is the point of running them before building.
 
 ## Every document
 
@@ -99,7 +99,7 @@ revision.** That is the point of running them before building.
 | [`DECISIONS.md`](DECISIONS.md) | The 39 locked decisions, what each rejected, and which spike revised it |
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
 | [`design/PILOT.md`](design/PILOT.md) | The plan for v2.0's acceptance test: a week-long run, a two-machine dry run first, what is checked each day and what decides pass or fail |
-| [`ROADMAP.md`](ROADMAP.md) | v2.0's nine sprints (A-I) in build order, what each delivered, and how each was accepted on hardware; plus Sprint J, wire + Wi-Fi, built and awaiting O11 on hardware |
+| [`ROADMAP.md`](ROADMAP.md) | Sprints A-K and the zero-setup sprints (L-U) in build order, what each delivered, how each was accepted, and what remains open |
 | [`AUDIT.md`](AUDIT.md) | **History, not status.** The 2026-08-26 gap audit and how each gap was closed; what is open now is in the roadmap |
 
 ### `design/` - what we are building
@@ -113,7 +113,7 @@ revision.** That is the point of running them before building.
 | [`HYBRID_NETWORK.md`](design/HYBRID_NETWORK.md) | Wire + Wi-Fi (D28): every interface advertised, the cable dialled first with zero configuration, link probes, wired islands, the heavy path to the orchestrator, inference across stages, and what was verified |
 | [`PEER_SYNC.md`](design/PEER_SYNC.md) | Outer sync among the groups on a switch instead of through the orchestrator's one port: measured need, the plan and fallback, why the average is the same bytes, build order |
 | [`DESKTOP_APP.md`](design/DESKTOP_APP.md) | The desktop app (D31): tray and window over the worker, the files it shares with the agent, pausing, pairing with the web, measured cost, per-platform installers |
-| [`ZERO_SETUP.md`](design/ZERO_SETUP.md) | The plan for open-sourcing as a framework nobody has to configure: an audit of every manual step today, the coordinator in the binary, joining by link, self-provisioning, one problem catalogue, live pages, inference as a first-class use, and the build order (Sprints L-S). Decided as D36 |
+| [`ZERO_SETUP.md`](design/ZERO_SETUP.md) | The plan for open-sourcing as a framework nobody has to configure: an audit of every manual step today, the coordinator in the binary, joining by link, self-provisioning, one problem catalogue, live pages, inference as a first-class use, encryption, coordinator succession, and the build order (Sprints L-U). Decided as D36-D39 |
 | [`DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md) | Packaging, signing, one-click install, honest installer size |
 | [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |
 | [`ORCHESTRATOR.md`](design/ORCHESTRATOR.md) | Worker heartbeats, phi-accrual health, job admission and planning |
@@ -154,10 +154,12 @@ Each spike was run before the thing it validates was built. Results are measurem
 
 | Document | Answers |
 |---|---|
-| [`API.md`](reference/API.md) | Endpoint reference for the daemon |
+| [`API.md`](reference/API.md) | Endpoint reference for the coordinator and worker protocol |
+| [`DEPLOYMENT.md`](reference/DEPLOYMENT.md) | Installing, running `dscp coordinator` and `dscp join`, TLS, containers, cross-builds, and release signing |
 | [`GOTCHAS.md`](reference/GOTCHAS.md) | Things that will bite you, found the hard way, by topic |
 | [`INCIDENTS.md`](reference/INCIDENTS.md) | The same kind of lesson by date: each defect found on hardware, what it cost, what now guards it |
 | [`CABLE_TEST.md`](reference/CABLE_TEST.md) | How to prove, with two laptops, that a cable carries DSCP's data and how much faster it is than Wi-Fi (O11) |
+| [`OFFICE_DAY.md`](reference/OFFICE_DAY.md) | Runbook for the two-machine hardware acceptance day on the office network |
 
 ## Where the code lives
 
