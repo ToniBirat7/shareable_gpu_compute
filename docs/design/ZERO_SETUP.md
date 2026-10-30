@@ -420,7 +420,7 @@ That is acceptable for a pilot among people who share a corridor and not for a f
   The coordinator's certificate is signed by the pool key, and a machine that joined has the pool's id, so the worker and the desktop app verify the pin with no certificate authority and no warning to click through.
   A browser cannot pin, so the web page is served over HTTPS with a certificate the owner supplies (a campus name) or over HTTP on the premise's network with the page saying which it is; the desktop app is the path that is always sealed.
   **Built 2026-10-05 for the worker** (`reference/API.md`, *Sealed*): a second port, a certificate that is the pool key signed by itself, a pinned verifier in the worker, the port in the join link, and a move-over for machines that joined before.
-  The desktop app's reads use the sealed port since 2026-10-08, pinned as the agent is. The page says which it is on since 2026-10-08 (`encrypted`, `this machine` or `not encrypted` in its header). Left: an owner-supplied certificate for the page is not wired.
+  The desktop app's reads use the sealed port since 2026-10-08, pinned as the agent is. The page says which it is on since 2026-10-08 (`encrypted`, `this machine` or `not encrypted` in its header); an owner-supplied certificate for the page is wired via `--page-cert` and `--page-key` (`worker/src/coordinator.rs:428`, `daemon/coordinator.py:605`).
 - **The data plane is encrypted per connection.**
   Both ends already prove a value derived from the job before a tensor is read; the same exchange yields a key, and frames are sealed with an AEAD.
   Measured before it is the default, as int8 was: the cost has to be small against gigabit, or it is offered and not forced.
@@ -431,7 +431,7 @@ That is acceptable for a pilot among people who share a corridor and not for a f
   Files between groups at a peer sync are sealed in `peer.rs` under a key each file's two ends make (X25519, the answer proved by the token), since 2026-10-08; before, a key from the token and a salt, which a recording and the token opened.
   Accepted in `netns_pair.py`: a tap on the cable during split inference sees the greeting and cannot find a single message, and the same run with `DSCP_SEAL=0` fails that check.
 - **Every route has an owner.**
-  One test walks every route and asserts which of the four credentials (none, a device's token, a person's key, the owner's token) it accepts, so a new route cannot be open by accident.
+  One test walks every route across the 86 served endpoints (`tests/integration/test_route_owners.py`) and asserts which of the five credentials (anyone, joining, device, person, owner) it accepts, so a new route cannot be open by accident.
 - **Dependencies are audited in `verify.sh`**: `cargo audit`, `pip-audit` against `uv.lock`, `npm audit` for the two front ends, failing on anything with a fix.
 - **The frame parser and the link parser are fuzzed**, since they read bytes from other people's machines.
   **Built 2026-10-05** as seeded mutation tests inside the suites (`tests/unit/test_wire_fuzz.py`, `probe.rs`, `pool.rs`), so they run in `verify.sh` with no new tool.
@@ -485,9 +485,9 @@ The owner's direction of 2026-10-02 (D38), given with two outside blueprints tha
 | Adapters and checkpoints | yes, both ways | both ways (2026-10-03) | SHA-256 of the whole file, before it has its name |
 | The runtime's wheels | by `uv` | by wheel | by `uv`, against the index |
 | A release | yes | no (it is megabytes) | Ed25519 over the checksums |
-| A standby's replica (4.12) | not built | | |
+| A standby's replica (4.12) | yes | full sync | SQLite replica log (D37, `daemon/api/orchestrator.py:2738`, `tests/integration/test_replica.py`) |
 
-- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write beside and rename in `trainer.py`; run in a two-group job on node-a's GPU 2026-10-03, 143 MB shards and 269 MB checkpoints, nothing left half written; a digest and a resume each way since 2026-10-03, `reference/API.md`, accepted the same day in a job with one transfer cut each way); a dataset is fetched as a corpus is (built 2026-10-03); and the replica is built this way from its first version.
+- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write beside and rename in `trainer.py`; run in a two-group job on node-a's GPU 2026-10-03, 143 MB shards and 269 MB checkpoints, nothing left half written; a digest and a resume each way since 2026-10-03, `reference/API.md`, accepted the same day in a job with one transfer cut each way); a dataset is fetched as a corpus is (built 2026-10-03); and the replica is built this way from its first version (D37, `daemon/api/orchestrator.py:2738`, `tests/integration/test_replica.py`).
   Sending from the file matters most on the small machines: a pre-training group's shard at 1.7B, read whole, is over a gigabyte of a laptop's memory during the one moment its trainer is also at its peak.
 - **SHA-256, per file.**
   One core hashes 2.1 GB/s on node-a, seventeen times gigabit; fixed-size content-addressed chunks would deduplicate nothing between two models.
@@ -561,7 +561,7 @@ They test whether the system holds for a week, which is a different question fro
 
 - **`scripts/ops/netns_pilot.py` and `netns_switch.py` stay the control-plane rehearsal**, extended as each sprint lands (a worker that arrives on the wrong version, a machine with a closed port, a coordinator handover in the middle of a day).
 - **A wiped-machine harness**: a container with no Python, no repository and no `$DSCP_HOME`, in which the release binary alone must reach "registered and idle", run in `verify.sh` so that a change which reintroduces a prerequisite fails locally.
-  **Built 2026-10-09** (`tests/integration/test_wiped.sh`, the last stage of `verify.sh`): `debian:bookworm-slim` on the host's network, the static binary, an empty home; it joins by link, builds its runtime on first need on the Python its pool hands it, and is registered and idle with nothing wrong.
+  **Built 2026-10-09** (`tests/integration/test_wiped.sh` in `verify.sh`): `debian:bookworm-slim` on the host's network, the static binary, an empty home; it joins by link, builds its runtime on first need on the Python its pool hands it, and is registered and idle with nothing wrong.
 - **The same three surfaces are asserted together**: a test that injects each catalogue problem and checks the CLI text, `status.json` and the API agree, so they cannot drift.
 - **The lab-server image (4.14)** is **built 2026-10-11** (`packaging/container/Dockerfile`, `scripts/ops/image.sh`, `tests/integration/test_image.sh` in `verify.sh`): the binary on debian slim, `/data` as `$DSCP_HOME`, one run to `join` and one to be the agent. Documented in `reference/DEPLOYMENT.md`; it is not published to a registry, which waits for the repository to be public.
 - **The acceptance test itself is run on node-a and a second laptop**, wiped, before each release that claims a sprint.
