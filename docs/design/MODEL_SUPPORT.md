@@ -78,7 +78,7 @@ enough for stages to be worth the network hop.
 | Tier | Family | Examples | Status |
 |---|---|---|---|
 | **A** | Dense decoder-only transformer | Llama 3.x, Qwen 2.5/3, Gemma 2/3, Mistral, Phi, SmolLM2, DeepSeek-R1-Distill | **v1 target** |
-| **B** | MoE decoder-only | Mixtral, DeepSeek-V3, Qwen-MoE | **v2**, §5 |
+| **B** | MoE decoder-only | Mixtral, Qwen2-MoE, Qwen3-MoE | **Supported** in profiler/topology; DeepSeek-V3 unsupported, §5 |
 | **C** | Fits on one device | ResNet, VGG, ViT, BERT, anything under ~8B at 4-bit | **Single-node path.** Supported by running locally, not by splitting. |
 | **D** | Encoder-decoder, U-Net, diffusion | T5, Whisper, Stable Diffusion | **Out of scope.** Long-range connections make pipeline splitting pathological, and none of them need it at these sizes. |
 
@@ -104,7 +104,7 @@ on local (10k) versus global (1M) layers. None of that changes where we can cut.
 
 | Property | Why it matters | Handling |
 |---|---|---|
-| **Tied embeddings** | `embed_tokens` and `lm_head` share one weight tensor. If the first and last stage differ, one weight is needed in two places. | Detect `config.tie_word_embeddings`. Either co-locate both on one stage, or replicate and keep gradients synchronised. |
+| **Tied embeddings** | `embed_tokens` and `lm_head` share one weight tensor. If the first and last stage differ, one weight is needed in two places. | Replicate embedding table at both ends: stage 0 holds embedding, last stage accounts for `embedding_bytes` for head (`daemon/scheduler/topology.py:342`). |
 | **MoE layers** | An MoE layer must stay whole in one stage, and holds far more parameters than a dense one. | §5 |
 | **Non-uniform layers** | Local vs global attention (Gemma 3) changes per-layer KV memory; some models have wider first/last blocks. | Memory-weighted assignment per layer, not uniform layer counts. |
 | **Non-block modules** | Embedding table and final norm + `lm_head` are large and sit outside the block list. | Assign explicitly; the embedding table alone can be several GB at large vocab. |
@@ -175,7 +175,7 @@ per_layer_param_bytes[]    per-layer, not averaged (MoE and non-uniform layers d
 per_layer_kv_bytes[]       per-layer at target seq_len (local vs global attention differ)
 embedding_bytes            often several GB at large vocab
 lm_head_bytes
-tie_word_embeddings        bool -> co-location constraint
+tie_word_embeddings        bool -> replicated at both ends
 moe_layer_indices[]        indivisible units
 hidden_size, dtype         -> boundary tensor size = seq_len x hidden x dtype
 ```
