@@ -46,13 +46,17 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | Field | |
 |---|---|
 | `state` | `starting`, `idle`, `training`, `paused`, `yielded`, `offline`, `stopped`, derived from the fields below so it cannot contradict them |
+| `node_id`, `device_id`, `tier` | identity and tier of this node in the pool |
+| `version`, `aligned_from` | current package version and any version it self-aligned from |
+| `orchestrator`, `pin` | active coordinator URL and the certificate key pin when TLS is active |
 | `connected`, `last_contact` | the last heartbeat's outcome and when one last succeeded |
 | `yielded`, `yield_reason` | the guard's verdict; `paused` is the owner's |
 | `job` | model, mode, group, stage of total, layers, start time; null when idle |
 | `gpu_name`, `vram_total_gb`, `vram_free_gb` | the card, as the agent measured it at start (with `DSCP_VRAM_LIMIT_GB` applied) |
 | `interfaces` | what the agent advertises (D28) |
 | `pairing` | `{code, expires_at}` after a `pair.request` |
-| `problem` | the last thing the owner can act on, such as a refused pairing |
+| `problems`, `problem` | structured problems catalogue list and settled string representation |
+| `storage` | disk usage report for models, datasets, and cache |
 | `pid`, `updated_at`, `stopped` | how the app tells a live agent from a dead one's last word: fresh means written in the last 75 s by a running process that has not said it stopped |
 
 A reader that sees a newer `schema` than it knows shows what it understands.
@@ -66,7 +70,7 @@ Measured: pause to `paused` in the app and at the orchestrator in 1.6 s; resume 
 
 ## Pairing with the web
 
-Settings, *Follow this machine on the web*: the app writes `pair.request`, the agent calls `POST /devices/{id}/pair` with its worker token, and the code appears in the app.
+Settings, *Follow this machine on the web*: the app writes `pair.request`, the agent calls `POST /api/v1/devices/{id}/pair` with its worker token, and the code appears in the app.
 *Open on the web* opens `{web}/join?code=GPU-XXXX`, and the join page claims it without retyping.
 The code grants the browser a view of this device, nothing more, exactly as when it is typed.
 
@@ -111,9 +115,11 @@ Release build on node-a (Arch, Hyprland, RTX 3060), PSS summed over the app and 
 The window is created when asked for and destroyed on close, which is what ends the WebKit renderer; the network process and the libraries already loaded stay until the app exits.
 Before two fixes the open window cost 13.5% of a core: the dashboard's infinite breathing animation (about 4.5 points in WebKitGTK) and a full re-render on every two-second poll even when nothing changed. Both are gone; `usePoll` drops identical answers.
 
-Package: `DSCP_0.1.0_amd64.deb` is 5.9 MB with both binaries (app 6.7 MB, static worker 5.4 MB) and depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`.
+Package: as of v0.12.4 the release asset is `dscp-desktop_0.4.4_amd64.deb` (7.0 MiB, productName and version in `src-tauri/tauri.conf.json`) and depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`.
 
 ## Building
+
+Builds land under `/run/media/tonibirat/New Volume/dscp/target-desktop` (`src-tauri/.cargo/config.toml:6`).
 
 ```
 cd desktop && npm install
@@ -130,7 +136,7 @@ Developing the page without the app: `DSCP_HOME=... DSCP_ORCHESTRATOR=... npm ru
 | | Built | What the installer does |
 |---|---|---|
 | **Linux** | yes, `.deb`; `.rpm` and AppImage configured | app and worker in `/usr/bin`, desktop entry, icons, and a `ufw` profile and a `firewalld` service for ports 47599 to 47620, allowed by the package where a firewall is on (`src-tauri/linux/`) |
-| **Windows** | no | NSIS, per machine, adds an inbound firewall rule for TCP 47599-47620, the block the `.deb` opens, by port because the trainer and the peer sync listen from Python (D28: a bare cable is a Public network) in `src-tauri/windows/hooks.nsh`; start-at-login is a per-user logon entry, consistent with D20. Needs a Windows worker build first, to run the stop by file (`agent-stop-<pid>`, above) that stands in for SIGTERM there |
+| **Windows** | no | NSIS, per machine, adds an inbound firewall rule for TCP 47599-47620, the block the `.deb` opens, by port because the trainer and the peer sync listen from Python (D28: a bare cable is a Public network) in `src-tauri/windows/hooks.nsh`; start-at-login is a per-user logon entry, consistent with D20. The Windows worker cross-builds (`dscp.exe`) and handles stop by file (`agent-stop-<pid>`), while the Tauri NSIS package has not been run |
 | **macOS** | no | `Info.plist` carries the Local Network usage string macOS 15 asks for before reaching a cable peer. Needs a macOS worker build; training there is MPS, v2 (D3) |
 
 ## What was verified
@@ -151,7 +157,7 @@ Not verified: the tray's menu by hand (it is built and updated; appindicator men
 
 ## Not done
 
-- Windows and macOS builds, which wait on the worker builds (O13).
+- Windows and macOS desktop installers, which wait on GUI bundling (the Windows worker binary itself cross-compiles in O13).
 - An installer that registers the agent as a service on a Tier 1 machine from the same package; the app detects one that `install.sh` set up.
 - Notifications (a job finished, the machine was paused for a week).
 - Signing: the `.deb` has no dpkg signature. On the v0.8.0 release it is listed in the Ed25519-signed `SHA256SUMS`, and the worker inside it is byte-identical to the release binary; a local build carries whatever `sidecar.sh` last built.
