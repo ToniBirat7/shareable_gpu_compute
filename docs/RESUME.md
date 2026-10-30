@@ -36,7 +36,9 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
 
 - **Track A (Claude, the pool's only operator):** the run; merging the other tracks; this file, `ROADMAP.md` and `CLAUDE.md` (which is past its 50-line budget).
 - **Track B (Antigravity), merged 2026-10-30:** the job planner's refusals carry `job-too-large` and a demoted machine's tier reaches the registry at once (job `3825a6a76ff2`'s empty `problem`), with tests; 20 documents corrected, each line against the code in a second round after the first invented facts; [`research/LITERATURE_2026-10.md`](research/LITERATURE_2026-10.md).
-- **Track C (Codex, started 2026-10-30, branch `codex/sprint-m2`):** M part two: rung 4 (link-local first contact on a cable), rung 5 (mDNS, never required) and the role proposal (4.3), each answered yes in D36.
+- **Track C (Codex, merged 2026-10-30, `5670151`..`5fad3c9`):** M part two: rung 4 (link-local first contact on a cable), rung 5 (mDNS on 5353, never required) and the role proposal (4.3).
+  Codex's sandbox could not run a network test or commit; run outside it, three defects showed (the responder heard no multicast, the mDNS query lacked its root label, the URL dropped the link-local zone), fixed before the merge, and the package firewall profiles gained UDP 47615 and 5353.
+  `test_join_cable.sh` 6 checks, `test_join_dns.sh` 7, `test_coordinator.sh` 71, pytest 2166, cargo 176. Not yet over a real cable between two machines.
 
 ### Phase 2: after the verdict
 
