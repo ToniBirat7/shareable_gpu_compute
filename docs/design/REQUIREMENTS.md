@@ -1,7 +1,7 @@
 # Requirements: The Closed-Network Cohort
 
 What we are building, for whom, on whose hardware.
-Companion to `DECISIONS.md` (how) and `RESEARCH_FINDINGS.md` (why it is possible).
+Companion to `DECISIONS.md` D1-D39 and `../research/RESEARCH_FINDINGS.md`.
 
 ---
 
@@ -38,7 +38,7 @@ Personal gaming laptops, RTX 3060/4060/5060 class.
 
 **Symmetric participation.** Every participant is both donor and consumer. Donate spare VRAM while studying or sleeping, accumulate credits, spend them on your own fine-tuning run.
 
-Identity comes from the institution (university SSO), which is what makes the whole trust model work: real names, real accountability, and no need to solve adversarial verification cryptographically.
+Identity comes from device Ed25519 keypairs (D24) and invitation tokens (D36), avoiding accounts or SSO in v1 while maintaining trust in a closed cohort.
 
 ---
 
@@ -104,7 +104,7 @@ The stated goal is heartbeat timeout detection in under 2 seconds. This should b
 
 **And detection speed is not the bottleneck anyway.** Reassigning a layer range means a standby worker must page in its weight shard. Even with `mmap`, that is tens of seconds. Detecting in 2 s versus 10 s changes nothing if recovery takes 60 s. **Optimise recovery, not detection.** Keep warm standbys with shards already paged, and adopt Petals' client-side activation caching so a replacement can replay from the cached stage input rather than restarting the job.
 
-Related: QUIC connection migration (D7) means a laptop roaming between access points changes IP without dropping the session. That node must **not** be treated as failed. The failure detector and the transport have to agree about this.
+Related: Device key identity (D24) means a laptop roaming between access points changes IP without losing session state. That node must **not** be treated as failed. The failure detector and the transport have to agree about this.
 
 ### 6.3 Gang scheduling is the hard scheduling problem
 
@@ -134,10 +134,10 @@ Tier 1 lab machines help enormously here: they are the always-available core tha
 
 ## 7. What this changes about v1
 
-Nothing in the ten locked decisions is contradicted. Three are refined:
+Nothing in the 39 locked decisions is contradicted. Three are refined:
 
 - **D6 (topology)** gains a concrete driver: the solver reads live VRAM/latency/throughput, and Tier 1 machines are the stable backbone that groups are built around.
 - **D10 (v1 = ~100 devices, one-click)** becomes more achievable, because Tier 1 is a small number of admin-installed machines. **Ship the headless Tier 1 service first.** It has no tray, no guards, no consent flow, and no signing urgency, and it produces a working network that Tier 2 clients can later join. That is a materially easier v1 than 100 student laptops.
 - **D2 (LoRA first)** is reinforced: course-project fine-tuning is exactly the workload, and adapters are small enough that the submitting client can own them outright.
 
-**Recommended sequencing:** Tier 1 headless service on lab machines → prove distributed LoRA on stable hardware → add the tray client and guards → open to students.
+**Recommended sequencing:** Tier 1 headless service on lab machines -> prove distributed LoRA on stable hardware -> add the tray client and guards -> open to students.
