@@ -385,7 +385,7 @@ A disk that holds a Windows installation (`Windows/System32`) is never offered, 
 Left: the cap shown and set from `dscp storage` instead of an environment variable.
 
 - **The installer asks one question**, where to keep it, and shows each disk with its free space and what a first model needs.
-  It prefers the largest internal disk and refuses a removable one: node-a's external drive disconnected twice in four days and took a running trainer and its supervisor with it (`CLAUDE.md`, *Gotchas*).
+  It prefers the largest internal disk and refuses a removable one: node-a's external drive disconnected twice in four days and took a running trainer and its supervisor with it (`reference/GOTCHAS.md`).
 - **`dscp storage`**, and the same card in the app and on the web: each folder's size, its cap, what is safe to clear, and *Move to another disk*, which copies, verifies, switches and only then removes.
 - **Two caps, not one**: models (D15) and datasets, each a number the person sets and sees, evicted least recently used and never while a job holds the file.
 - **A dataset is chosen once, by the person who submits**, as a Hub name, a file dropped on the page (`.jsonl`, `.txt`, `.csv`) or a folder on the coordinator.

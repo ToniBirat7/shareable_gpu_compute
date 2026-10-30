@@ -14,7 +14,9 @@ Before changing anything:
    there with what each rejected. If anything contradicts it, the other thing is stale.
 2. [`docs/README.md`](docs/README.md) maps every document and says which to read for which
    question.
-3. [`CLAUDE.md`](CLAUDE.md) has the commands and the evergreen gotchas;
+3. [`CLAUDE.md`](CLAUDE.md) has the rules and the commands used every session;
+   [`docs/reference/COMMANDS.md`](docs/reference/COMMANDS.md) has every command,
+   [`docs/reference/GOTCHAS.md`](docs/reference/GOTCHAS.md) every gotcha in full, and
    [`docs/reference/INCIDENTS.md`](docs/reference/INCIDENTS.md) has the dated ones and what is
    known to be stale.
 

@@ -157,6 +157,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 |---|---|
 | [`API.md`](reference/API.md) | Endpoint reference for the coordinator and worker protocol |
 | [`DEPLOYMENT.md`](reference/DEPLOYMENT.md) | Installing, running `dscp coordinator` and `dscp join`, TLS, containers, cross-builds, and release signing |
+| [`COMMANDS.md`](reference/COMMANDS.md) | Every command for building, testing, running, releasing, benchmarking and fuzzing |
 | [`GOTCHAS.md`](reference/GOTCHAS.md) | Things that will bite you, found the hard way, by topic |
 | [`INCIDENTS.md`](reference/INCIDENTS.md) | The same kind of lesson by date: each defect found on hardware, what it cost, what now guards it |
 | [`CABLE_TEST.md`](reference/CABLE_TEST.md) | How to prove, with two laptops, that a cable carries DSCP's data and how much faster it is than Wi-Fi (O11) |

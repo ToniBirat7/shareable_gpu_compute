@@ -3,6 +3,75 @@
 Complete list moved out of CLAUDE.md on 2026-08-20.
 The highest-impact entries stay inline in CLAUDE.md.
 
+## Evergreen, moved from CLAUDE.md 2026-10-30
+
+CLAUDE.md keeps a one-line form of the ones every session needs; these are the full entries.
+
+- **Adding a `SUPPORTED_MODEL_TYPES` entry means adding it to
+  `tests/unit/test_architectures.py`**, which builds it tiny and requires the split path to
+  reproduce the model's own forward. An entry the harness does not cover is a claim nothing
+  checks. DeepSeek is out because MLA cannot be sized, not because it was forgotten.
+- **The frame header is `!QBI`** (length, kind, CRC-32 over kind+payload). Changing it breaks the
+  wire, and an old stage talking to a new one fails as `FrameTooLarge`, not as a mismatch - so
+  every machine in a pool runs one version. The worker binary carries its own trainer and
+  `daemon/` (`worker/build.rs`, unpacked to `$DSCP_HOME/src/`; only `.py`, `.json` and `.txt` are carried, so a file of another kind passes pytest and is missing from the binary); `DSCP_REPO` overrides that, and a
+  stale override is now the only way to run a trainer from another version.
+  A kind with `0x80` set is the same frame sealed (`wire.Seal`); `DSCP_SEAL=0` is for measuring, and
+  `netns_pair.py` fails two checks under it on purpose.
+- **A row names its file by an absolute path** (`adapters.path`, `resume.path`, `sync.*_path`). `Store._rebase` re-points
+  rows at open when the file is under the database's own `shards/<job>/`; a new column that names a file goes in `FILE_COLUMNS`.
+- **The order machines would coordinate in is one rule in two places** (`daemon/models/succession.py`,
+  `worker/src/succession.rs`). Change `daemon/succession.json` first; both test suites read it.
+- **`@guarded` is not optional on a new `JobQueue`/`WorkerRegistry` method.** One shared RLock
+  (`daemon/utils/locking.py`); forgetting it is the only way to reintroduce the races, and
+  `test_every_public_method_of_the_shared_state_takes_the_lock` is what catches that.
+- A changed Dockerfile does not rebuild on `docker compose run`. `docker compose build test-torch`
+  first, or you test the last image - the same false green the mounts exist to prevent.
+- **Always mount `daemon/` and `tests/` when testing.** The Dockerfile bakes source at build time,
+  so an unmounted run silently tests the last-built image and reports a false green.
+- **The release key has three committed public copies** (`scripts/release-key.pub`,
+  `worker/release-key.hex`, inline in `scripts/install.sh`) plus a signature fixture
+  (`worker/release-key.selftest.sig`). Only `./scripts/ops/release.sh keygen` writes them, and it
+  writes all four together. Editing one by hand makes every install and every `upgrade` reject
+  every release; `cargo test` and `tests/integration/test_install.sh` are what catch it.
+- **`worker/coord.selftest.json` is a statement the same pool signed** (`may_coordinate`); `tests/unit/test_statement.py` remakes it.
+  `daemon/election.json` is the claims both sides count alike; remake it with the command in `tests/unit/test_election.py`.
+- **`worker/pin.selftest.{hex,id}` are a certificate `Pool(bytes(range(32))).certificate()` made**, and its pool id.
+  `tests/integration/test_sealed.py` holds them to `daemon/models/pool.py`; regenerate both together or the worker's pin test checks a stale file.
+- **A new directory under `$DSCP_HOME/runtime/` starting with `.` is invisible to the worker.**
+  That is deliberate - `provision` stages at `.staging-<pid>` and `.staging-` sorts before `py312` -
+  so a runtime placed by hand must not be dot-prefixed.
+- **A job's `model_name` is used verbatim as a path** under `models/`. Submitting
+  `HuggingFaceTB/SmolLM2-360M` makes the worker look in `models/HuggingFaceTB/SmolLM2-360M`;
+  the directories are named by basename. Submit `SmolLM2-360M`.
+- **node-a's `DSCP_HOME` and the cargo `target-dir` are on the NVMe data partition**, not the
+  external USB drive. That drive disconnected twice in four days and came back under a different
+  device node, taking every open handle with it - and with them the trainer *and* its supervisor,
+  mid-run, silently. Nothing a run or a build depends on lives there now. The partition is mounted
+  at `New Volume`, so **the path contains a space**: `pool.sh` builds its launch env as an array
+  because `env $env` word-splits. That partition is NTFS (ntfs3): a crash leaves it dirty, Linux then
+  refuses to mount it and files went unreadable (2026-10-29), so the pilot home is `~/.local/share/dscp-office` (btrfs).
+- **Nothing of this project starts at boot on node-a (owner rule, strict).** Units there are on-demand launchers
+  (`systemctl --user start|stop dscp-pilot-worker`); never `enable`, never `service install`, no timers or autostart entries.
+- CI runs on pull requests and by hand only, never on a push, while the repository is private (minutes). `cargo fmt --check` is enforced (root `rustfmt.toml`, 120 columns).
+- **A release build replaces itself with its pool's version when turned away (D36, `test_align.sh`); a debug build never does** (`DSCP_ALIGN=1` forces it), so a dev build in `target/` is not overwritten.
+- **`core.filemode` is false**, so a new script's exec bit is not recorded unless you run
+  `git update-index --chmod=+x <file>`. Without it a clone cannot run `./scripts/ops/...`.
+- **Build the worker from `worker/`.** cargo finds `worker/.cargo/config.toml` from the cwd, so a
+  build from the repo root lands in `worker/target/` and everything else runs the old binary.
+  The desktop has its own target dir (`target-desktop`): tauri-build copies the sidecar to `debug/dscp-worker`, which in a shared one silently replaced the worker's debug build.
+- `ruff format --check` fails under ruff >= 0.16: code was formatted with 0.4.4 (pinned in
+  `.pre-commit-config.yaml`) while `pyproject.toml` leaves `ruff>=0.4.4` unpinned.
+- `get_settings()` is `lru_cache`'d; set env vars before first import. Tests override via
+  `app.dependency_overrides[get_settings]`, not env vars (pydantic-settings JSON-parses list fields).
+- `_state.inference_history` / `_state.shard_history` are set on the singleton after class
+  definition. The autouse fixture clears them. `max_concurrent_tasks`, `min_peers`, `remote_peers`,
+  `inference_timeout_s` live on `_state`, not cfg.
+- Pydantic models used as FastAPI body params must be module level.
+- `DSCP_LOAD_MODEL=0` skips GPU load in tests.
+
+## Older entries
+
 - `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
 - `get_settings()` is `lru_cache`'d - env vars must be set before first import.
 - `/inference` wired in Sprint 2; `DSCP_LOAD_MODEL=0` skips GPU load in tests.

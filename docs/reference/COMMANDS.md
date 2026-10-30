@@ -1,0 +1,34 @@
+# Commands
+
+Every command for building, testing and running DSCP, moved out of `CLAUDE.md` on 2026-10-30 (which keeps the few used every session).
+
+## The Python orchestrator, the worker and the desktop app
+
+- **Everything: `./scripts/ops/verify.sh`** (ruff, mypy, both test images, cargo, tsc, `audit.sh`; `--fast` skips
+  the torch image, the dashboard and the two container stages, `wiped` and `image`). A new route needs a row in `tests/integration/test_route_owners.py`. `.github/workflows/ci.yml` runs most of `--fast` on pull requests only (2026-10-15); a push to master runs nothing.
+- Tests: `./scripts/ops/test.sh` (wraps the compose run with every mount the suite needs).
+  `--torch` swaps in an image with a CPU torch - without it the 25 trainer tests all skip.
+- Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`
+- Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
+- Serve a model in OpenAI's shape: a job with `mode=generate`, `serve=true`, `batch` = conversations at once; clients use `/v1` with a `coordinator key add <name>` key (`docs/reference/API.md`).
+- Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py --db data/orchestrator.db`
+- Coordinator from the binary (D36): `dscp-worker coordinator` (port 47615; `invite`, `key`, `refuse`, `admit`, `link`, `secrets`, `backup`, `snapshot`, `takeover` = a standby in the pool's place, `reclaim` = the maker takes it back, D37; `upgrade` = signed release in, unit restarted, no drain), `service install --coordinator`;
+  a machine joins with `dscp-worker join <link>` (writes `$DSCP_HOME/pool.json`, no secret), then `agent` or `service install`.
+  E2E for both `./tests/integration/test_coordinator.sh`. The dashboard's static export it carries: `cd dashboard && DSCP_EXPORT=1 npx next build`.
+- Worker release + installer: `./scripts/ops/release.sh` (static; see `docs/reference/DEPLOYMENT.md`, *Building a release*,
+  for the two-pass order that puts the desktop `.deb` under the same signature)
+- 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
+- Desktop: `cd desktop && npm install && ./scripts/sidecar.sh && npx tauri dev` (`npm run dev` alone = UI in a browser)
+- Wire benchmark (needs torch, so the runtime's python): `$DSCP_PY scripts/ops/bench_wire.py` (one machine only);
+  int8 boundaries (D32), cost and a same-seed quality A/B: `$DSCP_PY scripts/ops/bench_boundary.py cost|quality`
+- What an AEAD costs a frame (no torch): `uv run scripts/ops/bench_seal.py`
+- Fuzz the readers longer than `verify.sh` does: `uv run --with atheris scripts/ops/fuzz.py frame 600`; a finding lands in `fuzz-findings/`.
+  The Rust ones (nightly and cargo-fuzz, so not in `verify.sh`): `./scripts/ops/fuzz_rust.sh [seconds] [target]`; `worker/fuzz` repeats the worker's dependencies, so add a new one there too; a new `cfg` in `worker/src` needs declaring in `desktop/src-tauri/Cargo.toml` too (it includes `pin.rs`, `hashid.rs`), which only the full `verify.sh` checks
+- Two-laptop cable test: `docs/reference/CABLE_TEST.md`; `scripts/ops/link_check.py` (stdlib, any OS, Python 3.8+:
+  keep it that way), `cable_compare.py`, and `cable_kit.sh` for the second laptop
+
+## Testing without a second machine
+
+- E2E without a second machine: `uv run scripts/ops/netns_pair.py --scenario pipeline|sync|reach` (`reach` = a real firewall); a shaped gigabit
+  switch `netns_switch.py [--train|--drill]`; the pilot's week in 25 minutes `netns_pilot.py` (run it after any
+  scheduler, barrier or credit change; `--takeover` after any change to D37's election, follow or copy).
