@@ -1,0 +1,38 @@
+{
+ "never failed or rejected, cancelled only at the end": {
+  "pass": true,
+  "evidence": "5 state changes; failed or rejected: none"
+ },
+ "still training at the end": {
+  "pass": true,
+  "evidence": "last live snapshot: running"
+ },
+ "no restart of the run": {
+  "pass": true,
+  "evidence": "restarts 0"
+ },
+ "it trained": {
+  "pass": true,
+  "evidence": "46 points, first 2.4691, last 1.4028, worst of the later half 1.4039"
+ },
+ "0 nights of an empty pool": {
+  "pass": null,
+  "evidence": "hibernated 0, woke 0; none planned (--nights 0)"
+ },
+ "arrivals and departures": {
+  "pass": true,
+  "evidence": "admitted 5, excused 2"
+ },
+ "no human intervention": {
+  "pass": null,
+  "evidence": "the intervention log, read by a person"
+ },
+ "everyone is paid": {
+  "pass": true,
+  "evidence": "took part ['gpu-vm', 'tonibirat'], settled ['gpu-vm', 'tonibirat']"
+ },
+ "nothing grows without bound": {
+  "pass": null,
+  "evidence": "under a day of snapshots"
+ }
+}
