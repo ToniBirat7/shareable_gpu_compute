@@ -1,6 +1,6 @@
 # Architecture
 
-Authoritative technical specification. Aligned to `DECISIONS.md` D1-D16.
+Authoritative technical specification. Aligned to `DECISIONS.md` D1-D39.
 
 - **What** we are building and for whom: `REQUIREMENTS.md`
 - **Why** these choices: `DECISIONS.md`, `RESEARCH_FINDINGS.md`
@@ -43,7 +43,7 @@ Every worker is the same binary in two modes. Tier 1 runs headless as a system s
 Per D4, the worker is two processes so that PyTorch and one-click installation can coexist.
 
 ```
-dscp-worker  (Rust, native, signed, ~15-30 MB binary)
+dscp / dscp-worker  (Rust, native, static, signed, 9.2 MiB binary as of v0.12.4)
 ├─ install / update / self-check
 ├─ service mode (Tier 1) or tray mode (Tier 2)
 ├─ connectivity: headscale join, relay fallback
@@ -141,7 +141,7 @@ A fixed short timeout is rejected: it cannot separate "dead" from "slow", and ca
 - Keep **warm standbys** with shards already paged for each active group.
 - Adopt **Petals' client-side activation caching**: the client caches the activation sent into each stage, so a replacement replays from the cached input rather than restarting the job.
 
-**Roaming is not failure.** QUIC connection migration keys sessions on Connection ID rather than the IP/port 4-tuple, so a laptop moving between access points keeps its session across an IP change. The failure detector must consult transport state and must not evict a migrating node.
+**Roaming is not failure.** Workers authenticate with Ed25519 keys (D24), so a laptop changing IP addresses resumes on its next heartbeat without losing state.
 
 **Yielding is not failure either.** A Tier 2 worker that hits a guard sends a `PAUSE_YIELD` control frame. The orchestrator pauses dispatch to that node without triggering eviction or a group drain.
 
@@ -199,17 +199,18 @@ suspected one. See AUDIT 10m.
 
 ## 8. Transport
 
-Per D5, D7, D8.
+Per D5, D7, D8, D28, D30, D32, D36.
 
 | Plane | Protocol | Rationale |
 |---|---|---|
-| Control | QUIC | Connection migration for roaming laptops; stream independence; 0-RTT; mandatory TLS 1.3 |
-| Data | TCP first, QUIC behind a trait | QUIC costs 2-4x CPU per byte and macOS lacks UDP GSO; benchmark on real hardware before switching |
-| Connectivity | self-hosted headscale + relay | Every connection starts relayed and upgrades opportunistically, so connectivity never depends on hole-punching |
+| Control | HTTP/1.1 over TLS | Pinned Ed25519 certificate (D37), standard HTTP semantics, synchronous `reqwest` on worker |
+| Data | TCP raw frames | Custom `!QBI` framing, kind-4 raw tensors, zero base64, optional int8 quantisation (D32) |
+| Peer sync | TCP + ChaCha20-Poly1305 | Symmetric key exchange on TCP 47620 for outer parameter updates (D34) |
+| Connectivity | Join-link ladder + direct cable | Direct LAN/Wi-Fi, DNS SRV, IPv6 link-local cable (D28, D36) |
 
-**Not HTTP/3** (HTTP semantics are overhead on a tensor path). **Not gRPC** (heavy codegen for one header plus a blob). **Not `torch.distributed`** across nodes: Gloo is slow and segfaults above ~1 GB gradient packets, and collectives assume a fabric we do not have. **Not mDNS or UDP broadcast** for discovery: that is exactly what campus AP isolation blocks.
+**Not HTTP/3 or QUIC** (data plane QUIC rejected in D30 for CPU cost; control plane uses HTTP/1.1 with pinned TLS). **Not gRPC** (heavy codegen for one header plus a blob). **Not `torch.distributed`** across nodes: Gloo is slow and segfaults above ~1 GB gradient packets, and collectives assume a fabric we do not have. **Not mDNS or UDP broadcast** for discovery: that is exactly what campus AP isolation blocks.
 
-Wire format is **safetensors as raw binary**. Base64 inflates every transfer 33% and costs two CPU passes per hop.
+Wire format is **custom binary frame (`!QBI`) with raw tensor payload**. Base64 inflates every transfer 33% and costs two CPU passes per hop.
 
 ---
 
@@ -239,11 +240,11 @@ The Python work is not discarded. It becomes the orchestrator.
 
 | Existing | Fate |
 |---|---|
-| `daemon/api/server.py` | Orchestrator API. Keep, extend for job queue and auth. |
-| `daemon/scheduler/` | Basis for the topology solver. `allocate_layers()` needs latency-awareness, currently VRAM-only. |
-| `daemon/scheduler/peer_tracker.py` | Basis for phi-accrual health. Currently exponential-decay scoring. |
-| `daemon/accounting/ledger.py` | Credit ledger. Needs per-micro-batch metering, not GPU-seconds (D14). |
+| `daemon/api/` | Orchestrator API (86 routes across 77 OpenAPI paths). Job queue, auth, coordination. |
+| `daemon/scheduler/` | Basis for the topology solver. Latency-aware placement across tiers. |
+| `daemon/scheduler/peer_tracker.py` | Basis for phi-accrual health. |
+| `daemon/accounting/ledger.py` | Credit ledger. Per-micro-batch metering (D14). |
 | `dashboard/` | Orchestrator dashboard. Keep. |
-| `tests/` | 672 tests. Keep. |
+| `tests/` | 2,170 pytest tests. Keep. |
 | `daemon/execution/runner.py`, `POST /shard` | **Reference, not product.** Right shape, superseded by the Rust worker. Its base64 encoding is explicitly dropped. |
 | `daemon/models/loader.py` | Superseded. The worker loads its own shard via PyTorch. |
