@@ -8,6 +8,8 @@ from anyone's memory of the week". This is that check, for the real pool, as
 
     python3 scripts/ops/pilot_verdict.py JOB --snapshots DIR --audit FILE [--nights 4] [--json OUT]
 
+`--nights 0` for a run whose pool never empties: that row is then "not checked".
+
 Run it on Friday after the cancel, which is the one planned intervention: the
 cancel is what settles everyone's credit, and the job's last state before it is
 read from the last snapshot that still had the job live. Prints a line per row,
@@ -92,8 +94,11 @@ def judge(snaps: list[dict[str, Any]], events: list[dict[str, Any]], nights: int
 
     slept = sum(1 for was, now in states if now == "hibernating")
     woke = sum(1 for was, now in states if was == "hibernating" and now in ("planned", "running"))
+    # `--nights 0` is a run whose pool never empties (an anchor that stays up):
+    # the row is not exercised, which a PASS on zero nights would hide.
     rows[f"{nights} nights of an empty pool"] = (
-        slept >= nights and woke >= nights, f"hibernated {slept}, woke {woke}")
+        (slept >= nights and woke >= nights) if nights else None,
+        f"hibernated {slept}, woke {woke}" + ("" if nights else "; none planned (--nights 0)"))
 
     admitted = sum(1 for e in events if e.get("event") == "group admitted")
     excused = sum(1 for e in events if e.get("event") == "group excused")

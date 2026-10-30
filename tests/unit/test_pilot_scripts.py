@@ -209,6 +209,14 @@ def test_each_clause_fails_on_its_own(verdict):
     assert _failed(verdict.judge(*_week(rss_end=120.0), nights=4)) == {"nothing grows without bound"}
 
 
+def test_a_run_whose_pool_never_empties_leaves_the_nights_row_unchecked(verdict):
+    # 2026-10-30: the anchor stayed up, so the row could only fail, and on
+    # `--nights 0` it passed on nothing.
+    rows = verdict.judge(*_week(nights=0), nights=0)
+    assert rows["0 nights of an empty pool"][0] is None
+    assert not _failed(rows), rows
+
+
 def test_a_cancel_before_the_end_is_a_failure_and_friday_s_is_not(verdict):
     snaps, events = _week()
     early = [{**events[1], "now": "cancelled", "was": "running"}] + events
