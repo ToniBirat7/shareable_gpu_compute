@@ -1,7 +1,7 @@
 # Peer outer sync inside a wired island
 
-**A design, not a build.** Written 2026-09-30 for the wired deployment: in the lab the machines are on a switch, and the pilot's Wi-Fi is only where testing happens today.
-Proposed as D36 once its acceptance passes; until then [`../DECISIONS.md`](../DECISIONS.md) D29's "not yet" stands.
+**Built 2026-09-30** (`worker/src/peer.rs`, `daemon/scheduler/peer_sync.py`, `sync_path: "auto"`). Wire transport on TCP port 47620 using ChaCha20-Poly1305 and ring reduce-scatter/all-gather.
+(Note: D36 was assigned to Zero Setup; peer sync operates under `sync_path: "auto"` with int8 quantisation per D34).
 
 ## Why
 
