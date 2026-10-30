@@ -39,7 +39,7 @@ A port with no cable in it is not advertised, and the heartbeat re-registers wit
 
 | | Link-local on a bare cable | What the worker needs |
 |---|---|---|
-| **Windows 10/11** | `fe80::` on every adapter, and APIPA `169.254/16` after DHCP times out | an inbound firewall rule for the worker program, added once by the installer with admin; a cable with no gateway is an "Unidentified network" in the Public profile, which blocks inbound by default |
+| **Windows 10/11** | `fe80::` on every adapter, and APIPA `169.254/16` after DHCP times out | an inbound firewall rule for TCP ports 47599-47620, added once by the installer with admin; a cable with no gateway is an "Unidentified network" in the Public profile, which blocks inbound by default |
 | **macOS 13+** | self-assigned `169.254` and `fe80::` | run as a launchd daemon: macOS 15's Local Network Privacy prompts for link-local traffic from anything else |
 | **Linux, systemd-networkd** | `fe80::` kept, `LinkLocalAddressing=ipv6` is the default | nothing |
 | **Linux, NetworkManager** | the default wired profile keeps retrying DHCP and drops the address between attempts (seen 2026-09-24: `Cannot assign requested address`) | once, without sudo: `nmcli con add type ethernet ifname <port> con-name dscp-cable connection.autoconnect no connection.permissions user:$USER ipv4.method link-local ipv6.method link-local`, then `nmcli con up dscp-cable` with the cable in |
@@ -52,7 +52,9 @@ It is the first thing to run when a cable is plugged in and the pool does not se
 
 | Port | What | Direction |
 |---|---|---|
-| 8000 | the orchestrator | workers dial it; it binds one dual-stack socket for `--host 0.0.0.0` or `::` |
+| 8000 / 47615 | the orchestrator (plain HTTP) | workers dial it; it binds one dual-stack socket for `--host 0.0.0.0` or `::` |
+| 47616 | orchestrator pinned TLS control | workers dial it using pinned certificate |
+| 47617 | coordinator HTTPS join page | browsers and invited users connect to claim invitations |
 | 47599 | link probes | every worker listens while it runs |
 | 47600 + j | the data plane, boundary `j` | the stage the planner chose listens |
 | 47620 | a peer outer sync's exchange ([`PEER_SYNC.md`](PEER_SYNC.md)) | every member listens for the length of one exchange |
@@ -97,7 +99,7 @@ With G > 1 the traffic that dominates is the outer step: every group's shard up 
 `GET /endpoints` names every address the orchestrator answers on, with a per-process instance id.
 At registration a worker keeps the one it reaches **through its own wired interface** (link-local through a local zone, or a routed address whose route leaves through the cable), checks that the instance id matches, and sends sync uploads, sync fetches and checkpoint uploads there.
 Anything else, and any transport failure, goes the usual way.
-Over TLS the bulk path is not used, because the certificate names the ordinary host.
+Over TLS, pinning the certificate key (D37, `worker/src/pin.rs`) allows direct connections across IP addresses and cable routes without DNS hostname restrictions.
 
 ## Inference over the pipeline
 
@@ -136,8 +138,8 @@ Two defects surfaced on the way and are fixed: a multi-group job with no dataset
 - **Two physical laptops and a real cable, end to end.** O11. The link itself is measured (2026-09-24: 0.11 ms and 58 MB/s each way, 585 MB intact); DSCP's own jobs over it are not yet. The procedure is [`../reference/CABLE_TEST.md`](../reference/CABLE_TEST.md).
 - **Windows and macOS binaries.** The networking code is portable (`netdev`, `socket2`, dual-stack stdlib sockets) and the release is a static Linux x86_64 binary. A Windows build needs its installer to add the firewall rule; macOS needs a launchd daemon, and training there needs MPS, which is v2 (D3).
 - **Link probes while training.** Deliberately off: a probe over Wi-Fi competes with a running pipeline for the air.
-- **Peer-to-peer outer sync.** The heavy path still goes through the orchestrator. D29's reasons for waiting (outer momentum, late merges) were settled by O1 and D33, and a shaped gigabit switch in software measured the hub port as the limit (2026-09-30); the design and its build are [`PEER_SYNC.md`](PEER_SYNC.md).
-- **Batched or streaming inference.** One prompt at a time per group, answers returned when complete.
+- **Peer-to-peer outer sync.** Built on 2026-09-30 under `sync_path: "auto"` (D34, [`PEER_SYNC.md`](PEER_SYNC.md), `worker/src/peer.rs`), allowing direct ring exchange on TCP 47620.
+- **Batched or streaming inference.** Streaming inference is built under `/v1/chat/completions` (`daemon/api/openai.py`, D37); continuous batching across parallel prompts remains future work.
 - **A link that survives its cable mid-job.** A pulled cable breaks the running job's link as any broken link does; what is verified is that the *next* job takes the other path (`netns_pair.py`). Resuming the same connection over Wi-Fi (what QUIC calls migration) would need sequence numbers and a replay buffer in `Channel`, and has not been needed yet.
 
 ## Knobs
