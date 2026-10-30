@@ -49,7 +49,7 @@ The sections below say what is checked and what is taken on trust.
   Every route the coordinator serves is in one table with the credential it takes: none, a joining machine's, a machine's token, a person's key, or the owner's token (`tests/integration/test_route_owners.py`).
   A route added without a row fails the tests, and so does one answered to nobody or to the wrong kind of credential.
 - **What it is built from.**
-  `scripts/ops/audit.sh`, run by `verify.sh`, checks the Python, Rust and desktop npm trees against the public advisory databases and fails on any advisory.
+  `scripts/ops/audit.sh`, run by `verify.sh`, checks the Python, Rust, desktop npm and dashboard npm trees against the public advisory databases and fails on any advisory.
   Two are passed with their reason written beside them (`worker/.cargo/audit.toml`): both in the DNS resolver, in code this program does not reach.
 - **What reads a stranger's bytes.**
   The frame reader, the tensor manifest, a JSON frame, the probe's hello and the join link are each given thousands of damaged inputs on every run of the tests (`tests/unit/test_wire_fuzz.py`, and two tests in `worker/src/`).
@@ -84,7 +84,7 @@ The sections below say what is checked and what is taken on trust.
 - **The web page is not sealed.**
   A browser cannot check a certificate against a pool's id, so the page is served over plain HTTP, and the owner's token typed into it crosses the network as it is.
   The page says so in its header (`not encrypted`) when it was reached across a network.
-  Use the page from the coordinator's own machine, or give the coordinator a certificate for it (`reference/DEPLOYMENT.md`, *The page over HTTPS*), when the network is not one you trust.
+  Use the page from the coordinator's own machine, or give the coordinator a certificate for it (`docs/reference/DEPLOYMENT.md`, *The page over HTTPS*), when the network is not one you trust.
   With one, the page is also served over HTTPS on the port two above the coordinator's, the header says `encrypted`, and `dscp coordinator link` prints the address a browser accepts.
   A join code typed with `--at` is exchanged for its link in the clear as well; a link is not.
 - **Every machine of a pool holds a copy of the pool's state.**
