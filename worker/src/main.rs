@@ -3362,20 +3362,34 @@ fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json:
     let mut failing: Option<String> = None;
     loop {
         let moves = client::moves();
-        let step = if sent_to == Some(moves) {
-            c.fetch_sync(job_id, outer_step, &want)
-        } else {
-            c.upload_sync(job_id, outer_step, &mine).map(|_| {
-                sent_to = Some(moves);
-                None
-            })
-        };
-        match step {
-            Ok(Some(bytes)) => {
+        if sent_to != Some(moves) {
+            match c.upload_sync(job_id, outer_step, &mine) {
+                Ok(_) => {
+                    sent_to = Some(moves);
+                }
+                Err(e) => {
+                    if failing.is_none() {
+                        warn!("  sync {outer_step}: {e}; trying until the step's deadline");
+                    }
+                    if Instant::now() >= deadline || shutting_down() {
+                        error!("  sync {outer_step} not carried: {e}");
+                        return;
+                    }
+                    failing = Some(e);
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+            }
+        }
+        match c.fetch_sync(job_id, outer_step, &want) {
+            Ok(client::SyncStatus::Done(bytes)) => {
                 println!("  outer sync {outer_step} applied ({bytes} bytes)");
                 return;
             }
-            Ok(None) => {
+            Ok(client::SyncStatus::NeedUpload) => {
+                sent_to = None;
+            }
+            Ok(client::SyncStatus::Pending) => {
                 if failing.take().is_some() {
                     println!("  sync {outer_step}: the pool answers again");
                 }

@@ -929,6 +929,13 @@ pub const DETACH_TIMEOUT: Duration = Duration::from_secs(3);
 /// each with the surviving group holding at the barrier.
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncStatus {
+    Done(u64),
+    Pending,
+    NeedUpload,
+}
+
 impl Client {
     pub fn new(base: &str, node_id: &str, tier: u8, data_port: u16) -> Result<Self, String> {
         // Where the pool has moved to, over the address this was called
@@ -1660,10 +1667,10 @@ impl Client {
 
     /// The averaged weights for this stage's layers, once every group has arrived.
     ///
-    /// `Ok(None)` while the step is still open, which is the normal answer for
+    /// `Ok(SyncStatus::Pending)` while the step is still open, which is the normal answer for
     /// however long the slowest group takes. Written by rename so the trainer,
     /// which is watching for the file, cannot read a half-written one.
-    pub fn fetch_sync(&self, job_id: &str, outer_step: u32, into: &std::path::Path) -> Result<Option<u64>, String> {
+    pub fn fetch_sync(&self, job_id: &str, outer_step: u32, into: &std::path::Path) -> Result<SyncStatus, String> {
         // What the weights came with, written before they take their name: the
         // trainer is polling for exactly that path and reads this beside it.
         let beside = |headers: &reqwest::header::HeaderMap| {
@@ -1689,9 +1696,27 @@ impl Client {
         // for the rest: a stage's slice at 1.7B is over a gigabyte.
         let ask = Ask { what: "sync", route: &format!("/jobs/{job_id}/sync/{outer_step}"), query: &[] };
         match self.fetch_resumed(&ask, into, &beside)? {
-            Fetched::Whole(n) => Ok(Some(n)),
+            Fetched::Whole(n) => Ok(SyncStatus::Done(n)),
             // 202: the step is still open.
-            Fetched::Told(_) => Ok(None),
+            Fetched::Told(v) => {
+                let waiting_for_me = v
+                    .get("waiting_for")
+                    .and_then(|w| w.as_object())
+                    .map(|w| {
+                        w.values().any(|val| {
+                            val.as_str() == Some(&self.node_id)
+                                || val.as_array().map_or(false, |arr| {
+                                    arr.iter().any(|item| item.as_str() == Some(&self.node_id))
+                                })
+                        })
+                    })
+                    .unwrap_or(false);
+                if waiting_for_me {
+                    Ok(SyncStatus::NeedUpload)
+                } else {
+                    Ok(SyncStatus::Pending)
+                }
+            }
         }
     }
 
@@ -2957,9 +2982,9 @@ mod corpus_tests {
         ]);
         let (_scratch, into) = scratch("sync");
         let into = into.with_file_name("sync-3.safetensors");
-        assert_eq!(c.fetch_sync("j", 3, &into), Ok(None));
+        assert_eq!(c.fetch_sync("j", 3, &into), Ok(SyncStatus::Pending));
         assert!(!into.exists());
-        assert_eq!(c.fetch_sync("j", 3, &into), Ok(Some(120_000)));
+        assert_eq!(c.fetch_sync("j", 3, &into), Ok(SyncStatus::Done(120_000)));
         assert_eq!(std::fs::read(&into).unwrap(), body);
         assert!(!into.with_extension("part").exists());
         let note: serde_json::Value =
@@ -2968,6 +2993,27 @@ mod corpus_tests {
         let seen = served.join().unwrap();
         assert_eq!(seen[1].0, "GET /api/v1/jobs/j/sync/3?node_id=lab0 HTTP/1.1");
         assert!(seen[2].2.to_ascii_lowercase().contains("range: bytes=70000-"), "{}", seen[2].2);
+    }
+
+    #[test]
+    fn outer_sync_returns_need_upload_when_waiting_for_this_node() {
+        let (c, served) = orchestrator(vec![
+            reply(
+                "202 Accepted",
+                "content-type: application/json\r\n",
+                br#"{"ready": false, "waiting_for": {"0": ["other"], "1": ["lab0"]}}"#,
+            ),
+            reply(
+                "202 Accepted",
+                "content-type: application/json\r\n",
+                br#"{"ready": false, "waiting_for": {"0": ["other"]}}"#,
+            ),
+        ]);
+        let (_scratch, into) = scratch("syncwait");
+        let into = into.with_file_name("sync-3.safetensors");
+        assert_eq!(c.fetch_sync("j", 3, &into), Ok(SyncStatus::NeedUpload));
+        assert_eq!(c.fetch_sync("j", 3, &into), Ok(SyncStatus::Pending));
+        served.join().unwrap();
     }
 
     #[test]
