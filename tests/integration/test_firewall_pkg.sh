@@ -79,10 +79,16 @@ echo "what is opened"
 # The range is written in four places. The worker's is the one that is true.
 lo="$(sed -n 's/^const DATA_PORT: u16 = \([0-9]*\);.*/\1/p' worker/src/main.rs)"
 lo=$((lo - 1)); hi=$((lo + 21))
-check "the ufw profile opens the worker's ports" \
-  "$(sed -n 's/^ports=//p' "$PKG/dscp.ufw")" "$lo:$hi/tcp"
+# First contact (worker/src/discovery.rs): the cable query on the coordinator's
+# port over UDP, and mDNS on its own.
+coord="$(sed -n 's/^pub const PORT: u16 = \([0-9]*\);.*/\1/p' worker/src/coordinator.rs)"
+mdns="$(sed -n 's/^const MDNS_PORT: u16 = \([0-9]*\);.*/\1/p' worker/src/discovery.rs)"
+check "the ufw profile opens the worker's ports and first contact" \
+  "$(sed -n 's/^ports=//p' "$PKG/dscp.ufw")" "$lo:$hi/tcp|$coord/udp|$mdns/udp"
 check "the firewalld service opens the worker's ports" \
   "$(sed -n 's/.*protocol="tcp" port="\([0-9-]*\)".*/\1/p' "$PKG/dscp.firewalld.xml")" "$lo-$hi"
+check "the firewalld service opens first contact" \
+  "$(sed -n 's/.*protocol="udp" port="\([0-9-]*\)".*/\1/p' "$PKG/dscp.firewalld.xml" | paste -sd' ')" "$coord $mdns"
 check "the ufw profile is the one the scripts name" "$(sed -n '1p' "$PKG/dscp.ufw")" "[DSCP]"
 for f in dscp.ufw dscp.firewalld.xml postinst.sh prerm.sh; do
   n="$(grep -c "\"linux/$f\"" desktop/src-tauri/tauri.conf.json)"

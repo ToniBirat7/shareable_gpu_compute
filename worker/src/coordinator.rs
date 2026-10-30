@@ -398,6 +398,37 @@ fn bracketed(addr: &str) -> String {
 /// The command that serves the orchestrator, ready to run.
 fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) -> Command {
     let mut cmd = Command::new(py);
+    let interfaces = crate::netif::locals();
+    let discovery_interfaces: Vec<String> = interfaces
+        .iter()
+        .filter(|i| {
+            i.usable
+                && matches!(
+                    i.kind,
+                    crate::netif::Kind::Wired | crate::netif::Kind::Wireless | crate::netif::Kind::Other
+                )
+                && i.addrs.iter().any(|a| a.is_ipv6() && crate::netif::is_link_local(a))
+        })
+        .flat_map(|i| {
+            i.addrs
+                .iter()
+                .filter(|a| a.is_ipv6() && crate::netif::is_link_local(a))
+                .map(|a| format!("{}={}", i.index, a))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let wired_interfaces: Vec<String> = interfaces
+        .iter()
+        .filter(|i| i.usable && i.kind == crate::netif::Kind::Wired)
+        .filter(|i| i.addrs.iter().any(|a| a.is_ipv6() && crate::netif::is_link_local(a)))
+        .flat_map(|i| {
+            i.addrs
+                .iter()
+                .filter(|a| a.is_ipv6() && crate::netif::is_link_local(a))
+                .map(|a| format!("{}={}", i.index, a))
+                .collect::<Vec<_>>()
+        })
+        .collect();
     cmd.args(["-m", "daemon.coordinator", "--host", "0.0.0.0"])
         .arg("--port")
         .arg(PORT.to_string())
@@ -435,6 +466,8 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
         .args(extra)
         .env("PYTHONPATH", src)
         .env("DSCP_HOME", home)
+        .env("DSCP_DISCOVERY_IFACES", discovery_interfaces.join(","))
+        .env("DSCP_DISCOVERY_WIRED_IFACES", wired_interfaces.join(","))
         // The pool's version is this binary's: the worker and the trainer a
         // machine runs are the same file, and a pool runs one version.
         .env("DSCP_POOL_VERSION", env!("CARGO_PKG_VERSION"));

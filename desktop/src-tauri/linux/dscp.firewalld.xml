@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <service>
   <short>DSCP</short>
-  <description>What machines of one pool say to each other: the link probe and the data plane.</description>
+  <description>What machines of one pool say to each other: the link probe, the data plane, and first contact over a cable or mDNS.</description>
   <port protocol="tcp" port="47599-47620"/>
+  <port protocol="udp" port="47615"/>
+  <port protocol="udp" port="5353"/>
 </service>

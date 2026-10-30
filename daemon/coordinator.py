@@ -45,6 +45,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import daemon.api.orchestrator as orch
+from daemon import first_contact
 from daemon.api import auth
 from daemon.api.orchestrator import router
 from daemon.config import get_settings
@@ -559,9 +560,11 @@ def owned(app: FastAPI, host: str, port: int, cert: Path, key: Path,
 
 
 async def _serve(first: uvicorn.Server, sock: socket.socket,
-                 others: list[tuple[uvicorn.Server, socket.socket]]) -> None:
+                 others: list[tuple[uvicorn.Server, socket.socket]],
+                 discovery: list[socket.socket] | None = None, port: int = 47615) -> None:
     _serving[:] = [first, *(o[0] for o in others)]
     running = [asyncio.create_task(o[0].serve(sockets=[o[1]])) for o in others]
+    discovery_task = asyncio.create_task(first_contact.serve(discovery, port)) if discovery else None
     try:
         await first.serve(sockets=[sock])
     finally:
@@ -569,6 +572,10 @@ async def _serve(first: uvicorn.Server, sock: socket.socket,
             o[0].should_exit = True
         for task in running:
             await task
+        if discovery_task:
+            discovery_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await discovery_task
 
 
 def _home() -> Path | None:
@@ -650,7 +657,8 @@ def main() -> int:
                            Path(args.page_cert), Path(args.page_key), _home()):
             others.append(page)
     first = uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_keep_alive=KEEPALIVE_S))
-    asyncio.run(_serve(first, sock, others))
+    discovery = first_contact.open_sockets(first_contact.DISCOVERY_PORT)
+    asyncio.run(_serve(first, sock, others, discovery, args.port))
     if orch.handed_back.get("done"):
         hand_back_done(args.db, args.successor)
         print(f"  handed the pool back to the machine that made it, at term {orch.handed_back['term']}",

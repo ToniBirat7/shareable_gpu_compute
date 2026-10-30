@@ -243,10 +243,11 @@ pub fn verify_statement(pool_id: &str, s: &Statement, now: u64) -> Result<(), St
 }
 
 pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(DIAL_TIMEOUT)
-        .build()
-        .map_err(|e| format!("cannot build an HTTP client: {e}"))
+    let mut builder = reqwest::blocking::Client::builder().timeout(DIAL_TIMEOUT);
+    if let Some(addr) = crate::discovery::found() {
+        builder = builder.resolve(crate::discovery::FIRST_CONTACT_HOST, addr);
+    }
+    builder.build().map_err(|e| format!("cannot build an HTTP client: {e}"))
 }
 
 /// A client whose TLS accepts pool `pool_id`'s key and no other.
@@ -576,6 +577,14 @@ fn claim(code: &str, at: &str) -> Result<String, String> {
     }
 }
 
+/// An address supplied by an administrator is rung 2, ahead of discovery.
+fn known_coordinator(home: &Path) -> Option<String> {
+    std::env::var("DSCP_ORCHESTRATOR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| load(home).and_then(|joined| joined.bases.first().cloned()))
+}
+
 /// A pool's four words: what a person compares on two screens when this
 /// machine found the coordinator by itself, with no link to hold it to.
 /// The same as `pool.pool_words`, held to the same vectors.
@@ -592,7 +601,10 @@ fn from_dns() -> Option<String> {
     // hickory is async and this supervisor is not (as `client::pool_ip`).
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     rt.block_on(async {
-        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+        let mut options = hickory_resolver::config::ResolverOpts::default();
+        options.timeout = Duration::from_millis(300);
+        options.attempts = 1;
+        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.with_options(options).build();
         srv(&resolver, SRV_NAME).await
     })
 }
@@ -621,28 +633,29 @@ fn bracketed_host(host: &str) -> String {
 /// key of the pool it says it is, and the person must recognise that pool by
 /// its name and words. Only then does the code, which carries authority, go to
 /// it. A wrong answer from the network costs a refusal, never an invitation.
-fn found_by_dns(at: &str) -> Result<(), String> {
+fn found_by_network(at: &str, source: &str) -> Result<(), String> {
     #[derive(Deserialize)]
     struct Pool {
         pool_id: String,
     }
     let base = format!("http://{at}");
     let http = http()?;
-    let pool: Pool =
-        http.get(format!("{base}/api/v1/pool")).send().and_then(|r| r.json()).map_err(|e| {
-            format!("the coordinator the network's DNS names ({at}) did not answer ({})", root_cause(&e))
-        })?;
+    let pool: Pool = http
+        .get(format!("{base}/api/v1/pool"))
+        .send()
+        .and_then(|r| r.json())
+        .map_err(|e| format!("the coordinator found by {source} ({at}) did not answer ({})", root_cause(&e)))?;
     let name = prove(&http, &base, &pool.pool_id)?;
     let words = words(&pool.pool_id);
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         return Err(format!(
-            "the network's DNS names the pool {name} ({words}) at {at}, and joining a pool found that way \
+            "{source} found the pool {name} ({words}) at {at}, and joining a pool found that way \
              needs a person to say it is the one they meant. Run this in a terminal, or give the link, \
              or the code with --at {at}."
         ));
     }
-    if confirmed(&name, &words, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
+    if confirmed(&name, &words, source, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
         Ok(())
     } else {
         Err("not joined: that is not the pool you meant. Ask for the link instead.".into())
@@ -650,8 +663,14 @@ fn found_by_dns(at: &str) -> Result<(), String> {
 }
 
 /// Shows the pool and asks; yes only for a typed yes.
-fn confirmed(name: &str, words: &str, input: &mut impl std::io::BufRead, out: &mut impl std::io::Write) -> bool {
-    let _ = writeln!(out, "\nThe network's DNS names a coordinator for the pool\n\n  {name}\n  {words}\n");
+fn confirmed(
+    name: &str,
+    words: &str,
+    source: &str,
+    input: &mut impl std::io::BufRead,
+    out: &mut impl std::io::Write,
+) -> bool {
+    let _ = writeln!(out, "\n{source} found a coordinator for the pool\n\n  {name}\n  {words}\n");
     let _ = write!(out, "These four words are shown beside the code you were given. Are they the same? [y/N] ");
     let _ = out.flush();
     let mut line = String::new();
@@ -683,13 +702,29 @@ pub fn join(args: &[String]) -> Result<(), String> {
     } else {
         let at = match at {
             Some(at) => at,
-            // No address: what the network's DNS says, if it says anything,
-            // and only once the pool there is the one the person meant.
+            // Try the known coordinator, campus DNS, cable and mDNS in order.
             None => {
-                let at = from_dns().ok_or_else(|| {
-                    format!("a code needs the coordinator's address too, and this network's DNS names none ({SRV_NAME}).\n{USAGE}")
-                })?;
-                found_by_dns(&at)?;
+                let at = if let Some(at) = known_coordinator(&home) {
+                    at
+                } else if let Some(at) = from_dns() {
+                    found_by_network(&at, "campus DNS")?;
+                    at
+                } else if let Some(at) = crate::discovery::cable() {
+                    found_by_network(&at, "the cable")?;
+                    at
+                } else if let Some(at) = crate::discovery::mdns() {
+                    found_by_network(&at, "mDNS")?;
+                    at
+                } else {
+                    let wired = !crate::netif::zones_from(&crate::netif::locals()).is_empty();
+                    let cable = if wired { "no coordinator answered" } else { "no wired interface" };
+                    return Err(format!(
+                        "no coordinator was found (link: not supplied; known coordinator: none; \
+                         campus DNS: no {SRV_NAME} record; cable: {cable}; \
+                         mDNS: no _dscp._tcp.local answer). Give this machine the join link or use --at with \
+                         the coordinator's address."
+                    ));
+                };
                 at
             }
         };
@@ -881,7 +916,8 @@ mod tests {
     fn a_pool_found_by_dns_is_joined_only_on_a_typed_yes() {
         let ask = |typed: &str| {
             let mut out = Vec::new();
-            let yes = confirmed("Physics lab", "scuff syrup zesty clash", &mut typed.as_bytes(), &mut out);
+            let yes =
+                confirmed("Physics lab", "scuff syrup zesty clash", "campus DNS", &mut typed.as_bytes(), &mut out);
             let said = String::from_utf8(out).unwrap();
             assert!(said.contains("Physics lab") && said.contains("scuff syrup zesty clash"), "{said}");
             yes
