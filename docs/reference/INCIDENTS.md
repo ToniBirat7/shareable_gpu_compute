@@ -5,6 +5,13 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A cancelled job held the agent past its stop (2026-10-30)
+
+**The short run's cancel at 16:34 stopped node-a's trainer at once, and its agent then spent two minutes uploading what the job no longer needed.**
+`Checkpoints::finish` sent every held checkpoint and its Adam moments and waited for each: over Tailscale, the adapter at step 1639 and two optimiser files went on until the unit's stop at 16:35, and through it, until systemd killed the agent at 90 s (`State 'stop-sigterm' timed out`), so the pool never heard its goodbye.
+Now a job the orchestrator calls cancelled or failed drops what it holds and does not wait on a send already started, and a machine that is going starts no new send and waits for the one in flight at most 20 s (`UPLOAD_GRACE`).
+Guarded by `a_job_that_is_over_does_not_wait_for_its_checkpoints`, which holds an upload on a port that never answers: it waited until a 200 s timeout before the change and returns in 0.3 s after.
+
 ## A pool beside a pool, and a check that found itself (2026-10-14)
 
 **node-a's unit named node-c by its office address** (`192.168.10.233:8010`), so away from the office it restarted every 30 s, 859 times before anyone looked.

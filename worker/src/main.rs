@@ -2883,6 +2883,9 @@ fn launch_trainer(
 
     let (tx, rx) = mpsc::channel::<serde_json::Value>();
     let gone = Arc::new(AtomicBool::new(false));
+    // Set when the orchestrator says the job is cancelled or failed: what it
+    // left on this machine goes nowhere after that.
+    let ended = Arc::new(AtomicBool::new(false));
     // The corpus this machine was told to build for the pool, until it has one.
     let claimed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let reporter = spawn_reporter(
@@ -2891,7 +2894,7 @@ fn launch_trainer(
         node_id,
         tier,
         &a.job_id,
-        Running { pid: child.id(), gone: Arc::clone(&gone), inbox: inbox.clone() },
+        Running { pid: child.id(), gone: Arc::clone(&gone), ended: Arc::clone(&ended), inbox: inbox.clone() },
     );
     // Two things the guard thread needs this for: to know that the load on the
     // card is ours rather than somebody else's, and to be able to stop it. A
@@ -2906,7 +2909,7 @@ fn launch_trainer(
     let mut saved: Option<serde_json::Value> = None;
     // Checkpoints, uploaded off this thread and behind the sync they come just
     // before (see `Checkpoints`).
-    let mut checkpoints = Checkpoints::new(base, node_id, tier, &a.job_id);
+    let mut checkpoints = Checkpoints::new(base, node_id, tier, &a.job_id, Arc::clone(&ended));
     // `gone` is set once the trainer's stdout closes, which is the first moment
     // we know it is really going.
     let mut watchdog_armed = false;
@@ -2941,7 +2944,7 @@ fn launch_trainer(
                         // still queued: one landing after them would replace
                         // the job's result with an older step.
                         checkpoints.finish();
-                        upload(base, node_id, tier, &a.job_id, &v);
+                        upload(base, node_id, tier, &a.job_id, &v, &ended);
                     }
                     saved = Some(v.clone());
                 }
@@ -3528,6 +3531,7 @@ struct Checkpoints {
     job_id: String,
     held: Vec<serde_json::Value>,
     queue: Option<(Arc<Pending>, thread::JoinHandle<()>)>,
+    ended: Arc<AtomicBool>,
 }
 
 /// The one checkpoint waiting for the uploader, if any, and whether more may come.
@@ -3574,7 +3578,7 @@ impl Pending {
 }
 
 impl Checkpoints {
-    fn new(base: &str, node_id: &str, tier: u8, job_id: &str) -> Self {
+    fn new(base: &str, node_id: &str, tier: u8, job_id: &str, ended: Arc<AtomicBool>) -> Self {
         Checkpoints {
             base: base.to_string(),
             node_id: node_id.to_string(),
@@ -3582,6 +3586,7 @@ impl Checkpoints {
             job_id: job_id.to_string(),
             held: Vec::new(),
             queue: None,
+            ended,
         }
     }
 
@@ -3597,9 +3602,10 @@ impl Checkpoints {
             let pending = Arc::new(Pending::default());
             let p = Arc::clone(&pending);
             let (b, n, t, j) = (self.base.clone(), self.node_id.clone(), self.tier, self.job_id.clone());
+            let ended = Arc::clone(&self.ended);
             let handle = thread::spawn(move || {
                 while let Some(v) = p.take() {
-                    if upload(&b, &n, t, &j, &v) {
+                    if !keep_sending(&ended) || upload(&b, &n, t, &j, &v, &ended) {
                         remove_checkpoint(&v);
                     }
                 }
@@ -3612,13 +3618,43 @@ impl Checkpoints {
     }
 
     /// Send whatever is held and wait until every checkpoint has gone.
+    ///
+    /// Not for a job that is over, nor for longer than `UPLOAD_GRACE` once the
+    /// machine is going: on 2026-10-30 a cancelled job's last two checkpoints
+    /// and their Adam moments went on uploading over Tailscale for two minutes
+    /// after the cancel, through the unit's stop, until systemd killed the
+    /// agent at 90 s without its goodbye. An upload already started is left to
+    /// its thread; nothing new starts (`keep_sending`).
     fn finish(&mut self) {
-        self.release();
-        if let Some((pending, handle)) = self.queue.take() {
-            pending.close();
-            let _ = handle.join();
+        if self.ended.load(Ordering::Relaxed) {
+            self.held.drain(..).for_each(|v| remove_checkpoint(&v));
         }
+        self.release();
+        let Some((pending, handle)) = self.queue.take() else { return };
+        pending.close();
+        let mut going_since: Option<Instant> = None;
+        while !handle.is_finished() {
+            if shutting_down() {
+                going_since.get_or_insert_with(Instant::now);
+            }
+            if self.ended.load(Ordering::Relaxed) || going_since.is_some_and(|t| t.elapsed() >= UPLOAD_GRACE) {
+                println!("  {}: not waiting for a checkpoint still being sent", self.job_id);
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        let _ = handle.join();
     }
+}
+
+/// How long a machine that is going waits for a checkpoint already being sent.
+/// systemd's stop allows 90 s, and the trainer's own stop may take 30 of them.
+const UPLOAD_GRACE: Duration = Duration::from_secs(20);
+
+/// Whether a checkpoint may still start going: not for a job that is over, and
+/// not from a machine that is going.
+fn keep_sending(ended: &AtomicBool) -> bool {
+    !ended.load(Ordering::Relaxed) && !shutting_down()
 }
 
 /// The events after which a held checkpoint may go: its sync has finished, one
@@ -3668,7 +3704,7 @@ fn remove_checkpoint(v: &serde_json::Value) {
 /// The point of the whole job, so a failure is reported loudly even though the
 /// training itself succeeded: a run that produced nothing a student can take
 /// away has still spent everyone's GPUs.
-fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value) -> bool {
+fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value, ended: &AtomicBool) -> bool {
     let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
     let targets = v["targets"]
         .as_array()
@@ -3699,7 +3735,7 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
     // than an error: without them a recovery still resumes from the right
     // weights and the right data position, it just restarts the optimiser at
     // zero - which is what every recovery did until now.
-    if v["optimizer_tensors"].as_u64().unwrap_or(0) > 0 {
+    if v["optimizer_tensors"].as_u64().unwrap_or(0) > 0 && keep_sending(ended) {
         // The name the trainer writes: the adapter's stem plus `.optim`.
         let optim = path.with_file_name(format!(
             "{}.optim.safetensors",
@@ -3799,6 +3835,7 @@ const PROGRESS_CARRY: usize = 256;
 struct Running {
     pid: u32,
     gone: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
     inbox: Option<PathBuf>,
 }
 
@@ -3814,7 +3851,7 @@ fn spawn_reporter(
     job_id: &str,
     trainer: Running,
 ) -> Option<thread::JoinHandle<()>> {
-    let Running { pid, gone, inbox } = trainer;
+    let Running { pid, gone, ended, inbox } = trainer;
     let c = match client::Client::new(base, node_id, tier, data_port()) {
         Ok(c) => c,
         Err(e) => {
@@ -3878,6 +3915,7 @@ fn spawn_reporter(
                 // nothing on a card somebody else could use.
                 if (reply.state == "cancelled" || reply.state == "failed") && !stopping {
                     stopping = true;
+                    ended.store(true, Ordering::Relaxed);
                     stop_trainer(pid, &job_id, &gone, &format!("the job is {} at the orchestrator", reply.state));
                 }
                 // And where a loss-spike rollback arrives, for the same reason.
@@ -4151,6 +4189,38 @@ mod tests {
         // Closed at every address is the machine's own problem, as it was.
         let p = reach_round(&[air.clone(), air], "x").unwrap();
         assert_eq!(p.code, "port-closed");
+    }
+
+    #[test]
+    fn a_job_that_is_over_does_not_wait_for_its_checkpoints() {
+        // A pool that takes the connection and never answers: the upload
+        // started before the cancel would hold `finish` for as long as the
+        // client waits, which is what systemd's 90 s ran out on (2026-10-30).
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", silent.local_addr().unwrap());
+        let root = std::env::temp_dir().join(format!("dscp-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let checkpoint = |step: i64| {
+            let path = root.join(format!("j-stage0.ckpt-{step}.safetensors"));
+            std::fs::write(&path, b"weights").unwrap();
+            (path.clone(), serde_json::json!({"path": path, "step": step, "checkpoint": true}))
+        };
+        let ended = Arc::new(AtomicBool::new(false));
+        let mut checkpoints = Checkpoints::new(&base, "n", 2, "j", Arc::clone(&ended));
+        let (_, sending) = checkpoint(10);
+        checkpoints.held.push(sending);
+        checkpoints.release();
+        thread::sleep(Duration::from_millis(300));
+        let (waiting, held) = checkpoint(20);
+        checkpoints.held.push(held);
+
+        ended.store(true, Ordering::Relaxed);
+        let started = Instant::now();
+        checkpoints.finish();
+        assert!(started.elapsed() < Duration::from_secs(2), "waited {:?}", started.elapsed());
+        assert!(!waiting.exists(), "a checkpoint of a job that is over is not kept");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
