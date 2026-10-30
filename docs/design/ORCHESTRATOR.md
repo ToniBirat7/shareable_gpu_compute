@@ -420,7 +420,7 @@ Batch sampling and challenge round trips for activation commitments remain to be
 ## The dashboard
 
 `dashboard/` is a Next.js app pointed at `NEXT_PUBLIC_DAEMON_URL` and reading
-`/api/v1`. Ten pages cover the desk, fleet, jobs, ledger, me, runs, chat, and join.
+`/api/v1`. Eight pages: the desk, the fleet, jobs, the ledger, me, runs, chat and join.
 
 ```
 uv run scripts/ops/orchestrator.py &
