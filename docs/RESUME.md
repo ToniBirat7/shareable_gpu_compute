@@ -51,10 +51,10 @@ R needs a Windows machine or a Windows runner (NSIS) and a Mac; S needs CI's fir
 ### Robustness backlog found 2026-10-29
 
 - The repository (935 MB), `dscp/runtime` (6.8 GB) and the cargo trees (15 GB) are on the NTFS partition; moving them to btrfs needs the owner's word, since paths in configs and docs name `New Volume`.
-- A GPU tenant can come back by itself: step 1 of `design/PILOT.md` checks processes, it should check watchdogs too (crontab, units). DSCP sets no VRAM ceiling; the *foreign GPU load* guard exists and has not been seen yielding to a tenant that appears mid-job.
+- A GPU tenant can come back by itself: ~~step 1 of `design/PILOT.md` should check watchdogs too~~ it does (2026-10-30). DSCP sets no VRAM ceiling; the *foreign GPU load* guard exists and has not been seen yielding to a tenant that appears mid-job.
 - ~~`pilot_verdict.py` fails the *nights* row where the anchor never sleeps~~: `--nights 0` leaves it not checked (2026-10-30).
-- node-a's root btrfs is fully allocated; a pilot home there fails on metadata with space shown free. `sudo btrfs balance start -dusage=50 /` (the owner's) returns empty data chunks; step 1 of `design/PILOT.md` should check `btrfs filesystem usage /` shows unallocated space.
-- `design/PILOT.md` step 4's hour between two readings does not fit a job this fast.
+- ~~node-a's root btrfs is fully allocated~~: the owner's balance left 4.88 GiB unallocated and turned on automatic reclaim (2026-10-30); step 1 of `design/PILOT.md` now checks `btrfs filesystem usage /`.
+- ~~`design/PILOT.md` step 4's hour between two readings does not fit a job this fast~~: it reads the rate from the job's record (2026-10-30).
 
 ## The plan, from 2026-10-03
 
