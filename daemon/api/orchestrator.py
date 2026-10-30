@@ -60,7 +60,7 @@ from daemon.data import prepare as corpora
 from daemon.data import spans
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.data.store import Corpus
-from daemon.models import election, identity, succession
+from daemon.models import election, identity, roles, succession
 from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError
@@ -865,6 +865,7 @@ def record_port(body: PortBody, request: Request) -> dict[str, Any]:
 @router.get("/workers")
 def list_workers(request: Request) -> dict[str, Any]:
     views = _registry.snapshot()
+    now = time.time()
     return {
         "count": len(views),
         # Machines turned away at the door in the last hour. The owner's alone:
@@ -877,6 +878,11 @@ def list_workers(request: Request) -> dict[str, Any]:
             {
                 "node_id": v.report.node_id,
                 "tier": v.report.tier,
+                "anchor_suggestion": roles.suggests_anchor(
+                    has_battery=(facts := _registry.standby_of(v.report.node_id)).get("battery"),
+                    wired=any(e.kind == "wired" for e in v.report.endpoints),
+                    uptime_s=(now - facts["boot_at"]) if facts.get("boot_at") else None,
+                ),
                 "vram_free_gb": v.report.vram_free_gb,
                 # Free alone cannot say whether a machine is busy or small. A
                 # lab GPU with 3 GB free of 6 is somebody using it; a laptop

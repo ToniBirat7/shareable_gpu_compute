@@ -325,6 +325,107 @@ fn ports_in_use() -> Vec<u16> {
     (probe_port()..probe_port() + 22).filter(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_err()).collect()
 }
 
+fn uptime_seconds() -> Option<u64> {
+    std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse::<f64>().ok().map(|s| s as u64)
+}
+
+fn ram_total_gb() -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = text.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        (key == "MemTotal").then(|| value.split_whitespace().next()?.parse::<u64>().ok()).flatten()
+    })?;
+    Some(kb as f64 / 1_000_000.0)
+}
+
+fn has_battery() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let supplies = std::fs::read_dir("/sys/class/power_supply").ok()?;
+        return Some(supplies.flatten().any(|entry| {
+            std::fs::read_to_string(entry.path().join("type")).is_ok_and(|kind| kind.trim() == "Battery")
+        }));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+fn sleeps_on_idle() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let output = Command::new("loginctl").args(["show-logind", "-p", "IdleAction"]).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let action = String::from_utf8_lossy(&output.stdout).trim().strip_prefix("IdleAction=")?.to_ascii_lowercase();
+        return match action.as_str() {
+            "suspend" | "hibernate" | "hybrid-sleep" | "suspend-then-hibernate" => Some(true),
+            "ignore" | "lock" | "poweroff" | "reboot" => Some(false),
+            _ => None,
+        };
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+fn peer_reached_port() -> Option<bool> {
+    let home = home();
+    let joined = pool::load(&home)?;
+    let base = pool::reachable(&home, &joined).ok()?;
+    let http = pool::http().ok()?;
+    let value: serde_json::Value = http.get(format!("{base}/api/v1/workers")).send().ok()?.json().ok()?;
+    value["workers"].as_array()?.iter().find(|worker| worker["node_id"] == joined.node_id)?["dialable"].as_bool()
+}
+
+fn report_role_facts() {
+    let has_battery = has_battery();
+    let battery = match has_battery {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    let wired = netif::locals().iter().any(|l| l.usable && l.kind == netif::Kind::Wired);
+    let uptime = uptime_seconds();
+    let sleep = sleeps_on_idle().map_or("unknown", |v| if v { "yes" } else { "no" });
+    let mut disk_path = home();
+    while !disk_path.exists() && disk_path.pop() {}
+    let disk = disk_free_gb(&disk_path).map(|(free, total)| format!("{free:.1} GB free of {total:.1} GB"));
+    let ram = ram_total_gb().map(|total| format!("{total:.1} GB total"));
+    let reached = match peer_reached_port() {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    println!(
+        "  role facts       : battery {battery}; wired {}; uptime {}; sleeps on idle {sleep}",
+        if wired { "yes" } else { "no" },
+        uptime.map_or_else(|| "unknown".to_string(), |s| format!("{} days", s / 86_400))
+    );
+    println!(
+        "  role resources   : disk {}; RAM {}",
+        disk.as_deref().unwrap_or("unknown"),
+        ram.as_deref().unwrap_or("unknown")
+    );
+    println!("  peer reached port: {reached}");
+
+    match pool::load(&home()) {
+        None => {
+            println!("  role proposal   : Start a pool here. This computer coordinates and should stay on.");
+            if battery == "yes" || !wired {
+                println!("  role warning    : a pool on battery or Wi-Fi only may not stay available.");
+            }
+        }
+        Some(joined) if joined.tier == 2 && anchor_candidate(has_battery == Some(false), wired, uptime) => {
+            println!("  role proposal   : ask the pool owner to review this machine as an always-on anchor on Fleet.");
+        }
+        Some(_) => {}
+    }
+}
+
+fn anchor_candidate(has_no_battery: bool, wired: bool, uptime: Option<u64>) -> bool {
+    has_no_battery && wired && uptime.is_some_and(|seconds| seconds >= 3 * 24 * 60 * 60)
+}
+
 fn doctor() -> Diagnosis {
     println!("=== dscp-worker doctor ===");
     let h = home();
@@ -334,6 +435,7 @@ fn doctor() -> Diagnosis {
     // from `doctor` beats finding it out from one machine's `upgrade` failing.
     println!("  release key      : {}", release::key_fingerprint());
     println!("  version          : {}", env!("CARGO_PKG_VERSION"));
+    report_role_facts();
     // Not a failure: an agent already running on this card holds them. But a
     // second one started beside it fights it for the card and the ports.
     let taken = ports_in_use();
@@ -4002,6 +4104,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anchor_suggestion_needs_a_desktop_wire_and_three_days() {
+        assert!(anchor_candidate(true, true, Some(3 * 24 * 60 * 60)));
+        assert!(!anchor_candidate(false, true, Some(3 * 24 * 60 * 60)));
+        assert!(!anchor_candidate(true, false, Some(3 * 24 * 60 * 60)));
+        assert!(!anchor_candidate(true, true, Some(3 * 24 * 60 * 60 - 1)));
+        assert!(!anchor_candidate(true, true, None));
+    }
 
     #[test]
     fn a_pool_named_by_address_is_waited_for_until_something_listens() {

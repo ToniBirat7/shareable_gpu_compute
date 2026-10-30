@@ -134,6 +134,12 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
           {ago(w.seconds_since_heartbeat)}
         </span>
       </div>
+      {device && w.tier === 2 && w.anchor_suggestion && (
+        <p className="mt-2 text-[11px] leading-relaxed text-[var(--ink-2)]" role="status">
+          Suggested anchor: this machine has no battery, a wired link and at least three days uptime.
+          The pool owner can review it with Make anchor below.
+        </p>
+      )}
       {device && <TierControl deviceId={device.device_id} tier={device.tier} />}
     </div>
   );

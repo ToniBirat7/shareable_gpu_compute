@@ -91,6 +91,8 @@ export type Health = "healthy" | "suspect" | "draining" | "yielded" | "migrating
 export interface Worker {
   node_id: string;
   tier: number;
+  /** Eligible hardware may be suggested to the owner, but never promotes itself. */
+  anchor_suggestion: boolean;
   vram_free_gb: number;
   vram_total_gb: number;
   /** Its disk as `dscp storage` shows it there; null until it has measured. */
