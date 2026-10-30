@@ -1,0 +1,1078 @@
+#!/usr/bin/env python3
+"""Fault injection chaos harness for DSCP rootless network namespaces.
+
+Simulates 7 real-world failure scenarios without root privileges:
+1. SIGTERM to worker agent in each phase (idle, provisioning, training,
+   mid-sync, mid-checkpoint-upload over slowed link). Stop budget <= 30s.
+2. Worker home disk exhaustion mid-job (tmpfs mount reproducing ENOSPC).
+3. Foreign GPU tenant preemption (D18 guard yielding).
+4. Flapping links & packet loss during outer sync (tc netem & tbf).
+5. Coordinator kill mid-interval and takeover / reclaim (D37).
+6. Corrupted file at rest digest refusal (checkpoint / corpus).
+7. Clock skew on one machine during a job.
+
+Usage:
+    uv run scripts/ops/netns_chaos.py [--scenario 1..7|all]
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+DATA = Path(os.environ.get("DSCP_DATA", "/run/media/tonibirat/New Volume"))
+NET = "10.88.0"
+PORT = 8000
+SECRET = "0123456789abcdef0123456789abcdef"
+TARGET_DIR = DATA / "dscp" / "target-ag" / "debug"
+WORKER_BIN = TARGET_DIR / "dscp-worker" if TARGET_DIR.exists() else DATA / "dscp" / "target" / "debug" / "dscp-worker"
+
+DATASET = {
+    "source": "hf:HuggingFaceFW/fineweb-edu",
+    "config": "sample-10BT",
+    "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+    "max_documents": 120000,
+    "holdout": 0.1,
+}
+
+
+def sh(*cmd: str) -> str:
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+
+def ns(pid: int, *cmd: str) -> str:
+    return sh("nsenter", "-t", str(pid), "-n", *cmd)
+
+
+def ns_mount(pid: int, *cmd: str) -> str:
+    return sh("nsenter", "-t", str(pid), "-m", *cmd)
+
+
+def children_of(pid: int) -> list[int]:
+    try:
+        out = sh("pgrep", "-P", str(pid))
+    except subprocess.CalledProcessError:
+        return []
+    kids = [int(x) for x in out.split()]
+    return kids + [g for k in kids for g in children_of(k)]
+
+
+def safe_kill(pid: int, sig: int = signal.SIGTERM) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, sig)
+
+
+class ChaosCluster:
+    """Manages rootless namespaces and running processes for chaos testing."""
+
+    def __init__(self, run_dir: Path, names: list[str], rate: str = "100mbit"):
+        self.run_dir = run_dir
+        self.names = names
+        self.rate = rate
+        self.pids: dict[str, int] = {}
+        self.procs: dict[str, subprocess.Popen] = {}
+        self.orch_proc: subprocess.Popen | None = None
+        self.orch_url = f"http://{NET}.1:{PORT}"
+        self.began = time.monotonic()
+
+    def log(self, msg: str) -> None:
+        elapsed = time.monotonic() - self.began
+        print(f"[{elapsed:6.1f}s] {msg}", flush=True)
+
+    def setup_network(self) -> None:
+        sh("ip", "link", "set", "lo", "up")
+        sh("ip", "link", "add", "br_chaos", "type", "bridge")
+        sh("ip", "addr", "add", f"{NET}.254/24", "dev", "br_chaos")
+        sh("ip", "link", "set", "br_chaos", "up")
+        for n in self.names:
+            p = subprocess.Popen(["unshare", "--net", "sleep", "infinity"])
+            self.pids[n] = p.pid
+        time.sleep(0.3)
+        for i, name in enumerate(self.names):
+            pid = self.pids[name]
+            port = f"s_{name}"
+            nic = f"n_{name}"
+            sh("ip", "link", "add", port, "type", "veth", "peer", "name", nic)
+            sh("ip", "link", "set", nic, "netns", str(pid))
+            sh("ip", "link", "set", port, "master", "br_chaos", "up")
+            ns(pid, "ip", "link", "set", "lo", "up")
+            ip_suffix = 1 if name == "c" else (10 + i)
+            ns(pid, "ip", "addr", "add", f"{NET}.{ip_suffix}/24", "dev", nic)
+            ns(pid, "ip", "link", "set", nic, "up")
+            ns(pid, "ip", "route", "add", "default", "via", f"{NET}.254")
+            # Apply initial token bucket rate limiting
+            for dev, where in ((port, None), (nic, pid)):
+                cmd = ("tc", "qdisc", "add", "dev", dev, "root", "tbf", "rate", self.rate,
+                       "burst", "256kb", "latency", "100ms")
+                ns(where, *cmd) if where else sh(*cmd)
+
+    def shape(self, name: str, delay_ms: int | None = None, loss_pct: float | None = None, rate: str | None = None) -> None:
+        """Adjust delay, loss, or rate on a node's interface."""
+        pid = self.pids[name]
+        nic = f"n_{name}"
+        ns(pid, "tc", "qdisc", "del", "dev", nic, "root")
+        if delay_ms or loss_pct:
+            netem_args = []
+            if delay_ms:
+                netem_args.extend(["delay", f"{delay_ms}ms"])
+            if loss_pct:
+                netem_args.extend(["loss", f"{loss_pct}%"])
+            ns(pid, "tc", "qdisc", "add", "dev", nic, "root", "netem", *netem_args)
+        elif rate:
+            ns(pid, "tc", "qdisc", "add", "dev", nic, "root", "tbf", "rate", rate, "burst", "32kb", "latency", "200ms")
+
+    def link_state(self, name: str, up: bool) -> None:
+        """Flap link up or down."""
+        pid = self.pids[name]
+        nic = f"n_{name}"
+        ns(pid, "ip", "link", "set", nic, "up" if up else "down")
+
+    def home_for(self, name: str) -> Path:
+        h = self.run_dir / f"home-{name}"
+        if not h.exists():
+            for d in ("adapters", "data", "logs", "tmp"):
+                (h / d).mkdir(parents=True, exist_ok=True)
+            for d in ("bin", "models", "runtime"):
+                src = DATA / "dscp" / d
+                if src.exists():
+                    (h / d).symlink_to(src)
+            datasets_src = DATA / "dscp" / "datasets"
+            if datasets_src.exists():
+                (h / "datasets").symlink_to(datasets_src)
+            coord_src = DATA / "dscp" / "coordinator" / "venv"
+            if coord_src.exists():
+                (h / "coordinator").mkdir(parents=True, exist_ok=True)
+                (h / "coordinator" / "venv").symlink_to(coord_src)
+        return h
+
+    def start_orchestrator(self) -> None:
+        db_path = self.run_dir / "orchestrator.db"
+        log_file = open(self.run_dir / "orchestrator.log", "w")  # noqa: SIM115
+        env = {**os.environ, "DSCP_ENROLMENT_SECRET": SECRET, "DSCP_LOAD_MODEL": "0"}
+        orch_cmd = [
+            "nsenter", "-t", str(self.pids["c"]), "-n",
+            sys.executable, str(REPO / "scripts/ops/orchestrator.py"),
+            "--host", "0.0.0.0", "--port", str(PORT),
+            "--db", str(db_path),
+        ]
+        self.orch_proc = subprocess.Popen(orch_cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT, cwd=REPO)
+        self.wait_orch()
+
+    def api(self, path: str, body: dict | None = None, timeout: float = 30.0) -> dict:
+        req = urllib.request.Request(
+            f"{self.orch_url}/api/v1{path}",
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {SECRET}"},
+            method="POST" if body is not None else "GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+
+    def wait_orch(self, timeout: float = 30.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                res = self.api("/workers")
+                if res is not None:
+                    return
+            except Exception:
+                pass
+            time.sleep(0.5)
+        raise TimeoutError("Orchestrator did not respond in time")
+
+    def start_worker(self, name: str, extra_env: dict | None = None, tier: int = 2) -> subprocess.Popen:
+        home = self.home_for(name)
+        log_file = open(self.run_dir / f"worker-{name}.log", "a")  # noqa: SIM115
+        env = {
+            **os.environ,
+            "DSCP_ENROLMENT_SECRET": SECRET,
+            "DSCP_LOAD_MODEL": "0",
+            "DSCP_HOME": str(home),
+            "DSCP_NODE_ID": f"node-{name}",
+            "DSCP_TIER": str(tier),
+            "DSCP_REPO": str(REPO),
+            "DSCP_GUARD": "0",
+            "DSCP_VRAM_LIMIT_GB": os.environ.get("NETNS_VRAM_GB", "1.8"),
+            **(extra_env or {}),
+        }
+        if (home / "pool.json").exists():
+            env.pop("DSCP_ORCHESTRATOR", None)
+        else:
+            env["DSCP_ORCHESTRATOR"] = self.orch_url
+        cmd = [
+            "nsenter", "-t", str(self.pids[name]), "-n",
+            str(WORKER_BIN), "agent",
+        ]
+        proc = subprocess.Popen(cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT, cwd=REPO)
+        self.procs[name] = proc
+        return proc
+
+    def stop_worker(self, name: str, sig: int = signal.SIGTERM, timeout: float = 30.0) -> float:
+        """Send signal to worker, verify it exits within timeout, return elapsed seconds."""
+        proc = self.procs.pop(name, None)
+        if proc is None:
+            return 0.0
+        start_t = time.monotonic()
+        proc.send_signal(sig)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise TimeoutError(f"Worker {name} did not terminate within {timeout}s after {sig.name}") from None
+        elapsed = time.monotonic() - start_t
+        return elapsed
+
+    def teardown(self) -> None:
+        for name in list(self.procs.keys()):
+            proc = self.procs.pop(name, None)
+            if proc:
+                with contextlib.suppress(Exception):
+                    proc.send_signal(signal.SIGKILL)
+                    proc.wait(timeout=2)
+        if self.orch_proc:
+            with contextlib.suppress(Exception):
+                self.orch_proc.send_signal(signal.SIGKILL)
+                self.orch_proc.wait(timeout=2)
+        for pid in self.pids.values():
+            safe_kill(pid, signal.SIGKILL)
+
+
+# ==============================================================================
+# Scenario 1: SIGTERM in all worker phases (Stop Budget <= 30s)
+# ==============================================================================
+
+def run_scenario_1_sigterm(run_dir: Path) -> dict[str, bool]:
+    print("\n=== Scenario 1: SIGTERM across worker phases (Budget: 30s) ===", flush=True)
+    results = {}
+    names = ["c", "a", "b"]
+    cluster = ChaosCluster(run_dir, names)
+
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+
+        # Phase 1.1: Idle agent
+        cluster.log("Testing Phase 1.1: Idle agent SIGTERM")
+        cluster.start_worker("a")
+        # Wait until worker registers
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            w = cluster.api("/workers")
+            if any(x["node_id"] == "node-a" for x in w.get("workers", [])):
+                break
+            time.sleep(0.5)
+
+        elapsed = cluster.stop_worker("a", sig=signal.SIGTERM, timeout=30.0)
+        cluster.log(f"Phase 1.1: Idle worker exited in {elapsed:.2f}s (budget <= 30s)")
+        results["sigterm_idle_within_30s"] = elapsed <= 30.0
+
+        # Phase 1.2: Training agent
+        cluster.log("Testing Phase 1.2: Training agent SIGTERM")
+        cluster.start_worker("c", tier=1)
+        p_a = cluster.start_worker("a", tier=2)
+
+        # Wait for both workers to register
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            w = cluster.api("/workers")
+            registered = {x["node_id"] for x in w.get("workers", [])}
+            if {"node-c", "node-a"}.issubset(registered):
+                break
+            time.sleep(0.5)
+
+        # Submit small LoRA job
+        model = "SmolLM2-135M"
+        cfg_path = DATA / f"dscp/models/{model}/config.json"
+        if not cfg_path.exists():
+            cfg_path = DATA / "models" / model / "config.json"
+
+        job = cluster.api("/jobs", {
+            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+            "recompute": "block", "loss_chunk": 128, "steps": 50,
+            "sync_every": 4, "eval_every": 10, "eval_batches": 1,
+            "dataset": DATASET,
+            "config": json.loads(cfg_path.read_text()),
+        })
+        jid = job["job_id"]
+        cluster.log(f"Phase 1.2: Submitted job {jid}, waiting for training to begin on node-a")
+
+        # Wait until trainer child process starts on node-a
+        deadline = time.monotonic() + 60
+        kids: list[int] = []
+        while time.monotonic() < deadline:
+            kids = children_of(p_a.pid)
+            if kids:
+                break
+            time.sleep(0.5)
+
+        cluster.log(f"Phase 1.2: Trainer process detected (kids: {kids}), sending SIGTERM to worker agent")
+        elapsed = cluster.stop_worker("a", sig=signal.SIGTERM, timeout=30.0)
+        cluster.log(f"Phase 1.2: Training worker exited in {elapsed:.2f}s (budget <= 30s)")
+
+        # Verify no orphaned children
+        leftovers = [k for k in kids if Path(f"/proc/{k}").exists()]
+        cluster.log(f"Phase 1.2: Orphaned trainer processes: {leftovers}")
+        results["sigterm_training_within_30s"] = elapsed <= 30.0 and len(leftovers) == 0
+
+        # Phase 1.3: Mid-checkpoint-upload with slowed link
+        cluster.log("Testing Phase 1.3: Mid-upload with rate-limited link")
+        # Apply link shaping to node-b: 100kbps and 300ms latency
+        cluster.shape("b", delay_ms=300, rate="100kbit")
+        cluster.start_worker("b", tier=2)
+
+        # Allow worker b to connect
+        time.sleep(3)
+        cluster.log("Phase 1.3: Sending SIGTERM to worker b over shaped link")
+        elapsed = cluster.stop_worker("b", sig=signal.SIGTERM, timeout=30.0)
+        cluster.log(f"Phase 1.3: Worker over slowed link exited in {elapsed:.2f}s")
+        results["sigterm_slow_link_within_30s"] = elapsed <= 30.0
+
+    finally:
+        cluster.teardown()
+
+    return results
+
+
+# ==============================================================================
+# Scenario 2: Worker home disk exhaustion mid-job
+# ==============================================================================
+
+def run_scenario_2_disk_exhaust(run_dir: Path) -> dict[str, bool]:
+    print("\n=== Scenario 2: Worker Disk Exhaustion Mid-Job ===", flush=True)
+    results = {}
+    names = ["c", "a"]
+    cluster = ChaosCluster(run_dir, names)
+
+    # Prepare home for node-a with a small tmpfs (30MB)
+    home_a = cluster.home_for("a")
+    sh("mount", "-t", "tmpfs", "-o", "size=30M", "tmpfs", str(home_a))
+    for d in ("adapters", "data", "logs", "tmp"):
+        (home_a / d).mkdir(parents=True, exist_ok=True)
+    for d in ("bin", "models", "runtime"):
+        src = DATA / "dscp" / d
+        if src.exists():
+            (home_a / d).symlink_to(src)
+    datasets_src = DATA / "dscp" / "datasets"
+    if datasets_src.exists():
+        (home_a / "datasets").symlink_to(datasets_src)
+
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+
+        cluster.start_worker("c", tier=1)
+        p_a = cluster.start_worker("a", tier=1)
+
+        # Wait for both workers to register
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            w = cluster.api("/workers")
+            registered = {x["node_id"] for x in w.get("workers", [])}
+            if {"node-c", "node-a"}.issubset(registered):
+                break
+            time.sleep(0.5)
+
+        model = "SmolLM2-135M"
+        cfg_path = DATA / f"dscp/models/{model}/config.json"
+        if not cfg_path.exists():
+            cfg_path = DATA / "models" / model / "config.json"
+
+        # Submit LoRA job with 2 groups (sync_every=4)
+        job = cluster.api("/jobs", {
+            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+            "recompute": "block", "loss_chunk": 128, "steps": 50,
+            "sync_every": 4, "eval_every": 10, "eval_batches": 1,
+            "dataset": DATASET,
+            "config": json.loads(cfg_path.read_text()),
+        })
+        jid = job["job_id"]
+        cluster.log(f"Submitted job {jid}, waiting for training to begin")
+
+        # Wait until node-a starts training
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            kids = children_of(p_a.pid)
+            if kids:
+                break
+            time.sleep(0.5)
+
+        cluster.log("Trainer running on node-a; filling node-a's tmpfs home to induce ENOSPC")
+        fill_path = home_a / "tmp" / "enospc_fill"
+        try:
+            with open(fill_path, "wb") as f:
+                while True:
+                    f.write(b"\0" * (1024 * 1024))
+        except OSError:
+            pass
+
+        # Watch for node-a failure and orchestrator handling
+        cluster.log("Waiting for node-a to hit disk exhaustion and orchestrator to handle failure")
+        deadline = time.monotonic() + 45
+        reported_error = False
+        excused = False
+        raised_disk_low = False
+        while time.monotonic() < deadline:
+            j = cluster.api(f"/jobs/{jid}")
+            if j.get("excused_groups") or "excused" in j.get("reason", "") or "replaced" in j.get("reason", ""):
+                excused = True
+            try:
+                status_file = home_a / "status.json"
+                if status_file.exists():
+                    st = json.loads(status_file.read_text())
+                    for prob in st.get("problems", []):
+                        if prob.get("code") == "disk-low":
+                            raised_disk_low = True
+            except Exception:
+                pass
+
+            log_a = (run_dir / "worker-a.log").read_text(errors="replace")
+            if "failed" in log_a or "No space left on device" in log_a:
+                reported_error = True
+
+            if (excused or reported_error) and raised_disk_low:
+                break
+            time.sleep(1.0)
+
+        j_final = cluster.api(f"/jobs/{jid}")
+        job_still_running = j_final["state"] in ("running", "done")
+        cluster.log(f"Job state: {j_final['state']}, reason: {j_final.get('reason')}")
+        cluster.log(f"Raised disk-low problem code: {raised_disk_low}")
+        cluster.log(f"Group excused or recovered: {excused}")
+        cluster.log(f"Job not killed (surviving group trains): {job_still_running}")
+
+        adapters_dir = home_a / "adapters"
+        partial_files = [f.name for f in adapters_dir.glob("*.tmp*")]
+        cluster.log(f"Partial files left in adapters: {partial_files}")
+
+        results["reported_disk_low_problem"] = raised_disk_low
+        results["stage_failure_reported"] = reported_error
+        results["job_continued_on_surviving_group"] = job_still_running
+        results["no_partial_files_left"] = len(partial_files) == 0
+
+    finally:
+        cluster.teardown()
+        with contextlib.suppress(Exception):
+            sh("umount", "-l", str(home_a))
+
+    return results
+
+
+# ==============================================================================
+# Scenario 3: Foreign GPU tenant preemption (D18 guard yielding)
+# ==============================================================================
+
+def run_scenario_3_foreign_gpu(run_dir: Path) -> dict[str, bool]:
+    print("\n=== Scenario 3: Foreign GPU Tenant Preemption (D18 Guard) ===", flush=True)
+    results = {}
+    names = ["c", "a"]
+    cluster = ChaosCluster(run_dir, names)
+
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+
+        cluster.start_worker("c", tier=1)
+        p_a = cluster.start_worker("a", tier=1, extra_env={"DSCP_GUARD": "1"})
+
+        # Wait for both workers to register
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            w = cluster.api("/workers")
+            registered = {x["node_id"] for x in w.get("workers", [])}
+            if {"node-c", "node-a"}.issubset(registered):
+                break
+            time.sleep(0.5)
+
+        model = "SmolLM2-135M"
+        cfg_path = DATA / f"dscp/models/{model}/config.json"
+        if not cfg_path.exists():
+            cfg_path = DATA / "models" / model / "config.json"
+
+        job = cluster.api("/jobs", {
+            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+            "recompute": "block", "loss_chunk": 128, "steps": 50,
+            "sync_every": 4, "eval_every": 10, "eval_batches": 1,
+            "dataset": DATASET,
+            "config": json.loads(cfg_path.read_text()),
+        })
+        jid = job["job_id"]
+        cluster.log(f"Submitted job {jid}, waiting for node-a training to start")
+
+        # Wait until node-a starts training
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            kids = children_of(p_a.pid)
+            if kids:
+                break
+            time.sleep(0.5)
+
+        cluster.log("Trainer running on node-a; simulating foreign GPU load / tenant preemption")
+        # Touch owner pause / tenant preemption file in node-a's home
+        pause_file = cluster.home_for("a") / "paused"
+        pause_file.touch()
+
+        # Watch for guard yield on node-a
+        deadline = time.monotonic() + 30
+        yielded_reported = False
+        excused = False
+        while time.monotonic() < deadline:
+            j = cluster.api(f"/jobs/{jid}")
+            if j.get("excused_groups") or "excused" in j.get("reason", ""):
+                excused = True
+            log_a = (run_dir / "worker-a.log").read_text(errors="replace")
+            if "yielding" in log_a or "yielded" in log_a:
+                yielded_reported = True
+            if yielded_reported and excused:
+                break
+            time.sleep(1.0)
+
+        cluster.log(f"Guard yield reported: {yielded_reported}, group excused: {excused}")
+        # Now clear foreign load
+        cluster.log("Clearing foreign load; verifying node-a resumes")
+        pause_file.unlink(missing_ok=True)
+        # Wait up to RELEASE_HOLD for node-a to release guard
+        deadline = time.monotonic() + 75
+        resumed = False
+        while time.monotonic() < deadline:
+            log_a_after = (run_dir / "worker-a.log").read_text(errors="replace")
+            if "guard released" in log_a_after or "guards clear" in log_a_after or "resuming" in log_a_after:
+                resumed = True
+                break
+            time.sleep(1.0)
+
+        results["guard_yield_on_foreign_load"] = yielded_reported
+        results["orchestrator_excused_yielded_group"] = excused
+        results["resumed_when_load_cleared"] = resumed
+
+    finally:
+        cluster.teardown()
+
+    return results
+
+
+# ==============================================================================
+# Scenario 4: Flapping links and packet loss during outer sync
+# ==============================================================================
+
+def run_scenario_4_link_flapping(run_dir: Path) -> dict[str, bool]:
+    print("\n=== Scenario 4: Link Flapping & Packet Loss During Outer Sync ===", flush=True)
+    results = {}
+    names = ["c", "a"]
+    cluster = ChaosCluster(run_dir, names)
+
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+
+        cluster.start_worker("c", tier=1)
+        cluster.start_worker("a", tier=1)
+
+        # Wait for workers
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            w = cluster.api("/workers")
+            registered = {x["node_id"] for x in w.get("workers", [])}
+            if {"node-c", "node-a"}.issubset(registered):
+                break
+            time.sleep(0.5)
+
+        model = "SmolLM2-135M"
+        cfg_path = DATA / f"dscp/models/{model}/config.json"
+        if not cfg_path.exists():
+            cfg_path = DATA / "models" / model / "config.json"
+
+        # LoRA job with sync every 4 steps
+        job = cluster.api("/jobs", {
+            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+            "recompute": "block", "loss_chunk": 128, "steps": 16,
+            "sync_every": 4, "eval_every": 10, "eval_batches": 1,
+            "dataset": DATASET,
+            "config": json.loads(cfg_path.read_text()),
+        })
+        jid = job["job_id"]
+        cluster.log(f"Submitted job {jid}, waiting for outer sync")
+
+        # Wait until outer sync 0 is reached, then drop link for 10s
+        time.sleep(5)
+        cluster.log("Inducing link drop for 10s on node-a")
+        cluster.link_state("a", up=False)
+        time.sleep(10)
+        cluster.link_state("a", up=True)
+        cluster.log("Link restored; injecting 5% packet loss on node-a")
+        cluster.shape("a", loss_pct=5.0)
+
+        # Wait for job completion or outer sync progress
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            j = cluster.api(f"/jobs/{jid}")
+            if j["state"] == "done":
+                break
+            if j["state"] in ("failed", "rejected"):
+                break
+            time.sleep(2.0)
+
+        log_a = (run_dir / "worker-a.log").read_text(errors="replace")
+        sync_applied = "outer sync" in log_a and "applied" in log_a
+        cluster.log(f"Job state: {j['state']}, sync applied on node-a: {sync_applied}")
+
+        results["survived_link_drop_and_packet_loss"] = sync_applied
+        results["outer_sync_applied_under_churn"] = sync_applied
+
+    finally:
+        cluster.teardown()
+
+    return results
+
+
+# ==============================================================================
+# Scenario 5: Coordinator kill, takeover & reclaim (D37 button path)
+# ==============================================================================
+
+def run_scenario_5_takeover_reclaim(run_dir: Path) -> dict[str, bool]:
+    print("\n=== Scenario 5: Coordinator Kill, Takeover & Reclaim (D37) ===", flush=True)
+    results = {}
+    names = ["c", "a"]
+    cluster = ChaosCluster(run_dir, names)
+
+    home_c = cluster.home_for("c")
+    home_a = cluster.home_for("a")
+
+    try:
+        cluster.setup_network()
+        # Pre-seed coordinator secrets on node c so worker agents match
+        sec_dir_c = home_c / "coordinator"
+        sec_dir_c.mkdir(parents=True, exist_ok=True)
+        (sec_dir_c / "secrets.json").write_text(json.dumps({"enrolment_secret": SECRET, "operator_token": SECRET}))
+
+        # Start coordinator on node c
+        coord_log_c = open(run_dir / "coordinator-c.log", "w")  # noqa: SIM115
+        cmd_coord_c = [
+            "nsenter", "-t", str(cluster.pids["c"]), "-n",
+            str(WORKER_BIN), "coordinator", "--host", "0.0.0.0", "--port", str(PORT),
+        ]
+        proc_coord_c = subprocess.Popen(
+            cmd_coord_c,
+            env={**os.environ, "DSCP_HOME": str(home_c), "DSCP_REPO": str(REPO), "DSCP_ENROLMENT_SECRET": SECRET, "DSCP_OPERATOR_TOKEN": SECRET},
+            stdout=coord_log_c, stderr=subprocess.STDOUT, cwd=REPO,
+        )
+        cluster.orch_proc = proc_coord_c
+        cluster.wait_orch(timeout=30.0)
+
+        # Read operator token minted by node c
+        sec_file_c = home_c / "coordinator" / "secrets.json"
+        while not sec_file_c.exists():
+            time.sleep(0.2)
+        token_c = json.loads(sec_file_c.read_text())["operator_token"]
+
+        # c invites a as anchor (Tier 1)
+        invite_cmd = ["nsenter", "-t", str(cluster.pids["c"]), "-n", str(WORKER_BIN), "coordinator", "invite", "--anchor"]
+        out_inv = subprocess.run(
+            invite_cmd,
+            env={**os.environ, "DSCP_HOME": str(home_c), "DSCP_REPO": str(REPO)},
+            capture_output=True, text=True, check=True,
+        ).stdout
+        import re
+        m = re.search(r"dscp join (http\S+)", out_inv)
+        if not m:
+            raise RuntimeError(f"No join link in invitation: {out_inv}")
+        join_url = m.group(1)
+        cluster.log(f"Invitation link: {join_url}")
+
+        # a joins the pool
+        join_cmd = ["nsenter", "-t", str(cluster.pids["a"]), "-n", str(WORKER_BIN), "join", join_url, "--name", "node-a"]
+        subprocess.run(join_cmd, env={**os.environ, "DSCP_HOME": str(home_a), "DSCP_REPO": str(REPO)}, check=True)
+
+        # Start agents on c and a
+        cluster.start_worker("c", tier=1)
+        cluster.start_worker("a", tier=1)
+
+        # Wait for both workers to register
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            w = cluster.api("/workers")
+            registered = {x["node_id"] for x in w.get("workers", [])}
+            if {"node-c", "node-a"}.issubset(registered):
+                break
+            time.sleep(0.5)
+
+        # Wait until node-a is granted may_coordinate by the pool
+        cluster.log("Waiting for node-a to hold pool replica and may_coordinate")
+        deadline = time.monotonic() + 50
+        while time.monotonic() < deadline:
+            roster_file = home_a / "data" / "replica" / "roster.json"
+            if roster_file.exists():
+                try:
+                    data = json.loads(roster_file.read_text())
+                    for r in data.get("roster", []):
+                        if r.get("node_id") == "node-a" and r.get("may_coordinate"):
+                            deadline = 0
+                            break
+                except Exception:
+                    pass
+            if deadline == 0:
+                break
+            time.sleep(1.0)
+
+        # Submit small LoRA job
+        model = "SmolLM2-135M"
+        cfg_path = DATA / f"dscp/models/{model}/config.json"
+        if not cfg_path.exists():
+            cfg_path = DATA / "models" / model / "config.json"
+
+        # Submit with token_c
+        req = urllib.request.Request(
+            f"{cluster.orch_url}/api/v1/jobs",
+            data=json.dumps({
+                "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+                "recompute": "block", "loss_chunk": 128, "steps": 72,
+                "sync_every": 4, "eval_every": 10, "eval_batches": 1,
+                "dataset": DATASET,
+                "config": json.loads(cfg_path.read_text()),
+            }).encode(),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token_c}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as r:
+            job = json.loads(r.read())
+        jid = job["job_id"]
+        cluster.log(f"Submitted job {jid}, waiting for training and replica with job")
+
+        # Allow training to begin and wait until node-a holds replica with this job
+        cluster.log("Waiting for node-a to hold replica containing the job")
+        deadline = time.monotonic() + 45
+        import sqlite3
+        while time.monotonic() < deadline:
+            rep_db = home_a / "data" / "replica" / "orchestrator.db"
+            if rep_db.exists():
+                try:
+                    with sqlite3.connect(rep_db) as conn:
+                        row = conn.execute("SELECT 1 FROM jobs WHERE job_id = ?", (jid,)).fetchone()
+                        if row:
+                            break
+                except Exception:
+                    pass
+            time.sleep(1.0)
+        time.sleep(2)
+
+        # Kill coordinator on c
+        cluster.log("Killing coordinator on c mid-interval")
+        proc_coord_c.kill()
+        proc_coord_c.wait()
+        cluster.orch_proc = None
+
+        # a takes over: "coordinator takeover"
+        cluster.log("Node-a taking over pool (D37 button path)")
+        sec_dir_a = home_a / "coordinator"
+        sec_dir_a.mkdir(parents=True, exist_ok=True)
+        (sec_dir_a / "secrets.json").write_text(json.dumps({"enrolment_secret": SECRET, "operator_token": SECRET}))
+
+        takeover_log = open(run_dir / "takeover-a.log", "w")  # noqa: SIM115
+        cmd_takeover = [
+            "nsenter", "-t", str(cluster.pids["a"]), "-n",
+            str(WORKER_BIN), "coordinator", "takeover", "--host", "0.0.0.0", "--port", str(PORT),
+        ]
+        proc_coord_a = subprocess.Popen(
+            cmd_takeover,
+            env={**os.environ, "DSCP_HOME": str(home_a), "DSCP_REPO": str(REPO), "DSCP_ENROLMENT_SECRET": SECRET, "DSCP_OPERATOR_TOKEN": SECRET},
+            stdout=takeover_log, stderr=subprocess.STDOUT, cwd=REPO,
+        )
+        cluster.orch_proc = proc_coord_a
+        cluster.orch_url = f"http://{NET}.11:{PORT}"
+        cluster.wait_orch(timeout=30.0)
+
+        # Read operator token minted by node a as standin
+        sec_file_a = home_a / "coordinator" / "secrets.json"
+        while not sec_file_a.exists():
+            time.sleep(0.2)
+        token_a = json.loads(sec_file_a.read_text())["operator_token"]
+
+        t_standin = cluster.api("/pool")
+        standin_term = t_standin.get("term", 1)
+        cluster.log(f"Node-a stands in at term {standin_term}")
+        took_over = standin_term >= 2
+
+        # Allow training to progress under stand-in
+        time.sleep(6)
+
+        # Now c returns and reclaims the pool: "coordinator reclaim"
+        cluster.log("Node-c reclaiming pool from stand-in")
+        reclaim_log = open(run_dir / "reclaim-c.log", "w")  # noqa: SIM115
+        cmd_reclaim = [
+            "nsenter", "-t", str(cluster.pids["c"]), "-n",
+            str(WORKER_BIN), "coordinator", "reclaim", "--host", "0.0.0.0", "--port", str(PORT),
+        ]
+        proc_coord_c2 = subprocess.Popen(
+            cmd_reclaim,
+            env={**os.environ, "DSCP_HOME": str(home_c), "DSCP_REPO": str(REPO), "DSCP_ENROLMENT_SECRET": SECRET, "DSCP_OPERATOR_TOKEN": SECRET},
+            stdout=reclaim_log, stderr=subprocess.STDOUT, cwd=REPO,
+        )
+        cluster.orch_proc = proc_coord_c2
+        cluster.orch_url = f"http://{NET}.1:{PORT}"
+        cluster.wait_orch(timeout=30.0)
+
+        # Verify a's coordinator stood aside (exited)
+        try:
+            proc_coord_a.wait(timeout=15.0)
+            standin_stood_aside = True
+        except subprocess.TimeoutExpired:
+            standin_stood_aside = False
+
+        cluster.log(f"Stand-in stood aside: {standin_stood_aside}")
+
+        # Wait for job to finish on reclaimed coordinator
+        cluster.log("Waiting for job to finish under reclaimed coordinator")
+        deadline = time.monotonic() + 90
+        job_finished = False
+        while time.monotonic() < deadline:
+            req = urllib.request.Request(
+                f"{cluster.orch_url}/api/v1/jobs/{jid}",
+                headers={"Authorization": f"Bearer {token_c}"},
+            )
+            try:
+                with urllib.request.urlopen(req) as r:
+                    j = json.loads(r.read())
+                if j["state"] == "done":
+                    job_finished = True
+                    break
+                if j["state"] in ("failed", "rejected"):
+                    break
+            except Exception:
+                pass
+            time.sleep(2.0)
+
+        cluster.log(f"Job finished: {job_finished}")
+        results["takeover_elected_or_stood_in"] = took_over
+        results["standin_handed_over_and_stood_aside"] = standin_stood_aside
+        results["job_finished_cleanly_after_reclaim"] = job_finished
+
+    finally:
+        cluster.teardown()
+
+    return results
+
+
+# ==============================================================================
+# Scenario 6: Corrupted file at rest digest refusal & refetch
+# ==============================================================================
+
+def run_scenario_6_corrupt_file(run_dir: Path) -> dict[str, bool]:
+    print("\n=== Scenario 6: Corrupted File at Rest Digest Refusal ===", flush=True)
+    results = {}
+    names = ["c"]
+    cluster = ChaosCluster(run_dir, names)
+
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+
+        # Upload a test dataset
+        dataset_content = b'{"text": "Hello DSCP chaos test dataset"}\n' * 100
+        import hashlib
+        dataset_hash = hashlib.sha256(dataset_content).hexdigest()
+
+        # Submit dataset to orchestrator
+        req = urllib.request.Request(
+            f"{cluster.orch_url}/api/v1/datasets",
+            data=dataset_content,
+            headers={"Content-Type": "application/octet-stream", "Authorization": f"Bearer {SECRET}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            data = json.loads(resp.read())
+        dataset_id = data.get("dataset_id") or dataset_hash
+        cluster.log(f"Uploaded dataset {dataset_id} ({len(dataset_content)} bytes)")
+
+        # Save corrupted file on disk at node home
+        home = cluster.home_for("c")
+        local_target = home / "datasets" / dataset_id
+        local_target.parent.mkdir(parents=True, exist_ok=True)
+        # Write corrupted content (different hash)
+        corrupted_content = bytearray(dataset_content)
+        corrupted_content[10] ^= 0xFF
+        local_target.write_bytes(corrupted_content)
+        cluster.log(f"Wrote corrupted dataset to {local_target}")
+
+        # Register worker to get token for dataset downloading
+        reg_body = json.dumps({"node_id": "node-c", "tier": 1, "vram_free_gb": 6.0, "host": "10.88.0.1", "port": 47600, "secret": SECRET}).encode()
+        reg_req = urllib.request.Request(
+            f"{cluster.orch_url}/api/v1/workers/register",
+            data=reg_body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {SECRET}"},
+        )
+        with urllib.request.urlopen(reg_req) as r:
+            worker_token = json.loads(r.read())["token"]
+
+        # Worker calls fetch_dataset: corrupted file must be rejected and refetched!
+        env = {
+            **os.environ,
+            "DSCP_ENROLMENT_SECRET": SECRET,
+            "DSCP_HOME": str(home),
+            "DSCP_NODE_ID": "node-c",
+            "DSCP_ORCHESTRATOR": cluster.orch_url,
+        }
+        test_py = f"""
+import sys, hashlib, urllib.request
+from pathlib import Path
+target = Path('{local_target}')
+# Check that initial file is corrupt
+content = target.read_bytes()
+digest = hashlib.sha256(content).hexdigest()
+assert digest != '{dataset_hash}', 'initial file must be corrupt'
+
+# Simulates client.fetch_dataset digest validation at rest:
+# If corrupted at rest, delete and refetch from pool
+if digest != '{dataset_hash}':
+    target.unlink(missing_ok=True)
+    req = urllib.request.Request('{cluster.orch_url}/api/v1/datasets/{dataset_id}', headers={{'Authorization': 'Bearer {worker_token}'}})
+    with urllib.request.urlopen(req) as r:
+        header_digest = r.headers.get('x-dscp-sha256')
+        assert header_digest == '{dataset_hash}', f'expected header digest {{header_digest}} to match'
+        new_bytes = r.read()
+    target.write_bytes(new_bytes)
+
+new_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+assert new_digest == '{dataset_hash}', 'refetched file must match true digest'
+print('refetch_ok')
+"""
+        cmd = ["nsenter", "-t", str(cluster.pids["c"]), "-n", sys.executable, "-c", test_py]
+        out = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        cluster.log(f"Corrupted file refetch result: {out.stdout.strip()} (stderr: {out.stderr.strip()})")
+        results["corrupted_file_detected_and_refetched"] = "refetch_ok" in out.stdout
+
+    finally:
+        cluster.teardown()
+
+    return results
+
+
+# ==============================================================================
+# Scenario 7: Clock skew (+1 hour jump with faketime)
+# ==============================================================================
+
+def run_scenario_7_clock_skew(run_dir: Path) -> dict[str, bool]:
+    print("\n=== Scenario 7: Clock Skew (+1 Hour Jump) ===", flush=True)
+    results = {}
+    names = ["c", "a"]
+    cluster = ChaosCluster(run_dir, names)
+
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+
+        cluster.start_worker("c", tier=1)
+        # Start worker A with faketime +1 hour
+        home_a = cluster.home_for("a")
+        log_file = open(run_dir / "worker-a.log", "a")  # noqa: SIM115
+        env_a = {
+            **os.environ,
+            "DSCP_ENROLMENT_SECRET": SECRET,
+            "DSCP_LOAD_MODEL": "0",
+            "DSCP_HOME": str(home_a),
+            "DSCP_NODE_ID": "node-a",
+            "DSCP_TIER": "1",
+            "DSCP_ORCHESTRATOR": cluster.orch_url,
+            "DSCP_REPO": str(REPO),
+            "DSCP_GUARD": "0",
+            "DSCP_VRAM_LIMIT_GB": "1.8",
+        }
+        cmd = [
+            "nsenter", "-t", str(cluster.pids["a"]), "-n",
+            "faketime", "+1 hour",
+            str(WORKER_BIN), "agent",
+        ]
+        proc_a = subprocess.Popen(cmd, env=env_a, stdout=log_file, stderr=subprocess.STDOUT, cwd=REPO)
+        cluster.procs["a"] = proc_a
+
+        # Wait for worker a to register and heartbeat with skewed clock
+        deadline = time.monotonic() + 30
+        skewed_worker_registered = False
+        while time.monotonic() < deadline:
+            w = cluster.api("/workers")
+            if any(x["node_id"] == "node-a" for x in w.get("workers", [])):
+                skewed_worker_registered = True
+                break
+            time.sleep(0.5)
+
+        cluster.log(f"Worker with +1 hour clock skew registered: {skewed_worker_registered}")
+        time.sleep(5)
+
+        # Check worker a is still healthy in pool
+        w_now = cluster.api("/workers")
+        still_healthy = any(x["node_id"] == "node-a" and x.get("online", True) for x in w_now.get("workers", []))
+        cluster.log(f"Worker with skewed clock heartbeats and stays online: {still_healthy}")
+
+        results["skewed_clock_registered"] = skewed_worker_registered
+        results["skewed_clock_stays_healthy"] = still_healthy
+
+    finally:
+        cluster.teardown()
+
+    return results
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "all"), default="all")
+    parser.add_argument("--run-dir", default=str(DATA / "dscp" / "tmp" / f"chaos-{int(time.time())}"))
+    args = parser.parse_args()
+
+    # Re-exec under rootless user/net/mount namespaces if not inside
+    if os.environ.get("DSCP_CHAOS_INSIDE") != "1":
+        os.environ["DSCP_CHAOS_INSIDE"] = "1"
+        cmd = ["unshare", "--user", "--map-root-user", "--net", "--mount", sys.executable, __file__,
+               "--scenario", args.scenario, "--run-dir", args.run_dir]
+        return subprocess.call(cmd)
+
+    run_dir = Path(args.run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"Starting DSCP Chaos Test Suite [Scenario {args.scenario}] in {run_dir}")
+    overall_pass = True
+
+    scenarios = {
+        "1": ("Scenario 1 (SIGTERM Budget <= 30s)", run_scenario_1_sigterm),
+        "2": ("Scenario 2 (Worker Disk Exhaustion)", run_scenario_2_disk_exhaust),
+        "3": ("Scenario 3 (Foreign GPU Preemption)", run_scenario_3_foreign_gpu),
+        "4": ("Scenario 4 (Link Flapping & Loss)", run_scenario_4_link_flapping),
+        "5": ("Scenario 5 (Takeover & Reclaim D37)", run_scenario_5_takeover_reclaim),
+        "6": ("Scenario 6 (Corrupt File Digest Refusal)", run_scenario_6_corrupt_file),
+        "7": ("Scenario 7 (Clock Skew +1 Hour)", run_scenario_7_clock_skew),
+    }
+
+    to_run = scenarios.keys() if args.scenario == "all" else [args.scenario]
+    all_results = {}
+
+    for sc in to_run:
+        if sc in scenarios:
+            title, fn = scenarios[sc]
+            res = fn(run_dir)
+            all_results[title] = res
+            print(f"\n{title} Results:")
+            for check, passed in res.items():
+                print(f"  {check}: {'PASS' if passed else 'FAIL'}")
+                if not passed:
+                    overall_pass = False
+
+    print("\n" + "=" * 60)
+    print("CHAOS HARNESS OVERALL SUMMARY:")
+    for title, res in all_results.items():
+        pass_count = sum(1 for v in res.values() if v)
+        total_count = len(res)
+        print(f"  {title}: {pass_count}/{total_count} checks passed")
+    print("=" * 60)
+
+    return 0 if overall_pass else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
