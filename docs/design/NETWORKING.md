@@ -1,7 +1,7 @@
 # Transport and Connectivity
 
 Research on QUIC, HTTP/3, and the connectivity layer for a campus GPU pool.
-The short version is that QUIC is the right answer for one job and the wrong answer for another, and the difference matters more than the protocol choice itself.
+Note: Superseded in parts by decisions D24 (device keys), D28 (wired links), D30 (kind-4 raw data framing and QUIC rejection), D36 (zero setup), and D37 (pinned TLS). `DECISIONS.md` is the locked authority.
 
 ---
 
@@ -113,7 +113,7 @@ Because connections *start* relayed and only opportunistically become direct, **
 
 Under AP isolation we land in the relayed tier: laptop → relay → laptop. We pay one extra hop of latency and the relay's bandwidth. We do not fail.
 
-The latency budget tolerates this. Per `FEASIBILITY_REALITY_CHECK.md`, compute exceeds communication by roughly 6x at training sequence lengths. A relay hop consumes part of that margin rather than erasing it.
+The latency budget tolerates this. Per `../research/FEASIBILITY_REALITY_CHECK.md`, compute exceeds communication by roughly 6x at training sequence lengths. A relay hop consumes part of that margin rather than erasing it.
 
 ### Three ways to get it
 
