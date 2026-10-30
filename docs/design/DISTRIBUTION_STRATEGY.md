@@ -1,7 +1,7 @@
 # Distribution: Shipping the Worker
 
 How a lab machine or a student laptop goes from nothing to contributing.
-Aligned to `DECISIONS.md` D4, D11, D18.
+Aligned to `DECISIONS.md` D4, D11, D18, D20, D31, D36.
 
 The engine and language decisions live in `DECISIONS.md`. This document is about packaging, code
 signing, and onboarding friction, which are mostly independent of both.
@@ -29,7 +29,7 @@ checklist, that was the signal it had already failed.
 |---|---|---|---|
 | 1 | Ship one file per OS that runs | Easy | Rust static binary |
 | 2 | Get a working GPU stack onto the machine | **Medium** | §3 |
-| 3 | Find and reach other machines | Medium | Solved by adopting a relay-first mesh (D8) |
+| 3 | Find and reach other machines | Medium | Solved by join-link ladder, direct LAN/cable, and relay fallback (D28, D36) |
 | 4 | Get past OS gatekeepers without looking like malware | **Medium and expensive** | §4 |
 | 5 | Be something a person leaves running | **Hardest** | Not a coding problem. D18 guards. |
 
@@ -95,7 +95,7 @@ puts it first.
 Admin-installed, headless, no UI, no guards, no consent flow, no signing urgency.
 
 ```bash
-curl -fsSL https://<host>/install.sh | sudo sh     # Linux
+curl -fsSL https://<host>/install.sh | sh       # Linux (per-user, no root needed)
 # registers a systemd unit, fetches the runtime, joins the mesh
 ```
 
@@ -136,11 +136,7 @@ and has standing complaints about it ([#8783](https://github.com/ollama/ollama/i
 [#14237](https://github.com/ollama/ollama/issues/14237)); that is a mistake available to us for
 free.
 
-**UI: serve it from the binary.** The worker exposes a local web UI on `127.0.0.1` and the browser
-renders it, as Ollama and exo both do. Zero bundle cost, zero extra signing surface, and the
-existing Next.js dashboard code is reusable. Reach for [Tauri](https://tauri.app/) only when a
-persistent tray icon becomes the top complaint; it is Rust, so D4 already accommodates it. Not
-Electron: 85 MB versus 3 MB for a hello-world, and this thing idles all day.
+**UI: Tauri desktop client (D31).** Built as a lightweight Tauri tray icon and native window (`desktop/`), communicating with the worker agent via local files in `$DSCP_HOME` without opening local web ports. It shares UI components and design tokens directly with the Next.js dashboard while staying at 7.0 MB packaged (`dscp-desktop_0.4.4_amd64.deb` on v0.12.4). Not Electron: 85 MB versus 7.0 MB for the full package, and this thing idles all day.
 
 ### What "leave it running" requires
 
@@ -159,7 +155,7 @@ that is a rational response.
 - **A Python package as the entry point.** Requiring a student to have a working Python and a
   CUDA-matched PyTorch is the install-hell we designed D4 to avoid. Python is an implementation
   detail hidden behind the Rust supervisor, never the interface.
-- **Hand-rolled NAT traversal.** Solved; adopt it (D8).
+- **Hand-rolled NAT traversal.** Handled by the join ladder and opportunistic direct connections (D28, D36).
 - **A WebGPU browser client.** Interesting as a zero-install onboarding demo, but it cannot access
   the VRAM we are pooling and cannot run in the background. Not a participant path.
 
