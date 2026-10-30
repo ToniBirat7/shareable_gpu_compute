@@ -64,23 +64,20 @@ SmolLM2-360M from random initialisation on 127M tokens of FineWeb-Edu, as two da
 
 **Built:**
 
-- **The worker**: a signed, static Rust binary (`coordinator`, `join`, `agent`, `service`, `doctor`, `provision`, `upgrade`) supervising an embedded Python trainer.
+- **The worker**: a signed, static Rust binary (`coordinator`, `join`, `follow`, `agent`, `service`, `storage`, `status`, `pause`, `resume`, `doctor`, `provision`, `upgrade`) supervising an embedded Python trainer.
   It also carries the orchestrator and the dashboard, so a pool starts from that one file.
   Each release has an Ed25519-signed checksum file that both the installer and `upgrade` verify, and carries the Linux desktop app, listed in that signed file.
   A machine turned away for running another version replaces itself from its pool's.
 - **Both D21 workloads**: LoRA over a frozen base, and full-weight pre-training from random init with `adamw8bit`, block recompute (gradient checkpointing), a warmup-stable-decay schedule, loss-spike rollback, and resumable optimiser and RNG state.
 - **The orchestrator**: admission and G x P planning, DiLoCo outer sync streamed to disk so the coordinator never holds a whole model, corpus leases so a group's data does not depend on how many groups exist, and phi-accrual failure detection.
-- **Elastic membership**: a group can join a running job at an outer-sync boundary, a departing machine excuses its group instead of restarting the job, and an emptied pool hibernates the job rather than failing it.
+- **Elastic membership**: a group can join a running job at an outer-sync boundary, a late group within the staleness bound is merged with damping at the next close (D33), a departing machine excuses its group instead of restarting the job, and an emptied pool hibernates the job rather than failing it.
 - **Checkpoints that outlive their topology**: a run checkpointed as three groups of one stage resumes as two groups of two stages.
 - **Device identity**: each machine holds its own Ed25519 key and proves it, with pairing codes for a student's browser.
 - **A dashboard**: the operator console, and a participant portal (`/join`, `/me`) with measured colour contrast.
-- **Over 2,500 Python tests and 160 Rust tests**, with end-to-end harnesses for the coordinator, a takeover, a wiped machine and a firewalled network, all run locally by `./scripts/ops/verify.sh`.
+- **Over 2,100 Python tests and 173 Rust tests**, with end-to-end harnesses for the coordinator, a takeover, a wiped machine and a firewalled network, all run locally by `./scripts/ops/verify.sh`.
 
 **Not done, and worth knowing before you rely on it:**
 
-- **Staleness-corrected late merges** are designed and not built.
-  They wait on experiment O1 - whether outer momentum helps on real text - because the design scores a late contribution against the momentum vector, and at the default momentum of zero that vector does not exist.
-  See [`docs/research/RESEARCH_REGISTER.md`](docs/research/RESEARCH_REGISTER.md).
 - **The outer step holds the orchestrator.** Averaging two groups at 362M takes 9.2 s (D29; it was 108 s in an interpreted loop), and the orchestrator answers nothing else meanwhile.
 - **The largest from-scratch run is 362M.** D21's 1-2B target has not been attempted.
 - **A pool started with `dscp coordinator` is never open**: it makes its own enrolment secret and operator token.
