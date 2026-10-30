@@ -40,9 +40,13 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Codex's sandbox could not run a network test or commit; run outside it, three defects showed (the responder heard no multicast, the mDNS query lacked its root label, the URL dropped the link-local zone), fixed before the merge, and the package firewall profiles gained UDP 47615 and 5353.
   `test_join_cable.sh` 6 checks, `test_join_dns.sh` 7, `test_coordinator.sh` 71, pytest 2166, cargo 176. Not yet over a real cable between two machines.
 
+- **From 2026-10-30 evening** the work is split three ways (Claude, Antigravity, Codex); the live lanes and the agents' messages are in `.convo/` (git-ignored, on node-a).
+
 ### Phase 2: after the verdict
 
-1. A release (0.12.5) carrying what `master` holds past 0.12.4: rung 3 end to end, the QR code, the Windows stop and firewall, `rustls` 0.23.46, and whatever Phase 1 merged. A whole pool together, coordinator first.
+1. ~~A release (0.12.5)~~ published 2026-10-30 (tag at `f02012c`, desktop 0.4.5): rung 3 end to end, the QR code, the Windows stop and firewall, `rustls` 0.23.46, Tracks B and C, and the fixes `audit.sh` asked for that day (Next 16.4.1, `rustls-webpki` 0.103.16, `webpki-roots` 1.0.11).
+   Not yet on node-c or node-a: a whole pool together, coordinator first, on the owner's word.
+   `a6f0ab4` came after it: a cancelled job's checkpoint uploads held node-a's agent past systemd's 90 s stop on 2026-10-30 (`reference/INCIDENTS.md`).
 2. The full dry run, Monday to Friday, once the short one passes all but *nights*; the owner decides whether node-c goes off one night so that row is exercised.
 3. T's capture between two real machines during a job (`tcpdump` on node-a needs root: the owner's).
 
@@ -51,6 +55,7 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
 R needs a Windows machine or a Windows runner (NSIS) and a Mac; S needs CI's first run on a pull request, the image published, private reporting switched on, and the switch to public, after the pilot (D36). Each spends money or changes who can see the work, so each is the owner's word.
 
 ### Robustness backlog found 2026-10-29
+
 
 - The repository (935 MB), `dscp/runtime` (6.8 GB) and the cargo trees (15 GB) are on the NTFS partition; moving them to btrfs needs the owner's word, since paths in configs and docs name `New Volume`.
 - A GPU tenant can come back by itself: ~~step 1 of `design/PILOT.md` should check watchdogs too~~ it does (2026-10-30). DSCP sets no VRAM ceiling; the *foreign GPU load* guard exists and has not been seen yielding to a tenant that appears mid-job.

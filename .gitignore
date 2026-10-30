@@ -79,3 +79,6 @@ pool.key
 # What scripts/ops/fuzz.py found: inputs to read, not to commit.
 fuzz-findings/
 .codex/
+
+# Agent coordination channel (Claude, Antigravity, Codex), local to this machine
+.convo/
