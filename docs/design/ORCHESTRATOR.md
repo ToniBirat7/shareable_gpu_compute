@@ -11,9 +11,8 @@ whoever is actually online.
 | `daemon/scheduler/jobs.py` | submit, admit against Tier 1 (D16), plan |
 | `daemon/api/orchestrator.py` | the HTTP surface for all of it |
 
-Not built, and deliberately not stubbed: auth, credits, dataset transfer,
-staging, dispatch, DiLoCo sync, settlement. A stub would make the surface look
-finished when the accounting behind it does not exist.
+Earlier omissions (auth, credits, dataset staging, dispatch, DiLoCo sync, and settlement)
+are now implemented across `daemon/`.
 
 ## Heartbeats are HTTP, not DHT
 
@@ -52,8 +51,7 @@ the mistake this module exists to avoid. Both are reported by the worker:
 
 - **Yielded.** D18's gaming guard fired. The laptop stepped aside; evicting it
   would drain a group for a machine behaving as designed.
-- **Migrating.** QUIC keys a session on its Connection ID, so a laptop moving
-  between access points keeps the session across an IP change.
+- **Migrating.** A laptop moving between access points keeps its identity and resumes on the next heartbeat via its Ed25519 device keypair without losing state (D24).
 
 ### The floor on the deviation has to scale
 
@@ -258,9 +256,8 @@ needed to run workers or develop the dashboard:
 uv run scripts/ops/orchestrator.py --port 8000
 ```
 
-Same router, same prefix, same state. It binds to loopback by default, because
-this surface has no authentication at all and a campus network is not the place
-to find that out by accident.
+Same router, same prefix, same state. When exposed beyond loopback,
+requests require authentication via bearer tokens, Ed25519 signatures, or operator token.
 
 A heartbeat from an unregistered node returns **409, not 404**: the endpoint is
 right, the worker simply has not said what it is, and the fix is to register.
@@ -416,17 +413,14 @@ than being enforced.
 
 ## What is left
 
-- Dispatch. A plan is produced and nothing acts on it yet.
-- Auth and credits, without which admission is capacity-only.
-- Persistence. State is in memory; a restart loses the worker set, which one
-  heartbeat interval restores, and the job queue, which needs the ledger.
-- The Rust worker does not call any of this yet.
+Earlier roadmap items (dispatch in `daemon/scheduler/dispatcher.py`, bearer and Ed25519 auth in `daemon/api/auth.py`, credit ledger and settlement in `daemon/accounting/`, SQLite persistence in `daemon/store/sqlite.py`, and worker client calls in `worker/src/client.rs`) are now built.
+Batch sampling and challenge round trips for activation commitments remain to be wired.
 
 
 ## The dashboard
 
 `dashboard/` is a Next.js app pointed at `NEXT_PUBLIC_DAEMON_URL` and reading
-`/api/v1`. Four pages: the desk, the fleet, jobs, and the ledger.
+`/api/v1`. Ten pages cover the desk, fleet, jobs, ledger, me, runs, chat, and join.
 
 ```
 uv run scripts/ops/orchestrator.py &
@@ -567,9 +561,9 @@ inferred from wall clock. One credit is one PFLOP of finished work.
 **What "verified" means here, precisely.** D14 requires verification within a
 tolerance rather than by hashing, because Spike 2b measured honest peers on
 different CPUs producing float32 gradients differing by up to 1.49e-08, so
-hashing would flag every heterogeneous node as a cheat. That comparison needs the
-same microbatch computed twice, and nothing recomputes anything yet, so this does
-not claim it.
+hashing would flag every heterogeneous node as a cheat.
+That comparison needs the same microbatch computed twice.
+`daemon/accounting/commit.py` implements TOPLOC-style commitments to boundary activations (prover element count, tensor L2 norm, and top-k values and indices) and verifies them against a recomputed tensor within `tolerance.py` calibrated bounds, while batch sampling and challenge round trips remain to be wired.
 
 What can be checked today is corroboration inside a pipeline group. Stages of one
 group run in lockstep, so their step counts have to agree; a stage is credited for
