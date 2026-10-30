@@ -92,6 +92,9 @@ class ChaosCluster:
     def setup_network(self) -> None:
         with contextlib.suppress(Exception):
             sh("ip", "link", "del", "br_chaos")
+        for name in ("c", "a", "b"):
+            with contextlib.suppress(Exception):
+                sh("ip", "link", "del", f"s_{name}")
         sh("ip", "link", "set", "lo", "up")
         sh("ip", "link", "add", "br_chaos", "type", "bridge")
         sh("ip", "addr", "add", f"{NET}.254/24", "dev", "br_chaos")
@@ -247,6 +250,9 @@ class ChaosCluster:
                 self.orch_proc.wait(timeout=2)
         for pid in self.pids.values():
             safe_kill(pid, signal.SIGKILL)
+        for name in ("c", "a", "b"):
+            with contextlib.suppress(Exception):
+                sh("ip", "link", "del", f"s_{name}")
         with contextlib.suppress(Exception):
             sh("ip", "link", "del", "br_chaos")
 
