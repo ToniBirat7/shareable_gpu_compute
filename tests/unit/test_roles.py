@@ -2,26 +2,19 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from daemon.models.roles import ANCHOR_UPTIME_S, suggests_anchor
 
-
-@pytest.mark.parametrize(
-    ("has_battery", "wired", "uptime_s"),
-    [
-        (True, True, ANCHOR_UPTIME_S),
-        (None, True, ANCHOR_UPTIME_S),
-        (False, False, ANCHOR_UPTIME_S),
-        (False, True, ANCHOR_UPTIME_S - 1),
-        (False, True, None),
-    ],
-)
-def test_anchor_suggestion_requires_every_fact(
-    has_battery: bool | None, wired: bool, uptime_s: float | None,
-) -> None:
-    assert not suggests_anchor(has_battery=has_battery, wired=wired, uptime_s=uptime_s)
+CASES = json.loads((Path(__file__).resolve().parents[2] / "daemon/roles.json").read_text())
 
 
-def test_anchor_suggestion_never_changes_tier_and_requires_three_days() -> None:
-    assert suggests_anchor(has_battery=False, wired=True, uptime_s=ANCHOR_UPTIME_S)
+@pytest.mark.parametrize("case", CASES["cases"], ids=lambda case: str(case["name"]))
+def test_anchor_suggestion_follows_shared_cases(case: dict[str, object]) -> None:
+    assert CASES["anchor_uptime_s"] == ANCHOR_UPTIME_S
+    assert suggests_anchor(
+        has_battery=case["has_battery"], wired=case["wired"], uptime_s=case["uptime_s"],
+    ) is case["expected"]

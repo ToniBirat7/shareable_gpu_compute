@@ -369,12 +369,16 @@ fn sleeps_on_idle() -> Option<bool> {
 }
 
 fn peer_reached_port() -> Option<bool> {
-    let home = home();
-    let joined = pool::load(&home)?;
-    let base = pool::reachable(&home, &joined).ok()?;
-    let http = pool::http().ok()?;
-    let value: serde_json::Value = http.get(format!("{base}/api/v1/workers")).send().ok()?.json().ok()?;
-    value["workers"].as_array()?.iter().find(|worker| worker["node_id"] == joined.node_id)?["dialable"].as_bool()
+    peer_reached_port_in(&home())
+}
+
+fn peer_reached_port_in(home: &Path) -> Option<bool> {
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(status::file(home)).ok()?).ok()?;
+    let problems = value["problems"].as_array()?;
+    if problems.iter().any(|p| matches!(p["code"].as_str(), Some("port-closed" | "port-closed-on"))) {
+        return Some(false);
+    }
+    value["reach_checked"].as_bool().filter(|checked| *checked)
 }
 
 fn report_role_facts() {
@@ -415,15 +419,21 @@ fn report_role_facts() {
                 println!("  role warning    : a pool on battery or Wi-Fi only may not stay available.");
             }
         }
-        Some(joined) if joined.tier == 2 && anchor_candidate(has_battery == Some(false), wired, uptime) => {
+        Some(joined) if joined.tier == 2 && anchor_candidate(has_battery, wired, uptime) => {
             println!("  role proposal   : ask the pool owner to review this machine as an always-on anchor on Fleet.");
         }
         Some(_) => {}
     }
 }
 
-fn anchor_candidate(has_no_battery: bool, wired: bool, uptime: Option<u64>) -> bool {
-    has_no_battery && wired && uptime.is_some_and(|seconds| seconds >= 3 * 24 * 60 * 60)
+fn anchor_uptime_s() -> u64 {
+    let rules: serde_json::Value =
+        serde_json::from_str(include_str!("../../daemon/roles.json")).expect("valid roles.json");
+    rules["anchor_uptime_s"].as_u64().expect("anchor_uptime_s")
+}
+
+fn anchor_candidate(has_battery: Option<bool>, wired: bool, uptime: Option<u64>) -> bool {
+    has_battery == Some(false) && wired && uptime.is_some_and(|seconds| seconds >= anchor_uptime_s())
 }
 
 fn doctor() -> Diagnosis {
@@ -1008,6 +1018,9 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
             (true, None) => {}
             (false, _) => {
                 let said = reach_round(&seen, &firewall_command());
+                // What `doctor` reads: a round came back, so no closed port
+                // below means the pool reached every port at every address.
+                status::update(|s| s.reach_checked = true);
                 for code in ["port-closed", "port-closed-on"] {
                     if said.as_ref().map(|p| p.code.as_str()) != Some(code) {
                         status::clear(code);
@@ -4145,11 +4158,54 @@ mod tests {
 
     #[test]
     fn anchor_suggestion_needs_a_desktop_wire_and_three_days() {
-        assert!(anchor_candidate(true, true, Some(3 * 24 * 60 * 60)));
-        assert!(!anchor_candidate(false, true, Some(3 * 24 * 60 * 60)));
-        assert!(!anchor_candidate(true, false, Some(3 * 24 * 60 * 60)));
-        assert!(!anchor_candidate(true, true, Some(3 * 24 * 60 * 60 - 1)));
-        assert!(!anchor_candidate(true, true, None));
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            has_battery: Option<bool>,
+            wired: bool,
+            uptime_s: Option<u64>,
+            expected: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Rules {
+            anchor_uptime_s: u64,
+            cases: Vec<Case>,
+        }
+        let rules: Rules = serde_json::from_str(include_str!("../../daemon/roles.json")).unwrap();
+        assert_eq!(rules.anchor_uptime_s, anchor_uptime_s());
+        for case in rules.cases {
+            assert_eq!(anchor_candidate(case.has_battery, case.wired, case.uptime_s), case.expected, "{}", case.name);
+        }
+    }
+
+    fn doctor_reach_record(name: &str, body: Option<&str>) -> Option<bool> {
+        let dir = std::env::temp_dir().join(format!("dscp-doctor-reach-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(body) = body {
+            std::fs::write(status::file(&dir), body).unwrap();
+        }
+        let result = peer_reached_port_in(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        result
+    }
+
+    #[test]
+    fn doctor_says_yes_after_a_successful_dial_back() {
+        assert_eq!(doctor_reach_record("yes", Some(r#"{"reach_checked": true, "problems": []}"#)), Some(true));
+    }
+
+    #[test]
+    fn doctor_says_no_for_either_closed_port_problem() {
+        for code in ["port-closed", "port-closed-on"] {
+            let body = format!(r#"{{"reach_checked": false, "problems": [{{"code": "{code}"}}]}}"#);
+            assert_eq!(doctor_reach_record(code, Some(&body)), Some(false), "{code}");
+        }
+    }
+
+    #[test]
+    fn doctor_says_unknown_without_a_dial_back_record() {
+        assert_eq!(doctor_reach_record("untested", Some(r#"{"problems": []}"#)), None);
+        assert_eq!(doctor_reach_record("missing", None), None);
     }
 
     #[test]

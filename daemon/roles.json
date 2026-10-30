@@ -1,0 +1,11 @@
+{
+  "anchor_uptime_s": 259200,
+  "cases": [
+    {"name": "exactly three days", "has_battery": false, "wired": true, "uptime_s": 259200, "expected": true},
+    {"name": "one second short", "has_battery": false, "wired": true, "uptime_s": 259199, "expected": false},
+    {"name": "unknown battery", "has_battery": null, "wired": true, "uptime_s": 259200, "expected": false},
+    {"name": "unknown uptime", "has_battery": false, "wired": true, "uptime_s": null, "expected": false},
+    {"name": "battery present", "has_battery": true, "wired": true, "uptime_s": 259200, "expected": false},
+    {"name": "no wire", "has_battery": false, "wired": false, "uptime_s": 259200, "expected": false}
+  ]
+}

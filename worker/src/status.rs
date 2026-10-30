@@ -104,6 +104,9 @@ pub struct Status {
     /// What is wrong that the owner could act on, or that is fixing itself,
     /// from the one catalogue (`problems.rs`). At most one per code.
     pub problems: Vec<Problem>,
+    /// A dial-back round has returned an answer. No reachability problem after
+    /// that round means the tested ports answered at every address.
+    pub reach_checked: bool,
     /// The same as one string, for an app from before the list. Derived by
     /// `settle`, never set directly.
     pub problem: String,
@@ -144,6 +147,7 @@ impl Status {
             interfaces: Vec::new(),
             pairing: None,
             problems: Vec::new(),
+            reach_checked: false,
             problem: String::new(),
             storage: None,
         }

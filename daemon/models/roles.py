@@ -1,6 +1,9 @@
 """Role suggestions based on facts a machine can report without promoting itself."""
 
-ANCHOR_UPTIME_S = 3 * 24 * 60 * 60
+import json
+from pathlib import Path
+
+ANCHOR_UPTIME_S = int(json.loads((Path(__file__).resolve().parents[1] / "roles.json").read_text())["anchor_uptime_s"])
 
 
 def suggests_anchor(*, has_battery: bool | None, wired: bool, uptime_s: float | None) -> bool:
