@@ -368,14 +368,14 @@ Reads `NEXT_PUBLIC_DAEMON_URL`, default `http://localhost:8000`.
 
 For a student laptop: one package holds the app and the static worker, and the app runs the agent.
 
-The released package is `dscp-desktop_0.1.0_amd64.deb` on the v0.8.0 release, listed in its signed `SHA256SUMS` (check with `sha256sum -c --ignore-missing SHA256SUMS` after verifying the signature as `install.sh` does).
+The released package is `dscp-desktop_0.4.4_amd64.deb` (as of v0.12.4), listed in its signed `SHA256SUMS` (check with `sha256sum -c --ignore-missing SHA256SUMS` after verifying the signature as `install.sh` does).
 To build it instead:
 
 ```
 cd desktop && npm install
 ./scripts/sidecar.sh                 # builds the static worker and stages it for bundling
 npx tauri build --bundles deb        # -> $CARGO_TARGET_DIR/release/bundle/deb/DSCP_<v>_amd64.deb
-sudo apt install ./DSCP_0.1.0_amd64.deb
+sudo apt install ./DSCP_0.4.4_amd64.deb
 ```
 
 First launch opens the window; set the coordinator in Settings and the agent starts and registers.
@@ -468,17 +468,17 @@ when it is plugged into a router.
 
 **Pull the cable mid-way and nothing fails**: the next job dials Wi-Fi, and a
 heavy transfer that fails over the cable retries the usual way.
-`design/HYBRID_NETWORK.md` has the design, what was verified, and what was not.
+[`../design/HYBRID_NETWORK.md`](../design/HYBRID_NETWORK.md) has the design, what was verified, and what was not.
 
 ## Building a release
 
 ```
 ./scripts/ops/release.sh keygen     # once, ever
-./scripts/ops/release.sh v0.8.0
+./scripts/ops/release.sh v0.12.4
 # with the desktop app: build it now (it bundles the worker just built), then sign both
 (cd desktop && ./scripts/sidecar.sh --no-build && npx tauri build --bundles deb)
-cp "/run/media/tonibirat/New Volume/dscp/target-desktop/release/bundle/deb/DSCP_0.1.0_amd64.deb" dist/dscp-desktop_0.1.0_amd64.deb
-./scripts/ops/release.sh v0.8.0
+cp "/run/media/tonibirat/New Volume/dscp/target-desktop/release/bundle/deb/DSCP_0.4.4_amd64.deb" dist/dscp-desktop_0.4.4_amd64.deb
+./scripts/ops/release.sh v0.12.4
 ```
 
 Upload every file in `dist/`.
