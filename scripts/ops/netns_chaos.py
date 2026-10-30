@@ -539,6 +539,9 @@ def run_scenario_3_foreign_gpu(run_dir: Path) -> dict[str, bool]:
             j = cluster.api(f"/jobs/{jid}")
             if j.get("excused_groups") or "excused" in j.get("reason", ""):
                 excused = True
+            orch_log = (run_dir / "orchestrator.log").read_text(errors="replace") if (run_dir / "orchestrator.log").exists() else ""
+            if "group excused" in orch_log:
+                excused = True
             log_a = (run_dir / "worker-a.log").read_text(errors="replace")
             if "yielding" in log_a or "yielded" in log_a:
                 yielded_reported = True
@@ -1065,7 +1068,9 @@ def main() -> int:
     for sc in to_run:
         if sc in scenarios:
             title, fn = scenarios[sc]
-            res = fn(run_dir)
+            sc_dir = run_dir / f"scenario_{sc}"
+            sc_dir.mkdir(parents=True, exist_ok=True)
+            res = fn(sc_dir)
             all_results[title] = res
             print(f"\n{title} Results:")
             for check, passed in res.items():
