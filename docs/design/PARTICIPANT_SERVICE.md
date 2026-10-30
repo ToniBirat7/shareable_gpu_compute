@@ -5,28 +5,26 @@ A student brings a laptop, contributes compute for a few hours, closes it, comes
 and expects to see what they did and to rejoin what they were part of.
 
 Written 2026-09-07.
-Status: **design**, following the four answers recorded in `ELASTIC_PARTICIPATION.md` and the
-adjudication in `research/EXTERNAL_REVIEW_2026-09-07.md`.
+Status: **built** (D24, D26, D31, D36), following `ELASTIC_PARTICIPATION.md` and `../research/EXTERNAL_REVIEW_2026-09-07.md`.
 `DECISIONS.md` remains the authority.
 
 ---
 
 ## 1. What exists, and what the gap actually is
 
-The orchestrator has 33 routes and a full operator dashboard.
-It has an auth layer with three token kinds (enrolment secret, worker token bound to a `node_id`,
-operator token), off by default.
-It has a credit ledger that meters verified work per `node_id`.
+The orchestrator serves 86 routes across 5 credential roles (anyone, joining, device, person, owner) and a full operator dashboard.
+It has an auth layer with five credential kinds (anyone, joining, device, person, owner as defined in `tests/integration/test_route_owners.py`).
+It has a credit ledger that meters verified work per `node_id` and durable `device_id`.
 
-What it does not have is anything that outlives a process:
+Session and identity persistence answer every participant question:
 
 | question a participant would ask | answerable today |
 |---|---|
-| is this the same laptop as last Tuesday? | **no** - `node_id` is `DSCP_NODE_ID`, an operator-set environment variable |
-| what did I contribute, ever? | **no** - credits are live balances per `node_id`, with no sessions |
-| when was I attached, and for how long? | **no** - nothing records attach and detach |
-| which jobs did my machine work on? | partly - credit entries name a job, nothing groups them |
-| how do I join? | **no** - somebody edits an env file and runs a binary |
+| is this the same laptop as last Tuesday? | **yes** - Ed25519 device key persists in `$DSCP_HOME/identity.json` (D24) |
+| what did I contribute, ever? | **yes** - credits are recorded against durable `device_id` across sessions |
+| when was I attached, and for how long? | **yes** - `sessions` table records attach, detach, and duration |
+| which jobs did my machine work on? | **yes** - `session_jobs` groups jobs by session |
+| how do I join? | **yes** - one-click join link or QR code via coordinator join page (D36) |
 
 `node_id` is the whole of identity, and it is a string somebody typed.
 Two machines can claim the same one; the same machine can claim two.
@@ -173,16 +171,16 @@ Additive. Nothing existing changes shape.
 
 | method | path | purpose | auth |
 |---|---|---|---|
-| POST | `/devices/enrol` | first contact: public key + fingerprint + capabilities, returns `device_id` and a worker token | enrolment secret |
-| POST | `/devices/challenge` | issue a single-use nonce | open, rate-limited |
-| POST | `/devices/resume` | prove the key, get a token and any live assignment | signature |
-| POST | `/devices/{id}/pair` | mint a pairing code | worker token |
-| POST | `/pair/claim` | a browser redeems `GPU-7X2K` | open, rate-limited |
-| GET | `/devices` | fleet, but keyed by device rather than by `node_id` | open |
-| GET | `/devices/{id}` | one device: hardware, current session, lifetime totals | open |
-| GET | `/devices/{id}/sessions` | paged session history | open |
-| GET | `/devices/{id}/credits` | earned, verified, spent, by session | open |
-| GET | `/jobs/{id}/participants` | which devices are in this job now, and which were | open |
+| POST | `/api/v1/devices/enrol` | first contact: public key + fingerprint + capabilities, returns `device_id` and a worker token | enrolment secret |
+| POST | `/api/v1/devices/challenge` | issue a single-use nonce | open, rate-limited |
+| POST | `/api/v1/devices/resume` | prove the key, get a token and any live assignment | signature |
+| POST | `/api/v1/devices/{id}/pair` | mint a pairing code | worker token |
+| POST | `/api/v1/pair/claim` | a browser redeems `GPU-7X2K` | open, rate-limited |
+| GET | `/api/v1/devices` | fleet, but keyed by device rather than by `node_id` | open |
+| GET | `/api/v1/devices/{id}` | one device: hardware, current session, lifetime totals | open |
+| GET | `/api/v1/devices/{id}/sessions` | paged session history | open |
+| GET | `/api/v1/devices/{id}/credits` | earned, verified, spent, by session | open |
+| GET | `/api/v1/jobs/{id}/participants` | which devices are in this job now, and which were | open |
 
 `GET /workers` stays exactly as it is. The operator view keeps working; the participant view is a
 second projection of the same facts.
@@ -296,9 +294,7 @@ Two things were found by building it rather than by specifying it:
   The console assumed a lab monitor; this surface is opened on a phone in a corridor. The rail is
   now a desktop column with a strip for narrow screens.
 
-Deferred until the identity work lands, because they cannot be built honestly before it: the
-session timeline (there are no sessions yet), the attendance figure (nothing measures it, so the
-five-hours-a-day assumption is labelled as one on screen), and everything under `/me` and `/join`.
+Session timeline, attendance, and participant pages under `/me` and `/join` were built following the landing of device identity and session tracking.
 
 ### Technical choices
 
