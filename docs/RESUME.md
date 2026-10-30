@@ -1,4 +1,4 @@
-# Where we stopped: 2026-10-29
+# Where we stopped: 2026-10-30
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -26,11 +26,17 @@ The owner's word 2026-10-29: a short run now rather than waiting for Monday, jud
 6. Friday 16:00: cancel, `pilot_verdict.py <job> --nights 1`, the verdict into `research/`; then nepali's owner uncomments the watchdog.
 During the run nothing touches node-c but the intervention log and reads.
 
+**Result, 2026-10-30.**
+The rate job ended at 200 steps with node-a at 180 steps in 1741 s (372 an hour), held-out loss 2.29 to 1.55, 13 outer syncs and the adapter assembled; node-a went off before the run's job was sent, so the run was the day only.
+The run (`8488d550846d`, 3350 steps) went from 11:23 to its cancel at 16:34: six rows PASS, *nights* not checked (`--nights 0`, now what that flag means), *no human intervention* read by a person (the log holds only the submit and the cancel), *nothing grows* under a day of snapshots.
+The record is [`research/pilot-short-2026-10-30.json`](research/pilot-short-2026-10-30.json).
+node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs had every byte allocated (1 MiB unallocated) and its metadata near its 2 GiB, so writes failed with 17 GB shown free, and node-a's journal holds nothing from 11:22 to 16:11.
+
 ### Phase 1: in parallel with the run, no pool contact
 
 - **Track A (Claude, the pool's only operator):** the run; merging the other tracks; this file, `ROADMAP.md` and `CLAUDE.md` (which is past its 50-line budget).
-- **Track B (Antigravity, its own worktree and branch):** the documents' truth against the code, a research refresh, and Sprint O's acceptance walk; brief in the session record of 2026-10-29.
-- **Track C (Codex, from its quota reset):** M part two: rung 4 (link-local first contact on a cable), rung 5 (mDNS, never required) and the role proposal (4.3), each answered yes in D36.
+- **Track B (Antigravity), merged 2026-10-30:** the job planner's refusals carry `job-too-large` and a demoted machine's tier reaches the registry at once (job `3825a6a76ff2`'s empty `problem`), with tests; 20 documents corrected, each line against the code in a second round after the first invented facts; [`research/LITERATURE_2026-10.md`](research/LITERATURE_2026-10.md).
+- **Track C (Codex, started 2026-10-30, branch `codex/sprint-m2`):** M part two: rung 4 (link-local first contact on a cable), rung 5 (mDNS, never required) and the role proposal (4.3), each answered yes in D36.
 
 ### Phase 2: after the verdict
 
@@ -46,7 +52,8 @@ R needs a Windows machine or a Windows runner (NSIS) and a Mac; S needs CI's fir
 
 - The repository (935 MB), `dscp/runtime` (6.8 GB) and the cargo trees (15 GB) are on the NTFS partition; moving them to btrfs needs the owner's word, since paths in configs and docs name `New Volume`.
 - A GPU tenant can come back by itself: step 1 of `design/PILOT.md` checks processes, it should check watchdogs too (crontab, units). DSCP sets no VRAM ceiling; the *foreign GPU load* guard exists and has not been seen yielding to a tenant that appears mid-job.
-- `pilot_verdict.py` fails the *nights* row where the anchor never sleeps; it should say not exercised.
+- ~~`pilot_verdict.py` fails the *nights* row where the anchor never sleeps~~: `--nights 0` leaves it not checked (2026-10-30).
+- node-a's root btrfs is fully allocated; a pilot home there fails on metadata with space shown free. `sudo btrfs balance start -dusage=50 /` (the owner's) returns empty data chunks; step 1 of `design/PILOT.md` should check `btrfs filesystem usage /` shows unallocated space.
 - `design/PILOT.md` step 4's hour between two readings does not fit a job this fast.
 
 ## The plan, from 2026-10-03
