@@ -3,7 +3,7 @@
 ## Read this first
 
 `docs/README.md` indexes every document and says which to read for which question.
-`docs/DECISIONS.md` is the authority: twenty locked decisions, each with what it rejected and
+`docs/DECISIONS.md` is the authority: thirty-nine locked decisions, each with what it rejected and
 why.
 If anything else contradicts it, the other thing is stale.
 
@@ -51,8 +51,7 @@ Neither the orchestrator nor the dashboard needs one:
     cd dashboard && npm run dev
 
 Bind `--host 0.0.0.0` only when real workers must reach it.
-There is no authentication yet, and a campus network is not the place to discover that by
-accident.
+A checkout run has authentication off when enrolment_secret and operator_token are empty in daemon/config.py, and a campus network is not the place to discover that by accident.
 
 ## Style
 
@@ -85,5 +84,5 @@ A test that no longer pins anything is worse than no test.
 ## What needs a decision first
 
 Anything that contradicts `docs/DECISIONS.md`.
-Three decisions have already been revised by measurement, so the answer is often yes, change it,
+Several decisions have already been revised by measurement, so the answer is often yes, change it,
 but the decision moves in the same commit.
