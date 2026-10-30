@@ -167,7 +167,7 @@ def _ask(base: str) -> dict[str, Any] | None:
 
 
 def moved_on(pool_id: str, roster: list[dict[str, Any]], port: int, term: int,
-             ask: Any = _ask) -> tuple[Tally, str] | None:
+             ask: Any = _ask, elected_only: bool = True) -> tuple[Tally, str] | None:
     """Whether a machine of this pool coordinates it now, at a term after
     `term`, by a claim more than half the roster signed. Returns how that
     claim counts and where the machine answers.
@@ -204,7 +204,7 @@ def moved_on(pool_id: str, roster: list[dict[str, Any]], port: int, term: int,
             counted = tally(pool_id, claim)
         except PoolError:
             continue
-        if (counted.elected and counted.device_id == device_id and counted.term > term
+        if ((counted.elected or not elected_only) and counted.device_id == device_id and counted.term > term
                 and (best is None or counted.term > best[0].term)):
             best = (counted, base)
     return best

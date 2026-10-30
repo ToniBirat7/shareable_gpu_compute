@@ -268,6 +268,9 @@ def test_what_is_not_a_majoritys_claim_moves_nothing(monkeypatch):
     # A person's takeover, with one ballot of five.
     assert election.moved_on(POOL.pool_id, a_roster([0]), 47615, 1,
                              lambda _b: claim([0], [0, 1, 2, 3, 4])) is None
+    # But a maker reclaiming the pool (elected_only=False) finds even a minority stand-in.
+    assert election.moved_on(POOL.pool_id, a_roster([0]), 47615, 1,
+                             lambda _b: claim([0], [0, 1, 2, 3, 4]), elected_only=False) is not None
     # A claim that does not verify, and one shown by another machine than its own.
     forged = claim([0, 1, 2], [0, 1, 2, 3, 4])
     forged["ballots"][2]["signature"] = forged["ballots"][1]["signature"]

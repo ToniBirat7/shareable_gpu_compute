@@ -125,7 +125,7 @@ def reclaim(pool: Pool, db_path: str) -> int:
     import sqlite3
     import urllib.request
 
-    found = moved_on(pool, db_path)
+    found = moved_on(pool, db_path, elected_only=False)
     if found is None:
         raise SystemExit("nobody coordinates this pool in this machine's place: there is "
                          "nothing to take back. Start it as usual: dscp coordinator")
@@ -295,7 +295,7 @@ async def _handed() -> None:
                   "this machine coordinates it still", flush=True)
 
 
-def moved_on(pool: Pool, db_path: str | None) -> tuple[election.Tally, str] | None:
+def moved_on(pool: Pool, db_path: str | None, elected_only: bool = True) -> tuple[election.Tally, str] | None:
     """Whether the pool is coordinated by another machine now, at a later
     term than this one's (D37): the machine that made it, back after being
     away, or a stand-in, after the others chose again without it.
@@ -312,7 +312,7 @@ def moved_on(pool: Pool, db_path: str | None) -> tuple[election.Tally, str] | No
         store.close()
     # A stand-in's copy can be older than the claim it serves by.
     term = max(term, int((pool.claim or {}).get("term", 0)))
-    return election.moved_on(pool.pool_id, roster, pool.port, term)
+    return election.moved_on(pool.pool_id, roster, pool.port, term, elected_only=elected_only)
 
 
 def said(found: tuple[election.Tally, str], maker: bool = True) -> str:
