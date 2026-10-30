@@ -1856,7 +1856,21 @@ impl Client {
     /// corpus mid-run.
     pub fn fetch_dataset(&self, dataset_id: &str, into: &std::path::Path) -> Result<u64, String> {
         if let Ok(meta) = std::fs::metadata(into) {
-            return Ok(meta.len());
+            let clean = dataset_id.strip_suffix(".jsonl").unwrap_or(dataset_id);
+            let is_hash = clean.len() >= 32 && clean.chars().all(|c| c.is_ascii_hexdigit());
+            let valid = if is_hash {
+                crate::storage::digest(into)
+                    .ok()
+                    .map(hex::encode)
+                    .is_some_and(|h| clean.starts_with(&h) || h.starts_with(clean))
+            } else {
+                true
+            };
+            if valid {
+                return Ok(meta.len());
+            }
+            warn!("  dataset {} at {} is damaged at rest; removing to refetch", dataset_id, into.display());
+            let _ = std::fs::remove_file(into);
         }
         // Streamed beside and renamed once its digest matches, as a built
         // corpus is: never in memory, and a transfer that is cut is continued.
@@ -2843,6 +2857,14 @@ mod corpus_tests {
         assert!(c.fetch_dataset("ab12.jsonl", &into).unwrap_err().contains("damaged"));
         assert!(!into.exists() && !into.with_extension("part").exists());
         served.join().unwrap();
+
+        // A file corrupted at rest: refused by its digest, removed, and fetched again.
+        let full_hash = hex::encode(Sha256::digest(&body));
+        std::fs::write(&into, b"corrupted at rest").unwrap();
+        let (c, served) = orchestrator(vec![reply("200 OK", &digest, &body)]);
+        assert_eq!(c.fetch_dataset(&full_hash, &into), Ok(120_000));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        assert_eq!(served.join().unwrap().len(), 1);
     }
 
     #[test]
