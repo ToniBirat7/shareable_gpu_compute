@@ -559,8 +559,8 @@ and what experiment settles each is [`../research/RESEARCH_REGISTER.md`](../rese
 |---|---|---|
 | 1 | What a device fingerprint is made of | **D24.** The Ed25519 key is the identity; the fingerprint is metadata bound to it. Measured stable across reboots, a kernel and module change and any network change on two machines; a driver version update is the one test left (O5) |
 | 2 | Whether a person is a first-class entity | **D24.** Devices only, no accounts, no SSO. The schema is shaped so a person is additive |
-| 3 | How much staleness is allowed to count | **D27** in shape: merge inside a bound, re-seed beyond it. The bound itself is open and gated on O1 |
-| 4 | Whether the coordinator stays a single machine | **D26.** Yes, for now, with the measurement that would end it named: O2 |
+| 3 | How much staleness is allowed to count | **D33.** Merging allowed up to staleness bound, damped by `(1 + s) ** -0.8`. Beyond that, rejected and re-seeded from current global weights |
+| 4 | Whether the coordinator stays a single machine | **D37.** One active coordinator at a time, backed by standby replicas with automated failover and election on timeout |
 | 5 | Whether SQLite remains the store | **D26.** Yes. The proposed relational schema is adopted as tables, not as a second datastore |
 | 6 | What "at any cost" means for correctness | **Still open.** O6 |
 
