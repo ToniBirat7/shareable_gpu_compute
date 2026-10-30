@@ -2,7 +2,7 @@
 
 Two surfaces live in one process, and the difference matters more than the length of either.
 
-**`/api/v1` is the training system** - the 25 endpoints the worker, the dashboard and the CLI
+**`/api/v1` is the training system** - 86 served routes across 77 OpenAPI paths (`tests/integration/test_route_owners.py`) that the worker, the dashboard and the CLI
 actually build against. Everything after this table.
 
 **The unprefixed endpoints are the inference era**, kept because they still run and still have
@@ -329,7 +329,7 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 - On done the stand-in stops (exit status 3) and renames its `claim.json`, its database and its `elected.json` to `*.handed` and removes `data/handover/`, so its agent neither restarts it nor takes the pool over with them. A maker that asked and did not say done in ten minutes has not taken the pool: the stand-in coordinates it again, and the maker's own state was never touched. Asked again, it hands over again with a new token.
 - The maker checks the database, keeps its own as `orchestrator.db.before-reclaim`, raises the term to the stand-in's plus one, and serves on the pool's key. Every machine follows it there as it follows any later term.
 - Not automatic, on purpose: a machine that comes and goes would move the pool each time, and each move voids every token.
-- Not carried yet: a job's uploaded dataset and built corpus (U2).
+- Carried via replica: a job's uploaded dataset and built corpus (`GET /api/v1/replica/datasets/{dataset_id}`).
 
 **The coordinator's environment, ahead** (U5b step 6, 2026-10-07). A machine the pool said may coordinate builds the coordinator's Python environment on a thread while the pool answers, so while the network is there, unless the training runtime already serves; it retries hourly if that fails. Taking over then needs no network.
 
@@ -339,7 +339,7 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 
 **A stand-in asks too** (2026-10-07): before it serves and every minute while it does, as the maker does, by its claim's term. Found coordinated at a later term by a claim more than half the roster signed, it stops (exit 3) and sets its claim, its database and its `elected.json` aside as after a handover, so its agent follows the other instead of starting it again.
 
-Not built yet, and so true today: a person on a second machine has no command to follow a stand-in nobody elected.
+A person on a second machine can follow a stand-in using `dscp follow <machine>` (2026-10-07).
 **The operator's token is not good at a stand-in**, by decision (D37, confirmed 2026-10-08). A stand-in makes its own secrets on first start and nothing carries the pool's across, so while it coordinates, submitting and cancelling take the token in its `coordinator/secrets.json`, which only a person at that machine reads (`dscp coordinator secrets` there).
 
 **A large job's weights at a stand-in** (D39, 2026-10-07). A job over `DSCP_REPLICA_MAX_GB` is copied to no standby, so a stand-in has its row and not its global weights. Its next close is the plain mean of what the groups send, as a job's first close is (`outer step closed without the global weights` in the audit trail). Every group trained on from the same weights it was last served, so at the default outer momentum of 0 that is what an update against those weights would give, and nothing is collected from the groups. What is lost is a momentum other than 0, and a late group's merge for that step.
@@ -615,8 +615,7 @@ whether the second run was better. All groups hold out the same windows; only th
 sharded.
 
 **Sharding is by position.** Group `g` of `G` takes every `G`-th window - no coordination, no
-message, and no way for two groups to be handed the same window. Which matters because nothing
-all-reduces yet (#12), so two groups on the same data is waste rather than data parallelism.
+message, and no way for two groups to be handed the same window. This isolates data across groups, while outer syncs combine model updates at sync intervals (D34).
 
 Only the **first stage** reads any of this. Since D12's amendment the labels travel forward with
 the activation, so dataset delivery is one machine's problem - the one the submitter's own node
@@ -683,8 +682,7 @@ and the warning on the job says it in prose, as does the dashboard, as does
 
 `n_groups = len(peers) // stages_per_group` will happily produce four groups of one stage from
 four lab machines and a model that fits on one card.
-**Nothing all-reduces between groups** - DiLoCo is specified in D6 and unbuilt (#31) - so the
-groups train the same data and their adapters diverge.
+When `sync_every: 0`, groups do not perform DiLoCo outer syncs, so redundant groups train without synchronisation.
 Merging all four raised `layer 0 is in shards from both lab0 and lab1`, so
 `GET /jobs/{id}/adapter` answered 409 forever and `freeze_checkpoint` returned -1, which meant the
 job could never be **recovered** either. Both are fixed.
@@ -1221,7 +1219,7 @@ still sees every result. A machine's requests of `/api/v1` have a ceiling
 Enrolment is a single shared secret, so a worker that leaves with it can rejoin until it is
 rotated.
 The same holds for a machine that joined by invitation: `DELETE /workers/{id}` revokes its token, and its key buys another at `/devices/resume`, so eviction removes it from a plan and does not keep it out.
-Refusing a device for good is not built.
+Refusing a device for good is built via `POST /api/v1/devices/{id}/refuse` (and CLI `dscp coordinator refuse <machine> [why]`), recording refusal on the device and rejecting enrol, resume, and register.
 
 ## Wire + Wi-Fi (D28)
 
