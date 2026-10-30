@@ -208,7 +208,7 @@ Per D5, D7, D8, D28, D30, D32, D36.
 | Peer sync | TCP + ChaCha20-Poly1305 | Symmetric key exchange on TCP 47620 for outer parameter updates (D34) |
 | Connectivity | Join-link ladder + direct cable | Direct LAN/Wi-Fi, DNS SRV, IPv6 link-local cable (D28, D36) |
 
-**Not HTTP/3 or QUIC** (data plane QUIC rejected in D30 for CPU cost; control plane uses HTTP/1.1 with pinned TLS). **Not gRPC** (heavy codegen for one header plus a blob). **Not `torch.distributed`** across nodes: Gloo is slow and segfaults above ~1 GB gradient packets, and collectives assume a fabric we do not have. **Not mDNS or UDP broadcast** for discovery: that is exactly what campus AP isolation blocks.
+**Not HTTP/3 or QUIC** (data plane QUIC rejected in D30 for CPU cost; control plane uses HTTP/1.1 with pinned TLS). **Not gRPC** (heavy codegen for one header plus a blob). **Not `torch.distributed`** across nodes: Gloo is slow and segfaults above ~1 GB gradient packets, and collectives assume a fabric we do not have. **Not mDNS or UDP broadcast as the way to find a pool**: that is exactly what campus AP isolation blocks. Both are late, optional rungs of the join ladder (`ZERO_SETUP.md` 4.2: link-local multicast on a cable, then mDNS), after the link, a known address and DNS.
 
 Wire format is **custom binary frame (`!QBI`) with raw tensor payload**. Base64 inflates every transfer 33% and costs two CPU passes per hop.
 

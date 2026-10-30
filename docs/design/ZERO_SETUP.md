@@ -158,12 +158,19 @@ A machine never joins a pool because something on the network said it was one.
   A name is a credential's scope, so an invitation cannot take one somebody holds: a second `lab-pc` becomes `lab-pc-2dcf`.
   And the code is `GPU-XXXX-XXXX`, twice the pairing code, because this one carries authority.
 - **The fingerprint check is a proof, not a comparison**: whoever answers signs a nonce, and the key has to hash to the id in the link. Over plain HTTP that stops a stale address, a second coordinator and a typo, and does not stop somebody who can rewrite the traffic; it is not TLS, and the page says nothing that implies it is.
-- **Left for the second part**: the cable and mDNS rungs with the four-word confirmation they need, and the role proposal of 4.3.
+- **Left for the second part**: ~~the cable and mDNS rungs with the four-word confirmation they need, and the role proposal of 4.3~~, built 2026-10-30 (below and in 4.3).
 - **The QR code, built 2026-10-15**: `coordinator invite` at a terminal prints the link as a QR code in half blocks, light modules filled as `qrencode -t UTF8` draws them, so a phone opens the join page and the page's `dscp://` link opens the app.
   Piped, it prints none, and a link too long for 80 columns gets none rather than a wrapped one that scans as nothing; `test_coordinator.sh` reads it back with `zbarimg`.
 - **Rung 3, built 2026-10-14**: `dscp join <code>` with no `--at` looks up `_dscp._tcp` under the machine's search domains (lowest priority, then most weight).
   Nothing is sent to what DNS named until it has proved the key of the pool it says it is and the person has typed yes to that pool's name and **four words** (`daemon/words.txt`, the EFF short list: four of 1296 from the pool id, 41 bits), which `coordinator invite` and the page print beside the code.
   The code carries authority, so a forged answer from the network costs a refusal and never an invitation; with no terminal to ask at, it refuses and says to give the link or `--at`.
+- **Rungs 4 and 5, built 2026-10-30** (`worker/src/discovery.rs`, `daemon/first_contact.py`): after rung 3, `dscp join <code>` asks the cable, then mDNS, about 350 ms each, and with nothing found says what every rung found.
+  The cable: `DSCP-DISCOVER/1 cable` to `ff02::1` on each wired interface, port 47615 over UDP; a coordinator answers `DSCP-COORDINATOR/1 <port>` only to a query that reached that group on a wired interface (its socket is bound to the group with the interface as scope, so a query on Wi-Fi or sent unicast reaches nothing).
+  mDNS: a one-shot PTR query for `_dscp._tcp.local` to `ff02::fb` port 5353 on every interface the worker uses, answered to the asker with an SRV that names the port; the socket shares 5353 with avahi.
+  A reply carries no secret. The address it came from is dialled with its interface (`first-contact.dscp.invalid`, resolved by the worker to the scoped link-local address, since a URL cannot carry a zone), and the same proof and four words as rung 3 come before the code is sent.
+  The packages' firewall profiles open UDP 47615 and 5353 beside the TCP block.
+  `tests/integration/test_join_cable.sh`, two namespaces with a wire and a second link: found over the cable and nothing sent before yes, a typed yes joins, no answer on the second link, found by mDNS with no wire, a forged pool refused before the code is sent, a silent network in about 2 s.
+  Not yet crossed a real cable between two machines.
 - **The `dscp://` scheme, built 2026-10-14** (`DESKTOP_APP.md`): it fills the desktop app's Join card with the link, and a person presses Join.
 
 `tests/integration/test_coordinator.sh` carries it from an empty home: the link printed, opened in a browser, joined unquoted, nothing secret left behind, a forged pool refused, a code and a taken name, an agent told nothing registering at the invitation's tier, and coming back by its key after the coordinator restarts.
@@ -180,6 +187,10 @@ That does not mean a person has to know the word.
 - **The coordinator can move.**
   `dscp coordinator handover <machine>` copies the database (SQLite's backup API, as `backup_db.py` does), the keys and the mirror index to another machine and redirects workers, so the first laptop that started a pool is not the pool forever.
   One coordinator at a time (D26); this is a move, not replication.
+
+**Built 2026-10-30**, but for the handover: `dscp doctor` prints the role facts (battery, wire, uptime, sleep on idle from logind, disk, RAM, whether a peer reached the port) and, with no pool, *Start a pool here* and its warning; a Tier 2 machine with no battery, a wire and three days up is told to ask the owner.
+The Fleet page shows the same suggestion on its card (`anchor_suggestion` in `GET /api/v1/workers`, `daemon/models/roles.py`) beside the existing *Make anchor* button; nothing changes a tier but that button.
+The handover is not built: D37's `takeover` and `reclaim` move the pool.
 
 ### 4.4 Provisioning that cannot be skipped and cannot half-finish
 
