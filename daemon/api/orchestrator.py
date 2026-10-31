@@ -397,12 +397,28 @@ class ProgressBody(BaseModel):
     events: list[dict[str, Any]] = Field(default_factory=list, max_length=512)
 
 
+class BenchmarkCounts(BaseModel):
+    correct: int = Field(ge=0, le=10000)
+    total: int = Field(ge=0, le=10000)
+
+
+class MicroEvalReport(BaseModel):
+    correct: int = Field(ge=0, le=10000)
+    total: int = Field(ge=0, le=10000)
+    by_benchmark: dict[str, BenchmarkCounts] = Field(default_factory=dict)
+
+
+class BenchmarksPayload(BaseModel):
+    micro_eval: MicroEvalReport | None = None
+
+
 class JobEvalBody(BaseModel):
-    node_id: str
-    eval_loss: float | None = None
-    perplexity: float | None = None
-    benchmarks: dict[str, Any] = Field(default_factory=dict)
-    eval_duration_s: float = 0.0
+    node_id: str = Field(min_length=1, max_length=80)
+    eval_loss: float | None = Field(default=None, ge=0.0, le=10000.0)
+    perplexity: float | None = Field(default=None, ge=0.0, le=1e8)
+    benchmarks: BenchmarksPayload | None = None
+    micro_eval: MicroEvalReport | None = None
+    eval_duration_s: float = Field(default=0.0, ge=0.0, le=86400.0)
 
 
 class SubmitBody(BaseModel):
@@ -1264,10 +1280,10 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # can say when an excused group rejoins and when it would not (D33).
         "max_missed_syncs": job.max_missed_syncs,
         # Post-training evaluation metrics (docs/design/EVALS.md).
-        "eval_loss": getattr(job, "eval_loss", None),
-        "eval_perplexity": getattr(job, "eval_perplexity", None),
-        "eval_accuracy": getattr(job, "eval_accuracy", None),
-        "eval_benchmarks": getattr(job, "eval_benchmarks", {}),
+        "eval_loss": job.eval_loss,
+        "eval_perplexity": job.eval_perplexity,
+        "eval_accuracy": job.eval_accuracy,
+        "eval_benchmarks": job.eval_benchmarks,
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
@@ -1636,13 +1652,34 @@ def submit_job_eval(
 ) -> dict[str, Any]:
     """A worker reports post-training evaluation metrics for a finished job."""
     auth.verify_worker(request, body.node_id)
+    report = body.micro_eval or (body.benchmarks.micro_eval if body.benchmarks else None)
+    benchmarks_dict: dict[str, Any] = {}
+    if report is not None:
+        acc = round(report.correct / report.total, 4) if report.total > 0 else 0.0
+        by_bm = {
+            k: {
+                "accuracy": round(v.correct / v.total, 4) if v.total > 0 else 0.0,
+                "correct": v.correct,
+                "total": v.total,
+            }
+            for k, v in report.by_benchmark.items()
+        }
+        benchmarks_dict = {
+            "micro_eval": {
+                "accuracy": acc,
+                "correct": report.correct,
+                "total": report.total,
+                "by_benchmark": by_bm,
+            }
+        }
+
     try:
         job = _jobs.record_eval(
             job_id,
             body.node_id,
             eval_loss=body.eval_loss,
             perplexity=body.perplexity,
-            benchmarks=body.benchmarks,
+            benchmarks=benchmarks_dict,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail=f"no job {job_id}") from None

@@ -102,14 +102,15 @@ Because benchmark questions are vendored directly in the repository and carried 
 
 ### 2.5 Published Benchmark Scores and Chance Baselines
 
-To ensure finished-job evaluation distinguishes real task capability from random chance guessing, scoring is calibrated against published baseline numbers from the literature (Allal et al., 2025; Biderman et al., 2023):
+To ensure finished-job evaluation distinguishes real task capability from random chance guessing, scoring is calibrated against published baseline numbers from the official SmolLM2 model cards (Allal et al., 2025):
 
 | Benchmark | Choice Count | Random Chance | [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | [SmolLM2-360M](https://huggingface.co/HuggingFaceTB/SmolLM2-360M) | [SmolLM2-1.7B](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B) |
 |---|---|---|---|---|---|
-| ARC-Easy | 4-choice | 25.0% | 45.3% | 53.8% | 64.1% |
-| HellaSwag | 4-choice | 25.0% | 41.2% | 51.5% | 66.0% |
-| **Composite Average** | - | **25.0%** | **43.3%** | **52.7%** | **65.1%** |
+| ARC (Easy+Challenge average, card) | 4-choice | 25.0% | 43.9% | 53.0% | 60.5% |
+| HellaSwag | 4-choice | 25.0% | 42.1% | 54.5% | 68.7% |
+| **Composite Average** | - | **25.0%** | **43.0%** | **53.8%** | **64.6%** |
 
+The official model cards report ARC as an average across ARC-Easy and ARC-Challenge; our curated ARC-Easy-only subset will score higher than the reported ARC card average.
 Scores on our curated 100-item validation subset (50 ARC-Easy, 50 HellaSwag) provide internal regression and sanity signals and are not numerically comparable to published scores evaluated over full benchmark suites.
 Early or undertrained checkpoints (e.g. < 500M tokens from scratch) typically score between 26% and 32% on ARC/HellaSwag.
 Therefore:
@@ -142,10 +143,18 @@ $$\text{VRAM}_{\text{available}} \le 5,200 \text{ MiB}$$
 In forward-only evaluation mode (`torch.no_grad()`, `model.eval()`):
 1. **Optimizer states**: 0 bytes (no AdamW first/second moments, saving 8-16 bytes per parameter).
 2. **Gradients**: 0 bytes.
-3. **Backward activations**: 0 bytes (intermediate layer activations are freed immediately after the layer's forward computation).
-4. **KV Cache**: 0 bytes (log-likelihood scoring processes prompt and completion together in a single forward pass).
+3. **Backward activations**: 0 bytes (intermediate layer activations are dropped immediately after each layer computes).
+4. **KV Cache**: 0 bytes (log-likelihood evaluation scores prompt and completion in a single parallel forward pass).
 5. **Model weights**: $\text{params} \times \text{bytes\_per\_weight}$.
-6. **Peak forward activation**: $B \times S \times H \times 4 \text{ bytes}$. For $B=1, S=1024, H=2048$, this is $\approx 8 \text{ MB}$.
+6. **Hidden state activations**: $B \times S \times H \times 2\text{ bytes}$ (e.g. $1 \times 1024 \times 576 \times 2 \approx 1.2\text{ MB}$ on SmolLM2-135M).
+7. **Output projection and logits peak**:
+   The peak memory allocation occurs when projecting hidden states $H$ to vocabulary dimension $V$ to compute logits:
+   $$\text{Peak Logits} = B \times S \times V \times 4\text{ bytes}$$
+   For SmolLM2 ($V = 49,152, S = 1024, B = 1$), unchunked logits require $1 \times 1024 \times 49152 \times 4\text{ bytes} \approx 192\text{ MiB}$ (plus an additional buffer during softmax).
+   For Llama-3 ($V = 128,256, S = 1024, B = 1$), unchunked logits require $1 \times 1024 \times 128256 \times 4\text{ bytes} \approx 501\text{ MiB}$.
+   Using the trainer's chunked loss path (`loss_chunk`, default $C = 128$), logits are projected in slices of $C$ positions:
+   $$\text{Peak Logits}_{\text{chunked}} = B \times C \times V \times 4\text{ bytes}$$
+   Chunking at $C = 128$ reduces peak logits memory to $24\text{ MiB}$ for SmolLM2 and $64\text{ MiB}$ for Llama-3.
 
 ### 3.2 Sizing against D21 Workloads
 
@@ -153,15 +162,15 @@ D21 establishes two distinct workloads:
 1. **Pre-training from scratch at 1-2B parameters**.
 2. **LoRA / QLoRA fine-tuning at 7-40B parameters**.
 
-| Workload | Parameters | Precision / Quant | Weights Memory | Peak Activation | Total Eval VRAM | Fits 6 GB Card? |
-|---|---|---|---|---|---|---|
-| SmolLM2-135M | 135M | bfloat16 (2 B) | 270 MiB | 4 MiB | **274 MiB** | Yes (trivial) |
-| SmolLM2-360M | 360M | bfloat16 (2 B) | 720 MiB | 8 MiB | **728 MiB** | Yes (trivial) |
-| SmolLM2-1.7B | 1.7B | bfloat16 (2 B) | 3,400 MiB | 24 MiB | **3,424 MiB** | Yes (comfortably) |
-| Qwen2.5-1.5B | 1.54B | bfloat16 (2 B) | 3,080 MiB | 20 MiB | **3,100 MiB** | Yes (comfortably) |
-| Llama-3-8B LoRA | 8.0B | NF4 (0.5 B) + LoRA | 4,000 MiB + 16 MiB | 40 MiB | **4,056 MiB** | Yes (< 4.2 GB) |
-| Llama-3-8B LoRA | 8.0B | bfloat16 (2 B) | 16,000 MiB | 40 MiB | 16,040 MiB | No (exceeds single card) |
-| Qwen2.5-32B LoRA | 32.5B | NF4 (0.5 B) + LoRA | 16,250 MiB + 48 MiB | 80 MiB | 16,378 MiB | No (exceeds single card) |
+| Workload | Parameters | Precision / Quant | Weights Memory | Peak Logits (Unchunked) | Peak Logits (Chunked C=128) | Total Eval VRAM (Chunked) | Fits 6 GB Card? |
+|---|---|---|---|---|---|---|---|
+| SmolLM2-135M | 135M | bfloat16 (2 B) | 270 MiB | 192 MiB | 24 MiB | **295 MiB** | Yes (trivial) |
+| SmolLM2-360M | 360M | bfloat16 (2 B) | 720 MiB | 192 MiB | 24 MiB | **745 MiB** | Yes (trivial) |
+| SmolLM2-1.7B | 1.7B | bfloat16 (2 B) | 3,400 MiB | 192 MiB | 24 MiB | **3,425 MiB** | Yes (comfortably) |
+| Qwen2.5-1.5B | 1.54B | bfloat16 (2 B) | 3,080 MiB | 594 MiB | 74 MiB | **3,155 MiB** | Yes (comfortably) |
+| Llama-3-8B LoRA | 8.0B | NF4 (0.5 B) + LoRA | 4,000 MiB + 16 MiB | 501 MiB | 64 MiB | **4,080 MiB** | Yes (< 4.2 GB) |
+| Llama-3-8B LoRA | 8.0B | bfloat16 (2 B) | 16,000 MiB | 501 MiB | 64 MiB | 16,065 MiB | No (exceeds single card) |
+| Qwen2.5-32B LoRA | 32.5B | NF4 (0.5 B) + LoRA | 16,250 MiB + 48 MiB | 594 MiB | 74 MiB | 16,325 MiB | No (exceeds single card) |
 
 ### 3.3 Architectural Conclusion for Model Evaluation
 1. **Single-Machine Evaluation First**:
@@ -207,37 +216,39 @@ python3 scripts/ops/regression_eval.py
 
 ### 5.1 Lifecycle and Execution Flow
 1. **Trigger**: When all stages complete the planned steps (`JobState.DONE`), before final settlement and cleanup.
-2. **Evaluator Execution Proposal**:
-   - The coordinator assigns the post-job evaluation task to the node hosting Group 0, Stage 0 (which holds the final assembled weights or adapter).
-   - The worker launches `trainer.py --eval` in forward-only mode (inference batch size 1, sequence length 512).
-   - Forward-only evaluation uses ~0.6 GB VRAM on SmolLM2-135M, fitting easily on a 6 GB card alongside display servers.
+2. **Evaluator Selection and Execution**:
+   - In a multi-stage pipeline, no individual worker holds the entire model: Group 0 Stage 0 holds only the initial layers.
+   - The coordinator assembles the final merged artefact from every stage's upload (`GET /jobs/{id}/adapter`).
+   - When a job reaches `JobState.DONE`, the coordinator selects one evaluator from the pool of participant machines.
+   - Selection criteria: a member that already has the base model on disk and whose free VRAM fits the planner's forward-only memory model (Section 3.2), preferring a Tier 1 machine.
+   - The selected worker fetches the merged adapter via a DEVICE-authenticated read route (`GET /jobs/{id}/adapter` or dedicated evaluation endpoint).
+   - The worker runs `trainer.py --eval` with the base model and merged adapter using the chunked loss path (`loss_chunk = 128`).
    - The pass evaluates:
      1. **Held-out Perplexity**: Evaluates over the dataset's held-out window span (D25).
      2. **Task Accuracy**: Evaluates over `daemon/evals/benchmarks/micro_eval.json` (100 curated multiple-choice items: 50 ARC-Easy, 50 HellaSwag).
-   - This runner mechanism is proposed here and awaits Claude's sign-off before writing the worker and trainer execution code.
+   - **Evaluator Resilience**: If the selected evaluator disconnects or fails, the coordinator selects the next eligible candidate once. If the second attempt also fails, the job records `eval: unavailable` (which is an informative status rather than a problem code).
+   - **Full-weight jobs (`mode: pretrain`)**: In current architecture, `daemon/models/merger.py` merges full-weight shards into `model.safetensors` served by `GET /jobs/{id}/adapter`. LoRA evaluation is supported first.
 3. **Payload Reporting**:
    The worker posts evaluation results to the coordinator endpoint:
    `POST /api/v1/jobs/{job_id}/eval`
-   Payload:
+   The payload sends count-based metrics bounded by schema:
    ```json
    {
      "node_id": "node-a",
      "eval_loss": 2.4512,
      "perplexity": 11.602,
-     "benchmarks": {
-       "micro_eval": {
-         "accuracy": 0.43,
-         "correct": 43,
-         "total": 100,
-         "by_benchmark": {
-           "arc_easy": {"accuracy": 0.46, "correct": 23, "total": 50},
-           "hellaswag": {"accuracy": 0.40, "correct": 20, "total": 50}
-         }
+     "micro_eval": {
+       "correct": 43,
+       "total": 100,
+       "by_benchmark": {
+         "arc_easy": {"correct": 23, "total": 50},
+         "hellaswag": {"correct": 20, "total": 50}
        }
      },
      "eval_duration_s": 6.8
    }
    ```
+   The coordinator computes percentage accuracies from raw counts and persists them.
 4. **Storage and Credit Metering (D14)**:
    Recorded in the SQLite database (`daemon/store/sqlite.py`):
    Table `jobs` carries columns: `eval_loss`, `eval_perplexity`, `eval_accuracy`, `eval_benchmarks`.

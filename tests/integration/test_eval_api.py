@@ -88,12 +88,13 @@ async def test_submit_and_get_job_eval(client):
         "node_id": "node-1",
         "eval_loss": 2.145,
         "perplexity": 8.542,
-        "benchmarks": {
-            "micro_eval": {
-                "accuracy": 0.52,
-                "correct": 52,
-                "total": 100,
-            }
+        "micro_eval": {
+            "correct": 52,
+            "total": 100,
+            "by_benchmark": {
+                "arc_easy": {"correct": 26, "total": 50},
+                "hellaswag": {"correct": 26, "total": 50},
+            },
         },
         "eval_duration_s": 4.5,
     }
@@ -164,12 +165,13 @@ async def test_eval_degraded_problem_code(client):
         "node_id": "node-1",
         "eval_loss": 3.5,
         "perplexity": 33.1,
-        "benchmarks": {
-            "micro_eval": {
-                "accuracy": 0.10,
-                "correct": 10,
-                "total": 100,
-            }
+        "micro_eval": {
+            "correct": 10,
+            "total": 100,
+            "by_benchmark": {
+                "arc_easy": {"correct": 5, "total": 50},
+                "hellaswag": {"correct": 5, "total": 50},
+            },
         },
     }
 
@@ -213,6 +215,31 @@ async def test_eval_diverged_problem_code(client):
     data = r_post.json()
     assert data["problem"].get("code") == "eval-diverged"
     assert data["problem"].get("kind") == "one-action"
+
+
+async def test_eval_payload_bounds_rejected(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    token = await register_worker(client, "node-1")
+    job_id = await submit_test_job(client)
+
+    job = _jobs.get(job_id)
+    assert job is not None
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.state = JobState.DONE
+
+    # Negative count rejected with 422
+    payload_bad = {
+        "node_id": "node-1",
+        "micro_eval": {"correct": -5, "total": 100},
+    }
+    r = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        json=payload_bad,
+        headers={"authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 422
 
 
 async def test_eval_nonexistent_job_returns_404(client):

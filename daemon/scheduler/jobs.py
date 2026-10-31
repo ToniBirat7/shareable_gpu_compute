@@ -52,6 +52,7 @@ from daemon.accounting.credits import (
 )
 from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Lease, LeaseError, Ledger
 from daemon.data.schedule import Schedule, Span
+from daemon.evals.evaluator import evaluate_problem
 from daemon.models import diloco, manifest
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.models.diloco import OUTER_MOMENTUM
@@ -1274,8 +1275,6 @@ class JobQueue:
         job.eval_perplexity = perplexity
         job.eval_accuracy = accuracy
         job.eval_benchmarks = benchmarks
-
-        from daemon.evals.evaluator import evaluate_problem
 
         prob = evaluate_problem(
             eval_loss=eval_loss,
