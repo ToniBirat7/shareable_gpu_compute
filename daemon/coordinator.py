@@ -28,6 +28,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import math
 import os
 import shutil
 import socket
@@ -40,6 +41,8 @@ from urllib.parse import quote
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -385,6 +388,24 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
     from daemon.api.openai import router as openai_router
 
     app.include_router(openai_router, tags=["openai"])
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_exception_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        def _clean(obj: Any) -> Any:
+            if isinstance(obj, float) and (math.isinf(obj) or math.isnan(obj)):
+                return str(obj)
+            if isinstance(obj, dict):
+                return {k: _clean(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [_clean(v) for v in obj]
+            return obj
+
+        return JSONResponse(
+            status_code=422,
+            content={"detail": _clean(jsonable_encoder(exc.errors()))},
+        )
     # The dashboard is a separate origin in development, so without this every
     # fetch from it fails in the browser and nowhere else.
     # `allow_origins=["*"]` because the dashboard is a separate origin in

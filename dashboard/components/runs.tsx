@@ -216,7 +216,9 @@ export function evaluationLines(job: Job): string[] {
       lines.push(`${name}: ${result.correct} of ${result.total} right (${(result.accuracy * 100).toFixed(0)}%). Chance is 25%.`);
     }
   }
-  return lines.length ? lines : ["Not evaluated yet."];
+  if (lines.length) return lines;
+  if (job.eval_unavailable) return [job.eval_unavailable];
+  return ["Not evaluated yet."];
 }
 
 export function Evaluation({ job }: { job: Job }) {

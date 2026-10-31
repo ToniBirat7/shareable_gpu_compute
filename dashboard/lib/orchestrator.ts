@@ -275,6 +275,7 @@ export interface Job {
       by_benchmark: Record<string, { accuracy: number; correct: number; total: number }>;
     };
   };
+  eval_unavailable?: string | null;
   /** When it went to sleep, seconds since the epoch; 0 unless it is hibernating. */
   asleep_since?: number;
   /** Groups sitting out the open outer step (D33), the outer steps each has

@@ -304,13 +304,43 @@ async def test_eval_diverged_flag_and_large_loss(client):
     assert data["problem"]["code"] == "eval-diverged"
     assert data["eval_loss"] is None
 
-    # Worker reports large loss (e.g. 20000.0) without 422 validation failure
+    # Subsequent GET /jobs/{id} and /jobs listings remain 200 OK (not 500 from non-finite JSON)
+    r_job = await client.get(
+        f"/api/v1/jobs/{job_id}",
+        headers={"authorization": f"Bearer {OPERATOR}"},
+    )
+    assert r_job.status_code == 200
+    assert r_job.json()["problem"]["code"] == "eval-diverged"
+
+    r_jobs_list = await client.get(
+        "/api/v1/jobs",
+        headers={"authorization": f"Bearer {OPERATOR}"},
+    )
+    assert r_jobs_list.status_code == 200
+
+    # Non-finite numbers (Infinity) are rejected with 422 Unprocessable Entity
+    # (Pydantic allow_inf_nan=False prevents 500s on subsequent JSON serialization)
+    r_inf_loss = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        content=json.dumps({"node_id": "node-1", "eval_loss": float("inf")}),
+        headers={"authorization": f"Bearer {token}", "content-type": "application/json"},
+    )
+    assert r_inf_loss.status_code == 422
+
+    r_inf_ppl = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        content=json.dumps({"node_id": "node-1", "perplexity": float("inf")}),
+        headers={"authorization": f"Bearer {token}", "content-type": "application/json"},
+    )
+    assert r_inf_ppl.status_code == 422
+
+    # Worker reports large loss (e.g. 20000.0 or 1e6) without 422 validation failure
     r_large = await client.post(
         f"/api/v1/jobs/{job_id}/eval",
         json={
             "node_id": "node-1",
             "diverged": False,
-            "eval_loss": 20000.0,
+            "eval_loss": 1000000.0,
             "perplexity": 500000.0,
         },
         headers={"authorization": f"Bearer {token}"},
@@ -318,7 +348,7 @@ async def test_eval_diverged_flag_and_large_loss(client):
     assert r_large.status_code == 200
     data_large = r_large.json()
     assert data_large["problem"]["code"] == "eval-diverged"
-    assert data_large["eval_loss"] == 20000.0
+    assert data_large["eval_loss"] == 1000000.0
 
 
 async def test_eval_nonexistent_job_returns_404(client):
@@ -333,3 +363,33 @@ async def test_eval_nonexistent_job_returns_404(client):
         headers={"authorization": f"Bearer {token}"},
     )
     assert r_post.status_code == 404
+
+
+async def test_job_eval_unavailable_field(client):
+    from daemon.api.orchestrator import _jobs
+
+    await register_worker(client, "node-1")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    assert job is not None
+    assert job.eval_unavailable is None
+
+    # Check GET /api/v1/jobs/{id} returns null eval_unavailable
+    r = await client.get(
+        f"/api/v1/jobs/{job_id}",
+        headers={"authorization": f"Bearer {OPERATOR}"},
+    )
+    assert r.status_code == 200
+    assert r.json()["eval_unavailable"] is None
+
+    # Update eval_unavailable
+    job.eval_unavailable = "full-weight evaluation is not built yet"
+    _jobs._persist(job)
+
+    r2 = await client.get(
+        f"/api/v1/jobs/{job_id}",
+        headers={"authorization": f"Bearer {OPERATOR}"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["eval_unavailable"] == "full-weight evaluation is not built yet"
+

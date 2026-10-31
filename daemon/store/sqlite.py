@@ -137,6 +137,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     eval_perplexity    REAL DEFAULT NULL,
     eval_accuracy      REAL DEFAULT NULL,
     eval_benchmarks    TEXT NOT NULL DEFAULT '{}',
+    eval_unavailable   TEXT DEFAULT NULL,
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     -- Why it cannot be placed, as the catalogue says it (`daemon/problems.py`).
@@ -703,6 +704,7 @@ class Store:
         ("jobs", "eval_perplexity", "REAL DEFAULT NULL"),
         ("jobs", "eval_accuracy", "REAL DEFAULT NULL"),
         ("jobs", "eval_benchmarks", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "eval_unavailable", "TEXT DEFAULT NULL"),
     )
 
     def _migrate(self) -> list[str]:
@@ -904,8 +906,9 @@ class Store:
                                   group_missed_syncs, max_missed_syncs, excused_groups,
                                   group_rates,
                                   eval_loss, eval_perplexity, eval_accuracy, eval_benchmarks,
+                                  eval_unavailable,
                                   state, reason, problem, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     problem=excluded.problem,
@@ -931,6 +934,7 @@ class Store:
                     eval_perplexity=excluded.eval_perplexity,
                     eval_accuracy=excluded.eval_accuracy,
                     eval_benchmarks=excluded.eval_benchmarks,
+                    eval_unavailable=excluded.eval_unavailable,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -964,6 +968,7 @@ class Store:
                     job.eval_perplexity,
                     job.eval_accuracy,
                     json.dumps(job.eval_benchmarks),
+                    getattr(job, "eval_unavailable", None),
                     str(job.state),
                     job.reason, json.dumps(getattr(job, "problem", {})),
                     json.dumps(list(job.warnings)),

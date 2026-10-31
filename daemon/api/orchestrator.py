@@ -400,8 +400,8 @@ class ProgressBody(BaseModel):
 
 class JobEvalBody(BaseModel):
     node_id: str = Field(min_length=1, max_length=80)
-    eval_loss: float | None = Field(default=None, ge=0.0)
-    perplexity: float | None = Field(default=None, ge=0.0)
+    eval_loss: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    perplexity: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     diverged: bool = False
     micro_eval: MicroEvalReport | None = None
     eval_duration_s: float = Field(default=0.0, ge=0.0, le=86400.0)
@@ -1270,6 +1270,7 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "eval_perplexity": job.eval_perplexity,
         "eval_accuracy": job.eval_accuracy,
         "eval_benchmarks": job.eval_benchmarks,
+        "eval_unavailable": job.eval_unavailable,
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()

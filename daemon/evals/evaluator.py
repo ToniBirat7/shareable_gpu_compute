@@ -140,22 +140,13 @@ def score_choice(
         return -float("inf")
 
     # Encode context (prompt) with special tokens (BOS)
-    try:
-        context_ids = tokenizer.encode(prompt_clean, add_special_tokens=True)
-    except TypeError:
-        context_ids = tokenizer.encode(prompt_clean)
+    context_ids = tokenizer.encode(prompt_clean, add_special_tokens=True)
 
-    # Standard causal LM evaluation prefix whitespace:
-    # Ensure continuation starts with a space if prompt doesn't end with whitespace
-    cont_text = completion_clean
-    if not prompt_clean.endswith(" ") and not completion_clean.startswith(" "):
-        cont_text = f" {completion_clean}"
+    # Standard causal LM evaluation prefix whitespace: continuation starts with a space
+    cont_text = f" {completion_clean}"
 
     # Encode continuation without special tokens to avoid spurious BOS tokens
-    try:
-        continuation_ids = tokenizer.encode(cont_text, add_special_tokens=False)
-    except TypeError:
-        continuation_ids = tokenizer.encode(cont_text)
+    continuation_ids = tokenizer.encode(cont_text, add_special_tokens=False)
 
     continuation_len = len(continuation_ids)
     if continuation_len <= 0:
