@@ -88,7 +88,7 @@ Because benchmark questions are vendored directly in the repository and carried 
    - Source: Clark et al. (2018), Allen Institute for Artificial Intelligence.
    - Licence: **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)**.
    - Quoted terms:
-     > "You are free to: Share — copy and redistribute the material in any medium or format; Adapt — remix, transform, and build upon the material for any purpose, even commercially... Under the following terms: Attribution — You must give appropriate credit... ShareAlike — If you remix, transform, or build upon the material, you must distribute your contributions under the same license as the original."
+     > "You are free to: Share - copy and redistribute the material in any medium or format; Adapt - remix, transform, and build upon the material for any purpose, even commercially... Under the following terms: Attribution - You must give appropriate credit... ShareAlike - If you remix, transform, or build upon the material, you must distribute your contributions under the same license as the original."
    - Compliance: Full attribution is included in `daemon/evals/benchmarks/LICENSE.txt`, and distribution is compatible.
 2. **HellaSwag**:
    - Source: Zellers et al. (2019), University of Washington / Allen Institute for AI.

@@ -28,6 +28,7 @@ what it rejected and why.
 | Know what we actually measured | [`spikes/`](spikes/), newest first |
 | Work on the orchestrator | [`design/ORCHESTRATOR.md`](design/ORCHESTRATOR.md), [`reference/API.md`](reference/API.md), [`reference/GOTCHAS.md`](reference/GOTCHAS.md), [`reference/INCIDENTS.md`](reference/INCIDENTS.md) |
 | Work on training internals | [`design/PIPELINE.md`](design/PIPELINE.md), [`spikes/SPIKE5_RESULTS.md`](spikes/SPIKE5_RESULTS.md), [`spikes/SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) |
+| Work on evals and model quality verification | [`design/EVALS.md`](design/EVALS.md) |
 | Ship it to a machine | [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md), [`design/DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md), [`spikes/SPIKE3_RESULTS.md`](spikes/SPIKE3_RESULTS.md) |
 | Actually run it, or install a worker | [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md) |
 | Do the first two-machine day on the office network | [`reference/OFFICE_DAY.md`](reference/OFFICE_DAY.md) |
@@ -118,6 +119,7 @@ revision, and a fourth calibrated one.** That is the point of running them befor
 | [`PIPELINE.md`](design/PIPELINE.md) | Microbatching and 1F1B: what each buys, measured memory, transport deadlocks |
 | [`ORCHESTRATOR.md`](design/ORCHESTRATOR.md) | Worker heartbeats, phi-accrual health, job admission and planning |
 | [`PARTICIPANT_SERVICE.md`](design/PARTICIPANT_SERVICE.md) | Device identity, sessions, history, and the web application a student actually uses |
+| [`EVALS.md`](design/EVALS.md) | Small-model evaluation and quality guards (D14, D21): regression eval, finished-job eval, held-out perplexity, 150-question micro-benchmarks, and problem codes |
 
 ### `research/` - why the decisions are what they are
 
