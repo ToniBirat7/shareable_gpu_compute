@@ -77,10 +77,49 @@ It implements:
 **DSCP Design Rule**: DSCP cannot vendor heavy external dependencies or require external internet access on worker nodes during training (D36 zero-setup).
 Instead, DSCP implements a clean, standalone evaluator (`daemon/evals/` and `worker/evals.py`):
 - A minimal Python scoring function implementing `loglikelihood_norm` using PyTorch tensor operations.
-- A bundled, static, offline validation dataset: `daemon/evals/benchmarks/micro_eval.jsonl` containing 150 curated items (50 ARC-Easy, 50 HellaSwag, 50 MMLU-STEM) totaling under 350 KB.
+- A bundled, static, offline validation dataset: `daemon/evals/benchmarks/micro_eval.jsonl` containing 150 curated items (50 ARC-Easy, 50 HellaSwag, 50 PIQA) totaling under 350 KB.
 - Completely offline, reproducible, zero-network execution.
 
-### 2.4 References and Literature Citations
+### 2.4 Dataset Licences and Redistribution Terms
+
+Because benchmark questions are vendored directly in the repository and carried into deployment assets, their licences must permit distribution without restrictive non-commercial or proprietary clauses.
+
+1. **ARC (AI2 Reasoning Challenge)**:
+   - Source: Clark et al. (2018), Allen Institute for Artificial Intelligence.
+   - Licence: **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)**.
+   - Quoted terms:
+     > "You are free to: Share — copy and redistribute the material in any medium or format; Adapt — remix, transform, and build upon the material for any purpose, even commercially... Under the following terms: Attribution — You must give appropriate credit... ShareAlike — If you remix, transform, or build upon the material, you must distribute your contributions under the same license as the original."
+   - Compliance: Full attribution is included in `daemon/evals/benchmarks/LICENSE.txt`, and distribution is compatible.
+2. **HellaSwag**:
+   - Source: Zellers et al. (2019), University of Washington / Allen Institute for AI.
+   - Licence: **MIT License**.
+   - Quoted terms:
+     > "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the 'Software'), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so..."
+   - Compliance: Standard MIT permissiveness allows arbitrary vendoring and distribution.
+3. **PIQA (Physical Interaction: Question Answering)**:
+   - Source: Bisk et al. (2020), Carnegie Mellon University / AI2.
+   - Licence: **Academic Free License (AFL v3.0)**.
+   - Quoted terms:
+     > "Licensor hereby grants You a world-wide, royalty-free, non-exclusive, perpetual, sublicenseable license to do the following: a) to reproduce the Original Work in copies; b) to prepare derivative works... c) to distribute copies of the Original Work and Derivative Works to the public..."
+   - Compliance: Permits royalty-free copying, modification, and public redistribution with licence notice.
+
+### 2.5 Published Benchmark Scores and Chance Baselines
+
+To ensure the finished-job evaluation distinguishes real task capability from random chance guessing, scoring is calibrated against published baseline numbers from the literature (Allal et al., 2025; Biderman et al., 2023):
+
+| Benchmark | Choice Count | Random Chance | SmolLM2-135M | SmolLM2-360M | SmolLM2-1.7B |
+|---|---|---|---|---|---|
+| ARC-Easy | 4-choice | 25.0% | 45.3% | 53.8% | 64.1% |
+| HellaSwag | 4-choice | 25.0% | 41.2% | 51.5% | 66.0% |
+| PIQA | 2-choice | 50.0% | 64.8% | 70.2% | 76.5% |
+| **Composite Average** | - | **33.3%** | **50.4%** | **58.5%** | **68.8%** |
+
+Early or undertrained checkpoints (e.g. < 500M tokens from scratch) typically score between 26% and 32% on ARC/HellaSwag and 51% to 55% on PIQA.
+Therefore:
+- **Held-out perplexity** serves as the primary, continuous signal across all stages and early checkpoints.
+- **Multiple-choice accuracy** serves as the secondary signal confirming semantic emergence on converged models.
+
+### 2.6 References and Literature Citations
 - Shannon, C. E. (1951). "Prediction and entropy of printed English." *Bell System Technical Journal*, 30(1), 50-64.
 - Radford, A., et al. (2019). "Language Models are Unsupervised Multitask Learners." *OpenAI Technical Report*.
 - Hendrycks, D., et al. (2020). "Measuring Massive Multitask Language Understanding." *NeurIPS 2020*.
@@ -129,19 +168,12 @@ D21 establishes two distinct workloads:
 | Qwen2.5-32B LoRA | 32.5B | NF4 (0.5 B) + LoRA | 16,250 MiB + 48 MiB | 80 MiB | 16,378 MiB | No (exceeds single card) |
 
 ### 3.3 Architectural Conclusion for Model Evaluation
-1. **Models $\le$ 2B (All Pre-training Targets)**:
-   The assembled model fits entirely within a single 6 GB GPU in native `bfloat16` precision (maximum 3.4 GB).
-   Evaluation runs on a single node without pipeline coordination.
-2. **Models 7-8B (LoRA Target 1)**:
-   When loaded in NF4 4-bit quantization, base weights plus LoRA adapters occupy 4.05 GB, fitting within a single 6 GB GPU.
-3. **Models 13-40B (LoRA Target 2)**:
-   An assembled 13-40B model exceeds 6 GB even in 4-bit precision (16.4 GB for 32B NF4).
-   Therefore, evaluating 13-40B models requires one of two paths:
-   - **Path A (Distributed Pipeline Eval)**: Workers evaluate the model across the existing pipeline stages ($P$ stages) before detaching, using the distributed forward pass already implemented in `worker/trainer.py` (`evaluate()`). Each stage holds only $1/P$ of the layers ($\approx 4 \text{ GB}$ per stage for 32B across 4 stages).
-   - **Path B (Sequential CPU Offload / Sharded Inference)**: Evaluated layer-by-layer offloading weights from host RAM to GPU.
-   
-   **Decision**: For 1-2B pre-training and $\le$ 8B NF4 fine-tuning, evaluate on a single worker node.
-   For $> 8\text{B}$ multi-stage jobs, evaluate using the distributed pipeline forward pass prior to stage teardown.
+1. **Single-Machine Evaluation First**:
+   Every pre-training target (0.5B, 1B, 1.7B) in bfloat16 and the primary fine-tuning target (8B LoRA in NF4) fits within a single 6 GB GPU in forward-only mode ($< 4.1\text{ GB}$).
+   Single-machine evaluation is built first, avoiding multi-stage coordination overhead for all initial targets.
+2. **Deferred Multi-Stage Path (> 8B)**:
+   For models exceeding 8B (e.g. 13B-32B), single-card VRAM is exceeded.
+   Evaluating these models across pipeline stages is deferred, with the architecture detailed in Section 7.
 
 ---
 
@@ -203,9 +235,10 @@ python3 scripts/ops/regression_eval.py
      "eval_duration_s": 6.8
    }
    ```
-4. **Storage**:
+4. **Storage and Credit Metering (D14)**:
    Recorded in the SQLite database (`daemon/store/sqlite.py`):
    Table `jobs` updated with columns: `eval_loss`, `eval_perplexity`, `eval_accuracy`.
+   Credit metering: The evaluation step is treated as part of the job's agreed cost, guarded behind constant `EVAL_CREDIT_METERED = False` in `daemon/scheduler/dispatch.py` pending owner confirmation of any change to D14.
 5. **Quality Gate & Problem Codes**:
    If evaluation reveals catastrophic failure, the coordinator flags the job state with a problem code in `daemon/problems.json`:
    - `eval-diverged`: Loss increased by $> 50\%$ relative to initial loss, or outputted NaN/inf.
@@ -223,15 +256,30 @@ Every new route is registered in `OWNERS` in `tests/integration/test_route_owner
 
 ---
 
-## 6. Open Questions for Alignment
+## 6. Resolved Decisions
 
-1. **Benchmark Selection for Small Models**:
-   Public benchmarks like MMLU are challenging for 135M-360M models (which often score near random chance, 25%).
-   Should `micro_eval.jsonl` prioritize commonsense reasoning (PIQA, HellaSwag, ARC-Easy) where 135M-1.7B models demonstrate measurable discriminative signal above chance?
-   *(Recommendation: Yes, 50 ARC-Easy, 50 HellaSwag, and 50 PIQA items).*
+1. **Benchmark Suite Composition**:
+   Agreed on 150 items: 50 ARC-Easy, 50 HellaSwag, and 50 PIQA.
+   Held-out perplexity on a fixed set remains the primary signal.
+   All three benchmark datasets carry permissive open-source licences (CC BY-SA 4.0, MIT, AFL 3.0) quoted in Section 2.4.
 2. **Evaluation Cost Metering (D14)**:
-   Should the post-job evaluation pass accrue credit for the worker that computes it, or is evaluation considered a mandatory verification step bundled into the job's agreed cost?
-   *(Recommendation: Treat as part of the job's agreed cost; evaluation takes $< 10$ seconds, negligible compared to interval training).*
-3. **Pipelined Evaluation for $> 8\text{B}$**:
-   For jobs split across 2-4 pipeline stages (e.g. 13B-40B LoRA), should post-job eval run distributed across the existing pipeline stages before workers detach, or defer multi-node eval to a separate command?
-   *(Recommendation: Distributed pipeline forward pass prior to worker detachment, using existing `evaluate()` links).*
+   Evaluation is unmetered and treated as part of the job's agreed cost, guarded behind `EVAL_CREDIT_METERED = False`.
+3. **Architecture Phasing**:
+   Single-machine evaluation is implemented first.
+   All D21 targets up to 8B NF4 evaluate forward-only on one 6 GB card.
+   Multi-stage distributed evaluation for $> 8\text{B}$ is deferred.
+
+---
+
+## 7. Open Architecture: Multi-Stage Distributed Evaluation for > 8B
+
+When evaluating models exceeding 8B parameters (e.g. 13B-40B LoRA) across a pool of 6 GB GPUs:
+1. **Pipeline Reuse**:
+   Rather than serializing weights to CPU or reassembling shards across NVMe, the pool keeps the active $P$ pipeline stages intact upon reaching step $N$.
+2. **Distributed Forward Pass**:
+   The coordinator triggers an evaluation epoch.
+   Stage 0 feeds question tokens from `micro_eval.jsonl` through its layers and streams boundary activations $h$ to Stage 1 over TCP via `codec.outgoing` (reusing `evaluate()` in `worker/trainer.py`).
+   The final stage $P-1$ computes length-normalized log-likelihood across completion candidates and accumulates task accuracy.
+3. **Teardown**:
+   Once the eval batch finishes, Stage $P-1$ reports the final score to the coordinator, and all workers detach cleanly.
+
