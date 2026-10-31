@@ -2297,7 +2297,13 @@ fn agent() -> Result<(), String> {
                         "\n  {job} stopped: this machine yielded ({})\n                           waiting until the guards clear ({e})",
                         guards.verdict().map(|v| v.reason).unwrap_or_default(),
                     ),
-                    Err(e) => error!("\n  {job} failed: {e}\n  waiting for the next"),
+                    Err(e) => {
+                        error!("\n  {job} failed: {e}\n  waiting for the next");
+                        if e.contains("No space left on device") || e.contains("os error 28") {
+                            let free = disk_free_gb(&home()).map(|(f, _)| (f * 1e9) as u64).unwrap_or(0);
+                            status::raise(problems::say("disk-low", &[("free", &storage::human(free))]));
+                        }
+                    }
                 }
                 // A job can outlast the orchestrator's memory of us, and the
                 // heartbeat thread only reports - it does not re-register.
