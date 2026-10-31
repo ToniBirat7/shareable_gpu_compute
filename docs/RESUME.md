@@ -46,7 +46,10 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Codex's C3 merged (`6299caa`): `coordinator upgrade` restarts the unit that runs its own coordinator; review moved the binary's path lookup before the upgrade replaces it.
   Antigravity's AG-1 (`ag/chaos`): a fault harness, `scripts/ops/netns_chaos.py`, and fixes found with it. Taken after review: a dataset damaged at rest is refetched (`6141261`), a sync upload the coordinator never got is sent again (`d0857ec`), the maker reclaims from a stand-in a person installed (`e913262`, as D37 says), and a reclaimed coordinator catches up to its machines' outer step (`182ed7c`). Scenarios 4, 5, 6 pass on the merged build.
   Sent back: excusing a yielded group at once (`3b19595`, which would undo `YIELD_GRACE_S` without evidence of a hang), `disk-low` on any trainer failure (`0ae0aba`), and the shutdown checks' tests, which set a process-wide flag (`d0493c9`).
-  The owner's word 2026-10-31: a finished-job evaluation is unmetered, part of the job's agreed cost (D14); it goes into `DECISIONS.md` with the evaluation when that merges (AG-2, `ag/evals`).
+  The owner's word 2026-10-31: a finished-job evaluation is unmetered, part of the job's agreed cost (D14, written `849411c`).
+  Later the same day: AG-1's rework merged (`c3348ae`; scenario 3 now waits for real training steps before the pause, chaos 1-3 pass), the CPU regression eval in `verify.sh` (AG-2 Item 1), and the micro-benchmark built from real ARC-Easy and HellaSwag rows (Codex C4, `16140d8`; PIQA left out, its licence is unknown).
+  The finished-job evaluation, coordinator side (`ag/evals`, `849411c`, [`design/EVALS.md`](design/EVALS.md)): `POST`/`GET /jobs/{id}/eval`, `eval-diverged` and `eval-degraded`; the run page shows it (Codex C5, `63467a9`). The torch image now pins the worker's transformers 5.8.1 (`395bdbc`), after a gemma2 test failed on an unpinned 5.22.1.
+  Next in that lane: the runner (`ag/evals-runner`), which names a machine to evaluate a finished job with no hand step; its done-when cases run on the GPU before the pilot.
 
 ### Phase 2: after the verdict
 
