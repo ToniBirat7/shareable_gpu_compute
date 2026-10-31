@@ -20,6 +20,7 @@ weights is a test nobody runs.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -298,3 +299,14 @@ def test_a_transformers_that_reports_nothing_says_so_rather_than_claiming_a_chec
         config = type("Cfg", (), {})()
 
     assert "unknown" in pin_attention(NoReport())
+
+
+def test_the_harness_runs_the_transformers_the_worker_installs() -> None:
+    # Every case above is only true for the release a worker actually runs: an
+    # unpinned image once failed gemma2 on a release no worker had.
+    pinned = re.search(
+        r'const TRANSFORMERS_VERSION: &str = "([^"]+)"',
+        (REPO / "worker" / "src" / "main.rs").read_text(),
+    )
+    assert pinned, "TRANSFORMERS_VERSION not found in worker/src/main.rs"
+    assert transformers.__version__ == pinned.group(1)

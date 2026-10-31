@@ -55,10 +55,12 @@ FROM test AS test-torch
 # transformers too, for the architecture harness. It builds each model_type tiny
 # from `AutoConfig.for_model` and never downloads a checkpoint - the question is
 # about the architecture, not about any particular weights - so this costs the
-# library and nothing else.
+# library and nothing else. Pinned to the worker's TRANSFORMERS_VERSION
+# (worker/src/main.rs): unpinned, a rebuild tested a release no worker runs
+# (tests/unit/test_architectures.py checks the two agree).
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --index-url https://download.pytorch.org/whl/cpu torch numpy && \
-    uv pip install transformers
+    uv pip install transformers==5.8.1
 ENV DSCP_TORCH_TESTS=1
 CMD ["uv", "run", "pytest", "tests/", "-v", "--tb=short"]
 
