@@ -9,8 +9,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from daemon.evals.evaluator import (
+    chance_threshold,
     compute_perplexity,
     evaluate_benchmark,
+    evaluate_problem,
     evaluate_question,
     load_micro_eval_questions,
     score_choice,
@@ -19,21 +21,56 @@ from daemon.evals.evaluator import (
 
 def test_load_micro_eval_questions() -> None:
     questions = load_micro_eval_questions()
-    assert len(questions) == 150
+    assert len(questions) == 100
 
     arc = [q for q in questions if q["benchmark"] == "arc_easy"]
     hella = [q for q in questions if q["benchmark"] == "hellaswag"]
-    piqa = [q for q in questions if q["benchmark"] == "piqa"]
 
     assert len(arc) == 50
     assert len(hella) == 50
-    assert len(piqa) == 50
 
     for q in questions:
         assert "id" in q
         assert "question" in q and len(q["question"]) > 0
         assert "choices" in q and len(q["choices"]) >= 2
         assert "answer" in q and 0 <= q["answer"] < len(q["choices"])
+        assert "source" in q
+        src = q["source"]
+        assert isinstance(src, dict)
+        assert src.get("dataset")
+        assert src.get("split")
+        assert src.get("row") is not None
+
+
+def test_chance_threshold_and_evaluate_problem() -> None:
+    # 4-choice, 50 items: p=0.25, SE=sqrt(0.1875/50) ~= 0.06124, p - 2*SE ~= 0.1275
+    thresh_50 = chance_threshold(k_choices=4, n_items=50, se_mult=2.0)
+    assert 0.127 < thresh_50 < 0.128
+
+    # 4-choice, 100 items: p=0.25, SE=sqrt(0.1875/100) ~= 0.0433, p - 2*SE ~= 0.1634
+    thresh_100 = chance_threshold(k_choices=4, n_items=100, se_mult=2.0)
+    assert 0.163 < thresh_100 < 0.164
+
+    # Normal evaluation metrics -> no problem
+    assert evaluate_problem(eval_loss=2.0, perplexity=7.39, benchmarks={"micro_eval": {"accuracy": 0.45, "total": 100}}) == {}
+
+    # Diverged loss (> 50.0) -> eval-diverged
+    prob_loss = evaluate_problem(eval_loss=60.0)
+    assert prob_loss["code"] == "eval-diverged"
+    assert prob_loss["kind"] == "one-action"
+
+    # Diverged loss (inf) -> eval-diverged
+    prob_inf = evaluate_problem(eval_loss=float("inf"))
+    assert prob_inf["code"] == "eval-diverged"
+
+    # Degraded accuracy below threshold (e.g. 0.10 < 0.1275) -> eval-degraded
+    prob_deg = evaluate_problem(
+        eval_loss=2.5,
+        perplexity=12.0,
+        benchmarks={"micro_eval": {"accuracy": 0.10, "total": 100, "by_benchmark": {"arc_easy": {"accuracy": 0.10, "total": 50}}}},
+    )
+    assert prob_deg["code"] == "eval-degraded"
+    assert prob_deg["kind"] == "one-action"
 
 
 def test_score_choice_length_normalization() -> None:

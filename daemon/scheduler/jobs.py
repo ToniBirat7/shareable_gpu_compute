@@ -78,6 +78,15 @@ if TYPE_CHECKING:  # a store is optional, and importing it here would not be
 
 log = get_logger(__name__)
 
+
+class JobNotDoneError(Exception):
+    """Raised when an operation requires the job to be in DONE state."""
+
+
+class NotJobMemberError(Exception):
+    """Raised when a node attempting an operation was not a member of the job."""
+
+
 # The adapter-row kind of a stage's upload for an outer step it missed (D33).
 _LATE = "late_sync"
 
@@ -428,6 +437,14 @@ class Job:
             JobState.ADMITTED, JobState.PLANNED,
             JobState.RUNNING, JobState.DONE,
         )
+
+    def is_member(self, node_id: str) -> bool:
+        """Whether a node was assigned a stage in this job."""
+        if node_id in self.progress.stages:
+            return True
+        if self.plan is not None:
+            return any(s.node_id == node_id for g in self.plan.groups for s in g.stages)
+        return False
 
 
 # PaLM restarted about 100 steps before a spike and skipped 200-500 batches. The
@@ -1225,6 +1242,50 @@ class JobQueue:
         job.plan = None
         self._persist(job, progress=True)
         log.warning("job rejected", job_id=job.job_id, reason=reason)
+        return job
+
+    @guarded
+    def record_eval(
+        self,
+        job_id: str,
+        node_id: str,
+        *,
+        eval_loss: float | None = None,
+        perplexity: float | None = None,
+        benchmarks: dict[str, Any] | None = None,
+    ) -> Job:
+        """Record post-training evaluation metrics from a participant worker."""
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise KeyError(f"no job {job_id}")
+        if not job.is_member(node_id):
+            raise NotJobMemberError(f"{node_id} was not a member of job {job_id}")
+        if job.state is not JobState.DONE:
+            raise JobNotDoneError(f"job {job_id} is in state {job.state}, must be done to record eval")
+
+        benchmarks = benchmarks or {}
+        accuracy: float | None = None
+        if "micro_eval" in benchmarks and isinstance(benchmarks["micro_eval"], dict):
+            accuracy = benchmarks["micro_eval"].get("accuracy")
+        elif "accuracy" in benchmarks and isinstance(benchmarks["accuracy"], (int, float)):
+            accuracy = float(benchmarks["accuracy"])
+
+        job.eval_loss = eval_loss
+        job.eval_perplexity = perplexity
+        job.eval_accuracy = accuracy
+        job.eval_benchmarks = benchmarks
+
+        from daemon.evals.evaluator import evaluate_problem
+
+        prob = evaluate_problem(
+            eval_loss=eval_loss,
+            perplexity=perplexity,
+            benchmarks=benchmarks,
+        )
+        if prob:
+            job.problem = prob
+
+        self._persist(job)
         return job
 
     # ───────────────────────── lookup ─────────────────────────

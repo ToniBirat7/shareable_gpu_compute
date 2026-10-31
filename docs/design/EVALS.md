@@ -77,44 +77,41 @@ It implements:
 **DSCP Design Rule**: DSCP cannot vendor heavy external dependencies or require external internet access on worker nodes during training (D36 zero-setup).
 Instead, DSCP implements a clean, standalone evaluator (`daemon/evals/` and `worker/evals.py`):
 - A minimal Python scoring function implementing `loglikelihood_norm` using PyTorch tensor operations.
-- A bundled, static, offline validation dataset: `daemon/evals/benchmarks/micro_eval.jsonl` containing 150 curated items (50 ARC-Easy, 50 HellaSwag, 50 PIQA) totaling under 350 KB.
+- A bundled, static, offline validation dataset: `daemon/evals/benchmarks/micro_eval.json` containing 100 curated items (50 ARC-Easy, 50 HellaSwag) totaling under 250 KB.
 - Completely offline, reproducible, zero-network execution.
 
 ### 2.4 Dataset Licences and Redistribution Terms
 
 Because benchmark questions are vendored directly in the repository and carried into deployment assets, their licences must permit distribution without restrictive non-commercial or proprietary clauses.
 
-1. **ARC (AI2 Reasoning Challenge)**:
+1. **ARC-Easy (AI2 Reasoning Challenge)**:
    - Source: Clark et al. (2018), Allen Institute for Artificial Intelligence.
    - Licence: **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)**.
+   - Hugging Face dataset card: https://huggingface.co/datasets/allenai/ai2_arc
    - Quoted terms:
      > "You are free to: Share - copy and redistribute the material in any medium or format; Adapt - remix, transform, and build upon the material for any purpose, even commercially... Under the following terms: Attribution - You must give appropriate credit... ShareAlike - If you remix, transform, or build upon the material, you must distribute your contributions under the same license as the original."
    - Compliance: Full attribution is included in `daemon/evals/benchmarks/LICENSE.txt`, and distribution is compatible.
 2. **HellaSwag**:
    - Source: Zellers et al. (2019), University of Washington / Allen Institute for AI.
    - Licence: **MIT License**.
+   - Source repository: https://github.com/rowanz/hellaswag
+   - Hugging Face dataset card: https://huggingface.co/datasets/Rowan/hellaswag
    - Quoted terms:
      > "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the 'Software'), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so..."
    - Compliance: Standard MIT permissiveness allows arbitrary vendoring and distribution.
-3. **PIQA (Physical Interaction: Question Answering)**:
-   - Source: Bisk et al. (2020), Carnegie Mellon University / AI2.
-   - Licence: **Academic Free License (AFL v3.0)**.
-   - Quoted terms:
-     > "Licensor hereby grants You a world-wide, royalty-free, non-exclusive, perpetual, sublicenseable license to do the following: a) to reproduce the Original Work in copies; b) to prepare derivative works... c) to distribute copies of the Original Work and Derivative Works to the public..."
-   - Compliance: Permits royalty-free copying, modification, and public redistribution with licence notice.
 
 ### 2.5 Published Benchmark Scores and Chance Baselines
 
-To ensure the finished-job evaluation distinguishes real task capability from random chance guessing, scoring is calibrated against published baseline numbers from the literature (Allal et al., 2025; Biderman et al., 2023):
+To ensure finished-job evaluation distinguishes real task capability from random chance guessing, scoring is calibrated against published baseline numbers from the literature (Allal et al., 2025; Biderman et al., 2023):
 
-| Benchmark | Choice Count | Random Chance | SmolLM2-135M | SmolLM2-360M | SmolLM2-1.7B |
+| Benchmark | Choice Count | Random Chance | [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | [SmolLM2-360M](https://huggingface.co/HuggingFaceTB/SmolLM2-360M) | [SmolLM2-1.7B](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B) |
 |---|---|---|---|---|---|
 | ARC-Easy | 4-choice | 25.0% | 45.3% | 53.8% | 64.1% |
 | HellaSwag | 4-choice | 25.0% | 41.2% | 51.5% | 66.0% |
-| PIQA | 2-choice | 50.0% | 64.8% | 70.2% | 76.5% |
-| **Composite Average** | - | **33.3%** | **50.4%** | **58.5%** | **68.8%** |
+| **Composite Average** | - | **25.0%** | **43.3%** | **52.7%** | **65.1%** |
 
-Early or undertrained checkpoints (e.g. < 500M tokens from scratch) typically score between 26% and 32% on ARC/HellaSwag and 51% to 55% on PIQA.
+Scores on our curated 100-item validation subset (50 ARC-Easy, 50 HellaSwag) provide internal regression and sanity signals and are not numerically comparable to published scores evaluated over full benchmark suites.
+Early or undertrained checkpoints (e.g. < 500M tokens from scratch) typically score between 26% and 32% on ARC/HellaSwag.
 Therefore:
 - **Held-out perplexity** serves as the primary, continuous signal across all stages and early checkpoints.
 - **Multiple-choice accuracy** serves as the secondary signal confirming semantic emergence on converged models.
@@ -125,7 +122,6 @@ Therefore:
 - Hendrycks, D., et al. (2020). "Measuring Massive Multitask Language Understanding." *NeurIPS 2020*.
 - Clark, P., et al. (2018). "Think you have Solved Question Answering? Try ARC, the AI2 Reasoning Challenge." *arXiv:1803.05457*.
 - Zellers, R., et al. (2019). "HellaSwag: Can a Machine Really Finish Your Sentence?" *ACL 2019*.
-- Bisk, Y., et al. (2020). "PIQA: Reasoning about Physical Commonsense in Natural Language." *AAAI 2020*.
 - Gao, L., et al. (2021). "A framework for few-shot language model evaluation." *EleutherAI / Zenodo*.
 - Holtzman, A., et al. (2021). "Surface Form Competition: Why the Highest Probability Answer Isn't Always Right." *EMNLP 2021*.
 - Biderman, S., et al. (2023). "Pythia: A Suite for Analyzing Large Language Models Across Training and Scaling." *ICML 2023*.
@@ -210,26 +206,33 @@ python3 scripts/ops/regression_eval.py
 ## 5. Component 2: Finished-Job Eval
 
 ### 5.1 Lifecycle and Execution Flow
-1. **Trigger**: When all stages complete the planned steps (`done`), before final settlement and cleanup.
-2. **Evaluator Execution**:
-   - The coordinator assigns the post-job evaluation task.
-   - For single-stage models ($\le 2\text{B}$ or 8B NF4), the lead worker runs the eval pass using `worker/evals.py`.
+1. **Trigger**: When all stages complete the planned steps (`JobState.DONE`), before final settlement and cleanup.
+2. **Evaluator Execution Proposal**:
+   - The coordinator assigns the post-job evaluation task to the node hosting Group 0, Stage 0 (which holds the final assembled weights or adapter).
+   - The worker launches `trainer.py --eval` in forward-only mode (inference batch size 1, sequence length 512).
+   - Forward-only evaluation uses ~0.6 GB VRAM on SmolLM2-135M, fitting easily on a 6 GB card alongside display servers.
    - The pass evaluates:
      1. **Held-out Perplexity**: Evaluates over the dataset's held-out window span (D25).
-     2. **Task Accuracy**: Evaluates over `daemon/evals/benchmarks/micro_eval.jsonl` (150 multiple-choice questions).
+     2. **Task Accuracy**: Evaluates over `daemon/evals/benchmarks/micro_eval.json` (100 curated multiple-choice items: 50 ARC-Easy, 50 HellaSwag).
+   - This runner mechanism is proposed here and awaits Claude's sign-off before writing the worker and trainer execution code.
 3. **Payload Reporting**:
    The worker posts evaluation results to the coordinator endpoint:
    `POST /api/v1/jobs/{job_id}/eval`
    Payload:
    ```json
    {
+     "node_id": "node-a",
      "eval_loss": 2.4512,
      "perplexity": 11.602,
      "benchmarks": {
        "micro_eval": {
-         "accuracy": 0.426,
-         "correct": 64,
-         "total": 150
+         "accuracy": 0.43,
+         "correct": 43,
+         "total": 100,
+         "by_benchmark": {
+           "arc_easy": {"accuracy": 0.46, "correct": 23, "total": 50},
+           "hellaswag": {"accuracy": 0.40, "correct": 20, "total": 50}
+         }
        }
      },
      "eval_duration_s": 6.8
@@ -237,12 +240,14 @@ python3 scripts/ops/regression_eval.py
    ```
 4. **Storage and Credit Metering (D14)**:
    Recorded in the SQLite database (`daemon/store/sqlite.py`):
-   Table `jobs` updated with columns: `eval_loss`, `eval_perplexity`, `eval_accuracy`.
-   Credit metering: The evaluation step is treated as part of the job's agreed cost, guarded behind constant `EVAL_CREDIT_METERED = False` in `daemon/scheduler/dispatch.py` pending owner confirmation of any change to D14.
-5. **Quality Gate & Problem Codes**:
-   If evaluation reveals catastrophic failure, the coordinator flags the job state with a problem code in `daemon/problems.json`:
-   - `eval-diverged`: Loss increased by $> 50\%$ relative to initial loss, or outputted NaN/inf.
-   - `eval-degraded`: Final task accuracy dropped significantly below random choice chance ($< 0.20$ on 4-choice MCQ).
+   Table `jobs` carries columns: `eval_loss`, `eval_perplexity`, `eval_accuracy`, `eval_benchmarks`.
+   Post-training evaluation is unmetered: it is part of the job's agreed cost and earns no credit.
+5. **Quality Gate and Problem Codes**:
+   If evaluation reveals catastrophic failure or degradation, the coordinator records a problem code in `daemon/problems.json` (`kind: "one-action"`):
+   - `eval-diverged`: Loss exceeds 50.0, perplexity exceeds 10000.0, or outputs NaN/inf.
+     Remedy: "Submit it with a smaller learning rate, or check dataset token formatting."
+   - `eval-degraded`: Accuracy falls below chance expectation minus two standard errors ($p - 2\text{SE}$) on benchmark tasks.
+     Remedy: "Submit it with more training steps, or check the model architecture."
 
 ### 5.2 API Routes and Ownership
 Following ZERO_SETUP 4.15 and `tests/integration/test_route_owners.py`:
@@ -259,15 +264,15 @@ Every new route is registered in `OWNERS` in `tests/integration/test_route_owner
 ## 6. Resolved Decisions
 
 1. **Benchmark Suite Composition**:
-   Agreed on 150 items: 50 ARC-Easy, 50 HellaSwag, and 50 PIQA.
+   Agreed on 100 items: 50 ARC-Easy and 50 HellaSwag.
    Held-out perplexity on a fixed set remains the primary signal.
-   All three benchmark datasets carry permissive open-source licences (CC BY-SA 4.0, MIT, AFL 3.0) quoted in Section 2.4.
+   Both benchmark datasets carry permissive open-source licences (CC BY-SA 4.0, MIT) quoted in Section 2.4.
 2. **Evaluation Cost Metering (D14)**:
-   Evaluation is unmetered and treated as part of the job's agreed cost, guarded behind `EVAL_CREDIT_METERED = False`.
+   Post-training evaluation is unmetered: it is part of the job's agreed cost and earns no credit.
 3. **Architecture Phasing**:
    Single-machine evaluation is implemented first.
    All D21 targets up to 8B NF4 evaluate forward-only on one 6 GB card.
-   Multi-stage distributed evaluation for $> 8\text{B}$ is deferred.
+   Multi-stage distributed evaluation for > 8B is deferred.
 
 ---
 

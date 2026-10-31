@@ -2,7 +2,7 @@
 
 Evaluates trained models or adapters on:
 1. Held-out perplexity (log-loss over unseen token windows).
-2. Curated multiple-choice micro-benchmarks (ARC-Easy, HellaSwag, PIQA) via
+2. Curated multiple-choice micro-benchmarks (ARC-Easy, HellaSwag) via
    length-normalized log-likelihood scoring.
 """
 
@@ -13,18 +13,83 @@ import math
 from pathlib import Path
 from typing import Any
 
+from daemon import problems
+
 BENCHMARK_PATH = Path(__file__).parent / "benchmarks" / "micro_eval.json"
+
+# Loss and perplexity divergence thresholds
+DIVERGENCE_LOSS_THRESHOLD = 50.0
+DIVERGENCE_PERPLEXITY_THRESHOLD = 10000.0
+
+
+def chance_threshold(k_choices: int = 4, n_items: int = 50, se_mult: float = 2.0) -> float:
+    """Statistical lower bound: chance expectation minus `se_mult` standard errors.
+
+    Under random guessing on a k-choice task, accuracy follows Binomial(n, 1/k)/n.
+    Performance falling below p - 2*SE indicates severe model degradation
+    (e.g., collapsed representations, broken token mapping, or inverted logits),
+    distinguishing true degradation from expected binomial sampling variance.
+    """
+    if n_items <= 0 or k_choices <= 0:
+        return 0.0
+    p = 1.0 / k_choices
+    se = math.sqrt(p * (1.0 - p) / n_items)
+    return max(0.0, p - se_mult * se)
+
+
+def evaluate_problem(
+    eval_loss: float | None = None,
+    perplexity: float | None = None,
+    benchmarks: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Determine if evaluation metrics indicate divergence or degradation."""
+    diverged = False
+    if eval_loss is not None and (
+        math.isnan(eval_loss) or math.isinf(eval_loss) or eval_loss > DIVERGENCE_LOSS_THRESHOLD
+    ):
+        diverged = True
+    if perplexity is not None and (
+        math.isnan(perplexity) or math.isinf(perplexity) or perplexity > DIVERGENCE_PERPLEXITY_THRESHOLD
+    ):
+        diverged = True
+
+    if diverged:
+        return problems.say("eval-diverged")
+
+    if benchmarks:
+        # Check sub-benchmarks if nested under micro_eval or directly present
+        target_dict = benchmarks.get("micro_eval", benchmarks)
+        if isinstance(target_dict, dict):
+            # Check by_benchmark breakdowns (e.g. arc_easy, hellaswag)
+            by_bm = target_dict.get("by_benchmark")
+            if isinstance(by_bm, dict):
+                for _, counts in by_bm.items():
+                    if not isinstance(counts, dict):
+                        continue
+                    acc = counts.get("accuracy")
+                    total = counts.get("total") or 50
+                    if acc is not None and acc < chance_threshold(k_choices=4, n_items=total, se_mult=2.0):
+                        return problems.say("eval-degraded")
+
+            # Check aggregate accuracy
+            agg_acc = target_dict.get("accuracy")
+            agg_total = target_dict.get("total") or 100
+            if agg_acc is not None and agg_acc < chance_threshold(k_choices=4, n_items=agg_total, se_mult=2.0):
+                return problems.say("eval-degraded")
+
+    return {}
 
 
 def load_micro_eval_questions(path: Path | str | None = None) -> list[dict[str, Any]]:
     """Loads curated micro-eval questions from JSON.
 
     Each question is a dictionary with:
-        id: unique item identifier (e.g. "arc_001")
-        benchmark: benchmark name ("arc_easy", "hellaswag", "piqa")
+        id: unique item identifier (e.g. "arc_easy/ACTAAP_2013_5_16")
+        benchmark: benchmark name ("arc_easy", "hellaswag")
         question: question or context text prompt
         choices: candidate answer completion strings
         answer: 0-based integer index of ground-truth answer
+        source: metadata indicating dataset provenance
     """
     target = Path(path) if path is not None else BENCHMARK_PATH
     if not target.is_file():

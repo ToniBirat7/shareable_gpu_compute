@@ -100,13 +100,13 @@
     "remedy": "Lend a machine to the pool to earn credit, or ask the pool's owner for some."
   },
   "eval-diverged": {
-    "kind": "cannot-run",
+    "kind": "one-action",
     "sentence": "The finished model's loss diverged during post-training evaluation or produced NaN/inf.",
-    "remedy": "Check dataset quality or lower learning rate."
+    "remedy": "Submit it with a smaller learning rate, or check dataset token formatting."
   },
   "eval-degraded": {
-    "kind": "cannot-run",
+    "kind": "one-action",
     "sentence": "The finished model's evaluation accuracy fell significantly below chance expectation on benchmark tasks.",
-    "remedy": "Check model architecture or train for additional steps."
+    "remedy": "Submit it with more training steps, or check the model architecture."
   }
 }

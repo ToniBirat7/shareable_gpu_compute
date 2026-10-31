@@ -1,1702 +1,1702 @@
 [
   {
-    "id": "arc_001",
+    "id": "arc_easy/ACTAAP_2013_5_16",
     "benchmark": "arc_easy",
-    "question": "Which of the following is a physical change?",
+    "question": "Which is a true statement about cells?",
     "choices": [
-      "Rusting iron",
-      "Burning wood",
-      "Melting ice",
-      "Baking bread"
+      "Plant cells contain chloroplasts.",
+      "Animal cells are missing a nucleus.",
+      "Only plant cells have a cell membrane.",
+      "Animal cells include a rigid wall structure."
     ],
-    "answer": 2
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "ACTAAP_2013_5_16"
+    }
   },
   {
-    "id": "arc_002",
+    "id": "arc_easy/LEAP_2011_8_10435",
     "benchmark": "arc_easy",
-    "question": "What gas do green plants absorb from the atmosphere for photosynthesis?",
+    "question": "Which technique has helped scientists more accurately determine the age of fossils and draw conclusions about changes in organisms over time?",
     "choices": [
-      "Oxygen",
-      "Carbon dioxide",
-      "Nitrogen",
-      "Helium"
+      "time-lapse photography",
+      "radioactive dating",
+      "electron microscopy",
+      "color staining"
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "LEAP_2011_8_10435"
+    }
   },
   {
-    "id": "arc_003",
+    "id": "arc_easy/MCAS_2002_8_2",
     "benchmark": "arc_easy",
-    "question": "Which celestial body orbits Earth?",
+    "question": "In a food chain, living organisms that eat plants and are a food source for other animals are called",
     "choices": [
-      "Mars",
-      "Sun",
-      "Moon",
-      "Venus"
+      "decomposers.",
+      "carnivores.",
+      "producers.",
+      "herbivores."
     ],
-    "answer": 2
+    "answer": 3,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MCAS_2002_8_2"
+    }
   },
   {
-    "id": "arc_004",
+    "id": "arc_easy/MCAS_2003_5_35",
     "benchmark": "arc_easy",
-    "question": "What instrument is used to measure temperature?",
+    "question": "Which of the following traits of a dog is inherited from its parents?",
     "choices": [
-      "Barometer",
-      "Thermometer",
-      "Anemometer",
-      "Hygrometer"
+      "the presence of fleas in its fur",
+      "the color of its fur",
+      "the ability to sit up and beg",
+      "the habit of barking to go outside"
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MCAS_2003_5_35"
+    }
   },
   {
-    "id": "arc_005",
+    "id": "arc_easy/MCAS_2004_5_26",
     "benchmark": "arc_easy",
-    "question": "Which material is the best electrical conductor?",
+    "question": "In order to build a wooden table, which of the following is the best thing to do first?",
     "choices": [
-      "Rubber",
-      "Glass",
-      "Copper",
-      "Wood"
+      "Stain the wood.",
+      "Measure the boards.",
+      "Saw the wood for the table.",
+      "Make a drawing of the table."
     ],
-    "answer": 2
+    "answer": 3,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MCAS_2004_5_26"
+    }
   },
   {
-    "id": "arc_006",
+    "id": "arc_easy/MCAS_2011_5_17662",
     "benchmark": "arc_easy",
-    "question": "What is the primary source of energy for Earth's weather systems?",
+    "question": "In a city near the ocean, fog often forms on summer mornings. Which of the following statements best explains how this fog forms?",
     "choices": [
-      "Geothermal heat",
-      "The Sun",
-      "Ocean currents",
-      "Moon's gravity"
+      "Ocean water evaporates and then condenses in the air.",
+      "Crashing waves spray tiny drops of ocean water into the air.",
+      "Water runoff moves toward the ocean and collects near the shore.",
+      "Rain clouds move in from the ocean and evaporate as they reach the shore."
     ],
-    "answer": 1
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MCAS_2011_5_17662"
+    }
   },
   {
-    "id": "arc_007",
+    "id": "arc_easy/MCAS_2011_8_17687",
     "benchmark": "arc_easy",
-    "question": "Which process turns liquid water into water vapor?",
+    "question": "A movie studio will use two methods of communication, television and the Internet, to advertise a new movie. Which of the following must both methods of communication use in order to show the advertisements to viewers around the world?",
     "choices": [
-      "Condensation",
-      "Precipitation",
-      "Evaporation",
-      "Freezing"
+      "systems to locate viewers",
+      "networks to transmit signals",
+      "printing to create the images",
+      "software to search for images"
     ],
-    "answer": 2
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MCAS_2011_8_17687"
+    }
   },
   {
-    "id": "arc_008",
+    "id": "arc_easy/MCAS_2012_8_23647",
     "benchmark": "arc_easy",
-    "question": "What type of animal is a frog?",
+    "question": "Which of the following statements best describes how the four planets closest to the Sun are different from the next four planets in our solar system?",
     "choices": [
-      "Reptile",
-      "Amphibian",
-      "Mammal",
-      "Fish"
+      "The four closest planets are more dense.",
+      "The four closest planets have more moons.",
+      "The four closest planets have greater diameters.",
+      "The four closest planets take longer to complete one orbit."
     ],
-    "answer": 1
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MCAS_2012_8_23647"
+    }
   },
   {
-    "id": "arc_009",
+    "id": "arc_easy/MCAS_2013_8_29420",
     "benchmark": "arc_easy",
-    "question": "What force pulls objects toward the center of the Earth?",
+    "question": "A cold can of juice is removed from the refrigerator and is placed outdoors on a warm day. After several minutes, moisture appears on the outside of the cold can. Which of the following statements best explains why the moisture appears?",
     "choices": [
-      "Magnetism",
-      "Friction",
-      "Gravity",
-      "Inertia"
+      "The warm air absorbs cold from the can and changes to a liquid.",
+      "Water vapor in the air condenses into a liquid on the cold can.",
+      "The warm air causes heat to flow out of the can and condense in the air.",
+      "Water vapor in the air absorbs heat from the can and changes to a liquid."
     ],
-    "answer": 2
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MCAS_2013_8_29420"
+    }
   },
   {
-    "id": "arc_010",
+    "id": "arc_easy/MDSA_2008_5_39",
     "benchmark": "arc_easy",
-    "question": "Which rock type is formed from cooled magma or lava?",
+    "question": "The building of houses in Maryland uses many different materials. Which building material is made of a renewable natural resource?",
     "choices": [
-      "Sedimentary",
-      "Metamorphic",
-      "Igneous",
-      "Fossiliferous"
+      "copper wire",
+      "steel beams",
+      "wood boards",
+      "plastic siding"
     ],
-    "answer": 2
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MDSA_2008_5_39"
+    }
   },
   {
-    "id": "arc_011",
+    "id": "arc_easy/MDSA_2010_8_17",
     "benchmark": "arc_easy",
-    "question": "What is the smallest unit of life in all living organisms?",
+    "question": "An object is moving in a straight line at a constant speed. What will happen to the object if no outside force acts on the object?",
     "choices": [
-      "Atom",
-      "Cell",
-      "Molecule",
-      "Organ"
+      "The speed and direction of the object will change.",
+      "The speed and direction of the object will not change.",
+      "The direction of the object will change; the speed will remain constant.",
+      "The speed of the object will change; the direction will remain constant."
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MDSA_2010_8_17"
+    }
   },
   {
-    "id": "arc_012",
+    "id": "arc_easy/MDSA_2011_4_36",
     "benchmark": "arc_easy",
-    "question": "Which planet is closest to the Sun?",
+    "question": "A teacher carefully places some objects into very hot water. After one minute, which item is most likely too hot to touch?",
     "choices": [
-      "Venus",
-      "Mercury",
-      "Earth",
-      "Mars"
+      "a cloth napkin",
+      "a metal spoon",
+      "a plastic pencil",
+      "a wooden stick"
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MDSA_2011_4_36"
+    }
   },
   {
-    "id": "arc_013",
+    "id": "arc_easy/MEAP_2005_5_27",
     "benchmark": "arc_easy",
-    "question": "What part of a plant primarily absorbs water and nutrients from the soil?",
+    "question": "A family goes on vacation for a week. When they return home they discover that some vegetables in their refrigerator have gone bad. What is the most environmentally responsible thing for them to do with the rotten food?",
     "choices": [
-      "Stem",
-      "Leaf",
-      "Flower",
-      "Root"
+      "toss it into a fire pit and burn it",
+      "throw it in the trash to be taken to a landfill",
+      "put it in a compost pile to use for plant food",
+      "take it back to the grocery store and try to get their money back"
     ],
-    "answer": 3
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "MEAP_2005_5_27"
+    }
   },
   {
-    "id": "arc_014",
+    "id": "arc_easy/Mercury_183733",
     "benchmark": "arc_easy",
-    "question": "What is the boiling point of pure water at sea level?",
+    "question": "To which of the following phenomena do humans contribute the least?",
     "choices": [
-      "0 C",
-      "50 C",
-      "100 C",
-      "212 C"
+      "plate tectonics",
+      "soil erosion",
+      "air pollution",
+      "deforestation"
     ],
-    "answer": 2
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_183733"
+    }
   },
   {
-    "id": "arc_015",
+    "id": "arc_easy/Mercury_403682",
     "benchmark": "arc_easy",
-    "question": "Which of the following is a renewable energy source?",
+    "question": "Calcium carbonate (CaCO_{3}) is considered a compound because it is made up of two or more",
     "choices": [
-      "Coal",
-      "Petroleum",
-      "Solar energy",
-      "Natural gas"
+      "molecules.",
+      "elements.",
+      "gases.",
+      "solids."
     ],
-    "answer": 2
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_403682"
+    }
   },
   {
-    "id": "arc_016",
+    "id": "arc_easy/Mercury_7006265",
     "benchmark": "arc_easy",
-    "question": "Which organ pumps blood throughout the human body?",
+    "question": "In which type of blood vessel is blood pressure normally monitored?",
     "choices": [
-      "Brain",
-      "Lungs",
-      "Heart",
-      "Liver"
+      "capillaries",
+      "arteries",
+      "veins",
+      "cilia"
     ],
-    "answer": 2
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7006265"
+    }
   },
   {
-    "id": "arc_017",
+    "id": "arc_easy/Mercury_7011025",
     "benchmark": "arc_easy",
-    "question": "What happens to sound in a complete vacuum?",
+    "question": "Most of the mass of the atom consists of",
     "choices": [
-      "Travels faster",
-      "Travels slower",
-      "Cannot travel",
-      "Turns into light"
+      "protons only.",
+      "electrons only.",
+      "protons and neutrons.",
+      "neutrons and electrons."
     ],
-    "answer": 2
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7011025"
+    }
   },
   {
-    "id": "arc_018",
+    "id": "arc_easy/Mercury_7014508",
     "benchmark": "arc_easy",
-    "question": "Which gas makes up the majority of Earth's atmosphere?",
+    "question": "Which of the following has been formed on the Asian continent by two continental plates that have been pressing together for millions of years?",
     "choices": [
-      "Oxygen",
-      "Nitrogen",
-      "Argon",
-      "Carbon dioxide"
+      "large fields of gravel",
+      "a tall mountain chain",
+      "large freshwater lakes linked by rivers",
+      "an uneven thickness of sedimentary layers"
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7014508"
+    }
   },
   {
-    "id": "arc_019",
+    "id": "arc_easy/Mercury_7026828",
     "benchmark": "arc_easy",
-    "question": "What type of eclipse occurs when the Moon passes directly between the Sun and Earth?",
+    "question": "Modern factories and industrial plants have filters that remove much of the sulfur from their emissions before it reaches the atmosphere. This design feature helps most in reducing the contribution of factories to which environmental problem?",
     "choices": [
-      "Lunar eclipse",
-      "Solar eclipse",
-      "Stellar eclipse",
-      "Planetary eclipse"
+      "acid rain",
+      "habitat loss",
+      "coastline erosion",
+      "algal growth in lakes"
     ],
-    "answer": 1
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7026828"
+    }
   },
   {
-    "id": "arc_020",
+    "id": "arc_easy/Mercury_7040863",
     "benchmark": "arc_easy",
-    "question": "Which state of matter has a definite volume but no fixed shape?",
+    "question": "What system helps the body defend itself against disease while maintaining the levels of body fluids?",
     "choices": [
-      "Solid",
-      "Liquid",
-      "Gas",
-      "Plasma"
+      "nervous",
+      "digestive",
+      "lymphatic",
+      "integumentary"
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7040863"
+    }
   },
   {
-    "id": "arc_021",
+    "id": "arc_easy/Mercury_7041825",
     "benchmark": "arc_easy",
-    "question": "What simple machine is a seesaw an example of?",
+    "question": "When blood that is high in carbon dioxide exits the heart, it immediately enters which body system?",
     "choices": [
-      "Pulley",
-      "Lever",
-      "Wedge",
-      "Inclined plane"
+      "nervous",
+      "respiratory",
+      "digestive",
+      "muscular"
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7041825"
+    }
   },
   {
-    "id": "arc_022",
+    "id": "arc_easy/Mercury_7044783",
     "benchmark": "arc_easy",
-    "question": "Which human body system is responsible for fighting off disease?",
+    "question": "The rate at which a wave passes through a medium is known as its",
     "choices": [
-      "Nervous system",
-      "Immune system",
-      "Digestive system",
-      "Skeletal system"
+      "speed.",
+      "amplitude.",
+      "acceleration.",
+      "wavelength."
     ],
-    "answer": 1
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7044783"
+    }
   },
   {
-    "id": "arc_023",
+    "id": "arc_easy/Mercury_7056945",
     "benchmark": "arc_easy",
-    "question": "What causes the ocean tides on Earth?",
+    "question": "Which of these best describes a species?",
     "choices": [
-      "Earth's rotation alone",
-      "Gravitational pull of the Moon and Sun",
-      "Ocean currents",
-      "Wind patterns"
+      "organisms that are similar in appearance",
+      "organisms that adapt to similar environments",
+      "organisms that can breed and produce fertile offspring",
+      "organisms that live together in the same area"
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7056945"
+    }
   },
   {
-    "id": "arc_024",
+    "id": "arc_easy/Mercury_7068828",
     "benchmark": "arc_easy",
-    "question": "Which animal is an invertebrate?",
+    "question": "A plant sitting on a windowsill has wilted. A student explained that the plant wilted because it is in direct sunlight. What is another possible reason the plant wilted?",
     "choices": [
-      "Frog",
-      "Earthworm",
-      "Eagle",
-      "Trout"
+      "The noise in the room was too loud.",
+      "There was too much space for the plant to grow.",
+      "The plant did not receive enough water.",
+      "There was too much carbon dioxide in the room."
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7068828"
+    }
   },
   {
-    "id": "arc_025",
+    "id": "arc_easy/Mercury_7081813",
     "benchmark": "arc_easy",
-    "question": "What property of light allows mirrors to form images?",
+    "question": "Muscle tissues are made of specialized units called",
     "choices": [
-      "Refraction",
-      "Reflection",
-      "Diffraction",
-      "Absorption"
+      "organs.",
+      "cells.",
+      "genes.",
+      "organelles."
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7081813"
+    }
   },
   {
-    "id": "arc_026",
+    "id": "arc_easy/Mercury_7084123",
     "benchmark": "arc_easy",
-    "question": "Which layer of Earth is composed mostly of molten rock beneath the crust?",
+    "question": "A scientist observes changes in a bee population every day for thirty days. The scientist arranges the data in a pictogram. Which form of data display is most similar to the organization of a pictogram?",
     "choices": [
-      "Inner core",
-      "Mantle",
-      "Lithosphere",
-      "Atmosphere"
+      "pie chart",
+      "line graph",
+      "bar graph",
+      "data table"
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7084123"
+    }
   },
   {
-    "id": "arc_027",
+    "id": "arc_easy/Mercury_7090528",
     "benchmark": "arc_easy",
-    "question": "What organ cleans and filters waste from the blood to produce urine?",
+    "question": "What tool best allows a geologist to study coastal erosion caused by recent hurricanes?",
     "choices": [
-      "Stomach",
-      "Heart",
-      "Kidney",
-      "Gallbladder"
+      "satellite images",
+      "radar map",
+      "topographic map",
+      "weather charts"
     ],
-    "answer": 2
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7090528"
+    }
   },
   {
-    "id": "arc_028",
+    "id": "arc_easy/Mercury_7091928",
     "benchmark": "arc_easy",
-    "question": "What is the freezing point of water in Celsius?",
+    "question": "All nations need to import and export goods for their economic survival. As a result, many island nations have developed advanced technology for transporting goods by",
     "choices": [
-      "100 C",
-      "32 C",
-      "0 C",
-      "-10 C"
+      "space.",
+      "rail.",
+      "sea.",
+      "road."
     ],
-    "answer": 2
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7091928"
+    }
   },
   {
-    "id": "arc_029",
+    "id": "arc_easy/Mercury_7123480",
     "benchmark": "arc_easy",
-    "question": "Which organism is a producer in a food web?",
+    "question": "Which measurement is best expressed in light-years?",
     "choices": [
-      "Rabbit",
-      "Grass",
-      "Hawk",
-      "Fungus"
+      "the rate at which the universe is expanding",
+      "the distance between stars in the Milky Way",
+      "the time it takes for planets to complete their orbits",
+      "the speed at which light travels through the universe"
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7123480"
+    }
   },
   {
-    "id": "arc_030",
+    "id": "arc_easy/Mercury_7130498",
     "benchmark": "arc_easy",
-    "question": "What is the chemical symbol for water?",
+    "question": "A student is investigating the effect of different nutrients on the growth of seedling plants. Which of these would be an independent (manipulated) variable in the investigation?",
     "choices": [
-      "CO2",
-      "H2O",
-      "O2",
-      "NaCl"
+      "water",
+      "sunlight",
+      "soil nutrients",
+      "seedling plants"
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7130498"
+    }
   },
   {
-    "id": "arc_031",
+    "id": "arc_easy/Mercury_7141348",
     "benchmark": "arc_easy",
-    "question": "What form of energy is stored in food?",
+    "question": "Which of these would help determine the changes in a plant species over geologic time?",
     "choices": [
-      "Thermal energy",
-      "Chemical energy",
-      "Kinetic energy",
-      "Nuclear energy"
+      "examining the number of plants in a given area",
+      "examining the type of animals that eat the plant",
+      "examining the type of seeds the plant produces",
+      "examining the fossil record of the plant"
     ],
-    "answer": 1
+    "answer": 3,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7141348"
+    }
   },
   {
-    "id": "arc_032",
+    "id": "arc_easy/Mercury_7156800",
     "benchmark": "arc_easy",
-    "question": "Which sense organ detects sound vibrations?",
+    "question": "Peptide bonds in proteins can be broken down by the enzyme peptidase. Adrian orders a hamburger and French fries for lunch. He adds cheese and mayonnaise to his hamburger, and then sits down to eat lunch with his friends. Which structure would most likely result from the action of peptidase in Adrian's small intestine?",
     "choices": [
-      "Eye",
-      "Nose",
-      "Ear",
-      "Skin"
+      "lipid",
+      "glucose",
+      "amino acid",
+      "hydrocarbon"
     ],
-    "answer": 2
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7156800"
+    }
   },
   {
-    "id": "arc_033",
+    "id": "arc_easy/Mercury_7175700",
     "benchmark": "arc_easy",
-    "question": "What type of plate boundary forms high mountain ranges like the Himalayas?",
+    "question": "Hurricane season for the Atlantic Ocean lasts from June to November. Which factor makes an Atlantic hurricane less likely to form during the month of March?",
     "choices": [
-      "Convergent boundary",
-      "Divergent boundary",
-      "Transform boundary",
-      "Subduction trench"
+      "weak trade winds",
+      "cool ocean waters",
+      "low humidity rates",
+      "strong wind shears"
     ],
-    "answer": 0
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7175700"
+    }
   },
   {
-    "id": "arc_034",
+    "id": "arc_easy/Mercury_7188265",
     "benchmark": "arc_easy",
-    "question": "What protects Earth from harmful ultraviolet radiation from the Sun?",
+    "question": "Students run laps around the track in physical education class. After a few laps, the students' breathing gets heavier, and their pace begins to slow. The students are most likely slowing down because",
     "choices": [
-      "Ozone layer",
-      "Troposphere",
-      "Ionosphere",
-      "Magnetic poles"
+      "they are exhaling carbon dioxide.",
+      "their lung cells are multiplying.",
+      "their respiratory system stops functioning.",
+      "they are getting less oxygen to their cells."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7188265"
+    }
   },
   {
-    "id": "arc_035",
+    "id": "arc_easy/Mercury_7210735",
     "benchmark": "arc_easy",
-    "question": "Which particle in an atom carries a negative charge?",
+    "question": "The Milky Way Galaxy looks like a band of light across the sky. Which observation would provide the best view of this band of light without a telescope?",
     "choices": [
-      "Proton",
-      "Neutron",
-      "Electron",
-      "Photon"
+      "observing only near the north or south pole",
+      "observing only during a lunar or solar eclipse",
+      "observing on any sunny, clear day",
+      "observing on any dark, clear night"
     ],
-    "answer": 2
+    "answer": 3,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7210735"
+    }
   },
   {
-    "id": "arc_036",
+    "id": "arc_easy/Mercury_7220238",
     "benchmark": "arc_easy",
-    "question": "How many days does Earth take to complete one full revolution around the Sun?",
+    "question": "A student collects data about the dates and strengths of historical earthquakes in Nevada. Which of the following would be best for reporting the strengths of these earthquakes over time?",
     "choices": [
-      "1 day",
-      "28 days",
-      "180 days",
-      "365 days"
+      "a topographic map",
+      "a line graph",
+      "a series of photographs",
+      "a table of pictographs"
     ],
-    "answer": 3
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7220238"
+    }
   },
   {
-    "id": "arc_037",
+    "id": "arc_easy/Mercury_7252683",
     "benchmark": "arc_easy",
-    "question": "What is the primary function of white blood cells?",
+    "question": "Which environmental factor will cause a plant shoot to grow in a direction other than straight up?",
     "choices": [
-      "Transport oxygen",
-      "Clot wounds",
-      "Defend against infections",
-      "Digest food"
+      "temperature",
+      "amount of top soil",
+      "amount of water",
+      "location of the light"
     ],
-    "answer": 2
+    "answer": 3,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_7252683"
+    }
   },
   {
-    "id": "arc_038",
+    "id": "arc_easy/Mercury_SC_400989",
     "benchmark": "arc_easy",
-    "question": "Which substance cannot be broken down into simpler substances by chemical means?",
+    "question": "A telescope would be most useful in answering which question?",
     "choices": [
-      "Water",
-      "Salt",
-      "Element",
-      "Sugar"
+      "How do rockets move in space?",
+      "What shape is a human skin cell?",
+      "What is on the surface of the Moon?",
+      "How do worms breathe underground?"
     ],
-    "answer": 2
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_SC_400989"
+    }
   },
   {
-    "id": "arc_039",
+    "id": "arc_easy/Mercury_SC_401158",
     "benchmark": "arc_easy",
-    "question": "What kind of joint is the human shoulder joint?",
+    "question": "Which word best describes the physical state of an ice cube?",
     "choices": [
-      "Hinge joint",
-      "Ball-and-socket joint",
-      "Pivot joint",
-      "Fixed joint"
+      "gas",
+      "solid",
+      "liquid",
+      "plasma"
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_SC_401158"
+    }
   },
   {
-    "id": "arc_040",
+    "id": "arc_easy/Mercury_SC_405952",
     "benchmark": "arc_easy",
-    "question": "What natural hazard is measured on the Richter scale?",
+    "question": "Which plant part absorbs minerals?",
     "choices": [
-      "Hurricane",
-      "Earthquake",
-      "Tornado",
-      "Flood"
+      "leaf",
+      "root",
+      "fruit",
+      "flower"
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_SC_405952"
+    }
   },
   {
-    "id": "arc_041",
+    "id": "arc_easy/Mercury_SC_413544",
     "benchmark": "arc_easy",
-    "question": "Which pigment gives plants their green color and traps sunlight?",
+    "question": "A weather balloon is about 2 meters wide when it is near the ground. It grows to about 6 meters wide at higher altitudes. Which change most likely makes the balloon become wider at higher altitudes?",
     "choices": [
-      "Hemoglobin",
-      "Melanin",
-      "Chlorophyll",
-      "Carotene"
+      "More gases enter the balloon.",
+      "The gas inside the balloon gets much hotter.",
+      "The air pressure surrounding the balloon decreases.",
+      "Sunlight breaks down the material of the balloon."
     ],
-    "answer": 2
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_SC_413544"
+    }
   },
   {
-    "id": "arc_042",
+    "id": "arc_easy/Mercury_SC_LBS10612",
     "benchmark": "arc_easy",
-    "question": "What is the center of an atom called?",
+    "question": "What event is most likely responsible for a rapid change at the surface of Earth?",
     "choices": [
-      "Electron cloud",
-      "Nucleus",
-      "Proton ring",
-      "Core shell"
+      "an earthquake",
+      "a cold front",
+      "a continental glacier",
+      "a thunderstorm"
     ],
-    "answer": 1
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "Mercury_SC_LBS10612"
+    }
   },
   {
-    "id": "arc_043",
+    "id": "arc_easy/NYSEDREGENTS_2014_8_22",
     "benchmark": "arc_easy",
-    "question": "Which mammal is capable of sustained powered flight?",
+    "question": "One example of matter is",
     "choices": [
-      "Flying squirrel",
-      "Bat",
-      "Ostrich",
-      "Penguin"
+      "magnetism",
+      "heat",
+      "water",
+      "radiation"
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "NYSEDREGENTS_2014_8_22"
+    }
   },
   {
-    "id": "arc_044",
+    "id": "arc_easy/NYSEDREGENTS_2014_8_24",
     "benchmark": "arc_easy",
-    "question": "What type of weather instrument measures atmospheric air pressure?",
+    "question": "Which type of air mass forms over the ocean near the equator?",
     "choices": [
-      "Anemometer",
-      "Barometer",
-      "Seismograph",
-      "Rain gauge"
+      "moist and warm",
+      "moist and cool",
+      "dry and warm",
+      "dry and cool"
     ],
-    "answer": 1
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "NYSEDREGENTS_2014_8_24"
+    }
   },
   {
-    "id": "arc_045",
+    "id": "arc_easy/TIMSS_1995_8_I11",
     "benchmark": "arc_easy",
-    "question": "What is the primary gas produced by human respiration?",
+    "question": "What features do all insects have?",
     "choices": [
-      "Oxygen",
-      "Carbon dioxide",
-      "Hydrogen",
-      "Methane"
+      "Number of LEGS 2 Number of BODY PARTS 4",
+      "Number of LEGS 4 Number of BODY PARTS 2",
+      "Number of LEGS 6 Number of BODY PARTS 3",
+      "Number of LEGS 8 Number of BODY PARTS 3"
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "TIMSS_1995_8_I11"
+    }
   },
   {
-    "id": "arc_046",
+    "id": "arc_easy/TIMSS_2007_4_pg110",
     "benchmark": "arc_easy",
-    "question": "Which energy transformation happens in an electric toaster?",
+    "question": "Scientists believe that oceans once covered much of what is now land. which of these things found on land led scientists to believe this?",
     "choices": [
-      "Electrical to thermal",
-      "Thermal to chemical",
-      "Mechanical to electrical",
-      "Chemical to light"
+      "underground water",
+      "sand soil",
+      "fossils of fish",
+      "salty lakes"
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "TIMSS_2007_4_pg110"
+    }
   },
   {
-    "id": "arc_047",
+    "id": "arc_easy/TIMSS_2007_4_pg35",
     "benchmark": "arc_easy",
-    "question": "What structure controls which substances enter and exit an animal cell?",
+    "question": "Which of the following runs ONLY on electricity?",
     "choices": [
-      "Cell wall",
-      "Cell membrane",
-      "Chloroplast",
-      "Vacuole"
+      "a sailboat",
+      "a motorcycle",
+      "a ceiling fan",
+      "a steam engine"
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "TIMSS_2007_4_pg35"
+    }
   },
   {
-    "id": "arc_048",
+    "id": "arc_easy/VASoL_2008_3_26",
     "benchmark": "arc_easy",
-    "question": "What happens to water when it freezes into ice?",
+    "question": "Which of these is MOST flexible?",
     "choices": [
-      "It contracts and becomes denser",
-      "It expands and becomes less dense",
-      "Its mass increases",
-      "Its mass decreases"
+      "Broom handle",
+      "Wooden ruler",
+      "Drinking straw",
+      "Sewing needle"
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "VASoL_2008_3_26"
+    }
   },
   {
-    "id": "arc_049",
+    "id": "arc_easy/VASoL_2009_5_31",
     "benchmark": "arc_easy",
-    "question": "Which celestial object is known as a dirty snowball of frozen gas, rock, and dust?",
+    "question": "The presence of an animal fossil in a rock gives evidence of",
     "choices": [
-      "Asteroid",
-      "Comet",
-      "Meteor",
-      "Pulsar"
+      "what hunting behaviors the animal used",
+      "how many babies the animal had",
+      "exactly when the animal was born",
+      "the time period the animal lived in"
     ],
-    "answer": 1
+    "answer": 3,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "VASoL_2009_5_31"
+    }
   },
   {
-    "id": "arc_050",
+    "id": "arc_easy/VASoL_2011_5_14",
     "benchmark": "arc_easy",
-    "question": "What is the term for animals that only consume plants?",
+    "question": "A student wants to compare the masses and volumes of three marbles. Which two instruments should be used?",
     "choices": [
-      "Carnivores",
-      "Herbivores",
-      "Omnivores",
-      "Decomposers"
+      "Balance and graduated cylinder",
+      "Centimeter ruler and thermometer",
+      "Graduated cylinder and centimeter ruler",
+      "Thermometer and balance"
     ],
-    "answer": 1
+    "answer": 0,
+    "source": {
+      "dataset": "allenai/ai2_arc:ARC-Easy",
+      "split": "validation",
+      "row": "VASoL_2011_5_14"
+    }
   },
   {
-    "id": "hella_001",
+    "id": "hellaswag/1324",
     "benchmark": "hellaswag",
-    "question": "A tennis player tosses the ball high above their head into the air.",
+    "question": " How to coordinate a fashion show. Decide on a theme. All fashion shows are centered around a general theme. A theme could be fall fashion, beach fashion, lingerie, or costumes.",
     "choices": [
-      "The player catches it with two hands and puts it in their pocket.",
-      "The player swings the racket and serves the ball across the net.",
-      "The tennis ball lands on the court and vanishes into thin air.",
-      "The player runs off the court to grab a drink."
+      "Or it could be a secondary theme like a junior prom or new year's eve.. Tell the directors of your fashion show.",
+      "Alternatively, the theme could focus on a particular color or fabric. The music, lighting, and decorations will have to go along with this theme.",
+      "If you believe fashion is important to each audience, brainstorm topics of interest to your audience. A theme could include asian cuisine, outdoor skydiving, obedience classes, etc.",
+      "Your choice could be a superhero themed fashion show, boys sports professional, or photography.. Pick april 1st or july 15th, which are theme days."
     ],
-    "answer": 1
+    "answer": 1,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 1324
+    }
   },
   {
-    "id": "hella_002",
+    "id": "hellaswag/1800",
     "benchmark": "hellaswag",
-    "question": "A person sits down at a piano and opens the sheet music on the stand.",
+    "question": " How to preserve air jordan sneakers. Put them in zip locks with few packs of silica.. Buy force guards. If you have a ton of shoes but preserving them is worth it as it makes creasing nearly impossible.",
     "choices": [
-      "They turn on a microwave oven to heat up lunch.",
-      "They press the keys with their fingers to play a musical melody.",
-      "They slice the piano with a kitchen knife.",
-      "They close the piano lid and climb inside the instrument."
+      " Buy a disposable metal self cleaning item ready as rocks for pulling or sharpening. Depending on your size and the size of your shoes you need to clean them daily.",
+      "If you can't, use a pack in large socks. Duct tape the small spaces or buy new ones with snap snaps for ease of use.",
+      " Try not to wear them in bad weather. Even the lightest rain can damage your shoes and cut off a year in its life.",
+      " Enlist the help of a sidewalk sweeper. You get the hassle of attempting to stop someone accidentally when they're not even there."
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 1800
+    }
   },
   {
-    "id": "hella_003",
+    "id": "hellaswag/3680",
     "benchmark": "hellaswag",
-    "question": "A chef places a non-stick pan onto the stove and turns on the burner.",
+    "question": "A female weight lifter is preparing to lift a barbell. She",
     "choices": [
-      "They pour cooking oil into the pan and let it heat up.",
-      "They throw the hot pan out of the kitchen window.",
-      "They fill the pan with ice cream and put it in the freezer.",
-      "They wash the pan with cold water and turn off the lights."
+      "lifts with her knees, raising the bar to her chest.",
+      "slips and a man grabs for her, but he catches himself before she has a chance to swing.",
+      "lifts it up to her chest and holds it tightly.",
+      "lifts it out, then lowers it."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 3680
+    }
   },
   {
-    "id": "hella_004",
+    "id": "hellaswag/3691",
     "benchmark": "hellaswag",
-    "question": "A swimmer stands on the starting block waiting for the signal horn.",
+    "question": " How to put on suspenders. Fasten the suspenders to the back of your trousers. Before you put on your trousers, secure the suspenders in place. Line up the suspenders with the center of your trousers.",
     "choices": [
-      "They lie down on the deck and take a nap.",
-      "They jump backward into the spectator stands.",
-      "They dive forward into the water when the horn sounds.",
-      "They take off their goggles and toss them across the pool."
+      "Then, tie a stitch through the front of the suspenders. Sew or unfold the front of the suspenders to secure the front.",
+      "The back of the suspenders should be aligned with the center of your trousers. The suspenders should be connected through one of the front loops of your belt, located in the lower-right part of your trousers.",
+      "Clip or button them to the fabric, never the belt loops. Fasten x-back suspenders halfway between your spine and your sides.",
+      "Make sure that they do not touch the bottom of your pants. Either fasten the suspenders or fasten the suspenders again."
     ],
-    "answer": 2
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 3691
+    }
   },
   {
-    "id": "hella_005",
+    "id": "hellaswag/4649",
     "benchmark": "hellaswag",
-    "question": "A baker mixes flour, yeast, salt, and warm water in a large bowl.",
+    "question": "Two people are playing with a frisbee as one person walks on the rope. A girl and boy try the tight rope together. There",
     "choices": [
-      "They knead the dough on a floured surface until smooth and elastic.",
-      "They drink the mixture through a thin straw.",
-      "They paint the mixture onto the kitchen wall.",
-      "They immediately serve the dry flour to customers."
+      "are close ups of them being tight ropes.",
+      "are several animal fighting scene.",
+      "'s a boy on the end of the rope getting attached to a higher rope.",
+      "are people enjoying themselves on a hammock."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 4649
+    }
   },
   {
-    "id": "hella_006",
+    "id": "hellaswag/4819",
     "benchmark": "hellaswag",
-    "question": "A student sharpens a wooden pencil with a small hand-held sharpener.",
+    "question": "Man is standing in front of a mirror spreading cream on his face. Man is kneeling and wash her face. The man",
     "choices": [
-      "The sharpener explodes into small plastic pieces.",
-      "They blow away the wood shavings and start writing on paper.",
-      "They eat the wooden shavings with a metal spoon.",
-      "They dip the dull pencil into a glass of warm milk."
+      "puts cream on her face and applies it on a hair rod.",
+      "is on top of mountain looking down because is makes snow self uses soap too wash to get the cream off.",
+      "smells his face with his hand.",
+      "grabs a green towel and wipe his face."
     ],
-    "answer": 1
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 4819
+    }
   },
   {
-    "id": "hella_007",
+    "id": "hellaswag/5018",
     "benchmark": "hellaswag",
-    "question": "A carpenter measures a wooden board with a tape measure and marks a line.",
+    "question": " How to make a worm habitat. Ensure that whatever container you use has plentiful ventilation for the worms. Worms need air to breathe just as we do, so the container must ensure this and not be sealed.. Keep the moisture in.",
     "choices": [
-      "They use a hand saw to cut along the marked pencil line.",
-      "They glue the tape measure permanently to the wooden board.",
-      "They chew on the wooden board until it breaks in half.",
-      "They paint the tape measure with green oil paint."
+      " Check for moisture inside and above the container, such as dry straw.. Lay down a layer of rope or thick wood shavings that hold the worm containers in place so they do not collapse.",
+      " If your container has a lid, ensure that the lid is tightly closed and air cannot get in. Allow the tank to run for at least two to four hours to allow the soil to evaporate.",
+      " The worms need good moisture content in the container. This can be ensured by keeping the worm habitat properly covered using a waterproof lid, which will provide a dark environment.",
+      " The easiest way to keep a worm habitat safe is to install the lid of your container with ventilation holes in it that provide ventilation so that the worms can move through the room. This will ensure that you monitor your worm population and provide excellent ventilation for them."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 5018
+    }
   },
   {
-    "id": "hella_008",
+    "id": "hellaswag/5041",
     "benchmark": "hellaswag",
-    "question": "A gardener digs a hole in rich garden soil with a trowel.",
+    "question": "Man is standing nex to a van wearing stilts. Another man",
     "choices": [
-      "They bury a running computer inside the hole.",
-      "They place a potted flowering plant into the hole and pack the soil around it.",
-      "They fill the hole with hot soup and stir it.",
-      "They jump into the small hole and disappear completely."
+      "is taking off the stilts and standing them onsidethem and riding them the skateboarders in the parking lot.",
+      "is walking behind him and the first man is skateboarding and another man is skateboarding in front of him.",
+      "is sitting on the back part of a van is putting the stilts on his feet.",
+      "is holyriding behind the man."
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 5041
+    }
   },
   {
-    "id": "hella_009",
+    "id": "hellaswag/5056",
     "benchmark": "hellaswag",
-    "question": "A runner ties the laces of their running shoes tightly before the race.",
+    "question": " How to grow coarse hair long. Start with a professional haircut to give yourself the best possible starting point for long, healthy hair.. Wash and condition your hair as little as you can. The longer you go without having wet, easily stretched and snapped hair shafts the better! Concentrate shampooing on your scalp and conditioning on the ends.",
     "choices": [
-      "They walk onto the running track and stretch their legs.",
-      "They cut the laces with scissors so they fall off.",
-      "They put their shoes on their hands and walk backwards.",
-      "They throw their running shoes into the nearby river."
+      " Purchase a good-quality product that will keep your scalp healthy and protected from oils.. Condition at least once a week for 2-3 months to prevent breakage and dandruff and, after that, use conditioner generously each time you shower.",
+      " Don't use products that aren't oily. Treatments like egg oil, facial oils, conditioners and body washes will cancel out natural oils.",
+      "Less is more and this will result in thick, rough hair.. Use a straightening iron and water according to the instructions that came with your hairspray bottle.",
+      "Trim off splits when your hair shows evidence of them. There is no need to trim regularly unless you get splits, but if they do appear get rid of them!. Using any heat products is not recommended."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 5056
+    }
   },
   {
-    "id": "hella_010",
+    "id": "hellaswag/5842",
     "benchmark": "hellaswag",
-    "question": "A barista steams fresh whole milk using the steam wand on an espresso machine.",
+    "question": " How to seduce someone using only your eyes. Take the initiative to make eye contact. If you want to seduce someone, do not be shy. Take the initiative to make the initial eye contact.",
     "choices": [
-      "The milk turns into solid ice cubes immediately.",
-      "They pour the velvety microfoam into a cup of espresso to create latte art.",
-      "They pour the hot milk over their own clothes.",
-      "They spray the hot steam into an empty glass jar and seal it."
+      "This displays confidence, which many people find attractive. People tend to be interested in those who are interested in them.",
+      "If you feel comfortable doing so, you can even put a ribbon around their wrist to signify your enthusiasm.. Look or send a coy look to let them know that you are interested.",
+      "Do not hesitate to try to strike up a conversation. Then touch the other person's hand.",
+      "The eyes will naturally absorb into each other, momentarily revealing a love for each other. This is a great way to get the person's attention without, and possibly, flirting."
     ],
-    "answer": 1
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 5842
+    }
   },
   {
-    "id": "hella_011",
+    "id": "hellaswag/7216",
     "benchmark": "hellaswag",
-    "question": "A mechanic opens the hood of a car to check the engine oil level.",
+    "question": " How to get free honeymoon upgrades. Sign up for frequent flier miles membership cards. If you have a preferred airline, sign up for its frequent flier miles program as soon as you can, especially if you take a lot of business trips. Frequent flier miles can add up quickly and lead to free tickets and upgrades.",
     "choices": [
-      "They pull out the dipstick, wipe it clean, and re-insert it to check the mark.",
-      "They drink the motor oil from the dipstick.",
-      "They spray water directly into the carburetor while driving.",
-      "They remove the steering wheel from inside the engine bay."
+      " Some airlines even allow your friends and family to gift you their miles, so encourage them to sign up, too.. Ask your credit card companies about incentives.",
+      " Choose a destination that you are willing to spend money on. It's a good idea to try some destinations you'd love to visit, including japan, which open up financial opportunities immediately.",
+      " Send the data to your preferred airline. If you're intent on using frequent flier miles for business, send the data to your preferred airline via one of several options.",
+      " Visit the website of the airline that hosts flights for you, or look online to find a travel plan that specifies miles. In addition to free travel you can also use back to back booking services."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 7216
+    }
   },
   {
-    "id": "hella_012",
+    "id": "hellaswag/8363",
     "benchmark": "hellaswag",
-    "question": "A librarian receives a cart full of returned books from borrowers.",
+    "question": "A man is standing in the snow holding a fishing pole and talking. A view of under the water is shown. The man",
     "choices": [
-      "They sort the books by call number and reshelve them on the library shelves.",
-      "They throw all the returned books into a roaring fireplace.",
-      "They tear out the pages of each book one by one.",
-      "They bury the cart in the library front lawn."
+      "is kneeling down in the snow reeling a fishing pole.",
+      "grabs some fish and gets in the water and puts it in a hole.",
+      "is laying on the ground while leading a fishing song inside the bank.",
+      "starts fishing by fishing with his mouth, while the camera helps."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 8363
+    }
   },
   {
-    "id": "hella_013",
+    "id": "hellaswag/8759",
     "benchmark": "hellaswag",
-    "question": "A photographer sets up a tripod and mounts a DSLR camera onto it.",
+    "question": " How to make an all natural facial at home. Pull back you hair and wear a comfortable t-shirt. You're going to be making and using a scrub, a steam, and a mask. It's best to make sure your hair is out of your face so it doesn't get in your way.",
     "choices": [
-      "They smash the camera lens with a heavy steel hammer.",
-      "They adjust the camera settings and compose the scenic landscape shot.",
-      "They point the camera lens straight into deep water.",
-      "They run away from the camera and hide behind a tree."
+      " If you don't want to be bothered, use some water. You don't want your skin to get oily.",
+      "The steam technique is very important because the smell can cause blackheads and other blemishes. To create an all natural facial, wash your hair the day before.",
+      "Put on a comfy t-shirt that you don't mind splattering with different facial products.. Use a gentle cleanser to wash your face.",
+      " For a less dangerous facial to use at home, you can substitute a chapstick. Use this on the inside flap of your lip."
     ],
-    "answer": 1
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 8759
+    }
   },
   {
-    "id": "hella_014",
+    "id": "hellaswag/8942",
     "benchmark": "hellaswag",
-    "question": "A painter dips a brush into blue acrylic paint on the wooden palette.",
+    "question": "The camera moves around so you can see all the different angles, it looks like the worker is on break he even has a drink like maybe he just had lunch. Some new shingles are being put in to replace whatever was there before. It",
     "choices": [
-      "They gently apply smooth strokes of blue paint across the canvas.",
-      "They eat the blue acrylic paint off the brush bristles.",
-      "They wash the brush in gasoline and light it on fire.",
-      "They fling the paint at the ceiling light bulb."
+      "shows a little distance being taken for a redo and now it shows a young lady putting screws into an old base and putting glue.",
+      "looks like the job is half way complete and there is only a small portion that needs to be finished.",
+      "'s quite amazing actually they have done it without being damaged beyond repair.",
+      "appears same exact as the first shingle, it looks different this time but it appears to be a different shape."
     ],
-    "answer": 0
+    "answer": 1,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 8942
+    }
   },
   {
-    "id": "hella_015",
+    "id": "hellaswag/9676",
     "benchmark": "hellaswag",
-    "question": "A bicyclist approaches a red traffic light at an urban intersection.",
+    "question": " How to start a fashion show. Get the location. Find out where you want to run your fashion show, whether it's in the mall, your schools hallways, the cafeteria, or even your own backyard. Wherever it is.",
     "choices": [
-      "They squeeze the brake levers and come to a safe stop behind the crosswalk line.",
-      "They pedal as fast as possible directly into cross traffic.",
-      "They jump off the moving bicycle and let it crash into a shop.",
-      "They lift the bicycle over their head while riding."
+      "Find a location that can accommodate the large crowd of people already entering.. Get a group of people to get you started.",
+      "Places such as target or the mall will typically have a lot more different ideas, never mind the venue, as models at the events will be looking at clothing they haven't worn before. By studying places such as the mall, you will be able to capture emotion from other models.",
+      "Make sure to get the stylist to come clean and deal with marketing problems. If you plan to have the stylist come up with a unique idea for the show, consider planning a one-on-one discussion with your stylist that might lead to collaboration.",
+      "Always book ahead and ask permission to use a facility, as this will steer you clear of potential problems. Even if it's your own backyard, make sure your family has no plans to use it that day."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 9676
+    }
   },
   {
-    "id": "hella_016",
+    "id": "hellaswag/10430",
     "benchmark": "hellaswag",
-    "question": "A hiker feels thirsty while trekking up a steep mountain trail in summer.",
+    "question": " How to find a job in healthcare administration. Research jobs. One of the best ways to get your job search started is to do some research. Use career search databases to find out what types of healthcare administration jobs are available in your area (or in areas you would like to live).",
     "choices": [
-      "They reach into their backpack, pull out a water bottle, and take a long drink.",
-      "They pour all their water out onto a dry rock.",
-      "They eat dry soil from the side of the trail.",
-      "They sprint down the mountain leaving their gear behind."
+      "A list of career fields will help you figure out what speciality jobs are being offered and when you might eventually start working at a local health care office. Keep in mind that all job possibilities will depend on the number of healthcare administration jobs you look at and your level of experience.",
+      "Even if your degree is not in healthcare administration, finding online job listings can be a good way to locate a job in your specific area. Many professional organizations and the national association of healthcare administrators put in ads on the internet about the job hunting process.",
+      "As you conduct your research, think about which jobs match up with your qualifications. Save jobs that are appealing to you and make notes about which ones you like best and why.",
+      " The united states department of health and human services has a database of all sorts of jobs available to us in healthcare administration. It is available in the following locations: the u.s."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 10430
+    }
   },
   {
-    "id": "hella_017",
+    "id": "hellaswag/11193",
     "benchmark": "hellaswag",
-    "question": "A tailor threads a needle with strong cotton thread.",
+    "question": " How to lighten blonde hair. Use lemon juice. Lemon juice has be used as a natural bleaching agent in hair for a very long time. This is how it works: the citric acid in lemon juice opens up the hair cuticle and pulls out pigment, leaving hair stripped of color.",
     "choices": [
-      "They knot the end of the thread and begin stitching the torn seam.",
-      "They poke the needle into their own eye.",
-      "They cut the entire dress into tiny confetti pieces.",
-      "They swallow the threaded needle with water."
+      "This bleaches hair slightly darker, but is not as potent as the red-dye. To use lemon juice to lighten hair, hold the juice bottle in your hand; you can squeeze it gently, if you would prefer, but be careful not to over-squeeze the juice into your hair.",
+      " Mix half a cup of fresh squeezed lemon juice with half a cup of water and pour into a spray bottle. Spritz the lemon juice mixture into damp hair, then sit outside in the sun for 30 minutes, as the sunlight activates the citric acid.",
+      "It draws out pigment and bleaches hair. While lemon juice may not have colored hair, it will have blonde hair in the short time between applications.",
+      "As a result, the hair cuticle closes like a pie and is saved from the bleaching chemicals. It is a truly beautiful color for blonde hair, so having lemon juice in your hair immediately helps it to work better."
     ],
-    "answer": 0
+    "answer": 1,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 11193
+    }
   },
   {
-    "id": "hella_018",
+    "id": "hellaswag/11949",
     "benchmark": "hellaswag",
-    "question": "A child unwraps a birthday present covered in brightly colored paper.",
+    "question": "A camera pans out of chocolate chip cookies and milk and leads into a woman speaking. The woman",
     "choices": [
-      "They open the box inside and smile happily at the new toy.",
-      "They chew on the cardboard box until it turns to mush.",
-      "They throw the unopened box into the trash can.",
-      "They run outside and bury the present in the street."
+      "cookies then shows off the cookies in the oven and shows off the camera.",
+      "uses a bowl to clean off the cookies while speaking to the camera.",
+      "places cookies on a plate and boils water and puts chocolate chips in bowl.",
+      "mixes various ingredients together in a bowl and leads into her putting clumps of dough onto a pan."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 11949
+    }
   },
   {
-    "id": "hella_019",
+    "id": "hellaswag/12005",
     "benchmark": "hellaswag",
-    "question": "A driver turns on the windshield wipers as heavy rain starts falling.",
+    "question": " How to make a bracelet out of staples. Fill a stapler with the staples of choice. You can go with the usual plain silver colored staples or be a little more funky and choose staples in different colors (these can be found in some stationery stores).. Punch enough staples for the bracelet.",
     "choices": [
-      "The wipers clear the raindrops from the windshield, improving visibility.",
-      "The driver accelerates into a concrete barrier.",
-      "The windshield wipers detach and fly into outer space.",
-      "The driver turns off the headlights and closes their eyes."
+      " Do not punch the staples with force, as the loops will come out too small for you to work with. To know how many you'll probably need, estimate the width around your wrist as follows : Measure your wrist with a measuring tape.",
+      " You may find it best to use a smaller amount depending on how many crochet patterns you want. If you can't find staples, or would rather make your own, you can purchase staples in many colors (would be a great choice if you are making your own really bold patterns).",
+      " Simply glue the staple all the way around the perimeter of the bracelet, and staple it in place. Use enough for the bracelet to have a long, skinny, coil around something.",
+      " You can use a bit more fabric to add to it. Arrange the staples that you chose into the same pattern (square, rectangular, straight, rectangle, etc."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 12005
+    }
   },
   {
-    "id": "hella_020",
+    "id": "hellaswag/12216",
     "benchmark": "hellaswag",
-    "question": "A doctor listens to a patient's chest using a stethoscope.",
+    "question": "Three girls are seen standing behind a counter speaking to the camera with one spreading butter around a pan. Another mixes ingredients into a bowl with another girl's help and the girls lick the spoon used afterwards. They",
     "choices": [
-      "They listen carefully to the patient's heartbeat and breathing sounds.",
-      "They hit the patient on the head with the stethoscope.",
-      "They blow air into the stethoscope earpieces loudly.",
-      "They throw the stethoscope out of the clinic window."
+      "change sides of the pan and make practice with each other in the sink.",
+      "then pass the clam to each other while holding the bowl.",
+      "continue mixing with one another while using their hands in the end.",
+      "pour the mixture into a pan, put it in the oven, then shortly take it out some time after."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 12216
+    }
   },
   {
-    "id": "hella_021",
+    "id": "hellaswag/13408",
     "benchmark": "hellaswag",
-    "question": "A waiter brings a hot plate of food to a restaurant table.",
+    "question": " How to grow a venus flytrap. Buy a venus flytrap bulb. The most common, and easiest, way to start growing a venus flytrap is to purchase a bulb (or several bulbs) from a company that specializes in growing the plants. Search online to find a vendor from which you can mail order bulbs.",
     "choices": [
-      "They place the plate gently in front of the customer and say enjoy your meal.",
-      "They drop the hot plate onto the customer's lap.",
-      "They eat half the food from the plate before serving it.",
-      "They smash the plate against the dining room wall."
+      "You'll be able to choose from among several varieties that have differences in shape and color. You may also be able to find a nursery in your area that sells venus flytrap bulbs.",
+      " For example, if your own home includes venus flytraps, you could request that they specify specific foods that add glamour and contrast to their winter get-togethers.. Cut a bulb by pulling it out of the ground.",
+      "The people who use that collection will likely want to purchase 4 bulbs separately. When ordering types of bulbs, make sure that the ones that you choose are specialized enough to your species.",
+      "If a vendor does not have an established base, you will need to purchase a japanese-engineered bulb. For this purpose, you may wish to purchase a male venus flytrap bulb that in its mature stage is more sensitive to light than it is when fully matured."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 13408
+    }
   },
   {
-    "id": "hella_022",
+    "id": "hellaswag/13611",
     "benchmark": "hellaswag",
-    "question": "A musician tunes an acoustic guitar before the concert starts.",
+    "question": "A woman is standing in a room talking. She shows a bottle in her hand. She",
     "choices": [
-      "They turn the tuning pegs while plucking each string until the pitch is right.",
-      "They cut all six guitar strings with wire cutters.",
-      "They pour water inside the guitar's sound hole.",
-      "They smash the guitar over the amplifier speaker."
+      "sprays something onto her face.",
+      "holds a bottle of mouthwash and shakes it in her hand.",
+      "pours some of the lotion onto her hands and rubs it on her face.",
+      "then explains the correct way to wash your hands."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 13611
+    }
   },
   {
-    "id": "hella_023",
+    "id": "hellaswag/14395",
     "benchmark": "hellaswag",
-    "question": "An artist sharpens a piece of charcoal to draw a portrait.",
+    "question": " How to apply purple highlighter. Apply foundation to even out your skin tone. Your skin should be as even as possible when you apply the highlighter, so you should start with a foundation. It's best to use a matte or satin finish formula because the highlighter will add enough glow to your skin.",
     "choices": [
-      "They sketch the soft outlines of the subject's face on paper.",
-      "They eat the black charcoal like a snack.",
-      "They scrub the charcoal against the wooden floor.",
-      "They wash the paper with black ink before drawing."
+      " If you have pale skin, use a matte formulation. If you have skin with a fair complexion, choose a light-colored formula.",
+      "Use a brush or sponge to apply the foundation for the best coverage. For oily skin, choose an oil-free foundation formula to help prevent shine.",
+      " If you're simply looking to fill in your eyebrows, draw a thin line across your forehead. The line should start roughly 10 to 15 millimetres (0.9 to 0.4 in) above the eyebrow.",
+      "Consider adding foundation in whichever direction works best. For example, you could use a powder formula or a bronzer."
     ],
-    "answer": 0
+    "answer": 1,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 14395
+    }
   },
   {
-    "id": "hella_024",
+    "id": "hellaswag/14463",
     "benchmark": "hellaswag",
-    "question": "A homeowner notices dark smoke coming from the electrical outlet.",
+    "question": " How to have a girls' night out with your teenage daughter. Know your daughter. You may spend a lot of time working, or maybe your daughter spends a lot of time alone in her room. Either way, make sure you know her interests and hobbies, her likes and dislikes.",
     "choices": [
-      "They unplug the appliance immediately and turn off the circuit breaker.",
-      "They pour a bucket of water directly onto the sparking outlet.",
-      "They poke a metal screwdriver into the smoking socket.",
-      "They ignore the smoke and go to sleep in another room."
+      "This may require a little bit of research. Just talk to her whether it be over a home cooked meal or during commercial breaks on the couch.",
+      "When you do have a girl's night out without asking her, ask for more details. She will most likely be too busy to show up!. Dress her up.",
+      "Give her advice and be as honest as possible, even if you know what she likes and dislikes.. Think about how long you've been together.",
+      "Remember, your daughter might be really jealous if these things aren't her thing.. Ask your daughter what she likes to wear, but don't go overboard."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 14463
+    }
   },
   {
-    "id": "hella_025",
+    "id": "hellaswag/15056",
     "benchmark": "hellaswag",
-    "question": "A programmer finds a bug in their Python script that crashes the program.",
+    "question": " How to market your brand new web site. Add your website address to all email signature lines. Make sure every outgoing email has your web address listed.. Send an email to your clients announcing the launch of your new web site and ask them to go take a look at your site and give you feedback.",
     "choices": [
-      "They read the traceback, locate the error in the code, and fix the syntax.",
-      "They throw the laptop out the fifth-floor window.",
-      "They delete the operating system and turn off the power.",
-      "They rewrite the entire computer hardware by hand."
+      " Include a page address, middle initial and a page press to let clients know why you're related.. Decide how the sales information you provide is to be noticed.",
+      " Once you have their email address, open the email to detect any questionable discontinuances. Not all email is, though, so do the most important things in order to attract more people.",
+      " Follow these guidelines as much as possible, but if you would like, copy different templates into them, depending on your market and consulting software, for example.. Send out more in daily newsletters daily to your customers, so that these messages will remain on your website.",
+      " Make sure your site is added to all local searches on yahoo, google maps, yelp and any free directories.. Add your website to your business cards (you wouldn't believe how many people forget to do this important step)."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 15056
+    }
   },
   {
-    "id": "hella_026",
+    "id": "hellaswag/15482",
     "benchmark": "hellaswag",
-    "question": "A person peels a ripe yellow banana carefully from the top stem.",
+    "question": " How to clean combat boots. Buy a boot cleaning doormat. Be sure to remove excess dirt and debris from the bottom of your combat boots by purchasing a doormat designed for cleaning the underside of boots and shoes. Different models of this kind of mat are available with bristles, rubber spikes, or grooves.",
     "choices": [
-      "They take a bite of the sweet fruit inside.",
-      "They eat the bitter yellow peel and throw away the fruit.",
-      "They rub the banana into their hair like shampoo.",
-      "They squeeze the banana until it explodes across the room."
+      "Look for one at local hardware stores, department stores, or online. For instance, the jobsite boot scrubber brush mat, available online for approximately $17, is a door mat with a wood and plastic base and solid bristles to remove mud and dirt from boots and shoes.",
+      " Boots purchased at sporting goods stores are typically not as difficult to clean as those from in retail stores. For example, many stores may let you get an undamaged boot collection kit and or buy flakes to use or samples.",
+      " If your boots are coated with polymeric, you can have them cleaned when you're cleaning them. Mechanical boots should be cleaned by soapy water and soapy water.",
+      " The back end of this mat will have the most resistance from dirt and other debris. It will also be built into the boot, preventing you from returning fresh boots to the boot drive after a job."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 15482
+    }
   },
   {
-    "id": "hella_027",
+    "id": "hellaswag/16906",
     "benchmark": "hellaswag",
-    "question": "A camper gathers dry twigs and leaves inside a stone fire ring.",
+    "question": " How to diagnose an alignment problem. Eliminate tire problems. Before attempting to diagnose a front end alignment problem, you need to be sure your tires are not causing steering problems you may be experiencing. Check the air pressure on all four tires, making sure to inflate them to the recommended pressure.",
     "choices": [
-      "They light the kindling with a match and blow gently to start the campfire.",
-      "They pour a gallon of cold water onto the dry leaves.",
-      "They bury the dry leaves under three feet of wet mud.",
-      "They carry the dry twigs inside their nylon tent and light them."
+      "This will ensure that the tires are properly inflated. In other words, take your tires to your mechanic, your more experienced tire specialist or a friend or family member to have the tires inflated.",
+      "If the pressure in the tires is very low, you should look for a range of other variables while trying to diagnose your rear end alignment problem.. Check the portion of your tire where tire pressure jumps up.",
+      "Give both tires space to be inflated in one spot or another. Having equal amounts of space in one spot provides good results.",
+      "You should find the manufacturer's recommended inflation pressure on the label attached to the driver's side door. Check to see that the tread (or tire pattern) and tire size are the same on both front wheels."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 16906
+    }
   },
   {
-    "id": "hella_028",
+    "id": "hellaswag/18836",
     "benchmark": "hellaswag",
-    "question": "A customer inserts their debit card into the automated teller machine (ATM).",
+    "question": "Man is standing in a basket court practicing free throws. Man with white shirt",
     "choices": [
-      "They enter their personal identification number (PIN) on the keypad.",
-      "They pry open the ATM screen with a crowbar.",
-      "They walk away leaving the card in the machine.",
-      "They spray paint over the ATM card reader slot."
+      "is in an l court practicing free throw.",
+      "is standing holding the basket in front of the court.",
+      "is talking to the camera in a busy court.",
+      "is practicing in the background."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 18836
+    }
   },
   {
-    "id": "hella_029",
+    "id": "hellaswag/18958",
     "benchmark": "hellaswag",
-    "question": "A woman tries on a pair of leather shoes at the shoe store.",
+    "question": "A man is standing with his legs apart and is holding a sprayer in his right hand and spraying a dresser with many drawers as a man walks past him and looks at what he's doing. The man brings his legs closer together while still spraying and he begins closing the drawers. The man",
     "choices": [
-      "She stands up and walks a few steps to test if they fit comfortably.",
-      "She cuts the soles off the shoes with a kitchen knife.",
-      "She throws the shoes at the store manager.",
-      "She puts both shoes onto one foot and hops."
+      "stops and looks at the camera and is now getting excited.",
+      "then begins bending all over and showing off his back collar.",
+      "turns his body towards the drawer and is shaving in front of him while shaving with the sprayer.",
+      "then goes to the right side of the dresser and sprays there, then goes back to the front, then the top, and then on the left side."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 18958
+    }
   },
   {
-    "id": "hella_030",
+    "id": "hellaswag/22488",
     "benchmark": "hellaswag",
-    "question": "A student opens their laptop at the university library study desk.",
+    "question": "Children swings a broom handle at a pinata in a backyard. The boy",
     "choices": [
-      "They log in, open their course syllabus, and start writing their research paper.",
-      "They pour a cup of hot black coffee onto the keyboard.",
-      "They slam the laptop shut and throw it across the quiet room.",
-      "They dismantle the screen using a butter knife."
+      "breaks the pinata open and candy spills on the ground.",
+      "smiles, then hops on the broom handle.",
+      "sits on a swing set and mows the patch of grass where the boy sits.",
+      "swings a mop handle at the pinata too then goes to get a different mop."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 22488
+    }
   },
   {
-    "id": "hella_031",
+    "id": "hellaswag/22686",
     "benchmark": "hellaswag",
-    "question": "A barber drapes a clean cloth cape around a client's neck.",
+    "question": "A man is giving advice on outdoor activities, specifically mushrooming and closeup is shown and the man talks about it. The man",
     "choices": [
-      "They pick up hair shears and a comb to begin trimming the client's hair.",
-      "They shave off the client's eyebrows with a dull razor.",
-      "They pull the cape tightly until the client cannot breathe.",
-      "They spray black shoe polish all over the client's hair."
+      "spins the ball several times in other circles and sometimes also make a lot of measurements and make the ball stand on his hand.",
+      "is given a plastic bag to eat food from while a person cooks, an actual egg is taken out and shown in white frame.",
+      "flips a frisbee, various frisbees are shown displayed, and a basket of frisbees are shown.",
+      "cuts one open and then cuts it in half."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 22686
+    }
   },
   {
-    "id": "hella_032",
+    "id": "hellaswag/26369",
     "benchmark": "hellaswag",
-    "question": "A cashier scans items from the customer's grocery basket at the register.",
+    "question": "A large cat is walking down a brick pathway with a leash alongside a small white dog. As the walk",
     "choices": [
-      "They bag the groceries and announce the total balance due.",
-      "They eat the groceries directly out of the customer's cart.",
-      "They throw the scanned items into the recycling bin behind them.",
-      "They crush every egg carton with a heavy mallet."
+      "continues, the cat stops and begins staring at a parked car with large red flames painted on the side.",
+      ", the dogs nose brushes the leash.",
+      ", the dog pushes the woman on its front legs.",
+      ", the black and white perform various turns and tricks with the small white dog."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 26369
+    }
   },
   {
-    "id": "hella_033",
+    "id": "hellaswag/27807",
     "benchmark": "hellaswag",
-    "question": "A skier stands at the top of a snow-covered mountain slope.",
+    "question": "A man touches a knife on a table. He",
     "choices": [
-      "They plant their ski poles and glide smoothly down the groomed trail.",
-      "They take off their skis and roll down the icy slope.",
-      "They jump off the cliff without skis or poles.",
-      "They build a campfire directly on the chairlift seat."
+      "sets the knife on the edge and moves it back.",
+      "shows off the edges of the knife.",
+      "takes the knife and harmonica and begins to play.",
+      "picks up a sharpener and sharpens the blade of the knife on the sharpener."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 27807
+    }
   },
   {
-    "id": "hella_034",
+    "id": "hellaswag/28887",
     "benchmark": "hellaswag",
-    "question": "A dog owner opens a can of dog food in the kitchen.",
+    "question": "A guy is standing behind a bar. The guy raises an empty glass. The guy",
     "choices": [
-      "They spoon the food into the dog's bowl, and the dog wags its tail happily.",
-      "They throw the dog food at the kitchen ceiling.",
-      "They feed the dog food to their house plants.",
-      "They eat the dog food with a silver fork and knife."
+      "takes a drink from a martini glass.",
+      "throws a hat across the bar.",
+      "mixes alcohol, other liquids, and ice together.",
+      "finishes the glass while people watch."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 28887
+    }
   },
   {
-    "id": "hella_035",
+    "id": "hellaswag/28965",
     "benchmark": "hellaswag",
-    "question": "A passenger boards a commercial aircraft and locates their assigned seat.",
+    "question": "He cut the metal into half and bend the sheet to the camera, then he used a thong and clip the sheet of metal and securely put it in a holder. The man",
     "choices": [
-      "They place their carry-on bag in the overhead bin and sit down with their seatbelt fastened.",
-      "They open the emergency exit door while the plane is taxiing.",
-      "They sit on the floor in the middle of the aisle.",
-      "They run into the cockpit and demand to fly the plane."
+      "is now onto a board and loosening his straps, after this he folds up the top portion and continues to lay the whole cake in on the piece of paper, then demonstrates how to tighten the edges by applying some metal and tightening and tightening the base to tighten all of the ends of the cake around the cake.",
+      "went to take a shower in the bathroom, afterwards proceeded to walk over and take a shower himself.",
+      "then switches the lighter to lighter and magnets on the end of the metal bar to create more power, then add a small baby blue flame tank and the camera then switches it back to a lighter lighter.",
+      "put needle on welding tool, put on his mask and began torching the metal, then poke it with hammer and show it to the camera."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 28965
+    }
   },
   {
-    "id": "hella_036",
+    "id": "hellaswag/30202",
     "benchmark": "hellaswag",
-    "question": "A father reads a colorful bedtime story to his young daughter.",
+    "question": "A person is seen riding a board along the water with a kite on top. More clips",
     "choices": [
-      "She listens quietly until she falls asleep under the warm blankets.",
-      "She jumps out the window into the night.",
-      "He tears each page out and eats the paper.",
-      "He screams the story words at the top of his lungs."
+      "are shown of the person riding back and fourth on the board.",
+      "are shown of people riding the board as well as flying off and being interviewed.",
+      "are shown of people riding in the water and making a sail over the waves.",
+      "are shown of them kite surfing as well as jumping off a mountain and down into the water."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 30202
+    }
   },
   {
-    "id": "hella_037",
+    "id": "hellaswag/30597",
     "benchmark": "hellaswag",
-    "question": "A postal worker carries a bundle of letters to a residential mailbox.",
+    "question": "A still shot picture of a body of water appears and yellow words appear on the screen and read \"american disk\" and include the website. A brunette woman",
     "choices": [
-      "They slide the letters inside the mailbox slot and close the door.",
-      "They set the bundle of letters on fire on the porch.",
-      "They scatter the letters across the lawn in the wind.",
-      "They open and read every personal letter out loud."
+      "around 30 is sitting an interviewer walking in front of her as she speaks and then instructions appear and reads \" moist this sponge sponge is used in caring for fish wildlife \".",
+      "is cleaning her mouth with a toothbrush as words are shown in the middle of the screen.",
+      "is now speaking next to the water and she's smiling the whole time.",
+      ", while she is standing and wearing a grey dress is shown performing stomach crunches."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 30597
+    }
   },
   {
-    "id": "hella_038",
+    "id": "hellaswag/31154",
     "benchmark": "hellaswag",
-    "question": "A gardener turns on the outdoor water spigot connected to a garden hose.",
+    "question": "She mixes a third time and adds chocolate chips, finally mixing one more time. The oven peeps and she prepares a pan with cookie dough. She",
     "choices": [
-      "They adjust the hose nozzle and gently spray water over the flowerbeds.",
-      "They drink directly from the mud puddle under the spigot.",
-      "They cut the hose into ten short pieces with pruning shears.",
-      "They spray water directly into an open electrical outlet."
+      "sits down with the cookies in her lap next to the fire.",
+      "takes a cookie sheet and a can of vanilla extract, put both in a refrigerator, then peels it for 30 and peels it for 50.",
+      "puts the dough into the oven and presses bake options.",
+      "scrapes the cake off the oven and shows off the finished product, except for the frosting and that."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 31154
+    }
   },
   {
-    "id": "hella_039",
+    "id": "hellaswag/31854",
     "benchmark": "hellaswag",
-    "question": "A scientist places a drop of pond water onto a glass microscope slide.",
+    "question": "The shirtless player returns the serve and the boy with the t-shirt misses the ball and has to pick it up and throw it to the other player for a re-serve. The two",
     "choices": [
-      "They cover it with a coverslip and examine it under the lens.",
-      "They smash the glass slide with a heavy textbook.",
-      "They drink the pond water drop with a straw.",
-      "They wipe the glass slide with dirty motor oil."
+      "men celebrate and slap each other on the back.",
+      "begin playing again while the boy in the middle on the sidelines observes the game.",
+      "teammates are now scoring impressive fils through the net, scoring numerous serves.",
+      "men hug and the shirtless player talks to the camera."
     ],
-    "answer": 0
+    "answer": 1,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 31854
+    }
   },
   {
-    "id": "hella_040",
+    "id": "hellaswag/33726",
     "benchmark": "hellaswag",
-    "question": "A cyclist notices their bicycle tire feels completely flat.",
+    "question": "There is a hopscotch board drawn with chalk on the pavement. A little girl in green",
     "choices": [
-      "They attach a bicycle hand pump to the valve stem and inflate the tube.",
-      "They ride the flat tire over broken glass at full speed.",
-      "They remove the pedals and throw them in the trash.",
-      "They fill the tire tube with hot soup."
+      "tights and a hat is standing on her hopscotch board.",
+      "hops up onto the chalk.",
+      "takes her turn and then more of her friends follow after.",
+      "gets to walk across it on the hopscotch board."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 33726
+    }
   },
   {
-    "id": "hella_041",
+    "id": "hellaswag/38424",
     "benchmark": "hellaswag",
-    "question": "A receptionist answers a ringing office phone cordially.",
+    "question": "A snowmobile speeds over icy terrain. A woman is interviewing a man inside a tent. They",
     "choices": [
-      "They say good morning, thank you for calling, how may I direct your call?",
-      "They scream angrily into the receiver and slam it down.",
-      "They throw the ringing telephone out the window.",
-      "They whisper nonsense words and disconnect the line."
+      "get caught in a trap and start fighting.",
+      "drill a hole in the ice, and use their gear to fish.",
+      "are riding their mounts down an empty road.",
+      "camp outdoors, enjoying a snowy day."
     ],
-    "answer": 0
+    "answer": 1,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 38424
+    }
   },
   {
-    "id": "hella_042",
+    "id": "hellaswag/41482",
     "benchmark": "hellaswag",
-    "question": "A child uses sidewalk chalk on a sunny driveway.",
+    "question": "A woman is seated in front of a camera. Her hair is in spiral curlers. She",
     "choices": [
-      "They draw a colorful hopscotch grid and play with their friends.",
-      "They eat three sticks of sidewalk chalk for lunch.",
-      "They scrub the chalk into their new white shoes.",
-      "They smash all the chalk sticks with a large rock."
+      "stands and puts her bra and panties on.",
+      "demonstrates how to remove them, showing the final result.",
+      "begins to trim the side, then gives roller marks and ps.",
+      "is explaining the process of braiding her hair."
     ],
-    "answer": 0
+    "answer": 1,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 41482
+    }
   },
   {
-    "id": "hella_043",
+    "id": "hellaswag/45105",
     "benchmark": "hellaswag",
-    "question": "A baker removes a tray of freshly baked golden cookies from the hot oven.",
+    "question": "Some texts pops up on the screen. A video of bulls being hurt by people starts playing. Text",
     "choices": [
-      "They place the tray on a cooling wire rack using insulated oven mitts.",
-      "They grab the scorching metal tray with bare wet hands.",
-      "They dump the hot cookies into the kitchen garbage disposal.",
-      "They throw the hot baking sheet against the refrigerator."
+      "pops up on the screen again.",
+      "switches to clips of bulls running away from the camera.",
+      "shows up of a youtube video.",
+      "goes onto the screen that say something about feeding bulls and how to lift their horns."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 45105
+    }
   },
   {
-    "id": "hella_044",
+    "id": "hellaswag/45618",
     "benchmark": "hellaswag",
-    "question": "A jogger pauses at a park bench during their morning run.",
+    "question": "A man is talking in front of a camera. He",
     "choices": [
-      "They catch their breath, take a sip of water, and stretch their calves.",
-      "They jump headfirst into the trash can next to the bench.",
-      "They take off all their clothes and hide in the bushes.",
-      "They scream at the pigeons until their throat hurts."
+      "holds up a yamaha bike.",
+      "shows off a tube of hair gel.",
+      "is in a studio playing make shift drums.",
+      "is then shown performing cheerleading routine with a few."
     ],
-    "answer": 0
+    "answer": 1,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 45618
+    }
   },
   {
-    "id": "hella_045",
+    "id": "hellaswag/46126",
     "benchmark": "hellaswag",
-    "question": "A woman buttons her warm winter coat before leaving the heated house.",
+    "question": "An introductory title screen with the video description is shown. An individual drizzles olive oil into a pan. The individual",
     "choices": [
-      "She wraps a woolen scarf around her neck and steps outside into the crisp winter air.",
-      "She throws her winter coat into the swimming pool.",
-      "She cuts off all the coat buttons with kitchen scissors.",
-      "She takes off her shoes and walks barefoot in deep snow."
+      "scoops out the oil from a bottle and scrapes it off.",
+      "then stirs the sauce using a spatula and shakes the pan over the oil.",
+      "scrapes the aluminum foil on the grill and removes any grease from the pan.",
+      "adds chicken to the pan and cooks it."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 46126
+    }
   },
   {
-    "id": "hella_046",
+    "id": "hellaswag/47039",
     "benchmark": "hellaswag",
-    "question": "A teacher writes a math equation on the classroom whiteboard with a dry-erase marker.",
+    "question": "A man is showing how to iron a shirt on an ironing board. He is then shown talking about how to iron clothes to the camera. He",
     "choices": [
-      "They turn to the students and ask someone to solve for x.",
-      "They sniff the marker fumes and fall backward onto the floor.",
-      "They scribble over the entire board with black permanent ink.",
-      "They throw the whiteboard marker out the classroom window."
+      "then moves the shirt up and down the board while still talking.",
+      "is shown standing at a sink ironing one shirt after the other.",
+      "shows off the socks and shoes before moving on to the shirt and underwear.",
+      "shows the settings and how to do it appropriately."
     ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 47039
+    }
   },
   {
-    "id": "hella_047",
+    "id": "hellaswag/47293",
     "benchmark": "hellaswag",
-    "question": "A mother buckles her toddler into a secure car seat in the back row.",
+    "question": "A coach explains to a group of teen basketball players in a gym. The teens",
     "choices": [
-      "She checks the chest clip position and ensures the harness straps are snug.",
-      "She leaves the toddler loose in the moving car trunk.",
-      "She unbuckles the seatbelt and leaves the child unattended on the highway.",
-      "She turns the car seat upside down in the passenger seat."
+      "make numerous blakes into obstacles.",
+      "practice, and kick the ball as when it goes down the court.",
+      "are aligned in two lines, then they pass the ball each other to threw the ball to the basket.",
+      "grab their rods and train in the same formation."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 47293
+    }
   },
   {
-    "id": "hella_048",
+    "id": "hellaswag/47645",
     "benchmark": "hellaswag",
-    "question": "A teen puts on a virtual reality (VR) headset in the living room.",
+    "question": "A man stands in the middle of a stadium. Crowds watch and cheer the man on. The man",
     "choices": [
-      "They hold the motion controllers and begin playing an interactive game.",
-      "They walk directly into a solid glass sliding door.",
-      "They smash the VR headset against the brick fireplace.",
-      "They pour water into the headset lenses while wearing it."
+      "takes off running across the track.",
+      "does some flips and lands in the sand.",
+      "in white walks away.",
+      "does a front flip to land in a stand."
     ],
-    "answer": 0
+    "answer": 0,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 47645
+    }
   },
   {
-    "id": "hella_049",
+    "id": "hellaswag/49064",
     "benchmark": "hellaswag",
-    "question": "A customer at a coffee shop picks up their warm to-go paper cup.",
+    "question": "We see an opening screen on white. A buff man",
     "choices": [
-      "They sip the hot coffee carefully through the small opening in the plastic lid.",
-      "They crush the paper cup in their fist, spilling hot coffee over their hands.",
-      "They dump the hot coffee into their backpack pockets.",
-      "They throw the full coffee cup at the barista behind the counter."
+      "and a little woman are running and diving.",
+      "holds a round club and a dart board and holds it on his gloved hand.",
+      "shows off his muscles on a city street.",
+      "on a horse rides after a calf."
     ],
-    "answer": 0
+    "answer": 2,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 49064
+    }
   },
   {
-    "id": "hella_050",
+    "id": "hellaswag/50048",
     "benchmark": "hellaswag",
-    "question": "An artist cleans their oil paint brushes with mineral spirits after finishing a painting.",
+    "question": "A girl is talking to the camera. She holds up a violin and a stick. A boy does the same after her. They",
     "choices": [
-      "They wipe the bristles thoroughly with a rag and reshape the brush tips.",
-      "They drink the mineral spirits from the glass jar.",
-      "They light the soaked brushes on fire on their easel.",
-      "They dip the wet brushes into fresh white wall paint."
+      "talk about playing the violin together.",
+      "begin playing that section.",
+      "continue playing the violin.",
+      "begin playing a song for the camera."
     ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_001",
-    "benchmark": "piqa",
-    "question": "How do you clean grease from a baking pan?",
-    "choices": [
-      "Soak the pan in warm water with dish soap and scrub with a sponge.",
-      "Soak the pan in motor oil and leave it in the sun."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_002",
-    "benchmark": "piqa",
-    "question": "How do you cool down a hot cup of tea quickly?",
-    "choices": [
-      "Add an ice cube or splash of cold milk to the cup.",
-      "Wrap the cup tightly in thick woolen socks."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_003",
-    "benchmark": "piqa",
-    "question": "How do you keep sliced apples from turning brown?",
-    "choices": [
-      "Dip the apple slices in lemon juice or salt water.",
-      "Leave the apple slices open under a heat lamp."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_004",
-    "benchmark": "piqa",
-    "question": "How do you remove wrinkles from a cotton dress shirt?",
-    "choices": [
-      "Iron the shirt using steam on a flat ironing board.",
-      "Crumple the shirt tightly into a small ball."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_005",
-    "benchmark": "piqa",
-    "question": "How do you open a glass jar with a tight metal lid?",
-    "choices": [
-      "Wrap a rubber band around the lid for grip and twist counterclockwise.",
-      "Hit the glass jar body hard with a hammer."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_006",
-    "benchmark": "piqa",
-    "question": "How do you protect your hands while handling thorny rose bushes?",
-    "choices": [
-      "Wear thick leather gardening gloves.",
-      "Coat your bare hands in cooking oil."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_007",
-    "benchmark": "piqa",
-    "question": "How do you quickly chill a warm can of soda in the freezer?",
-    "choices": [
-      "Wrap the soda can in a damp paper towel before placing it in the freezer.",
-      "Cover the soda can in dry flour before freezing."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_008",
-    "benchmark": "piqa",
-    "question": "How do you prevent a wooden cutting board from warping?",
-    "choices": [
-      "Hand wash with mild soap and dry immediately, applying mineral oil occasionally.",
-      "Soak the wooden board in boiling water overnight."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_009",
-    "benchmark": "piqa",
-    "question": "How do you separate egg yolks from egg whites easily?",
-    "choices": [
-      "Crack the egg and pass the yolk gently back and forth between shell halves.",
-      "Crush the whole egg completely in your fist into a bowl."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_010",
-    "benchmark": "piqa",
-    "question": "How do you extinguish a small grease fire in a frying pan?",
-    "choices": [
-      "Smother the flames by sliding a metal lid over the pan and turning off heat.",
-      "Pour a large pitcher of cold water directly into the hot grease."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_011",
-    "benchmark": "piqa",
-    "question": "How do you remove pet hair from a fabric sofa?",
-    "choices": [
-      "Roll a sticky lint roller or damp rubber glove across the sofa cushions.",
-      "Scrub the sofa cushions with sandpaper."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_012",
-    "benchmark": "piqa",
-    "question": "How do you keep freshly cut flowers alive longer in a vase?",
-    "choices": [
-      "Trim the stems at an angle and place them in fresh water with flower food.",
-      "Fill the vase with hot salted water and keep in the dark."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_013",
-    "benchmark": "piqa",
-    "question": "How do you peel a hard-boiled egg cleanly?",
-    "choices": [
-      "Roll the cooled egg gently on the counter to crack the shell before peeling under water.",
-      "Hit the egg with a metal meat tenderizer until flat."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_014",
-    "benchmark": "piqa",
-    "question": "How do you remove chewing gum stuck to cotton clothing?",
-    "choices": [
-      "Rub an ice cube over the gum until hardened, then scrape off gently.",
-      "Warm the gum with a hot hair dryer and smear it into the fabric."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_015",
-    "benchmark": "piqa",
-    "question": "How do you prevent tears while chopping a yellow onion?",
-    "choices": [
-      "Chill the onion in the refrigerator before cutting with a sharp knife.",
-      "Rub onion juice directly under both eyes before chopping."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_016",
-    "benchmark": "piqa",
-    "question": "How do you clean dust from computer keyboard keys?",
-    "choices": [
-      "Use a can of compressed air to blow out debris between keys.",
-      "Submerge the keyboard in soapy bathwater while plugged in."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_017",
-    "benchmark": "piqa",
-    "question": "How do you remove red wine stains from a white tablecloth?",
-    "choices": [
-      "Blot immediately with a clean cloth and cover with table salt or club soda.",
-      "Rub black shoe polish over the red wine stain."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_018",
-    "benchmark": "piqa",
-    "question": "How do you sharpen dull kitchen scissors?",
-    "choices": [
-      "Cut through several layers of aluminum foil multiple times.",
-      "Cut through a steel pipe with the scissors."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_019",
-    "benchmark": "piqa",
-    "question": "How do you keep bread fresh for several days?",
-    "choices": [
-      "Store the bread in a cool, dry breadbox or paper bag.",
-      "Store the bread unwrapped in a damp, hot bathroom."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_020",
-    "benchmark": "piqa",
-    "question": "How do you unclog a slow bathroom sink drain naturally?",
-    "choices": [
-      "Pour baking soda followed by white vinegar down the drain, then flush with hot water.",
-      "Stuff cotton balls down the drain to soak up water."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_021",
-    "benchmark": "piqa",
-    "question": "How do you prevent mirrors from fogging up during a hot shower?",
-    "choices": [
-      "Apply a thin layer of shaving cream or soapy water to the glass and buff dry.",
-      "Spray vegetable oil across the mirror surface."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_022",
-    "benchmark": "piqa",
-    "question": "How do you ripen green avocados quickly?",
-    "choices": [
-      "Place the avocados in a brown paper bag with a banana or apple.",
-      "Submerge the avocados in cold water in the freezer."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_023",
-    "benchmark": "piqa",
-    "question": "How do you remove water rings from a wooden coffee table?",
-    "choices": [
-      "Gently buff the white ring with a mixture of baking soda and non-gel toothpaste.",
-      "Pour household bleach over the wooden coffee table."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_024",
-    "benchmark": "piqa",
-    "question": "How do you clean burnt food from the bottom of a stainless steel pot?",
-    "choices": [
-      "Simmer water with baking soda in the pot, then scrub with a scouring pad.",
-      "Scrape the pot bottom with a heavy steel chisel."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_025",
-    "benchmark": "piqa",
-    "question": "How do you keep brown sugar soft in storage?",
-    "choices": [
-      "Place a slice of bread or a terracotta sugar saver inside the airtight container.",
-      "Leave the brown sugar container open next to a hot radiator."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_026",
-    "benchmark": "piqa",
-    "question": "How do you remove sticky adhesive residue from a glass bottle?",
-    "choices": [
-      "Rub the sticky area with vegetable oil or isopropyl alcohol and wipe clean.",
-      "Scrape the glass with coarse sandpaper."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_027",
-    "benchmark": "piqa",
-    "question": "How do you stop a squeaky door hinge?",
-    "choices": [
-      "Apply a few drops of lubricating oil or petroleum jelly to the hinge pin.",
-      "Pour water and sand over the door hinge pin."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_028",
-    "benchmark": "piqa",
-    "question": "How do you get rid of garlic smell on your hands after cooking?",
-    "choices": [
-      "Rub your wet hands against a stainless steel surface or sink under cold water.",
-      "Rub your hands with garlic paste and warm oil."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_029",
-    "benchmark": "piqa",
-    "question": "How do you test if raw eggs are still fresh?",
-    "choices": [
-      "Place the egg in a bowl of cold water; fresh eggs sink to the bottom.",
-      "Shake the egg hard until the shell breaks open."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_030",
-    "benchmark": "piqa",
-    "question": "How do you clean a cloudy glass shower door?",
-    "choices": [
-      "Spray with a solution of equal parts white vinegar and water, then wipe with a microfiber cloth.",
-      "Scrub the glass with steel wool and bleach."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_031",
-    "benchmark": "piqa",
-    "question": "How do you remove permanent marker ink from a dry-erase whiteboard?",
-    "choices": [
-      "Draw over the permanent marker lines with a dry-erase marker and wipe away.",
-      "Scrape the whiteboard surface with a razor blade."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_032",
-    "benchmark": "piqa",
-    "question": "How do you dry wet soaked sneakers quickly without ruining them?",
-    "choices": [
-      "Stuff them with crumpled newspaper and place in a well-ventilated warm area.",
-      "Bake the sneakers in a hot kitchen oven for an hour."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_033",
-    "benchmark": "piqa",
-    "question": "How do you clean tarnished silver silverware at home?",
-    "choices": [
-      "Line a bowl with aluminum foil, add baking soda and hot water, and soak the silver.",
-      "Scrub the silver vigorously with coarse driveway gravel."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_034",
-    "benchmark": "piqa",
-    "question": "How do you prevent eyeglasses from slipping down your nose?",
-    "choices": [
-      "Wrap small silicone ear grips or rubber bands around the temple tips.",
-      "Apply thick butter to the bridge of your nose."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_035",
-    "benchmark": "piqa",
-    "question": "How do you preserve fresh herbs like cilantro or parsley?",
-    "choices": [
-      "Place the herb stems in a glass of water like a bouquet and cover loosely with a bag.",
-      "Chop the herbs and leave them uncovered in direct sunlight."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_036",
-    "benchmark": "piqa",
-    "question": "How do you prevent static cling in laundry?",
-    "choices": [
-      "Toss a wool dryer ball or sheet of aluminum foil into the dryer with clothes.",
-      "Pour liquid cooking oil over the clothes in the dryer."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_037",
-    "benchmark": "piqa",
-    "question": "How do you thread a thick yarn needle easily?",
-    "choices": [
-      "Fold a piece of tape or thread over the yarn tip to compress the fibers.",
-      "Fray the yarn tip into multiple loose strands."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_038",
-    "benchmark": "piqa",
-    "question": "How do you remove candle wax from a tablecloth?",
-    "choices": [
-      "Place a paper towel over the wax and run a warm iron on low heat over it.",
-      "Pour boiling oil over the wax stain."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_039",
-    "benchmark": "piqa",
-    "question": "How do you keep potatoes from sprouting in the pantry?",
-    "choices": [
-      "Store them in a cool, dark, dry place away from onions.",
-      "Store them in a clear plastic bag in direct sunlight."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_040",
-    "benchmark": "piqa",
-    "question": "How do you remove ink stains from a leather jacket?",
-    "choices": [
-      "Gently dab the ink spot with a cotton swab dipped in rubbing alcohol.",
-      "Submerge the leather jacket in a bucket of bleach."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_041",
-    "benchmark": "piqa",
-    "question": "How do you keep cheese from drying out in the fridge?",
-    "choices": [
-      "Wrap the cheese in parchment or cheese paper and place inside a loose plastic bag.",
-      "Leave the unwrapped cheese directly under the refrigerator fan."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_042",
-    "benchmark": "piqa",
-    "question": "How do you soothe a mild minor burn on your finger?",
-    "choices": [
-      "Hold the finger under cool running tap water for ten to fifteen minutes.",
-      "Apply ice cubes directly or cover with hot butter."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_043",
-    "benchmark": "piqa",
-    "question": "How do you clean mineral scale from an electric kettle?",
-    "choices": [
-      "Boil equal parts water and white vinegar in the kettle, then rinse thoroughly.",
-      "Fill the kettle with bleach and dish soap and boil."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_044",
-    "benchmark": "piqa",
-    "question": "How do you revive wilted celery stalks?",
-    "choices": [
-      "Trim the bottoms and stand the celery stalks in a glass of cold ice water.",
-      "Bake the wilted celery in the oven at high heat."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_045",
-    "benchmark": "piqa",
-    "question": "How do you remove a stripped screw from wood?",
-    "choices": [
-      "Place a wide rubber band over the screw head before inserting the screwdriver.",
-      "Hammer the screwdriver sideways into the wood."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_046",
-    "benchmark": "piqa",
-    "question": "How do you prevent ice cream from getting freezer burn?",
-    "choices": [
-      "Press a piece of plastic wrap directly against the surface of the ice cream before sealing.",
-      "Leave the ice cream container lid half open in the freezer."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_047",
-    "benchmark": "piqa",
-    "question": "How do you remove rust spots from kitchen knives?",
-    "choices": [
-      "Soak the blade in lemon juice or vinegar and scrub with a sponge.",
-      "Leave the wet knife in a puddle of salt water."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_048",
-    "benchmark": "piqa",
-    "question": "How do you keep ants away from your kitchen counter naturally?",
-    "choices": [
-      "Wipe surfaces with a solution of white vinegar and water or sprinkle cinnamon.",
-      "Leave sugar syrup trails along the countertops."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_049",
-    "benchmark": "piqa",
-    "question": "How do you deodorize a smelly kitchen garbage disposal?",
-    "choices": [
-      "Grind citrus peels and ice cubes down the disposal while running cold water.",
-      "Pour hot bacon grease down the running disposal."
-    ],
-    "answer": 0
-  },
-  {
-    "id": "piqa_050",
-    "benchmark": "piqa",
-    "question": "How do you clean an oily eyeglasses lens without scratching it?",
-    "choices": [
-      "Rinse with lukewarm water, add a drop of mild dish soap, rinse, and dry with microfiber.",
-      "Wipe the dry lens with coarse paper towels and saliva."
-    ],
-    "answer": 0
+    "answer": 3,
+    "source": {
+      "dataset": "Rowan/hellaswag",
+      "split": "validation",
+      "row": 50048
+    }
   }
 ]

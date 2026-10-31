@@ -927,10 +927,10 @@ class Store:
                     max_missed_syncs=excluded.max_missed_syncs,
                     excused_groups=excluded.excused_groups,
                     group_rates=excluded.group_rates,
-                    eval_loss=COALESCE(excluded.eval_loss, jobs.eval_loss),
-                    eval_perplexity=COALESCE(excluded.eval_perplexity, jobs.eval_perplexity),
-                    eval_accuracy=COALESCE(excluded.eval_accuracy, jobs.eval_accuracy),
-                    eval_benchmarks=CASE WHEN excluded.eval_benchmarks != '{}' THEN excluded.eval_benchmarks ELSE jobs.eval_benchmarks END,
+                    eval_loss=excluded.eval_loss,
+                    eval_perplexity=excluded.eval_perplexity,
+                    eval_accuracy=excluded.eval_accuracy,
+                    eval_benchmarks=excluded.eval_benchmarks,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -960,10 +960,10 @@ class Store:
                     int(getattr(job, "max_missed_syncs", 2)),
                     json.dumps(sorted(getattr(job, "excused_groups", set()))),
                     json.dumps({str(k): v for k, v in getattr(job, "group_rates", {}).items()}),
-                    getattr(job, "eval_loss", None),
-                    getattr(job, "eval_perplexity", None),
-                    getattr(job, "eval_accuracy", None),
-                    json.dumps(getattr(job, "eval_benchmarks", {})),
+                    job.eval_loss,
+                    job.eval_perplexity,
+                    job.eval_accuracy,
+                    json.dumps(job.eval_benchmarks),
                     str(job.state),
                     job.reason, json.dumps(getattr(job, "problem", {})),
                     json.dumps(list(job.warnings)),
@@ -971,59 +971,6 @@ class Store:
                 ),
             )
             self._db.commit()
-
-    def save_job_eval(
-        self,
-        job_id: str,
-        *,
-        eval_loss: float | None = None,
-        eval_perplexity: float | None = None,
-        eval_accuracy: float | None = None,
-        eval_benchmarks: dict[str, Any] | None = None,
-    ) -> None:
-        """Record post-training evaluation metrics for a job."""
-        now = time.time()
-        with self._lock:
-            self._db.execute(
-                """
-                UPDATE jobs
-                SET eval_loss = ?,
-                    eval_perplexity = ?,
-                    eval_accuracy = ?,
-                    eval_benchmarks = ?,
-                    updated_at = ?
-                WHERE job_id = ?
-                """,
-                (
-                    eval_loss,
-                    eval_perplexity,
-                    eval_accuracy,
-                    json.dumps(eval_benchmarks or {}),
-                    now,
-                    job_id,
-                ),
-            )
-            self._db.commit()
-
-    def get_job_eval(self, job_id: str) -> dict[str, Any] | None:
-        """Fetch post-training evaluation metrics for a job."""
-        with self._lock:
-            row = self._db.execute(
-                """
-                SELECT eval_loss, eval_perplexity, eval_accuracy, eval_benchmarks
-                FROM jobs WHERE job_id = ?
-                """,
-                (job_id,),
-            ).fetchone()
-            if not row:
-                return None
-            return {
-                "job_id": job_id,
-                "eval_loss": row["eval_loss"],
-                "perplexity": row["eval_perplexity"],
-                "accuracy": row["eval_accuracy"],
-                "benchmarks": json.loads(row["eval_benchmarks"] or "{}"),
-            }
 
     def save_progress(self, job: Any) -> None:
         """Persist the stage rows and any new curve points for one job."""

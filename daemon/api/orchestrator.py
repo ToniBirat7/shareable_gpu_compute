@@ -78,9 +78,11 @@ from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
     TERMINAL,
     Job,
+    JobNotDoneError,
     JobQueue,
     JobState,
     Link,
+    NotJobMemberError,
     _NotOnDisk,
     accept_sync,
     close_peer_step,
@@ -1634,51 +1636,27 @@ def submit_job_eval(
 ) -> dict[str, Any]:
     """A worker reports post-training evaluation metrics for a finished job."""
     auth.verify_worker(request, body.node_id)
-    job = _jobs.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"no job {job_id}")
-
-    accuracy: float | None = None
-    if "micro_eval" in body.benchmarks and isinstance(body.benchmarks["micro_eval"], dict):
-        accuracy = body.benchmarks["micro_eval"].get("accuracy")
-
-    job.eval_loss = body.eval_loss
-    job.eval_perplexity = body.perplexity
-    job.eval_accuracy = accuracy
-    job.eval_benchmarks = body.benchmarks
-
-    import math
-    diverged = False
-    if body.eval_loss is not None and (
-        math.isnan(body.eval_loss) or math.isinf(body.eval_loss) or body.eval_loss > 50.0
-    ):
-        diverged = True
-    if body.perplexity is not None and (
-        math.isnan(body.perplexity) or math.isinf(body.perplexity) or body.perplexity > 10000.0
-    ):
-        diverged = True
-
-    if diverged:
-        job.problem = problems.say("eval-diverged")
-    elif accuracy is not None and accuracy < 0.20:
-        job.problem = problems.say("eval-degraded")
-
-    if _store is not None:
-        _store.save_job_eval(
+    try:
+        job = _jobs.record_eval(
             job_id,
+            body.node_id,
             eval_loss=body.eval_loss,
-            eval_perplexity=body.perplexity,
-            eval_accuracy=accuracy,
-            eval_benchmarks=body.benchmarks,
+            perplexity=body.perplexity,
+            benchmarks=body.benchmarks,
         )
-        _store.save_job(job)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}") from None
+    except NotJobMemberError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    except JobNotDoneError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
     return {
-        "job_id": job_id,
-        "eval_loss": body.eval_loss,
-        "perplexity": body.perplexity,
-        "accuracy": accuracy,
-        "benchmarks": body.benchmarks,
+        "job_id": job.job_id,
+        "eval_loss": job.eval_loss,
+        "perplexity": job.eval_perplexity,
+        "accuracy": job.eval_accuracy,
+        "benchmarks": job.eval_benchmarks,
         "problem": job.problem,
     }
 
@@ -1688,18 +1666,14 @@ def get_job_eval(job_id: str) -> dict[str, Any]:
     """Read post-training evaluation metrics for a job."""
     job = _jobs.get(job_id)
     if job is None:
-        if _store is not None:
-            res = _store.get_job_eval(job_id)
-            if res is not None:
-                return res
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     return {
-        "job_id": job_id,
-        "eval_loss": getattr(job, "eval_loss", None),
-        "perplexity": getattr(job, "eval_perplexity", None),
-        "accuracy": getattr(job, "eval_accuracy", None),
-        "benchmarks": getattr(job, "eval_benchmarks", {}),
-        "problem": getattr(job, "problem", {}),
+        "job_id": job.job_id,
+        "eval_loss": job.eval_loss,
+        "perplexity": job.eval_perplexity,
+        "accuracy": job.eval_accuracy,
+        "benchmarks": job.eval_benchmarks,
+        "problem": job.problem,
     }
 
 

@@ -73,8 +73,16 @@ async def register_worker(client, node_id: str = "node-1") -> str:
 
 
 async def test_submit_and_get_job_eval(client):
-    token = await register_worker(client, "node-1")
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    token_1 = await register_worker(client, "node-1")
     job_id = await submit_test_job(client)
+    token_outsider = await register_worker(client, "node-outsider")
+
+    job = _jobs.get(job_id)
+    assert job is not None
+    job.progress.track("node-1", group_id=0, stage_index=0)
 
     payload = {
         "node_id": "node-1",
@@ -83,8 +91,8 @@ async def test_submit_and_get_job_eval(client):
         "benchmarks": {
             "micro_eval": {
                 "accuracy": 0.52,
-                "correct": 78,
-                "total": 150,
+                "correct": 52,
+                "total": 100,
             }
         },
         "eval_duration_s": 4.5,
@@ -94,11 +102,31 @@ async def test_submit_and_get_job_eval(client):
     r_unauth = await client.post(f"/api/v1/jobs/{job_id}/eval", json=payload)
     assert r_unauth.status_code == 401
 
-    # 2. Authenticated POST with worker token succeeds
+    # 2. Member worker (node-1) on job that is not DONE rejected with 409 Conflict
+    assert job.state is not JobState.DONE
+    r_not_done = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        json=payload,
+        headers={"authorization": f"Bearer {token_1}"},
+    )
+    assert r_not_done.status_code == 409
+
+    # 3. Non-member worker (node-outsider) rejected with 403 Forbidden even when job is DONE
+    job.state = JobState.DONE
+    payload_outsider = dict(payload, node_id="node-outsider")
+    r_non_member = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        json=payload_outsider,
+        headers={"authorization": f"Bearer {token_outsider}"},
+    )
+    assert r_non_member.status_code == 403
+
+    # 4. Member worker on DONE job succeeds with 200 OK
+    job.state = JobState.DONE
     r_post = await client.post(
         f"/api/v1/jobs/{job_id}/eval",
         json=payload,
-        headers={"authorization": f"Bearer {token}"},
+        headers={"authorization": f"Bearer {token_1}"},
     )
     assert r_post.status_code == 200
     data = r_post.json()
@@ -106,10 +134,10 @@ async def test_submit_and_get_job_eval(client):
     assert data["eval_loss"] == 2.145
     assert data["perplexity"] == 8.542
     assert data["accuracy"] == 0.52
-    assert data["benchmarks"]["micro_eval"]["correct"] == 78
+    assert data["benchmarks"]["micro_eval"]["correct"] == 52
     assert data["problem"] == {}
 
-    # 3. GET /jobs/{job_id}/eval is unauthenticated (ANYONE)
+    # 5. GET /jobs/{job_id}/eval is unauthenticated (ANYONE)
     r_get = await client.get(f"/api/v1/jobs/{job_id}/eval")
     assert r_get.status_code == 200
     get_data = r_get.json()
@@ -120,19 +148,27 @@ async def test_submit_and_get_job_eval(client):
 
 
 async def test_eval_degraded_problem_code(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
     token = await register_worker(client, "node-1")
     job_id = await submit_test_job(client)
 
-    # Accuracy 0.15 is below 0.20 threshold
+    job = _jobs.get(job_id)
+    assert job is not None
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.state = JobState.DONE
+
+    # Accuracy 0.10 is below chance minus 2 standard errors (threshold ~= 0.163 on 100 items)
     payload = {
         "node_id": "node-1",
         "eval_loss": 3.5,
         "perplexity": 33.1,
         "benchmarks": {
             "micro_eval": {
-                "accuracy": 0.15,
-                "correct": 22,
-                "total": 150,
+                "accuracy": 0.10,
+                "correct": 10,
+                "total": 100,
             }
         },
     }
@@ -145,11 +181,20 @@ async def test_eval_degraded_problem_code(client):
     assert r_post.status_code == 200
     data = r_post.json()
     assert data["problem"].get("code") == "eval-degraded"
+    assert data["problem"].get("kind") == "one-action"
 
 
 async def test_eval_diverged_problem_code(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
     token = await register_worker(client, "node-1")
     job_id = await submit_test_job(client)
+
+    job = _jobs.get(job_id)
+    assert job is not None
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.state = JobState.DONE
 
     # Catastrophic divergence: loss > 50.0 or perplexity > 10000.0
     payload = {
@@ -167,6 +212,7 @@ async def test_eval_diverged_problem_code(client):
     assert r_post.status_code == 200
     data = r_post.json()
     assert data["problem"].get("code") == "eval-diverged"
+    assert data["problem"].get("kind") == "one-action"
 
 
 async def test_eval_nonexistent_job_returns_404(client):
