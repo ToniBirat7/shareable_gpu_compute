@@ -203,7 +203,7 @@ mkdir -p "$WORK/coord/release" "$WORK/coord/bin"
 cp "$BIN" "$WORK/coord/bin/dscp-worker"
 ( cd "$WORK/coord/bin" && sha256sum dscp-worker | sed "s/dscp-worker\$/$ASSET/" > "$WORK/coord/release/SHA256SUMS" )
 sign "$KEY" "$WORK/coord/release"
-CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dscp-test-pip"
+CACHE="$(d="${DSCP_DATA:-/run/media/tonibirat/New Volume}"; [ -d "$d" ] && echo "$d/dscp/cache" || echo "${XDG_CACHE_HOME:-$HOME/.cache}")/dscp-test-pip"
 mkdir -p "$CACHE"
 ln -s "$CACHE" "$WORK/coord/pip-cache"
 ( cd "$WORK" && exec "${CLEAN[@]}" DSCP_HOME="$WORK/coord" "$WORK/coord/bin/dscp-worker" coordinator \

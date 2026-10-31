@@ -39,7 +39,7 @@ WORK=$(mktemp -d)
 PID=""
 AGENT=""
 trap 'for p in $AGENT $PID; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EXIT
-CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dscp-test-pip"
+CACHE="$(d="${DSCP_DATA:-/run/media/tonibirat/New Volume}"; [ -d "$d" ] && echo "$d/dscp/cache" || echo "${XDG_CACHE_HOME:-$HOME/.cache}")/dscp-test-pip"
 mkdir -p "$CACHE" "$WORK/home"
 ln -s "$CACHE" "$WORK/home/pip-cache"
 PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')

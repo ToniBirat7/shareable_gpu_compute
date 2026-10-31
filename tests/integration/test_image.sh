@@ -59,7 +59,7 @@ else
   exit 1
 fi
 
-POOL_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dscp-test-pip"
+POOL_CACHE="$(d="${DSCP_DATA:-/run/media/tonibirat/New Volume}"; [ -d "$d" ] && echo "$d/dscp/cache" || echo "${XDG_CACHE_HOME:-$HOME/.cache}")/dscp-test-pip"
 WHEELS="$DATA/wiped-pip/http-v2"
 mkdir -p "$POOL_CACHE" "$WHEELS" "$WORK/pool" "$WORK/data/pip-cache/http-v2"
 ln -s "$POOL_CACHE" "$WORK/pool/pip-cache"

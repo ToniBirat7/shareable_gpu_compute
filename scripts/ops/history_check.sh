@@ -19,7 +19,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 VERSION=8.30.1
 SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 TARBALL="gitleaks_${VERSION}_linux_x64.tar.gz"
-BIN="${XDG_CACHE_HOME:-$HOME/.cache}/dscp-gitleaks/$VERSION/gitleaks"
+BIN="$(d="${DSCP_DATA:-/run/media/tonibirat/New Volume}"; [ -d "$d" ] && echo "$d/dscp/cache" || echo "${XDG_CACHE_HOME:-$HOME/.cache}")/dscp-gitleaks/$VERSION/gitleaks"
 KEY="${DSCP_SIGNING_KEY:-$HOME/.dscp-signing/release.key}"
 FAIL=0
 

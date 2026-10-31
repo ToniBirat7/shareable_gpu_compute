@@ -11,7 +11,7 @@ if [ "${1:-}" != --inside ]; then
   trap 'rm -rf "$WORK"' EXIT
   # The namespaces have no internet, so the coordinator's runtime is built
   # here first, from the pip cache `test_join_dns.sh` shares.
-  CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dscp-test-pip"
+  CACHE="$(d="${DSCP_DATA:-/run/media/tonibirat/New Volume}"; [ -d "$d" ] && echo "$d/dscp/cache" || echo "${XDG_CACHE_HOME:-$HOME/.cache}")/dscp-test-pip"
   mkdir -p "$CACHE" "$WORK/a"
   ln -s "$CACHE" "$WORK/a/pip-cache"
   PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')

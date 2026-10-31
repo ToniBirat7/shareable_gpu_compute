@@ -46,7 +46,7 @@ if [ "${1:-}" != --inside ]; then
   WORK=$(mktemp -d)
   PID=""
   trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$WORK"' EXIT
-  CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dscp-test-pip"
+  CACHE="$(d="${DSCP_DATA:-/run/media/tonibirat/New Volume}"; [ -d "$d" ] && echo "$d/dscp/cache" || echo "${XDG_CACHE_HOME:-$HOME/.cache}")/dscp-test-pip"
   mkdir -p "$CACHE" "$WORK/coord"
   ln -s "$CACHE" "$WORK/coord/pip-cache"
   PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
