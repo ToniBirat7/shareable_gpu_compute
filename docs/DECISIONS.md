@@ -372,6 +372,11 @@ wrong numbers - it cannot decide a verdict, because the orchestrator judges,
 but Tier 1 is the only thing standing between that and a false rejection. See
 AUDIT 10l.
 
+**Post-training evaluation is unmetered (owner, 2026-10-31).** The finished-job
+eval (held-out perplexity and the micro-benchmark, `design/EVALS.md`) is part of
+the job's agreed cost: the machine that runs it earns no credit for it, and the
+submitter pays nothing extra.
+
 ---
 
 ## D15. Hard cap on local model cache, with the number visible
