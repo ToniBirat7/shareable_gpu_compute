@@ -38,7 +38,8 @@ stage "pytest"          ./scripts/ops/test.sh uv run pytest tests/ -q
 if [ "$FAST" -eq 0 ]; then
   # The same suite against a CPU torch, which is the only way the trainer and
   # the tensor half of the wire run at all.
-  stage "pytest (torch)" ./scripts/ops/test.sh --torch uv run pytest tests/ -q
+  stage "pytest (torch)"   ./scripts/ops/test.sh --torch uv run pytest tests/ -q
+  stage "regression eval"  ./scripts/ops/test.sh --torch uv run python3 scripts/ops/regression_eval.py
 fi
 
 if command -v cargo >/dev/null 2>&1; then
