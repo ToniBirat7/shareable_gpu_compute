@@ -202,6 +202,32 @@ export function standingAside(job: Job, fleet?: Fleet): string[] {
   });
 }
 
+/** Finished-job evaluation, in the order the coordinator records its benchmarks. */
+export function evaluationLines(job: Job): string[] {
+  const lines: string[] = [];
+  if (job.eval_perplexity != null) {
+    const loss = job.eval_loss == null ? "" : ` (loss ${job.eval_loss.toFixed(2)})`;
+    lines.push(`Held-out perplexity ${job.eval_perplexity.toFixed(1)}${loss}.`);
+  }
+  const byBenchmark = job.eval_benchmarks?.micro_eval?.by_benchmark;
+  for (const [key, name] of [["arc_easy", "ARC-Easy"], ["hellaswag", "HellaSwag"]] as const) {
+    const result = byBenchmark?.[key];
+    if (result) {
+      lines.push(`${name}: ${result.correct} of ${result.total} right (${(result.accuracy * 100).toFixed(0)}%). Chance is 25%.`);
+    }
+  }
+  return lines.length ? lines : ["Not evaluated yet."];
+}
+
+export function Evaluation({ job }: { job: Job }) {
+  if (job.state !== "done") return null;
+  return (
+    <div className="mt-3 space-y-1 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+      {evaluationLines(job).map((line) => <p key={line}>{line}</p>)}
+    </div>
+  );
+}
+
 export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
   const byId = new Map((fleet?.workers ?? []).map((w) => [w.node_id, w]));
   // Everyone the plan expects, plus anyone who has reported - a machine that

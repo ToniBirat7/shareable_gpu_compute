@@ -8,7 +8,7 @@ import { ArrowLeft } from "lucide-react";
 import { LossChart } from "@/components/charts";
 import { Card, Chip, Empty, Page, Row } from "@/components/ui";
 import {
-  ASSUMED_HOURS_PER_DAY, Figure, Presence, RunRule, metrics, runState, standingAside,
+  ASSUMED_HOURS_PER_DAY, Evaluation, Figure, Presence, RunRule, metrics, runState, standingAside,
 } from "@/components/runs";
 import { V1, fetcher, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -133,6 +133,7 @@ function Run() {
             note="Lit means here now. The rest contributed and went home."
           >
             <Presence job={job} fleet={fleet} />
+            <Evaluation job={job} />
             {standingAside(job, fleet).map((said) => (
               <p key={said} className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
                 {said}

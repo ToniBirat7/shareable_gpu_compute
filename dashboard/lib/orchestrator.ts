@@ -263,6 +263,18 @@ export interface Job {
   steps?: number;
   restarts: number;
   resume_step: number;
+  /** Finished-job held-out evaluation, absent on older orchestrators. */
+  eval_loss?: number | null;
+  eval_perplexity?: number | null;
+  eval_accuracy?: number | null;
+  eval_benchmarks?: {
+    micro_eval?: {
+      accuracy: number;
+      correct: number;
+      total: number;
+      by_benchmark: Record<string, { accuracy: number; correct: number; total: number }>;
+    };
+  };
   /** When it went to sleep, seconds since the epoch; 0 unless it is hibernating. */
   asleep_since?: number;
   /** Groups sitting out the open outer step (D33), the outer steps each has
