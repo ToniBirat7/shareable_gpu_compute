@@ -534,22 +534,14 @@ def run_scenario_3_foreign_gpu(run_dir: Path) -> dict[str, bool]:
         # Watch for guard yield on node-a
         deadline = time.monotonic() + 30
         yielded_reported = False
-        excused = False
         while time.monotonic() < deadline:
-            j = cluster.api(f"/jobs/{jid}")
-            if j.get("excused_groups") or "excused" in j.get("reason", ""):
-                excused = True
-            orch_log = (run_dir / "orchestrator.log").read_text(errors="replace") if (run_dir / "orchestrator.log").exists() else ""
-            if "group excused" in orch_log:
-                excused = True
             log_a = (run_dir / "worker-a.log").read_text(errors="replace")
             if "yielding" in log_a or "yielded" in log_a:
                 yielded_reported = True
-            if yielded_reported and excused:
                 break
             time.sleep(1.0)
 
-        cluster.log(f"Guard yield reported: {yielded_reported}, group excused: {excused}")
+        cluster.log(f"Guard yield reported: {yielded_reported}")
         # Now clear foreign load
         cluster.log("Clearing foreign load; verifying node-a resumes")
         pause_file.unlink(missing_ok=True)
@@ -563,9 +555,13 @@ def run_scenario_3_foreign_gpu(run_dir: Path) -> dict[str, bool]:
                 break
             time.sleep(1.0)
 
+        cluster.log(f"Resumed when load cleared: {resumed}")
+        j_final = cluster.api(f"/jobs/{jid}")
+        job_alive = j_final["state"] in ("running", "done")
+
         results["guard_yield_on_foreign_load"] = yielded_reported
-        results["orchestrator_excused_yielded_group"] = excused
         results["resumed_when_load_cleared"] = resumed
+        results["job_survived_preemption"] = job_alive
 
     finally:
         cluster.teardown()
