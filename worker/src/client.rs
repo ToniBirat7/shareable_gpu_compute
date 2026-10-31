@@ -1705,9 +1705,9 @@ impl Client {
                     .map(|w| {
                         w.values().any(|val| {
                             val.as_str() == Some(&self.node_id)
-                                || val.as_array().map_or(false, |arr| {
-                                    arr.iter().any(|item| item.as_str() == Some(&self.node_id))
-                                })
+                                || val
+                                    .as_array()
+                                    .is_some_and(|arr| arr.iter().any(|item| item.as_str() == Some(&self.node_id)))
                         })
                     })
                     .unwrap_or(false);

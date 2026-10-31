@@ -34,8 +34,8 @@ DATA = Path(os.environ.get("DSCP_DATA", "/run/media/tonibirat/New Volume"))
 NET = "10.88.0"
 PORT = 8000
 SECRET = "0123456789abcdef0123456789abcdef"
-TARGET_DIR = DATA / "dscp" / "target-ag" / "debug"
-WORKER_BIN = TARGET_DIR / "dscp-worker" if TARGET_DIR.exists() else DATA / "dscp" / "target" / "debug" / "dscp-worker"
+# The binary under test: DSCP_WORKER, or the checkout's own debug build.
+WORKER_BIN = Path(os.environ.get("DSCP_WORKER", DATA / "dscp" / "target" / "debug" / "dscp-worker"))
 
 DATASET = {
     "source": "hf:HuggingFaceFW/fineweb-edu",
@@ -803,11 +803,11 @@ def run_scenario_5_takeover_reclaim(run_dir: Path) -> dict[str, bool]:
         cluster.orch_url = f"http://{NET}.11:{PORT}"
         cluster.wait_orch(timeout=30.0)
 
-        # Read operator token minted by node a as standin
+        # The stand-in has written its secrets once it coordinates.
         sec_file_a = home_a / "coordinator" / "secrets.json"
-        while not sec_file_a.exists():
+        deadline = time.monotonic() + 60
+        while not sec_file_a.exists() and time.monotonic() < deadline:
             time.sleep(0.2)
-        token_a = json.loads(sec_file_a.read_text())["operator_token"]
 
         t_standin = cluster.api("/pool")
         standin_term = t_standin.get("term", 1)

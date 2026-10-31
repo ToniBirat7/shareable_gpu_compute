@@ -601,7 +601,7 @@ async def test_a_stand_in_asks_whether_the_others_chose_again_and_stands_aside(
     asked: list[int] = []
     later = (election.Tally(term=5, device_id="x", device_key="", votes=2, of=3),
              "http://10.0.0.9:47615")
-    monkeypatch.setattr(election, "moved_on", lambda _p, _r, _port, term: asked.append(term) or later)
+    monkeypatch.setattr(election, "moved_on", lambda _p, _r, _port, term, **_kw: asked.append(term) or later)
     # At its start: by its claim's term, which its copy may be older than.
     assert coordinator.moved_on(s.regent, str(tmp_path / "held.db")) == later and asked == [2]
     # And while it serves.
