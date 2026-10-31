@@ -109,11 +109,15 @@ def run_micro_job(device: str = "cpu") -> list[tuple[int, int, float]]:
                     sync_pending.clear()
 
         def run_trainer(group_id: int, res_list: list[tuple[int, int, float]]) -> None:
+            repo_dir = str(Path(__file__).resolve().parents[2])
+            adapter_path = tmp / f"adapter-{group_id}.safetensors"
             cmd = [
                 sys.executable,
-                "worker/trainer.py",
+                f"{repo_dir}/worker/trainer.py",
                 "--job-id",
                 f"reg-job-{group_id}",
+                "--adapter-out",
+                str(adapter_path),
                 "--stage-idx",
                 "0",
                 "--total-stages",
@@ -159,7 +163,6 @@ def run_micro_job(device: str = "cpu") -> list[tuple[int, int, float]]:
                 "--device",
                 device,
             ]
-            repo_dir = str(Path(__file__).resolve().parents[2])
             env = dict(os.environ, PYTHONPATH=f"{repo_dir}:{repo_dir}/daemon")
             p = subprocess.Popen(
                 cmd,
@@ -167,6 +170,7 @@ def run_micro_job(device: str = "cpu") -> list[tuple[int, int, float]]:
                 stderr=subprocess.PIPE,
                 text=True,
                 env=env,
+                cwd=str(tmp),
             )
             assert p.stdout is not None
             for line in iter(p.stdout.readline, ""):
