@@ -138,6 +138,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     eval_accuracy      REAL DEFAULT NULL,
     eval_benchmarks    TEXT NOT NULL DEFAULT '{}',
     eval_unavailable   TEXT DEFAULT NULL,
+    evaluator          TEXT DEFAULT NULL,
+    evaluator_assigned_at REAL DEFAULT 0.0,
+    eval_deadline      REAL DEFAULT 0.0,
+    eval_candidates    TEXT NOT NULL DEFAULT '[]',
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
     -- Why it cannot be placed, as the catalogue says it (`daemon/problems.py`).
@@ -705,6 +709,10 @@ class Store:
         ("jobs", "eval_accuracy", "REAL DEFAULT NULL"),
         ("jobs", "eval_benchmarks", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "eval_unavailable", "TEXT DEFAULT NULL"),
+        ("jobs", "evaluator", "TEXT DEFAULT NULL"),
+        ("jobs", "evaluator_assigned_at", "REAL DEFAULT 0.0"),
+        ("jobs", "eval_deadline", "REAL DEFAULT 0.0"),
+        ("jobs", "eval_candidates", "TEXT NOT NULL DEFAULT '[]'"),
     )
 
     def _migrate(self) -> list[str]:
@@ -907,8 +915,9 @@ class Store:
                                   group_rates,
                                   eval_loss, eval_perplexity, eval_accuracy, eval_benchmarks,
                                   eval_unavailable,
+                                  evaluator, evaluator_assigned_at, eval_deadline, eval_candidates,
                                   state, reason, problem, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason,
                     problem=excluded.problem,
@@ -935,6 +944,10 @@ class Store:
                     eval_accuracy=excluded.eval_accuracy,
                     eval_benchmarks=excluded.eval_benchmarks,
                     eval_unavailable=excluded.eval_unavailable,
+                    evaluator=excluded.evaluator,
+                    evaluator_assigned_at=excluded.evaluator_assigned_at,
+                    eval_deadline=excluded.eval_deadline,
+                    eval_candidates=excluded.eval_candidates,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -969,6 +982,10 @@ class Store:
                     job.eval_accuracy,
                     json.dumps(job.eval_benchmarks),
                     getattr(job, "eval_unavailable", None),
+                    getattr(job, "evaluator", None),
+                    float(getattr(job, "evaluator_assigned_at", 0.0)),
+                    float(getattr(job, "eval_deadline", 0.0)),
+                    json.dumps(getattr(job, "eval_candidates", [])),
                     str(job.state),
                     job.reason, json.dumps(getattr(job, "problem", {})),
                     json.dumps(list(job.warnings)),

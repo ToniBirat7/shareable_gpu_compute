@@ -980,6 +980,8 @@ def load_stage(
     pin_attention(model)
     _, layers = find_decoder_layers(model)
     total = len(layers)
+    if end <= 0 or end > total:
+        end = total
     if not 0 <= start < end <= total:
         raise SystemExit(f"layers [{start}:{end}] outside a {total}-layer model")
 
@@ -3444,14 +3446,120 @@ def generate(args: Any, device: torch.device) -> int:
     return 0
 
 
+def evaluate_post_training(args: argparse.Namespace, device: torch.device) -> int:
+    """Run post-training evaluation on a single machine."""
+    import time
+
+    from transformers import AutoTokenizer
+
+    from daemon.evals.evaluator import (
+        compute_perplexity,
+        evaluate_benchmark,
+        load_micro_eval_questions,
+    )
+
+    t0 = time.time()
+    model_dir = Path(args.model_dir)
+
+    try:
+        tok = AutoTokenizer.from_pretrained(str(model_dir))
+    except Exception as exc:
+        note(f"failed to load tokenizer from {model_dir}: {exc}")
+        tok = None
+
+    try:
+        model, layers, total = load_stage(
+            model_dir, device, start=0, end=0, dtype=args.dtype, init=args.init
+        )
+        if args.adapter_in and Path(args.adapter_in).exists():
+            apply_lora(
+                layers,
+                range(0, total),
+                args.lora_rank,
+                args.lora_alpha,
+                torch.float32,
+                mode=args.lora_mode,
+                dropout=0.0,
+            )
+            loaded = load_adapter(model, Path(args.adapter_in))
+            note(f"evaluator loaded {loaded} adapter tensors from {args.adapter_in}")
+        model.eval()
+    except Exception as exc:
+        note(f"model loading failed during eval: {exc}")
+        out = {
+            "eval_loss": None,
+            "perplexity": None,
+            "micro_eval": None,
+            "diverged": True,
+            "eval_duration_s": round(time.time() - t0, 3),
+        }
+        if args.eval_out:
+            Path(args.eval_out).write_text(json.dumps(out), encoding="utf-8")
+        emit(event="eval_done", diverged=True, error=str(exc))
+        return 0
+
+    # 1. Micro-benchmarks
+    bm_report = None
+    questions_file = Path(args.questions) if args.questions else None
+    try:
+        questions = load_micro_eval_questions(questions_file)
+        if tok is not None:
+            bm_report = evaluate_benchmark(
+                model, tok, questions, alpha=1.0, device=device
+            )
+    except Exception as exc:
+        note(f"micro-benchmark evaluation error: {exc}")
+
+    # 2. Held-out perplexity
+    eval_loss = None
+    perplexity = None
+    if tok is not None:
+        try:
+            text = CORPUS
+            eval_loss, perplexity = compute_perplexity(
+                model, tok, text, max_seq_len=min(args.seq, 512), device=device
+            )
+        except Exception as exc:
+            note(f"perplexity evaluation error: {exc}")
+
+    duration = round(time.time() - t0, 3)
+    is_diverged = False
+    if eval_loss is not None and (math.isnan(eval_loss) or math.isinf(eval_loss) or eval_loss > 50.0):
+        is_diverged = True
+        eval_loss = None
+        perplexity = None
+
+    out = {
+        "eval_loss": eval_loss,
+        "perplexity": perplexity,
+        "micro_eval": bm_report,
+        "diverged": is_diverged,
+        "eval_duration_s": duration,
+    }
+
+    if args.eval_out:
+        Path(args.eval_out).write_text(json.dumps(out), encoding="utf-8")
+    else:
+        print(f"DSCP_EVAL_JSON:{json.dumps(out)}")
+
+    emit(event="eval_done", diverged=is_diverged, duration_s=duration)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run one pipeline stage of a LoRA job.")
     ap.add_argument("--job-id", default="local")
-    ap.add_argument("--stage-idx", type=int, required=True)
-    ap.add_argument("--total-stages", type=int, required=True)
+    ap.add_argument("--stage-idx", type=int, default=0)
+    ap.add_argument("--total-stages", type=int, default=1)
     ap.add_argument("--model-dir", required=True)
-    ap.add_argument("--layer-start", type=int, required=True)
-    ap.add_argument("--layer-end", type=int, required=True)
+    ap.add_argument("--layer-start", type=int, default=0)
+    ap.add_argument("--layer-end", type=int, default=0)
+    ap.add_argument("--eval", action="store_true",
+                    help="run post-training evaluation on full model and exit")
+    ap.add_argument("--eval-out", default="", metavar="PATH",
+                    help="write evaluation result JSON to this path")
+    ap.add_argument("--questions", default="", metavar="PATH",
+                    help="path to micro_eval.json questions file")
     # Each link is either answered or dialled. Which end does which is the
     # orchestrator's decision, not this process's: a volunteer laptop sits
     # behind a firewall nobody administers, so the anchor listens.
@@ -3711,6 +3819,8 @@ def main() -> int:
         # A verifier runs one forward and reports; it never trains, never opens
         # a peer socket and never writes an adapter, so it takes its own path
         # rather than a flag threaded through `train`.
+        if args.eval:
+            return evaluate_post_training(args, device)
         if args.verify_node:
             return verify(args, device)
         if args.mode == "generate":

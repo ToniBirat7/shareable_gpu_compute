@@ -29,7 +29,7 @@ Every command for building, testing and running DSCP, moved out of `CLAUDE.md` o
 
 ## Testing without a second machine
 
-- E2E without a second machine: `uv run scripts/ops/netns_pair.py --scenario pipeline|sync|reach` (`reach` = a real firewall); a shaped gigabit
+- E2E without a second machine: `uv run scripts/ops/netns_pair.py --scenario pipeline|sync|reach|eval` (`reach` = a real firewall, `eval` = post-training evaluation); a shaped gigabit
   switch `netns_switch.py [--train|--drill]`; the pilot's week in 25 minutes `netns_pilot.py` (run it after any
   scheduler, barrier or credit change; `--takeover` after any change to D37's election, follow or copy).
 - Faults, one at a time: `uv run scripts/ops/netns_chaos.py --scenario 1..7|all` (stop budget, full disk, a tenant on the card, flapping link, coordinator

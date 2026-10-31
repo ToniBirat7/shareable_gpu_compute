@@ -2253,7 +2253,7 @@ fn agent() -> Result<(), String> {
             continue;
         }
         match poller.assignment() {
-            Ok(Some(a)) => {
+            Ok(Some(client::WorkAssignment::Stage(a))) => {
                 println!(
                     "\n  assigned {} layers [{}:{}] of {} ({}) as stage {} of {}",
                     a.job_id, a.layer_start, a.layer_end, a.model_name, a.dtype, a.stage_index, a.total_stages
@@ -2310,6 +2310,41 @@ fn agent() -> Result<(), String> {
                 if !shutting_down() {
                     if let Err(e) = poller.register() {
                         error!("  could not re-register after {job}: {e}");
+                    }
+                }
+            }
+            Ok(Some(client::WorkAssignment::Eval(e))) => {
+                println!("\n  assigned evaluation of {} ({})", e.job_id, e.model_name);
+                let job = e.job_id.clone();
+                guards.commit();
+                status::update(|s| {
+                    s.job = Some(status::Job {
+                        job_id: e.job_id.clone(),
+                        model: e.model_name.clone(),
+                        mode: "eval".into(),
+                        group: 0,
+                        stage: 0,
+                        total_stages: 1,
+                        layers: [0, 0],
+                        started_at: status::now(),
+                    })
+                });
+                let outcome = launch_eval(&e, &base, &node_id, tier, Some(&guards));
+                status::update(|s| s.job = None);
+                guards.uncommit();
+                match outcome {
+                    Ok(()) => println!("\n  {job} evaluation finished; waiting for the next"),
+                    Err(e) if guards.yielded() => println!(
+                        "\n  {job} eval stopped: this machine yielded ({})\n                           waiting until the guards clear ({e})",
+                        guards.verdict().map(|v| v.reason).unwrap_or_default(),
+                    ),
+                    Err(e) => {
+                        error!("\n  {job} evaluation failed: {e}\n  waiting for the next");
+                    }
+                }
+                if !shutting_down() {
+                    if let Err(e) = poller.register() {
+                        error!("  could not re-register after eval: {e}");
                     }
                 }
             }
@@ -2655,6 +2690,145 @@ fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8)
         Err(e) => return Err(e),
     }
     let _ = std::fs::remove_file(&adapter);
+    Ok(())
+}
+
+/// Run post-training evaluation on a finished model.
+///
+/// Fetches the assembled adapter from the coordinator via the device-authenticated
+/// route, launches `trainer.py --eval`, and posts the resulting metrics.
+fn launch_eval(
+    e: &client::EvalAssignment,
+    base: &str,
+    node_id: &str,
+    tier: u8,
+    guards: Option<&Arc<guard::Guard>>,
+) -> Result<(), String> {
+    let py = python_path();
+    if !py.exists() {
+        return Err(format!("no runtime at {}; run `provision` first", py.display()));
+    }
+    let script =
+        std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| repo_root().join("worker/trainer.py"));
+    if !script.exists() {
+        return Err(format!(
+            "no trainer at {}. This binary carries one; DSCP_REPO or DSCP_TRAINER is pointing elsewhere",
+            script.display()
+        ));
+    }
+    let model_dir = std::env::var("DSCP_MODEL_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join("models").join(&e.model_name));
+    if !model_dir.exists() {
+        eprintln!("  no weights at {}; fetching", model_dir.display());
+        fetch_model(&e.model_name, &model_dir)?;
+    }
+
+    let adapters_dir = home().join("adapters");
+    let _ = std::fs::create_dir_all(&adapters_dir);
+    let adapter_path = adapters_dir.join(format!("{}-eval.safetensors", e.job_id));
+    let c = client::Client::new(base, node_id, tier, data_port())?;
+
+    println!("  fetching adapter for evaluation: {}", e.job_id);
+    let n = c.fetch_eval_adapter(&e.job_id, &adapter_path)?;
+    println!("  fetched eval adapter ({n} bytes)");
+
+    let eval_out_path = home().join("adapters").join(format!("{}-eval.json", e.job_id));
+    let _ = std::fs::remove_file(&eval_out_path);
+
+    let mut cmd = Command::new(&py);
+    if std::env::var_os("PYTORCH_CUDA_ALLOC_CONF").is_none() {
+        cmd.env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True");
+    }
+    cmd.arg(&script)
+        .arg("--eval")
+        .arg("--job-id")
+        .arg(&e.job_id)
+        .arg("--model-dir")
+        .arg(&model_dir)
+        .arg("--adapter-in")
+        .arg(&adapter_path)
+        .arg("--eval-out")
+        .arg(&eval_out_path);
+
+    let questions_path = repo_root().join("daemon/evals/benchmarks/micro_eval.json");
+    if questions_path.exists() {
+        cmd.arg("--questions").arg(&questions_path);
+    }
+    if let Some(spec) = &e.dataset {
+        let datasets = home().join("datasets");
+        cmd.arg("--dataset").arg(spec.to_string()).arg("--dataset-dir").arg(&datasets);
+    }
+    if e.loss_chunk > 0 {
+        cmd.arg("--loss-chunk").arg(e.loss_chunk.to_string());
+    }
+
+    let _ = std::fs::remove_file(stop_file(&e.job_id));
+    cmd.env("DSCP_STOP_FILE", stop_file(&e.job_id));
+    cmd.stdout(Stdio::piped());
+
+    println!("  launching eval on {}", py.display());
+    let mut child = cmd.spawn().map_err(|err| format!("could not start eval trainer: {err}"))?;
+    let stdout = child.stdout.take().ok_or("the eval trainer has no stdout")?;
+
+    let gone = Arc::new(AtomicBool::new(false));
+    if let Some(g) = guards {
+        g.hold(child.id(), &e.job_id, Arc::clone(&gone));
+    }
+
+    let reader = BufReader::new(stdout);
+    for line in reader.lines().map_while(Result::ok) {
+        if let Some(rest) = line.strip_prefix("NOTE: ") {
+            eprintln!("  {}", rest);
+        } else if !line.starts_with('{') {
+            println!("  {}", line);
+        }
+    }
+
+    let status = child.wait().map_err(|err| format!("waiting for eval child failed: {err}"))?;
+    gone.store(true, Ordering::Relaxed);
+    if let Some(g) = guards {
+        g.release();
+    }
+
+    if guards.is_some_and(|g| g.yielded()) {
+        let _ = std::fs::remove_file(&adapter_path);
+        let _ = std::fs::remove_file(&eval_out_path);
+        return Err("evaluator yielded".into());
+    }
+
+    if !status.success() {
+        let _ = std::fs::remove_file(&adapter_path);
+        let _ = std::fs::remove_file(&eval_out_path);
+        return Err(format!("eval process exited with status {status}"));
+    }
+
+    let mut payload = if eval_out_path.exists() {
+        let content = std::fs::read_to_string(&eval_out_path)
+            .map_err(|err| format!("failed to read eval result from {}: {err}", eval_out_path.display()))?;
+        serde_json::from_str::<serde_json::Value>(&content)
+            .map_err(|err| format!("failed to parse eval result JSON: {err}"))?
+    } else {
+        serde_json::json!({
+            "eval_loss": serde_json::Value::Null,
+            "perplexity": serde_json::Value::Null,
+            "micro_eval": serde_json::Value::Null,
+            "diverged": true,
+            "eval_duration_s": 0.0,
+        })
+    };
+
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("node_id".to_string(), serde_json::Value::String(node_id.to_string()));
+    }
+
+    let _ = std::fs::remove_file(&adapter_path);
+    let _ = std::fs::remove_file(&eval_out_path);
+
+    println!("  posting eval result for {}", e.job_id);
+    c.post_job_eval(&e.job_id, &payload)?;
+    println!("  evaluation recorded for {}", e.job_id);
+
     Ok(())
 }
 

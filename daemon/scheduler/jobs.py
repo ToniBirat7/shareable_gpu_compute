@@ -68,6 +68,7 @@ from daemon.scheduler.topology import (
     Plan,
     Stage,
     TopologyError,
+    _fixed_bytes,
     carries,
     solve,
 )
@@ -426,6 +427,10 @@ class Job:
     eval_accuracy: float | None = None
     eval_benchmarks: dict[str, Any] = field(default_factory=dict)
     eval_unavailable: str | None = None
+    evaluator: str | None = None
+    evaluator_assigned_at: float = 0.0
+    eval_deadline: float = 0.0
+    eval_candidates: list[str] = field(default_factory=list)
 
     @property
     def started(self) -> bool:
@@ -671,6 +676,10 @@ class JobQueue:
                 eval_accuracy=row.get("eval_accuracy"),
                 eval_benchmarks=json.loads(row.get("eval_benchmarks") or "{}"),
                 eval_unavailable=row.get("eval_unavailable"),
+                evaluator=row.get("evaluator"),
+                evaluator_assigned_at=float(row.get("evaluator_assigned_at") or 0.0),
+                eval_deadline=float(row.get("eval_deadline") or 0.0),
+                eval_candidates=json.loads(row.get("eval_candidates") or "[]"),
                 state=JobState(row["state"]), reason=row["reason"],
                 problem=json.loads(row.get("problem") or "{}"),
                 plan=rec["plan"], warnings=rec["warnings"],
@@ -1279,6 +1288,8 @@ class JobQueue:
         job.eval_perplexity = perplexity
         job.eval_accuracy = accuracy
         job.eval_benchmarks = benchmarks
+        job.evaluator = None
+        job.eval_candidates = []
 
         prob = evaluate_problem(
             eval_loss=eval_loss,
@@ -1294,33 +1305,158 @@ class JobQueue:
         self._persist(job)
         return job
 
+    # ───────────────────────── evaluation runner ─────────────────────────
+
+    def _select_eval_candidates(self, job: Job) -> list[str]:
+        """Candidate nodes among job members, sorted Tier 1 first, fitting forward memory."""
+        member_nodes = sorted(list(job.progress.stages.keys()))
+        if not member_nodes:
+            return []
+
+        total_weight_bytes = (
+            sum(job.profile.per_layer_bytes)
+            + job.profile.embedding_bytes
+            + job.profile.lm_head_bytes
+        )
+        total_eval_bytes = (
+            total_weight_bytes
+            + _fixed_bytes(
+                job.profile,
+                idx=0,
+                last=0,
+                tokens=job.seq_len,
+                loss_chunk=job.loss_chunk,
+                generate=True,
+            )
+        )
+
+        eligible: list[tuple[int, str]] = []
+        for nid in member_nodes:
+            rep = self.registry.report(nid)
+            if rep is None:
+                continue
+            if (job.tier1_only or job.dataset_privacy != "public") and rep.tier != 1:
+                continue
+            if rep.vram_free_gb * 1e9 < total_eval_bytes * 0.8:
+                continue
+            eligible.append((rep.tier, nid))
+
+        # Fall back to registered members respecting tier if strict VRAM filtered all
+        if not eligible:
+            for nid in member_nodes:
+                rep = self.registry.report(nid)
+                if rep is None:
+                    continue
+                if (job.tier1_only or job.dataset_privacy != "public") and rep.tier != 1:
+                    continue
+                eligible.append((rep.tier, nid))
+
+        eligible.sort(key=lambda x: (x[0], x[1]))
+        return [nid for _, nid in eligible[:2]]
+
+    def _eval_deadline_seconds(self, job: Job, node_id: str) -> float:
+        """Deadline computed from work (items x choices + held-out windows at measured rate with floor)."""
+        work_items = 400 + max(1, job.eval_batches)
+        sp = job.progress.stages.get(node_id)
+        step_s = (sp.ms / 1000.0) if (sp is not None and sp.ms > 0) else 0.1
+        forward_s = max(0.01, step_s / 3.0)
+        return max(60.0, work_items * forward_s * 3.0)
+
+    def _init_job_eval(self, job: Job, now: float | None = None) -> None:
+        """Select up to two candidates for post-training evaluation and assign the first."""
+        if job.eval_benchmarks or job.eval_unavailable:
+            return
+        t = time.time() if now is None else now
+        candidates = self._select_eval_candidates(job)
+        if not candidates:
+            job.eval_unavailable = "no machine could finish the evaluation"
+            job.evaluator = None
+            job.eval_candidates = []
+        else:
+            job.eval_candidates = candidates
+            job.evaluator = candidates[0]
+            job.evaluator_assigned_at = t
+            job.eval_deadline = t + self._eval_deadline_seconds(job, candidates[0])
+            log.info(
+                "evaluator assigned",
+                job_id=job.job_id,
+                evaluator=job.evaluator,
+                candidates=job.eval_candidates,
+                deadline_s=round(job.eval_deadline - t, 1),
+            )
+
+    def _check_evaluator_health(self, job: Job, now: float | None = None) -> None:
+        """Check evidence of evaluator failure and advance to the next candidate."""
+        if job.state is not JobState.DONE or not job.evaluator or job.eval_benchmarks or job.eval_unavailable:
+            return
+        t = time.time() if now is None else now
+
+        failed = False
+        reason = ""
+
+        rep = self.registry.report(job.evaluator)
+        if rep is None:
+            failed = True
+            reason = f"{job.evaluator} departed registry"
+        elif job.eval_deadline > 0 and t > job.eval_deadline:
+            failed = True
+            reason = f"{job.evaluator} exceeded deadline"
+
+        if failed:
+            log.warning("evaluator failed", job_id=job.job_id, node_id=job.evaluator, reason=reason)
+            remaining = [c for c in job.eval_candidates if c != job.evaluator]
+            if remaining:
+                job.eval_candidates = remaining
+                job.evaluator = remaining[0]
+                job.evaluator_assigned_at = t
+                job.eval_deadline = t + self._eval_deadline_seconds(job, remaining[0])
+                log.info("advanced to fallback evaluator", job_id=job.job_id, evaluator=job.evaluator)
+                self._persist(job)
+            else:
+                job.evaluator = None
+                job.eval_candidates = []
+                job.eval_unavailable = "no machine could finish the evaluation"
+                log.warning("all eval candidates failed", job_id=job.job_id)
+                self._persist(job)
+
+    @guarded
+    def eval_assignment_for(self, node_id: str, at: float | None = None) -> Job | None:
+        """The job for which node_id is currently the designated evaluator."""
+        for job in reversed(list(self._jobs.values())):
+            if job.state is JobState.DONE:
+                self._check_evaluator_health(job, now=at)
+                if job.evaluator == node_id and not job.eval_benchmarks and not job.eval_unavailable:
+                    return job
+        return None
+
     # ───────────────────────── lookup ─────────────────────────
 
     @guarded
     def busy_nodes(self) -> set[str]:
-        """Every node holding a stage of a job that is planned or running.
-
-        What a link probe must leave alone: a few megabytes of probe over Wi-Fi
-        is airtime a running pipeline would pay for.
-        """
+        """Every node holding a stage of a job that is planned or running, or running eval."""
         out: set[str] = set()
         for job in self._jobs.values():
-            if job.state not in (JobState.PLANNED, JobState.RUNNING) or job.plan is None:
-                continue
-            for group in job.plan.groups:
-                out.update(s.node_id for s in group.stages)
+            if job.state in (JobState.PLANNED, JobState.RUNNING) and job.plan is not None:
+                for group in job.plan.groups:
+                    out.update(s.node_id for s in group.stages)
+            elif job.state is JobState.DONE:
+                self._check_evaluator_health(job)
+                if job.evaluator and not job.eval_benchmarks and not job.eval_unavailable:
+                    out.add(job.evaluator)
         return out
 
     @guarded
     def assignment_for(
         self, node_id: str, registry: WorkerRegistry, at: float | None = None
     ) -> Assignment | None:
-        """The most recent planned job that gives this worker something to do.
+        """The most recent planned job that gives this worker something to do."""
+        # A node designated as evaluator for any finished job is not handed a stage
+        for job in self._jobs.values():
+            if job.state is JobState.DONE:
+                self._check_evaluator_health(job, now=at)
+                if job.evaluator == node_id and not job.eval_benchmarks and not job.eval_unavailable:
+                    return None
 
-        `at` is on the monotonic clock and injectable for the same reason the
-        registry's is: a test that cannot say when something happened has to
-        wait for it to really happen.
-        """
         for job in reversed(list(self._jobs.values())):
             # RUNNING too: a stage whose trainer died can ask again and rejoin a
             # job the others are still working on. Terminal states cannot, which
@@ -3218,6 +3354,12 @@ class JobQueue:
             f"; group(s) {', '.join(map(str, gone))} left before the end" if gone else "")
         log.info("job done", job_id=job.job_id, steps=_steps_done(job),
                  restarts=job.restarts, left=gone)
+        if job.mode != "lora":
+            job.eval_unavailable = "full-weight evaluation is not built yet"
+            job.evaluator = None
+            job.eval_candidates = []
+        else:
+            self._init_job_eval(job)
 
     @guarded
     def finish_if_the_rest_are_done(self, job: Job) -> bool:

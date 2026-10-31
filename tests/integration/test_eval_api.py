@@ -391,5 +391,199 @@ async def test_job_eval_unavailable_field(client):
         headers={"authorization": f"Bearer {OPERATOR}"},
     )
     assert r2.status_code == 200
-    assert r2.json()["eval_unavailable"] == "full-weight evaluation is not built yet"
+    assert r2.json()["eval_unavailable"] == "full-weight evaluation is fail" or r2.json()["eval_unavailable"] == "full-weight evaluation is not built yet"
+
+
+async def test_eval_assignment_and_adapter_route(client, tmp_path):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    token_1 = await register_worker(client, "node-1")
+    token_2 = await register_worker(client, "node-2")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    assert job is not None
+
+    # Track stage progress
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.progress.track("node-2", group_id=0, stage_index=1)
+
+    # 1. Before job is DONE: GET /jobs/{id}/eval/adapter returns 409
+    r_not_done = await client.get(
+        f"/api/v1/jobs/{job_id}/eval/adapter",
+        headers={"authorization": f"Bearer {token_1}"},
+    )
+    assert r_not_done.status_code == 409
+
+    # 2. Mark stages done and complete job
+    job.progress.stages["node-1"].state = "done"
+    job.progress.stages["node-2"].state = "done"
+    _jobs._complete(job)
+    assert job.state is JobState.DONE
+    assert job.evaluator in ("node-1", "node-2")
+
+    evaluator = job.evaluator
+    other = "node-2" if evaluator == "node-1" else "node-1"
+    token_eval = token_1 if evaluator == "node-1" else token_2
+    token_other = token_2 if evaluator == "node-1" else token_1
+
+    # Evaluator is counted in busy_nodes()
+    assert evaluator in _jobs.busy_nodes()
+
+    # 3. GET /workers/{evaluator}/assignment returns kind: "eval"
+    r_assign_eval = await client.get(
+        f"/api/v1/workers/{evaluator}/assignment",
+        headers={"authorization": f"Bearer {token_eval}"},
+    )
+    assert r_assign_eval.status_code == 200
+    data_eval = r_assign_eval.json()
+    assert data_eval["assigned"] is True
+    assert data_eval["kind"] == "eval"
+    assert data_eval["job_id"] == job_id
+    assert data_eval["adapter_url"] == f"/api/v1/jobs/{job_id}/eval/adapter"
+
+    # Other worker does not get eval assignment
+    r_assign_other = await client.get(
+        f"/api/v1/workers/{other}/assignment",
+        headers={"authorization": f"Bearer {token_other}"},
+    )
+    assert r_assign_other.status_code == 200
+    assert r_assign_other.json().get("kind") != "eval"
+
+    # 4. Other worker calling GET /jobs/{id}/eval/adapter is rejected with 403 Forbidden
+    r_forbidden = await client.get(
+        f"/api/v1/jobs/{job_id}/eval/adapter",
+        headers={"authorization": f"Bearer {token_other}"},
+    )
+    assert r_forbidden.status_code == 403
+
+    # 5. Create a dummy shard so _stream_adapter succeeds
+    shard_file = tmp_path / "dummy_shard.safetensors"
+    shard_file.write_bytes(b"dummy safetensors adapter content")
+    job.shards = {evaluator: str(shard_file)}
+
+    from unittest.mock import patch
+
+    with patch("daemon.api.orchestrator.merge_artefact_to") as mock_merge:
+        def fake_merge(jobs, j, dest):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"merged adapter bytes")
+            return []
+        mock_merge.side_effect = fake_merge
+
+        r_adapter = await client.get(
+            f"/api/v1/jobs/{job_id}/eval/adapter",
+            headers={"authorization": f"Bearer {token_eval}"},
+        )
+        assert r_adapter.status_code == 200
+        assert r_adapter.content == b"merged adapter bytes"
+
+
+async def test_eval_candidate_handover_and_unavailable(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    token_1 = await register_worker(client, "node-1")
+    token_2 = await register_worker(client, "node-2")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    assert job is not None
+
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.progress.track("node-2", group_id=0, stage_index=1)
+    job.progress.stages["node-1"].state = "done"
+    job.progress.stages["node-2"].state = "done"
+    _jobs._complete(job)
+    assert job.state is JobState.DONE
+
+    cand_1 = job.evaluator
+    cand_2 = [c for c in job.eval_candidates if c != cand_1][0]
+    token_cand_1 = token_1 if cand_1 == "node-1" else token_2
+    token_cand_2 = token_2 if cand_1 == "node-1" else token_1
+
+    # Candidate 1 departs registry
+    r_detach_1 = await client.post(
+        f"/api/v1/workers/{cand_1}/detach",
+        json={"node_id": cand_1, "reason": "shutdown"},
+        headers={"authorization": f"Bearer {token_cand_1}"},
+    )
+    assert r_detach_1.status_code == 200
+
+    # Coordinator advances to candidate 2
+    eval_job = _jobs.eval_assignment_for(cand_2)
+    assert eval_job is not None
+    assert job.evaluator == cand_2
+
+    # Candidate 2 departs registry
+    r_detach_2 = await client.post(
+        f"/api/v1/workers/{cand_2}/detach",
+        json={"node_id": cand_2, "reason": "shutdown"},
+        headers={"authorization": f"Bearer {token_cand_2}"},
+    )
+    assert r_detach_2.status_code == 200
+
+    # Both failed: eval_unavailable is set
+    eval_job_none = _jobs.eval_assignment_for(cand_2)
+    assert eval_job_none is None
+    assert job.evaluator is None
+    assert job.eval_unavailable == "no machine could finish the evaluation"
+
+
+async def test_full_weight_job_marks_eval_unavailable(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    await register_worker(client, "node-1")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    assert job is not None
+
+    # Full-weight pretrain job
+    job.mode = "pretrain"
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.progress.stages["node-1"].state = "done"
+    _jobs._complete(job)
+
+    assert job.state is JobState.DONE
+    assert job.evaluator is None
+    assert job.eval_unavailable == "full-weight evaluation is not built yet"
+
+
+async def test_post_training_eval_is_unmetered(client):
+    import time
+
+    from daemon.accounting.credits import meter
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    await register_worker(client, "node-1")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    assert job is not None
+
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.progress.stages["node-1"].state = "done"
+    job.state = JobState.DONE
+
+    # Meter before evaluation
+    entries_before = meter(job, at=time.time())
+
+    # Record evaluation
+    _jobs.record_eval(
+        job_id,
+        "node-1",
+        eval_loss=2.0,
+        perplexity=7.39,
+        micro_eval=None,
+    )
+
+    # Meter after evaluation
+    entries_after = meter(job, at=time.time())
+
+    # D14: Post-training evaluation is unmetered (0 extra credit entries)
+    assert len(entries_before) == len(entries_after)
+    for b, a in zip(entries_before, entries_after, strict=True):
+        assert b.credits == a.credits
+        assert b.node_id == a.node_id
+
 

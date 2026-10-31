@@ -956,6 +956,23 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(
             status_code=409, detail=f"{node_id} must register before asking for work"
         )
+    eval_job = _jobs.eval_assignment_for(node_id)
+    if eval_job is not None:
+        log.info(
+            "eval assignment handed out",
+            node_id=node_id, job_id=eval_job.job_id, model=eval_job.model_name,
+        )
+        return {
+            "assigned": True,
+            "kind": "eval",
+            "node_id": node_id,
+            "job_id": eval_job.job_id,
+            "model_name": eval_job.model_name,
+            "dataset": json.loads(eval_job.dataset) if eval_job.dataset else None,
+            "loss_chunk": eval_job.loss_chunk,
+            "adapter_url": f"/api/v1/jobs/{eval_job.job_id}/eval/adapter",
+        }
+
     a = _jobs.assignment_for(node_id, _registry)
     if a is None:
         log.debug("no assignment", node_id=node_id)
@@ -986,6 +1003,7 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
 
     return {
         "assigned": True,
+        "kind": "stage",
         "node_id": node_id,
         "job_id": a.job_id,
         "model_name": a.model_name,
@@ -2061,29 +2079,16 @@ async def upload_adapter(
     }
 
 
-@router.get("/jobs/{job_id}/adapter")
-def download_adapter(job_id: str, request: Request) -> Response:
-    # The artefact. D2 says the submitter owns these weights, and until now
-    # anyone who could reach the port could take them.
-    """The finished adapter, or a refusal that says what is missing.
-
-    409 rather than a partial file. A merged adapter with a hole in it loads
-    perfectly and behaves as the untouched base for the missing layers, so
-    handing one over would be handing over a different model without saying so.
-    """
-    auth.require_operator(request)
-    job = _jobs.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+def _stream_adapter(job: Job) -> Response:
     headers = {
         "content-disposition": 'attachment; filename="adapter_model.safetensors"',
-        "x-dscp-job": job_id,
+        "x-dscp-job": job.job_id,
     }
     # Merged into a fresh file per request and deleted once it has been sent.
     # Not cached: the shards are the durable thing, and a stored copy could
     # disagree with them after a re-upload. Not held in memory either - a
     # full-weight artefact is a whole model, on an orchestrator with 7 GB.
-    out = _shard_dir(job_id) / f"merged-{uuid.uuid4().hex[:8]}.safetensors"
+    out = _shard_dir(job.job_id) / f"merged-{uuid.uuid4().hex[:8]}.safetensors"
     try:
         warnings = merge_artefact_to(_jobs, job, out)
     except MergeError as exc:
@@ -2108,6 +2113,46 @@ def download_adapter(job_id: str, request: Request) -> Response:
         out, media_type="application/octet-stream", headers=headers,
         background=BackgroundTask(lambda: out.unlink(missing_ok=True)),
     )
+
+
+@router.get("/jobs/{job_id}/adapter")
+def download_adapter(job_id: str, request: Request) -> Response:
+    # The artefact. D2 says the submitter owns these weights, and until now
+    # anyone who could reach the port could take them.
+    """The finished adapter, or a refusal that says what is missing.
+
+    409 rather than a partial file. A merged adapter with a hole in it loads
+    perfectly and behaves as the untouched base for the missing layers, so
+    handing one over would be handing over a different model without saying so.
+    """
+    auth.require_operator(request)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    return _stream_adapter(job)
+
+
+@router.get("/jobs/{job_id}/eval/adapter")
+def download_eval_adapter(job_id: str, request: Request) -> Response:
+    """The assembled adapter for post-training evaluation.
+
+    Accessible only to the designated evaluator worker for a DONE LoRA job.
+    """
+    node_id = auth.verify_worker(request)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    if job.state is not JobState.DONE:
+        raise HTTPException(
+            status_code=409,
+            detail=f"job {job_id} is in state {job.state}, must be done to download eval adapter",
+        )
+    if job.evaluator != node_id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"{node_id} is not the designated evaluator for job {job_id}",
+        )
+    return _stream_adapter(job)
 
 
 # ─────────────────────────── outer sync (#31) ───────────────────────────

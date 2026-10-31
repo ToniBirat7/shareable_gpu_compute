@@ -263,10 +263,41 @@ pub struct Shard {
     pub kind: &'static str,
 }
 
+/// An assignment handed to a worker to evaluate a finished model.
+#[derive(Deserialize, Debug, Clone)]
+pub struct EvalAssignment {
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default)]
+    pub dataset: Option<serde_json::Value>,
+    #[serde(default)]
+    pub loss_chunk: u32,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub adapter_url: String,
+}
+
+/// What the orchestrator hands out on an assignment poll.
+#[derive(Debug, Clone)]
+pub enum WorkAssignment {
+    Stage(Box<Assignment>),
+    Eval(EvalAssignment),
+}
+
+fn default_stage_kind() -> String {
+    "stage".to_string()
+}
+
 /// What the orchestrator says this worker should run.
 #[derive(Deserialize, Debug, Clone)]
 pub struct Assignment {
+    #[allow(dead_code)]
     pub assigned: bool,
+    #[serde(default = "default_stage_kind")]
+    #[allow(dead_code)]
+    pub kind: String,
     #[serde(default)]
     pub job_id: String,
     #[serde(default)]
@@ -1454,7 +1485,7 @@ impl Client {
         Ok(())
     }
 
-    pub fn assignment(&self) -> Result<Option<Assignment>, String> {
+    pub fn assignment(&self) -> Result<Option<WorkAssignment>, String> {
         let resp = self
             .authed(self.http().get(self.url(&format!("/workers/{}/assignment", self.node_id))))
             .send()
@@ -1465,8 +1496,28 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("assignment poll rejected with {}", resp.status()));
         }
-        let a: Assignment = resp.json().map_err(|e| format!("assignment was not what we expected: {e}"))?;
-        Ok(if a.assigned { Some(a) } else { None })
+        let val: serde_json::Value = resp.json().map_err(|e| format!("assignment was not what we expected: {e}"))?;
+        let assigned = val.get("assigned").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !assigned {
+            return Ok(None);
+        }
+        let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("stage");
+        match kind {
+            "stage" => {
+                let a: Assignment = serde_json::from_value(val)
+                    .map_err(|e| format!("stage assignment was not what we expected: {e}"))?;
+                Ok(Some(WorkAssignment::Stage(Box::new(a))))
+            }
+            "eval" => {
+                let e: EvalAssignment = serde_json::from_value(val)
+                    .map_err(|e| format!("eval assignment was not what we expected: {e}"))?;
+                Ok(Some(WorkAssignment::Eval(e)))
+            }
+            unknown => {
+                warn!("ignoring unknown assignment kind: {unknown}");
+                Ok(None)
+            }
+        }
     }
 
     /// Forward a batch of trainer output to the orchestrator.
@@ -1870,6 +1921,27 @@ impl Client {
             Fetched::Whole(n) => Ok(n),
             Fetched::Told(v) => Err(format!("adapter fetch answered {v} where the file was expected")),
         }
+    }
+
+    /// Fetch the assembled adapter for post-training evaluation.
+    pub fn fetch_eval_adapter(&self, job_id: &str, into: &std::path::Path) -> Result<u64, String> {
+        let ask = Ask { what: "eval_adapter", route: &format!("/jobs/{job_id}/eval/adapter"), query: &[] };
+        match self.fetch_resumed(&ask, into, &|_| {})? {
+            Fetched::Whole(n) => Ok(n),
+            Fetched::Told(v) => Err(format!("eval adapter fetch answered {v} where the file was expected")),
+        }
+    }
+
+    /// Report post-training evaluation results for a finished job.
+    pub fn post_job_eval(&self, job_id: &str, payload: &serde_json::Value) -> Result<(), String> {
+        let resp = self
+            .authed(self.http().post(self.url(&format!("/jobs/{job_id}/eval"))).json(payload))
+            .send()
+            .map_err(|e| format!("posting eval results failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("posting eval results rejected with {}", resp.status()));
+        }
+        Ok(())
     }
 
     /// Fetch an uploaded corpus, unless it is already here.
@@ -3166,5 +3238,79 @@ mod corpus_tests {
         // is what tells the person at start.
         assert_eq!(index_of(Some("GPU-nope"), |_| None), 0);
         assert_eq!(index_of(Some("GPU-nope"), |_| Some("not a number".into())), 0);
+    }
+
+    #[test]
+    fn an_assignment_poll_deserializes_stage_eval_and_ignores_unknown() {
+        let stage_body = serde_json::json!({
+            "assigned": true,
+            "kind": "stage",
+            "job_id": "job-stage",
+            "model_name": "SmolLM2-135M",
+            "stage_index": 0,
+            "total_stages": 1,
+            "layer_start": 0,
+            "layer_end": 12,
+        });
+        let eval_body = serde_json::json!({
+            "assigned": true,
+            "kind": "eval",
+            "job_id": "job-eval",
+            "model_name": "SmolLM2-135M",
+            "loss_chunk": 0,
+            "adapter_url": "/api/v1/jobs/job-eval/eval/adapter",
+        });
+        let unknown_body = serde_json::json!({
+            "assigned": true,
+            "kind": "future_kind",
+        });
+        let idle_body = serde_json::json!({
+            "assigned": false,
+        });
+
+        let (c, _served) = orchestrator(vec![
+            reply("200 OK", "", &serde_json::to_vec(&stage_body).unwrap()),
+            reply("200 OK", "", &serde_json::to_vec(&eval_body).unwrap()),
+            reply("200 OK", "", &serde_json::to_vec(&unknown_body).unwrap()),
+            reply("200 OK", "", &serde_json::to_vec(&idle_body).unwrap()),
+        ]);
+
+        let res1 = c.assignment().unwrap();
+        match res1 {
+            Some(WorkAssignment::Stage(a)) => assert_eq!(a.job_id, "job-stage"),
+            other => panic!("expected WorkAssignment::Stage, got {:?}", other),
+        }
+
+        let res2 = c.assignment().unwrap();
+        match res2 {
+            Some(WorkAssignment::Eval(e)) => {
+                assert_eq!(e.job_id, "job-eval");
+                assert_eq!(e.adapter_url, "/api/v1/jobs/job-eval/eval/adapter");
+            }
+            other => panic!("expected WorkAssignment::Eval, got {:?}", other),
+        }
+
+        let res3 = c.assignment().unwrap();
+        assert!(res3.is_none());
+
+        let res4 = c.assignment().unwrap();
+        assert!(res4.is_none());
+    }
+
+    #[test]
+    fn posting_eval_results_sends_json_to_orchestrator() {
+        let (c, served) = orchestrator(vec![reply("200 OK", "", b"{\"ok\": true}")]);
+        let payload = serde_json::json!({
+            "node_id": "lab0",
+            "eval_loss": 1.25,
+            "perplexity": 3.49,
+            "diverged": false,
+        });
+        c.post_job_eval("job-eval-test", &payload).unwrap();
+        let seen = served.join().unwrap();
+        assert!(seen[0].0.starts_with("POST /api/v1/jobs/job-eval-test/eval HTTP/1.1"));
+        let posted: serde_json::Value = serde_json::from_slice(&seen[0].1).unwrap();
+        assert_eq!(posted["node_id"], "lab0");
+        assert_eq!(posted["eval_loss"], 1.25);
     }
 }
