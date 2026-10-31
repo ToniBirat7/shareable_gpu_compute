@@ -1454,6 +1454,10 @@ fn dies_with_us(cmd: &mut Command) {
 /// that still means starting that one file over, which is the best pip offers -
 /// it has no range-resume of its own.
 fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
+    pip_install_with(py, args, tmp, shutting_down)
+}
+
+fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_shutting_down: F) -> Result<(), String> {
     let mut base: Vec<&str> = vec![
         "-m",
         "pip",
@@ -1472,6 +1476,9 @@ fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
 
     let mut last = String::new();
     for attempt in 1..=PIP_ATTEMPTS {
+        if is_shutting_down() {
+            return Err("interrupted by shutdown".into());
+        }
         let mut cmd = Command::new(py);
         cmd.args(&base).env("PIP_CACHE_DIR", home().join("pip-cache")).env("TMPDIR", tmp);
         dies_with_us(&mut cmd);
@@ -1491,7 +1498,12 @@ fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
                  not be fetched again.",
                 wait.as_secs()
             );
-            thread::sleep(wait);
+            for _ in 0..wait.as_secs() {
+                if is_shutting_down() {
+                    return Err("interrupted by shutdown".into());
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
         }
     }
     Err(format!("{last} after {PIP_ATTEMPTS} attempts"))
@@ -2289,8 +2301,10 @@ fn agent() -> Result<(), String> {
                 }
                 // A job can outlast the orchestrator's memory of us, and the
                 // heartbeat thread only reports - it does not re-register.
-                if let Err(e) = poller.register() {
-                    error!("  could not re-register after {job}: {e}");
+                if !shutting_down() {
+                    if let Err(e) = poller.register() {
+                        error!("  could not re-register after {job}: {e}");
+                    }
                 }
             }
             Ok(None) => {
@@ -3293,6 +3307,9 @@ fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
 /// A warning when it fails, never an error: the job has its corpus and runs.
 /// What is lost is the next machine's shortcut.
 fn share_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
+    if shutting_down() {
+        return;
+    }
     let name = v["corpus"].as_str().unwrap_or_default();
     let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
     match client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.share_corpus(name, &path)) {
@@ -3326,6 +3343,9 @@ fn release_corpus(base: &str, node_id: &str, tier: u8, name: &str) {
 /// its own group's weights, which is worse than syncing and far better than
 /// loading something that is not an average.
 fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Value) {
+    if shutting_down() {
+        return;
+    }
     let outer_step = v["outer_step"].as_u64().unwrap_or(0) as u32;
     let mine = PathBuf::from(v["path"].as_str().unwrap_or_default());
     let want = PathBuf::from(v["want"].as_str().unwrap_or_default());
@@ -3450,6 +3470,20 @@ impl peer::Hub for PeerHub<'_> {
 /// was written; false sends the caller down the hub path, and every false after
 /// the manifest has told the orchestrator so, or found it already knew.
 fn carry_peer(c: &client::Client, job_id: &str, step: u32, mine: &Path, want: &Path) -> bool {
+    carry_peer_with(c, job_id, step, mine, want, shutting_down)
+}
+
+fn carry_peer_with<F: Fn() -> bool>(
+    c: &client::Client,
+    job_id: &str,
+    step: u32,
+    mine: &Path,
+    want: &Path,
+    is_shutting_down: F,
+) -> bool {
+    if is_shutting_down() {
+        return false;
+    }
     let Ok(tensors) = peer::manifest(mine) else { return false };
     if !c.peer_manifest(job_id, step, &tensors) {
         return false;
@@ -3471,8 +3505,8 @@ fn carry_peer(c: &client::Client, job_id: &str, step: u32, mine: &Path, want: &P
             Ok(None) => {}
             Err(e) => return give_up(&e),
         }
-        if Instant::now() >= deadline {
-            return give_up("no plan in time");
+        if Instant::now() >= deadline || is_shutting_down() {
+            return give_up(if is_shutting_down() { "shutting down" } else { "no plan in time" });
         }
         thread::sleep(SYNC_POLL);
     };
@@ -4290,6 +4324,39 @@ mod tests {
         checkpoints.finish();
         assert!(started.elapsed() < Duration::from_secs(2), "waited {:?}", started.elapsed());
         assert!(!waiting.exists(), "a checkpoint of a job that is over is not kept");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_shutting_down_agent_does_not_wait_for_peer_sync() {
+        let root = std::env::temp_dir().join(format!("dscp-peer-shutdown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mine = root.join("mine.safetensors");
+        let want = root.join("want.safetensors");
+        std::fs::write(&mine, b"weights").unwrap();
+        let c = client::Client::new("http://127.0.0.1:9", "node1", 2, 47600).unwrap();
+
+        let started = Instant::now();
+        let res = carry_peer_with(&c, "job1", 1, &mine, &want, || true);
+        assert!(!res);
+        assert!(started.elapsed() < Duration::from_millis(100), "waited {:?}", started.elapsed());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pip_install_aborts_promptly_when_shutting_down() {
+        let root = std::env::temp_dir().join(format!("dscp-pip-shutdown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let started = Instant::now();
+        let res = pip_install_with(Path::new("python3"), &["nonexistent"], &root, || true);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("shutdown"));
+        assert!(started.elapsed() < Duration::from_millis(100), "waited {:?}", started.elapsed());
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
