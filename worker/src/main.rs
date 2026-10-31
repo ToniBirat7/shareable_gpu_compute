@@ -2340,6 +2340,9 @@ fn agent() -> Result<(), String> {
                     ),
                     Err(e) => {
                         error!("\n  {job} evaluation failed: {e}\n  waiting for the next");
+                        if let Err(post_err) = poller.post_job_eval_failed(&job, &e) {
+                            error!("  could not report eval failure to coordinator: {post_err}");
+                        }
                     }
                 }
                 if !shutting_down() {
@@ -2749,12 +2752,32 @@ fn launch_eval(
         .arg("--adapter-in")
         .arg(&adapter_path)
         .arg("--eval-out")
-        .arg(&eval_out_path);
+        .arg(&eval_out_path)
+        .arg("--dtype")
+        .arg(&e.dtype)
+        .arg("--lora-rank")
+        .arg(e.lora_rank.to_string())
+        .arg("--lora-alpha")
+        .arg(e.lora_alpha.to_string())
+        .arg("--lora-mode")
+        .arg(&e.lora_mode)
+        .arg("--batch")
+        .arg(e.batch.to_string())
+        .arg("--seq")
+        .arg(e.seq_len.to_string())
+        .arg("--eval-batches")
+        .arg(e.eval_batches.to_string());
 
     let questions_path = repo_root().join("daemon/evals/benchmarks/micro_eval.json");
-    if questions_path.exists() {
-        cmd.arg("--questions").arg(&questions_path);
+    if !questions_path.exists() {
+        let _ = std::fs::remove_file(&adapter_path);
+        let _ = std::fs::remove_file(&eval_out_path);
+        return Err(format!(
+            "missing micro_eval.json at {}. This file ships with the build; an absent file means a broken build",
+            questions_path.display()
+        ));
     }
+    cmd.arg("--questions").arg(&questions_path);
     if let Some(spec) = &e.dataset {
         let datasets = home().join("datasets");
         cmd.arg("--dataset").arg(spec.to_string()).arg("--dataset-dir").arg(&datasets);
@@ -2803,20 +2826,14 @@ fn launch_eval(
         return Err(format!("eval process exited with status {status}"));
     }
 
-    let mut payload = if eval_out_path.exists() {
-        let content = std::fs::read_to_string(&eval_out_path)
-            .map_err(|err| format!("failed to read eval result from {}: {err}", eval_out_path.display()))?;
-        serde_json::from_str::<serde_json::Value>(&content)
-            .map_err(|err| format!("failed to parse eval result JSON: {err}"))?
-    } else {
-        serde_json::json!({
-            "eval_loss": serde_json::Value::Null,
-            "perplexity": serde_json::Value::Null,
-            "micro_eval": serde_json::Value::Null,
-            "diverged": true,
-            "eval_duration_s": 0.0,
-        })
-    };
+    if !eval_out_path.exists() {
+        let _ = std::fs::remove_file(&adapter_path);
+        return Err(format!("eval trainer did not produce output at {}", eval_out_path.display()));
+    }
+    let content = std::fs::read_to_string(&eval_out_path)
+        .map_err(|err| format!("failed to read eval result from {}: {err}", eval_out_path.display()))?;
+    let mut payload = serde_json::from_str::<serde_json::Value>(&content)
+        .map_err(|err| format!("failed to parse eval result JSON: {err}"))?;
 
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("node_id".to_string(), serde_json::Value::String(node_id.to_string()));

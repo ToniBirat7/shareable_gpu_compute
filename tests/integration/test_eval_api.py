@@ -410,7 +410,7 @@ async def test_eval_assignment_and_adapter_route(client, tmp_path):
 
     # 1. Before job is DONE: GET /jobs/{id}/eval/adapter returns 409
     r_not_done = await client.get(
-        f"/api/v1/jobs/{job_id}/eval/adapter",
+        f"/api/v1/jobs/{job_id}/eval/adapter?node_id=node-1",
         headers={"authorization": f"Bearer {token_1}"},
     )
     assert r_not_done.status_code == 409
@@ -423,14 +423,26 @@ async def test_eval_assignment_and_adapter_route(client, tmp_path):
     assert job.evaluator in ("node-1", "node-2")
 
     evaluator = job.evaluator
+    assert _jobs.store is not None
+    _jobs.store.put_adapter(
+        job_id,
+        evaluator,
+        b"dummy_shard",
+        tensors=4,
+        rank=8,
+        alpha=16,
+        targets="q_proj,k_proj,v_proj,o_proj",
+        at=100.0,
+    )
     other = "node-2" if evaluator == "node-1" else "node-1"
     token_eval = token_1 if evaluator == "node-1" else token_2
     token_other = token_2 if evaluator == "node-1" else token_1
 
-    # Evaluator is counted in busy_nodes()
+    # Evaluator is counted in busy_nodes() and evaluators()
     assert evaluator in _jobs.busy_nodes()
+    assert evaluator in _jobs.evaluators()
 
-    # 3. GET /workers/{evaluator}/assignment returns kind: "eval"
+    # 3. GET /workers/{evaluator}/assignment returns kind: "eval" with all LoRA parameters
     r_assign_eval = await client.get(
         f"/api/v1/workers/{evaluator}/assignment",
         headers={"authorization": f"Bearer {token_eval}"},
@@ -441,6 +453,13 @@ async def test_eval_assignment_and_adapter_route(client, tmp_path):
     assert data_eval["kind"] == "eval"
     assert data_eval["job_id"] == job_id
     assert data_eval["adapter_url"] == f"/api/v1/jobs/{job_id}/eval/adapter"
+    assert data_eval["dtype"] == "bfloat16"
+    assert data_eval["lora_rank"] == 8
+    assert data_eval["lora_alpha"] == 16
+    assert data_eval["lora_mode"] == "all-linear"
+    assert data_eval["batch"] == 2
+    assert data_eval["seq"] == 256
+    assert data_eval["eval_batches"] == 4
 
     # Other worker does not get eval assignment
     r_assign_other = await client.get(
@@ -452,10 +471,17 @@ async def test_eval_assignment_and_adapter_route(client, tmp_path):
 
     # 4. Other worker calling GET /jobs/{id}/eval/adapter is rejected with 403 Forbidden
     r_forbidden = await client.get(
-        f"/api/v1/jobs/{job_id}/eval/adapter",
+        f"/api/v1/jobs/{job_id}/eval/adapter?node_id={other}",
         headers={"authorization": f"Bearer {token_other}"},
     )
     assert r_forbidden.status_code == 403
+
+    # Worker with token for other node trying to pass node_id=evaluator is rejected with 403
+    r_mismatch = await client.get(
+        f"/api/v1/jobs/{job_id}/eval/adapter?node_id={evaluator}",
+        headers={"authorization": f"Bearer {token_other}"},
+    )
+    assert r_mismatch.status_code == 403
 
     # 5. Create a dummy shard so _stream_adapter succeeds
     shard_file = tmp_path / "dummy_shard.safetensors"
@@ -471,12 +497,35 @@ async def test_eval_assignment_and_adapter_route(client, tmp_path):
             return []
         mock_merge.side_effect = fake_merge
 
+        # Auth ON: designated evaluator succeeds with 200 OK
         r_adapter = await client.get(
-            f"/api/v1/jobs/{job_id}/eval/adapter",
+            f"/api/v1/jobs/{job_id}/eval/adapter?node_id={evaluator}",
             headers={"authorization": f"Bearer {token_eval}"},
         )
         assert r_adapter.status_code == 200
         assert r_adapter.content == b"merged adapter bytes"
+        assert "x-dscp-sha256" in r_adapter.headers
+
+        # Auth OFF: designated evaluator succeeds with 200 OK, other rejected with 403
+        auth.configure("", "")
+        r_off_eval = await client.get(
+            f"/api/v1/jobs/{job_id}/eval/adapter?node_id={evaluator}"
+        )
+        assert r_off_eval.status_code == 200
+        assert r_off_eval.content == b"merged adapter bytes"
+        assert "x-dscp-sha256" in r_off_eval.headers
+
+        r_off_other = await client.get(
+            f"/api/v1/jobs/{job_id}/eval/adapter?node_id={other}"
+        )
+        assert r_off_other.status_code == 403
+
+        r_off_empty = await client.get(
+            f"/api/v1/jobs/{job_id}/eval/adapter"
+        )
+        assert r_off_empty.status_code == 403
+
+        auth.configure(SECRET, OPERATOR)
 
 
 async def test_eval_candidate_handover_and_unavailable(client):
@@ -585,5 +634,120 @@ async def test_post_training_eval_is_unmetered(client):
     for b, a in zip(entries_before, entries_after, strict=True):
         assert b.credits == a.credits
         assert b.node_id == a.node_id
+
+
+async def test_eval_failed_endpoint(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    token_1 = await register_worker(client, "node-1")
+    token_2 = await register_worker(client, "node-2")
+    token_3 = await register_worker(client, "node-3")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    assert job is not None
+
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.progress.track("node-2", group_id=0, stage_index=1)
+    job.progress.stages["node-1"].state = "done"
+    job.progress.stages["node-2"].state = "done"
+    _jobs._complete(job)
+    assert job.state is JobState.DONE
+
+    cand_1 = job.evaluator
+    cand_2 = [c for c in job.eval_candidates if c != cand_1][0]
+    token_cand_1 = token_1 if cand_1 == "node-1" else token_2
+    token_cand_2 = token_2 if cand_1 == "node-1" else token_1
+
+    # 1. Unauthenticated call gets 401
+    r_unauth = await client.post(
+        f"/api/v1/jobs/{job_id}/eval/failed",
+        json={"node_id": cand_1, "reason": "model failed to load"},
+    )
+    assert r_unauth.status_code == 401
+
+    # 2. Worker node-3 (outsider) attempting to report failure gets 403
+    r_outsider = await client.post(
+        f"/api/v1/jobs/{job_id}/eval/failed",
+        json={"node_id": cand_1, "reason": "model failed to load"},
+        headers={"authorization": f"Bearer {token_3}"},
+    )
+    assert r_outsider.status_code == 403
+
+    # 3. Candidate 1 reports failure
+    r_fail_1 = await client.post(
+        f"/api/v1/jobs/{job_id}/eval/failed",
+        json={"node_id": cand_1, "reason": "model failed to load"},
+        headers={"authorization": f"Bearer {token_cand_1}"},
+    )
+    assert r_fail_1.status_code == 200
+    assert r_fail_1.json()["evaluator"] == cand_2
+
+    # 4. Candidate 2 reports failure - no candidates left
+    r_fail_2 = await client.post(
+        f"/api/v1/jobs/{job_id}/eval/failed",
+        json={"node_id": cand_2, "reason": "CUDA out of memory"},
+        headers={"authorization": f"Bearer {token_cand_2}"},
+    )
+    assert r_fail_2.status_code == 200
+    data_2 = r_fail_2.json()
+    assert data_2["evaluator"] is None
+    assert data_2["eval_unavailable"] == "no machine could finish the evaluation"
+
+
+async def test_generate_job_has_no_eval(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    await register_worker(client, "node-1")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    assert job is not None
+
+    job.mode = "generate"
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.progress.stages["node-1"].state = "done"
+    _jobs._complete(job)
+
+    assert job.state is JobState.DONE
+    assert job.evaluator is None
+    assert job.eval_candidates == []
+    assert job.eval_unavailable is None
+
+
+async def test_evaluator_excluded_from_job_planning(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    await register_worker(client, "node-1")
+    await register_worker(client, "node-2")
+    job1_id = await submit_test_job(client)
+    job1 = _jobs.get(job1_id)
+    assert job1 is not None
+
+    # Complete job1 with node-1 as evaluator
+    job1.progress.track("node-1", group_id=0, stage_index=0)
+    job1.progress.stages["node-1"].state = "done"
+    _jobs._complete(job1)
+    assert job1.state is JobState.DONE
+    assert job1.evaluator == "node-1"
+
+    assert "node-1" in _jobs.evaluators()
+
+    # Now submit job2
+    job2_id = await submit_test_job(client, job_id="job-eval-2")
+    job2 = _jobs.get(job2_id)
+    assert job2 is not None
+
+    # Planning job2 should exclude node-1 and place on node-2
+    planned = _jobs.plan(job2)
+    assert planned is not None
+    assert planned.state is JobState.PLANNED
+    # None of the assigned nodes in planned should be node-1
+    for grp in planned.plan.groups:
+        for stage in grp.stages:
+            assert stage.node_id != "node-1"
+            assert stage.node_id == "node-2"
+
 
 

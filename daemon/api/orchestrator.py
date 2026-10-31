@@ -407,6 +407,11 @@ class JobEvalBody(BaseModel):
     eval_duration_s: float = Field(default=0.0, ge=0.0, le=86400.0)
 
 
+class JobEvalFailBody(BaseModel):
+    node_id: str = Field(min_length=1, max_length=80)
+    reason: str = Field(default="", max_length=1000)
+
+
 class SubmitBody(BaseModel):
     model_name: str
     # The HuggingFace config.json verbatim. A few kilobytes of JSON is enough to
@@ -962,12 +967,32 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
             "eval assignment handed out",
             node_id=node_id, job_id=eval_job.job_id, model=eval_job.model_name,
         )
+        lora_rank = 8
+        lora_alpha = 16
+        lora_mode = "all-linear"
+        try:
+            lora_cfg = _jobs.adapter_config(eval_job)
+            lora_rank = int(lora_cfg.get("r", lora_rank))
+            lora_alpha = int(lora_cfg.get("lora_alpha", lora_alpha))
+            targets = set(lora_cfg.get("target_modules", []))
+            attn_targets = {"q_proj", "v_proj", "qkv_proj"}
+            lora_mode = "attention" if (targets and targets.issubset(attn_targets)) else "all-linear"
+        except Exception:
+            pass
+
         return {
             "assigned": True,
             "kind": "eval",
             "node_id": node_id,
             "job_id": eval_job.job_id,
             "model_name": eval_job.model_name,
+            "dtype": eval_job.dtype,
+            "lora_rank": lora_rank,
+            "lora_alpha": lora_alpha,
+            "lora_mode": lora_mode,
+            "batch": eval_job.batch,
+            "seq": eval_job.seq_len,
+            "eval_batches": eval_job.eval_batches,
             "dataset": json.loads(eval_job.dataset) if eval_job.dataset else None,
             "loss_chunk": eval_job.loss_chunk,
             "adapter_url": f"/api/v1/jobs/{eval_job.job_id}/eval/adapter",
@@ -1289,6 +1314,8 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "eval_accuracy": job.eval_accuracy,
         "eval_benchmarks": job.eval_benchmarks,
         "eval_unavailable": job.eval_unavailable,
+        "evaluator": job.evaluator,
+        "eval_candidates": list(job.eval_candidates),
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
@@ -1721,6 +1748,29 @@ def get_job_eval(job_id: str) -> dict[str, Any]:
     }
 
 
+@router.post("/jobs/{job_id}/eval/failed")
+def report_job_eval_failure(
+    job_id: str,
+    body: JobEvalFailBody,
+    request: Request,
+) -> dict[str, Any]:
+    """A worker reports that it failed to run post-training evaluation."""
+    auth.verify_worker(request, body.node_id)
+    try:
+        job = _jobs.report_eval_failure(job_id, body.node_id, body.reason)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}") from None
+    except NotJobMemberError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    except JobNotDoneError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {
+        "job_id": job.job_id,
+        "evaluator": job.evaluator,
+        "eval_unavailable": job.eval_unavailable,
+    }
+
+
 # ───────────────────────── credits (D14) ─────────────────────────
 
 
@@ -2102,6 +2152,7 @@ def _stream_adapter(job: Job) -> Response:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if warnings:
             headers["x-dscp-warnings"] = "; ".join(w for w in warnings if w)
+        headers["x-dscp-sha256"] = hashlib.sha256(blob).hexdigest()
         return Response(
             content=blob, media_type="application/octet-stream", headers=headers
         )
@@ -2109,6 +2160,7 @@ def _stream_adapter(job: Job) -> Response:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if warnings:
         headers["x-dscp-warnings"] = "; ".join(w for w in warnings if w)
+    headers["x-dscp-sha256"] = _sha256_of(out)
     return FileResponse(
         out, media_type="application/octet-stream", headers=headers,
         background=BackgroundTask(lambda: out.unlink(missing_ok=True)),
@@ -2133,12 +2185,12 @@ def download_adapter(job_id: str, request: Request) -> Response:
 
 
 @router.get("/jobs/{job_id}/eval/adapter")
-def download_eval_adapter(job_id: str, request: Request) -> Response:
+def download_eval_adapter(job_id: str, request: Request, node_id: str = "") -> Response:
     """The assembled adapter for post-training evaluation.
 
     Accessible only to the designated evaluator worker for a DONE LoRA job.
     """
-    node_id = auth.verify_worker(request)
+    auth.verify_worker(request, node_id)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -2147,7 +2199,7 @@ def download_eval_adapter(job_id: str, request: Request) -> Response:
             status_code=409,
             detail=f"job {job_id} is in state {job.state}, must be done to download eval adapter",
         )
-    if job.evaluator != node_id:
+    if not node_id or job.evaluator != node_id:
         raise HTTPException(
             status_code=403,
             detail=f"{node_id} is not the designated evaluator for job {job_id}",

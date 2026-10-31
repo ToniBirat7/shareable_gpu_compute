@@ -239,3 +239,73 @@ def test_compute_perplexity() -> None:
     loss, ppl = compute_perplexity(mock_model, mock_tok, "some text string")
     assert math.isclose(loss, 2.0, rel_tol=1e-4)
     assert math.isclose(ppl, math.exp(2.0), rel_tol=1e-4)
+
+
+def test_fixed_bytes_exported_from_topology() -> None:
+    from daemon.scheduler.topology import ModelProfile, fixed_bytes
+
+    prof = ModelProfile(
+        name="test-model",
+        hidden_size=256,
+        per_layer_bytes=(100, 100),
+        per_layer_kv_bytes=(10, 10),
+        embedding_bytes=50,
+        lm_head_bytes=50,
+    )
+    b = fixed_bytes(prof, idx=0, last=0, tokens=128, loss_chunk=64, generate=True)
+    assert b > 0
+
+
+def test_eval_deadline_calculation() -> None:
+    from daemon.node.workers import WorkerRegistry
+    from daemon.scheduler.jobs import Job, JobQueue
+    from daemon.scheduler.topology import ModelProfile
+
+    prof = ModelProfile(
+        name="test-model",
+        hidden_size=256,
+        per_layer_bytes=(100, 100),
+        per_layer_kv_bytes=(10, 10),
+        embedding_bytes=50,
+        lm_head_bytes=50,
+    )
+    job = Job(
+        job_id="test-job",
+        model_name="test-model",
+        profile=prof,
+        eval_batches=4,
+    )
+    jq = JobQueue(WorkerRegistry())
+    # Benchmark questions count dynamically + 120s load budget + 180s floor
+    deadline_s = jq._eval_deadline_seconds(job, "node-1")
+    assert deadline_s >= 180.0
+
+
+def test_trainer_requires_stage_args_unless_eval() -> None:
+    import sys
+    from unittest.mock import patch
+
+    trainer = pytest.importorskip("trainer", reason="run with ./scripts/ops/test.sh --torch")
+
+    # 1. Missing stage args without --eval raises SystemExit (parser.error)
+    with (
+        patch.object(sys, "argv", ["trainer.py", "--model-dir", "/tmp", "--device", "cpu"]),
+        pytest.raises(SystemExit),
+    ):
+        trainer.main()
+
+    # 2. Stage range start >= end in load_stage raises SystemExit
+    import torch
+    from pathlib import Path
+    from unittest.mock import MagicMock
+    mock_model = MagicMock()
+    with (
+        patch("daemon.models.cache.touch"),
+        patch.object(trainer, "find_decoder_layers", return_value=(None, [object()] * 4)),
+        patch.object(trainer, "pin_attention"),
+        patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model),
+        patch.object(trainer, "_load_stage_streaming", return_value=None),
+        pytest.raises(SystemExit, match=r"layers \[2:2\] outside a 4-layer model"),
+    ):
+        trainer.load_stage(Path("/tmp"), torch.device("cpu"), start=2, end=2, dtype="float32")
+

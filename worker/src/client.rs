@@ -277,6 +277,36 @@ pub struct EvalAssignment {
     #[serde(default)]
     #[allow(dead_code)]
     pub adapter_url: String,
+    #[serde(default = "default_eval_dtype")]
+    pub dtype: String,
+    #[serde(default = "default_eval_lora_rank")]
+    pub lora_rank: u32,
+    #[serde(default = "default_eval_lora_alpha")]
+    pub lora_alpha: u32,
+    #[serde(default = "default_eval_lora_mode")]
+    pub lora_mode: String,
+    #[serde(default = "default_batch")]
+    pub batch: u32,
+    #[serde(default = "default_seq_len", alias = "seq", alias = "seq_len")]
+    pub seq_len: u32,
+    #[serde(default = "default_eval_batches")]
+    pub eval_batches: u32,
+}
+
+fn default_eval_dtype() -> String {
+    "float32".to_string()
+}
+
+fn default_eval_lora_rank() -> u32 {
+    8
+}
+
+fn default_eval_lora_alpha() -> u32 {
+    16
+}
+
+fn default_eval_lora_mode() -> String {
+    "all-linear".to_string()
 }
 
 /// What the orchestrator hands out on an assignment poll.
@@ -1925,7 +1955,11 @@ impl Client {
 
     /// Fetch the assembled adapter for post-training evaluation.
     pub fn fetch_eval_adapter(&self, job_id: &str, into: &std::path::Path) -> Result<u64, String> {
-        let ask = Ask { what: "eval_adapter", route: &format!("/jobs/{job_id}/eval/adapter"), query: &[] };
+        let ask = Ask {
+            what: "eval_adapter",
+            route: &format!("/jobs/{job_id}/eval/adapter"),
+            query: &[("node_id", self.node_id.clone())],
+        };
         match self.fetch_resumed(&ask, into, &|_| {})? {
             Fetched::Whole(n) => Ok(n),
             Fetched::Told(v) => Err(format!("eval adapter fetch answered {v} where the file was expected")),
@@ -1940,6 +1974,22 @@ impl Client {
             .map_err(|e| format!("posting eval results failed: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("posting eval results rejected with {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    /// Report evaluation failure for a finished job.
+    pub fn post_job_eval_failed(&self, job_id: &str, reason: &str) -> Result<(), String> {
+        let payload = serde_json::json!({
+            "node_id": &self.node_id,
+            "reason": reason,
+        });
+        let resp = self
+            .authed(self.http().post(self.url(&format!("/jobs/{job_id}/eval/failed"))).json(&payload))
+            .send()
+            .map_err(|e| format!("posting eval failure failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("posting eval failure rejected with {}", resp.status()));
         }
         Ok(())
     }
@@ -3259,6 +3309,13 @@ mod corpus_tests {
             "model_name": "SmolLM2-135M",
             "loss_chunk": 0,
             "adapter_url": "/api/v1/jobs/job-eval/eval/adapter",
+            "dtype": "bfloat16",
+            "lora_rank": 16,
+            "lora_alpha": 32,
+            "lora_mode": "attention",
+            "batch": 4,
+            "seq": 512,
+            "eval_batches": 8,
         });
         let unknown_body = serde_json::json!({
             "assigned": true,
@@ -3286,6 +3343,13 @@ mod corpus_tests {
             Some(WorkAssignment::Eval(e)) => {
                 assert_eq!(e.job_id, "job-eval");
                 assert_eq!(e.adapter_url, "/api/v1/jobs/job-eval/eval/adapter");
+                assert_eq!(e.dtype, "bfloat16");
+                assert_eq!(e.lora_rank, 16);
+                assert_eq!(e.lora_alpha, 32);
+                assert_eq!(e.lora_mode, "attention");
+                assert_eq!(e.batch, 4);
+                assert_eq!(e.seq_len, 512);
+                assert_eq!(e.eval_batches, 8);
             }
             other => panic!("expected WorkAssignment::Eval, got {:?}", other),
         }
@@ -3312,5 +3376,16 @@ mod corpus_tests {
         let posted: serde_json::Value = serde_json::from_slice(&seen[0].1).unwrap();
         assert_eq!(posted["node_id"], "lab0");
         assert_eq!(posted["eval_loss"], 1.25);
+    }
+
+    #[test]
+    fn posting_eval_failure_sends_json_to_orchestrator() {
+        let (c, served) = orchestrator(vec![reply("200 OK", "", b"{\"ok\": true}")]);
+        c.post_job_eval_failed("job-eval-test", "model loading failed").unwrap();
+        let seen = served.join().unwrap();
+        assert!(seen[0].0.starts_with("POST /api/v1/jobs/job-eval-test/eval/failed HTTP/1.1"));
+        let posted: serde_json::Value = serde_json::from_slice(&seen[0].1).unwrap();
+        assert_eq!(posted["node_id"], "lab0");
+        assert_eq!(posted["reason"], "model loading failed");
     }
 }

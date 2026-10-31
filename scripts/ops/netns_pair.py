@@ -95,12 +95,16 @@ def ns(pid: int, *cmd: str) -> str:
     return sh("nsenter", "-t", str(pid), "-n", *cmd)
 
 
-def api(path: str, body: dict | None = None, timeout: float = 30.0) -> dict:
+def api(
+    path: str, body: dict | None = None, method: str | None = None, timeout: float = 30.0
+) -> dict:
+    if method is None:
+        method = "POST" if body is not None else "GET"
     req = urllib.request.Request(
         f"{ORCH}/api/v1{path}",
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {SECRET}"},
-        method="POST" if body is not None else "GET",
+        method=method,
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())
@@ -669,14 +673,15 @@ def eval_scenarios(
     )
 
     # ── Case 2: Evaluator killed, fallback evaluator completes ──
-    job2 = run_job(run_dir, body, "Case 2: evaluator killed mid-eval", 900)
-    job_id2 = job2["job_id"]
+    job2_raw = api("/jobs", body)
+    job_id2 = job2_raw["job_id"]
+    print(f"  Case 2: evaluator killed mid-eval: job {job_id2}", flush=True)
 
     def j2_evaluator() -> dict | None:
         x = api(f"/jobs/{job_id2}")
-        return x if x.get("evaluator") else None
+        return x if (x.get("state") == "done" and x.get("evaluator")) else None
 
-    j2 = wait("evaluator assigned for job 2", j2_evaluator, 60, 1)
+    j2 = wait("evaluator assigned for job 2", j2_evaluator, 900, 0.5)
     ev1 = j2["evaluator"]
     print(f"    Case 2 designated evaluator: {ev1}")
     ev1_name = "A" if ev1 == "wire-a" else "B"
@@ -694,7 +699,7 @@ def eval_scenarios(
         procs[ev1_idx].wait(5)
 
     with contextlib.suppress(Exception):
-        api(f"/workers/{ev1}/detach", {"node_id": ev1, "reason": "killed"})
+        api(f"/workers/{ev1}", method="DELETE")
 
     fallback = "wire-b" if ev1 == "wire-a" else "wire-a"
 
@@ -724,14 +729,15 @@ def eval_scenarios(
     wait("both workers registered again", both_registered, 60, 2)
 
     # ── Case 3: Both evaluators fail -> eval_unavailable ──
-    job3 = run_job(run_dir, body, "Case 3: both evaluators fail", 900)
-    job_id3 = job3["job_id"]
+    job3_raw = api("/jobs", body)
+    job_id3 = job3_raw["job_id"]
+    print(f"  Case 3: both evaluators fail: job {job_id3}", flush=True)
 
     def j3_evaluator() -> dict | None:
         x = api(f"/jobs/{job_id3}")
-        return x if x.get("evaluator") else None
+        return x if (x.get("state") == "done" and x.get("evaluator")) else None
 
-    j3 = wait("evaluator assigned for job 3", j3_evaluator, 60, 1)
+    j3 = wait("evaluator assigned for job 3", j3_evaluator, 900, 0.5)
     ev_a = j3["evaluator"]
     ev_a_name = "A" if ev_a == "wire-a" else "B"
     ev_a_idx = 1 if ev_a_name == "A" else 2
@@ -750,7 +756,7 @@ def eval_scenarios(
         procs[ev_a_idx].wait(5)
 
     with contextlib.suppress(Exception):
-        api(f"/workers/{ev_a}/detach", {"node_id": ev_a, "reason": "killed"})
+        api(f"/workers/{ev_a}", method="DELETE")
 
     def j3_fallback() -> dict | None:
         x = api(f"/jobs/{job_id3}")
@@ -770,7 +776,7 @@ def eval_scenarios(
         procs[ev_b_idx].wait(5)
 
     with contextlib.suppress(Exception):
-        api(f"/workers/{ev_b}/detach", {"node_id": ev_b, "reason": "killed"})
+        api(f"/workers/{ev_b}", method="DELETE")
 
     def j3_unavailable() -> dict | None:
         x = api(f"/jobs/{job_id3}")
@@ -781,7 +787,7 @@ def eval_scenarios(
     summary["checks"]["Case 3: both evaluators failing sets eval_unavailable"] = (
         final3.get("eval_unavailable") == "no machine could finish the evaluation"
     )
-    summary["jobs"] = [job1, job2, job3]
+    summary["jobs"] = [job1, {"job_id": job_id2, "state": "done"}, {"job_id": job_id3, "state": "done"}]
 
 
 def stop(procs: list[subprocess.Popen]) -> None:

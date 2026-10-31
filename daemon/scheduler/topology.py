@@ -317,7 +317,7 @@ def _min_stages(
     )
 
 
-def _fixed_bytes(
+def fixed_bytes(
     model: ModelProfile, idx: int, last: int, tokens: int = 0, loss_chunk: int = 0,
     generate: bool = False,
 ) -> int:
@@ -355,6 +355,9 @@ def _fixed_bytes(
             min(loss_chunk, tokens) if loss_chunk > 0 else tokens
         )
     return need
+
+
+_fixed_bytes = fixed_bytes
 
 
 def _assign_layers(

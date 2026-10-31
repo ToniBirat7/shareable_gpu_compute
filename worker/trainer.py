@@ -980,8 +980,6 @@ def load_stage(
     pin_attention(model)
     _, layers = find_decoder_layers(model)
     total = len(layers)
-    if end <= 0 or end > total:
-        end = total
     if not 0 <= start < end <= total:
         raise SystemExit(f"layers [{start}:{end}] outside a {total}-layer model")
 
@@ -3452,8 +3450,11 @@ def evaluate_post_training(args: argparse.Namespace, device: torch.device) -> in
 
     from transformers import AutoTokenizer
 
+    from daemon.data.corpus import IGNORE_INDEX, Window
+    from daemon.data.prepare import held_out, prepare
+    from daemon.data.source import DatasetSpec
+    from daemon.data.store import Corpus
     from daemon.evals.evaluator import (
-        compute_perplexity,
         evaluate_benchmark,
         load_micro_eval_questions,
     )
@@ -3461,66 +3462,107 @@ def evaluate_post_training(args: argparse.Namespace, device: torch.device) -> in
     t0 = time.time()
     model_dir = Path(args.model_dir)
 
-    try:
-        tok = AutoTokenizer.from_pretrained(str(model_dir))
-    except Exception as exc:
-        note(f"failed to load tokenizer from {model_dir}: {exc}")
-        tok = None
+    cfg_path = model_dir / "config.json"
+    if not cfg_path.exists():
+        raise SystemExit(f"no config.json found in {model_dir}")
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    total_layers = (
+        cfg.get("num_hidden_layers")
+        or cfg.get("n_layer")
+        or cfg.get("text_config", {}).get("num_hidden_layers")
+    )
+    if total_layers is None:
+        raise SystemExit(f"could not determine layer count from {cfg_path}")
 
-    try:
-        model, layers, total = load_stage(
-            model_dir, device, start=0, end=0, dtype=args.dtype, init=args.init
+    tok = AutoTokenizer.from_pretrained(str(model_dir))
+
+    model, layers, total = load_stage(
+        model_dir, device, start=0, end=total_layers, dtype=args.dtype, init=args.init
+    )
+    if args.adapter_in and Path(args.adapter_in).exists():
+        compute_dtype = TORCH_DTYPES.get(args.dtype, torch.float32)
+        apply_lora(
+            layers,
+            range(0, total_layers),
+            args.lora_rank,
+            args.lora_alpha,
+            compute_dtype,
+            mode=args.lora_mode,
+            dropout=0.0,
         )
-        if args.adapter_in and Path(args.adapter_in).exists():
-            apply_lora(
-                layers,
-                range(0, total),
-                args.lora_rank,
-                args.lora_alpha,
-                torch.float32,
-                mode=args.lora_mode,
-                dropout=0.0,
+        loaded = load_adapter(model, Path(args.adapter_in))
+        lora_modules = sum(1 for m in model.modules() if isinstance(m, LoRALinear))
+        expected_tensors = 2 * lora_modules
+        if loaded != expected_tensors:
+            raise RuntimeError(
+                f"evaluator adapter loaded {loaded} tensors from {args.adapter_in}, "
+                f"expected {expected_tensors} (2 x {lora_modules} LoRALinear modules)"
             )
-            loaded = load_adapter(model, Path(args.adapter_in))
-            note(f"evaluator loaded {loaded} adapter tensors from {args.adapter_in}")
-        model.eval()
-    except Exception as exc:
-        note(f"model loading failed during eval: {exc}")
-        out = {
-            "eval_loss": None,
-            "perplexity": None,
-            "micro_eval": None,
-            "diverged": True,
-            "eval_duration_s": round(time.time() - t0, 3),
-        }
-        if args.eval_out:
-            Path(args.eval_out).write_text(json.dumps(out), encoding="utf-8")
-        emit(event="eval_done", diverged=True, error=str(exc))
-        return 0
+        note(f"evaluator loaded all {loaded} adapter tensors from {args.adapter_in}")
+    model.eval()
 
     # 1. Micro-benchmarks
     bm_report = None
-    questions_file = Path(args.questions) if args.questions else None
-    try:
+    if args.questions:
+        questions_file = Path(args.questions)
         questions = load_micro_eval_questions(questions_file)
-        if tok is not None:
-            bm_report = evaluate_benchmark(
-                model, tok, questions, alpha=1.0, device=device
-            )
-    except Exception as exc:
-        note(f"micro-benchmark evaluation error: {exc}")
+        bm_report = evaluate_benchmark(
+            model, tok, questions, alpha=1.0, device=device
+        )
 
     # 2. Held-out perplexity
     eval_loss = None
     perplexity = None
-    if tok is not None:
-        try:
-            text = CORPUS
-            eval_loss, perplexity = compute_perplexity(
-                model, tok, text, max_seq_len=min(args.seq, 512), device=device
-            )
-        except Exception as exc:
-            note(f"perplexity evaluation error: {exc}")
+    if args.dataset:
+        width = args.seq + 1
+        spec_data = json.loads(args.dataset) if isinstance(args.dataset, str) else args.dataset
+        spec = DatasetSpec.from_json(spec_data)
+        cache = Path(getattr(args, "corpus_dir", "") or Path(args.dataset_dir) / "corpora")
+        path, stats = prepare(spec, tok, width, cache)
+        corpus = Corpus(path)
+        total_windows = corpus.windows(width)
+        held: list[Any] = []
+        want_held = min(EVAL_WINDOWS, max(1, total_windows // 8))
+        if spec.holdout:
+            for wid in range(total_windows):
+                if len(held) >= want_held:
+                    break
+                if not held_out(wid, spec.holdout, spec.seed):
+                    continue
+                ids, mask = corpus.window(wid, width)
+                labels = ids if mask is None else [
+                    t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
+                ]
+                held.append(Window(ids=tuple(ids), labels=tuple(labels)))
+        else:
+            for wid in range(max(0, total_windows - want_held), total_windows):
+                ids, mask = corpus.window(wid, width)
+                labels = ids if mask is None else [
+                    t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
+                ]
+                held.append(Window(ids=tuple(ids), labels=tuple(labels)))
+        corpus.close()
+
+        if held:
+            total_loss, counted = 0.0, 0
+            with torch.no_grad():
+                for i in range(args.eval_batches):
+                    batch = held[(i * args.batch) % len(held):][: args.batch]
+                    if len(batch) < args.batch:
+                        batch = (batch + held)[: args.batch]
+                    ids, labels = _to_tensors(batch)
+                    x = embed(model, ids.to(device))
+                    labels = labels.to(device)
+                    y = run_layers(
+                        layers, x, boundary_kwargs(model, x)[0],
+                        0, total_layers,
+                    )
+                    total_loss += chunked_loss(model, y, labels, args.loss_chunk).item()
+                    counted += 1
+            if counted > 0:
+                loss_val = total_loss / counted
+                eval_loss = loss_val
+                perplexity = math.exp(loss_val) if loss_val < 100.0 else float("inf")
 
     duration = round(time.time() - t0, 3)
     is_diverged = False
@@ -3549,11 +3591,11 @@ def evaluate_post_training(args: argparse.Namespace, device: torch.device) -> in
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run one pipeline stage of a LoRA job.")
     ap.add_argument("--job-id", default="local")
-    ap.add_argument("--stage-idx", type=int, default=0)
-    ap.add_argument("--total-stages", type=int, default=1)
+    ap.add_argument("--stage-idx", type=int, default=None)
+    ap.add_argument("--total-stages", type=int, default=None)
     ap.add_argument("--model-dir", required=True)
-    ap.add_argument("--layer-start", type=int, default=0)
-    ap.add_argument("--layer-end", type=int, default=0)
+    ap.add_argument("--layer-start", type=int, default=None)
+    ap.add_argument("--layer-end", type=int, default=None)
     ap.add_argument("--eval", action="store_true",
                     help="run post-training evaluation on full model and exit")
     ap.add_argument("--eval-out", default="", metavar="PATH",
@@ -3753,6 +3795,16 @@ def main() -> int:
     ap.add_argument("--start-step", type=int, default=0,
                     help="the step this run resumes at, so the loss curve continues")
     args = ap.parse_args()
+
+    if not args.eval:
+        for name in ("stage_idx", "total_stages", "layer_start", "layer_end"):
+            if getattr(args, name) is None:
+                ap.error(f"the following arguments are required: --{name.replace('_', '-')}")
+    else:
+        args.stage_idx = 0 if args.stage_idx is None else args.stage_idx
+        args.total_stages = 1 if args.total_stages is None else args.total_stages
+        args.layer_start = 0 if args.layer_start is None else args.layer_start
+        args.layer_end = 0 if args.layer_end is None else args.layer_end
 
     # One spelling from here on. The flag predates the mode and the orchestrator
     # still sends the boolean, so it is folded in rather than removed.

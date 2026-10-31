@@ -204,6 +204,7 @@ export function standingAside(job: Job, fleet?: Fleet): string[] {
 
 /** Finished-job evaluation, in the order the coordinator records its benchmarks. */
 export function evaluationLines(job: Job): string[] {
+  if (job.mode === "generate") return [];
   const lines: string[] = [];
   if (job.eval_perplexity != null) {
     const loss = job.eval_loss == null ? "" : ` (loss ${job.eval_loss.toFixed(2)})`;
@@ -222,10 +223,12 @@ export function evaluationLines(job: Job): string[] {
 }
 
 export function Evaluation({ job }: { job: Job }) {
-  if (job.state !== "done") return null;
+  if (job.state !== "done" || job.mode === "generate") return null;
+  const lines = evaluationLines(job);
+  if (!lines.length) return null;
   return (
     <div className="mt-3 space-y-1 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
-      {evaluationLines(job).map((line) => <p key={line}>{line}</p>)}
+      {lines.map((line) => <p key={line}>{line}</p>)}
     </div>
   );
 }

@@ -68,8 +68,8 @@ from daemon.scheduler.topology import (
     Plan,
     Stage,
     TopologyError,
-    _fixed_bytes,
     carries,
+    fixed_bytes,
     solve,
 )
 from daemon.utils.locking import guarded
@@ -923,6 +923,7 @@ class JobQueue:
         if job.state is JobState.REJECTED:
             return job
 
+        avoid = set(avoid or ()) | self.evaluators()
         peers = credit_own_footprint(job, self.registry.dispatchable_peers(now))
         if avoid:
             peers = [p for p in peers if p.node_id not in avoid]
@@ -956,8 +957,11 @@ class JobQueue:
             # rather than assumed, because letting the solver's exception escape
             # turns a pool that got smaller into a 500.
             try:
+                tier1 = credit_own_footprint(job, self.registry.tier1_peers(now))
+                if avoid:
+                    tier1 = [p for p in tier1 if p.node_id not in avoid]
                 fallback = solve(
-                    credit_own_footprint(job, self.registry.tier1_peers(now)),
+                    tier1,
                     self.registry.links(),
                     job.profile,
                     seq_len=job.seq_len,
@@ -1307,6 +1311,18 @@ class JobQueue:
 
     # ───────────────────────── evaluation runner ─────────────────────────
 
+    @guarded
+    def evaluators(self) -> set[str]:
+        """Nodes currently acting as post-training evaluators for finished jobs."""
+        out: set[str] = set()
+        for job in self._jobs.values():
+            if job.state is JobState.DONE:
+                self._check_evaluator_health(job)
+                if job.evaluator and not job.eval_benchmarks and not job.eval_unavailable:
+                    out.add(job.evaluator)
+        return out
+
+    @guarded
     def _select_eval_candidates(self, job: Job) -> list[str]:
         """Candidate nodes among job members, sorted Tier 1 first, fitting forward memory."""
         member_nodes = sorted(list(job.progress.stages.keys()))
@@ -1320,7 +1336,7 @@ class JobQueue:
         )
         total_eval_bytes = (
             total_weight_bytes
-            + _fixed_bytes(
+            + fixed_bytes(
                 job.profile,
                 idx=0,
                 last=0,
@@ -1337,31 +1353,33 @@ class JobQueue:
                 continue
             if (job.tier1_only or job.dataset_privacy != "public") and rep.tier != 1:
                 continue
-            if rep.vram_free_gb * 1e9 < total_eval_bytes * 0.8:
+            # Fit by total VRAM: free VRAM right after a job is still the trainer's.
+            total_vram = rep.vram_total_gb if (rep.vram_total_gb and rep.vram_total_gb > 0) else rep.vram_free_gb
+            if total_vram * 1e9 < total_eval_bytes:
                 continue
             eligible.append((rep.tier, nid))
-
-        # Fall back to registered members respecting tier if strict VRAM filtered all
-        if not eligible:
-            for nid in member_nodes:
-                rep = self.registry.report(nid)
-                if rep is None:
-                    continue
-                if (job.tier1_only or job.dataset_privacy != "public") and rep.tier != 1:
-                    continue
-                eligible.append((rep.tier, nid))
 
         eligible.sort(key=lambda x: (x[0], x[1]))
         return [nid for _, nid in eligible[:2]]
 
+    @guarded
     def _eval_deadline_seconds(self, job: Job, node_id: str) -> float:
         """Deadline computed from work (items x choices + held-out windows at measured rate with floor)."""
-        work_items = 400 + max(1, job.eval_batches)
+        try:
+            from daemon.evals.evaluator import load_micro_eval_questions
+            questions = load_micro_eval_questions()
+            benchmark_forwards = sum(len(q.get("choices", ())) for q in questions)
+        except Exception:
+            benchmark_forwards = 400
+        work_items = benchmark_forwards + max(1, job.eval_batches)
         sp = job.progress.stages.get(node_id)
         step_s = (sp.ms / 1000.0) if (sp is not None and sp.ms > 0) else 0.1
         forward_s = max(0.01, step_s / 3.0)
-        return max(60.0, work_items * forward_s * 3.0)
+        compute_s = work_items * forward_s * 3.0
+        load_budget_s = 120.0
+        return max(180.0, compute_s + load_budget_s)
 
+    @guarded
     def _init_job_eval(self, job: Job, now: float | None = None) -> None:
         """Select up to two candidates for post-training evaluation and assign the first."""
         if job.eval_benchmarks or job.eval_unavailable:
@@ -1372,24 +1390,28 @@ class JobQueue:
             job.eval_unavailable = "no machine could finish the evaluation"
             job.evaluator = None
             job.eval_candidates = []
-        else:
-            job.eval_candidates = candidates
-            job.evaluator = candidates[0]
-            job.evaluator_assigned_at = t
-            job.eval_deadline = t + self._eval_deadline_seconds(job, candidates[0])
-            log.info(
-                "evaluator assigned",
-                job_id=job.job_id,
-                evaluator=job.evaluator,
-                candidates=job.eval_candidates,
-                deadline_s=round(job.eval_deadline - t, 1),
-            )
+            self._persist(job)
+            return
 
-    def _check_evaluator_health(self, job: Job, now: float | None = None) -> None:
+        job.eval_candidates = candidates
+        job.evaluator = candidates[0]
+        job.evaluator_assigned_at = t
+        job.eval_deadline = t + self._eval_deadline_seconds(job, candidates[0])
+        log.info(
+            "evaluator assigned",
+            job_id=job.job_id,
+            evaluator=job.evaluator,
+            candidates=job.eval_candidates,
+            deadline_s=round(job.eval_deadline - t, 1),
+        )
+        self._persist(job)
+
+    @guarded
+    def _check_evaluator_health(self, job: Job) -> None:
         """Check evidence of evaluator failure and advance to the next candidate."""
         if job.state is not JobState.DONE or not job.evaluator or job.eval_benchmarks or job.eval_unavailable:
             return
-        t = time.time() if now is None else now
+        t = time.time()
 
         failed = False
         reason = ""
@@ -1420,11 +1442,40 @@ class JobQueue:
                 self._persist(job)
 
     @guarded
-    def eval_assignment_for(self, node_id: str, at: float | None = None) -> Job | None:
+    def report_eval_failure(self, job_id: str, node_id: str, reason: str) -> Job:
+        """Worker reported an evaluation failure; advance to next candidate or mark unavailable."""
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
+        if job.state is not JobState.DONE:
+            raise JobNotDoneError(f"job {job_id} is in state {job.state.value}, not done")
+        if job.evaluator != node_id:
+            raise NotJobMemberError(f"{node_id} is not the designated evaluator for job {job_id}")
+
+        log.warning("evaluator reported failure", job_id=job.job_id, node_id=node_id, reason=reason)
+        remaining = [c for c in job.eval_candidates if c != node_id]
+        t = time.time()
+        if remaining:
+            job.eval_candidates = remaining
+            job.evaluator = remaining[0]
+            job.evaluator_assigned_at = t
+            job.eval_deadline = t + self._eval_deadline_seconds(job, remaining[0])
+            log.info("advanced to fallback evaluator", job_id=job.job_id, evaluator=job.evaluator)
+            self._persist(job)
+        else:
+            job.evaluator = None
+            job.eval_candidates = []
+            job.eval_unavailable = "no machine could finish the evaluation"
+            log.warning("all eval candidates failed", job_id=job.job_id)
+            self._persist(job)
+        return job
+
+    @guarded
+    def eval_assignment_for(self, node_id: str) -> Job | None:
         """The job for which node_id is currently the designated evaluator."""
         for job in reversed(list(self._jobs.values())):
             if job.state is JobState.DONE:
-                self._check_evaluator_health(job, now=at)
+                self._check_evaluator_health(job)
                 if job.evaluator == node_id and not job.eval_benchmarks and not job.eval_unavailable:
                     return job
         return None
@@ -1433,7 +1484,11 @@ class JobQueue:
 
     @guarded
     def busy_nodes(self) -> set[str]:
-        """Every node holding a stage of a job that is planned or running, or running eval."""
+        """Every node holding a stage of a job that is planned or running.
+
+        What a link probe must leave alone: a few megabytes of probe over Wi-Fi
+        is airtime a running pipeline would pay for.
+        """
         out: set[str] = set()
         for job in self._jobs.values():
             if job.state in (JobState.PLANNED, JobState.RUNNING) and job.plan is not None:
@@ -1449,11 +1504,16 @@ class JobQueue:
     def assignment_for(
         self, node_id: str, registry: WorkerRegistry, at: float | None = None
     ) -> Assignment | None:
-        """The most recent planned job that gives this worker something to do."""
+        """The most recent planned job that gives this worker something to do.
+
+        `at` is on the monotonic clock and injectable for the same reason the
+        registry's is: a test that cannot say when something happened has to
+        wait for it to really happen.
+        """
         # A node designated as evaluator for any finished job is not handed a stage
         for job in self._jobs.values():
             if job.state is JobState.DONE:
-                self._check_evaluator_health(job, now=at)
+                self._check_evaluator_health(job)
                 if job.evaluator == node_id and not job.eval_benchmarks and not job.eval_unavailable:
                     return None
 
@@ -3137,7 +3197,7 @@ class JobQueue:
         if not any(g.group_id == group_id for g in job.plan.groups):
             return False, f"group {group_id} is not in this job"
 
-        avoid = avoid or set()
+        avoid = set(avoid or ()) | self.evaluators()
         # Machines the other groups are using. They are still training and must
         # not be taken, whatever the solver would prefer.
         elsewhere = {
@@ -3266,9 +3326,10 @@ class JobQueue:
         # and uses it for the heartbeats and the lease alike, so the two clocks
         # agree in a test and disagree everywhere else. Found on hardware with
         # three idle machines and `G` stuck at 2.
+        evs = self.evaluators()
         candidates = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers())
-            if p.node_id not in in_use
+            if p.node_id not in in_use and p.node_id not in evs
         ]
         if not candidates:
             return False, "no spare machines"
@@ -3354,12 +3415,16 @@ class JobQueue:
             f"; group(s) {', '.join(map(str, gone))} left before the end" if gone else "")
         log.info("job done", job_id=job.job_id, steps=_steps_done(job),
                  restarts=job.restarts, left=gone)
-        if job.mode != "lora":
+        if job.mode == "pretrain":
             job.eval_unavailable = "full-weight evaluation is not built yet"
             job.evaluator = None
             job.eval_candidates = []
-        else:
+        elif job.mode == "lora":
             self._init_job_eval(job)
+        else:
+            job.eval_unavailable = None
+            job.evaluator = None
+            job.eval_candidates = []
 
     @guarded
     def finish_if_the_rest_are_done(self, job: Job) -> bool:
@@ -4368,7 +4433,10 @@ class JobQueue:
 
     @guarded
     def get(self, job_id: str) -> Job | None:
-        return self._jobs.get(job_id)
+        job = self._jobs.get(job_id)
+        if job is not None and job.state is JobState.DONE:
+            self._check_evaluator_health(job)
+        return job
 
     @guarded
     def heard(self, job: Job, at: float | None = None) -> None:
@@ -4383,6 +4451,9 @@ class JobQueue:
 
     @guarded
     def all(self) -> list[Job]:
+        for job in self._jobs.values():
+            if job.state is JobState.DONE:
+                self._check_evaluator_health(job)
         return list(self._jobs.values())
 
     @guarded
