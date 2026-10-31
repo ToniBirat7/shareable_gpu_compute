@@ -395,6 +395,14 @@ class ProgressBody(BaseModel):
     events: list[dict[str, Any]] = Field(default_factory=list, max_length=512)
 
 
+class JobEvalBody(BaseModel):
+    node_id: str
+    eval_loss: float | None = None
+    perplexity: float | None = None
+    benchmarks: dict[str, Any] = Field(default_factory=dict)
+    eval_duration_s: float = 0.0
+
+
 class SubmitBody(BaseModel):
     model_name: str
     # The HuggingFace config.json verbatim. A few kilobytes of JSON is enough to
@@ -1253,6 +1261,11 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # How many in a row a group may miss before it is let go, so the page
         # can say when an excused group rejoins and when it would not (D33).
         "max_missed_syncs": job.max_missed_syncs,
+        # Post-training evaluation metrics (docs/design/EVALS.md).
+        "eval_loss": getattr(job, "eval_loss", None),
+        "eval_perplexity": getattr(job, "eval_perplexity", None),
+        "eval_accuracy": getattr(job, "eval_accuracy", None),
+        "eval_benchmarks": getattr(job, "eval_benchmarks", {}),
     }
     if job.plan is not None:
         boundary = job.plan.slowest_boundary_seconds()
@@ -1611,6 +1624,83 @@ def get_job(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     return _job_json(job)
+
+
+@router.post("/jobs/{job_id}/eval")
+def submit_job_eval(
+    job_id: str,
+    body: JobEvalBody,
+    request: Request,
+) -> dict[str, Any]:
+    """A worker reports post-training evaluation metrics for a finished job."""
+    auth.verify_worker(request, body.node_id)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+
+    accuracy: float | None = None
+    if "micro_eval" in body.benchmarks and isinstance(body.benchmarks["micro_eval"], dict):
+        accuracy = body.benchmarks["micro_eval"].get("accuracy")
+
+    job.eval_loss = body.eval_loss
+    job.eval_perplexity = body.perplexity
+    job.eval_accuracy = accuracy
+    job.eval_benchmarks = body.benchmarks
+
+    import math
+    diverged = False
+    if body.eval_loss is not None and (
+        math.isnan(body.eval_loss) or math.isinf(body.eval_loss) or body.eval_loss > 50.0
+    ):
+        diverged = True
+    if body.perplexity is not None and (
+        math.isnan(body.perplexity) or math.isinf(body.perplexity) or body.perplexity > 10000.0
+    ):
+        diverged = True
+
+    if diverged:
+        job.problem = problems.say("eval-diverged")
+    elif accuracy is not None and accuracy < 0.20:
+        job.problem = problems.say("eval-degraded")
+
+    if _store is not None:
+        _store.save_job_eval(
+            job_id,
+            eval_loss=body.eval_loss,
+            eval_perplexity=body.perplexity,
+            eval_accuracy=accuracy,
+            eval_benchmarks=body.benchmarks,
+        )
+        _store.save_job(job)
+
+    return {
+        "job_id": job_id,
+        "eval_loss": body.eval_loss,
+        "perplexity": body.perplexity,
+        "accuracy": accuracy,
+        "benchmarks": body.benchmarks,
+        "problem": job.problem,
+    }
+
+
+@router.get("/jobs/{job_id}/eval")
+def get_job_eval(job_id: str) -> dict[str, Any]:
+    """Read post-training evaluation metrics for a job."""
+    job = _jobs.get(job_id)
+    if job is None:
+        if _store is not None:
+            res = _store.get_job_eval(job_id)
+            if res is not None:
+                return res
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    return {
+        "job_id": job_id,
+        "eval_loss": getattr(job, "eval_loss", None),
+        "perplexity": getattr(job, "eval_perplexity", None),
+        "accuracy": getattr(job, "eval_accuracy", None),
+        "benchmarks": getattr(job, "eval_benchmarks", {}),
+        "problem": getattr(job, "problem", {}),
+    }
 
 
 # ───────────────────────── credits (D14) ─────────────────────────

@@ -56,6 +56,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", f"{V1}/verify/work"): DEVICE,
     # ── a job, from the machines running it ──
     ("POST", f"{V1}/jobs/{{job_id}}/progress"): DEVICE,
+    ("POST", f"{V1}/jobs/{{job_id}}/eval"): DEVICE,
     ("GET", f"{V1}/jobs/{{job_id}}/requests"): DEVICE,
     ("POST", f"{V1}/jobs/{{job_id}}/adapter"): DEVICE,
     ("GET", f"{V1}/jobs/{{job_id}}/adapters/{{adapter_id}}"): DEVICE,
@@ -118,6 +119,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", f"{V1}/dispatcher"): ANYONE,
     ("GET", f"{V1}/jobs"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}"): ANYONE,
+    ("GET", f"{V1}/jobs/{{job_id}}/eval"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/credits"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/participants"): ANYONE,
     ("GET", f"{V1}/credits"): ANYONE,

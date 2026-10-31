@@ -1,0 +1,1702 @@
+[
+  {
+    "id": "arc_001",
+    "benchmark": "arc_easy",
+    "question": "Which of the following is a physical change?",
+    "choices": [
+      "Rusting iron",
+      "Burning wood",
+      "Melting ice",
+      "Baking bread"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_002",
+    "benchmark": "arc_easy",
+    "question": "What gas do green plants absorb from the atmosphere for photosynthesis?",
+    "choices": [
+      "Oxygen",
+      "Carbon dioxide",
+      "Nitrogen",
+      "Helium"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_003",
+    "benchmark": "arc_easy",
+    "question": "Which celestial body orbits Earth?",
+    "choices": [
+      "Mars",
+      "Sun",
+      "Moon",
+      "Venus"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_004",
+    "benchmark": "arc_easy",
+    "question": "What instrument is used to measure temperature?",
+    "choices": [
+      "Barometer",
+      "Thermometer",
+      "Anemometer",
+      "Hygrometer"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_005",
+    "benchmark": "arc_easy",
+    "question": "Which material is the best electrical conductor?",
+    "choices": [
+      "Rubber",
+      "Glass",
+      "Copper",
+      "Wood"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_006",
+    "benchmark": "arc_easy",
+    "question": "What is the primary source of energy for Earth's weather systems?",
+    "choices": [
+      "Geothermal heat",
+      "The Sun",
+      "Ocean currents",
+      "Moon's gravity"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_007",
+    "benchmark": "arc_easy",
+    "question": "Which process turns liquid water into water vapor?",
+    "choices": [
+      "Condensation",
+      "Precipitation",
+      "Evaporation",
+      "Freezing"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_008",
+    "benchmark": "arc_easy",
+    "question": "What type of animal is a frog?",
+    "choices": [
+      "Reptile",
+      "Amphibian",
+      "Mammal",
+      "Fish"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_009",
+    "benchmark": "arc_easy",
+    "question": "What force pulls objects toward the center of the Earth?",
+    "choices": [
+      "Magnetism",
+      "Friction",
+      "Gravity",
+      "Inertia"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_010",
+    "benchmark": "arc_easy",
+    "question": "Which rock type is formed from cooled magma or lava?",
+    "choices": [
+      "Sedimentary",
+      "Metamorphic",
+      "Igneous",
+      "Fossiliferous"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_011",
+    "benchmark": "arc_easy",
+    "question": "What is the smallest unit of life in all living organisms?",
+    "choices": [
+      "Atom",
+      "Cell",
+      "Molecule",
+      "Organ"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_012",
+    "benchmark": "arc_easy",
+    "question": "Which planet is closest to the Sun?",
+    "choices": [
+      "Venus",
+      "Mercury",
+      "Earth",
+      "Mars"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_013",
+    "benchmark": "arc_easy",
+    "question": "What part of a plant primarily absorbs water and nutrients from the soil?",
+    "choices": [
+      "Stem",
+      "Leaf",
+      "Flower",
+      "Root"
+    ],
+    "answer": 3
+  },
+  {
+    "id": "arc_014",
+    "benchmark": "arc_easy",
+    "question": "What is the boiling point of pure water at sea level?",
+    "choices": [
+      "0 C",
+      "50 C",
+      "100 C",
+      "212 C"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_015",
+    "benchmark": "arc_easy",
+    "question": "Which of the following is a renewable energy source?",
+    "choices": [
+      "Coal",
+      "Petroleum",
+      "Solar energy",
+      "Natural gas"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_016",
+    "benchmark": "arc_easy",
+    "question": "Which organ pumps blood throughout the human body?",
+    "choices": [
+      "Brain",
+      "Lungs",
+      "Heart",
+      "Liver"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_017",
+    "benchmark": "arc_easy",
+    "question": "What happens to sound in a complete vacuum?",
+    "choices": [
+      "Travels faster",
+      "Travels slower",
+      "Cannot travel",
+      "Turns into light"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_018",
+    "benchmark": "arc_easy",
+    "question": "Which gas makes up the majority of Earth's atmosphere?",
+    "choices": [
+      "Oxygen",
+      "Nitrogen",
+      "Argon",
+      "Carbon dioxide"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_019",
+    "benchmark": "arc_easy",
+    "question": "What type of eclipse occurs when the Moon passes directly between the Sun and Earth?",
+    "choices": [
+      "Lunar eclipse",
+      "Solar eclipse",
+      "Stellar eclipse",
+      "Planetary eclipse"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_020",
+    "benchmark": "arc_easy",
+    "question": "Which state of matter has a definite volume but no fixed shape?",
+    "choices": [
+      "Solid",
+      "Liquid",
+      "Gas",
+      "Plasma"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_021",
+    "benchmark": "arc_easy",
+    "question": "What simple machine is a seesaw an example of?",
+    "choices": [
+      "Pulley",
+      "Lever",
+      "Wedge",
+      "Inclined plane"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_022",
+    "benchmark": "arc_easy",
+    "question": "Which human body system is responsible for fighting off disease?",
+    "choices": [
+      "Nervous system",
+      "Immune system",
+      "Digestive system",
+      "Skeletal system"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_023",
+    "benchmark": "arc_easy",
+    "question": "What causes the ocean tides on Earth?",
+    "choices": [
+      "Earth's rotation alone",
+      "Gravitational pull of the Moon and Sun",
+      "Ocean currents",
+      "Wind patterns"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_024",
+    "benchmark": "arc_easy",
+    "question": "Which animal is an invertebrate?",
+    "choices": [
+      "Frog",
+      "Earthworm",
+      "Eagle",
+      "Trout"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_025",
+    "benchmark": "arc_easy",
+    "question": "What property of light allows mirrors to form images?",
+    "choices": [
+      "Refraction",
+      "Reflection",
+      "Diffraction",
+      "Absorption"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_026",
+    "benchmark": "arc_easy",
+    "question": "Which layer of Earth is composed mostly of molten rock beneath the crust?",
+    "choices": [
+      "Inner core",
+      "Mantle",
+      "Lithosphere",
+      "Atmosphere"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_027",
+    "benchmark": "arc_easy",
+    "question": "What organ cleans and filters waste from the blood to produce urine?",
+    "choices": [
+      "Stomach",
+      "Heart",
+      "Kidney",
+      "Gallbladder"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_028",
+    "benchmark": "arc_easy",
+    "question": "What is the freezing point of water in Celsius?",
+    "choices": [
+      "100 C",
+      "32 C",
+      "0 C",
+      "-10 C"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_029",
+    "benchmark": "arc_easy",
+    "question": "Which organism is a producer in a food web?",
+    "choices": [
+      "Rabbit",
+      "Grass",
+      "Hawk",
+      "Fungus"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_030",
+    "benchmark": "arc_easy",
+    "question": "What is the chemical symbol for water?",
+    "choices": [
+      "CO2",
+      "H2O",
+      "O2",
+      "NaCl"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_031",
+    "benchmark": "arc_easy",
+    "question": "What form of energy is stored in food?",
+    "choices": [
+      "Thermal energy",
+      "Chemical energy",
+      "Kinetic energy",
+      "Nuclear energy"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_032",
+    "benchmark": "arc_easy",
+    "question": "Which sense organ detects sound vibrations?",
+    "choices": [
+      "Eye",
+      "Nose",
+      "Ear",
+      "Skin"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_033",
+    "benchmark": "arc_easy",
+    "question": "What type of plate boundary forms high mountain ranges like the Himalayas?",
+    "choices": [
+      "Convergent boundary",
+      "Divergent boundary",
+      "Transform boundary",
+      "Subduction trench"
+    ],
+    "answer": 0
+  },
+  {
+    "id": "arc_034",
+    "benchmark": "arc_easy",
+    "question": "What protects Earth from harmful ultraviolet radiation from the Sun?",
+    "choices": [
+      "Ozone layer",
+      "Troposphere",
+      "Ionosphere",
+      "Magnetic poles"
+    ],
+    "answer": 0
+  },
+  {
+    "id": "arc_035",
+    "benchmark": "arc_easy",
+    "question": "Which particle in an atom carries a negative charge?",
+    "choices": [
+      "Proton",
+      "Neutron",
+      "Electron",
+      "Photon"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_036",
+    "benchmark": "arc_easy",
+    "question": "How many days does Earth take to complete one full revolution around the Sun?",
+    "choices": [
+      "1 day",
+      "28 days",
+      "180 days",
+      "365 days"
+    ],
+    "answer": 3
+  },
+  {
+    "id": "arc_037",
+    "benchmark": "arc_easy",
+    "question": "What is the primary function of white blood cells?",
+    "choices": [
+      "Transport oxygen",
+      "Clot wounds",
+      "Defend against infections",
+      "Digest food"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_038",
+    "benchmark": "arc_easy",
+    "question": "Which substance cannot be broken down into simpler substances by chemical means?",
+    "choices": [
+      "Water",
+      "Salt",
+      "Element",
+      "Sugar"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_039",
+    "benchmark": "arc_easy",
+    "question": "What kind of joint is the human shoulder joint?",
+    "choices": [
+      "Hinge joint",
+      "Ball-and-socket joint",
+      "Pivot joint",
+      "Fixed joint"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_040",
+    "benchmark": "arc_easy",
+    "question": "What natural hazard is measured on the Richter scale?",
+    "choices": [
+      "Hurricane",
+      "Earthquake",
+      "Tornado",
+      "Flood"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_041",
+    "benchmark": "arc_easy",
+    "question": "Which pigment gives plants their green color and traps sunlight?",
+    "choices": [
+      "Hemoglobin",
+      "Melanin",
+      "Chlorophyll",
+      "Carotene"
+    ],
+    "answer": 2
+  },
+  {
+    "id": "arc_042",
+    "benchmark": "arc_easy",
+    "question": "What is the center of an atom called?",
+    "choices": [
+      "Electron cloud",
+      "Nucleus",
+      "Proton ring",
+      "Core shell"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_043",
+    "benchmark": "arc_easy",
+    "question": "Which mammal is capable of sustained powered flight?",
+    "choices": [
+      "Flying squirrel",
+      "Bat",
+      "Ostrich",
+      "Penguin"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_044",
+    "benchmark": "arc_easy",
+    "question": "What type of weather instrument measures atmospheric air pressure?",
+    "choices": [
+      "Anemometer",
+      "Barometer",
+      "Seismograph",
+      "Rain gauge"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_045",
+    "benchmark": "arc_easy",
+    "question": "What is the primary gas produced by human respiration?",
+    "choices": [
+      "Oxygen",
+      "Carbon dioxide",
+      "Hydrogen",
+      "Methane"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_046",
+    "benchmark": "arc_easy",
+    "question": "Which energy transformation happens in an electric toaster?",
+    "choices": [
+      "Electrical to thermal",
+      "Thermal to chemical",
+      "Mechanical to electrical",
+      "Chemical to light"
+    ],
+    "answer": 0
+  },
+  {
+    "id": "arc_047",
+    "benchmark": "arc_easy",
+    "question": "What structure controls which substances enter and exit an animal cell?",
+    "choices": [
+      "Cell wall",
+      "Cell membrane",
+      "Chloroplast",
+      "Vacuole"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_048",
+    "benchmark": "arc_easy",
+    "question": "What happens to water when it freezes into ice?",
+    "choices": [
+      "It contracts and becomes denser",
+      "It expands and becomes less dense",
+      "Its mass increases",
+      "Its mass decreases"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_049",
+    "benchmark": "arc_easy",
+    "question": "Which celestial object is known as a dirty snowball of frozen gas, rock, and dust?",
+    "choices": [
+      "Asteroid",
+      "Comet",
+      "Meteor",
+      "Pulsar"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "arc_050",
+    "benchmark": "arc_easy",
+    "question": "What is the term for animals that only consume plants?",
+    "choices": [
+      "Carnivores",
+      "Herbivores",
+      "Omnivores",
+      "Decomposers"
+    ],
+    "answer": 1
+  },
+  {
+    "id": "hella_001",
+    "benchmark": "hellaswag",
+    "question": "A tennis player tosses the ball high above their head into the air.",
+    "choices": [
+      "The player catches it with two hands and puts it in their pocket.",
+      "The player swings the racket and serves the ball across the net.",
+      "The tennis ball lands on the court and vanishes into thin air.",
+      "The player runs off the court to grab a drink."
+    ],
+    "answer": 1
+  },
+  {
+    "id": "hella_002",
+    "benchmark": "hellaswag",
+    "question": "A person sits down at a piano and opens the sheet music on the stand.",
+    "choices": [
+      "They turn on a microwave oven to heat up lunch.",
+      "They press the keys with their fingers to play a musical melody.",
+      "They slice the piano with a kitchen knife.",
+      "They close the piano lid and climb inside the instrument."
+    ],
+    "answer": 1
+  },
+  {
+    "id": "hella_003",
+    "benchmark": "hellaswag",
+    "question": "A chef places a non-stick pan onto the stove and turns on the burner.",
+    "choices": [
+      "They pour cooking oil into the pan and let it heat up.",
+      "They throw the hot pan out of the kitchen window.",
+      "They fill the pan with ice cream and put it in the freezer.",
+      "They wash the pan with cold water and turn off the lights."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_004",
+    "benchmark": "hellaswag",
+    "question": "A swimmer stands on the starting block waiting for the signal horn.",
+    "choices": [
+      "They lie down on the deck and take a nap.",
+      "They jump backward into the spectator stands.",
+      "They dive forward into the water when the horn sounds.",
+      "They take off their goggles and toss them across the pool."
+    ],
+    "answer": 2
+  },
+  {
+    "id": "hella_005",
+    "benchmark": "hellaswag",
+    "question": "A baker mixes flour, yeast, salt, and warm water in a large bowl.",
+    "choices": [
+      "They knead the dough on a floured surface until smooth and elastic.",
+      "They drink the mixture through a thin straw.",
+      "They paint the mixture onto the kitchen wall.",
+      "They immediately serve the dry flour to customers."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_006",
+    "benchmark": "hellaswag",
+    "question": "A student sharpens a wooden pencil with a small hand-held sharpener.",
+    "choices": [
+      "The sharpener explodes into small plastic pieces.",
+      "They blow away the wood shavings and start writing on paper.",
+      "They eat the wooden shavings with a metal spoon.",
+      "They dip the dull pencil into a glass of warm milk."
+    ],
+    "answer": 1
+  },
+  {
+    "id": "hella_007",
+    "benchmark": "hellaswag",
+    "question": "A carpenter measures a wooden board with a tape measure and marks a line.",
+    "choices": [
+      "They use a hand saw to cut along the marked pencil line.",
+      "They glue the tape measure permanently to the wooden board.",
+      "They chew on the wooden board until it breaks in half.",
+      "They paint the tape measure with green oil paint."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_008",
+    "benchmark": "hellaswag",
+    "question": "A gardener digs a hole in rich garden soil with a trowel.",
+    "choices": [
+      "They bury a running computer inside the hole.",
+      "They place a potted flowering plant into the hole and pack the soil around it.",
+      "They fill the hole with hot soup and stir it.",
+      "They jump into the small hole and disappear completely."
+    ],
+    "answer": 1
+  },
+  {
+    "id": "hella_009",
+    "benchmark": "hellaswag",
+    "question": "A runner ties the laces of their running shoes tightly before the race.",
+    "choices": [
+      "They walk onto the running track and stretch their legs.",
+      "They cut the laces with scissors so they fall off.",
+      "They put their shoes on their hands and walk backwards.",
+      "They throw their running shoes into the nearby river."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_010",
+    "benchmark": "hellaswag",
+    "question": "A barista steams fresh whole milk using the steam wand on an espresso machine.",
+    "choices": [
+      "The milk turns into solid ice cubes immediately.",
+      "They pour the velvety microfoam into a cup of espresso to create latte art.",
+      "They pour the hot milk over their own clothes.",
+      "They spray the hot steam into an empty glass jar and seal it."
+    ],
+    "answer": 1
+  },
+  {
+    "id": "hella_011",
+    "benchmark": "hellaswag",
+    "question": "A mechanic opens the hood of a car to check the engine oil level.",
+    "choices": [
+      "They pull out the dipstick, wipe it clean, and re-insert it to check the mark.",
+      "They drink the motor oil from the dipstick.",
+      "They spray water directly into the carburetor while driving.",
+      "They remove the steering wheel from inside the engine bay."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_012",
+    "benchmark": "hellaswag",
+    "question": "A librarian receives a cart full of returned books from borrowers.",
+    "choices": [
+      "They sort the books by call number and reshelve them on the library shelves.",
+      "They throw all the returned books into a roaring fireplace.",
+      "They tear out the pages of each book one by one.",
+      "They bury the cart in the library front lawn."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_013",
+    "benchmark": "hellaswag",
+    "question": "A photographer sets up a tripod and mounts a DSLR camera onto it.",
+    "choices": [
+      "They smash the camera lens with a heavy steel hammer.",
+      "They adjust the camera settings and compose the scenic landscape shot.",
+      "They point the camera lens straight into deep water.",
+      "They run away from the camera and hide behind a tree."
+    ],
+    "answer": 1
+  },
+  {
+    "id": "hella_014",
+    "benchmark": "hellaswag",
+    "question": "A painter dips a brush into blue acrylic paint on the wooden palette.",
+    "choices": [
+      "They gently apply smooth strokes of blue paint across the canvas.",
+      "They eat the blue acrylic paint off the brush bristles.",
+      "They wash the brush in gasoline and light it on fire.",
+      "They fling the paint at the ceiling light bulb."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_015",
+    "benchmark": "hellaswag",
+    "question": "A bicyclist approaches a red traffic light at an urban intersection.",
+    "choices": [
+      "They squeeze the brake levers and come to a safe stop behind the crosswalk line.",
+      "They pedal as fast as possible directly into cross traffic.",
+      "They jump off the moving bicycle and let it crash into a shop.",
+      "They lift the bicycle over their head while riding."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_016",
+    "benchmark": "hellaswag",
+    "question": "A hiker feels thirsty while trekking up a steep mountain trail in summer.",
+    "choices": [
+      "They reach into their backpack, pull out a water bottle, and take a long drink.",
+      "They pour all their water out onto a dry rock.",
+      "They eat dry soil from the side of the trail.",
+      "They sprint down the mountain leaving their gear behind."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_017",
+    "benchmark": "hellaswag",
+    "question": "A tailor threads a needle with strong cotton thread.",
+    "choices": [
+      "They knot the end of the thread and begin stitching the torn seam.",
+      "They poke the needle into their own eye.",
+      "They cut the entire dress into tiny confetti pieces.",
+      "They swallow the threaded needle with water."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_018",
+    "benchmark": "hellaswag",
+    "question": "A child unwraps a birthday present covered in brightly colored paper.",
+    "choices": [
+      "They open the box inside and smile happily at the new toy.",
+      "They chew on the cardboard box until it turns to mush.",
+      "They throw the unopened box into the trash can.",
+      "They run outside and bury the present in the street."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_019",
+    "benchmark": "hellaswag",
+    "question": "A driver turns on the windshield wipers as heavy rain starts falling.",
+    "choices": [
+      "The wipers clear the raindrops from the windshield, improving visibility.",
+      "The driver accelerates into a concrete barrier.",
+      "The windshield wipers detach and fly into outer space.",
+      "The driver turns off the headlights and closes their eyes."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_020",
+    "benchmark": "hellaswag",
+    "question": "A doctor listens to a patient's chest using a stethoscope.",
+    "choices": [
+      "They listen carefully to the patient's heartbeat and breathing sounds.",
+      "They hit the patient on the head with the stethoscope.",
+      "They blow air into the stethoscope earpieces loudly.",
+      "They throw the stethoscope out of the clinic window."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_021",
+    "benchmark": "hellaswag",
+    "question": "A waiter brings a hot plate of food to a restaurant table.",
+    "choices": [
+      "They place the plate gently in front of the customer and say enjoy your meal.",
+      "They drop the hot plate onto the customer's lap.",
+      "They eat half the food from the plate before serving it.",
+      "They smash the plate against the dining room wall."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_022",
+    "benchmark": "hellaswag",
+    "question": "A musician tunes an acoustic guitar before the concert starts.",
+    "choices": [
+      "They turn the tuning pegs while plucking each string until the pitch is right.",
+      "They cut all six guitar strings with wire cutters.",
+      "They pour water inside the guitar's sound hole.",
+      "They smash the guitar over the amplifier speaker."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_023",
+    "benchmark": "hellaswag",
+    "question": "An artist sharpens a piece of charcoal to draw a portrait.",
+    "choices": [
+      "They sketch the soft outlines of the subject's face on paper.",
+      "They eat the black charcoal like a snack.",
+      "They scrub the charcoal against the wooden floor.",
+      "They wash the paper with black ink before drawing."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_024",
+    "benchmark": "hellaswag",
+    "question": "A homeowner notices dark smoke coming from the electrical outlet.",
+    "choices": [
+      "They unplug the appliance immediately and turn off the circuit breaker.",
+      "They pour a bucket of water directly onto the sparking outlet.",
+      "They poke a metal screwdriver into the smoking socket.",
+      "They ignore the smoke and go to sleep in another room."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_025",
+    "benchmark": "hellaswag",
+    "question": "A programmer finds a bug in their Python script that crashes the program.",
+    "choices": [
+      "They read the traceback, locate the error in the code, and fix the syntax.",
+      "They throw the laptop out the fifth-floor window.",
+      "They delete the operating system and turn off the power.",
+      "They rewrite the entire computer hardware by hand."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_026",
+    "benchmark": "hellaswag",
+    "question": "A person peels a ripe yellow banana carefully from the top stem.",
+    "choices": [
+      "They take a bite of the sweet fruit inside.",
+      "They eat the bitter yellow peel and throw away the fruit.",
+      "They rub the banana into their hair like shampoo.",
+      "They squeeze the banana until it explodes across the room."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_027",
+    "benchmark": "hellaswag",
+    "question": "A camper gathers dry twigs and leaves inside a stone fire ring.",
+    "choices": [
+      "They light the kindling with a match and blow gently to start the campfire.",
+      "They pour a gallon of cold water onto the dry leaves.",
+      "They bury the dry leaves under three feet of wet mud.",
+      "They carry the dry twigs inside their nylon tent and light them."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_028",
+    "benchmark": "hellaswag",
+    "question": "A customer inserts their debit card into the automated teller machine (ATM).",
+    "choices": [
+      "They enter their personal identification number (PIN) on the keypad.",
+      "They pry open the ATM screen with a crowbar.",
+      "They walk away leaving the card in the machine.",
+      "They spray paint over the ATM card reader slot."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_029",
+    "benchmark": "hellaswag",
+    "question": "A woman tries on a pair of leather shoes at the shoe store.",
+    "choices": [
+      "She stands up and walks a few steps to test if they fit comfortably.",
+      "She cuts the soles off the shoes with a kitchen knife.",
+      "She throws the shoes at the store manager.",
+      "She puts both shoes onto one foot and hops."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_030",
+    "benchmark": "hellaswag",
+    "question": "A student opens their laptop at the university library study desk.",
+    "choices": [
+      "They log in, open their course syllabus, and start writing their research paper.",
+      "They pour a cup of hot black coffee onto the keyboard.",
+      "They slam the laptop shut and throw it across the quiet room.",
+      "They dismantle the screen using a butter knife."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_031",
+    "benchmark": "hellaswag",
+    "question": "A barber drapes a clean cloth cape around a client's neck.",
+    "choices": [
+      "They pick up hair shears and a comb to begin trimming the client's hair.",
+      "They shave off the client's eyebrows with a dull razor.",
+      "They pull the cape tightly until the client cannot breathe.",
+      "They spray black shoe polish all over the client's hair."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_032",
+    "benchmark": "hellaswag",
+    "question": "A cashier scans items from the customer's grocery basket at the register.",
+    "choices": [
+      "They bag the groceries and announce the total balance due.",
+      "They eat the groceries directly out of the customer's cart.",
+      "They throw the scanned items into the recycling bin behind them.",
+      "They crush every egg carton with a heavy mallet."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_033",
+    "benchmark": "hellaswag",
+    "question": "A skier stands at the top of a snow-covered mountain slope.",
+    "choices": [
+      "They plant their ski poles and glide smoothly down the groomed trail.",
+      "They take off their skis and roll down the icy slope.",
+      "They jump off the cliff without skis or poles.",
+      "They build a campfire directly on the chairlift seat."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_034",
+    "benchmark": "hellaswag",
+    "question": "A dog owner opens a can of dog food in the kitchen.",
+    "choices": [
+      "They spoon the food into the dog's bowl, and the dog wags its tail happily.",
+      "They throw the dog food at the kitchen ceiling.",
+      "They feed the dog food to their house plants.",
+      "They eat the dog food with a silver fork and knife."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_035",
+    "benchmark": "hellaswag",
+    "question": "A passenger boards a commercial aircraft and locates their assigned seat.",
+    "choices": [
+      "They place their carry-on bag in the overhead bin and sit down with their seatbelt fastened.",
+      "They open the emergency exit door while the plane is taxiing.",
+      "They sit on the floor in the middle of the aisle.",
+      "They run into the cockpit and demand to fly the plane."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_036",
+    "benchmark": "hellaswag",
+    "question": "A father reads a colorful bedtime story to his young daughter.",
+    "choices": [
+      "She listens quietly until she falls asleep under the warm blankets.",
+      "She jumps out the window into the night.",
+      "He tears each page out and eats the paper.",
+      "He screams the story words at the top of his lungs."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_037",
+    "benchmark": "hellaswag",
+    "question": "A postal worker carries a bundle of letters to a residential mailbox.",
+    "choices": [
+      "They slide the letters inside the mailbox slot and close the door.",
+      "They set the bundle of letters on fire on the porch.",
+      "They scatter the letters across the lawn in the wind.",
+      "They open and read every personal letter out loud."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_038",
+    "benchmark": "hellaswag",
+    "question": "A gardener turns on the outdoor water spigot connected to a garden hose.",
+    "choices": [
+      "They adjust the hose nozzle and gently spray water over the flowerbeds.",
+      "They drink directly from the mud puddle under the spigot.",
+      "They cut the hose into ten short pieces with pruning shears.",
+      "They spray water directly into an open electrical outlet."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_039",
+    "benchmark": "hellaswag",
+    "question": "A scientist places a drop of pond water onto a glass microscope slide.",
+    "choices": [
+      "They cover it with a coverslip and examine it under the lens.",
+      "They smash the glass slide with a heavy textbook.",
+      "They drink the pond water drop with a straw.",
+      "They wipe the glass slide with dirty motor oil."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_040",
+    "benchmark": "hellaswag",
+    "question": "A cyclist notices their bicycle tire feels completely flat.",
+    "choices": [
+      "They attach a bicycle hand pump to the valve stem and inflate the tube.",
+      "They ride the flat tire over broken glass at full speed.",
+      "They remove the pedals and throw them in the trash.",
+      "They fill the tire tube with hot soup."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_041",
+    "benchmark": "hellaswag",
+    "question": "A receptionist answers a ringing office phone cordially.",
+    "choices": [
+      "They say good morning, thank you for calling, how may I direct your call?",
+      "They scream angrily into the receiver and slam it down.",
+      "They throw the ringing telephone out the window.",
+      "They whisper nonsense words and disconnect the line."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_042",
+    "benchmark": "hellaswag",
+    "question": "A child uses sidewalk chalk on a sunny driveway.",
+    "choices": [
+      "They draw a colorful hopscotch grid and play with their friends.",
+      "They eat three sticks of sidewalk chalk for lunch.",
+      "They scrub the chalk into their new white shoes.",
+      "They smash all the chalk sticks with a large rock."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_043",
+    "benchmark": "hellaswag",
+    "question": "A baker removes a tray of freshly baked golden cookies from the hot oven.",
+    "choices": [
+      "They place the tray on a cooling wire rack using insulated oven mitts.",
+      "They grab the scorching metal tray with bare wet hands.",
+      "They dump the hot cookies into the kitchen garbage disposal.",
+      "They throw the hot baking sheet against the refrigerator."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_044",
+    "benchmark": "hellaswag",
+    "question": "A jogger pauses at a park bench during their morning run.",
+    "choices": [
+      "They catch their breath, take a sip of water, and stretch their calves.",
+      "They jump headfirst into the trash can next to the bench.",
+      "They take off all their clothes and hide in the bushes.",
+      "They scream at the pigeons until their throat hurts."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_045",
+    "benchmark": "hellaswag",
+    "question": "A woman buttons her warm winter coat before leaving the heated house.",
+    "choices": [
+      "She wraps a woolen scarf around her neck and steps outside into the crisp winter air.",
+      "She throws her winter coat into the swimming pool.",
+      "She cuts off all the coat buttons with kitchen scissors.",
+      "She takes off her shoes and walks barefoot in deep snow."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_046",
+    "benchmark": "hellaswag",
+    "question": "A teacher writes a math equation on the classroom whiteboard with a dry-erase marker.",
+    "choices": [
+      "They turn to the students and ask someone to solve for x.",
+      "They sniff the marker fumes and fall backward onto the floor.",
+      "They scribble over the entire board with black permanent ink.",
+      "They throw the whiteboard marker out the classroom window."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_047",
+    "benchmark": "hellaswag",
+    "question": "A mother buckles her toddler into a secure car seat in the back row.",
+    "choices": [
+      "She checks the chest clip position and ensures the harness straps are snug.",
+      "She leaves the toddler loose in the moving car trunk.",
+      "She unbuckles the seatbelt and leaves the child unattended on the highway.",
+      "She turns the car seat upside down in the passenger seat."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_048",
+    "benchmark": "hellaswag",
+    "question": "A teen puts on a virtual reality (VR) headset in the living room.",
+    "choices": [
+      "They hold the motion controllers and begin playing an interactive game.",
+      "They walk directly into a solid glass sliding door.",
+      "They smash the VR headset against the brick fireplace.",
+      "They pour water into the headset lenses while wearing it."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_049",
+    "benchmark": "hellaswag",
+    "question": "A customer at a coffee shop picks up their warm to-go paper cup.",
+    "choices": [
+      "They sip the hot coffee carefully through the small opening in the plastic lid.",
+      "They crush the paper cup in their fist, spilling hot coffee over their hands.",
+      "They dump the hot coffee into their backpack pockets.",
+      "They throw the full coffee cup at the barista behind the counter."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "hella_050",
+    "benchmark": "hellaswag",
+    "question": "An artist cleans their oil paint brushes with mineral spirits after finishing a painting.",
+    "choices": [
+      "They wipe the bristles thoroughly with a rag and reshape the brush tips.",
+      "They drink the mineral spirits from the glass jar.",
+      "They light the soaked brushes on fire on their easel.",
+      "They dip the wet brushes into fresh white wall paint."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_001",
+    "benchmark": "piqa",
+    "question": "How do you clean grease from a baking pan?",
+    "choices": [
+      "Soak the pan in warm water with dish soap and scrub with a sponge.",
+      "Soak the pan in motor oil and leave it in the sun."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_002",
+    "benchmark": "piqa",
+    "question": "How do you cool down a hot cup of tea quickly?",
+    "choices": [
+      "Add an ice cube or splash of cold milk to the cup.",
+      "Wrap the cup tightly in thick woolen socks."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_003",
+    "benchmark": "piqa",
+    "question": "How do you keep sliced apples from turning brown?",
+    "choices": [
+      "Dip the apple slices in lemon juice or salt water.",
+      "Leave the apple slices open under a heat lamp."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_004",
+    "benchmark": "piqa",
+    "question": "How do you remove wrinkles from a cotton dress shirt?",
+    "choices": [
+      "Iron the shirt using steam on a flat ironing board.",
+      "Crumple the shirt tightly into a small ball."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_005",
+    "benchmark": "piqa",
+    "question": "How do you open a glass jar with a tight metal lid?",
+    "choices": [
+      "Wrap a rubber band around the lid for grip and twist counterclockwise.",
+      "Hit the glass jar body hard with a hammer."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_006",
+    "benchmark": "piqa",
+    "question": "How do you protect your hands while handling thorny rose bushes?",
+    "choices": [
+      "Wear thick leather gardening gloves.",
+      "Coat your bare hands in cooking oil."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_007",
+    "benchmark": "piqa",
+    "question": "How do you quickly chill a warm can of soda in the freezer?",
+    "choices": [
+      "Wrap the soda can in a damp paper towel before placing it in the freezer.",
+      "Cover the soda can in dry flour before freezing."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_008",
+    "benchmark": "piqa",
+    "question": "How do you prevent a wooden cutting board from warping?",
+    "choices": [
+      "Hand wash with mild soap and dry immediately, applying mineral oil occasionally.",
+      "Soak the wooden board in boiling water overnight."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_009",
+    "benchmark": "piqa",
+    "question": "How do you separate egg yolks from egg whites easily?",
+    "choices": [
+      "Crack the egg and pass the yolk gently back and forth between shell halves.",
+      "Crush the whole egg completely in your fist into a bowl."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_010",
+    "benchmark": "piqa",
+    "question": "How do you extinguish a small grease fire in a frying pan?",
+    "choices": [
+      "Smother the flames by sliding a metal lid over the pan and turning off heat.",
+      "Pour a large pitcher of cold water directly into the hot grease."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_011",
+    "benchmark": "piqa",
+    "question": "How do you remove pet hair from a fabric sofa?",
+    "choices": [
+      "Roll a sticky lint roller or damp rubber glove across the sofa cushions.",
+      "Scrub the sofa cushions with sandpaper."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_012",
+    "benchmark": "piqa",
+    "question": "How do you keep freshly cut flowers alive longer in a vase?",
+    "choices": [
+      "Trim the stems at an angle and place them in fresh water with flower food.",
+      "Fill the vase with hot salted water and keep in the dark."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_013",
+    "benchmark": "piqa",
+    "question": "How do you peel a hard-boiled egg cleanly?",
+    "choices": [
+      "Roll the cooled egg gently on the counter to crack the shell before peeling under water.",
+      "Hit the egg with a metal meat tenderizer until flat."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_014",
+    "benchmark": "piqa",
+    "question": "How do you remove chewing gum stuck to cotton clothing?",
+    "choices": [
+      "Rub an ice cube over the gum until hardened, then scrape off gently.",
+      "Warm the gum with a hot hair dryer and smear it into the fabric."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_015",
+    "benchmark": "piqa",
+    "question": "How do you prevent tears while chopping a yellow onion?",
+    "choices": [
+      "Chill the onion in the refrigerator before cutting with a sharp knife.",
+      "Rub onion juice directly under both eyes before chopping."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_016",
+    "benchmark": "piqa",
+    "question": "How do you clean dust from computer keyboard keys?",
+    "choices": [
+      "Use a can of compressed air to blow out debris between keys.",
+      "Submerge the keyboard in soapy bathwater while plugged in."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_017",
+    "benchmark": "piqa",
+    "question": "How do you remove red wine stains from a white tablecloth?",
+    "choices": [
+      "Blot immediately with a clean cloth and cover with table salt or club soda.",
+      "Rub black shoe polish over the red wine stain."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_018",
+    "benchmark": "piqa",
+    "question": "How do you sharpen dull kitchen scissors?",
+    "choices": [
+      "Cut through several layers of aluminum foil multiple times.",
+      "Cut through a steel pipe with the scissors."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_019",
+    "benchmark": "piqa",
+    "question": "How do you keep bread fresh for several days?",
+    "choices": [
+      "Store the bread in a cool, dry breadbox or paper bag.",
+      "Store the bread unwrapped in a damp, hot bathroom."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_020",
+    "benchmark": "piqa",
+    "question": "How do you unclog a slow bathroom sink drain naturally?",
+    "choices": [
+      "Pour baking soda followed by white vinegar down the drain, then flush with hot water.",
+      "Stuff cotton balls down the drain to soak up water."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_021",
+    "benchmark": "piqa",
+    "question": "How do you prevent mirrors from fogging up during a hot shower?",
+    "choices": [
+      "Apply a thin layer of shaving cream or soapy water to the glass and buff dry.",
+      "Spray vegetable oil across the mirror surface."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_022",
+    "benchmark": "piqa",
+    "question": "How do you ripen green avocados quickly?",
+    "choices": [
+      "Place the avocados in a brown paper bag with a banana or apple.",
+      "Submerge the avocados in cold water in the freezer."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_023",
+    "benchmark": "piqa",
+    "question": "How do you remove water rings from a wooden coffee table?",
+    "choices": [
+      "Gently buff the white ring with a mixture of baking soda and non-gel toothpaste.",
+      "Pour household bleach over the wooden coffee table."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_024",
+    "benchmark": "piqa",
+    "question": "How do you clean burnt food from the bottom of a stainless steel pot?",
+    "choices": [
+      "Simmer water with baking soda in the pot, then scrub with a scouring pad.",
+      "Scrape the pot bottom with a heavy steel chisel."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_025",
+    "benchmark": "piqa",
+    "question": "How do you keep brown sugar soft in storage?",
+    "choices": [
+      "Place a slice of bread or a terracotta sugar saver inside the airtight container.",
+      "Leave the brown sugar container open next to a hot radiator."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_026",
+    "benchmark": "piqa",
+    "question": "How do you remove sticky adhesive residue from a glass bottle?",
+    "choices": [
+      "Rub the sticky area with vegetable oil or isopropyl alcohol and wipe clean.",
+      "Scrape the glass with coarse sandpaper."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_027",
+    "benchmark": "piqa",
+    "question": "How do you stop a squeaky door hinge?",
+    "choices": [
+      "Apply a few drops of lubricating oil or petroleum jelly to the hinge pin.",
+      "Pour water and sand over the door hinge pin."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_028",
+    "benchmark": "piqa",
+    "question": "How do you get rid of garlic smell on your hands after cooking?",
+    "choices": [
+      "Rub your wet hands against a stainless steel surface or sink under cold water.",
+      "Rub your hands with garlic paste and warm oil."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_029",
+    "benchmark": "piqa",
+    "question": "How do you test if raw eggs are still fresh?",
+    "choices": [
+      "Place the egg in a bowl of cold water; fresh eggs sink to the bottom.",
+      "Shake the egg hard until the shell breaks open."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_030",
+    "benchmark": "piqa",
+    "question": "How do you clean a cloudy glass shower door?",
+    "choices": [
+      "Spray with a solution of equal parts white vinegar and water, then wipe with a microfiber cloth.",
+      "Scrub the glass with steel wool and bleach."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_031",
+    "benchmark": "piqa",
+    "question": "How do you remove permanent marker ink from a dry-erase whiteboard?",
+    "choices": [
+      "Draw over the permanent marker lines with a dry-erase marker and wipe away.",
+      "Scrape the whiteboard surface with a razor blade."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_032",
+    "benchmark": "piqa",
+    "question": "How do you dry wet soaked sneakers quickly without ruining them?",
+    "choices": [
+      "Stuff them with crumpled newspaper and place in a well-ventilated warm area.",
+      "Bake the sneakers in a hot kitchen oven for an hour."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_033",
+    "benchmark": "piqa",
+    "question": "How do you clean tarnished silver silverware at home?",
+    "choices": [
+      "Line a bowl with aluminum foil, add baking soda and hot water, and soak the silver.",
+      "Scrub the silver vigorously with coarse driveway gravel."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_034",
+    "benchmark": "piqa",
+    "question": "How do you prevent eyeglasses from slipping down your nose?",
+    "choices": [
+      "Wrap small silicone ear grips or rubber bands around the temple tips.",
+      "Apply thick butter to the bridge of your nose."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_035",
+    "benchmark": "piqa",
+    "question": "How do you preserve fresh herbs like cilantro or parsley?",
+    "choices": [
+      "Place the herb stems in a glass of water like a bouquet and cover loosely with a bag.",
+      "Chop the herbs and leave them uncovered in direct sunlight."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_036",
+    "benchmark": "piqa",
+    "question": "How do you prevent static cling in laundry?",
+    "choices": [
+      "Toss a wool dryer ball or sheet of aluminum foil into the dryer with clothes.",
+      "Pour liquid cooking oil over the clothes in the dryer."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_037",
+    "benchmark": "piqa",
+    "question": "How do you thread a thick yarn needle easily?",
+    "choices": [
+      "Fold a piece of tape or thread over the yarn tip to compress the fibers.",
+      "Fray the yarn tip into multiple loose strands."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_038",
+    "benchmark": "piqa",
+    "question": "How do you remove candle wax from a tablecloth?",
+    "choices": [
+      "Place a paper towel over the wax and run a warm iron on low heat over it.",
+      "Pour boiling oil over the wax stain."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_039",
+    "benchmark": "piqa",
+    "question": "How do you keep potatoes from sprouting in the pantry?",
+    "choices": [
+      "Store them in a cool, dark, dry place away from onions.",
+      "Store them in a clear plastic bag in direct sunlight."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_040",
+    "benchmark": "piqa",
+    "question": "How do you remove ink stains from a leather jacket?",
+    "choices": [
+      "Gently dab the ink spot with a cotton swab dipped in rubbing alcohol.",
+      "Submerge the leather jacket in a bucket of bleach."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_041",
+    "benchmark": "piqa",
+    "question": "How do you keep cheese from drying out in the fridge?",
+    "choices": [
+      "Wrap the cheese in parchment or cheese paper and place inside a loose plastic bag.",
+      "Leave the unwrapped cheese directly under the refrigerator fan."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_042",
+    "benchmark": "piqa",
+    "question": "How do you soothe a mild minor burn on your finger?",
+    "choices": [
+      "Hold the finger under cool running tap water for ten to fifteen minutes.",
+      "Apply ice cubes directly or cover with hot butter."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_043",
+    "benchmark": "piqa",
+    "question": "How do you clean mineral scale from an electric kettle?",
+    "choices": [
+      "Boil equal parts water and white vinegar in the kettle, then rinse thoroughly.",
+      "Fill the kettle with bleach and dish soap and boil."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_044",
+    "benchmark": "piqa",
+    "question": "How do you revive wilted celery stalks?",
+    "choices": [
+      "Trim the bottoms and stand the celery stalks in a glass of cold ice water.",
+      "Bake the wilted celery in the oven at high heat."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_045",
+    "benchmark": "piqa",
+    "question": "How do you remove a stripped screw from wood?",
+    "choices": [
+      "Place a wide rubber band over the screw head before inserting the screwdriver.",
+      "Hammer the screwdriver sideways into the wood."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_046",
+    "benchmark": "piqa",
+    "question": "How do you prevent ice cream from getting freezer burn?",
+    "choices": [
+      "Press a piece of plastic wrap directly against the surface of the ice cream before sealing.",
+      "Leave the ice cream container lid half open in the freezer."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_047",
+    "benchmark": "piqa",
+    "question": "How do you remove rust spots from kitchen knives?",
+    "choices": [
+      "Soak the blade in lemon juice or vinegar and scrub with a sponge.",
+      "Leave the wet knife in a puddle of salt water."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_048",
+    "benchmark": "piqa",
+    "question": "How do you keep ants away from your kitchen counter naturally?",
+    "choices": [
+      "Wipe surfaces with a solution of white vinegar and water or sprinkle cinnamon.",
+      "Leave sugar syrup trails along the countertops."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_049",
+    "benchmark": "piqa",
+    "question": "How do you deodorize a smelly kitchen garbage disposal?",
+    "choices": [
+      "Grind citrus peels and ice cubes down the disposal while running cold water.",
+      "Pour hot bacon grease down the running disposal."
+    ],
+    "answer": 0
+  },
+  {
+    "id": "piqa_050",
+    "benchmark": "piqa",
+    "question": "How do you clean an oily eyeglasses lens without scratching it?",
+    "choices": [
+      "Rinse with lukewarm water, add a drop of mild dish soap, rinse, and dry with microfiber.",
+      "Wipe the dry lens with coarse paper towels and saliva."
+    ],
+    "answer": 0
+  }
+]

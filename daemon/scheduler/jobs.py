@@ -410,6 +410,11 @@ class Job:
     # Not persisted, deliberately: after a restart every member is told to use
     # the hub, which is the path that survives one.
     peer_steps: dict[int, peer_sync.PeerStep] = field(default_factory=dict)
+    # Post-training evaluation metrics (docs/design/EVALS.md).
+    eval_loss: float | None = None
+    eval_perplexity: float | None = None
+    eval_accuracy: float | None = None
+    eval_benchmarks: dict[str, Any] = field(default_factory=dict)
 
     @property
     def started(self) -> bool:
@@ -642,6 +647,10 @@ class JobQueue:
                     int(k): float(v)
                     for k, v in json.loads(row.get("group_rates") or "{}").items()
                 },
+                eval_loss=row.get("eval_loss"),
+                eval_perplexity=row.get("eval_perplexity"),
+                eval_accuracy=row.get("eval_accuracy"),
+                eval_benchmarks=json.loads(row.get("eval_benchmarks") or "{}"),
                 state=JobState(row["state"]), reason=row["reason"],
                 problem=json.loads(row.get("problem") or "{}"),
                 plan=rec["plan"], warnings=rec["warnings"],

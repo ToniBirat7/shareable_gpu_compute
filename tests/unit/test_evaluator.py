@@ -1,0 +1,130 @@
+"""Unit tests for small-model evaluator (daemon/evals/evaluator.py)."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from daemon.evals.evaluator import (
+    compute_perplexity,
+    evaluate_benchmark,
+    evaluate_question,
+    load_micro_eval_questions,
+    score_choice,
+)
+
+
+def test_load_micro_eval_questions() -> None:
+    questions = load_micro_eval_questions()
+    assert len(questions) == 150
+
+    arc = [q for q in questions if q["benchmark"] == "arc_easy"]
+    hella = [q for q in questions if q["benchmark"] == "hellaswag"]
+    piqa = [q for q in questions if q["benchmark"] == "piqa"]
+
+    assert len(arc) == 50
+    assert len(hella) == 50
+    assert len(piqa) == 50
+
+    for q in questions:
+        assert "id" in q
+        assert "question" in q and len(q["question"]) > 0
+        assert "choices" in q and len(q["choices"]) >= 2
+        assert "answer" in q and 0 <= q["answer"] < len(q["choices"])
+
+
+def test_score_choice_length_normalization() -> None:
+    torch = pytest.importorskip("torch")
+
+    # Mock tokenizer: tokens equal to characters / indices
+    mock_tok = MagicMock()
+    mock_tok.encode.side_effect = lambda text, add_special_tokens=True: [1] + [ord(c) for c in text]
+
+    # Mock model returning uniform logits across vocabulary of 256
+    mock_model = MagicMock()
+    vocab_size = 256
+
+    def forward_fn(input_ids: Any) -> Any:
+        seq_len = input_ids.shape[1]
+        out = MagicMock()
+        # Flat logits: all zeros -> log_softmax is -ln(256) for each token
+        out.logits = torch.zeros((1, seq_len, vocab_size))
+        return out
+
+    mock_model.side_effect = forward_fn
+    mock_model.parameters.return_value = iter([torch.empty(1)])
+
+    prompt = "Question?"
+    choice_short = "A"  # 1 token
+    choice_long = "ABCD"  # 4 tokens
+
+    # With alpha=0.0 (no length normalization), longer answer has strictly more negative log prob
+    score_short_unnorm = score_choice(mock_model, mock_tok, prompt, choice_short, alpha=0.0)
+    score_long_unnorm = score_choice(mock_model, mock_tok, prompt, choice_long, alpha=0.0)
+    assert score_long_unnorm < score_short_unnorm
+
+    # With alpha=1.0 (standard length normalization), per-token uniform log prob produces identical scores
+    score_short_norm = score_choice(mock_model, mock_tok, prompt, choice_short, alpha=1.0)
+    score_long_norm = score_choice(mock_model, mock_tok, prompt, choice_long, alpha=1.0)
+    assert math.isclose(score_short_norm, score_long_norm, rel_tol=1e-5)
+
+
+def test_evaluate_question_and_benchmark() -> None:
+    torch = pytest.importorskip("torch")
+
+    mock_tok = MagicMock()
+    mock_tok.encode.side_effect = lambda text, add_special_tokens=True: [1] + [ord(c) for c in text]
+
+    # Model that prefers choice "Paris"
+    mock_model = MagicMock()
+    mock_model.parameters.return_value = iter([torch.empty(1)])
+
+    def forward_fn(input_ids: Any) -> Any:
+        seq_len = input_ids.shape[1]
+        out = MagicMock()
+        logits = torch.zeros((1, seq_len, 256))
+        # Boost logit for token 'P'
+        logits[:, :, ord("P")] += 10.0
+        out.logits = logits
+        return out
+
+    mock_model.side_effect = forward_fn
+
+    q = {
+        "id": "test_001",
+        "benchmark": "arc_easy",
+        "question": "What is the capital of France?",
+        "choices": ["London", "Berlin", "Paris", "Rome"],
+        "answer": 2,
+    }
+    pred_idx, is_correct = evaluate_question(mock_model, mock_tok, q)
+    assert pred_idx == 2
+    assert is_correct is True
+
+    summary = evaluate_benchmark(mock_model, mock_tok, [q])
+    assert summary["total"] == 1
+    assert summary["correct"] == 1
+    assert summary["accuracy"] == 1.0
+    assert "arc_easy" in summary["by_benchmark"]
+    assert summary["by_benchmark"]["arc_easy"]["accuracy"] == 1.0
+
+
+def test_compute_perplexity() -> None:
+    torch = pytest.importorskip("torch")
+
+    mock_tok = MagicMock()
+    mock_tok.encode.return_value = [1, 10, 20, 30]
+
+    mock_model = MagicMock()
+    mock_model.parameters.return_value = iter([torch.empty(1)])
+
+    out = MagicMock()
+    out.loss = torch.tensor(2.0)
+    mock_model.return_value = out
+
+    loss, ppl = compute_perplexity(mock_model, mock_tok, "some text string")
+    assert math.isclose(loss, 2.0, rel_tol=1e-4)
+    assert math.isclose(ppl, math.exp(2.0), rel_tol=1e-4)
