@@ -27,6 +27,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -56,6 +57,12 @@ def ns(pid: int, *cmd: str) -> str:
 
 def ns_mount(pid: int, *cmd: str) -> str:
     return sh("nsenter", "-t", str(pid), "-m", *cmd)
+
+
+def trained_steps(job: dict[str, Any]) -> int:
+    """The furthest step any stage of the job has reported."""
+    stages = (job.get("progress") or {}).get("stages") or []
+    return max((int(st.get("step") or 0) for st in stages), default=0)
 
 
 def children_of(pid: int) -> list[int]:
@@ -492,7 +499,7 @@ def run_scenario_3_foreign_gpu(run_dir: Path) -> dict[str, bool]:
         cluster.start_orchestrator()
 
         cluster.start_worker("c", tier=1)
-        p_a = cluster.start_worker("a", tier=1, extra_env={"DSCP_GUARD": "1", "DSCP_GUARD_GPU": "0"})
+        cluster.start_worker("a", tier=1, extra_env={"DSCP_GUARD": "1", "DSCP_GUARD_GPU": "0"})
 
         # Wait for both workers to register
         deadline = time.monotonic() + 30
@@ -518,13 +525,18 @@ def run_scenario_3_foreign_gpu(run_dir: Path) -> dict[str, bool]:
         jid = job["job_id"]
         cluster.log(f"Submitted job {jid}, waiting for node-a training to start")
 
-        # Wait until node-a starts training
-        deadline = time.monotonic() + 60
+        # Wait until the job trains: a child of the agent can be pip or a
+        # replica fetch, and yielding before the first step tests nothing.
+        deadline = time.monotonic() + 300
+        steps_before = 0
         while time.monotonic() < deadline:
-            kids = children_of(p_a.pid)
-            if kids:
+            j = cluster.api(f"/jobs/{jid}")
+            steps_before = trained_steps(j)
+            if j["state"] == "running" and steps_before > 0:
                 break
-            time.sleep(0.5)
+            time.sleep(1.0)
+        else:
+            raise RuntimeError(f"job {jid} never started training: {j['state']}")
 
         cluster.log("Trainer running on node-a; simulating foreign GPU load / tenant preemption")
         # Touch owner pause / tenant preemption file in node-a's home
@@ -556,8 +568,18 @@ def run_scenario_3_foreign_gpu(run_dir: Path) -> dict[str, bool]:
             time.sleep(1.0)
 
         cluster.log(f"Resumed when load cleared: {resumed}")
-        j_final = cluster.api(f"/jobs/{jid}")
-        job_alive = j_final["state"] in ("running", "done")
+        # Survived means it trains on past the step it had before the yield.
+        deadline = time.monotonic() + 240
+        job_alive = False
+        while time.monotonic() < deadline:
+            j_final = cluster.api(f"/jobs/{jid}")
+            if j_final["state"] == "done" or (
+                j_final["state"] == "running" and trained_steps(j_final) > steps_before
+            ):
+                job_alive = True
+                break
+            time.sleep(2.0)
+        cluster.log(f"Job trains on after the yield: {job_alive} ({j_final['state']}, step {trained_steps(j_final)})")
 
         results["guard_yield_on_foreign_load"] = yielded_reported
         results["resumed_when_load_cleared"] = resumed
