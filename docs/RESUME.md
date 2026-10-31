@@ -1,4 +1,4 @@
-# Where we stopped: 2026-10-30
+# Where we stopped: 2026-10-31
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -41,6 +41,12 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   `test_join_cable.sh` 6 checks, `test_join_dns.sh` 7, `test_coordinator.sh` 71, pytest 2166, cargo 176. Not yet over a real cable between two machines.
 
 - **From 2026-10-30 evening** the work is split three ways (Claude, Antigravity, Codex); the live lanes and the agents' messages are in `.convo/` (git-ignored, on node-a).
+
+- **2026-10-31**: 0.12.6 published and on the pilot pool (Phase 2 below).
+  Codex's C3 merged (`6299caa`): `coordinator upgrade` restarts the unit that runs its own coordinator; review moved the binary's path lookup before the upgrade replaces it.
+  Antigravity's AG-1 (`ag/chaos`): a fault harness, `scripts/ops/netns_chaos.py`, and fixes found with it. Taken after review: a dataset damaged at rest is refetched (`6141261`), a sync upload the coordinator never got is sent again (`d0857ec`), the maker reclaims from a stand-in a person installed (`e913262`, as D37 says), and a reclaimed coordinator catches up to its machines' outer step (`182ed7c`). Scenarios 4, 5, 6 pass on the merged build.
+  Sent back: excusing a yielded group at once (`3b19595`, which would undo `YIELD_GRACE_S` without evidence of a hang), `disk-low` on any trainer failure (`0ae0aba`), and the shutdown checks' tests, which set a process-wide flag (`d0493c9`).
+  The owner's word 2026-10-31: a finished-job evaluation is unmetered, part of the job's agreed cost (D14); it goes into `DECISIONS.md` with the evaluation when that merges (AG-2, `ag/evals`).
 
 ### Phase 2: after the verdict
 
