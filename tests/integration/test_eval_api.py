@@ -229,17 +229,96 @@ async def test_eval_payload_bounds_rejected(client):
     job.progress.track("node-1", group_id=0, stage_index=0)
     job.state = JobState.DONE
 
-    # Negative count rejected with 422
-    payload_bad = {
-        "node_id": "node-1",
-        "micro_eval": {"correct": -5, "total": 100},
-    }
-    r = await client.post(
+    # 1. Negative count rejected with 422
+    r1 = await client.post(
         f"/api/v1/jobs/{job_id}/eval",
-        json=payload_bad,
+        json={"node_id": "node-1", "micro_eval": {"correct": -5, "total": 100}},
         headers={"authorization": f"Bearer {token}"},
     )
-    assert r.status_code == 422
+    assert r1.status_code == 422
+
+    # 2. correct > total rejected with 422
+    r2 = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        json={"node_id": "node-1", "micro_eval": {"correct": 105, "total": 100}},
+        headers={"authorization": f"Bearer {token}"},
+    )
+    assert r2.status_code == 422
+
+    # 3. by_benchmark correct > total rejected with 422
+    r3 = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        json={
+            "node_id": "node-1",
+            "micro_eval": {
+                "correct": 10,
+                "total": 50,
+                "by_benchmark": {"arc_easy": {"correct": 60, "total": 50}},
+            },
+        },
+        headers={"authorization": f"Bearer {token}"},
+    )
+    assert r3.status_code == 422
+
+    # 4. Unknown benchmark name rejected with 422
+    r4 = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        json={
+            "node_id": "node-1",
+            "micro_eval": {
+                "correct": 10,
+                "total": 50,
+                "by_benchmark": {"unknown_benchmark": {"correct": 5, "total": 50}},
+            },
+        },
+        headers={"authorization": f"Bearer {token}"},
+    )
+    assert r4.status_code == 422
+
+
+async def test_eval_diverged_flag_and_large_loss(client):
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    token = await register_worker(client, "node-1")
+    job_id = await submit_test_job(client)
+
+    job = _jobs.get(job_id)
+    assert job is not None
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.state = JobState.DONE
+
+    # Worker reports diverged: true with null losses
+    r_div = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        json={
+            "node_id": "node-1",
+            "diverged": True,
+            "eval_loss": None,
+            "perplexity": None,
+        },
+        headers={"authorization": f"Bearer {token}"},
+    )
+    assert r_div.status_code == 200
+    data = r_div.json()
+    assert data["problem"]["code"] == "eval-diverged"
+    assert data["eval_loss"] is None
+
+    # Worker reports large loss (e.g. 20000.0) without 422 validation failure
+    r_large = await client.post(
+        f"/api/v1/jobs/{job_id}/eval",
+        json={
+            "node_id": "node-1",
+            "diverged": False,
+            "eval_loss": 20000.0,
+            "perplexity": 500000.0,
+        },
+        headers={"authorization": f"Bearer {token}"},
+    )
+    assert r_large.status_code == 200
+    data_large = r_large.json()
+    assert data_large["problem"]["code"] == "eval-diverged"
+    assert data_large["eval_loss"] == 20000.0
 
 
 async def test_eval_nonexistent_job_returns_404(client):

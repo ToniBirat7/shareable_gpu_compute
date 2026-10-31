@@ -52,7 +52,7 @@ from daemon.accounting.credits import (
 )
 from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Lease, LeaseError, Ledger
 from daemon.data.schedule import Schedule, Span
-from daemon.evals.evaluator import evaluate_problem
+from daemon.evals.evaluator import MicroEvalReport, evaluate_problem
 from daemon.models import diloco, manifest
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.models.diloco import OUTER_MOMENTUM
@@ -1254,6 +1254,8 @@ class JobQueue:
         eval_loss: float | None = None,
         perplexity: float | None = None,
         benchmarks: dict[str, Any] | None = None,
+        micro_eval: MicroEvalReport | None = None,
+        diverged: bool = False,
     ) -> Job:
         """Record post-training evaluation metrics from a participant worker."""
         job = self._jobs.get(job_id)
@@ -1279,7 +1281,8 @@ class JobQueue:
         prob = evaluate_problem(
             eval_loss=eval_loss,
             perplexity=perplexity,
-            benchmarks=benchmarks,
+            micro_eval=micro_eval,
+            diverged=diverged,
         )
         if prob:
             job.problem = prob

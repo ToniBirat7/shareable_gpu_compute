@@ -9,6 +9,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from daemon.evals.evaluator import (
+    BenchmarkCounts,
+    MicroEvalReport,
     chance_threshold,
     compute_perplexity,
     evaluate_benchmark,
@@ -52,25 +54,97 @@ def test_chance_threshold_and_evaluate_problem() -> None:
     assert 0.163 < thresh_100 < 0.164
 
     # Normal evaluation metrics -> no problem
-    assert evaluate_problem(eval_loss=2.0, perplexity=7.39, benchmarks={"micro_eval": {"accuracy": 0.45, "total": 100}}) == {}
+    report_ok = MicroEvalReport(
+        correct=45,
+        total=100,
+        by_benchmark={
+            "arc_easy": BenchmarkCounts(correct=25, total=50),
+            "hellaswag": BenchmarkCounts(correct=20, total=50),
+        },
+    )
+    assert evaluate_problem(eval_loss=2.0, perplexity=7.39, micro_eval=report_ok) == {}
+
+    # Explicit diverged flag -> eval-diverged
+    prob_flag = evaluate_problem(diverged=True)
+    assert prob_flag["code"] == "eval-diverged"
 
     # Diverged loss (> 50.0) -> eval-diverged
     prob_loss = evaluate_problem(eval_loss=60.0)
     assert prob_loss["code"] == "eval-diverged"
     assert prob_loss["kind"] == "one-action"
 
-    # Diverged loss (inf) -> eval-diverged
+    # Diverged loss (inf or nan) -> eval-diverged
     prob_inf = evaluate_problem(eval_loss=float("inf"))
     assert prob_inf["code"] == "eval-diverged"
+    prob_nan = evaluate_problem(eval_loss=float("nan"))
+    assert prob_nan["code"] == "eval-diverged"
 
-    # Degraded accuracy below threshold (e.g. 0.10 < 0.1275) -> eval-degraded
+    # Degraded accuracy below threshold (e.g. 5/50 = 0.10 < 0.1275) -> eval-degraded
+    report_deg = MicroEvalReport(
+        correct=10,
+        total=100,
+        by_benchmark={
+            "arc_easy": BenchmarkCounts(correct=5, total=50),
+            "hellaswag": BenchmarkCounts(correct=5, total=50),
+        },
+    )
     prob_deg = evaluate_problem(
         eval_loss=2.5,
         perplexity=12.0,
-        benchmarks={"micro_eval": {"accuracy": 0.10, "total": 100, "by_benchmark": {"arc_easy": {"accuracy": 0.10, "total": 50}}}},
+        micro_eval=report_deg,
     )
     assert prob_deg["code"] == "eval-degraded"
     assert prob_deg["kind"] == "one-action"
+
+
+def test_score_choice_bpe_boundary_merge() -> None:
+    """Verifies score_choice encodes context and continuation separately and concatenates IDs.
+
+    With BPE, tokenizing prompt and completion together can cause cross-boundary character
+    merges that shift token alignment. Separate encoding and ID concatenation guarantees
+    the prompt is an exact prefix and completion token targets match prediction logits.
+    """
+    torch = pytest.importorskip("torch")
+
+    class MergeMockTokenizer:
+        """Simulates a BPE tokenizer where boundary merge occurs if tokenized jointly."""
+
+        def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+            clean = text.strip()
+            if clean == "Question":
+                return [1, 10]
+            if clean == "Answer":
+                return [20, 21]
+            if text == " Answer":
+                return [20, 21]
+            # If naive joint encoding was used: cross-boundary merge shifts tokenization
+            if "Question" in text and "Answer" in text:
+                return [1, 99, 21]
+            return [1] + [ord(c) for c in text]
+
+    mock_tok = MergeMockTokenizer()
+    mock_model = MagicMock()
+    mock_model.parameters.return_value = iter([torch.empty(1)])
+
+    captured_inputs: list[list[int]] = []
+
+    def forward_fn(input_ids: Any) -> Any:
+        captured_inputs.append(input_ids[0].tolist())
+        seq_len = input_ids.shape[1]
+        out = MagicMock()
+        # Flat uniform logits
+        out.logits = torch.zeros((1, seq_len, 256))
+        return out
+
+    mock_model.side_effect = forward_fn
+
+    score = score_choice(mock_model, mock_tok, "Question", "Answer", alpha=1.0)
+    assert score is not None
+    assert not math.isinf(score)
+
+    # Context [1, 10] + Continuation [20, 21] = [1, 10, 20, 21]
+    assert len(captured_inputs) == 1
+    assert captured_inputs[0] == [1, 10, 20, 21]
 
 
 def test_score_choice_length_normalization() -> None:

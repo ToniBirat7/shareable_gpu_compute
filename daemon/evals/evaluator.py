@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, model_validator
 
 from daemon import problems
 
@@ -20,6 +22,29 @@ BENCHMARK_PATH = Path(__file__).parent / "benchmarks" / "micro_eval.json"
 # Loss and perplexity divergence thresholds
 DIVERGENCE_LOSS_THRESHOLD = 50.0
 DIVERGENCE_PERPLEXITY_THRESHOLD = 10000.0
+
+
+class BenchmarkCounts(BaseModel):
+    correct: int = Field(ge=0, le=10000)
+    total: int = Field(ge=0, le=10000)
+
+    @model_validator(mode="after")
+    def check_counts(self) -> BenchmarkCounts:
+        if self.correct > self.total:
+            raise ValueError(f"correct ({self.correct}) cannot exceed total ({self.total})")
+        return self
+
+
+class MicroEvalReport(BaseModel):
+    correct: int = Field(ge=0, le=10000)
+    total: int = Field(ge=0, le=10000)
+    by_benchmark: dict[Literal["arc_easy", "hellaswag"], BenchmarkCounts] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_counts(self) -> MicroEvalReport:
+        if self.correct > self.total:
+            raise ValueError(f"correct ({self.correct}) cannot exceed total ({self.total})")
+        return self
 
 
 def chance_threshold(k_choices: int = 4, n_items: int = 50, se_mult: float = 2.0) -> float:
@@ -40,41 +65,35 @@ def chance_threshold(k_choices: int = 4, n_items: int = 50, se_mult: float = 2.0
 def evaluate_problem(
     eval_loss: float | None = None,
     perplexity: float | None = None,
-    benchmarks: dict[str, Any] | None = None,
+    micro_eval: MicroEvalReport | None = None,
+    diverged: bool = False,
 ) -> dict[str, str]:
     """Determine if evaluation metrics indicate divergence or degradation."""
-    diverged = False
-    if eval_loss is not None and (
-        math.isnan(eval_loss) or math.isinf(eval_loss) or eval_loss > DIVERGENCE_LOSS_THRESHOLD
-    ):
-        diverged = True
-    if perplexity is not None and (
-        math.isnan(perplexity) or math.isinf(perplexity) or perplexity > DIVERGENCE_PERPLEXITY_THRESHOLD
-    ):
-        diverged = True
-
     if diverged:
         return problems.say("eval-diverged")
 
-    if benchmarks:
-        # Check sub-benchmarks if nested under micro_eval or directly present
-        target_dict = benchmarks.get("micro_eval", benchmarks)
-        if isinstance(target_dict, dict):
-            # Check by_benchmark breakdowns (e.g. arc_easy, hellaswag)
-            by_bm = target_dict.get("by_benchmark")
-            if isinstance(by_bm, dict):
-                for _, counts in by_bm.items():
-                    if not isinstance(counts, dict):
-                        continue
-                    acc = counts.get("accuracy")
-                    total = counts.get("total") or 50
-                    if acc is not None and acc < chance_threshold(k_choices=4, n_items=total, se_mult=2.0):
-                        return problems.say("eval-degraded")
+    if eval_loss is not None and (
+        math.isnan(eval_loss) or math.isinf(eval_loss) or eval_loss > DIVERGENCE_LOSS_THRESHOLD
+    ):
+        return problems.say("eval-diverged")
 
-            # Check aggregate accuracy
-            agg_acc = target_dict.get("accuracy")
-            agg_total = target_dict.get("total") or 100
-            if agg_acc is not None and agg_acc < chance_threshold(k_choices=4, n_items=agg_total, se_mult=2.0):
+    if perplexity is not None and (
+        math.isnan(perplexity) or math.isinf(perplexity) or perplexity > DIVERGENCE_PERPLEXITY_THRESHOLD
+    ):
+        return problems.say("eval-diverged")
+
+    if micro_eval is not None:
+        # Check by_benchmark breakdowns (arc_easy, hellaswag)
+        for _, bm in micro_eval.by_benchmark.items():
+            if bm.total > 0:
+                acc = bm.correct / bm.total
+                if acc < chance_threshold(k_choices=4, n_items=bm.total, se_mult=2.0):
+                    return problems.say("eval-degraded")
+
+        # Check overall aggregate accuracy
+        if micro_eval.total > 0:
+            agg_acc = micro_eval.correct / micro_eval.total
+            if agg_acc < chance_threshold(k_choices=4, n_items=micro_eval.total, se_mult=2.0):
                 return problems.say("eval-degraded")
 
     return {}
@@ -117,18 +136,39 @@ def score_choice(
 
     prompt_clean = prompt.strip()
     completion_clean = completion.strip()
-    full_text = f"{prompt_clean} {completion_clean}"
-
-    prompt_ids = tokenizer.encode(prompt_clean, add_special_tokens=True)
-    full_ids = tokenizer.encode(full_text, add_special_tokens=True)
-
-    # Number of tokens belonging strictly to completion
-    prompt_len = len(prompt_ids)
-    full_len = len(full_ids)
-    num_completion_tokens = full_len - prompt_len
-
-    if num_completion_tokens <= 0:
+    if not completion_clean:
         return -float("inf")
+
+    # Encode context (prompt) with special tokens (BOS)
+    try:
+        context_ids = tokenizer.encode(prompt_clean, add_special_tokens=True)
+    except TypeError:
+        context_ids = tokenizer.encode(prompt_clean)
+
+    # Standard causal LM evaluation prefix whitespace:
+    # Ensure continuation starts with a space if prompt doesn't end with whitespace
+    cont_text = completion_clean
+    if not prompt_clean.endswith(" ") and not completion_clean.startswith(" "):
+        cont_text = f" {completion_clean}"
+
+    # Encode continuation without special tokens to avoid spurious BOS tokens
+    try:
+        continuation_ids = tokenizer.encode(cont_text, add_special_tokens=False)
+    except TypeError:
+        continuation_ids = tokenizer.encode(cont_text)
+
+    continuation_len = len(continuation_ids)
+    if continuation_len <= 0:
+        return -float("inf")
+
+    context_len = len(context_ids)
+    if context_len <= 0:
+        return -float("inf")
+
+    # Concatenate context and continuation IDs directly so context is an exact prefix,
+    # preventing cross-boundary BPE merge shifts (lm-evaluation-harness pattern)
+    full_ids = list(context_ids) + list(continuation_ids)
+    full_len = len(full_ids)
 
     dev = device
     if dev is None:
@@ -143,15 +183,17 @@ def score_choice(
         outputs = model(input_ids)
         logits = outputs.logits  # (1, full_len, vocab_size)
 
-        # Logits at index t-1 predict token at index t
-        logits_slice = logits[0, prompt_len - 1 : full_len - 1, :]
-        targets = input_ids[0, prompt_len:full_len]
+        # Logit at index t-1 predicts token at index t.
+        # Continuation tokens are at indices [context_len, full_len),
+        # so predicting logits are at indices [context_len - 1, full_len - 1).
+        logits_slice = logits[0, context_len - 1 : full_len - 1, :]
+        targets = torch.tensor(continuation_ids, dtype=torch.long, device=dev)
 
         log_probs = torch.log_softmax(logits_slice, dim=-1)
         token_log_probs = log_probs.gather(dim=-1, index=targets.unsqueeze(-1)).squeeze(-1)
         sum_log_prob = float(token_log_probs.sum().item())
 
-    norm_factor = math.pow(num_completion_tokens, alpha) if alpha > 0.0 else 1.0
+    norm_factor = math.pow(continuation_len, alpha) if alpha > 0.0 else 1.0
     return sum_log_prob / norm_factor
 
 

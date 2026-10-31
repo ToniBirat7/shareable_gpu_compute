@@ -60,6 +60,7 @@ from daemon.data import prepare as corpora
 from daemon.data import spans
 from daemon.data.source import DatasetError, DatasetSpec
 from daemon.data.store import Corpus
+from daemon.evals.evaluator import MicroEvalReport
 from daemon.models import election, identity, roles, succession
 from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
@@ -397,26 +398,11 @@ class ProgressBody(BaseModel):
     events: list[dict[str, Any]] = Field(default_factory=list, max_length=512)
 
 
-class BenchmarkCounts(BaseModel):
-    correct: int = Field(ge=0, le=10000)
-    total: int = Field(ge=0, le=10000)
-
-
-class MicroEvalReport(BaseModel):
-    correct: int = Field(ge=0, le=10000)
-    total: int = Field(ge=0, le=10000)
-    by_benchmark: dict[str, BenchmarkCounts] = Field(default_factory=dict)
-
-
-class BenchmarksPayload(BaseModel):
-    micro_eval: MicroEvalReport | None = None
-
-
 class JobEvalBody(BaseModel):
     node_id: str = Field(min_length=1, max_length=80)
-    eval_loss: float | None = Field(default=None, ge=0.0, le=10000.0)
-    perplexity: float | None = Field(default=None, ge=0.0, le=1e8)
-    benchmarks: BenchmarksPayload | None = None
+    eval_loss: float | None = Field(default=None, ge=0.0)
+    perplexity: float | None = Field(default=None, ge=0.0)
+    diverged: bool = False
     micro_eval: MicroEvalReport | None = None
     eval_duration_s: float = Field(default=0.0, ge=0.0, le=86400.0)
 
@@ -1652,7 +1638,7 @@ def submit_job_eval(
 ) -> dict[str, Any]:
     """A worker reports post-training evaluation metrics for a finished job."""
     auth.verify_worker(request, body.node_id)
-    report = body.micro_eval or (body.benchmarks.micro_eval if body.benchmarks else None)
+    report = body.micro_eval
     benchmarks_dict: dict[str, Any] = {}
     if report is not None:
         acc = round(report.correct / report.total, 4) if report.total > 0 else 0.0
@@ -1680,6 +1666,8 @@ def submit_job_eval(
             eval_loss=body.eval_loss,
             perplexity=body.perplexity,
             benchmarks=benchmarks_dict,
+            micro_eval=report,
+            diverged=body.diverged,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail=f"no job {job_id}") from None
