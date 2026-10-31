@@ -3290,7 +3290,6 @@ class JobQueue:
         # close, which at the default outer momentum of 0 is the groups' mean
         # and reads none.
         if (outer_step > current and self._copied.get(job.job_id) == current
-                and not job.sync_arrived
                 and self.store.advance_outer_step(job.job_id, outer_step)):
             audit().info("outer step caught up", job_id=job.job_id, was=current,
                          now=outer_step, by=node_id)

@@ -252,6 +252,13 @@ def took_over(pool: pools.Pool) -> None:
                  roster=len(claim.get("roster", {}).get("ids", [])))
 
 
+def reclaimed() -> None:
+    """This machine took the pool back from a stand-in (D37):
+    the state it started on is the copy the stand-in handed back, which
+    can be behind its machines: `_sync_store` may catch a job up."""
+    _jobs.started_from_copy()
+
+
 def stop() -> None:
     _dispatcher.stop()
     if _store is not None:

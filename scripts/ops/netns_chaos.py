@@ -492,7 +492,7 @@ def run_scenario_3_foreign_gpu(run_dir: Path) -> dict[str, bool]:
         cluster.start_orchestrator()
 
         cluster.start_worker("c", tier=1)
-        p_a = cluster.start_worker("a", tier=1, extra_env={"DSCP_GUARD": "1"})
+        p_a = cluster.start_worker("a", tier=1, extra_env={"DSCP_GUARD": "1", "DSCP_GUARD_GPU": "0"})
 
         # Wait for both workers to register
         deadline = time.monotonic() + 30

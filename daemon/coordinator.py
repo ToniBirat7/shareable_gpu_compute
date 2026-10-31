@@ -351,7 +351,7 @@ async def _watch(pool: Pool, db_path: str | None) -> None:
 
 
 def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
-               pool: Pool | None = None) -> FastAPI:
+               pool: Pool | None = None, reclaimed: bool = False) -> FastAPI:
     """The orchestrator's app. `web_dir`, when it holds the dashboard's static
     export (`DSCP_EXPORT=1 next build`), is served at `/` from the same port."""
     @asynccontextmanager
@@ -364,6 +364,8 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
         orch.start(db_path)
         if pool is not None and pool.claim is not None:
             orch.took_over(pool)
+        elif reclaimed:
+            orch.reclaimed()
         asks = []
         # Whoever coordinates asks whether the others chose another since.
         if pool is not None and pool.port:
@@ -639,7 +641,7 @@ def main() -> int:
             hand_back_done(args.db, args.successor)
         print(said(found, maker=pool.claim is None), flush=True)
         return MOVED_ON
-    app = create_app(args.db, args.web, pool)
+    app = create_app(args.db, args.web, pool, reclaimed=bool(args.reclaim))
     if any(getattr(r, "name", "") == "web" for r in app.routes):
         print(f"  web page: http://{args.host}:{args.port}/", flush=True)
     sock = _listener(args.host, args.port, wait_s=60.0 if args.reclaim else 0.0)
