@@ -58,7 +58,7 @@ R needs a Windows machine or a Windows runner (NSIS) and a Mac; S needs CI's fir
 
 ### Robustness backlog found 2026-10-29
 
-- `coordinator upgrade` restarts `dscp-coordinator.service` whatever `DSCP_HOME` says, so on a machine with two pools it restarts the other one and leaves its own on the old binary (found 2026-10-31 upgrading the pilot pool; worked around with plain `upgrade`). It should restart the unit whose `ExecStart` is this binary.
+- ~~`coordinator upgrade` restarts `dscp-coordinator.service` whatever `DSCP_HOME` says, so on a machine with two pools it restarts the other one and leaves its own on the old binary (found 2026-10-31 upgrading the pilot pool; worked around with plain `upgrade`). It should restart the unit whose `ExecStart` is this binary.~~ Fixed after 0.12.6.
 
 - The repository (935 MB), `dscp/runtime` (6.8 GB) and the cargo trees (15 GB) are on the NTFS partition; moving them to btrfs needs the owner's word, since paths in configs and docs name `New Volume`.
 - A GPU tenant can come back by itself: ~~step 1 of `design/PILOT.md` should check watchdogs too~~ it does (2026-10-30). DSCP sets no VRAM ceiling; the *foreign GPU load* guard exists and has not been seen yielding to a tenant that appears mid-job.
