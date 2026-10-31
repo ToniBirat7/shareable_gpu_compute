@@ -27,8 +27,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("DSCP_DATA", "/run/media/tonibirat/New Volume"))
