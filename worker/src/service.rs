@@ -144,31 +144,92 @@ fn write(dir: &Path, exe: &Path, home: &Path) -> Result<(), String> {
 }
 
 fn systemctl(args: &[&str]) -> Result<(), String> {
+    systemctl_output(args).map(|_| ())
+}
+
+fn systemctl_output(args: &[&str]) -> Result<String, String> {
     let out = Command::new("systemctl")
         .arg("--user")
         .args(args)
         .output()
         .map_err(|e| format!("cannot run systemctl: {e}. This machine may not use systemd."))?;
     if out.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(format!("`systemctl --user {}` failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
     }
 }
 
-/// Restart the coordinator's unit when it is running under systemd, and say
-/// whether there was one. `Ok(false)` is a coordinator started some other way,
-/// or none, which is the person's to restart.
-pub fn restart_coordinator() -> Result<bool, String> {
-    let active = Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", COORDINATOR])
-        .status()
-        .is_ok_and(|s| s.success());
-    if !active {
-        return Ok(false);
+/// Whether a loaded, active unit runs this binary as the coordinator for this
+/// home. `systemctl show` resolves the unit's quoting and specifiers for us.
+fn coordinator_unit(show: &str, exe: &Path, home: &Path, default_home: &Path) -> bool {
+    let property =
+        |name: &str| show.lines().find_map(|line| line.strip_prefix(name).and_then(|value| value.strip_prefix('=')));
+    if property("ActiveState") != Some("active") {
+        return false;
     }
-    systemctl(&["restart", COORDINATOR])?;
-    Ok(true)
+    let Some(exec) = property("ExecStart").and_then(|value| value.strip_prefix("{ path=")) else {
+        return false;
+    };
+    let Some((path, argv)) = exec.split_once(" ; argv[]=") else { return false };
+    if Path::new(path) != exe {
+        return false;
+    }
+    let Some(argv) = argv.split_once(" ; ").map(|(args, _)| args) else { return false };
+    let Some(args) = argv.strip_prefix(path).and_then(|rest| rest.strip_prefix(" coordinator")) else {
+        return false;
+    };
+    if !args.is_empty() && !args.starts_with(" --") {
+        return false;
+    }
+
+    let environment = property("Environment").unwrap_or("");
+    if !environment.contains("DSCP_HOME=") {
+        return home == default_home;
+    }
+    let expected = format!("DSCP_HOME={}", home.display());
+    environment.match_indices(&expected).any(|(start, _)| {
+        if start != 0 && !matches!(environment.as_bytes()[start - 1], b' ' | b'"') {
+            return false;
+        }
+        let rest = &environment[start + expected.len()..];
+        rest.is_empty()
+            || rest.starts_with('"')
+            || rest
+                .strip_prefix(' ')
+                .is_some_and(|next| next.split_whitespace().next().is_some_and(|item| item.contains('=')))
+    })
+}
+
+/// Restart every active unit that runs the binary at `exe` as coordinator for `home`.
+/// `Ok(false)` means none was found, so a coordinator started by hand needs a
+/// manual restart.
+pub fn restart_coordinator(exe: &Path, home: &Path) -> Result<bool, String> {
+    let listed = systemctl_output(&[
+        "list-units",
+        "--type=service",
+        "--state=active",
+        "--plain",
+        "--full",
+        "--no-legend",
+        "--no-pager",
+        "dscp-*.service",
+    ])?;
+    let default_home = super::default_home();
+    let mut matches = Vec::new();
+    for name in listed.lines().filter_map(|line| line.split_whitespace().next()) {
+        if !name.starts_with("dscp-") || !name.ends_with(".service") {
+            continue;
+        }
+        let shown = systemctl_output(&["show", "--property=ActiveState,ExecStart,Environment", "--no-pager", name])?;
+        if coordinator_unit(&shown, exe, home, &default_home) {
+            matches.push(name);
+        }
+    }
+    for name in &matches {
+        systemctl(&["restart", name])?;
+    }
+    Ok(!matches.is_empty())
 }
 
 /// Ask for this user's units to outlive their session. Says what to do when it
@@ -355,6 +416,84 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EXE: &str = "/run/media/x/New Volume/bin/dscp-worker";
+    const PILOT_HOME: &str = "/home/nworks/.dscp-office-pool";
+
+    fn shown(exec: &str, environment: &str) -> String {
+        format!("ActiveState=active\nExecStart={{ path={EXE} ; argv[]={EXE} {exec} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}\nEnvironment={environment}\n")
+    }
+
+    #[test]
+    fn upgrade_finds_only_the_coordinator_for_its_binary_and_home() {
+        let default = Path::new("/home/nworks/.dscp");
+        let pilot = shown("coordinator --port 47615", &format!("DSCP_HOME={PILOT_HOME}"));
+        assert!(coordinator_unit(&pilot, Path::new(EXE), Path::new(PILOT_HOME), default));
+        assert!(!coordinator_unit(&pilot, Path::new(EXE), default, default));
+
+        let installed = shown("coordinator", "DSCP_HOME=/home/nworks/.dscp");
+        assert!(coordinator_unit(&installed, Path::new(EXE), default, default));
+        assert!(coordinator_unit(
+            &shown("coordinator", "OTHER=1 DSCP_HOME=/home/nworks/.dscp"),
+            Path::new(EXE),
+            default,
+            default
+        ));
+        assert!(coordinator_unit(&shown("coordinator", ""), Path::new(EXE), default, default));
+        assert!(coordinator_unit(&shown("coordinator", "OTHER=1"), Path::new(EXE), default, default));
+        assert!(!coordinator_unit(&shown("coordinator", ""), Path::new(EXE), Path::new(PILOT_HOME), default));
+
+        assert!(!coordinator_unit(
+            &shown("agent", &format!("DSCP_HOME={PILOT_HOME}")),
+            Path::new(EXE),
+            Path::new(PILOT_HOME),
+            default
+        ));
+        assert!(!coordinator_unit(
+            &shown("coordinator backup", &format!("DSCP_HOME={PILOT_HOME}")),
+            Path::new(EXE),
+            Path::new(PILOT_HOME),
+            default
+        ));
+        assert!(!coordinator_unit(
+            &pilot.replace(&format!("path={EXE}"), "path=/opt/other/dscp-worker"),
+            Path::new(EXE),
+            Path::new(PILOT_HOME),
+            default
+        ));
+        assert!(!coordinator_unit(
+            &shown("coordinator", "DSCP_HOME=/home/nworks/.dscp-other"),
+            Path::new(EXE),
+            default,
+            default
+        ));
+        assert!(!coordinator_unit(
+            &pilot.replace("ActiveState=active", "ActiveState=inactive"),
+            Path::new(EXE),
+            Path::new(PILOT_HOME),
+            default
+        ));
+    }
+
+    #[test]
+    fn upgrade_matches_a_quoted_unit_path_with_spaces() {
+        let unit = units(Path::new(EXE), Path::new(PILOT_HOME))[0].1.clone();
+        assert!(unit.contains(&format!("ExecStart={} coordinator", quoted(EXE))));
+        let shown = shown("coordinator", &format!("DSCP_HOME={PILOT_HOME}"));
+        assert!(coordinator_unit(&shown, Path::new(EXE), Path::new(PILOT_HOME), Path::new("/home/nworks/.dscp")));
+    }
+
+    #[test]
+    fn upgrade_reads_the_structured_execstart_property() {
+        // A real `systemctl show` line from https://github.com/systemd/systemd/issues/1435.
+        let shown = "ActiveState=active\nExecStart={ path=/usr/bin/dbus-daemon ; argv[]=/usr/bin/dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation ; ignore_errors=no ; start_time=[Do 2015-10-01 16:09:31 CEST] ; stop_time=[n/a] ; pid=421 ; code=(null) ; status=0/0 }\nEnvironment=\n";
+        assert!(!coordinator_unit(
+            shown,
+            Path::new(EXE),
+            Path::new("/home/nworks/.dscp"),
+            Path::new("/home/nworks/.dscp")
+        ));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dscp-svc-{name}-{}", std::process::id()));

@@ -223,14 +223,16 @@ fn upgrade(home: &Path, version: Option<&str>) -> Result<(), String> {
     if let Some(n) = before {
         println!("A coordinator answers on this machine with {n} job{} running.", if n == 1 { "" } else { "s" });
     }
+    // Before the upgrade: once the file is replaced, /proc/self/exe names it "(deleted)".
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
     crate::release::upgrade(version)?;
-    match crate::service::restart_coordinator()? {
-        true => println!("\nThe coordinator's unit was restarted and runs the new version."),
+    match crate::service::restart_coordinator(&exe, home)? {
+        true => println!("\nEvery matching coordinator unit was restarted and runs the new version."),
         false if before.is_some() => println!(
-            "\nThe coordinator here was not started by a unit, so it still runs the old version.\n\
+            "\nThe coordinator here was not restarted, so it still runs the old version.\n\
              Stop it and start it again: dscp coordinator, or dscp service install --coordinator to keep it running."
         ),
-        false => println!("\nNo coordinator is running here; the next `dscp coordinator` runs the new version."),
+        false => println!("\nNo coordinator answered here and no matching unit was restarted. The next `dscp coordinator` runs the new version."),
     }
     Ok(())
 }
