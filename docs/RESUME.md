@@ -1,4 +1,4 @@
-# Where we stopped: 2026-10-31
+# Where we stopped: 2026-11-01
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -50,6 +50,14 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Later the same day: AG-1's rework merged (`c3348ae`; scenario 3 now waits for real training steps before the pause, chaos 1-3 pass), the CPU regression eval in `verify.sh` (AG-2 Item 1), and the micro-benchmark built from real ARC-Easy and HellaSwag rows (Codex C4, `16140d8`; PIQA left out, its licence is unknown).
   The finished-job evaluation, coordinator side (`ag/evals`, `849411c`, [`design/EVALS.md`](design/EVALS.md)): `POST`/`GET /jobs/{id}/eval`, `eval-diverged` and `eval-degraded`; the run page shows it (Codex C5, `63467a9`). The torch image now pins the worker's transformers 5.8.1 (`395bdbc`), after a gemma2 test failed on an unpinned 5.22.1.
   Next in that lane: the runner (`ag/evals-runner`), which names a machine to evaluate a finished job with no hand step; its done-when cases run on the GPU before the pilot.
+
+- **2026-11-01**: the evaluation runner merged (`ag/evals-runner`, fast-forward to `c6d7008`), after three review rounds.
+  A finished LoRA job gets an evaluator with no hand step: the assignment poll answers `kind: "eval"`, the worker runs `trainer.py --eval` and posts the result, and a machine that dies, stops heartbeating (`DRAINING`) or overruns its deadline hands over to the next candidate; `eval_unavailable` says why when none can.
+  Held-out perplexity only when the job's dataset has a holdout, from the same windows training scores (`select_held_out`).
+  `netns_pair.py --scenario eval` 5/5 on the GPU (case 1: loss 2.57, perplexity 13.07, 47/100); `netns_pilot.py` 11/11 on the branch; cargo 189, pytest 2193, torch 2585.
+  The pilot week runs 0.12.6, without the runner; it reaches users in the next release.
+  `48ec9f6`: `netns_switch.py` and `netns_pilot.py` read `DSCP_DATA`, so they run from a worktree.
+  Owner, before Monday: node-a's root btrfs is fully allocated again (the 2026-10-30 condition); `sudo btrfs balance start -dusage=50 /`.
 
 ### Phase 2: after the verdict
 
