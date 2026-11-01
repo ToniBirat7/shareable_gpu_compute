@@ -244,7 +244,7 @@ out=$("${CLEAN[@]}" XDG_RUNTIME_DIR="$WORK/none" DSCP_HOME="$WORK/coord" DSCP_RE
       "$WORK/inst/dscp-worker" coordinator upgrade 2>&1)
 if cmp -s "$WORK/inst/dscp-worker" "$WORK/mirror/$ASSET" \
     && printf '%s' "$out" | grep -q "with 0 jobs running" \
-    && printf '%s' "$out" | grep -q "was not started by a unit, so it still runs the old version"; then
+    && printf '%s' "$out" | grep -q "was not restarted, so it still runs the old version"; then
   ok "\`coordinator upgrade\` installs the signed release, says what was running, and says a coordinator started by hand is the person's to restart"
 else
   bad "coordinator upgrade did not do what it says" "$out"
@@ -253,7 +253,7 @@ stop
 cp "$BIN" "$WORK/inst/dscp-worker"
 out=$("${CLEAN[@]}" XDG_RUNTIME_DIR="$WORK/none" DSCP_HOME="$WORK/coord" DSCP_RELEASE_BASE="http://127.0.0.1:$((PORT + 5))" \
       "$WORK/inst/dscp-worker" coordinator upgrade 2>&1)
-if printf '%s' "$out" | grep -q "No coordinator is running here"; then
+if printf '%s' "$out" | grep -q "No coordinator answered here and no matching unit was restarted"; then
   ok "and with no coordinator running it says the next start runs the new version"
 else
   bad "coordinator upgrade said nothing true about a coordinator that is not running" "$out"

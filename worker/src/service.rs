@@ -205,7 +205,10 @@ fn coordinator_unit(show: &str, exe: &Path, home: &Path, default_home: &Path) ->
 /// `Ok(false)` means none was found, so a coordinator started by hand needs a
 /// manual restart.
 pub fn restart_coordinator(exe: &Path, home: &Path) -> Result<bool, String> {
-    let listed = systemctl_output(&[
+    // No user manager to ask (no systemd, or no session bus, as over SSH without
+    // lingering) means no unit runs it: a coordinator here was started by hand.
+    // Only failing to restart a unit that was found is an error.
+    let Ok(listed) = systemctl_output(&[
         "list-units",
         "--type=service",
         "--state=active",
@@ -214,7 +217,9 @@ pub fn restart_coordinator(exe: &Path, home: &Path) -> Result<bool, String> {
         "--no-legend",
         "--no-pager",
         "dscp-*.service",
-    ])?;
+    ]) else {
+        return Ok(false);
+    };
     let default_home = super::default_home();
     let mut matches = Vec::new();
     for name in listed.lines().filter_map(|line| line.split_whitespace().next()) {
