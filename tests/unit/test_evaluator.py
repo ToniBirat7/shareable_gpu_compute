@@ -281,6 +281,75 @@ def test_eval_deadline_calculation() -> None:
     assert deadline_s >= 180.0
 
 
+def test_evaluator_heartbeat_draining_advances_evaluator_without_drop() -> None:
+    import time
+
+    from daemon.node.workers import WorkerRegistry, WorkerReport
+    from daemon.scheduler.failure import NodeHealth
+    from daemon.scheduler.jobs import Job, JobQueue, JobState
+    from daemon.scheduler.topology import ModelProfile
+
+    registry = WorkerRegistry()
+    registry.register(WorkerReport(node_id="node-1", tier=1, vram_free_gb=16.0))
+    registry.register(WorkerReport(node_id="node-2", tier=1, vram_free_gb=16.0))
+
+    prof = ModelProfile(
+        name="SmolLM2-135M",
+        hidden_size=256,
+        per_layer_bytes=(100, 100),
+        per_layer_kv_bytes=(10, 10),
+        embedding_bytes=50,
+        lm_head_bytes=50,
+    )
+
+    jq = JobQueue(registry)
+    job = Job(
+        job_id="job-eval-drain",
+        model_name="SmolLM2-135M",
+        profile=prof,
+        state=JobState.DONE,
+        evaluator="node-1",
+        eval_candidates=["node-1", "node-2"],
+        evaluator_assigned_at=time.time(),
+        eval_deadline=time.time() + 600.0,
+    )
+    jq._jobs[job.job_id] = job
+
+    # 1. Healthy: status is HEALTHY -> no handover
+    assert registry.detector.status("node-1") is NodeHealth.HEALTHY
+    jq._check_evaluator_health(job)
+    assert job.evaluator == "node-1"
+    assert job.eval_candidates == ["node-1", "node-2"]
+
+    # 2. Suspect: heartbeats delayed so status is SUSPECT -> waits within deadline
+    now = time.monotonic()
+    node_state = registry.detector._nodes["node-1"]
+    node_state.last_seen = now - 85.0
+    assert registry.detector.status("node-1") is NodeHealth.SUSPECT
+    jq._check_evaluator_health(job)
+    assert job.evaluator == "node-1"
+    assert job.eval_candidates == ["node-1", "node-2"]
+
+    # 3. Yielded: status is YIELDED -> waits within deadline
+    registry.detector.set_yielded("node-1", True, reason="battery")
+    assert registry.detector.status("node-1") is NodeHealth.YIELDED
+    jq._check_evaluator_health(job)
+    assert job.evaluator == "node-1"
+    registry.detector.set_yielded("node-1", False)
+
+    # 4. Heartbeats stopped: node-1 phi passes drain threshold -> status is DRAINING
+    node_state.last_seen = now - 200.0
+    assert registry.detector.status("node-1") is NodeHealth.DRAINING
+
+    # Calling health check advances to fallback evaluator node-2
+    jq._check_evaluator_health(job)
+    assert job.evaluator == "node-2"
+    assert job.eval_candidates == ["node-2"]
+
+    # Crucially: node-1 was NOT dropped from registry (no drop() called)
+    assert registry.report("node-1") is not None
+
+
 def test_trainer_requires_stage_args_unless_eval() -> None:
     import sys
     from unittest.mock import patch
@@ -295,9 +364,10 @@ def test_trainer_requires_stage_args_unless_eval() -> None:
         trainer.main()
 
     # 2. Stage range start >= end in load_stage raises SystemExit
-    import torch
     from pathlib import Path
     from unittest.mock import MagicMock
+
+    import torch
     mock_model = MagicMock()
     with (
         patch("daemon.models.cache.touch"),

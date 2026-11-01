@@ -963,40 +963,43 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         )
     eval_job = _jobs.eval_assignment_for(node_id)
     if eval_job is not None:
-        log.info(
-            "eval assignment handed out",
-            node_id=node_id, job_id=eval_job.job_id, model=eval_job.model_name,
-        )
-        lora_rank = 8
-        lora_alpha = 16
-        lora_mode = "all-linear"
         try:
             lora_cfg = _jobs.adapter_config(eval_job)
-            lora_rank = int(lora_cfg.get("r", lora_rank))
-            lora_alpha = int(lora_cfg.get("lora_alpha", lora_alpha))
+            lora_rank = int(lora_cfg["r"])
+            lora_alpha = int(lora_cfg["lora_alpha"])
             targets = set(lora_cfg.get("target_modules", []))
             attn_targets = {"q_proj", "v_proj", "qkv_proj"}
             lora_mode = "attention" if (targets and targets.issubset(attn_targets)) else "all-linear"
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("cannot read adapter config for eval", job_id=eval_job.job_id, error=str(exc))
+            eval_job.evaluator = None
+            eval_job.eval_candidates = []
+            eval_job.eval_unavailable = f"cannot read adapter config: {exc}"
+            _jobs._persist(eval_job)
+            eval_job = None
 
-        return {
-            "assigned": True,
-            "kind": "eval",
-            "node_id": node_id,
-            "job_id": eval_job.job_id,
-            "model_name": eval_job.model_name,
-            "dtype": eval_job.dtype,
-            "lora_rank": lora_rank,
-            "lora_alpha": lora_alpha,
-            "lora_mode": lora_mode,
-            "batch": eval_job.batch,
-            "seq": eval_job.seq_len,
-            "eval_batches": eval_job.eval_batches,
-            "dataset": json.loads(eval_job.dataset) if eval_job.dataset else None,
-            "loss_chunk": eval_job.loss_chunk,
-            "adapter_url": f"/api/v1/jobs/{eval_job.job_id}/eval/adapter",
-        }
+        if eval_job is not None:
+            log.info(
+                "eval assignment handed out",
+                node_id=node_id, job_id=eval_job.job_id, model=eval_job.model_name,
+            )
+            return {
+                "assigned": True,
+                "kind": "eval",
+                "node_id": node_id,
+                "job_id": eval_job.job_id,
+                "model_name": eval_job.model_name,
+                "dtype": eval_job.dtype,
+                "lora_rank": lora_rank,
+                "lora_alpha": lora_alpha,
+                "lora_mode": lora_mode,
+                "batch": eval_job.batch,
+                "seq": eval_job.seq_len,
+                "eval_batches": eval_job.eval_batches,
+                "dataset": json.loads(eval_job.dataset) if eval_job.dataset else None,
+                "loss_chunk": eval_job.loss_chunk,
+                "adapter_url": f"/api/v1/jobs/{eval_job.job_id}/eval/adapter",
+            }
 
     a = _jobs.assignment_for(node_id, _registry)
     if a is None:

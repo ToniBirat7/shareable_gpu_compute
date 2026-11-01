@@ -1111,6 +1111,33 @@ def build_optimizer(trainable: list[Any], args: Any) -> Any:
     raise SystemExit(f"unknown --optimizer {kind!r}; expected adamw or adamw8bit")
 
 
+def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> list[Any]:
+    """The held-out windows for a corpus, scanned in id order from 0.
+
+    Shared by training and post-training evaluation so both score the exact same windows.
+    Empty when spec.holdout <= 0: no held-out windows exist, and training data must
+    never be passed off as held-out.
+    """
+    from daemon.data.corpus import IGNORE_INDEX, Window
+    from daemon.data.prepare import held_out
+
+    if not getattr(spec, "holdout", 0) or spec.holdout <= 0:
+        return []
+    held: list[Any] = []
+    want_held = min(EVAL_WINDOWS, max(1, total_windows // 8))
+    for wid in range(total_windows):
+        if len(held) >= want_held:
+            break
+        if not held_out(wid, spec.holdout, spec.seed):
+            continue
+        ids, mask = corpus.window(wid, width)
+        labels = ids if mask is None else [
+            t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
+        ]
+        held.append(Window(ids=tuple(ids), labels=tuple(labels)))
+    return held
+
+
 def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: int):
     """The batches this job trains on, from its dataset. First stage only.
 
@@ -1255,16 +1282,7 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
             held.append(Window(ids=tuple(ids), labels=tuple(labels)))
         kept.close()
     elif spec.holdout:
-        for wid in range(total):
-            if len(held) >= want_held:
-                break
-            if not held_out(wid, spec.holdout, spec.seed):
-                continue
-            ids, mask = corpus.window(wid, width)
-            labels = ids if mask is None else [
-                t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
-            ]
-            held.append(Window(ids=tuple(ids), labels=tuple(labels)))
+        held = select_held_out(corpus, total, width, spec)
 
     note(f"corpus: {stats['windows']} windows in {path.name} "
          f"({width_of_span} "
@@ -3450,8 +3468,7 @@ def evaluate_post_training(args: argparse.Namespace, device: torch.device) -> in
 
     from transformers import AutoTokenizer
 
-    from daemon.data.corpus import IGNORE_INDEX, Window
-    from daemon.data.prepare import held_out, prepare
+    from daemon.data.prepare import prepare
     from daemon.data.source import DatasetSpec
     from daemon.data.store import Corpus
     from daemon.evals.evaluator import (
@@ -3514,55 +3531,37 @@ def evaluate_post_training(args: argparse.Namespace, device: torch.device) -> in
     eval_loss = None
     perplexity = None
     if args.dataset:
-        width = args.seq + 1
         spec_data = json.loads(args.dataset) if isinstance(args.dataset, str) else args.dataset
         spec = DatasetSpec.from_json(spec_data)
-        cache = Path(getattr(args, "corpus_dir", "") or Path(args.dataset_dir) / "corpora")
-        path, stats = prepare(spec, tok, width, cache)
-        corpus = Corpus(path)
-        total_windows = corpus.windows(width)
-        held: list[Any] = []
-        want_held = min(EVAL_WINDOWS, max(1, total_windows // 8))
-        if spec.holdout:
-            for wid in range(total_windows):
-                if len(held) >= want_held:
-                    break
-                if not held_out(wid, spec.holdout, spec.seed):
-                    continue
-                ids, mask = corpus.window(wid, width)
-                labels = ids if mask is None else [
-                    t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
-                ]
-                held.append(Window(ids=tuple(ids), labels=tuple(labels)))
-        else:
-            for wid in range(max(0, total_windows - want_held), total_windows):
-                ids, mask = corpus.window(wid, width)
-                labels = ids if mask is None else [
-                    t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
-                ]
-                held.append(Window(ids=tuple(ids), labels=tuple(labels)))
-        corpus.close()
+        if getattr(spec, "holdout", 0) and spec.holdout > 0:
+            width = args.seq + 1
+            cache = Path(getattr(args, "corpus_dir", "") or Path(args.dataset_dir) / "corpora")
+            path, stats = prepare(spec, tok, Path(args.dataset_dir), cache, width)
+            corpus = Corpus(path)
+            total_windows = corpus.windows(width)
+            held = select_held_out(corpus, total_windows, width, spec)
+            corpus.close()
 
-        if held:
-            total_loss, counted = 0.0, 0
-            with torch.no_grad():
-                for i in range(args.eval_batches):
-                    batch = held[(i * args.batch) % len(held):][: args.batch]
-                    if len(batch) < args.batch:
-                        batch = (batch + held)[: args.batch]
-                    ids, labels = _to_tensors(batch)
-                    x = embed(model, ids.to(device))
-                    labels = labels.to(device)
-                    y = run_layers(
-                        layers, x, boundary_kwargs(model, x)[0],
-                        0, total_layers,
-                    )
-                    total_loss += chunked_loss(model, y, labels, args.loss_chunk).item()
-                    counted += 1
-            if counted > 0:
-                loss_val = total_loss / counted
-                eval_loss = loss_val
-                perplexity = math.exp(loss_val) if loss_val < 100.0 else float("inf")
+            if held:
+                total_loss, counted = 0.0, 0
+                with torch.no_grad():
+                    for i in range(args.eval_batches):
+                        batch = held[(i * args.batch) % len(held):][: args.batch]
+                        if len(batch) < args.batch:
+                            batch = (batch + held)[: args.batch]
+                        ids, labels = _to_tensors(batch)
+                        x = embed(model, ids.to(device))
+                        labels = labels.to(device)
+                        y = run_layers(
+                            layers, x, boundary_kwargs(model, x)[0],
+                            0, total_layers,
+                        )
+                        total_loss += chunked_loss(model, y, labels, args.loss_chunk).item()
+                        counted += 1
+                if counted > 0:
+                    loss_val = total_loss / counted
+                    eval_loss = loss_val
+                    perplexity = math.exp(loss_val) if loss_val < 100.0 else float("inf")
 
     duration = round(time.time() - t0, 3)
     is_diverged = False

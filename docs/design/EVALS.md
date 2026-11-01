@@ -216,22 +216,44 @@ python3 scripts/ops/regression_eval.py
 
 ### 5.1 Lifecycle and Execution Flow
 1. **Trigger**: When all stages complete the planned steps (`JobState.DONE`), before final settlement and cleanup.
-2. **Evaluator Selection and Execution**:
+2. **Evaluator Selection and Assignment**:
    - In a multi-stage pipeline, no individual worker holds the entire model: Group 0 Stage 0 holds only the initial layers.
-   - The coordinator assembles the final merged artefact from every stage's upload (`GET /jobs/{id}/adapter`).
-   - When a job reaches `JobState.DONE`, the coordinator selects one evaluator from the pool of participant machines.
-   - Selection criteria: a member that already has the base model on disk and whose free VRAM fits the planner's forward-only memory model (Section 3.2), preferring a Tier 1 machine.
-   - The selected worker fetches the merged adapter via a DEVICE-authenticated read route (`GET /jobs/{id}/adapter` or dedicated evaluation endpoint).
-   - The worker runs `trainer.py --eval` with the base model and merged adapter using the chunked loss path (`loss_chunk = 128`).
-   - The pass evaluates:
-     1. **Held-out Perplexity**: Evaluates over the dataset's held-out window span (D25).
-     2. **Task Accuracy**: Evaluates over `daemon/evals/benchmarks/micro_eval.json` (100 curated multiple-choice items: 50 ARC-Easy, 50 HellaSwag).
-   - **Evaluator Resilience**: If the selected evaluator disconnects or fails, the coordinator selects the next eligible candidate once. If the second attempt also fails, the job records `eval: unavailable` (which is an informative status rather than a problem code).
-   - **Full-weight jobs (`mode: pretrain`)**: In current architecture, `daemon/models/merger.py` merges full-weight shards into `model.safetensors` served by `GET /jobs/{id}/adapter`. LoRA evaluation is supported first.
-3. **Payload Reporting**:
-   The worker posts evaluation results to the coordinator endpoint:
-   `POST /api/v1/jobs/{job_id}/eval`
-   The payload sends count-based metrics bounded by schema:
+   - The coordinator assembles the final merged adapter from every stage's upload (`GET /jobs/{id}/adapter`).
+   - When a job reaches `JobState.DONE`, the coordinator selects evaluator candidates from participant machines via `_select_eval_candidates`.
+   - Tier 1 machines are prioritized ahead of Tier 2 machines to minimize preemption risk.
+   - Machines are chosen based on total GPU memory fitting the forward-only estimate from `fixed_bytes`.
+   - A machine that does not fit by total VRAM is never named.
+   - The primary candidate is persisted on the job as `job.evaluator` alongside alternate candidates in `job.eval_candidates`.
+   - While named, the evaluator is held busy in `busy_nodes()` and `evaluators()`.
+   - The coordinator excludes active evaluators from job planning and group admission to prevent stage collocation.
+   - Worker assignment polling returns `kind: "eval"` with exact LoRA hyperparameters (`lora_rank`, `lora_alpha`, `lora_mode`, `dtype`) read from uploaded shard configs.
+3. **Evidence for Moving On**:
+   - The coordinator advances to the next candidate only upon concrete evidence rather than guesswork.
+   - Evidence includes departure from the worker registry (`report is None`).
+   - Evidence includes failure detector status reaching `NodeHealth.DRAINING` from missed heartbeats.
+   - Evidence includes an explicit failure report posted to `POST /api/v1/jobs/{job_id}/eval/failed`.
+   - Evidence includes wall-clock expiration of `job.eval_deadline`.
+   - Workers in `NodeHealth.YIELDED` or `NodeHealth.SUSPECT` wait within the deadline without premature handover.
+   - If all candidates fail or depart, the coordinator sets `eval_unavailable = "no machine could finish the evaluation"`.
+4. **Dynamic Deadline Calculation**:
+   - The deadline is computed from work items via `JobQueue._eval_deadline_seconds(job, node_id)`.
+   - Benchmark choices are counted dynamically from `load_micro_eval_questions()` and added to requested held-out batches.
+   - Execution time uses the machine's measured step duration during training with a floor of 0.1 seconds.
+   - A fixed 120-second load budget is allocated for loading base weights and the adapter.
+   - The final deadline is bounded below by a 180-second floor.
+   - A large model loading from a slow mechanical disk or fragmented storage can exceed this 120-second budget and cause an unnecessary handover.
+5. **Worker Execution and Evaluation**:
+   - The worker fetches the merged adapter via `GET /api/v1/jobs/{job_id}/eval/adapter`.
+   - The worker invokes `trainer.py --eval` with base model and merged adapter using chunked loss (`loss_chunk = 128`).
+   - The trainer verifies that loaded weights equal twice the number of LoRA linear modules.
+   - The evaluator executes:
+     1. **Held-out Perplexity**: Evaluated over the dataset's held-out window span using `select_held_out` when `holdout > 0`.
+     2. **Task Accuracy**: Evaluated over `daemon/evals/benchmarks/micro_eval.json` (100 curated items: 50 ARC-Easy, 50 HellaSwag).
+   - If the trainer encounters an exception or fails to load weights, it exits non-zero and the worker reports the failure immediately.
+   - The worker marks `diverged: true` only if computed loss is non-finite or exceeds 50.0.
+6. **Payload Reporting**:
+   - The worker posts evaluation results to `POST /api/v1/jobs/{job_id}/eval`.
+   - The payload sends count-based metrics bounded by schema:
    ```json
    {
      "node_id": "node-a",
@@ -248,17 +270,20 @@ python3 scripts/ops/regression_eval.py
      "eval_duration_s": 6.8
    }
    ```
-   The coordinator computes percentage accuracies from raw counts and persists them.
-4. **Storage and Credit Metering (D14)**:
-   Recorded in the SQLite database (`daemon/store/sqlite.py`):
-   Table `jobs` carries columns: `eval_loss`, `eval_perplexity`, `eval_accuracy`, `eval_benchmarks`.
-   Post-training evaluation is unmetered: it is part of the job's agreed cost and earns no credit.
-5. **Quality Gate and Problem Codes**:
-   If evaluation reveals catastrophic failure or degradation, the coordinator records a problem code in `daemon/problems.json` (`kind: "one-action"`):
-   - `eval-diverged`: Loss exceeds 50.0, perplexity exceeds 10000.0, or outputs NaN/inf.
-     Remedy: "Submit it with a smaller learning rate, or check dataset token formatting."
-   - `eval-degraded`: Accuracy falls below chance expectation minus two standard errors ($p - 2\text{SE}$) on benchmark tasks.
-     Remedy: "Submit it with more training steps, or check the model architecture."
+   - The coordinator computes percentage accuracies from raw counts and persists them.
+7. **Reasons for `eval_unavailable`**:
+   - When post-training evaluation cannot be performed, `job.eval_unavailable` records the exact cause.
+   - Pre-training jobs (`mode == "pretrain"`) record `"full-weight evaluation is not built yet"`.
+   - Failed or crashed candidate pools record `"no machine could finish the evaluation"`.
+   - Corrupted or unparseable adapter configs record `"cannot read adapter config: {exc}"`.
+   - Pools lacking sufficient GPU memory record `"no machine has enough VRAM for evaluation"`.
+   - Text-generation jobs (`mode == "generate"`) perform no evaluation and show no evaluation lines on dashboard pages.
+8. **Storage and Credit Metering (D14)**:
+   - Recorded in SQLite database table `jobs`: `eval_loss`, `eval_perplexity`, `eval_accuracy`, `eval_benchmarks`, `eval_unavailable`.
+   - Post-training evaluation is unmetered: it is part of the job's agreed cost and earns no credit.
+9. **Quality Gate and Problem Codes**:
+   - Catastrophic divergence records problem code `eval-diverged` (`kind: "one-action"`).
+   - Degraded accuracy below chance minus two standard errors records problem code `eval-degraded` (`kind: "one-action"`).
 
 ### 5.2 API Routes and Ownership
 Following ZERO_SETUP 4.15 and `tests/integration/test_route_owners.py`:
@@ -267,6 +292,8 @@ Following ZERO_SETUP 4.15 and `tests/integration/test_route_owners.py`:
 |---|---|---|---|
 | `POST` | `/api/v1/jobs/{job_id}/eval` | `DEVICE` | Worker posts completed evaluation scores |
 | `GET` | `/api/v1/jobs/{job_id}/eval` | `OWNER` / `DEVICE` | Reads evaluation scores for display |
+| `POST` | `/api/v1/jobs/{job_id}/eval/failed` | `DEVICE` | Named evaluator reports failure to trigger candidate handover |
+| `GET` | `/api/v1/jobs/{job_id}/eval/adapter` | `DEVICE` | Named evaluator fetches merged adapter shard with `node_id` query parameter |
 
 Every new route is registered in `OWNERS` in `tests/integration/test_route_owners.py`.
 

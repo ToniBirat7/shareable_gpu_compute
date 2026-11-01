@@ -71,6 +71,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import signal
 import subprocess
@@ -85,6 +86,13 @@ SECRET = "netns-pair-bench"
 LAN = "10.77.0"
 ORCH = f"http://{LAN}.1:8000"  # rebound when the orchestrator runs on A
 NODES = {"A": ("wire-a", DATA / "o1-a", f"{LAN}.2"), "B": ("wire-b", DATA / "o1-b", f"{LAN}.3")}
+DATASET = {
+    "source": "hf:HuggingFaceFW/fineweb-edu",
+    "config": "sample-10BT",
+    "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+    "max_documents": 120000,
+    "holdout": 0.1,
+}
 
 
 def sh(*cmd: str) -> str:
@@ -650,11 +658,26 @@ def eval_scenarios(
     Case 3: All candidates fail, and the job shows eval_unavailable.
     """
     body = {
-        "model_name": "SmolLM2-135M", "dtype": "bfloat16", "microbatches": 1,
-        "steps": args.steps, "seq_len": 256, "batch": 2, "mode": "lora",
+        "model_name": "SmolLM2-135M",
+        "dtype": "bfloat16",
+        "microbatches": 1,
+        "steps": args.steps,
+        "seq_len": 1024,
+        "batch": 2,
+        "mode": "lora",
         "sync_every": 4,
+        "loss_chunk": 128,
+        "dataset": DATASET,
         "config": json.loads((DATA / "dscp/models/SmolLM2-135M/config.json").read_text()),
     }
+
+    def wait_eval_launched(worker_name: str, min_count: int, timeout: float = 60.0) -> None:
+        log_path = run_dir / f"worker-{worker_name}.log"
+
+        def check() -> bool:
+            return log_path.exists() and log_path.read_text(errors="replace").count("launching eval on") >= min_count
+
+        wait(f"eval launched on worker {worker_name} (count >= {min_count})", check, timeout, 0.5)
 
     # ── Case 1: Automatic evaluation on finished LoRA job ──
     job1 = run_job(run_dir, body, "Case 1: LoRA auto-eval", 900)
@@ -667,9 +690,16 @@ def eval_scenarios(
     eval1 = wait("evaluation completion for job 1", eval1_done, 300, 5)
     bms1 = eval1.get("benchmarks") or {}
     micro1 = bms1.get("micro_eval") or eval1.get("micro_eval") or {}
-    print(f"    Case 1 eval recorded: loss={eval1.get('eval_loss')}, perplexity={eval1.get('perplexity')}, micro_eval={micro1}")
+    loss1 = eval1.get("eval_loss")
+    ppl1 = eval1.get("perplexity")
+    print(f"    Case 1 eval recorded: loss={loss1}, perplexity={ppl1}, micro_eval={micro1}")
     summary["checks"]["Case 1: LoRA job auto-evaluates with counts and no hand step"] = (
-        job1["state"] == "done" and bool(micro1.get("by_benchmark"))
+        job1["state"] == "done"
+        and bool(micro1.get("by_benchmark"))
+        and loss1 is not None
+        and math.isfinite(loss1)
+        and ppl1 is not None
+        and math.isfinite(ppl1)
     )
 
     # ── Case 2: Evaluator killed, fallback evaluator completes ──
@@ -687,19 +717,16 @@ def eval_scenarios(
     ev1_name = "A" if ev1 == "wire-a" else "B"
     ev1_idx = 1 if ev1_name == "A" else 2
 
-    # Stop first evaluator
-    for child in _children(procs[ev1_idx].pid):
-        with_signal(child, signal.SIGTERM)
-    time.sleep(1)
-    procs[ev1_idx].terminate()
-    try:
-        procs[ev1_idx].wait(15)
-    except subprocess.TimeoutExpired:
-        procs[ev1_idx].kill()
-        procs[ev1_idx].wait(5)
+    # Wait for evaluator to really be mid-eval
+    count_ev1 = (run_dir / f"worker-{ev1_name}.log").read_text(errors="replace").count("launching eval on")
+    wait_eval_launched(ev1_name, min_count=count_ev1 + 1, timeout=60)
 
+    # SIGKILL first evaluator's worker and trainer (no goodbye, no DELETE /workers)
+    for child in _children(procs[ev1_idx].pid):
+        with_signal(child, signal.SIGKILL)
+    with_signal(procs[ev1_idx].pid, signal.SIGKILL)
     with contextlib.suppress(Exception):
-        api(f"/workers/{ev1}", method="DELETE")
+        procs[ev1_idx].wait(5)
 
     fallback = "wire-b" if ev1 == "wire-a" else "wire-a"
 
@@ -707,7 +734,7 @@ def eval_scenarios(
         x = api(f"/jobs/{job_id2}")
         return x if x.get("evaluator") == fallback else None
 
-    wait(f"handover to fallback evaluator {fallback}", j2_fallback, 60, 2)
+    wait(f"handover to fallback evaluator {fallback}", j2_fallback, 180, 2)
 
     def eval2_done() -> dict | None:
         e = api(f"/jobs/{job_id2}/eval")
@@ -720,73 +747,84 @@ def eval_scenarios(
     )
 
     # Restart worker that was stopped so we have both nodes for Case 3
-    procs[ev1_idx] = start_worker(pids, run_dir, Path(args.worker), ev1_name, host="A")
+    procs[ev1_idx] = start_worker(pids, run_dir, Path(args.worker), ev1_name)
 
-    def both_registered() -> dict | None:
+    def both_registered() -> bool:
         w = api("/workers")
-        return w if w["count"] == 2 else None
+        if not w or w.get("dispatchable", 0) < 2:
+            return False
+        workers = w.get("workers", [])
+        return len(workers) >= 2 and all(x.get("health") == "healthy" for x in workers)
 
     wait("both workers registered again", both_registered, 60, 2)
 
     # ── Case 3: Both evaluators fail -> eval_unavailable ──
-    job3_raw = api("/jobs", body)
-    job_id3 = job3_raw["job_id"]
-    print(f"  Case 3: both evaluators fail: job {job_id3}", flush=True)
+    # Prepare broken models dir omitting tokenizer and vocab files
+    broken_models_dir = run_dir / "broken_models"
+    broken_smollm_dir = broken_models_dir / "SmolLM2-135M"
+    broken_smollm_dir.mkdir(parents=True, exist_ok=True)
+    models_src = DATA / "dscp/models/SmolLM2-135M"
+    for p in models_src.iterdir():
+        if "tokenizer" in p.name or "vocab" in p.name:
+            continue
+        (broken_smollm_dir / p.name).symlink_to(p)
+
+    job3 = run_job(run_dir, body, "Case 3: both evaluators fail", 900)
+    job_id3 = job3["job_id"]
 
     def j3_evaluator() -> dict | None:
         x = api(f"/jobs/{job_id3}")
-        return x if (x.get("state") == "done" and x.get("evaluator")) else None
+        return x if x.get("evaluator") else None
 
-    j3 = wait("evaluator assigned for job 3", j3_evaluator, 900, 0.5)
+    j3 = wait("evaluator assigned for job 3", j3_evaluator, 60, 0.5)
     ev_a = j3["evaluator"]
     ev_a_name = "A" if ev_a == "wire-a" else "B"
+    ev_b_name = "B" if ev_a == "wire-a" else "A"
     ev_a_idx = 1 if ev_a_name == "A" else 2
-    ev_b_idx = 2 if ev_a_name == "A" else 1
     ev_b = "wire-b" if ev_a == "wire-a" else "wire-a"
 
-    # Stop first evaluator
-    for child in _children(procs[ev_a_idx].pid):
-        with_signal(child, signal.SIGTERM)
-    time.sleep(1)
-    procs[ev_a_idx].terminate()
+    node_b_models_link = NODES[ev_b_name][1] / "models"
+    orig_models_target = node_b_models_link.readlink()
+
     try:
-        procs[ev_a_idx].wait(15)
-    except subprocess.TimeoutExpired:
-        procs[ev_a_idx].kill()
-        procs[ev_a_idx].wait(5)
+        # Break tokenizer on fallback evaluator B so its trainer fails for real
+        node_b_models_link.unlink()
+        node_b_models_link.symlink_to(broken_models_dir)
 
-    with contextlib.suppress(Exception):
-        api(f"/workers/{ev_a}", method="DELETE")
+        # Wait for first evaluator A to really be mid-eval
+        count_ev_a = (run_dir / f"worker-{ev_a_name}.log").read_text(errors="replace").count("launching eval on")
+        wait_eval_launched(ev_a_name, min_count=count_ev_a + 1, timeout=60)
 
-    def j3_fallback() -> dict | None:
-        x = api(f"/jobs/{job_id3}")
-        return x if x.get("evaluator") == ev_b else None
+        # SIGKILL first evaluator's worker and trainer (no goodbye, no DELETE /workers)
+        for child in _children(procs[ev_a_idx].pid):
+            with_signal(child, signal.SIGKILL)
+        with_signal(procs[ev_a_idx].pid, signal.SIGKILL)
+        with contextlib.suppress(Exception):
+            procs[ev_a_idx].wait(5)
 
-    wait(f"job 3 advances to fallback evaluator {ev_b}", j3_fallback, 60, 2)
+        def j3_fallback() -> dict | None:
+            x = api(f"/jobs/{job_id3}")
+            return x if x.get("evaluator") == ev_b else None
 
-    # Stop fallback evaluator too
-    for child in _children(procs[ev_b_idx].pid):
-        with_signal(child, signal.SIGTERM)
-    time.sleep(1)
-    procs[ev_b_idx].terminate()
-    try:
-        procs[ev_b_idx].wait(15)
-    except subprocess.TimeoutExpired:
-        procs[ev_b_idx].kill()
-        procs[ev_b_idx].wait(5)
+        wait(f"job 3 advances to fallback evaluator {ev_b}", j3_fallback, 180, 2)
 
-    with contextlib.suppress(Exception):
-        api(f"/workers/{ev_b}", method="DELETE")
+        # Fallback evaluator runs trainer.py --eval, fails to load tokenizer, and posts eval/failed
+        def j3_unavailable() -> dict | None:
+            x = api(f"/jobs/{job_id3}")
+            return x if x.get("eval_unavailable") == "no machine could finish the evaluation" else None
 
-    def j3_unavailable() -> dict | None:
-        x = api(f"/jobs/{job_id3}")
-        return x if x.get("eval_unavailable") == "no machine could finish the evaluation" else None
+        final3 = wait("job 3 marks eval_unavailable", j3_unavailable, 60, 2)
+        print(f"    Case 3 eval_unavailable: {final3.get('eval_unavailable')}")
+        summary["checks"]["Case 3: both evaluators failing sets eval_unavailable"] = (
+            final3.get("eval_unavailable") == "no machine could finish the evaluation"
+        )
+    finally:
+        if orig_models_target is not None and node_b_models_link is not None and (
+            node_b_models_link.is_symlink() or node_b_models_link.exists()
+        ):
+            node_b_models_link.unlink(missing_ok=True)
+            node_b_models_link.symlink_to(orig_models_target)
 
-    final3 = wait("job 3 marks eval_unavailable", j3_unavailable, 60, 2)
-    print(f"    Case 3 eval_unavailable: {final3.get('eval_unavailable')}")
-    summary["checks"]["Case 3: both evaluators failing sets eval_unavailable"] = (
-        final3.get("eval_unavailable") == "no machine could finish the evaluation"
-    )
     summary["jobs"] = [job1, {"job_id": job_id2, "state": "done"}, {"job_id": job_id3, "state": "done"}]
 
 

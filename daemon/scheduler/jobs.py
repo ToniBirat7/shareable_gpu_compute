@@ -60,6 +60,7 @@ from daemon.models.merger import MergeError, merge_to, plan
 from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
 from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
 from daemon.scheduler import peer_sync, rates
+from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.progress import JobProgress
 from daemon.scheduler.topology import (
     TIER_LAB,
@@ -1365,12 +1366,10 @@ class JobQueue:
     @guarded
     def _eval_deadline_seconds(self, job: Job, node_id: str) -> float:
         """Deadline computed from work (items x choices + held-out windows at measured rate with floor)."""
-        try:
-            from daemon.evals.evaluator import load_micro_eval_questions
-            questions = load_micro_eval_questions()
-            benchmark_forwards = sum(len(q.get("choices", ())) for q in questions)
-        except Exception:
-            benchmark_forwards = 400
+        from daemon.evals.evaluator import load_micro_eval_questions
+
+        questions = load_micro_eval_questions()
+        benchmark_forwards = sum(len(q.get("choices", ())) for q in questions)
         work_items = benchmark_forwards + max(1, job.eval_batches)
         sp = job.progress.stages.get(node_id)
         step_s = (sp.ms / 1000.0) if (sp is not None and sp.ms > 0) else 0.1
@@ -1420,6 +1419,9 @@ class JobQueue:
         if rep is None:
             failed = True
             reason = f"{job.evaluator} departed registry"
+        elif self.registry.detector.status(job.evaluator) is NodeHealth.DRAINING:
+            failed = True
+            reason = f"{job.evaluator} heartbeat draining"
         elif job.eval_deadline > 0 and t > job.eval_deadline:
             failed = True
             reason = f"{job.evaluator} exceeded deadline"
