@@ -86,6 +86,7 @@ SECRET = "netns-pair-bench"
 LAN = "10.77.0"
 ORCH = f"http://{LAN}.1:8000"  # rebound when the orchestrator runs on A
 NODES = {"A": ("wire-a", DATA / "o1-a", f"{LAN}.2"), "B": ("wire-b", DATA / "o1-b", f"{LAN}.3")}
+HANDOVER_S = 360  # longer than any evaluation deadline the eval scenario can get
 DATASET = {
     "source": "hf:HuggingFaceFW/fineweb-edu",
     "config": "sample-10BT",
@@ -734,7 +735,11 @@ def eval_scenarios(
         x = api(f"/jobs/{job_id2}")
         return x if x.get("evaluator") == fallback else None
 
-    wait(f"handover to fallback evaluator {fallback}", j2_fallback, 180, 2)
+    # Handover comes from the failure detector reaching DRAINING or, when it is slow to
+    # (a node it saw quiet before has a wider interval history: case 3's first evaluator
+    # was killed in case 2, and was only suspect after 124 s), from the evaluation deadline. That is
+    # about 225 s for this model, so the wait has to outlast it.
+    wait(f"handover to fallback evaluator {fallback}", j2_fallback, HANDOVER_S, 2)
 
     def eval2_done() -> dict | None:
         e = api(f"/jobs/{job_id2}/eval")
@@ -806,7 +811,7 @@ def eval_scenarios(
             x = api(f"/jobs/{job_id3}")
             return x if x.get("evaluator") == ev_b else None
 
-        wait(f"job 3 advances to fallback evaluator {ev_b}", j3_fallback, 180, 2)
+        wait(f"job 3 advances to fallback evaluator {ev_b}", j3_fallback, HANDOVER_S, 2)
 
         # Fallback evaluator runs trainer.py --eval, fails to load tokenizer, and posts eval/failed
         def j3_unavailable() -> dict | None:
