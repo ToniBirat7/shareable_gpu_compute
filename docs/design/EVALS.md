@@ -301,13 +301,13 @@ Every new route is registered in `OWNERS` in `tests/integration/test_route_owner
 
 ## 6. Resolved Decisions
 
-1. **Benchmark Suite Composition**:
+1. **Benchmark Suite Composition**
    Agreed on 100 items: 50 ARC-Easy and 50 HellaSwag.
    Held-out perplexity on a fixed set remains the primary signal.
    Both benchmark datasets carry permissive open-source licences (CC BY-SA 4.0, MIT) quoted in Section 2.4.
-2. **Evaluation Cost Metering (D14)**:
-   Post-training evaluation is unmetered: it is part of the job's agreed cost and earns no credit.
-3. **Architecture Phasing**:
+2. **Evaluation Cost Metering (D14)**
+   Post-training evaluation is unmetered, being part of the job's agreed cost, and earns no credit.
+3. **Architecture Phasing**
    Single-machine evaluation is implemented first.
    All D21 targets up to 8B NF4 evaluate forward-only on one 6 GB card.
    Multi-stage distributed evaluation for > 8B is deferred.
