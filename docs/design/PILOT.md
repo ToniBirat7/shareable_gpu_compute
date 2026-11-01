@@ -92,8 +92,8 @@ Each command runs on the machine named, as its user; `op` is `python3 ~/.dscp-of
    If it is still running when the rate is read, `op DELETE "/api/v1/jobs/<id>?reason=rehearsal"`.
 5. **Set the length and submit the week's job.** `steps` = 2 x (steps per hour) x the hours from now to 16:00 on the fifth day, written into `pilot-job.json`; then `op POST /api/v1/jobs "$(cat ~/.dscp-office-pool/pilot-job.json)"`, and its id into the intervention log as its first line.
 6. **Every night, an empty pool, by hand** (the owner's word 2026-11-01; it replaces 2026-10-31's one night).
-   Each evening at about 22:00 NPT `scripts/ops/pilot_night.sh evening` on node-a: node-a's pilot worker stops (its group is excused), then node-c's, so the pool empties and the job hibernates.
-   Each morning at about 07:00 `scripts/ops/pilot_night.sh morning`: node-c's worker starts and the job is planned on it, and node-a's starts 30 minutes later and is admitted at an outer sync, which is the *arrivals and departures* row.
+   Each evening at about 22:00 NPT `bash scripts/ops/pilot_night.sh evening` on node-a: node-a's pilot worker stops (its group is excused), then node-c's, so the pool empties and the job hibernates.
+   Each morning at about 07:00 `bash scripts/ops/pilot_night.sh morning`: node-c's worker starts and the job is planned on it, and node-a's starts 30 minutes later and is admitted at an outer sync, which is the *arrivals and departures* row.
    Only the workers go; the coordinator stays up on node-c, since it is what records the job hibernating and planned again. The script writes each act into the intervention log, and the verdict runs with `--nights 4`.
    Nothing schedules it: node-a runs nothing of the project on a timer, so whoever is at node-a runs it, and a missed evening is a night fewer, written in the log, not made up later.
    Load shedding is not an intervention: a machine that loses power has left, as a closed lid would. Starting its pilot worker again when the power is back is its owner's act; it is a line in the log all the same.

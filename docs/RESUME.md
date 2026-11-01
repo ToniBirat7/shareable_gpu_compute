@@ -56,9 +56,12 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Held-out perplexity only when the job's dataset has a holdout, from the same windows training scores (`select_held_out`).
   `netns_pair.py --scenario eval` 5/5 on the GPU (case 1: loss 2.57, perplexity 13.07, 47/100); `netns_pilot.py` 11/11 on the branch; cargo 189, pytest 2193, torch 2585.
   `48ec9f6`: `netns_switch.py` and `netns_pilot.py` read `DSCP_DATA`, so they run from a worktree.
-  The owner's word the same day: the week starts now on 0.12.7, any day counts, both machines stay on, and every night both pilot workers are stopped by hand (`scripts/ops/pilot_night.sh`). The owner's balance left node-a's root 6 GiB unallocated.
+  The owner's word the same day: the week starts now on 0.12.7, any day counts, both machines stay on, and every night both pilot workers are stopped by hand (`bash scripts/ops/pilot_night.sh`). The owner's balance left node-a's root 6 GiB unallocated.
   0.12.7 published (tag at `33bb0a5`, desktop 0.4.7); verify found `coordinator upgrade` failing with no user bus (C3, `6299caa`, merged without `test_align.sh`), fixed in `33bb0a5`. `wiped` and `image` were not run: they need about 12 GB on node-a's root.
   The pilot week started at 18:16 NPT: pool upgraded and switched (count 2, dispatchable 2, unmeasured 0, all 0.12.7); the rate job `5e645ec17161` gave 530 steps an hour per group and the first evaluation on real machines with no hand step (perplexity 4.15, micro-benchmark 61/100); the week's job is `15955223842d`, 99,300 steps, ending Thursday 2026-11-05 16:00.
+  First night from 21:07 NPT (`pilot_night.sh evening`, both lines in the log); the job hibernated at step 1420. Next morning: `bash scripts/ops/pilot_night.sh morning` from node-a.
+  Found the same evening (lane A8, branch `claude/sync-uplink`, not merged until measured under a rate limit): node-a trains 30 s an interval and waits 80 to 136, because it reaches node-c through Tailscale's relay (`blr`, a hard NAT on node-a, about 5 Mbit/s) and a checkpoint with its moments, 54 MB every 20 steps, shares that link with the sync. `barrier_idle`: floor 37%, node-a 36 points beyond (D35's criterion is 10). A direct Tailscale path is the owner's call, after the week.
+  `91746bf` (Codex C6): a group admitted at a boundary clears the one-group limit warning.
 
 ### Phase 2: after the verdict
 
