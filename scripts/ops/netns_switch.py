@@ -350,7 +350,10 @@ def inside(args: argparse.Namespace) -> int:
 
 # -- real workers: the peer sync against the hub ---------------------------------
 
-DATA = REPO.parent
+# Where the models, corpora and run directories live: beside the checkout, unless
+# DSCP_DATA says otherwise. A worktree sits one level further down
+# (`New Volume/dscp-wt/<name>`), where `REPO.parent` holds none of them.
+DATA = Path(os.environ.get("DSCP_DATA") or REPO.parent)
 
 
 def call(path: str, body: dict | None = None, timeout: float = 30.0) -> dict:
@@ -535,7 +538,7 @@ def main() -> int:
     ap.add_argument("--rate", default="1gbit")
     ap.add_argument("--codec", choices=("none", "int8"), default="none")
     ap.add_argument("--out", help="write the rows here as JSON")
-    ap.add_argument("--scratch", default=str(REPO.parent / "dscp" / "bench"),
+    ap.add_argument("--scratch", default=str(DATA / "dscp" / "bench"),
                     help="shards and the database; real storage, not a tmpfs")
     # Real workers and trainers on the switch: the same job through the hub and
     # among peers (`docs/design/PEER_SYNC.md`, build step 4).
@@ -551,7 +554,7 @@ def main() -> int:
     # Release, not debug: a debug build hashes a part at a fraction of a port's
     # speed, which is the number this scenario is for.
     ap.add_argument("--worker", default=str(
-        REPO.parent / "dscp/target/x86_64-unknown-linux-gnu/release/dscp-worker"))
+        DATA / "dscp/target/x86_64-unknown-linux-gnu/release/dscp-worker"))
     # One machine's side, started by the switch inside that machine's namespace.
     ap.add_argument("--client-hub", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--client-peer", action="store_true", help=argparse.SUPPRESS)
