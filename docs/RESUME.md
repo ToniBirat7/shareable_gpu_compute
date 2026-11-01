@@ -55,9 +55,10 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   A finished LoRA job gets an evaluator with no hand step: the assignment poll answers `kind: "eval"`, the worker runs `trainer.py --eval` and posts the result, and a machine that dies, stops heartbeating (`DRAINING`) or overruns its deadline hands over to the next candidate; `eval_unavailable` says why when none can.
   Held-out perplexity only when the job's dataset has a holdout, from the same windows training scores (`select_held_out`).
   `netns_pair.py --scenario eval` 5/5 on the GPU (case 1: loss 2.57, perplexity 13.07, 47/100); `netns_pilot.py` 11/11 on the branch; cargo 189, pytest 2193, torch 2585.
-  The pilot week runs 0.12.6, without the runner; it reaches users in the next release.
   `48ec9f6`: `netns_switch.py` and `netns_pilot.py` read `DSCP_DATA`, so they run from a worktree.
-  Owner, before Monday: node-a's root btrfs is fully allocated again (the 2026-10-30 condition); `sudo btrfs balance start -dusage=50 /`.
+  The owner's word the same day: the week starts now on 0.12.7, any day counts, both machines stay on, and every night both pilot workers are stopped by hand (`scripts/ops/pilot_night.sh`). The owner's balance left node-a's root 6 GiB unallocated.
+  0.12.7 published (tag at `33bb0a5`, desktop 0.4.7); verify found `coordinator upgrade` failing with no user bus (C3, `6299caa`, merged without `test_align.sh`), fixed in `33bb0a5`. `wiped` and `image` were not run: they need about 12 GB on node-a's root.
+  The pilot week started at 18:16 NPT: pool upgraded and switched (count 2, dispatchable 2, unmeasured 0, all 0.12.7); the rate job `5e645ec17161` gave 530 steps an hour per group and the first evaluation on real machines with no hand step (perplexity 4.15, micro-benchmark 61/100); the week's job is `15955223842d`, 99,300 steps, ending Thursday 2026-11-05 16:00.
 
 ### Phase 2: after the verdict
 
@@ -65,7 +66,7 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
    `a6f0ab4` came after it: a cancelled job's checkpoint uploads held node-a's agent past systemd's 90 s stop on 2026-10-30 (`reference/INCIDENTS.md`).
    ~~0.12.6~~ published 2026-10-31 on the owner's word (tag at `8f7e967`, desktop 0.4.6): `a6f0ab4` and `baa7ff5`; `test_install` 17, `test_upgrade` 5, `test_align` 14, a namespace sync job done on the release binary; downloaded, sha256 and signature checked, latest.
    The pilot pool runs it, upgraded together the same day on the owner's word: the coordinator's binary by plain `upgrade` (not `coordinator upgrade`, which restarts `dscp-coordinator.service`, node-c's other pool), then `dscp-pilot-coordinator` restarted; node-c's agent restarted and aligned; node-a's binary upgraded in place. Read after, node-a's agent started by hand and stopped again: `count` 2, `dispatchable` 2, both 0.12.6.
-2. The full dry run, Monday 2026-11-02 to Friday 2026-11-06, the owner's word 2026-10-31, by `design/PILOT.md`; one night node-c's worker leaves (the coordinator stays up) so the *nights* row is exercised, judged with `--nights 1`.
+2. The full dry run, running on 0.12.7 from 2026-11-01 18:16 to Thursday 2026-11-05 16:00 (job `15955223842d`), by `design/PILOT.md`; every night both pilot workers stop by hand (`pilot_night.sh`, about 22:00 and 07:00), judged with `--nights 4`.
    node-c's crontab, read 2026-10-31: no nepali watchdog line at all, so nothing brings nepali back; it is its owner's to restore after Friday.
 3. T's capture between two real machines during a job (`tcpdump` on node-a needs root: the owner's).
 
