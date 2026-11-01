@@ -94,6 +94,7 @@ Each command runs on the machine named, as its user; `op` is `python3 ~/.dscp-of
 Planned offline that day with both machines' free memory, the job starts on node-c alone and node-a joins at an outer sync, which is the path the *arrivals and departures* row is about; at Tier 1 it would have started as two groups.
 
 7. **The intervention log** is `~/.dscp-office-pool/interventions.log` on node-c, one line per act: when, who, what, why. Everything before the week's job is submitted is not an intervention.
+   It starts empty for the week: before step 5, `mv interventions.log interventions-2026-10-30.log` (the short run's, whose verdict is already in `research/`), so the week's job id is really its first line.
 
 On Friday: cancel the job, the one planned intervention, and then read the table from the record: `python3 scripts/ops/pilot_verdict.py <job> --snapshots ~/.dscp-office-pool/snapshots --audit ~/.dscp-office-pool/logs/audit.jsonl --nights 1 --json verdict.json` on node-c, from a checkout or a copy (it is standard library only).
 It is after the cancel because the cancel settles the credit; the state, the curve, the shards and the memory are read from the last snapshots with the job live.
