@@ -3214,7 +3214,9 @@ fn launch_trainer(
                     }
                     saved = Some(v.clone());
                 }
-                if releases_checkpoints(v["event"].as_str().unwrap_or_default()) {
+                if v["event"] == "synced" {
+                    checkpoints.release_synced();
+                } else if releases_checkpoints(v["event"].as_str().unwrap_or_default()) {
                     checkpoints.release();
                 }
                 if v["event"] == "sync" {
@@ -3832,6 +3834,7 @@ struct Checkpoints {
     held: Vec<serde_json::Value>,
     queue: Option<(Arc<Pending>, thread::JoinHandle<()>)>,
     ended: Arc<AtomicBool>,
+    sent_at: Option<Instant>,
 }
 
 /// The one checkpoint waiting for the uploader, if any, and whether more may come.
@@ -3887,6 +3890,7 @@ impl Checkpoints {
             held: Vec::new(),
             queue: None,
             ended,
+            sent_at: None,
         }
     }
 
@@ -3894,10 +3898,35 @@ impl Checkpoints {
         self.held.push(snapshot_checkpoint(v));
     }
 
+    /// Release what its outer sync has just closed over: sent only if none went
+    /// in the last `SYNCED_CHECKPOINT_GAP`, and otherwise deleted here.
+    ///
+    /// A checkpoint is written at the step its sync closes, and a recovery
+    /// resumes from that sync's global weights, which every group agreed on, not
+    /// from one group's own (`checkpoint_step`). All it adds is Adam's moments.
+    /// On node-a's relayed link to node-c (2026-11-01, about 5 Mbit/s) the
+    /// adapter and its moments were 54 MB every 20 steps, still going when the
+    /// next sync wanted the link, so node-a trained 30 s an interval and waited
+    /// 80 to 136.
+    fn release_synced(&mut self) {
+        if self.sent_at.is_some_and(|t| t.elapsed() < SYNCED_CHECKPOINT_GAP) {
+            for v in self.held.drain(..) {
+                println!(
+                    "  checkpoint at step {} not sent: its outer sync holds the weights",
+                    v["step"].as_i64().unwrap_or(-1)
+                );
+                remove_checkpoint(&v);
+            }
+            return;
+        }
+        self.release();
+    }
+
     fn release(&mut self) {
         if self.held.is_empty() {
             return;
         }
+        self.sent_at = Some(Instant::now());
         let (pending, _) = self.queue.get_or_insert_with(|| {
             let pending = Arc::new(Pending::default());
             let p = Arc::clone(&pending);
@@ -3946,6 +3975,11 @@ impl Checkpoints {
         let _ = handle.join();
     }
 }
+
+/// The least time between two checkpoints sent of a job whose outer syncs
+/// close over them (`release_synced`). A recovery after a skipped one resumes
+/// from the sync's weights with Adam restarted, as one without moments always did.
+const SYNCED_CHECKPOINT_GAP: Duration = Duration::from_secs(600);
 
 /// How long a machine that is going waits for a checkpoint already being sent.
 /// systemd's stop allows 90 s, and the trainer's own stop may take 30 of them.
@@ -4563,6 +4597,45 @@ mod tests {
         checkpoints.finish();
         assert!(started.elapsed() < Duration::from_secs(2), "waited {:?}", started.elapsed());
         assert!(!waiting.exists(), "a checkpoint of a job that is over is not kept");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_synced_checkpoint_is_sent_once_in_the_gap() {
+        // Nothing listens: a checkpoint offered to the uploader is not sent,
+        // and one dropped is deleted before any upload could start.
+        let root = std::env::temp_dir().join(format!("dscp-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let checkpoint = |step: i64| {
+            let path = root.join(format!("j-stage0.ckpt-{step}.safetensors"));
+            std::fs::write(&path, b"weights").unwrap();
+            std::fs::write(root.join(format!("j-stage0.ckpt-{step}.optim.safetensors")), b"moments").unwrap();
+            (path.clone(), serde_json::json!({"path": path, "step": step, "checkpoint": true}))
+        };
+        let ended = Arc::new(AtomicBool::new(false));
+        let mut checkpoints = Checkpoints::new("http://127.0.0.1:9", "n", 2, "j", Arc::clone(&ended));
+
+        let (_, first) = checkpoint(19);
+        checkpoints.held.push(first);
+        checkpoints.release_synced();
+        assert!(checkpoints.queue.is_some(), "the first is sent");
+
+        let (second, held) = checkpoint(39);
+        checkpoints.held.push(held);
+        checkpoints.release_synced();
+        assert!(!second.exists(), "one inside the gap is not kept");
+        assert!(!root.join("j-stage0.ckpt-39.optim.safetensors").exists(), "nor its moments");
+
+        // Without a sync (a failed one, or a job that does not sync) it goes.
+        let (third, held) = checkpoint(59);
+        checkpoints.held.push(held);
+        checkpoints.release();
+        assert!(checkpoints.held.is_empty());
+        let _ = third;
+
+        ended.store(true, Ordering::Relaxed);
+        checkpoints.finish();
         let _ = std::fs::remove_dir_all(&root);
     }
 

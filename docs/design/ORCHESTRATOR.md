@@ -625,6 +625,16 @@ trade rather than a measurement: longer and a lost machine costs more, shorter
 and every stage stops to write a file. Twenty steps is seconds of work on any
 model this pool can hold.
 
+**Sending it is another matter when the job syncs.** A checkpoint is written at
+the step its outer sync closes, and a recovery resumes from that sync's global
+weights, so all a sent checkpoint adds is Adam's moments. On the pilot pool
+(2026-11-01, node-a to node-c through a Tailscale relay at about 5 Mbit/s) the
+adapter and its moments were 54 MB every 20 steps, still going when the next sync
+needed the link: node-a trained 30 s an interval and waited 80 to 136. So after
+a successful sync the agent sends a checkpoint only if none went in the last ten
+minutes, and deletes the others; a job that does not sync, or a sync that failed,
+sends every one as before.
+
 ## Loading the artefact
 
 Adapters are written and read in PEFT's key convention, so the pair a job
