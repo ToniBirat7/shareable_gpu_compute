@@ -9,6 +9,10 @@ The sentence in [`../ROADMAP.md`](../ROADMAP.md) is the test:
 
 > **A job submitted on Monday morning is still training on Friday afternoon**, having been through four nights of an empty pool and an arbitrary number of arrivals and departures, with no human intervention and no restart of the run.
 
+**The days are any five, not Monday to Friday** (the owner's word 2026-11-01): the week starts when the job is submitted and ends at 16:00 on the fifth day, after four nights.
+Both machines stay on day and night, and only load shedding turns one off, so a night is made rather than waited for: each evening both pilot workers stop, and each morning they start again (step 6).
+Below, *Monday* is the first day and *Friday* the fifth.
+
 Each clause becomes something checked from the orchestrator's own record, not from anyone's memory of the week:
 
 | clause | passes when | read from |
@@ -37,8 +41,8 @@ Those held, and the run found two more defects: a room that said goodbye one gro
 Both are fixed and all eleven checks pass (`../research/pilot-rehearsal-2026-10-01.json`); memory now stays between 74 and 89 MB across both days, and it is still the number to read from the hourly snapshots in the real week.
 **Run again on 2026-10-14 at 0.12.3**, eleven releases later and the week before the dry run: all eleven checks pass (`../research/pilot-rehearsal-2026-10-14.json`), 48 outer steps, no restart, memory between 73 and 97 MB, the shard directory never above 137 MB.
 
-**Stage 0, dry run.** node-c as the orchestrator and the Tier 1 anchor (D16), node-a as a Tier 2 laptop used normally by its owner: taken home, closed, on battery, gaming.
-Monday to Friday, same job and same checks as the real thing.
+**Stage 0, dry run.** node-c as the orchestrator and the Tier 1 anchor (D16), node-a as a Tier 2 laptop used normally by its owner, who games and works on it; it stays on, so it leaves only each evening, when its pilot worker is stopped (step 6), or when load shedding cuts its power.
+Five days, same job and same checks as the real thing.
 Passes when the table above passes; the pilot does not start until it has.
 
 **Stage 1, the pilot.** Five to ten devices, of which at least one Tier 1 machine is up every working day, since without an anchor nothing is admitted (D16).
@@ -50,16 +54,16 @@ Same job shape, a fresh job, the same checks.
 **Submit it with `recompute: block` and `loss_chunk: 128`**, at `seq_len` 1024 and `batch` 2.
 With those the planner puts it on a 6 GB laptop as a group of its own: 1.83 GB at seq 1024 and 1.45 GB at 512, asked on 2026-09-30 with node-a's free memory (its LoRA estimates have run within 3-5% of measured, 3.92 against 4.04 GB at 7B).
 Without them a group needs 7.85 GB, no 6 GB laptop can hold one, and the job runs on the anchor alone: the dry run's first job did exactly that on 2026-10-02 (`reference/INCIDENTS.md`), and measured 7.63 GB against the 7.85 planned.
-Neither machine holds the weights now (3.4 GB); both need them fetched before Monday.
+node-c holds the weights (`~/.dscp/models/SmolLM2-1.7B`, read 2026-11-01); a machine without them fetches them before it can take a stage.
 Defaults for everything the defaults now get right: int8 boundaries (D32), int8 syncs (D34), rates on (D35), and an outer sync even while node-c's is the only group, since a laptop can only join at one (fixed 2026-09-30: before, a job on one Tier 1 anchor never took on a laptop at all).
 `eval_every` a few times an interval, so the held-out curve has hundreds of points by Friday.
 
 **Its length is set from the dry run's first day, not guessed.** A job that finishes on Wednesday proves nothing about Friday.
-Measure steps per hour of participation on Monday, and set `steps` to about twice what five days at that rate would reach; cancel it on Friday after the checks, which is the one planned intervention.
+Measure steps per hour of participation on the first day, and set `steps` to about twice what the week at that rate would reach; cancel it on the fifth day after the checks, which is the one planned intervention.
 
 **Not a pre-train, the first time.** A two-group 135M pre-train moves about 1.1 GB per machine per outer step over Wi-Fi (the int8 sync both ways and a checkpoint of weights and moments), and its steady state on the orchestrator has not been measured since 918217b; it is the stress variant once the fine-tune has passed, not the first attempt.
 
-## Before Monday
+## Before the first day
 
 Each of these is something the dry run would otherwise spend its first day discovering:
 
@@ -70,7 +74,7 @@ Each of these is something the dry run would otherwise spend its first day disco
 5. **Disk on the orchestrator host**: at least three times the steady state the 1,000-step run measured, free. The admission check refuses a job past 80% of free space and is right to; it does not watch a running job.
 6. **Linux only.** There is no Windows or macOS worker (O13), so every participant needs a Linux laptop or a lab machine. That decides who can be asked.
 
-## Monday morning, on the pilot pool
+## The first day, on the pilot pool
 
 Written 2026-10-14 for the pool the owner chose that day: the 0.12.3 binary over Tailscale, with its own units, beside the standing pool and not replacing it (`../RESUME.md`, step 0.3).
 Read once that day: every unit active with no restart, authentication enforced, an hourly snapshot and a 03:30 backup already written, 25 GB free on node-c.
@@ -80,23 +84,26 @@ Each command runs on the machine named, as its user; `op` is `python3 ~/.dscp-of
    Nothing brings it back: `crontab -l` and `systemctl --user list-timers` on node-c show no watchdog for it (its `run_server.sh --watch` restarted it within 5 minutes on 2026-10-30, until its owner commented the line out).
    Each machine's `DSCP_HOME` can be written: on a btrfs root, `btrfs filesystem usage /` shows at least a few GiB *Device unallocated* (node-a's showed 1 MiB on 2026-10-30, and its trainer died on metadata with 17 GB shown free).
 2. **The pilot workers take the port.** Two workers on one machine share one block of ports, and only the first to start listens on 47599. On both machines: `systemctl --user stop dscp-worker.service`, then `systemctl --user restart dscp-pilot-worker.service`.
-3. **Both are in the pool.** `op GET /api/v1/workers` answers `"count":2`, `"dispatchable":2` and `"unmeasured_links":0` within a minute or two. Every machine runs 0.12.6, the release that carries `a6f0ab4` (a cancelled job's checkpoints no longer hold an agent past its stop): `~/dscp-office-bin/coord/dscp-worker version` on node-c and `~/dscp-office-bin/dscp-worker version` on both (an agent aligns to its coordinator's version when it starts).
+3. **Both are in the pool.** `op GET /api/v1/workers` answers `"count":2`, `"dispatchable":2` and `"unmeasured_links":0` within a minute or two. Every machine runs 0.12.7 (the owner's word 2026-11-01: the week proves the version that ships, with a sync upload sent again when the coordinator missed it, `disk-low` when the trainer runs out of disk, a damaged dataset fetched again, and the finished-job evaluation): `~/dscp-office-bin/coord/dscp-worker version` on node-c and `~/dscp-office-bin/dscp-worker version` on both (an agent aligns to its coordinator's version when it starts).
 4. **Measure the rate, which also rehearses.** No route changes a running job's `steps`, so the week's length is measured by a job of its own before the week's job exists. Submit `~/.dscp-office-pool/pilot-job.json` with `steps` 200: `op POST /api/v1/jobs "$(python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); j["steps"]=200; print(json.dumps(j))' ~/.dscp-office-pool/pilot-job.json)"`.
    It may well finish within the hour (2026-10-30: two groups, 200 steps in under 30 minutes), so the rate is read from its record, not from two readings an hour apart.
    Per machine: its group's last `step` in `progress.stages` of `op GET /api/v1/jobs/<id>`, over its seconds in the job, `left_at - joined_at` from `op GET /api/v1/jobs/<id>/participants` (node-a 2026-10-30: 180 steps in 1741 s, 372 an hour).
    The first held-out value, the hourly snapshot with the job in it and a sync are the rehearsal's checks.
    If it is still running when the rate is read, `op DELETE "/api/v1/jobs/<id>?reason=rehearsal"`.
-5. **Set the length and submit the week's job.** `steps` = 2 x (steps per hour) x 103, the hours from Monday 09:00 to Friday 16:00, written into `pilot-job.json`; then `op POST /api/v1/jobs "$(cat ~/.dscp-office-pool/pilot-job.json)"`, and its id into the intervention log as its first line.
-6. **One night without node-c's worker.** On one night of the week node-c's agent leaves, the owner's word 2026-10-31, so the pool empties and the *nights* row is exercised.
-   Only the worker goes: `systemctl --user stop dscp-pilot-worker.service` on node-c after node-a has left for the evening, `start` before node-a returns. The coordinator runs on node-c too and stays up, since it is what records the job hibernating and planned again.
-   Both acts are lines in the intervention log, and Friday's verdict runs with `--nights 1`.
+5. **Set the length and submit the week's job.** `steps` = 2 x (steps per hour) x the hours from now to 16:00 on the fifth day, written into `pilot-job.json`; then `op POST /api/v1/jobs "$(cat ~/.dscp-office-pool/pilot-job.json)"`, and its id into the intervention log as its first line.
+6. **Every night, an empty pool, by hand** (the owner's word 2026-11-01; it replaces 2026-10-31's one night).
+   Each evening at about 22:00 NPT `scripts/ops/pilot_night.sh evening` on node-a: node-a's pilot worker stops (its group is excused), then node-c's, so the pool empties and the job hibernates.
+   Each morning at about 07:00 `scripts/ops/pilot_night.sh morning`: node-c's worker starts and the job is planned on it, and node-a's starts 30 minutes later and is admitted at an outer sync, which is the *arrivals and departures* row.
+   Only the workers go; the coordinator stays up on node-c, since it is what records the job hibernating and planned again. The script writes each act into the intervention log, and the verdict runs with `--nights 4`.
+   Nothing schedules it: node-a runs nothing of the project on a timer, so whoever is at node-a runs it, and a missed evening is a night fewer, written in the log, not made up later.
+   Load shedding is not an intervention: a machine that loses power has left, as a closed lid would. Starting its pilot worker again when the power is back is its owner's act; it is a line in the log all the same.
 **node-a is Tier 2 in the pilot pool**, the owner's word 2026-10-14, as Stage 0 has it: rejoined with a contributor invitation (`coordinator invite` without `--anchor`, then `join <code> --at 100.110.244.74`), keeping its key, its name and the pool's term.
 Planned offline that day with both machines' free memory, the job starts on node-c alone and node-a joins at an outer sync, which is the path the *arrivals and departures* row is about; at Tier 1 it would have started as two groups.
 
 7. **The intervention log** is `~/.dscp-office-pool/interventions.log` on node-c, one line per act: when, who, what, why. Everything before the week's job is submitted is not an intervention.
    It starts empty for the week: before step 5, `mv interventions.log interventions-2026-10-30.log` (the short run's, whose verdict is already in `research/`), so the week's job id is really its first line.
 
-On Friday: cancel the job, the one planned intervention, and then read the table from the record: `python3 scripts/ops/pilot_verdict.py <job> --snapshots ~/.dscp-office-pool/snapshots --audit ~/.dscp-office-pool/logs/audit.jsonl --nights 1 --json verdict.json` on node-c, from a checkout or a copy (it is standard library only).
+On Friday: cancel the job, the one planned intervention, and then read the table from the record: `python3 scripts/ops/pilot_verdict.py <job> --snapshots ~/.dscp-office-pool/snapshots --audit ~/.dscp-office-pool/logs/audit.jsonl --nights 4 --json verdict.json` on node-c, from a checkout or a copy (it is standard library only).
 It is after the cancel because the cancel settles the credit; the state, the curve, the shards and the memory are read from the last snapshots with the job live.
 Every row but the intervention log is decided there, with its numbers.
 Then, on both machines `systemctl --user stop dscp-pilot-worker.service` and `systemctl --user start dscp-worker.service`, which gives the standing pool its port back.

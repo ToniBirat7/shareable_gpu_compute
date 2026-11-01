@@ -26,6 +26,7 @@ Every command for building, testing and running DSCP, moved out of `CLAUDE.md` o
   The Rust ones (nightly and cargo-fuzz, so not in `verify.sh`): `./scripts/ops/fuzz_rust.sh [seconds] [target]`; `worker/fuzz` repeats the worker's dependencies, so add a new one there too; a new `cfg` in `worker/src` needs declaring in `desktop/src-tauri/Cargo.toml` too (it includes `pin.rs`, `hashid.rs`), which only the full `verify.sh` checks
 - Two-laptop cable test: `docs/reference/CABLE_TEST.md`; `scripts/ops/link_check.py` (stdlib, any OS, Python 3.8+:
   keep it that way), `cable_compare.py`, and `cable_kit.sh` for the second laptop
+- The pilot (`docs/design/PILOT.md`): each night `scripts/ops/pilot_night.sh evening`, each morning `... morning`, from node-a by hand (both pilot workers stop and start, a line each in node-c's intervention log); the verdict `scripts/ops/pilot_verdict.py`, the snapshots `pilot_snapshot.py`.
 
 ## Testing without a second machine
 
