@@ -3364,6 +3364,14 @@ class JobQueue:
             job.plan,
             groups=tuple(list(job.plan.groups) + [new_group]),
         )
+        obsolete_warning = job.plan.tier1_group_limit_warning
+        if obsolete_warning is not None:
+            job.plan = dataclasses.replace(
+                job.plan,
+                warnings=tuple(w for w in job.plan.warnings if w != obsolete_warning),
+                tier1_group_limit_warning=None,
+            )
+            job.warnings = tuple(w for w in job.warnings if w != obsolete_warning)
 
         for i, stage in enumerate(new_group.stages):
             job.progress.track(stage.node_id, new_gid, i)

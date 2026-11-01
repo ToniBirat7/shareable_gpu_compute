@@ -486,3 +486,35 @@ def test_a_lora_on_one_anchor_syncs_alone_and_takes_on_a_laptop(tmp_path):
     assert answer["admitted_groups"], "the first close should take on a laptop"
     new = {s.node_id for s in job.plan.groups[-1].stages}
     assert new <= {"lap0", "lap1"}
+
+
+def test_admission_clears_obsolete_tier1_group_limit_warning(tmp_path):
+    reg = WorkerRegistry()
+    nodes = {"lab0": 1, "lap0": 2}
+    for i, (node, tier) in enumerate(nodes.items()):
+        reg.register(WorkerReport(node_id=node, tier=tier, vram_free_gb=8.0, tflops=12.7,
+                                  host=f"192.168.10.{10 + i}"), at=0.0)
+    beat(reg, list(nodes), CLOCK)
+    reg.record_link("lab0", "lap0", 25.0)
+    reg.record_link("lap0", "lab0", 25.0)
+
+    store = Store(tmp_path / "admission-warning.db")
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("lora-job", model(layers=4, layer_gb=1.0)), now=CLOCK)
+    assert job.plan.num_groups == 1
+    assert any("limited to 1 group(s)" in warning for warning in job.warnings)
+    assert job.sync_every == DEFAULT_SYNC_EVERY
+
+    job.state = JobState.RUNNING
+    job.corpus_windows = 10000
+    q._save_ledger(job, Ledger(total=10000))
+    q._persist(job)
+
+    ok, why = q.try_admit_group(job, now=CLOCK + 120.0)
+    assert ok, f"admission failed: {why}"
+    assert len(job.plan.groups) == 2
+    assert not any("limited to 1 group(s)" in warning for warning in job.warnings)
+
+    restored = JobQueue(reg, store).get(job.job_id)
+    assert restored is not None
+    assert not any("limited to 1 group(s)" in warning for warning in restored.warnings)

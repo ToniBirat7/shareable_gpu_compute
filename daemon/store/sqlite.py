@@ -533,6 +533,7 @@ def plan_to_json(p: Plan | None) -> str | None:
         "unassigned": list(p.unassigned),
         "activation_bytes": p.activation_bytes,
         "warnings": list(p.warnings),
+        "tier1_group_limit_warning": p.tier1_group_limit_warning,
         "groups": [
             {
                 "group_id": g.group_id,
@@ -571,6 +572,7 @@ def plan_from_json(s: str | None) -> Plan | None:
         unassigned=tuple(d["unassigned"]),
         activation_bytes=d["activation_bytes"],
         warnings=tuple(d["warnings"]),
+        tier1_group_limit_warning=d.get("tier1_group_limit_warning"),
     )
 
 

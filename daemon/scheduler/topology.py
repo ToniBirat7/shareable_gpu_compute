@@ -207,6 +207,7 @@ class Plan:
     unassigned: tuple[str, ...]
     activation_bytes: int
     warnings: tuple[str, ...] = ()
+    tier1_group_limit_warning: str | None = None
 
     @property
     def num_groups(self) -> int:
@@ -734,13 +735,14 @@ def _build_groups(
     loss_chunk: int = 0,
     train_per_param: float = 0.0,
     generate: bool = False,
-) -> tuple[list[Group], int, list[str]]:
+) -> tuple[list[Group], int, list[str], str | None]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
     Split out of `solve` so a depth that does not work can be discarded and the
     next one tried, rather than ending the whole attempt.
     """
     notes: list[str] = []
+    tier1_group_limit_warning = None
     n_groups = len(peers) // stages_per_group
     if max_groups is not None:
         n_groups = min(n_groups, max_groups)
@@ -748,10 +750,11 @@ def _build_groups(
         raise TopologyError("not enough peers to form even one group", "job-no-machines")
     if lab and n_groups > len(lab):
         n_groups = len(lab)
-        notes.append(
+        tier1_group_limit_warning = (
             f"limited to {n_groups} group(s) so each is anchored by a Tier 1 "
             f"machine (D16); more groups would depend on volunteers alone"
         )
+        notes.append(tier1_group_limit_warning)
 
     # Anchor each group with a lab machine, then fill by capability so no group
     # is systematically starved.
@@ -798,10 +801,10 @@ def _build_groups(
     if islands != plain:
         try:
             groups = arrange(islands)
-            return groups, n_groups, notes
+            return groups, n_groups, notes, tier1_group_limit_warning
         except TopologyError as exc:
             notes.append(f"wired islands could not hold the model ({exc}); mixed instead")
-    return arrange(plain), n_groups, notes
+    return arrange(plain), n_groups, notes, tier1_group_limit_warning
 
 
 # A link at least this fast is a cable, not the air. Spike 1's best Wi-Fi was
@@ -965,7 +968,7 @@ def solve(
     last_error: TopologyError | None = None
     for stages_per_group in range(p_min, len(peers) + 1):
         try:
-            groups, n_groups, group_notes = _build_groups(
+            groups, n_groups, group_notes, tier1_group_limit_warning = _build_groups(
                 peers, links, model, lab,
                 ports=ports,
                 stages_per_group=stages_per_group,
@@ -1055,4 +1058,5 @@ def solve(
         unassigned=unassigned,
         activation_bytes=model.activation_bytes(seq_len),
         warnings=tuple(warnings),
+        tier1_group_limit_warning=tier1_group_limit_warning,
     )
