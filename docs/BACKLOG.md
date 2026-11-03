@@ -137,7 +137,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | W22 | `worker/src/identity.rs:128` | The device key is written in place; a crash leaves a short key and the identity is lost | Open, traced |
 | W23 | `worker/src/peer.rs:538` | The peer-sync listener spawns a thread per connection before any check | Open, traced |
 | W24 | `worker/src/client.rs:2521` | Re-registers when a Wi-Fi link rate changes (macOS, Windows) | Open, suspected |
-| D10 | `daemon/api/auth.py:200` | A non-ASCII bearer raises in `compare_digest`: a 500 on open routes | Open, traced |
+| D10 | `daemon/api/auth.py:200` | A non-ASCII bearer raises in `compare_digest`: a 500 on open routes | Fixed `39eab41`, red through the routes, the invitation and the stage proof |
 | D12, U14 | `daemon/api/orchestrator.py:1676` | `GET /jobs` is unbounded, carries full curves and outputs, and is refetched about once a second per viewer | Open, traced |
 | D13 | `daemon/scheduler/jobs.py:1184` | Every progress POST, keepalives included, rewrites all of the job's progress rows | Open, traced |
 | D14 | `daemon/api/orchestrator.py:2014,2330` | Cut uploads leave `.part` files; a refused sync upload leaves its file (the sibling of `464e9ad`) | Open, traced |
