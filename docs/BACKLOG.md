@@ -70,7 +70,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | W7 | `worker/src/main.rs:2988` | `DSCP_MODEL_DIR` is one model's folder in two places and the cache root in three | Fixed 25169d9 |
 | W8 | `worker/src/main.rs:984` | The dial-back check holds the data port every 10 minutes; a stage starting then fails to bind | Fixed 62fc089 |
 | W9 | `worker/src/main.rs:4256` | The trainer's last batch, which holds `done` or `error`, gets one or two POSTs; a blip loses it | Fixed 7b66165 (reproduced in A8 master#2) |
-| W10 | `worker/src/main.rs:3214` | Trainer, eval, verifier and fetcher are not tied to the supervisor's life; a killed agent leaves a trainer holding the card | Open, traced |
+| W10 | `worker/src/main.rs:3214` | Trainer, eval, verifier and fetcher are not tied to the supervisor's life; a killed agent leaves a trainer holding the card | Fixed f5908e0 on Linux (E2E in a namespace); a Windows job object is S7's |
 
 ### Coordinator
 
