@@ -725,11 +725,8 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
     # With the stream open a page asks only every 30 s (U4).
     if _face(body.node_id) != before:
         _publish_cluster(f"{body.node_id} changed")
-    return {
-        "node_id": body.node_id,
-        "health": _registry.detector.status(body.node_id).value,
-        "yield_reason": _registry.detector.yield_reason(body.node_id),
-    }
+    health, why = _registry.health_of(body.node_id)
+    return {"node_id": body.node_id, "health": health.value, "yield_reason": why}
 
 
 def _known_peer(node_id: str) -> None:
@@ -1024,10 +1021,7 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
             lora_mode = "attention" if (targets and targets.issubset(attn_targets)) else "all-linear"
         except Exception as exc:
             log.warning("cannot read adapter config for eval", job_id=eval_job.job_id, error=str(exc))
-            eval_job.evaluator = None
-            eval_job.eval_candidates = []
-            eval_job.eval_unavailable = f"cannot read adapter config: {exc}"
-            _jobs._persist(eval_job)
+            _jobs.eval_unavailable(eval_job, f"cannot read adapter config: {exc}")
             eval_job = None
 
         if eval_job is not None:
@@ -3805,8 +3799,14 @@ def _publish_progress(job: Job, node_id: str) -> None:
 
 
 def _publish_state(job: Job) -> None:
-    """A transition. Rare, and the one a participant surface reacts to."""
-    events.hub().publish("job_state", {**_job_event(job), "reason": job.reason})
+    """A transition. Rare, and the one a participant surface reacts to.
+
+    Read under the lock, as `_publish_progress` reads: its callers hold none,
+    and the stages it walks are the map a report adds to (D19).
+    """
+    with _registry.lock:
+        payload = {**_job_event(job), "reason": job.reason}
+    events.hub().publish("job_state", payload)
 
 
 def _publish_cluster(why: str) -> None:
@@ -3852,8 +3852,8 @@ def _after_tick(report: Any) -> None:
 
 def _face(node_id: str) -> tuple[str, str, list[dict[str, str]]]:
     """What the pool's pages show of one machine, to say when it changes."""
-    return (_registry.detector.status(node_id).value,
-            _registry.detector.yield_reason(node_id), _registry.problems_of(node_id))
+    health, why = _registry.health_of(node_id)
+    return health.value, why, _registry.problems_of(node_id)
 
 
 def _publish_tick(report: Any) -> None:
@@ -4480,9 +4480,10 @@ def get_device(device_id: str) -> dict[str, Any]:
             j for j in _jobs.all()
             if j.state in (JobState.RUNNING, JobState.DRAINING) and node in j.progress.stages
         ), None)
+        health, why = _registry.health_of(node)
         live = {
-            "health": _registry.detector.status(node).value,
-            "yield_reason": _registry.detector.yield_reason(node),
+            "health": health.value,
+            "yield_reason": why,
             "job_id": holding.job_id if holding else None,
         }
     out["live"] = live

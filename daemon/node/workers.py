@@ -399,6 +399,12 @@ class WorkerRegistry:
         return list(self._problems.get(node_id, []))
 
     @guarded
+    def health_of(self, node_id: str) -> tuple[NodeHealth, str]:
+        """A machine's health and why it yielded, if it did. Under the lock:
+        the detector's own reads walk a deque a heartbeat appends to (D19)."""
+        return self.detector.status(node_id), self.detector.yield_reason(node_id)
+
+    @guarded
     def set_yielded(self, node_id: str, yielded: bool = True, reason: str = "") -> None:
         """One of D18's guards fired, or released. Not a failure."""
         if node_id not in self._workers:
