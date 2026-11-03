@@ -2556,3 +2556,23 @@ def test_a_sync_that_timed_out_leaves_no_upload_behind_at_the_next(tmp_path, mon
     assert trainer.outer_sync(args, None, None, 4) is False
     left = sorted(p.name for p in tmp_path.iterdir())
     assert left == ["j-stage0.sync-4.safetensors", "k-stage0.sync-3.safetensors"]
+
+
+def test_a_checkpoint_lands_where_a_resume_looks_for_its_moments():
+    """Counted from the launch, a checkpoint fell on a sync interval's last step
+    only when the launch did, and a resume from the sync's weights at boundary
+    `b` looks for the stage's moments at `b - 1` (T14)."""
+    def due(start, steps, every, sync):
+        args = SimpleNamespace(start_step=start, steps=steps, checkpoint_every=every, sync_every=sync)
+        return [start + s for s in range(steps) if trainer._checkpoint_due(args, s)]
+
+    # A sync every 50 and a checkpoint every 20: one each interval, at its end.
+    assert due(0, 200, 20, 50) == [49, 99, 149]
+    # Woken at step 59 of a sync every 10: on the boundaries, not 20 from 59.
+    assert due(59, 60, 20, 10) == [59, 79, 99]
+    # With no sync, every 20 absolute steps, whatever the step it resumed at.
+    assert due(30, 40, 20, 0) == [39, 59]
+    # Never the last step, and never when checkpoints are off.
+    assert due(0, 40, 20, 0) == [19]
+    assert due(0, 40, 0, 10) == []
+

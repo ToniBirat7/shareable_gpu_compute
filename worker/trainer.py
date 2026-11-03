@@ -2161,6 +2161,30 @@ def _sync_due(args: Any, step: int) -> bool:
     return (args.start_step + step + 1) % args.sync_every == 0
 
 
+def _checkpoint_due(args: Any, step: int) -> bool:
+    """Whether this step ends with a checkpoint (T14).
+
+    **From the absolute step**, as `_sync_due` is, and on a job that syncs only
+    on an interval's last step. A resume from the sync's weights at boundary
+    `b` takes this stage's moments from step `b - 1` (`own_moments_path`), and
+    a checkpoint counted from the launch landed there only when the launch
+    did: a wake at step 59, or a sync every 50 with a checkpoint every 20,
+    never wrote one there, and Adam restarted from zero at every such resume.
+    So the interval becomes the nearest whole number of sync intervals, at
+    least one.
+
+    Not on the last step: the finished weights are written just after, with
+    the same moments, and the same step twice was a second full upload at the
+    end of every job (540 MB for a 135M pre-train, a minute on Wi-Fi).
+    """
+    every = args.checkpoint_every
+    if not every or step + 1 >= args.steps:
+        return False
+    if args.sync_every > 0:
+        every = max(1, round(every / args.sync_every)) * args.sync_every
+    return (args.start_step + step + 1) % every == 0
+
+
 def _outer_label(args: Any, step: int) -> int:
     """The outer step the sync after loop index `step` contributes to.
 
@@ -3041,15 +3065,8 @@ def train(args, device: torch.device) -> int:
 
         # What turns a machine going away from the end of a job into the loss of
         # at most this many steps. Written during the run rather than only at the
-        # end, because the end is exactly what a dead node never reaches. Not on
-        # the last step: the finished weights are written just after, with the
-        # same moments, and the same step twice was a second full upload at the
-        # end of every job (540 MB for a 135M pre-train, a minute on Wi-Fi).
-        if (
-            args.checkpoint_every
-            and (step + 1) % args.checkpoint_every == 0
-            and step + 1 < args.steps
-        ):
+        # end, because the end is exactly what a dead node never reaches.
+        if _checkpoint_due(args, step):
             with acct.spend("disk"):
                 _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
 
