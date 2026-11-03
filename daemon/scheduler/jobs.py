@@ -1883,7 +1883,10 @@ class JobQueue:
             # It rewound forwards. PaLM's rationale - that re-running the same
             # batches from an **earlier** checkpoint does not spike - is exactly
             # the part that stops being true.
-            checkpoint = self.checkpoint_step(job, before=spikes[-1].step)
+            # Before the *first* spike seen, not the newest: a checkpoint
+            # between them holds weights that already took a bad update.
+            first = min(s.step for s in spikes)
+            checkpoint = self.checkpoint_step(job, before=first)
             if checkpoint < 0:
                 log.error(
                     "loss spike with no checkpoint before it to rewind to",
