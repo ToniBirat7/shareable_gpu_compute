@@ -73,7 +73,7 @@ from daemon.net.endpoints import (
     dial_candidates,
     parse_endpoints,
 )
-from daemon.node.workers import WorkerRegistry, WorkerReport, wired_islands
+from daemon.node.workers import LINK_KEPT_S, WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
@@ -173,6 +173,13 @@ def reset_state(
     with _replica_lock:
         _replica = None
     _store = Store(db_path) if db_path else None
+    if _store is not None:
+        now = time.time()
+        for row in _store.links(since=now - LINK_KEPT_S):
+            _registry.restore_link(
+                row["src"], row["dst"], row["mb_s"], via_addr=row["addr"],
+                via_kind=row["kind"], port=row["port"], age_s=now - row["at"],
+            )
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
     _serving = Serving(answered=_count_usage)
@@ -718,6 +725,13 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
         body.src, body.dst, body.mb_s, body.port,
         via_addr=body.via_addr, via_kind=body.via_kind,
     )
+    # What the registry kept, which is not always this report: a lower reading
+    # over the same path keeps the recent best.
+    if _store is not None and (kept := _registry.path(body.src, body.dst)) is not None:
+        _store.save_link(
+            body.src, body.dst, kept.mb_s, addr=kept.addr, kind=kept.kind, port=body.port,
+            at=time.time() - (time.monotonic() - kept.at),
+        )
     return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s, "port": body.port,
             "via_addr": body.via_addr, "via_kind": body.via_kind}
 
