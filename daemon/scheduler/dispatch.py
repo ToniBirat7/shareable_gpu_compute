@@ -139,6 +139,11 @@ CANARY_TTL_S = 30.0
 # amount of progress over and over. Three is enough to ride out a couple of
 # laptops closing and few enough to notice.
 MAX_RESTARTS = 3
+# A served model is moved every time a machine holding it leaves, which over a
+# week kept warm is far more than three times. Only recoveries this close
+# together count towards the cap for it: that is a placement that keeps dying,
+# not a pool where laptops come and go (I3).
+SERVE_SETTLE_S = 600.0
 
 
 @dataclass
@@ -333,6 +338,9 @@ class Dispatcher:
         # names stages that were alive under the previous process, and absence
         # from a registry that has never seen anyone is not evidence they died.
         self._seen_live: set[str] = set()
+        # When each served model was last placed again, by this dispatcher's
+        # clock. Lost with the process, which only starts the count over.
+        self.served_recovered_at: dict[str, float] = {}
         # When this dispatcher first looked (`ABSENT_AFTER_START_S`).
         self._first_tick: float | None = None
         # node_id -> when it was first seen yielded, cleared when it comes back.
@@ -1220,8 +1228,13 @@ class Dispatcher:
         Refuses without a checkpoint every stage reached. Re-planning without one
         would silently restart the run from zero under a job that says it has
         been training for an hour, which is worse than failing: the failure is at
-        least visible.
+        least visible. A served model is the exception: it holds nothing a new
+        placement cannot load again, so it starts from its base weights (I3).
         """
+        if job.serves:
+            last = self.served_recovered_at.get(job.job_id)
+            if last is None or t - last > SERVE_SETTLE_S:
+                job.restarts = 0
         if job.restarts >= self.max_restarts:
             log.warning(
                 "recovery refused: restart cap reached",
@@ -1234,8 +1247,8 @@ class Dispatcher:
         # not uploaded anything, so there would be nothing left to assemble a
         # resume point out of. Found live: a replacement fetched its checkpoint,
         # got a 409, and started the job again from zero.
-        step = self.queue.freeze_checkpoint(job, at=t)
-        if step < 0:
+        step = -1 if job.serves else self.queue.freeze_checkpoint(job, at=t)
+        if step < 0 and not job.serves:
             log.warning(
                 "recovery refused: no checkpoint every stage reached",
                 job_id=job.job_id, why=why,
@@ -1294,10 +1307,14 @@ class Dispatcher:
         # layer split may not match the new one.
         self.queue.clear_shards(job)
         job.restarts += 1
-        job.reason = (
-            f"restarted from step {step} after {why}; "
-            f"attempt {job.restarts} of {self.max_restarts}"
-        )
+        if job.serves:
+            self.served_recovered_at[job.job_id] = t
+            job.reason = f"placed again after {why}"
+        else:
+            job.reason = (
+                f"restarted from step {step} after {why}; "
+                f"attempt {job.restarts} of {self.max_restarts}"
+            )
         self.queue._persist(job, progress=True)  # noqa: SLF001 - same package
         log.warning(
             "job recovered",

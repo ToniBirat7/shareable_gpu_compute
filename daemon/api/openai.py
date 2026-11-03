@@ -137,16 +137,7 @@ def _who(request: Request) -> Person | JSONResponse:
 
 def served(jobs: list[Job]) -> list[Job]:
     """Jobs that are serving a model, in the order they were submitted."""
-    out = []
-    for j in jobs:
-        if j.mode != "generate" or j.state in TERMINAL or not j.generate:
-            continue
-        try:
-            if json.loads(j.generate).get("serve"):
-                out.append(j)
-        except ValueError:
-            continue
-    return out
+    return [j for j in jobs if j.serves and j.state not in TERMINAL]
 
 
 # Fields this cannot honour, each with the values that ask for nothing. Let

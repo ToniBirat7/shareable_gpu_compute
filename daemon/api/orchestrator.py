@@ -236,7 +236,7 @@ def start(db_path: str | None = None) -> Dispatcher:
     reset_state(db_path)
     # Anything the loop did, told to whoever is watching - from the dispatcher's
     # own thread, after `tick` returned and released the lock.
-    _dispatcher.on_tick = _publish_tick
+    _dispatcher.on_tick = _after_tick
     _dispatcher.start()
     log.info("orchestrator started", db=db_path or ":memory:")
     return _dispatcher
@@ -3720,6 +3720,21 @@ def _publish_cluster(why: str) -> None:
             for v in peers
         ],
     })
+
+
+def _after_tick(report: Any) -> None:
+    """What the dispatcher's thread does once a pass has released the lock.
+
+    A served model the pass placed again, or failed, has clients waiting on
+    it here and nowhere else: without this, an answer the old placement was
+    giving waited out its two-minute token timeout, and every request for a
+    failed model its five-minute pickup timeout (I3).
+    """
+    for job_id, _ in report.recovered:
+        _serving.replaced(job_id)
+    for job_id, _ in report.failed:
+        _serving.forget(job_id)
+    _publish_tick(report)
 
 
 def _publish_tick(report: Any) -> None:
