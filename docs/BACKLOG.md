@@ -185,7 +185,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| S20 | `desktop/src-tauri/src/agent.rs:75`, `worker/src/status.rs:117` | `desktop.json` (the enrolment secret) and `status.json` are world-readable | Open, traced |
+| S20 | `desktop/src-tauri/src/agent.rs:75`, `worker/src/status.rs:117` | `desktop.json` (the enrolment secret) and `status.json` are world-readable | `desktop.json` fixed 0b34320 (0600 through a new temp file; its test asserts the mode); `status.json` is the owner's call: the app reads it from an agent that may run as another user (a service), so 0600 would hide a running agent and start a second one on the same GPU, and it holds the pairing code |
 | S21 | `worker/src/probe.rs:74` | The probe proof has no nonce, so one recorded hello replays forever | Open, traced |
 | S23 | `worker/src/release.rs:362` | The signed list names no version, so any older signed release is a valid align target; the release smoke test cannot fail | Open, traced |
 | S22 | `scripts/install.sh:292` | The installed binary is never run; `mv` across filesystems; "latest" from the rate-limited API | Open, traced |
