@@ -1248,6 +1248,8 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "model_name": job.model_name,
         "state": job.state.value,
         "reason": job.reason,
+        # When it was said: it is the latest word, not necessarily a current one.
+        "reason_at": job.reason_at,
         # The same thing as the catalogue says it, while it is still the reason.
         "problem": problem_now(job),
         "warnings": list(job.warnings),

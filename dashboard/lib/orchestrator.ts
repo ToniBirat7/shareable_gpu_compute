@@ -259,6 +259,8 @@ export interface Job {
     | "running" | "draining" | "hibernating"
     | "done" | "failed" | "cancelled";
   reason: string;
+  /** When `reason` was said, in seconds since the epoch; 0 when not known. */
+  reason_at?: number;
   warnings: string[];
   layers: number;
   /** How long the run is meant to be. Absent from an orchestrator older than

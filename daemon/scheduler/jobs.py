@@ -372,6 +372,12 @@ class Job:
     gradient_checkpointing: bool = False
     state: JobState = JobState.QUEUED
     reason: str = ""
+    # When `reason` last changed, on the wall clock. It is the latest thing the
+    # queue or the dispatcher said about the job, and without a time a page
+    # reads it as current: the pilot's job said "group 1 rewound to step 2920"
+    # for hours of training after it. Stamped by `_persist`, not by each of the
+    # places that write a reason.
+    reason_at: float = 0.0
     # Why it cannot be placed, from the one catalogue (`daemon/problems.py`),
     # with the `reason` it was said beside: it stands only while that is still
     # the job's reason (`problem_now`).
@@ -565,6 +571,8 @@ class JobQueue:
         # ended up and never how it got there - which is the question asked
         # after a run goes wrong, and the one nothing could answer.
         self._audited: dict[str, JobState] = {}
+        # The reason each job was last persisted with, for `reason_at`.
+        self._reasoned: dict[str, str] = {}
         # The outer step each job was at in a copy of the pool's state this
         # queue was started on (`started_from_copy`), and nothing otherwise.
         self._copied: dict[str, int] = {}
@@ -658,6 +666,7 @@ class JobQueue:
                 restarts=int(row.get("restarts") or 0),
                 resume_step=int(row["resume_step"]) if row.get("resume_step") is not None else -1,
                 asleep_since=float(row.get("asleep_since") or 0.0),
+                reason_at=float(row.get("reason_at") or 0.0),
                 ledger=str(row.get("ledger") or ""),
                 group_missed_syncs={
                     int(k): int(v)
@@ -698,6 +707,8 @@ class JobQueue:
             # Seeded, not audited: coming back at `running` is not a transition
             # to `running`, and the line below records the restore itself.
             self._audited[job.job_id] = job.state
+            # Likewise: a restored reason is not a new one.
+            self._reasoned[job.job_id] = job.reason
 
         for row in store.credit_entries():
             self._credits.append(CreditEntry(
@@ -724,6 +735,9 @@ class JobQueue:
         # ends here, and so does the dispatcher's own - `_recover` sets the state
         # by hand and then persists - so one hook catches all of them.
         self._audit_transition(job)
+        if self._reasoned.get(job.job_id) != job.reason:
+            self._reasoned[job.job_id] = job.reason
+            job.reason_at = time.time()
         if self.store is None:
             return
         self.store.save_job(job)

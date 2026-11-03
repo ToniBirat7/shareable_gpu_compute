@@ -7,7 +7,7 @@ import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
 import { useNodeColor } from "@/components/fleet";
 import {
-  OWNER_ONLY, V1, authHeaders, compact, download, fetcher, jobTone, stepsDone,
+  OWNER_ONLY, V1, ago, authHeaders, compact, download, fetcher, jobTone, stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -743,7 +743,16 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         {job.problem ? (
           <ProblemList problems={[job.problem]} className="mb-3" />
         ) : (
-          job.reason && <p className="mb-3 text-[12px] text-[var(--ink-2)]">{job.reason}</p>
+          // The latest thing said about the job, with its age: a rollback's
+          // note stayed on a running job for hours and read as current.
+          job.reason && (
+            <p className="mb-3 text-[12px] text-[var(--ink-2)]">
+              {job.reason}
+              {!!job.reason_at && (
+                <span className="num ml-1.5 text-[var(--ink-muted)]">{ago(Date.now() / 1000 - job.reason_at)}</span>
+              )}
+            </p>
+          )
         )}
         {job.warnings.map((w) => (
           <p

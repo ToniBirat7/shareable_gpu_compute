@@ -88,6 +88,31 @@ def test_a_plan_survives_being_written_and_read_back():
     assert plan_from_json(plan_to_json(job.plan)) == job.plan
 
 
+def test_a_reason_says_when_it_was_said_and_keeps_that_across_a_restart(db):
+    """`reason` is the latest word on a job, not a current one: the pilot's job
+    said "group 1 rewound to step 2920" for hours of training after it. The
+    time it was said changes when the words do, and only then."""
+    store = Store(db)
+    q, job, _ = running_job(store)
+    job.reason = "group 1 rewound to step 2920 after a loss spike at 2920"
+    q._persist(job)
+    said = job.reason_at
+    assert said > 0
+    q._persist(job)
+    assert job.reason_at == said, "persisted again with the same words is not said again"
+    store.close()
+
+    back = JobQueue(WorkerRegistry(), Store(db))
+    restored = back.get(job.job_id)
+    assert restored is not None
+    assert restored.reason_at == said
+    back._persist(restored)
+    assert restored.reason_at == said, "a restored reason is not a new one"
+    restored.reason = "enough machines came back; still training"
+    back._persist(restored)
+    assert restored.reason_at > said
+
+
 def test_a_job_and_its_curve_come_back_after_a_restart(db):
     store = Store(db)
     q, job, nodes = running_job(store)

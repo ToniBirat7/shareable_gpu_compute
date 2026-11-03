@@ -144,6 +144,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     eval_candidates    TEXT NOT NULL DEFAULT '[]',
     state           TEXT NOT NULL,
     reason          TEXT NOT NULL DEFAULT '',
+    -- When the reason last changed, on the wall clock.
+    reason_at       REAL NOT NULL DEFAULT 0,
     -- Why it cannot be placed, as the catalogue says it (`daemon/problems.py`).
     problem         TEXT NOT NULL DEFAULT '{}',
     warnings        TEXT NOT NULL DEFAULT '[]',
@@ -686,6 +688,7 @@ class Store:
         ("jobs", "excused_groups", "TEXT NOT NULL DEFAULT '[]'"),
         ("jobs", "group_rates", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "problem", "TEXT NOT NULL DEFAULT '{}'"),
+        ("jobs", "reason_at", "REAL NOT NULL DEFAULT 0"),
         ("devices", "refused_at", "REAL NOT NULL DEFAULT 0"),
         ("devices", "refused_why", "TEXT NOT NULL DEFAULT ''"),
         ("stages", "links", "TEXT NOT NULL DEFAULT '{}'"),
@@ -918,10 +921,11 @@ class Store:
                                   eval_loss, eval_perplexity, eval_accuracy, eval_benchmarks,
                                   eval_unavailable,
                                   evaluator, evaluator_assigned_at, eval_deadline, eval_candidates,
-                                  state, reason, problem, warnings, profile, plan, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                  state, reason, reason_at, problem, warnings, profile, plan,
+                                  created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
-                    state=excluded.state, reason=excluded.reason,
+                    state=excluded.state, reason=excluded.reason, reason_at=excluded.reason_at,
                     problem=excluded.problem,
                     warnings=excluded.warnings, plan=excluded.plan,
                     -- The planner's, set after the row is first written.
@@ -989,7 +993,8 @@ class Store:
                     float(getattr(job, "eval_deadline", 0.0)),
                     json.dumps(getattr(job, "eval_candidates", [])),
                     str(job.state),
-                    job.reason, json.dumps(getattr(job, "problem", {})),
+                    job.reason, float(getattr(job, "reason_at", 0.0)),
+                    json.dumps(getattr(job, "problem", {})),
                     json.dumps(list(job.warnings)),
                     profile_to_json(job.profile), plan_to_json(job.plan), now, now,
                 ),
