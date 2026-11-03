@@ -212,6 +212,26 @@ async def test_a_disconnected_client_ends_its_stream(monkeypatch):
     assert hub.subscribers == 0, "a disconnected client kept its queue"
 
 
+async def test_a_dropped_subscriber_s_stream_ends(monkeypatch):
+    """Dropped means the response ends. It used to drain what was queued and
+    then send a ping every 15 s forever, so the page's watchdog kept hearing a
+    live stream that would never carry another event, and every query stayed
+    at the slow interval for the rest of the session (D8, U3). Ending it is
+    what makes the browser reconnect and the page ask everything once."""
+    monkeypatch.setattr(events, "KEEPALIVE_S", 0.01)
+    hub = events.EventHub(depth=2)
+    stream = hub.stream()
+    task = asyncio.create_task(anext(stream))   # type: ignore[arg-type]
+    await asyncio.sleep(0)                      # subscribed, waiting
+    hub.publish("job_progress", {"step": 0})
+    await asyncio.wait_for(task, timeout=1.0)   # read one, then stopped reading
+    for step in range(1, 4):
+        hub.publish("job_progress", {"step": step})
+    assert hub.dropped == 1
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(anext(stream), timeout=1.0)  # type: ignore[arg-type]
+
+
 async def test_closing_a_stream_unsubscribes_it():
     """The client went away mid-yield. Without the `finally` the subscriber
     outlives its stream and holds a queue nobody drains."""
