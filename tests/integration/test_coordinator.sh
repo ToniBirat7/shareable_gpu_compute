@@ -217,7 +217,7 @@ else
   if printf '%s' "$dom" | grep -q "No workers have joined"; then
     ok "in a browser, the page reads the pool from the port it was served on"
   else
-    bad "the fleet page did not show the pool" "$(printf '%s' "$dom" | grep -o 'Cannot reach the orchestrator[^<]*' | head -1)"
+    bad "the fleet page did not show the pool" "$(printf '%s' "$dom" | grep -o 'Cannot reach the coordinator[^<]*' | head -1)"
   fi
   shot "$URL/#operator=$token" "" 3000 >/dev/null
   # In its local storage, not merely in its history, which keeps the address.

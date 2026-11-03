@@ -6,11 +6,11 @@ import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowLeft } from "lucide-react";
 import { LossChart } from "@/components/charts";
-import { Card, Chip, Empty, Page, Row } from "@/components/ui";
+import { Card, Chip, Empty, Page, Row, Stale } from "@/components/ui";
 import {
   ASSUMED_HOURS_PER_DAY, Evaluation, Figure, Presence, RunRule, metrics, runState, standingAside,
 } from "@/components/runs";
-import { V1, fetcher, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
+import { V1, fetcher, isGone, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 /** One run, for somebody who is contributing to it or thinking about it.
@@ -28,13 +28,16 @@ function Run() {
     refreshInterval: every(120000),
   });
 
-  if (error) {
+  if (error && (isGone(error) || !job)) {
+    const gone = isGone(error);
     return (
-      <Page eyebrow="Run" title="Not found">
+      <Page eyebrow="Run" title={gone ? "Not found" : "Not answering"}>
         <Card>
           <Empty
-            title="No run with that id"
-            body="It may have been removed, or the orchestrator may be off."
+            title={gone ? "No run with that id" : "The coordinator is not answering"}
+            body={gone
+              ? "It may have been removed."
+              : "It may be off, or you may be off the campus network. This page asks again by itself."}
             action={<Link href="/runs" className="btn">Back to the board</Link>}
           />
         </Card>
@@ -73,6 +76,7 @@ function Run() {
         </>
       }
     >
+      <Stale error={error} />
       <Card className="mb-4" bodyClass="p-5" rack>
         <div className="grid gap-6 sm:grid-cols-3">
           <Figure

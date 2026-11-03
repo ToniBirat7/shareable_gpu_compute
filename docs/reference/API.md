@@ -723,7 +723,7 @@ random` builds the architecture from `config.json` with no trained weights, whic
 a *from-scratch* run rather than continued pre-training; the two are different experiments and the
 difference is invisible from a loss curve, so it is a flag rather than an inference.
 
-Two requests are refused at submission rather than by the trainer, because the answer is the same
+Three requests are refused at submission rather than by the trainer, because the answer is the same
 and the trainer discovers it after every stage has already loaded a model:
 
 - `init: random` without `mode: pretrain`. Adapting randomly initialised weights trains an adapter
@@ -731,6 +731,10 @@ and the trainer discovers it after every stage has already loaded a model:
 - `mode: pretrain` with a quantised `dtype`. A quantised weight has no gradient to take. nf4 exists
   so a *frozen* base fits (D2); full-weight training needs bfloat16 or float32. `nf4` is the
   default dtype, so the plausible mistake is asking for pretrain and forgetting to change it.
+- A boundary frame over the wire's 256 MB: `seq_len` x rows x (hidden size x 2, or 4 at float32,
+  plus 8 for the labels), where rows is `batch` for training and 1 for `mode: generate`, whose
+  prefill is one conversation's whole prompt. Lower `seq_len` (or `batch`). Chunked prefill is
+  what would lift it for serving (I8).
 
 `optimizer: adamw8bit` holds Adam's moments blockwise-quantised at 2 bytes per parameter instead of
 8. It is **refused rather than silently downgraded** when bitsandbytes is missing: a run that asked
@@ -916,10 +920,10 @@ Point a client at it by changing the base URL:
 | prompt | the model's own chat template; a model without one gets a plain `role: content` transcript |
 | defaults | `temperature` 0.8, `top_p` 0.95 (llama.cpp's, not OpenAI's 1 and 1), `max_tokens` 512 |
 | `temperature: 0` | greedy; with a `seed`, any temperature repeats |
-| `stop` | up to four strings; neither a stop string nor the first half of one is ever sent |
+| `stop` | up to four strings of at most 256 characters each, more is refused; neither a stop string nor the first half of one is ever sent |
 | `finish_reason` | `stop` or `length` |
 | `stream_options.include_usage` | a last chunk with `usage` |
-| refused with 400 | `n` above 1, `tools`, `logprobs`: an answer that silently ignored them would be a client waiting for something that never comes |
+| refused with 400 | `n` above 1, `tools`, `tool_choice`, `functions`, `logprobs`, `response_format` other than text, a non-empty `logit_bias`, `top_k`, `min_p`, and image or audio parts: an answer that silently ignored them would be a client waiting for something that never comes |
 | errors | OpenAI's `{"error": {"message", "type", "code"}}`; 401 `invalid_api_key`, 404 `model_not_found`, 429 `queue_full` or `insufficient_quota`, 504 when no stage took the request in 300 s or went silent for 120 s |
 
 ### A key per person, a fair queue, a day's quota (Q4)
@@ -959,8 +963,9 @@ The base stays loaded as it is; the adapter is an addition made **per row** of t
 That is what lets one placement serve everybody's adapters: merged into the weights, each would need a loaded model of its own.
 
 A stage fetches an adapter the first time a request names it: the whole model's adapter, of which it takes the keys for its own layers, checked by digest like every transfer (N3).
-The pass waits for that fetch once, a few megabytes; each stage keeps 16 adapters and drops the one unused longest.
-A name that is not a finished adapter over that base is 404 before anything is queued; one that cannot be fetched or does not fit the model is refused by the first stage with 502.
+Every stage starts its fetch when the first stage takes the request, not when the request reaches it, and the request waits on its own (up to 120 s) while every other conversation goes on; each stage keeps 16 adapters and drops the one unused longest.
+A name that is not a finished adapter over that base is 404 before anything is queued; one that cannot be fetched or does not fit the model is refused with 502, by whichever stage found out.
+A later stage still fetching 10 s after the first stage had its copy refuses that one request with 502 and goes on fetching, so asking again works (I5).
 
 The chat page (`/chat` on the coordinator) lists the same models, takes a person's key, and streams; its Stop hangs up, which is what ends the answer on the stages.
 The Jobs page's form has *Serve it* beside *Fine-tune it*, with how many conversations at once and the context, so serving a model needs no `curl`.

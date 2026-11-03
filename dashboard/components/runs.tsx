@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Chip } from "@/components/ui";
 import {
-  ago, compact, nodeColors, yieldText, type Fleet, type Job, type Worker,
+  ago, compact, nodeColors, runRank, yieldText, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 
 /** What to assume when nothing has been measured yet.
@@ -56,10 +56,15 @@ export function runState(job: Job): { tone: Tone; label: string; says: string } 
  *  and the step it resumes from, rather than left to be read from a gap. */
 export function asleep(job: Pick<Job, "asleep_since" | "resume_step">, now = new Date()): string {
   const since = job.asleep_since ? new Date(job.asleep_since * 1000) : null;
+  // The date and the age past a day: a weekday alone read nine days asleep
+  // as since Monday (U8).
+  const days = since ? Math.floor((now.getTime() - since.getTime()) / 86_400_000) : 0;
   const when = !since ? ""
     : since.toDateString() === now.toDateString()
       ? ` since ${since.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-      : ` since ${since.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`;
+      : ` since ${since.toLocaleString([], {
+        weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+      })}${days >= 1 ? `, ${days} day${days === 1 ? "" : "s"} ago` : ""}`;
   const from = job.resume_step >= 0 ? `from step ${job.resume_step.toLocaleString()}` : "from the start";
   return `Asleep${when}: nobody is attached. It resumes ${from} when a machine joins.`;
 }
@@ -271,7 +276,9 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
             <div className="mt-0.5 pl-2 text-[10.5px] leading-tight text-[var(--ink-muted)]">
               {here
                 ? stage
-                  ? `step ${stage.step}`
+                  // -1 until the stage reports a step: a machine still loading
+                  // its layers, not one at a step before the first.
+                  ? stage.step >= 0 ? `step ${stage.step}` : "loading"
                   : "attached"
                 : w && w.health === "yielded"
                   // Present, and standing aside: the machine is being used by
@@ -364,12 +371,7 @@ export function RunBoard({
 }: { jobs: Job[]; fleet?: Fleet; hoursPerDay?: number | null }) {
   // Live first, then resting, then everything that has ended. Somebody opening
   // this wants to know what is happening, not what happened in July.
-  const rank = (j: Job) =>
-    j.state === "running" ? 0
-      : j.state === "hibernating" || j.state === "draining" ? 1
-        : j.state === "planned" || j.state === "queued" || j.state === "admitted" ? 2
-          : 3;
-  const sorted = [...jobs].sort((a, b) => rank(a) - rank(b));
+  const sorted = [...jobs].sort((a, b) => runRank(a) - runRank(b));
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">

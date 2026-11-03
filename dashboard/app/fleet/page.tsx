@@ -8,11 +8,14 @@ import { V1, fetcher, poolable, type Fleet } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 export default function FleetPage() {
-  const { data } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
+  const { data, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
   const w = data?.workers ?? [];
   const lab = w.filter((x) => x.tier === 1).length;
   const pooled = poolable(w);
   const unhealthy = w.filter((x) => !x.dispatchable).length;
+  // Until the pool answers there is no count to judge: an empty list drew
+  // "all healthy" in green and 0.0 GB in red (U12).
+  const unknown = error ? "the coordinator is not answering" : "reading the pool";
 
   return (
     <Page
@@ -27,14 +30,16 @@ export default function FleetPage() {
       }
     >
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="Machines" value={data?.count ?? "-"} sub={`${lab} lab, ${w.length - lab} volunteer`} />
-        <Stat label="Dispatchable" value={data?.dispatchable ?? "-"} tone={unhealthy ? "warn" : "good"}
-              sub={unhealthy ? `${unhealthy} not taking work` : "all healthy"} delay={60} />
-        <Stat label="Pooled free" value={pooled.toFixed(1)} unit="GB" delay={120}
-              tone={pooled > 0 ? "signal" : "crit"}
-              sub={unhealthy ? "dispatchable machines only" : "what a job may be planned onto"} />
+        <Stat label="Machines" value={data?.count ?? "-"}
+              sub={data ? `${lab} lab, ${w.length - lab} volunteer` : unknown} />
+        <Stat label="Dispatchable" value={data?.dispatchable ?? "-"}
+              tone={!data ? "ink" : unhealthy ? "warn" : "good"}
+              sub={!data ? unknown : unhealthy ? `${unhealthy} not taking work` : "all healthy"} delay={60} />
+        <Stat label="Pooled free" value={data ? pooled.toFixed(1) : "-"} unit={data ? "GB" : undefined} delay={120}
+              tone={!data ? "ink" : pooled > 0 ? "signal" : "crit"}
+              sub={!data ? unknown : unhealthy ? "dispatchable machines only" : "what a job may be planned onto"} />
         <Stat label="Unmeasured links" value={data?.unmeasured_links ?? "-"} delay={180}
-              tone={data?.unmeasured_links ? "warn" : "good"}
+              tone={!data ? "ink" : data.unmeasured_links ? "warn" : "good"}
               sub="an unmeasured link is unknown, not average" />
       </div>
       <Refused />

@@ -1,6 +1,6 @@
 import { Card, Chip, Empty, Span, Stat } from "@dash/components/ui";
 import type { Fleet, Job } from "@dash/lib/orchestrator";
-import { healthTone, jobTone, nodeColors, poolable, shortGpu, stepsDone, yieldText } from "@dash/lib/orchestrator";
+import { healthTone, jobTone, nodeColors, poolable, runRank, shortGpu, stepsDone, yieldText } from "@dash/lib/orchestrator";
 
 import { api, type LocalStatus } from "../api";
 import { Frame, usePoll } from "../parts";
@@ -13,8 +13,12 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
   const me = status?.node_id;
   const workers = fleet?.workers ?? [];
   const nodeColor = nodeColors(workers.map((w) => w.node_id));
-  const active = (jobs?.jobs ?? []).filter((j) => ["running", "planned", "admitted", "queued", "draining"].includes(j.state));
-  const recent = (jobs?.jobs ?? []).filter((j) => !active.includes(j)).slice(-4).reverse();
+  // The web's order and the web's count (`runRank`): every job not over, a
+  // resting one included, then the four that ended last.
+  const all = jobs?.jobs ?? [];
+  const running = all.filter((j) => j.state === "running").length;
+  const active = all.filter((j) => runRank(j) < 3).sort((a, b) => runRank(a) - runRank(b));
+  const recent = all.filter((j) => runRank(j) === 3).slice(-4).reverse();
 
   if (error && !fleet) {
     return (
@@ -28,9 +32,9 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
     <Frame eyebrow="Pool" title="The pool" lede="Every machine lending a GPU, and what they are working on together.">
       <div className="grid grid-cols-3 gap-3">
         <Stat label="Machines" value={fleet ? String(fleet.count) : "-"} sub={fleet ? `${fleet.dispatchable} ready for work` : undefined} delay={0} />
-        <Stat label="Pooled GPU memory" value={fleet ? poolable(workers).toFixed(1) : "-"} unit="GB" tone="signal"
+        <Stat label="Pooled GPU memory" value={fleet ? poolable(workers).toFixed(1) : "-"} unit={fleet ? "GB" : undefined} tone="signal"
               sub="free on machines that can take a stage" delay={60} />
-        <Stat label="Jobs running" value={jobs ? String(active.length) : "-"} tone="good"
+        <Stat label="Jobs running" value={jobs ? String(running) : "-"} tone="good"
               sub={jobs ? `${jobs.jobs.length} in total` : undefined} delay={120} />
       </div>
 

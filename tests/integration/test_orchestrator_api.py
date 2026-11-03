@@ -414,6 +414,26 @@ async def test_a_quantised_base_is_refused_for_pretraining_at_submission(client)
     assert "no gradient to take" in r.json()["detail"]
 
 
+@pytest.mark.parametrize("over", [
+    # A served model's prefill is one conversation's whole prompt in one frame:
+    # 30,000 tokens at hidden 5120 is 307 MB.
+    {"model": "qwen2.5-14b", "mode": "generate", "serve": True, "seq_len": 30_000},
+    # A training micro-batch is `batch` windows, raw when the int8 codec meets
+    # a value it cannot scale: 2 x 16,384 at hidden 4096 is 269 MB.
+    {"model": "qwen3-8b", "mode": "lora", "batch": 2, "seq_len": 16_384},
+])
+async def test_a_frame_the_wire_cannot_carry_is_refused_at_submission(client, over):
+    """Above the wire's 256 MB a stage raised `FrameTooLarge` on its first long
+    prompt or first step, nothing caught it, and the job failed after every
+    stage had loaded a model (I8)."""
+    over = dict(over)
+    slug = over.pop("model")
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": slug, "config": config(slug), "dtype": "bfloat16", **over})
+    assert r.status_code == 422, r.text
+    assert "256 MB" in r.json()["detail"]
+
+
 async def test_the_workload_reaches_the_worker_that_has_to_run_it(client):
     """`mode` decides what a stage computes, what it writes and how much memory
     it needs. It lived on the job and on the trainer's command line and on
@@ -988,6 +1008,8 @@ async def test_every_way_a_job_ends_is_published_as_its_state(client, monkeypatc
     })
     # A keepalive changes nothing and publishes nothing.
     await client.post(f"/api/v1/jobs/{failed}/progress", json={"node_id": nodes[0], "events": []})
+    # The submission says so too (U4); this test is about how a job ends.
+    seen[:] = [s for s in seen if s[1] != "planned"]
     assert seen == [(failed, "failed")]
 
     await client.delete(f"/api/v1/jobs/{failed}")  # already over: nothing new
@@ -999,7 +1021,55 @@ async def test_every_way_a_job_ends_is_published_as_its_state(client, monkeypatc
     cancelled, _ = await planned(client)
     await client.delete(f"/api/v1/jobs/{cancelled}")
     # Running too: it is reached only by what the workers report.
+    seen[:] = [s for s in seen if s[1] != "planned"]
     assert seen[1:] == [(done, "running"), (done, "done"), (cancelled, "cancelled")]
+
+
+async def test_what_changes_the_pool_or_a_job_is_published_when_it_changes(client, monkeypatch):
+    """With the stream open a page asks only every 30 s, so whatever the stream
+    leaves out waits that long: a desktop user's pause, a machine dropped, a
+    machine gone quiet with no job to act on, a job just submitted (U4, D11)."""
+    from daemon.api import orchestrator
+    from daemon.scheduler.dispatch import DispatchReport
+
+    seen: list[str] = []
+
+    class Hub:
+        def publish(self, kind: str, data: dict) -> None:
+            seen.append(f"{kind} {data.get('state', '')}".strip())
+
+    monkeypatch.setattr(orchestrator.events, "hub", lambda: Hub())
+    for i in range(4):
+        await enrol(client, f"lab{i}", 1)
+    seen.clear()
+
+    beat = {"node_id": "lab0", "vram_free_gb": 8.0}
+    await client.post("/api/v1/workers/heartbeat", json=beat)
+    assert seen == [], "a heartbeat that changes nothing publishes nothing"
+    paused = {**beat, "yielded": True, "yield_reason": "paused by the owner"}
+    await client.post("/api/v1/workers/heartbeat", json=paused)
+    assert seen == ["cluster"]
+    await client.post("/api/v1/workers/heartbeat", json=paused)
+    assert seen == ["cluster"], "said when it changed, not on every beat"
+
+    await client.delete("/api/v1/workers/lab3")
+    assert seen == ["cluster"] * 2
+
+    # Health that moved with no job to act on: a pass that did nothing else.
+    orchestrator._after_tick(DispatchReport())
+    seen.clear()
+    orchestrator._registry.set_yielded("lab1", True, "on battery")
+    orchestrator._after_tick(DispatchReport())
+    assert seen == ["cluster"]
+    orchestrator._after_tick(DispatchReport())
+    assert seen == ["cluster"], "and once"
+
+    seen.clear()
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16"})
+    assert r.status_code in (200, 409), r.text
+    assert any(s.startswith("job_state") for s in seen), seen
 
 
 async def test_an_oversized_batch_of_events_is_refused(client):

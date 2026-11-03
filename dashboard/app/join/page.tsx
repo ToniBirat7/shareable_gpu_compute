@@ -21,8 +21,9 @@
  */
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { CopyButton } from "@/components/copy";
 import { Card, Page } from "@/components/ui";
 import { rememberDevice, V1 } from "@/lib/orchestrator";
 
@@ -37,30 +38,21 @@ const INSTALL =
   "shareable_gpu_compute/master/scripts/install.sh | sh";
 
 function Command({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const code = useRef<HTMLElement>(null);
   return (
     <div className="mt-2 flex items-start gap-2">
       {/* Wrapped, not scrolled. A command with its middle off the edge of a
           box is one somebody copies half of, and this is the first thing
           they do. */}
       <code
+        ref={code}
         className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
                    border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
                    text-[11.5px] leading-relaxed text-[var(--ink-2)]"
       >
         {text}
       </code>
-      <button
-        type="button"
-        className="btn btn-ghost shrink-0"
-        onClick={() => {
-          void navigator.clipboard?.writeText(text);
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1600);
-        }}
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
+      <CopyButton text={text} target={code} />
     </div>
   );
 }

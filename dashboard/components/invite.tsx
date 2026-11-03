@@ -12,8 +12,9 @@
  *  beside the button that makes one.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import { CopyButton } from "@/components/copy";
 import { Card } from "@/components/ui";
 import { OWNER_ONLY, V1, authHeaders } from "@/lib/orchestrator";
 
@@ -32,7 +33,7 @@ interface Invitation {
 const DEFAULT_PORT = 47615;
 
 function Copyable({ label, text }: { label: string; text: string }) {
-  const [copied, setCopied] = useState(false);
+  const code = useRef<HTMLElement>(null);
   return (
     <div>
       <div className="overline">{label}</div>
@@ -40,23 +41,14 @@ function Copyable({ label, text }: { label: string; text: string }) {
         {/* Wrapped, not scrolled: a command with its middle off the edge of a
             box is one somebody copies half of. */}
         <code
+          ref={code}
           className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
                      border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
                      text-[11.5px] leading-relaxed text-[var(--ink-2)]"
         >
           {text}
         </code>
-        <button
-          type="button"
-          className="btn btn-ghost shrink-0"
-          onClick={() => {
-            void navigator.clipboard?.writeText(text);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1600);
-          }}
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
+        <CopyButton text={text} target={code} />
       </div>
     </div>
   );

@@ -13,9 +13,9 @@ import { useEffect, useState } from "react";
 import useSWR from "swr";
 
 import { DeviceCard, Headline, Timeline, deviceState } from "@/components/devices";
-import { Card, Chip, Empty, Page } from "@/components/ui";
+import { Card, Chip, Empty, Page, Stale } from "@/components/ui";
 import type { Device, DeviceSessions } from "@/lib/orchestrator";
-import { duration, fetcher, forgetDevice, pairedDevice, V1 } from "@/lib/orchestrator";
+import { duration, fetcher, forgetDevice, isGone, pairedDevice, V1 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 export default function Me() {
@@ -49,7 +49,9 @@ export default function Me() {
     );
   }
 
-  if (error) {
+  // Only a 404 is a verdict. Anything else, a relay blip or a restart, kept
+  // nothing and offered to forget the pairing (U9).
+  if (error && isGone(error)) {
     return (
       <Page eyebrow="Your machine" title="That machine is not on record">
         <Card>
@@ -67,6 +69,18 @@ export default function Me() {
     );
   }
 
+  if (error && !device) {
+    return (
+      <Page eyebrow="Your machine" title="Not answering">
+        <Card>
+          <Empty
+            title="The coordinator is not answering"
+            body="It may be off, or you may be off the campus network. This page asks again by itself."
+          />
+        </Card>
+      </Page>
+    );
+  }
   if (!device) return null;
 
   const st = deviceState(device, now);
@@ -79,6 +93,7 @@ export default function Me() {
       lede={st.says}
       actions={<Chip tone={st.tone}>{st.label}</Chip>}
     >
+      <Stale error={error} />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
         <Card title="What it has done" delay={40}>
           <Headline

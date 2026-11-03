@@ -184,6 +184,12 @@ class EventHub:
         q = self.subscribe()
         try:
             while True:
+                if q not in self._subscribers:
+                    # Dropped by `_fan_out`. What is still queued is stale, and
+                    # a stream that went on pinging would tell the page it is
+                    # live while nothing reaches it again (D8). Ending it makes
+                    # the browser reconnect and the page ask everything once.
+                    return
                 try:
                     yield await asyncio.wait_for(q.get(), timeout=KEEPALIVE_S)
                 except TimeoutError:

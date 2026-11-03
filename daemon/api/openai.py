@@ -13,10 +13,10 @@ first stage reports into the stream a client expects.
 The API key is a person's own (`daemon/api/keys.py`, Q4); the operator token
 works too, and on a pool with authentication off no key is asked for.
 
-Not here, said rather than faked: `n` above one, tools, logprobs, images. A
-request that asks for them is refused with OpenAI's own error shape, because an
-answer that silently ignored `tools` is a client waiting for a call that never
-comes.
+Not here, said rather than faked: `n` above one, tools, logprobs, images and
+audio, `response_format`, `logit_bias`, `top_k` and `min_p`. A request that
+asks for them is refused with OpenAI's own error shape, because an answer that
+silently ignored `tools` is a client waiting for a call that never comes.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -54,6 +54,11 @@ DEFAULT_TEMPERATURE = 0.8
 DEFAULT_TOP_P = 0.95
 DEFAULT_MAX_TOKENS = 512
 MAX_PROMPT_CHARS = 400_000
+# Each stop string is looked for at the end of the answer after every token,
+# at a cost that grows with the square of its length, on the first stage's loop
+# that every conversation shares (I4). Real stop strings are a few characters.
+STOP_MAX_CHARS = 256
+Stop = Annotated[str, Field(max_length=STOP_MAX_CHARS)]
 # A job keeps no submission time, and `created` is required: when this
 # coordinator started is the one honest thing to put there.
 _STARTED = int(time.time())
@@ -84,7 +89,8 @@ class ChatBody(BaseModel):
     top_p: float | None = Field(None, gt=0.0, le=1.0)
     stream: bool = False
     stream_options: StreamOptions | None = None
-    stop: str | list[str] | None = None
+    # OpenAI's limit of four. A fifth used to be dropped without a word.
+    stop: Stop | Annotated[list[Stop], Field(max_length=4)] | None = None
     # What `torch.Generator.manual_seed` takes, and what passes through the
     # supervisor's JSON as an integer: one outside it ended the served model.
     seed: int | None = Field(None, ge=-(2**63), le=2**63 - 1)
@@ -131,16 +137,34 @@ def _who(request: Request) -> Person | JSONResponse:
 
 def served(jobs: list[Job]) -> list[Job]:
     """Jobs that are serving a model, in the order they were submitted."""
-    out = []
-    for j in jobs:
-        if j.mode != "generate" or j.state in TERMINAL or not j.generate:
-            continue
-        try:
-            if json.loads(j.generate).get("serve"):
-                out.append(j)
-        except ValueError:
-            continue
-    return out
+    return [j for j in jobs if j.serves and j.state not in TERMINAL]
+
+
+# Fields this cannot honour, each with the values that ask for nothing. Let
+# through, any other value would be answered as if it had not been sent: a
+# client that asked for JSON parsing free text, a token biased away coming
+# back anyway (I7). Some clients send the neutral values on every request.
+NOT_HONOURED: dict[str, tuple[Any, ...]] = {
+    "response_format": (None, {"type": "text"}),
+    "logit_bias": (None, {}),
+    "tool_choice": (None, "none"),
+    "functions": (None, []),
+    "function_call": (None, "none"),
+    "top_k": (None, 0, -1),
+    "min_p": (None, 0),
+}
+
+
+def _not_honoured(body: ChatBody) -> str | None:
+    """The first thing `body` asks for that the answer would silently ignore."""
+    extra = body.model_extra or {}
+    for name, neutral in NOT_HONOURED.items():
+        if extra.get(name) not in neutral:
+            return name
+    for m in body.messages:
+        if isinstance(m.content, list) and any(p.get("type") != "text" for p in m.content):
+            return "content other than text"
+    return None
 
 
 def _text(m: ChatMessage) -> str:
@@ -230,6 +254,8 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         return _error(400, "tools are not supported", "invalid_request_error")
     if body.logprobs:
         return _error(400, "logprobs are not supported", "invalid_request_error")
+    if (asked := _not_honoured(body)) is not None:
+        return _error(400, f"{asked} is not supported", "invalid_request_error")
     messages = [{"role": m.role, "content": _text(m)} for m in body.messages]
     if sum(len(m["content"]) for m in messages) > MAX_PROMPT_CHARS:
         return _error(400, f"the messages are over {MAX_PROMPT_CHARS} characters",
@@ -271,7 +297,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
             left if left is not None else 1 << 30),
         "temperature": DEFAULT_TEMPERATURE if body.temperature is None else body.temperature,
         "top_p": DEFAULT_TOP_P if body.top_p is None else body.top_p,
-        "stop": [s for s in stop if s][:4],
+        "stop": [s for s in stop if s],
         "seed": body.seed,
         # What the placement was sized for (the key-value cache is part of the
         # plan), so the stage refuses a prompt the plan never budgeted.

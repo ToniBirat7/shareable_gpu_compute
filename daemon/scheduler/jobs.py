@@ -446,6 +446,17 @@ class Job:
         return self.progress.started
 
     @property
+    def serves(self) -> bool:
+        """A served model (`mode=generate`, `serve=true`): kept loaded to answer
+        requests, holding nothing a new placement could not load again."""
+        if self.mode != "generate" or not self.generate:
+            return False
+        try:
+            return bool(json.loads(self.generate).get("serve"))
+        except (ValueError, AttributeError):
+            return False
+
+    @property
     def anchored(self) -> bool:
         """Whether this job could run on Tier 1 alone, which is what D16 asks."""
         return self.state in (
@@ -1159,11 +1170,12 @@ class JobQueue:
         if job.state in TERMINAL:
             return applied
         was = job.state
-        if job.progress.failed and self.checkpoint_step(job) >= 0:
+        if job.progress.failed and (job.serves or self.checkpoint_step(job) >= 0):
             # Leave it RUNNING. The dispatcher sees the errored stage on its
             # next pass, re-plans onto whoever is left, and resumes. With no
             # checkpoint there is nothing to resume from and failing now is the
-            # honest answer, which is the branch below.
+            # honest answer, which is the branch below. A served model needs
+            # none: a new placement loads the base weights it was serving (I3).
             log.warning(
                 "stage reported an error; leaving it to the dispatcher to recover",
                 job_id=job.job_id, node_id=node_id,

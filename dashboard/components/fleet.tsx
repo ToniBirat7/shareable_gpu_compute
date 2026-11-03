@@ -215,7 +215,7 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
           : undefined
       }
     >
-      {error && !data && <Empty title="Cannot reach the orchestrator" body={`Nothing is answering at ${V1}.`} hint="uv run scripts/ops/orchestrator.py" />}
+      {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} hint="uv run scripts/ops/orchestrator.py" />}
       {!error && !data && <p className="text-[12.5px] text-[var(--ink-muted)]">Loading</p>}
       {data?.workers.length === 0 && (
         <Empty

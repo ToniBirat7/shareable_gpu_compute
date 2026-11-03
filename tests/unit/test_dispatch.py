@@ -223,7 +223,7 @@ def shard(layers) -> bytes:
 
 def running(
     spare: int = 1, checkpoint_at: int | None = 40, now: float = 300.0,
-    tokens_per_step: int = 0,
+    tokens_per_step: int = 0, serve: bool = False,
 ):
     """A running job, optionally with a checkpoint and a spare machine.
 
@@ -234,12 +234,16 @@ def running(
     the steps because that is the order a trainer sends them, and because a
     `ready` arriving after a `step` puts the stage back into `ready`, which the
     dispatcher correctly reads as still loading its model.
+
+    `serve` makes it a served model (`mode=generate`, `serve=true`): its stages
+    say they are connected and then answer requests, and never step.
     """
     from daemon.store.sqlite import Store
 
     reg, ids = pool(n=4 + spare, upto=now)
     q = JobQueue(reg, Store())
-    job = q.plan(q.submit("m", model()), now=now)
+    kind = {"mode": "generate", "generate": SERVED} if serve else {}
+    job = q.plan(q.submit("m", model(), **kind), now=now)
     nodes = sorted(job.progress.stages)
     # A worker reports the VRAM that is free *while it trains*, so a machine
     # holding a stage of this job reports what is left over. The fixture used to
@@ -258,7 +262,8 @@ def running(
                 "event": "ready", "microbatches": 2,
                 "tokens_per_step": tokens_per_step,
             }], at=now)
-        q.record_progress(job, n, [{"event": "step", "step": 10}], at=now)
+        q.record_progress(job, n, [
+            {"event": "connected"} if serve else {"event": "step", "step": 10}], at=now)
     if checkpoint_at is not None:
         spans = {s.node_id: range(s.layer_start, s.layer_end)
                  for g in job.plan.groups for s in g.stages}
@@ -266,6 +271,10 @@ def running(
             q.record_adapter(job, n, shard(spans[n]), rank=8, alpha=16,
                              targets="q_proj,v_proj", step=checkpoint_at, at=now)
     return Dispatcher(reg, q), q, job, reg, ids, nodes
+
+
+SERVED = '{"prompts": [], "max_new_tokens": 256, "temperature": 0.8, "serve": true, ' \
+    '"slots": 2, "context": 256}'
 
 
 def silence(reg, ids, gone, upto: float, start: float = 300.0) -> None:
@@ -336,6 +345,50 @@ def test_without_a_checkpoint_it_fails_rather_than_silently_starting_over():
     d.tick(now=900.0)
     assert job.state is JobState.FAILED
     assert job.restarts == 0
+
+
+def test_a_served_model_is_placed_again_when_a_machine_leaves():
+    """A served model has no checkpoint and needs none: its stages hold the
+    base weights, which is exactly where a new placement starts. It was failed
+    like a training run with nothing to resume, so one closed lid ended the
+    service until somebody submitted it again (I3)."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None, serve=True)
+    assert job.state is JobState.RUNNING
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    report = d.tick(now=900.0)
+    assert job.state is JobState.PLANNED, job.reason
+    assert job.resume_step == -1
+    assert nodes[0] not in job.progress.stages
+    assert report.recovered and report.recovered[0][0] == job.job_id
+
+
+def test_a_served_model_whose_stage_fails_is_placed_again_without_it():
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None, serve=True)
+    q.record_progress(job, nodes[0], [{"event": "error", "error": "CUDA out of memory"}],
+                      at=300.0)
+    assert job.state is JobState.RUNNING, "failed before the dispatcher could place it again"
+    beat(reg, ids, upto=330.0, start=300.0)
+    d.tick(now=330.0)
+    assert job.state is JobState.PLANNED, job.reason
+    assert nodes[0] not in job.progress.stages
+
+
+def test_a_served_model_hits_the_restart_cap_only_in_a_crash_loop():
+    """The cap stops a placement that keeps dying. A model kept warm for a week
+    is moved every time a laptop leaves, and three of those used to end it."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None, serve=True)
+    job.restarts = d.max_restarts                # long ago, by the dispatcher's clock
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+    assert job.state is JobState.PLANNED, job.reason
+    assert job.restarts == 1
+
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=None, serve=True)
+    job.restarts = d.max_restarts
+    d.served_recovered_at[job.job_id] = 850.0    # and the last one a minute ago
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+    assert job.state is JobState.FAILED
 
 
 def test_a_checkpoint_only_some_stages_reached_is_not_a_checkpoint():

@@ -30,6 +30,8 @@ export function setLive(now: boolean): void {
   if (open === now) return;
   open = now;
   due.clear();
+  for (const t of later.values()) clearTimeout(t);
+  later.clear();
   void mutate((key) => typeof key === "string" && key.startsWith(V1));
 }
 
@@ -47,7 +49,8 @@ export function staleBy(kind: string, data: { job_id?: string }): ((key: string)
     case "cluster":
       return [under(`${V1}/workers`), under(`${V1}/devices`), under(`${V1}/dispatcher`), under(`${V1}/credits`)];
     case "job_state":
-      return [under(`${V1}/jobs`), under(`${V1}/credits`), under(`${V1}/dispatcher`)];
+      // `/devices` too: a job settling pays the devices that took part (U4).
+      return [under(`${V1}/jobs`), under(`${V1}/credits`), under(`${V1}/dispatcher`), under(`${V1}/devices`)];
     case "job_progress":
       return [
         (key: string) => key === `${V1}/jobs`,
@@ -62,12 +65,26 @@ export function staleBy(kind: string, data: { job_id?: string }): ((key: string)
 // stage, and progress arrives from every stage of every group.
 const THROTTLE_MS = 1_000;
 const due = new Map<string, number>();
+// A key an event made stale inside its second, asked once more when the second
+// ends. Dropping it lost the last event of a burst, which is the one that
+// matters: a job's `done` 200 ms after its progress waited out the 30 s poll (U5).
+const later = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function revalidate(tests: ((key: string) => boolean)[], now = Date.now()): void {
   if (tests.length === 0) return;
   void mutate((key) => {
     if (typeof key !== "string" || !tests.some((t) => t(key))) return false;
-    if ((due.get(key) ?? 0) > now) return false;
+    const at = due.get(key) ?? 0;
+    if (at > now) {
+      if (!later.has(key)) {
+        later.set(key, setTimeout(() => {
+          later.delete(key);
+          due.set(key, Date.now() + THROTTLE_MS);
+          void mutate(key);
+        }, at - now));
+      }
+      return false;
+    }
     due.set(key, now + THROTTLE_MS);
     return true;
   });

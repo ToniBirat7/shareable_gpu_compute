@@ -76,12 +76,26 @@ export function usePoll<T>(
       }
     };
     let answered = 0;
+    let later: number | undefined;
     const heard = (e: PoolEvent | null) => {
       if (!staleRef.current) return;
       if (e !== null && !staleRef.current(e)) return;
       const now = Date.now();
-      if (e !== null && now - answered < THROTTLE_MS) return;
+      if (e !== null && now - answered < THROTTLE_MS) {
+        // Asked again when the second ends, not dropped: the last event of a
+        // burst (a job's `done` just after its progress) is the one that
+        // matters, and it used to wait for the slow poll (U5).
+        later ??= window.setTimeout(() => {
+          later = undefined;
+          answered = Date.now();
+          window.clearTimeout(timer);
+          void run();
+        }, answered + THROTTLE_MS - now);
+        return;
+      }
       answered = now;
+      window.clearTimeout(later);
+      later = undefined;
       window.clearTimeout(timer);
       void run();
     };
@@ -97,6 +111,7 @@ export function usePoll<T>(
     return () => {
       alive = false;
       window.clearTimeout(timer);
+      window.clearTimeout(later);
       document.removeEventListener("visibilitychange", wake);
       listeners.delete(heard);
     };

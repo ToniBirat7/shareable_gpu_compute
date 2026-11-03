@@ -108,7 +108,7 @@ class Attached:
                 base = getattr(parent, leaf)
             except AttributeError as exc:
                 raise AttachError(f"this model has no projection at {path}") from exc
-            if not hasattr(base, "weight"):
+            if not (hasattr(base, "in_features") and hasattr(base, "out_features")):
                 raise AttachError(f"{path} is not a projection an adapter can be added to")
             wrapped = AttachedLinear(base, self.routing)
             setattr(parent, leaf, wrapped)
@@ -137,11 +137,14 @@ class Attached:
             wrapped = self._wrap(mod_path)
             if wrapped is None:
                 continue
-            weight = wrapped.base.weight
-            if a.shape[1] != weight.shape[1] or b.shape[0] != weight.shape[0]:
+            # The shape the projection was built with, not its weight's: an
+            # nf4 base packs its weight into one column (I6), and the trainer
+            # sizes an adapter by these two as well.
+            shape = (wrapped.base.out_features, wrapped.base.in_features)
+            if a.shape[1] != shape[1] or b.shape[0] != shape[0]:
                 raise AttachError(
                     f"{mod_path}: the adapter is {tuple(b.shape)} x {tuple(a.shape)} and the "
-                    f"projection is {tuple(weight.shape)}; it was trained on another model")
+                    f"projection is {shape}; it was trained on another model")
             # scale = alpha / rank, and the rank is the file's to say.
             wrapped.pairs[name] = (
                 a.to(self.device, self.dtype), b.to(self.device, self.dtype),

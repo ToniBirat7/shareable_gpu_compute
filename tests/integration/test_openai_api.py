@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -125,13 +126,56 @@ async def test_a_seed_the_trainer_cannot_take_is_refused_at_the_door():
             assert r.status_code in (400, 422), seed
 
 
+async def test_stop_strings_are_bounded_at_the_door():
+    """The first stage looks for a stop string's start at the end of the
+    answer after every token, at a cost that grows with the square of its
+    length, on the loop every conversation shares. Four of 100k characters
+    froze them all (I4). A fifth used to be dropped without a word, which is
+    an answer the client did not ask for."""
+    from daemon.api.openai import STOP_MAX_CHARS
+
+    long = "x" * (STOP_MAX_CHARS + 1)
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        for stop in (long, [long], ["a", "b", "c", "d", "e"]):
+            r = await asyncio.wait_for(
+                c.post("/v1/chat/completions", json={**ASK, "stop": stop}), timeout=5)
+            assert r.status_code in (400, 422), stop
+        at_cap = ["y" * STOP_MAX_CHARS, "a", "b", "c"]
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "stop": at_cap}),
+            _stage(c, job_id, first, TOKENS),
+        )
+        assert answer.status_code == 200, answer.text
+        assert req["stop"] == at_cap
+
+
 async def test_what_would_be_silently_ignored_is_refused():
+    """A client that asked for JSON and parses free text, or that biased a
+    token away and gets it, was answered as if it had asked for nothing (I7)."""
     async with _app() as c:
         await _serve(c)
-        for extra in ({"n": 2}, {"tools": [{"type": "function"}]}, {"logprobs": True}):
-            r = await c.post("/v1/chat/completions", json={**ASK, **extra})
+        for extra in ({"n": 2}, {"tools": [{"type": "function"}]}, {"logprobs": True},
+                      {"response_format": {"type": "json_object"}},
+                      {"logit_bias": {"42": -100}}, {"tool_choice": "auto"},
+                      {"functions": [{"name": "f"}]}, {"top_k": 40}, {"min_p": 0.05}):
+            r = await asyncio.wait_for(
+                c.post("/v1/chat/completions", json={**ASK, **extra}), timeout=5)
             assert r.status_code == 400, extra
-            assert "not supported" in r.json()["error"]["message"]
+            assert "not supported" in r.json()["error"]["message"], extra
+
+
+async def test_the_values_that_ask_for_nothing_are_let_through():
+    """What some clients send on every request whatever the user set: refusing
+    these would refuse those clients outright."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        neutral = {"response_format": {"type": "text"}, "logit_bias": {},
+                   "tool_choice": "none", "top_k": -1, "min_p": 0}
+        answer, _ = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, **neutral}),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200, answer.text
 
 
 async def test_an_answer_comes_back_whole_with_its_usage():
@@ -183,11 +227,23 @@ async def test_content_given_as_parts_is_read_as_its_text():
     async with _app() as c:
         job_id, first = await _serve(c)
         parts = {"model": MODEL, "messages": [{"role": "user", "content": [
-            {"type": "text", "text": "Say "}, {"type": "image_url", "image_url": {}},
-            {"type": "text", "text": "hello."}]}]}
+            {"type": "text", "text": "Say "}, {"type": "text", "text": "hello."}]}]}
         _, req = await asyncio.gather(
             c.post("/v1/chat/completions", json=parts), _stage(c, job_id, first, TOKENS))
         assert req["messages"] == [{"role": "user", "content": "Say hello."}]
+
+
+async def test_an_image_is_refused_not_dropped():
+    """A question about an image was answered as if no image had been sent (I7)."""
+    async with _app() as c:
+        await _serve(c)
+        for part in ({"type": "image_url", "image_url": {"url": "data:,"}},
+                     {"type": "input_audio", "input_audio": {}}):
+            body = {"model": MODEL, "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "What is this?"}, part]}]}
+            r = await asyncio.wait_for(c.post("/v1/chat/completions", json=body), timeout=5)
+            assert r.status_code == 400, part
+            assert "not supported" in r.json()["error"]["message"]
 
 
 async def test_a_refusal_from_the_stage_is_a_status_not_an_empty_answer():
@@ -278,6 +334,62 @@ async def test_a_cancelled_model_answers_whoever_was_waiting():
         got = (await c.get(f"/api/v1/jobs/{job_id}/requests",
                            params={"node_id": first, "wait": 5})).json()
         assert got == {"request": None, "state": "cancelled"}
+
+
+async def _stage_fails(c, job_id: str, node: str) -> Any:
+    """The first stage's trainer dies, and the dispatcher's next pass sees it."""
+    from daemon.api import orchestrator
+
+    r = await c.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": node, "events": [{"event": "error", "error": "CUDA out of memory"}]})
+    assert r.status_code == 200, r.text
+    report = orchestrator.get_dispatcher().tick()
+    orchestrator._after_tick(report)
+    return report
+
+
+async def test_a_model_placed_again_ends_what_it_was_answering_and_keeps_what_waits():
+    """A served model is placed again when a stage fails (I3). An answer the
+    old first stage was giving will never finish, so it ends at once, as a
+    503 a client may retry; a request nobody had taken yet is the new first
+    stage's to answer."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        await c.post("/api/v1/workers/register", json={
+            "node_id": "lab2", "tier": 1, "vram_free_gb": 12.0, "vram_total_gb": 12.0,
+            "tflops": 12.7, "gpu_name": "RTX 3060", "host": "10.0.0.3",
+        })
+        talking = asyncio.create_task(c.post("/v1/chat/completions", json=ASK))
+        await _stage(c, job_id, first, [])
+        waiting = asyncio.create_task(c.post("/v1/chat/completions", json=ASK))
+        await asyncio.sleep(0.05)
+
+        report = await _stage_fails(c, job_id, first)
+        assert report.recovered, report
+        r = await asyncio.wait_for(talking, 5)
+        assert r.status_code == 503, r.text
+        assert "ask again" in r.json()["error"]["message"]
+
+        job = (await c.get(f"/api/v1/jobs/{job_id}")).json()
+        now_first = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+        assert now_first != first
+        answer, _ = await asyncio.gather(
+            asyncio.wait_for(waiting, 10), _stage(c, job_id, now_first, TOKENS))
+        assert answer.status_code == 200, answer.text
+
+
+async def test_a_served_model_with_nowhere_to_go_tells_whoever_was_waiting():
+    """Failed by the dispatcher rather than by a report, a served model left
+    its waiting requests to time out after five minutes."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        ask = asyncio.create_task(c.post("/v1/chat/completions", json=ASK))
+        await asyncio.sleep(0.05)
+        report = await _stage_fails(c, job_id, first)
+        assert report.failed, report
+        r = await asyncio.wait_for(ask, 5)
+        assert r.status_code == 500
+        assert "stopped being served" in r.json()["error"]["message"]
 
 
 async def test_a_full_queue_is_a_429_not_a_connection_left_open():

@@ -636,6 +636,33 @@ async def test_post_training_eval_is_unmetered(client):
         assert b.node_id == a.node_id
 
 
+async def test_an_evaluation_result_is_published(client, monkeypatch):
+    """A job's evaluation reached a page only on its 30 s poll (U4)."""
+    from daemon.api import orchestrator
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState
+
+    seen: list[str] = []
+
+    class Hub:
+        def publish(self, kind: str, data: dict) -> None:
+            if kind == "job_state":
+                seen.append(data["job_id"])
+
+    token = await register_worker(client, "node-1")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    assert job is not None
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.state = JobState.DONE
+    monkeypatch.setattr(orchestrator.events, "hub", lambda: Hub())
+    r = await client.post(f"/api/v1/jobs/{job_id}/eval", json={
+        "node_id": "node-1", "eval_loss": 2.0, "perplexity": 7.4},
+        headers={"authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text
+    assert seen == [job_id]
+
+
 async def test_eval_failed_endpoint(client):
     from daemon.api.orchestrator import _jobs
     from daemon.scheduler.jobs import JobState

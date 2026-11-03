@@ -46,7 +46,7 @@
      looks it should be because there is only so much room above the floor: four
      legible weights on this ground is what fits, and a fifth would be a level
      nothing is allowed to use. `--ink-muted` is not exempt - it draws "No
-     workers", "Cannot reach the orchestrator", job ids and the chart's axis
+     workers", "Cannot reach the coordinator", job ids and the chart's axis
      labels, which is content, not a placeholder. */
   --ink: #e6edf3;
   --ink-2: #adbac7;

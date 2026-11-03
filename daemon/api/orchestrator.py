@@ -74,6 +74,7 @@ from daemon.net.endpoints import (
     dial_candidates,
     parse_endpoints,
 )
+from daemon.net.wire import MAX_FRAME
 from daemon.node.workers import LINK_KEPT_S, WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
@@ -235,7 +236,7 @@ def start(db_path: str | None = None) -> Dispatcher:
     reset_state(db_path)
     # Anything the loop did, told to whoever is watching - from the dispatcher's
     # own thread, after `tick` returned and released the lock.
-    _dispatcher.on_tick = _publish_tick
+    _dispatcher.on_tick = _after_tick
     _dispatcher.start()
     log.info("orchestrator started", db=db_path or ":memory:")
     return _dispatcher
@@ -702,6 +703,7 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
 @router.post("/workers/heartbeat")
 def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
     auth.verify_worker(request, body.node_id)
+    before = _face(body.node_id)
     try:
         if body.yielded is not None:
             _registry.set_yielded(body.node_id, body.yielded, body.yield_reason)
@@ -718,6 +720,10 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
         raise HTTPException(
             status_code=409, detail=f"{body.node_id} must register before heartbeating"
         ) from exc
+    # Said when it changes, not on every beat: a pause, a battery, a problem.
+    # With the stream open a page asks only every 30 s (U4).
+    if _face(body.node_id) != before:
+        _publish_cluster(f"{body.node_id} changed")
     return {
         "node_id": body.node_id,
         "health": _registry.detector.status(body.node_id).value,
@@ -1194,6 +1200,7 @@ def drop_worker(node_id: str, request: Request) -> dict[str, Any]:
     # And its credentials with it. Dropping a node that keeps a working token
     # is an eviction it can undo by carrying on as if nothing happened.
     auth.revoke(node_id)
+    _publish_cluster(f"{node_id} was dropped")
     return {"node_id": node_id, "dropped": True}
 
 
@@ -1418,6 +1425,25 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
                    f"fits (D2); full-weight training needs bfloat16 or float32.",
         )
 
+    # The largest frame a boundary sends, raw: a served model's prefill is one
+    # conversation's whole prompt, a training micro-batch is `batch` windows
+    # (int8 falls back to raw on a value it cannot scale), and labels ride
+    # along at 8 bytes a token. Over the wire's limit a stage raised
+    # `FrameTooLarge` on its first long prompt or first step, after every stage
+    # had loaded a model (I8). Chunked prefill is what lifts this for serving.
+    rows = 1 if body.mode == "generate" else body.batch
+    width = 4 if body.dtype == "float32" else 2
+    frame = rows * body.seq_len * (profile.hidden_size * width + 8)
+    if frame > MAX_FRAME:
+        raise HTTPException(
+            status_code=422,
+            detail=f"seq_len {body.seq_len} x {rows} row(s) at hidden size "
+                   f"{profile.hidden_size} sends {frame / 2**20:.0f} MB between "
+                   f"stages in one frame, and the wire carries at most "
+                   f"{MAX_FRAME // 2**20} MB: lower seq_len"
+                   + ("" if rows == 1 else " or batch"),
+        )
+
     spec = None
     if body.dataset:
         try:
@@ -1486,6 +1512,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         _jobs.plan(job)
     except TopologyError as exc:  # pragma: no cover - plan() handles its own
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _publish_state(job)
 
     if job.state is JobState.REJECTED:
         # 402 when the pool *could* run it and the submitter cannot pay for it,
@@ -1758,6 +1785,7 @@ def submit_job_eval(
         raise HTTPException(status_code=403, detail=str(exc)) from None
     except JobNotDoneError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+    _publish_state(job)
 
     return {
         "job_id": job.job_id,
@@ -1801,6 +1829,7 @@ def report_job_eval_failure(
         raise HTTPException(status_code=403, detail=str(exc)) from None
     except JobNotDoneError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+    _publish_state(job)
     return {
         "job_id": job.job_id,
         "evaluator": job.evaluator,
@@ -1898,6 +1927,7 @@ def dispatcher_tick(request: Request) -> dict[str, Any]:
     """Run one pass now. For operators and for tests; the loop runs anyway."""
     auth.require_operator(request)
     r = _dispatcher.tick()
+    _after_tick(r)
     return {
         "planned": r.planned,
         "replanned": r.replanned,
@@ -2171,6 +2201,7 @@ async def upload_adapter(
         with contextlib.suppress(OSError):
             dest.unlink()
         raise HTTPException(status_code=422, detail="empty body")
+    was_complete = (await run_in_threadpool(_jobs.adapter_status, job))["complete"]
     try:
         await run_in_threadpool(
             _jobs.record_adapter,
@@ -2194,6 +2225,9 @@ async def upload_adapter(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     status = await run_in_threadpool(_jobs.adapter_status, job)
+    if status["complete"] and not was_complete:
+        # The adapter is ready to download: what *Try it* waits for (U4).
+        _publish_state(job)
     return {
         "job_id": job_id, "node_id": node_id, "bytes": size,
         "complete": status["complete"], "missing": status["missing"],
@@ -3700,6 +3734,38 @@ def _publish_cluster(why: str) -> None:
             for v in peers
         ],
     })
+
+
+# The pool's health as `_after_tick` last published it.
+_health_said: dict[str, str] = {}
+
+
+def _after_tick(report: Any) -> None:
+    """What the dispatcher's thread does once a pass has released the lock.
+
+    A served model the pass placed again, or failed, has clients waiting on
+    it here and nowhere else: without this, an answer the old placement was
+    giving waited out its two-minute token timeout, and every request for a
+    failed model its five-minute pickup timeout (I3).
+    """
+    global _health_said
+    for job_id, _ in report.recovered:
+        _serving.replaced(job_id)
+    for job_id, _ in report.failed:
+        _serving.forget(job_id)
+    _publish_tick(report)
+    # A machine gone quiet with no job to act on is a pass that did nothing,
+    # and `_publish_tick` says nothing for those (U4, D11).
+    health = {v.report.node_id: v.health.value for v in _registry.snapshot()}
+    if health != _health_said and not report.acted:
+        _publish_cluster("a machine's health changed")
+    _health_said = health
+
+
+def _face(node_id: str) -> tuple[str, str, list[dict[str, str]]]:
+    """What the pool's pages show of one machine, to say when it changes."""
+    return (_registry.detector.status(node_id).value,
+            _registry.detector.yield_reason(node_id), _registry.problems_of(node_id))
 
 
 def _publish_tick(report: Any) -> None:
