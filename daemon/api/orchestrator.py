@@ -2564,6 +2564,7 @@ def download_resume(
     job_id: str, request: Request,
     kind: Literal["adapter", "optimizer"] = "adapter",
     step: int | None = None,
+    node_id: str = "",
 ) -> Response:
     # Any enrolled worker, not a named one: a re-plan can hand this job's stages
     # to any machine in the pool, and the one that needs the checkpoint is
@@ -2588,7 +2589,11 @@ def download_resume(
     # A freeze the dispatcher's pass made is merged here if its own settle has
     # not got to it, so what is served is never the point before it.
     settle_freezes(_jobs, job_id)
-    on_disk = _jobs.resume_checkpoint_path(job, kind, step)
+    # The asker's own moments where the weights are the sync's: they carry
+    # none, and a stage keeps its own across a sync. Named, not checked, as the
+    # rest of this route: any enrolled worker may fetch a checkpoint.
+    on_disk = (_jobs.own_moments_path(job, node_id, step) if kind == "optimizer" else None) \
+        or _jobs.resume_checkpoint_path(job, kind, step)
     if on_disk is not None and on_disk[0].exists():
         return FileResponse(
             on_disk[0],

@@ -2700,10 +2700,8 @@ class JobQueue:
         # Adapter only. There is no averaged optimiser state and there should
         # not be: the outer step replaces the weights. But a stage's own moments
         # are not cleared at a sync (`inner_moments` is `keep` by default, O4),
-        # so a resume from here starts Adam at zero where an uninterrupted run
-        # would not. Serving each stage its own moments from the end of the
-        # interval needs the worker to say who it is on this fetch; open, see
-        # `RESUME.md` 2026-11-03.
+        # so the route serves each stage its own from the interval's end
+        # (`own_moments_path`) rather than starting Adam at zero.
         if kind == "adapter" and job.sync_every > 0 and self.store is not None:
             # Decide from the metadata, then read the weights only if this
             # branch is the answer. It used to read them to find out whether it
@@ -2777,6 +2775,34 @@ class JobQueue:
                 if (frozen is None or at >= frozen[1]) and (at_most is None or at <= at_most):
                     return paths[0], at
         return frozen
+
+    @guarded
+    def own_moments_path(
+        self, job: Job, node_id: str, at_most: int | None = None
+    ) -> tuple[Path, int] | None:
+        """This stage's own moments, when what it resumes from is the sync's weights.
+
+        The global weights carry no moments and a stage keeps its own across a
+        sync (`inner_moments` keep, O4), so the moments that go with the weights
+        at boundary `b` are the stage's own from step `b - 1`, the interval's
+        last, which is the step its checkpoint is written at. Per stage because
+        each group's moments are its own: the frozen file holds one group's.
+        None, and the frozen answer stands, wherever that is not the case.
+        """
+        if self.store is None or job.sync_every <= 0 or not node_id:
+            return None
+        weights = self.resume_checkpoint_path(job, "adapter", at_most)
+        meta = self.store.sync_meta(job.job_id)
+        if weights is None or meta is None:
+            return None
+        at = int(meta["outer_step"]) * job.sync_every
+        if weights[1] != at:
+            return None
+        rows = self.store.adapter_history(job.job_id, "optimizer").get(node_id, [])
+        row = next((r for r in rows if int(r["step"]) == at - 1 and r["path"]), None)
+        if row is None or not Path(row["path"]).exists():
+            return None
+        return Path(row["path"]), at
 
     @guarded
     def _rejoin_step(self, job: Job, group_id: int) -> int:

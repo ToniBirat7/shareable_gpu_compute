@@ -831,6 +831,30 @@ def test_a_frozen_checkpoint_keeps_one_group_s_moments_and_not_all_of_them(tmp_p
     assert step == 7
 
 
+def test_a_resume_from_the_sync_weights_gets_the_stage_its_own_moments(tmp_path):
+    """The global weights carry no moments, and a stage keeps its own across a
+    sync (`inner_moments` keep, O4). So a stage resumed at a boundary takes its
+    own from the interval's last step, which is what it would have carried into
+    the boundary had nothing stopped it. The pilot's rewinds started Adam at zero."""
+    queue, job, shard = two_group_job(tmp_path)
+    job.sync_every = 20
+    queue.store.put_sync(job.job_id, outer_step=3, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+    # As a worker sends them: a file, not bytes in the database.
+    for node, layers, step in (("g1s0", [0, 1], 59), ("g0s1", [2, 3], 39)):
+        f = tmp_path / f"{node}.optim.safetensors"
+        f.write_bytes(shard(layers))
+        queue.record_adapter(job, node, rank=8, alpha=16, targets="q", step=step,
+                             kind="optimizer", path=str(f), size=f.stat().st_size)
+
+    own = queue.own_moments_path(job, "g1s0", 60)
+    assert own is not None and own[1] == 60 and own[0].exists()
+    # Not another interval's moments, and not where the weights are not the sync's.
+    assert queue.own_moments_path(job, "g0s1", 60) is None
+    assert queue.own_moments_path(job, "g1s0", 40) is None
+    assert queue.own_moments_path(job, "nobody", 60) is None
+
+
 def test_one_group_still_needs_every_stage(tmp_path):
     """The G=1 path is unchanged: there is no other group to fall back to."""
     from daemon.models.adapter import AdapterError
