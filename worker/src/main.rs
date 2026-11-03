@@ -984,9 +984,12 @@ fn reach_from(base: &str) -> Vec<(Option<IpAddr>, String)> {
 /// asked about: the probe listener when it is up, and the data plane's first
 /// port for the moment of the test, unless a stage holds it. Asked from each
 /// address in turn, since the pool dials back only where it was asked from.
-fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
+///
+/// Not the data port while this machine holds an assignment (W8): the test
+/// keeps it for seconds, and a stage that started meanwhile could not bind it.
+fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: Arc<guard::Guard>) {
     thread::spawn(move || loop {
-        let held = probe::bind(data_port()).ok();
+        let held = if guards.training() { None } else { probe::bind(data_port()).ok() };
         let mut ports = Vec::new();
         if probing {
             ports.push(probe_port());
@@ -2224,7 +2227,6 @@ fn agent() -> Result<(), String> {
             false
         }
     };
-    watch_reach(base.clone(), node_id.clone(), tier, listening);
     let probing = Arc::new(AtomicBool::new(false));
     let mut last_probe: Option<Instant> = None;
 
@@ -2238,6 +2240,7 @@ fn agent() -> Result<(), String> {
     watch_storage();
     watch_seal();
     let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
+    watch_reach(base.clone(), node_id.clone(), tier, listening, Arc::clone(&guards));
     // A machine that joined a pool takes part in choosing who coordinates it
     // when its coordinator falls silent (D37).
     let watch = joined.as_ref().map(|_| vote::Watch::new(&home()));

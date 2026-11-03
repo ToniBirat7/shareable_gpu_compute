@@ -178,6 +178,28 @@ def test_a_peer_that_starts_late_is_still_reached():
 # ───────────────────────── listening ─────────────────────────
 
 
+def test_a_stage_waits_a_moment_for_a_port_its_own_machine_is_holding():
+    """The supervisor's dial-back check holds the data port for seconds at a
+    time, and a stage starting then failed its job on EADDRINUSE (W8)."""
+    import time
+
+    port = _free_port()
+    held = socket.create_server(("", port))
+    threading.Timer(1.0, held.close).start()
+    began = time.monotonic()
+    srv = paths.listen(port)
+    assert time.monotonic() - began >= 0.9
+    srv.close()
+
+    # Held for longer than a stage waits: said, not waited on forever.
+    held = socket.create_server(("", port))
+    try:
+        with pytest.raises(OSError):
+            paths.listen(port, wait_s=0.5)
+    finally:
+        held.close()
+
+
 def test_a_stranger_no_longer_ends_the_stage():
     """It used to: a wrong token raised, and the stage exited. So any host able
     to reach the port could stop a job, and a dialler abandoning a half-open

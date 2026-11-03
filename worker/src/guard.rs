@@ -378,7 +378,9 @@ impl Guard {
         self.committed.store(false, Ordering::Relaxed);
     }
 
-    fn training(&self) -> bool {
+    /// Whether this machine holds an assignment, from accepting it until its
+    /// trainer is gone.
+    pub fn training(&self) -> bool {
         self.committed.load(Ordering::Relaxed) || self.running.lock().map(|s| s.is_some()).unwrap_or(false)
     }
 
