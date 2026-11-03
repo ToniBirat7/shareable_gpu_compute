@@ -231,6 +231,28 @@ def test_no_group_is_admitted_where_the_run_ends(running_two_groups):
     assert q.try_admit_group(job, now=CLOCK + 120.0) == (False, "the run ends at this boundary")
 
 
+def test_a_whole_job_plan_forgets_the_old_plans_group_resume_points(running_two_groups):
+    """Group 1 was admitted at step 20, so `group_resume[1] = 20`. The job ran
+    to 1420 and hibernated; on waking, a new plan numbered its groups 0 and 1
+    again, and group 1 was handed `resume_step=20` over the job's 1420. Its
+    `/resume?step=20` found nothing, so it started from fresh weights reported
+    as step 20 (T4). A whole-job plan is a new set of groups: none of the old
+    plan's per-group points applies to it."""
+    from daemon.scheduler.jobs import assignments_for_plan
+
+    q, job, reg, spares, store = running_two_groups
+    job.group_resume[1] = 20
+    job.group_spiked_at[1] = 18
+    job.group_skip[1] = 200
+    job.resume_step = 1420
+    job.state = JobState.HIBERNATING
+
+    woke = q.plan(job, now=CLOCK + 600.0, soft=True)
+    assert woke.state is JobState.PLANNED
+    assert {a.resume_step for a in assignments_for_plan(job, reg)} == {1420}
+    assert not job.group_resume and not job.group_spiked_at and not job.group_skip
+
+
 def test_reclaim_leases_on_timeout(running_two_groups):
     """Silent/expired group leases are reclaimed back to free."""
     q, job, reg, spares, _ = running_two_groups

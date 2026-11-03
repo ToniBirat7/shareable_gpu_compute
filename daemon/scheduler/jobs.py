@@ -1101,6 +1101,13 @@ class JobQueue:
         # with them would make a recovered job look like a new one and lose the
         # only record that the first attempt happened.
         losses, evals = job.progress.losses, job.progress.eval_losses
+        # Only `plan` calls this, and a whole-job plan numbers its groups
+        # afresh: a point one group of the old plan was to resume at, skip
+        # from or roll back past names nothing in this one, and it outranked
+        # the job's own resume step (a wake at 1420 handed a group step 20).
+        job.group_resume.clear()
+        job.group_skip.clear()
+        job.group_spiked_at.clear()
         job.progress = JobProgress()
         job.progress.losses = losses
         job.progress.eval_losses = evals
