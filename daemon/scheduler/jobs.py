@@ -62,7 +62,7 @@ from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
 from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
 from daemon.scheduler import peer_sync, rates
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.progress import JobProgress
+from daemon.scheduler.progress import JobProgress, clean_event
 from daemon.scheduler.topology import (
     TIER_LAB,
     ModelProfile,
@@ -1143,6 +1143,7 @@ class JobQueue:
         and the dispatcher fails the job then - with a reason that has been
         through a recovery attempt rather than one that assumed it was pointless.
         """
+        events = [clean_event(e) for e in events]
         for e in events:
             if e.get("event") == "corpus":
                 self.note_corpus(job, dict(e))
@@ -1665,7 +1666,7 @@ class JobQueue:
         """
         try:
             return job.progress.accept(node_id, event)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, ArithmeticError):
             return False
 
     @guarded

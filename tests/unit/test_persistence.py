@@ -532,3 +532,32 @@ def test_dropping_shards_deletes_their_files(tmp_path):
     assert [p.exists() for p in paths] == [True, False, True]
     store.clear_adapters("j")
     assert not any(p.exists() for p in paths)
+
+
+@pytest.mark.parametrize("bad", [
+    {"event": "step", "step": 1, "loss": float("nan")},
+    {"event": "step", "step": float("inf")},
+    {"event": "step", "step": 1e19},
+    {"event": "step", "step": 1, "ms": float("nan")},
+    {"event": "step", "step": 1, "loss": 1.0,
+     "spike": {"step": 1, "reason": "not finite", "loss": float("nan"), "ema": float("inf")}},
+    {"event": "done", "steps": float("inf"), "wall_s": float("nan")},
+])
+def test_one_bad_number_from_a_worker_never_stops_the_job_being_saved(db, bad):
+    """Python's JSON parser takes `NaN`, `Infinity` and 1e19, and one of them
+    in one event made every later save of the job fail: a NaN in `REAL NOT
+    NULL`, an int too large for SQLite, or a 500 from `int(inf)` (D5)."""
+    import json
+
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    last = nodes[-1]
+    q.record_progress(job, last, [bad])
+    q.record_progress(job, last, [{"event": "step", "step": 5, "loss": 0.5}])
+    # What the API serves is strict JSON, which has no NaN.
+    json.dumps(job.progress.as_json(), allow_nan=False)
+    store.close()
+
+    back = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
+    assert back is not None
+    assert back.progress.stages[last].step == 5
