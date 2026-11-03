@@ -12,18 +12,33 @@ export function ThemeScript() {
   return <script dangerouslySetInnerHTML={{ __html: js }} />;
 }
 
+/** The stored choice. A browser that keeps no site data throws on any access
+ *  to `localStorage`, and this runs in the header of every page: unguarded, it
+ *  took the whole page down to "This page couldn't load". */
+function stored(): "light" | "dark" | null {
+  try {
+    return localStorage.getItem("dscp-theme") as "light" | "dark" | null;
+  } catch {
+    return null;
+  }
+}
+
 export function ThemeToggle() {
   const [theme, setTheme] = useState<"light" | "dark" | null>(null);
 
   useEffect(() => {
-    setTheme((localStorage.getItem("dscp-theme") as "light" | "dark") ?? "dark");
+    setTheme(stored() ?? "dark");
   }, []);
 
   const flip = () => {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
     document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem("dscp-theme", next);
+    try {
+      localStorage.setItem("dscp-theme", next);
+    } catch {
+      /* kept for this page only */
+    }
   };
 
   return (
