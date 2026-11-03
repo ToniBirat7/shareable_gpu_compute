@@ -414,6 +414,26 @@ async def test_a_quantised_base_is_refused_for_pretraining_at_submission(client)
     assert "no gradient to take" in r.json()["detail"]
 
 
+@pytest.mark.parametrize("over", [
+    # A served model's prefill is one conversation's whole prompt in one frame:
+    # 30,000 tokens at hidden 5120 is 307 MB.
+    {"model": "qwen2.5-14b", "mode": "generate", "serve": True, "seq_len": 30_000},
+    # A training micro-batch is `batch` windows, raw when the int8 codec meets
+    # a value it cannot scale: 2 x 16,384 at hidden 4096 is 269 MB.
+    {"model": "qwen3-8b", "mode": "lora", "batch": 2, "seq_len": 16_384},
+])
+async def test_a_frame_the_wire_cannot_carry_is_refused_at_submission(client, over):
+    """Above the wire's 256 MB a stage raised `FrameTooLarge` on its first long
+    prompt or first step, nothing caught it, and the job failed after every
+    stage had loaded a model (I8)."""
+    over = dict(over)
+    slug = over.pop("model")
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": slug, "config": config(slug), "dtype": "bfloat16", **over})
+    assert r.status_code == 422, r.text
+    assert "256 MB" in r.json()["detail"]
+
+
 async def test_the_workload_reaches_the_worker_that_has_to_run_it(client):
     """`mode` decides what a stage computes, what it writes and how much memory
     it needs. It lived on the job and on the trainer's command line and on

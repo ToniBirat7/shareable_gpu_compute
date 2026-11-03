@@ -74,6 +74,7 @@ from daemon.net.endpoints import (
     dial_candidates,
     parse_endpoints,
 )
+from daemon.net.wire import MAX_FRAME
 from daemon.node.workers import LINK_KEPT_S, WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
@@ -1416,6 +1417,25 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
             detail=f"mode=pretrain cannot train a {body.dtype} base: a quantised "
                    f"weight has no gradient to take. nf4 exists so a frozen base "
                    f"fits (D2); full-weight training needs bfloat16 or float32.",
+        )
+
+    # The largest frame a boundary sends, raw: a served model's prefill is one
+    # conversation's whole prompt, a training micro-batch is `batch` windows
+    # (int8 falls back to raw on a value it cannot scale), and labels ride
+    # along at 8 bytes a token. Over the wire's limit a stage raised
+    # `FrameTooLarge` on its first long prompt or first step, after every stage
+    # had loaded a model (I8). Chunked prefill is what lifts this for serving.
+    rows = 1 if body.mode == "generate" else body.batch
+    width = 4 if body.dtype == "float32" else 2
+    frame = rows * body.seq_len * (profile.hidden_size * width + 8)
+    if frame > MAX_FRAME:
+        raise HTTPException(
+            status_code=422,
+            detail=f"seq_len {body.seq_len} x {rows} row(s) at hidden size "
+                   f"{profile.hidden_size} sends {frame / 2**20:.0f} MB between "
+                   f"stages in one frame, and the wire carries at most "
+                   f"{MAX_FRAME // 2**20} MB: lower seq_len"
+                   + ("" if rows == 1 else " or batch"),
         )
 
     spec = None
