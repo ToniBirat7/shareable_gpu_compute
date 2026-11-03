@@ -22,21 +22,21 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| M9 | `daemon/coordinator.py` | The shipped coordinator did not serve `/mirror`, where every worker fetches its model; the fetch failed with 404 and has no Hub fallback | Fixed `8c61168`, reproduced |
-| M10 | `daemon/models/mirror.py:125` | Once mounted, the mirror answered 500 to a NUL or a 3,000-character repository id (found by the hostile-input test) | Fixed `83b90b2`, red in that test |
-| S1 | `worker/src/main.rs:1945` | The static agent segfaults on a pool named by hostname (`to_socket_addrs` is glibc's getaddrinfo) | Fixed `ac3850e`, reproduced on v0.12.8 |
-| W1 | `worker/src/main.rs:3143` | A server-named `job_id` is joined onto paths and then `remove_dir_all`'d: an absolute one deletes that folder | Fixed `36903b9`, reproduced |
-| D2, I2 | `daemon/coordinator.py:367` | No request-body cap, and bodies are parsed before any credential check: a multi-GB POST to an open route runs the coordinator out of memory | Fixed `264b004`, reproduced (300 MB POST: 83 to 983 MB peak, now 413 at 83 MB) |
-| D1 | `daemon/scheduler/jobs.py:4052` | `sync_waiting_for` reads every sync shard into memory under the shared lock, on every 202 poll, every tick and every `GET /jobs` | Fixed `791f445`, red in a test that forbids reading the bytes |
-| T1 | `worker/trainer.py:2902` | Only the last stage skips a non-finite step; earlier stages apply the NaN gradient, and rollback picks the newest spike, not the first | Fixed `24308f9` (rollback bound, red in a test) and `74f357a` (every stage skips; the rule is tested, the loop is not) |
-| T2 | `daemon/models/diloco.py:795,947` | The first outer close averages with no finiteness check; later closes raise in a loop, and the diverged group is never excluded | Fixed `dc53f18`, red in a close of three groups with one NaN |
-| T3 | `worker/trainer.py:573` | Multi-stage pre-training of a tied-embedding model (SmolLM2, Llama-3.2, Qwen3-small): the last stage's head is frozen and never synced | Fixed e9650ee |
-| T4 | `daemon/scheduler/jobs.py:5293` | `group_resume` is never cleared on recovery or wake: a group restarts at a stale step with no weights, reported as trained | Fixed `750d4d0`, red in a test of the wake |
-| T5 | `daemon/scheduler/jobs.py:2587` | The streaming freeze labels a resume file with one step and fills it with shards from other steps | Fixed `e673fce`, red through the upload route |
-| I1 | `daemon/api/openai.py:87` | An out-of-range `seed` raises in the first stage and fails the served model for everyone | Fixed `2b80efd`, red in a test at the door; the trainer's catch is untested |
-| U1 | `dashboard/components/theme.tsx:19` | Unguarded `localStorage` in every page's header and no error boundary: a browser with site data blocked gets a blank page | Fixed `f6b084e` (reproduced in headless Chromium) and `2a3b13a` (desktop boundary) |
-| U2 | `desktop/src-tauri/src/agent.rs:108` | A `status.json` that is JSON but not an object panics, and the desktop is built `panic = "abort"` | Fixed `1495d75`, red in a test (the GUI was not launched) |
-| S2 | `worker/src/release.rs:54` | The self-update asset is hard-coded to Linux: a Windows or macOS build would replace itself with a Linux binary | Fixed ff049a3 |
+| M9 | `daemon/coordinator.py` | The shipped coordinator did not serve `/mirror`, where every worker fetches its model; the fetch failed with 404 and has no Hub fallback | Fixed `4ce9148`, reproduced |
+| M10 | `daemon/models/mirror.py:125` | Once mounted, the mirror answered 500 to a NUL or a 3,000-character repository id (found by the hostile-input test) | Fixed `bb0cee0`, red in that test |
+| S1 | `worker/src/main.rs:1945` | The static agent segfaults on a pool named by hostname (`to_socket_addrs` is glibc's getaddrinfo) | Fixed `371ce51`, reproduced on v0.12.8 |
+| W1 | `worker/src/main.rs:3143` | A server-named `job_id` is joined onto paths and then `remove_dir_all`'d: an absolute one deletes that folder | Fixed `81409c6`, reproduced |
+| D2, I2 | `daemon/coordinator.py:367` | No request-body cap, and bodies are parsed before any credential check: a multi-GB POST to an open route runs the coordinator out of memory | Fixed `3182b7c`, reproduced (300 MB POST: 83 to 983 MB peak, now 413 at 83 MB) |
+| D1 | `daemon/scheduler/jobs.py:4052` | `sync_waiting_for` reads every sync shard into memory under the shared lock, on every 202 poll, every tick and every `GET /jobs` | Fixed `578aafd`, red in a test that forbids reading the bytes |
+| T1 | `worker/trainer.py:2902` | Only the last stage skips a non-finite step; earlier stages apply the NaN gradient, and rollback picks the newest spike, not the first | Fixed `2ea4a67` (rollback bound, red in a test) and `3cdbf68` (every stage skips; the rule is tested, the loop is not) |
+| T2 | `daemon/models/diloco.py:795,947` | The first outer close averages with no finiteness check; later closes raise in a loop, and the diverged group is never excluded | Fixed `e44e08a`, red in a close of three groups with one NaN |
+| T3 | `worker/trainer.py:573` | Multi-stage pre-training of a tied-embedding model (SmolLM2, Llama-3.2, Qwen3-small): the last stage's head is frozen and never synced | Fixed 9f7210b |
+| T4 | `daemon/scheduler/jobs.py:5293` | `group_resume` is never cleared on recovery or wake: a group restarts at a stale step with no weights, reported as trained | Fixed `09405f6`, red in a test of the wake |
+| T5 | `daemon/scheduler/jobs.py:2587` | The streaming freeze labels a resume file with one step and fills it with shards from other steps | Fixed `fd3903f`, red through the upload route |
+| I1 | `daemon/api/openai.py:87` | An out-of-range `seed` raises in the first stage and fails the served model for everyone | Fixed `5846cfa`, red in a test at the door; the trainer's catch is untested |
+| U1 | `dashboard/components/theme.tsx:19` | Unguarded `localStorage` in every page's header and no error boundary: a browser with site data blocked gets a blank page | Fixed `496fd14` (reproduced in headless Chromium) and `044a1b8` (desktop boundary) |
+| U2 | `desktop/src-tauri/src/agent.rs:108` | A `status.json` that is JSON but not an object panics, and the desktop is built `panic = "abort"` | Fixed `9959be5`, red in a test (the GUI was not launched) |
+| S2 | `worker/src/release.rs:54` | The self-update asset is hard-coded to Linux: a Windows or macOS build would replace itself with a Linux binary | Fixed 479bd1f |
 
 ## P1
 
@@ -44,41 +44,41 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| W2 | `worker/src/main.rs:3064` | The job's data-plane secret is on the trainer's command line, readable by any local user | Fixed c2c88ef |
-| D4 | `daemon/api/auth.py:144,232,256` | `node_id` is never validated: a dot breaks the token (FQDN and `*.local` hosts re-register forever), and `..` reaches file names | Fixed 186605b |
-| D9, M2 | `daemon/api/server.py` | The documented Docker deployment serves about 60 legacy routes with no credential (`PATCH /config`, `/node/stop`, `/inference`) | Fixed 300c210 (credentials; retiring the app is the owner's) |
+| W2 | `worker/src/main.rs:3064` | The job's data-plane secret is on the trainer's command line, readable by any local user | Fixed 3a51710 |
+| D4 | `daemon/api/auth.py:144,232,256` | `node_id` is never validated: a dot breaks the token (FQDN and `*.local` hosts re-register forever), and `..` reaches file names | Fixed 6bf8c1d |
+| D9, M2 | `daemon/api/server.py` | The documented Docker deployment serves about 60 legacy routes with no credential (`PATCH /config`, `/node/stop`, `/inference`) | Fixed 5a46bf1 (credentials; retiring the app is the owner's) |
 
 ### Training correctness
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| T6 | `worker/trainer.py:1244` | A leased stage restarts at position 0 of its lease: a one-group pre-train re-reads the head of the corpus at every wake | Fixed 9acd2d4 (scenarios 1 and 2) |
+| T6 | `worker/trainer.py:1244` | A leased stage restarts at position 0 of its lease: a one-group pre-train re-reads the head of the corpus at every wake | Fixed 1b5a192 (scenarios 1 and 2) |
 | T6b | `worker/trainer.py:1287` | A rollback's skip is an offset inside the lease: 200 steps against a 20-step lease wraps it ten times, reads epoch e+10's positions, and `group_skip` is never cleared (T6 scenario 3) | Open, traced |
-| T7 | `worker/trainer.py:1612` | A microbatch whose windows are all prompt has a NaN loss by design, which triggers a rollback (and T1) | Fixed 174ff0e |
+| T7 | `worker/trainer.py:1612` | A microbatch whose windows are all prompt has a NaN loss by design, which triggers a rollback (and T1) | Fixed 75602de |
 | T8 | `worker/trainer.py:759,857` | With transformers 5.8.1 the streaming loader cannot load `mixtral`, `qwen2_moe` or `qwen3_moe` (fused expert keys) | Open, traced against the installed library |
 | T9 | `worker/src/main.rs:3040` | No job can set lr, weight decay, LoRA rank, alpha or dropout: every run is lr 1e-3, no warmup, no decay | Open, traced |
-| T10, D3 | `daemon/scheduler/jobs.py:2590,2985` | The freeze and artefact assembly read every group's shard bytes under the lock only to test which nodes have one | Fixed `e673fce` (freeze) and `f21c629` (artefact), both red with the bytes forbidden |
-| W3 | `worker/src/main.rs:2716` | The spot-check verifier fetches the newest checkpoint, not the `weights_at` the challenge names, so honest machines fail | Fixed a88ec23 |
+| T10, D3 | `daemon/scheduler/jobs.py:2590,2985` | The freeze and artefact assembly read every group's shard bytes under the lock only to test which nodes have one | Fixed `fd3903f` (freeze) and `a93a79e` (artefact), both red with the bytes forbidden |
+| W3 | `worker/src/main.rs:2716` | The spot-check verifier fetches the newest checkpoint, not the `weights_at` the challenge names, so honest machines fail | Fixed 6e1af8b |
 
 ### Worker supervisor
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| W4 | `worker/src/guard.rs:325` | A pause or battery yield that fires before the trainer starts never stops the trainer that starts afterwards | Fixed e92256f |
-| W5 | `worker/src/main.rs:3134` | A generate spec over 128 KiB goes in one argv string and fails to spawn on every worker | Fixed 58bf9d0 |
-| W6 | `worker/src/main.rs:2335` | A failure before the trainer starts is only logged; the job later fails as "no stage reported" | Fixed ce5832b (E2E in a namespace) |
-| W7 | `worker/src/main.rs:2988` | `DSCP_MODEL_DIR` is one model's folder in two places and the cache root in three | Fixed 25169d9 |
-| W8 | `worker/src/main.rs:984` | The dial-back check holds the data port every 10 minutes; a stage starting then fails to bind | Fixed 62fc089 |
-| W9 | `worker/src/main.rs:4256` | The trainer's last batch, which holds `done` or `error`, gets one or two POSTs; a blip loses it | Fixed 7b66165 (reproduced in A8 master#2) |
-| W10 | `worker/src/main.rs:3214` | Trainer, eval, verifier and fetcher are not tied to the supervisor's life; a killed agent leaves a trainer holding the card | Fixed f5908e0 on Linux (E2E in a namespace); a Windows job object is S7's |
+| W4 | `worker/src/guard.rs:325` | A pause or battery yield that fires before the trainer starts never stops the trainer that starts afterwards | Fixed c521aa9 |
+| W5 | `worker/src/main.rs:3134` | A generate spec over 128 KiB goes in one argv string and fails to spawn on every worker | Fixed cc94d97 |
+| W6 | `worker/src/main.rs:2335` | A failure before the trainer starts is only logged; the job later fails as "no stage reported" | Fixed 1ea082a (E2E in a namespace) |
+| W7 | `worker/src/main.rs:2988` | `DSCP_MODEL_DIR` is one model's folder in two places and the cache root in three | Fixed 26bcb4f |
+| W8 | `worker/src/main.rs:984` | The dial-back check holds the data port every 10 minutes; a stage starting then fails to bind | Fixed 5d28b4e |
+| W9 | `worker/src/main.rs:4256` | The trainer's last batch, which holds `done` or `error`, gets one or two POSTs; a blip loses it | Fixed 4627a0a (reproduced in A8 master#2) |
+| W10 | `worker/src/main.rs:3214` | Trainer, eval, verifier and fetcher are not tied to the supervisor's life; a killed agent leaves a trainer holding the card | Fixed 356b7c5 on Linux (E2E in a namespace); a Windows job object is S7's |
 
 ### Coordinator
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| D5 | `daemon/scheduler/progress.py:370` | One `Infinity`, `NaN` or huge number in a progress event makes every later save of the job fail | Fixed b1f74fc |
-| D6, I14 | `daemon/api/orchestrator.py:2102,2330`, `daemon/api/openai.py:213` | Async routes take the shared lock and run SQLite on the event loop: one slow lock holder stalls every request | Fixed 4969e7b |
-| D7 | `daemon/scheduler/jobs.py:2751` | The int8 sync slice is quantised while holding the shared lock | Fixed 49bf29b |
+| D5 | `daemon/scheduler/progress.py:370` | One `Infinity`, `NaN` or huge number in a progress event makes every later save of the job fail | Fixed 5ce75b9 |
+| D6, I14 | `daemon/api/orchestrator.py:2102,2330`, `daemon/api/openai.py:213` | Async routes take the shared lock and run SQLite on the event loop: one slow lock holder stalls every request | Fixed 9415ae3 |
+| D7 | `daemon/scheduler/jobs.py:2751` | The int8 sync slice is quantised while holding the shared lock | Fixed 14230a9 |
 | D8, U3 | `daemon/api/events.py:158` | A dropped event subscriber's stream never ends; the page believes it is live and polls at 30 s | Open, traced |
 
 ### Inference
@@ -121,7 +121,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| M6 | `daemon/node/workers.py` | Link measurements were memory-only and lost at every coordinator restart | Fixed `f9308e1`, reproduced in a test |
+| M6 | `daemon/node/workers.py` | Link measurements were memory-only and lost at every coordinator restart | Fixed `1aea839`, reproduced in a test |
 | W11 | `worker/src/main.rs:3258` | One non-UTF-8 line of trainer output abandons a running trainer | Open, traced |
 | W12 | `worker/src/client.rs:2306` | `fetch_once` recurses without a limit on 416 and can overflow the stack | Open, traced |
 | W13 | `worker/src/release.rs:225` | Downloads have no size cap (`SHA256SUMS` is read whole into memory) | Open, traced |
