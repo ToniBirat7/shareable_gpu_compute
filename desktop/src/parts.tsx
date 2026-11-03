@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { inApp, type LocalStatus } from "./api";
@@ -259,4 +259,30 @@ export function Frame({
       {children}
     </div>
   );
+}
+
+/** One page's render error stays that page's. Without it an exception in any
+ *  page unmounted the whole window, the nav with it, and left it blank. Keyed
+ *  by page where it is used, so moving to another page starts it clean. */
+export class PageGuard extends Component<{ children: ReactNode }, { error: string | null }> {
+  state: { error: string | null } = { error: null };
+
+  static getDerivedStateFromError(e: unknown) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+
+  render() {
+    if (this.state.error === null) return this.props.children;
+    return (
+      <div className="p-6">
+        <section className="card p-4">
+          <p className="text-[13px] text-[var(--ink)]">This page stopped on an error: {this.state.error}</p>
+          <p className="mt-1 text-[12px] text-[var(--ink-3)]">The agent is not affected. The other pages still work.</p>
+          <button className="btn btn-primary mt-3 inline-flex h-9 items-center px-4" onClick={() => this.setState({ error: null })}>
+            Try again
+          </button>
+        </section>
+      </div>
+    );
+  }
 }
