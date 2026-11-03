@@ -149,16 +149,18 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | D17 | `daemon/api/orchestrator.py:2421` | Two fetches of one sync slice can delete each other's file | Fixed `c386f8f`, reproduced with two fetches interleaved |
 | D18 | `daemon/models/identity.py:187` | The challenge store is not thread-safe | Fixed `26b71d0`, reproduced with eight threads, four runs in four |
 | T11 | `daemon/scheduler/dispatch.py:664` | Lease reclaim compares monotonic time with wall-clock stamps and never fires | Fixed `8d1df06`, red through a wake to fewer groups; the timeout is now of the group's silence, not the lease's age |
-| T13 | `daemon/models/fetch.py:105` | No `HF_TOKEN` and no revision pin; gated models fail with a raw 401; the mirror token is sent to the Hub | Open, traced |
-| T14 | `worker/src/main.rs:3164` | Checkpoints every 20 steps from launch, not aligned to syncs, not sized to cost | Open, traced |
+| T13 | `daemon/models/fetch.py:105` | No `HF_TOKEN`; gated models fail with a raw 401; the mirror token is sent to the Hub (and to its CDN on the redirect) | Fixed `6f6a0ee`, red in its test |
+| T13b | `daemon/models/fetch.py:331`, `daemon/api/mirror.py:58` | Files come from `resolve/main` with no revision pinned, so two machines fetching at different times can hold different revisions; and `model-gated` reaches the console, not the agent's status | Open, traced |
+| T14 | `worker/trainer.py:2967` | Checkpoints counted from launch, not aligned to syncs, so a resume from the sync's weights found no moments | Fixed `c1fa3ed`, pinned by a test |
+| T14b | `worker/src/main.rs:3164` | The interval is 20 steps for every job, not sized to the checkpoint and the pool's failure rate (Daly); at 1-2B that is gigabytes a stage Wi-Fi cannot drain | Open, traced |
 | T15 | `worker/trainer.py:910` | `--init random` builds the whole model in host RAM on every stage; the planner has no RAM term | Open, traced |
-| T16 | `worker/trainer.py:1128` | The held-out set is the first 256 held-out ids, one slice of the corpus | Open, traced |
-| I9 | `daemon/api/openai.py:287` | A client hanging up before its first token is ignored; the request generates for nobody | Open, traced |
-| I10 | `daemon/api/openai.py:218` | Concurrent requests overrun a key's daily quota | Open, traced |
-| I11 | `daemon/scheduler/serving.py:90` | One person can hold every row until newcomers time out | Open, traced |
-| I12 | `daemon/models/generate.py:282` | The streamed text is re-decoded from the start on every token | Open, traced |
-| I13 | `daemon/models/generate.py:163` | Decoding forces a GPU-to-host sync in every attention layer | Open, traced |
-| I15 | `worker/src/main.rs:4240` | One progress POST per token can hit the machine rate limit, and tokens are then dropped | Open, suspected |
+| T16 | `worker/trainer.py:1128` | The held-out set is the first 256 held-out ids, one slice of the corpus | Fixed `1b31001`, pinned by a test (the old selection measured: 256 from the first 4,831 of 200,000) |
+| I9 | `daemon/api/openai.py:287` | A client hanging up before its first token is ignored; the request generates for nobody | Fixed `c823562`, red in its test |
+| I10 | `daemon/api/openai.py:218` | Concurrent requests overrun a key's daily quota | Fixed `feb6539`, red in its test |
+| I11 | `daemon/scheduler/serving.py:90` | One person can hold every row until newcomers time out | Open, traced; the owner's call: reserve a row for newcomers (a lone heavy user loses 1 of 8) or lower `max_tokens` |
+| I12 | `daemon/models/generate.py:282` | The streamed text is re-decoded from the start on every token | Fixed `6db581f`, red in its test (2,003,000 ids decoded for 2,000 tokens) and compared on a real tokenizer |
+| I13 | `daemon/models/generate.py:163` | Decoding forces a GPU-to-host sync in every attention layer | Fixed `6e009e0`, pinned by a test (reads counted: 8 a pass on six layers, now 0); the speed on a card not measured |
+| I15 | `worker/src/main.rs:4240` | One progress POST per token can hit the machine rate limit, and tokens are then dropped | Fixed `7c0446a`, pinned by a test; the 429s themselves not reproduced (no GPU tonight) |
 | U13 | `desktop/src/parts.tsx:57` | The desktop's poll timers multiply with every event that arrives during a fetch | Open, traced |
 | U15 | `desktop/src-tauri/src/main.rs:101` | Save and Leave block the window for up to 20 s | Open, traced |
 | U16 | `desktop/src/pages/Machine.tsx:34` | Desktop actions fail without saying so | Open, traced |
@@ -192,6 +194,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | D20 | `daemon/api/orchestrator.py:2683` | Arithmetic verification has no producer: nothing passes `--commit-every` | Open, traced |
 | D21 | `daemon/api/orchestrator.py:4610` | Prometheus labels are not escaped; `num_hidden_layers` has no upper bound | Open, traced |
 | D22 | `daemon/api/orchestrator.py:3471` | A hung corpus build blocks that corpus forever | Open, suspected |
+| D23 | `daemon/api/events.py:197` | `request.is_disconnected()` never says yes behind the app's HTTP middleware (it reads inside a task group, in a scope already cancelled); the event stream ends at its next keepalive write instead, so nothing is lost but the check is dead | Open, traced (found with I9) |
 | T17 | `worker/trainer.py:2800` | The in-interval position uses the relative step | Open, traced |
 | T18 | `daemon/scheduler/jobs.py:2333` | Resume steps mean two things, and curves keep pre-rollback values | Open, traced |
 | T19 | `worker/trainer.py:2645` | The spike detector's warmup restarts at every launch | Open, traced |

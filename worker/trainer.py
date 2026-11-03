@@ -1137,24 +1137,20 @@ def build_optimizer(trainable: list[Any], args: Any) -> Any:
 
 
 def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> list[Any]:
-    """The held-out windows for a corpus, scanned in id order from 0.
+    """The held-out windows for a corpus, as `held_ids` picks them.
 
     Shared by training and post-training evaluation so both score the exact same windows.
     Empty when spec.holdout <= 0: no held-out windows exist, and training data must
     never be passed off as held-out.
     """
     from daemon.data.corpus import IGNORE_INDEX, Window
-    from daemon.data.prepare import held_out
+    from daemon.data.prepare import held_ids
 
     if not getattr(spec, "holdout", 0) or spec.holdout <= 0:
         return []
     held: list[Any] = []
     want_held = min(EVAL_WINDOWS, max(1, total_windows // 8))
-    for wid in range(total_windows):
-        if len(held) >= want_held:
-            break
-        if not held_out(wid, spec.holdout, spec.seed):
-            continue
+    for wid in held_ids(total_windows, spec.holdout, spec.seed, want_held):
         ids, mask = corpus.window(wid, width)
         labels = ids if mask is None else [
             t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
@@ -2161,6 +2157,30 @@ def _sync_due(args: Any, step: int) -> bool:
     return (args.start_step + step + 1) % args.sync_every == 0
 
 
+def _checkpoint_due(args: Any, step: int) -> bool:
+    """Whether this step ends with a checkpoint (T14).
+
+    **From the absolute step**, as `_sync_due` is, and on a job that syncs only
+    on an interval's last step. A resume from the sync's weights at boundary
+    `b` takes this stage's moments from step `b - 1` (`own_moments_path`), and
+    a checkpoint counted from the launch landed there only when the launch
+    did: a wake at step 59, or a sync every 50 with a checkpoint every 20,
+    never wrote one there, and Adam restarted from zero at every such resume.
+    So the interval becomes the nearest whole number of sync intervals, at
+    least one.
+
+    Not on the last step: the finished weights are written just after, with
+    the same moments, and the same step twice was a second full upload at the
+    end of every job (540 MB for a 135M pre-train, a minute on Wi-Fi).
+    """
+    every = args.checkpoint_every
+    if not every or step + 1 >= args.steps:
+        return False
+    if args.sync_every > 0:
+        every = max(1, round(every / args.sync_every)) * args.sync_every
+    return (args.start_step + step + 1) % every == 0
+
+
 def _outer_label(args: Any, step: int) -> int:
     """The outer step the sync after loop index `step` contributes to.
 
@@ -3041,15 +3061,8 @@ def train(args, device: torch.device) -> int:
 
         # What turns a machine going away from the end of a job into the loss of
         # at most this many steps. Written during the run rather than only at the
-        # end, because the end is exactly what a dead node never reaches. Not on
-        # the last step: the finished weights are written just after, with the
-        # same moments, and the same step twice was a second full upload at the
-        # end of every job (540 MB for a 135M pre-train, a minute on Wi-Fi).
-        if (
-            args.checkpoint_every
-            and (step + 1) % args.checkpoint_every == 0
-            and step + 1 < args.steps
-        ):
+        # end, because the end is exactly what a dead node never reaches.
+        if _checkpoint_due(args, step):
             with acct.spend("disk"):
                 _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
 
@@ -3274,10 +3287,12 @@ def serve(
         live = [slot] if slot is not None else [i for i, a in enumerate(at.tolist()) if a >= 0]
         attached.routing.rows = [uses.get(slot)] if slot is not None else [
             uses.get(i) if i in live else None for i in range(at.shape[0])]
+        pos = None if at is None else at.clamp(min=0)
         with acct.spend("compute", settle=True):
             h = slots_forward(
                 model, layers, args.layer_start, args.layer_end, h, cache,
-                slot=slot, at=None if at is None else at.clamp(min=0).to(device))
+                slot=slot, at=None if pos is None else pos.to(device),
+                top=None if pos is None else int(pos.max()))
         report()
         if not last:
             assert down is not None

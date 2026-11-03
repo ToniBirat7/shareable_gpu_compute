@@ -133,10 +133,10 @@ class SlotCache:
         self._slot: int | None = None
         self._at: Any = None
 
-    def aim(self, slot: int | None = None, at: Any = None) -> None:
+    def aim(self, slot: int | None = None, at: Any = None, width: int | None = None) -> None:
         """Where the next pass writes: a whole prompt into `slot`, or one
-        position per row at `at`."""
-        self._slot, self._at = slot, at
+        position per row at `at`, reading back `width` positions."""
+        self._slot, self._at, self._width = slot, at, width
 
     def update(
         self, key_states: Any, value_states: Any, layer_idx: int, cache_kwargs: Any = None,
@@ -160,13 +160,13 @@ class SlotCache:
         rows = torch.arange(n, device=key_states.device)
         keys[rows, :, self._at] = key_states[:, :, 0]
         values[rows, :, self._at] = value_states[:, :, 0]
-        width = int(self._at.max()) + 1
+        width = self._width if self._width is not None else int(self._at.max()) + 1
         return keys[:n, :, :width], values[:n, :, :width]
 
 
 def slots_forward(
     model: Any, layers: Any, start: int, end: int, hidden: Any, cache: SlotCache,
-    slot: int | None = None, at: Any = None,
+    slot: int | None = None, at: Any = None, top: int | None = None,
 ) -> Any:
     """Run `[start, end)` for many conversations, each at its own length.
 
@@ -176,6 +176,11 @@ def slots_forward(
     position row `i` is writing: it attends to its own `[0, at[i]]` and to
     nothing after, which is the mask a single conversation never needed and a
     batch of unequal lengths does.
+
+    `top` is `at`'s highest position, from the host. Read from `at` on the card
+    it is a sync, and it was read twice a pass and once in every attention
+    layer, so the host could never queue kernels ahead (I13): read once when
+    the caller does not say.
     """
     import torch
 
@@ -183,6 +188,7 @@ def slots_forward(
     if (slot is None) == (at is None):
         raise GenerateError("a pass is either one slot's prefill or a step at given positions")
     mask: Any = None
+    width: int | None = None
     if slot is not None:
         q = hidden.shape[1]
         if q > cache.context:
@@ -194,18 +200,19 @@ def slots_forward(
     else:
         if hidden.shape[1] != 1:
             raise GenerateError("a step is one token for each conversation")
-        if int(at.max()) >= cache.context:
+        top = int(at.max()) if top is None else top
+        if top >= cache.context:
             raise GenerateError(f"a conversation ran past its context of {cache.context}")
         position_ids = at.unsqueeze(1)
         cache_position = at[:1]
-        width = int(at.max()) + 1
+        width = top + 1
         beyond = torch.arange(width, device=hidden.device)[None, :] > at[:, None]
         mask = torch.zeros((at.shape[0], 1, 1, width), dtype=hidden.dtype, device=hidden.device)
         mask = mask.masked_fill(beyond[:, None, None, :], torch.finfo(hidden.dtype).min)
     pos_emb: Any = None
     if hasattr(inner, "rotary_emb"):
         pos_emb, _ = _rotary(inner, hidden, position_ids)
-    cache.aim(slot=slot, at=at)
+    cache.aim(slot=slot, at=at, width=width)
     kwargs = {
         "attention_mask": mask,
         "position_ids": position_ids,
@@ -270,25 +277,57 @@ class TextStream:
     up to the last whole one. And an answer that might be starting a stop
     sequence is not shown until it is known not to be: a client must never see
     the stop string, or the first half of it.
+
+    **Incremental.** Each token decodes the few ids since the last whole
+    character, beside the few before them for context (a tokenizer drops a
+    word's leading space when it decodes the word alone), and stop strings are
+    searched for only where a new one could have begun. Decoding the whole
+    answer again for every token, and searching all of it, cost the square of
+    its length on every row of the batch (I12).
     """
 
     def __init__(self, tok: Any, stop: list[str] | None = None) -> None:
         self.tok = tok
         self.stop = [s for s in (stop or []) if s]
         self.ids: list[int] = []
+        # The ids decoded into `text`: `[prefix, read)` is the context for the next.
+        self.prefix = 0
+        self.read = 0
+        self.text = ""
+        # How far `text` has been searched for a stop string, and where one began.
+        self.searched = 0
+        self.cut: int | None = None
         self.sent = 0
         self.stopped = False
 
+    def _decode(self, ids: list[int]) -> str:
+        text: str = self.tok.decode(ids, skip_special_tokens=True)
+        return text
+
+    def _grow(self, final: bool) -> None:
+        if self.read >= len(self.ids):
+            return
+        before = self._decode(self.ids[self.prefix:self.read])
+        after = self._decode(self.ids[self.prefix:])
+        if len(after) > len(before) and (final or not after.endswith("\ufffd")):
+            self.text += after[len(before):]
+            self.prefix, self.read = self.read, len(self.ids)
+
     def _visible(self, final: bool) -> str:
-        text: str = self.tok.decode(self.ids, skip_special_tokens=True)
-        cuts = [i for i in (text.find(s) for s in self.stop) if i >= 0]
+        if self.cut is not None:
+            return self.text[:self.cut]
+        self._grow(final)
+        text = self.text
+        longest = max((len(s) for s in self.stop), default=0)
+        start = max(0, self.searched - longest + 1)
+        self.searched = len(text)
+        cuts = [i for i in (text.find(s, start) for s in self.stop) if i >= 0]
         if cuts:
             self.stopped = True
-            return text[:min(cuts)]
+            self.cut = min(cuts)
+            return text[:self.cut]
         if final:
             return text
-        if text.endswith("\ufffd"):
-            text = text.rstrip("\ufffd")
         hold = max(
             (n for s in self.stop for n in range(1, len(s)) if text.endswith(s[:n])),
             default=0,

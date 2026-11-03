@@ -231,6 +231,11 @@ Two things worth knowing:
   itself fetches from (default: the Hub). They are different variables on
   purpose: the second points a *client* at a mirror, and a mirror that read it
   would ask itself for anything it did not have.
+- **A gated model** (Llama, Gemma, some Mistral) needs `HF_TOKEN` where it is
+  fetched from the Hub: on the coordinator for a pool with its mirror, otherwise
+  on each machine. Only requests to the Hub carry it, and the pool's own token
+  only goes to the mirror; neither follows a redirect. Without one, the fetch
+  fails with `model-gated`, which says what to accept and where.
 
 The mirror's cache is **not** under D15's cap and is never evicted - evicting a
 model thirty machines are about to ask for is the opposite of the point. Size

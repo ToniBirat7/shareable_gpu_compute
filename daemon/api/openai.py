@@ -48,6 +48,9 @@ router = APIRouter()
 PICKUP_TIMEOUT_S = 300.0
 # How long between two pieces of an answer before the stage is taken for dead.
 TOKEN_TIMEOUT_S = 120.0
+# How long to wait before reading again a message from the client that was not
+# its hanging up (the body was read already, so there should be none).
+HANGUP_POLL_S = 1.0
 # llama.cpp's defaults rather than OpenAI's 1.0 and 1.0: plain sampling from a
 # small model at temperature one is not what anybody means by an answer.
 DEFAULT_TEMPERATURE = 0.8
@@ -215,6 +218,24 @@ def _usage(e: dict[str, Any]) -> dict[str, int]:
     return {"prompt_tokens": prompt, "completion_tokens": out, "total_tokens": prompt + out}
 
 
+async def _hung_up(request: Request, ask: Ask) -> None:
+    """End `ask` once its client hangs up, as an `answered` with a 499.
+
+    Until its answer streams nothing listened: an SDK that gave up at 60 s
+    and asked again left the first in the line, counted against its person's
+    waiting, and then generated for nobody (I9). Ended, the caller drops it,
+    which takes it out of the line or stops its row at the stage's next
+    report. Cancelled once a stream begins, which listens on its own.
+
+    It waits on `receive` itself: `is_disconnected` reads with its scope
+    already cancelled, and through the app's HTTP middleware, which receives
+    inside a task group, that read is cancelled every time and never says.
+    """
+    while (await request.receive()).get("type") != "http.disconnect":
+        await asyncio.sleep(HANGUP_POLL_S)
+    ask.events.put_nowait({"event": "answered", "error": "the client hung up", "status": 499})
+
+
 async def _events(ask: Ask) -> AsyncIterator[dict[str, Any]]:
     """What the stage says about this request, until it says how it ended.
 
@@ -288,13 +309,18 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
     job = min(jobs, key=lambda j: serving.waiting(j.job_id))
 
     stop = [body.stop] if isinstance(body.stop, str) else list(body.stop or [])
+    wanted = body.max_completion_tokens or body.max_tokens or DEFAULT_MAX_TOKENS
+    # No more than is left of a day's quota, and set aside until answered: the
+    # last request of the day is cut short rather than allowed to run past it,
+    # and requests sent at once share what is left rather than each spending it.
+    keys = get_keys()
+    hold = await run_in_threadpool(keys.reserve, who, wanted)
+    if hold is not None and hold.tokens == 0:
+        return _error(429, f"{who.name}'s requests in progress hold what is left of today's "
+                           f"{who.daily_tokens} tokens", "insufficient_quota", "insufficient_quota")
     payload = {
         "messages": messages,
-        # No more than is left of a day's quota: the last request of the day is
-        # cut short rather than allowed to run past it.
-        "max_tokens": min(
-            body.max_completion_tokens or body.max_tokens or DEFAULT_MAX_TOKENS,
-            left if left is not None else 1 << 30),
+        "max_tokens": hold.tokens if hold is not None else wanted,
         "temperature": DEFAULT_TEMPERATURE if body.temperature is None else body.temperature,
         "top_p": DEFAULT_TOP_P if body.top_p is None else body.top_p,
         "stop": [s for s in stop if s],
@@ -307,7 +333,9 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
     try:
         ask = serving.ask(job.job_id, payload, who.key_id)
     except Busy as exc:
+        keys.release(hold)
         return _error(429, str(exc), "rate_limit_error", "queue_full")
+    ask.hold = hold
     created = int(time.time())
     log.info("chat request", request=ask.id, job_id=job.job_id, model=body.model,
              stream=body.stream, messages=len(messages),
@@ -315,6 +343,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
              key="anyone" if who.key_id.startswith("at:") else who.key_id,
              adapter=adapter["id"] if adapter else "")
 
+    watch = asyncio.create_task(_hung_up(request, ask))
     if not body.stream:
         text: list[str] = []
         try:
@@ -336,7 +365,9 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                     "usage": _usage(e),
                 }
         finally:
+            watch.cancel()
             serving.drop(ask)
+            keys.release(hold)
         return _error(500, "the answer ended without a reason", "server_error")
 
     # A refusal that comes before any text is still a status code, not a stream
@@ -346,9 +377,13 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         first = await anext(events)
     except BaseException:
         serving.drop(ask)
+        keys.release(hold)
         raise
+    finally:
+        watch.cancel()
     if first.get("event") == "answered" and first.get("error"):
         serving.drop(ask)
+        keys.release(hold)
         status = int(first.get("status", 500))
         return _error(status, str(first["error"]),
                       "server_error" if status >= 500 else "invalid_request_error",
@@ -384,6 +419,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
             # Reached when the client hangs up as well: the stage is told on
             # its next report and stops spending a pipeline on nobody.
             serving.drop(ask)
+            keys.release(hold)
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={
         "cache-control": "no-cache", "x-accel-buffering": "no",

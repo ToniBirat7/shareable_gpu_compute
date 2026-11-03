@@ -54,6 +54,8 @@ class Ask:
     person: str = "anyone"
     events: asyncio.Queue[dict[str, Any]] = field(default_factory=asyncio.Queue)
     taken_by: str = ""
+    # The tokens of a day's quota it holds until answered (`Keys.reserve`).
+    hold: Any = None
 
 
 # People whose last turn is remembered, for the order of the next.

@@ -78,3 +78,21 @@ def test_a_models_own_template_is_used_and_says_so():
             return "<s>" + messages[0]["content"] + "<a>"
 
     assert chat_prompt(Templated([]), [{"role": "user", "content": "Hi"}]) == ("<s>Hi<a>", True)
+
+
+def test_each_token_decodes_a_few_ids_not_the_whole_answer():
+    """The whole answer was decoded again for every token, and searched for
+    every stop string: a cost that grows with the square of its length, on
+    every row of the batch, on the first stage (I12)."""
+    class Counting(Tok):
+        decoded = 0
+
+        def decode(self, ids, skip_special_tokens=True):
+            Counting.decoded += len(ids)
+            return super().decode(ids, skip_special_tokens)
+
+    pieces = [f"w{i % 97} " for i in range(2000)]
+    s = TextStream(Counting(pieces), stop=["\nUser:"])
+    out = [s.push(i) for i in range(len(pieces))] + [s.finish()]
+    assert "".join(out) == "".join(pieces)
+    assert Counting.decoded < 10 * len(pieces), Counting.decoded

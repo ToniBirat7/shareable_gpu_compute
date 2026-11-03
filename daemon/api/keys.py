@@ -48,6 +48,16 @@ def _digest(key: str) -> str:
     return sha256(key.encode()).hexdigest()
 
 
+@dataclass
+class Hold:
+    """Tokens of one day set aside for one request until it is answered (I10)."""
+
+    key_id: str
+    day: str
+    tokens: int
+    settled: bool = False
+
+
 def _day(at: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(at))
 
@@ -61,6 +71,8 @@ class Keys:
         self._by_digest: dict[str, str] = {}
         # (key_id, day) -> [requests, prompt tokens, completion tokens]
         self._used: dict[tuple[str, str], list[int]] = {}
+        # (key_id, day) -> tokens set aside for requests not yet answered
+        self._held: dict[tuple[str, str], int] = {}
         self._ever: dict[str, list[int]] = {}
         if store is not None:
             for row in store.api_keys():
@@ -113,9 +125,47 @@ class Keys:
                 self._store.revoke_api_key(key_id, person.revoked_at)
         return True
 
-    def spend(self, key_id: str, prompt: int, completion: int) -> None:
-        """Count one answered request against whoever asked."""
+    def reserve(self, person: Person, want: int) -> Hold | None:
+        """Up to `want` of what is left of today, set aside for one request.
+
+        None when the key has no limit. What was left used to be read once a
+        request and nothing kept, so requests sent at once could each be given
+        the whole of it (I10). What the answer does not use comes back when it
+        is answered (`spend`), and all of it when it never is (`release`).
+        """
+        if person.daily_tokens <= 0:
+            return None
         with self._lock:
+            day = _day(self._clock())
+            used = self._used.get((person.key_id, day), [0, 0, 0])
+            held = self._held.get((person.key_id, day), 0)
+            n = max(0, min(want, person.daily_tokens - used[1] - used[2] - held))
+            if n:
+                self._held[(person.key_id, day)] = held + n
+            return Hold(person.key_id, day, n)
+
+    def release(self, hold: Hold | None) -> None:
+        """Give back what a request held. Safe to call twice, and after `spend`."""
+        if hold is not None:
+            with self._lock:
+                self._free(hold)
+
+    def _free(self, hold: Hold) -> None:
+        if hold.settled:
+            return
+        hold.settled = True
+        k = (hold.key_id, hold.day)
+        left = self._held.get(k, 0) - hold.tokens
+        if left > 0:
+            self._held[k] = left
+        else:
+            self._held.pop(k, None)
+
+    def spend(self, key_id: str, prompt: int, completion: int, hold: Hold | None = None) -> None:
+        """Count one answered request against whoever asked, and end what it held."""
+        with self._lock:
+            if hold is not None:
+                self._free(hold)
             if key_id not in self._people:
                 return
             day = _day(self._clock())
@@ -132,8 +182,10 @@ class Keys:
         if person.daily_tokens <= 0:
             return None
         with self._lock:
-            used = self._used.get((person.key_id, _day(self._clock())), [0, 0, 0])
-        return max(0, person.daily_tokens - used[1] - used[2])
+            day = _day(self._clock())
+            used = self._used.get((person.key_id, day), [0, 0, 0])
+            held = self._held.get((person.key_id, day), 0)
+        return max(0, person.daily_tokens - used[1] - used[2] - held)
 
     def listing(self) -> list[dict[str, Any]]:
         with self._lock:

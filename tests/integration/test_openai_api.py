@@ -555,6 +555,37 @@ async def test_a_days_quota_is_counted_from_what_was_answered_and_then_refuses()
         assert answer.status_code == 200
 
 
+async def test_requests_sent_at_once_cannot_spend_one_day_several_times():
+    """What was left was read once per request and nothing was set aside, so
+    sixteen requests at once from a key with 1,000 tokens left could each be
+    given 1,000 (I10). Each now holds what it may use until it is answered."""
+    from daemon.api.orchestrator import get_serving
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        _, key = await _key(c, "asha", daily_tokens=1000)
+        sent = [asyncio.create_task(c.post(
+            "/v1/chat/completions", json={**ASK, "max_tokens": 1000}, headers=_auth(key)))
+            for _ in range(4)]
+        for _ in range(200):
+            if sum(t.done() for t in sent) == 3:
+                break
+            await asyncio.sleep(0.01)
+        refused = [t.result() for t in sent if t.done()]
+        assert len(refused) == 3, f"{get_serving().waiting(job_id)} let through"
+        assert all(r.status_code == 429 for r in refused)
+        assert {r.json()["error"]["code"] for r in refused} == {"insufficient_quota"}
+        req = await _stage(c, job_id, first, TOKENS)        # 9 prompt + 3 answer tokens
+        assert req["max_tokens"] == 1000
+        (answered,) = [await t for t in sent if not t.done() or t.result().status_code == 200]
+        assert answered.status_code == 200
+        # What the answer did not use is given back.
+        _, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "max_tokens": 1000}, headers=_auth(key)),
+            _stage(c, job_id, first, TOKENS))
+        assert req["max_tokens"] == 1000 - 12
+
+
 async def test_what_was_generated_for_a_client_who_hung_up_is_still_counted():
     from daemon.api.orchestrator import get_serving
 
@@ -659,3 +690,47 @@ async def test_an_adapter_that_is_not_one_is_refused_before_it_is_queued(tmp_pat
             assert "not a finished adapter" in r.json()["error"]["message"]
         r = await c.post("/v1/chat/completions", json={**ASK, "model": "other:nope"})
         assert "not being served" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
+    """Nothing listened for the client before its first token, so a request
+    an SDK gave up on at 60 s stayed in the line, counted against its
+    person's sixteen, and was then generated for nobody (I9)."""
+    import time
+
+    from daemon.api.orchestrator import get_serving
+    from daemon.api.server import create_app
+
+    async with _app() as c:
+        job_id, _ = await _serve(c)
+    body = json.dumps({**ASK, "stream": stream}).encode()
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+        "root_path": "", "query_string": b"",
+        "headers": [(b"host", b"test"), (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode())],
+        "client": ("127.0.0.1", 1), "server": ("test", 80),
+    }
+    asked = False
+    gone_at = time.monotonic() + 0.5
+
+    async def receive():
+        nonlocal asked
+        if not asked:
+            asked = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await asyncio.sleep(max(0.0, gone_at - time.monotonic()))
+        return {"type": "http.disconnect"}
+
+    said: list[dict] = []
+
+    async def send(message):
+        said.append(message)
+
+    call = asyncio.create_task(create_app()(scope, receive, send))
+    while not get_serving().waiting(job_id):
+        await asyncio.sleep(0.01)
+    await asyncio.wait_for(call, timeout=10)
+    assert get_serving().waiting(job_id) == 0, "the request left the line with its client"
