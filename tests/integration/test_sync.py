@@ -1015,6 +1015,37 @@ async def test_a_frozen_checkpoint_holds_the_weights_of_the_step_it_is_labelled(
     assert {v for t in tensors for v in to_floats(t.data, t.dtype)} == {59.0}
 
 
+async def test_choosing_the_group_an_artefact_comes_from_reads_no_shard(client, tmp_path, monkeypatch):
+    """`artefact_sources` read every group's shard bytes, under the lock, only to
+    learn which nodes had one: two models' worth for every adapter download and
+    every chat attach (D3)."""
+    from daemon.api.orchestrator import get_queue
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    if len(groups) < 2:
+        pytest.skip("this pool planned one group")
+    q = get_queue()
+    live = q.get(job["job_id"])
+    assert live is not None
+    for node, layers in [s for g in groups.values() for s in g]:
+        q.record_progress(live, node, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 20, "loss": 1.5},
+        ])
+        r = await client.post(f"/api/v1/jobs/{job['job_id']}/adapter",
+                              params={"node_id": node, "step": 20}, content=weights(layers, 1.0))
+        assert r.status_code == 200, r.text
+
+    def read(*_a, **_k):
+        raise AssertionError("read shard bytes to choose a group")
+
+    monkeypatch.setattr(q.store, "adapter_shards", read)
+    sources, chosen, _ = q.artefact_sources(live)
+    assert chosen == min(groups)
+    assert set(sources) == {n for n, _ in groups[chosen]}
+
+
 async def test_a_freeze_merges_with_the_lock_free_and_survives_its_shards_going(
     client, tmp_path, monkeypatch
 ):

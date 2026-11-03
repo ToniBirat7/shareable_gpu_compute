@@ -31,6 +31,7 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -2924,7 +2925,7 @@ class JobQueue:
         return {g: sorted(nodes) for g, nodes in sorted(out.items())}
 
     @guarded
-    def assemble_from(self, job: Job, shards: dict[str, bytes]) -> tuple[int, list[int]]:
+    def assemble_from(self, job: Job, shards: Collection[str]) -> tuple[int, list[int]]:
         """Pick the group to build the artefact from. Returns `(chosen, redundant)`.
 
         **This is the whole of #12.** `n_groups = len(peers) // stages_per_group`
@@ -3024,10 +3025,15 @@ class JobQueue:
         }
         by_group = self.groups(job)
         if len(by_group) > 1:
-            shards = self.store.adapter_shards(job.job_id)
-            if not shards:
+            # Who has a shard, from the rows: the bytes are a model per group,
+            # and this runs under the lock for every adapter download (D3).
+            have = {
+                str(r["node_id"]) for r in self.store.adapter_meta(job.job_id)
+                if r["node_id"] not in paths or paths[r["node_id"]].is_file()
+            }
+            if not have:
                 raise AdapterError("no stage has uploaded its adapter yet")
-            chosen, redundant = self.assemble_from(job, shards)
+            chosen, redundant = self.assemble_from(job, have)
             wanted = set(by_group[chosen])
             audit().info(
                 "adapter assembled from one group",
