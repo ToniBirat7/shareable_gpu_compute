@@ -197,7 +197,10 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
   return (
     <Card
       title="Worker fleet"
-      note={data ? `${data.dispatchable} of ${data.count} dispatchable` : undefined}
+      // A failed refresh over a relay is common and brief, and SWR keeps the
+      // last answer: said in the note, not with a block reading "cannot reach"
+      // above the very cards it reached a moment ago.
+      note={data ? (error ? "not answering; its last answer" : `${data.dispatchable} of ${data.count} dispatchable`) : undefined}
       right={
         data && data.unmeasured_links > 0 ? (
           <Chip tone="warn">{data.unmeasured_links} links unmeasured</Chip>
@@ -212,7 +215,7 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
           : undefined
       }
     >
-      {error && <Empty title="Cannot reach the orchestrator" body={`Nothing is answering at ${V1}.`} hint="uv run scripts/ops/orchestrator.py" />}
+      {error && !data && <Empty title="Cannot reach the orchestrator" body={`Nothing is answering at ${V1}.`} hint="uv run scripts/ops/orchestrator.py" />}
       {!error && !data && <p className="text-[12.5px] text-[var(--ink-muted)]">Loading</p>}
       {data?.workers.length === 0 && (
         <Empty

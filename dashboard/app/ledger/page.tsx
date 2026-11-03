@@ -63,6 +63,7 @@ export default function LedgerPage() {
         <Card
           className="lg:col-span-2"
           title="Balances"
+          note={error && data ? "not answering; its last answer" : undefined}
           right={
             uncorroborated > 0 ? (
               <Chip tone="warn">{uncorroborated} partly uncorroborated</Chip>
@@ -72,7 +73,7 @@ export default function LedgerPage() {
           }
           footer="Verified means a stage's step count matched the group that ran beside it in lockstep, and a stage is paid the median of its group. That is a real check on a real lie. It is not a check of the arithmetic, which needs the same microbatch computed twice; D14 requires that comparison to use a tolerance rather than a hash, because Spike 2b measured honest peers on different CPUs producing float32 gradients differing by up to 1.49e-08."
         >
-          {error && <Empty title="Cannot reach the orchestrator" body={`Nothing is answering at ${V1}.`} />}
+          {error && !data && <Empty title="Cannot reach the orchestrator" body={`Nothing is answering at ${V1}.`} />}
           {rows.length === 0 && !error && (
             <Empty
               title="Nothing has settled yet"

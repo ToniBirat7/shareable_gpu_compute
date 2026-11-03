@@ -34,8 +34,25 @@ const PRESETS = [
  *
  *  This is the one picture worth having. A table of layer ranges tells you the
  *  same numbers and none of the shape, and the shape is what shows an uneven
- *  split at a glance. */
-export function PlanBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
+ *  split at a glance.
+ *
+ *  One bar a group, because each group holds the whole model and groups cut it
+ *  in different places whenever their machines differ. Drawn as one bar, the
+ *  pilot's two one-stage groups read as one model split in half. */
+export function PlanBar({ groups, layers }: { groups: { group: number; stages: PlanStage[] }[]; layers: number }) {
+  return (
+    <div className="space-y-3">
+      {groups.map((g) => (
+        <div key={g.group}>
+          {groups.length > 1 && <div className="overline mb-1 text-[8.5px]">group {g.group}</div>}
+          <GroupBar stages={g.stages} layers={layers} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
   const nodeColor = useNodeColor();
   return (
     <div className="space-y-1.5">
@@ -803,7 +820,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             <Row label="Between stages" value="int8, a scale per token" />
           )}
         </div>
-        {stages.length > 0 && <PlanBar stages={stages} layers={job.layers} />}
+        {stages.length > 0 && job.plan && <PlanBar groups={job.plan.assignments} layers={job.layers} />}
         {job.mode !== "generate" && job.plan && (
           <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-[var(--ink-3)]">
             {job.plan.assignments.map((group) => {

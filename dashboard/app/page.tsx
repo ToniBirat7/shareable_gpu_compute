@@ -101,7 +101,7 @@ export default function Desk() {
                 {stages.length > 0 && (
                   <div className="mt-4 border-t border-[var(--line)] pt-3.5">
                     <div className="overline mb-2 text-[9px]">How the model is cut</div>
-                    <PlanBar stages={stages} layers={job.layers} />
+                    <PlanBar groups={job.plan?.assignments ?? []} layers={job.layers} />
                   </div>
                 )}
               </>
@@ -184,8 +184,11 @@ export default function Desk() {
                 }
                 tone={fleet.unmeasured_links === 0 ? "good" : "warn"}
               />
+              {/* A plan of one stage a group has no boundary to send one over. */}
               <Row label="Activation per boundary" value={
-                job?.plan ? `${compact(job.plan.activation_bytes)}B` : "-"
+                !job?.plan ? "-"
+                  : job.plan.stages_per_group > 1 ? `${compact(job.plan.activation_bytes)}B`
+                  : "none"
               } />
             </Card>
           )}
