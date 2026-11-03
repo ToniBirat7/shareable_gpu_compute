@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hmac
 import secrets
+import threading
 import time
 from dataclasses import dataclass
 from hashlib import blake2b
@@ -183,12 +184,17 @@ class Challenges:
     def __init__(self, ttl: float = NONCE_TTL_S) -> None:
         self.ttl = ttl
         self._live: dict[str, Challenge] = {}
+        # `issue` and `take` run on the threadpool, and each sweeps: two sweeps
+        # deleting one expired nonce raised KeyError, a 500 on an open route,
+        # most likely when a room of laptops starts together (D18).
+        self._lock = threading.Lock()
 
     def issue(self, device: str, at: float | None = None) -> Challenge:
         now = time.time() if at is None else at
-        self._sweep(now)
-        got = Challenge(secrets.token_hex(16), device, now)
-        self._live[got.nonce] = got
+        with self._lock:
+            self._sweep(now)
+            got = Challenge(secrets.token_hex(16), device, now)
+            self._live[got.nonce] = got
         return got
 
     def take(self, nonce: str, device: str, at: float | None = None) -> bool:
@@ -200,8 +206,9 @@ class Challenges:
         As bytes, because on a str that is not ASCII it raises (D10).
         """
         now = time.time() if at is None else at
-        self._sweep(now)
-        got = self._live.pop(nonce, None)
+        with self._lock:
+            self._sweep(now)
+            got = self._live.pop(nonce, None)
         if got is None:
             return False
         if now - got.issued_at > self.ttl:

@@ -226,3 +226,32 @@ def test_the_limit_forgets_callers_by_itself():
         limit.allow(f"2001:db8::{i:x}", at=float(i % 5))
     limit.allow("late", at=100.0)
     assert len(limit._seen) == 1
+
+
+def test_challenges_issued_at_once_from_many_threads_do_not_collide():
+    """`issue` and `take` run on the threadpool, and each sweeps. Two sweeps
+    both deleting one expired nonce raised KeyError, a 500 on the open
+    challenge route, most likely when a room of laptops starts together (D18)."""
+    import threading
+
+    store = identity.Challenges(ttl=1.0)
+    # Expired, and enough of them that two sweeps overlap.
+    store._live = {f"{i:032x}": identity.Challenge(f"{i:032x}", "d", 0.0) for i in range(100_000)}
+    failed: list[BaseException] = []
+    go = threading.Barrier(8)
+
+    def ask(n: int) -> None:
+        go.wait()
+        try:
+            for k in range(50):
+                store.issue(f"{n:02d}{k:030x}", at=10.0)
+        except BaseException as exc:  # noqa: BLE001 - the test reads it
+            failed.append(exc)
+
+    threads = [threading.Thread(target=ask, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert failed == []
+    assert len(store) == 8 * 50
