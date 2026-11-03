@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fault injection chaos harness for DSCP rootless network namespaces.
 
-Simulates 7 real-world failure scenarios without root privileges:
+Simulates 8 real-world failure scenarios without root privileges:
 1. SIGTERM to worker agent in each phase (idle, provisioning, training,
    mid-sync, mid-checkpoint-upload over slowed link). Stop budget <= 30s.
 2. Worker home disk exhaustion mid-job (tmpfs mount reproducing ENOSPC).
@@ -10,9 +10,10 @@ Simulates 7 real-world failure scenarios without root privileges:
 5. Coordinator kill mid-interval and takeover / reclaim (D37).
 6. Corrupted file at rest digest refusal (checkpoint / corpus).
 7. Clock skew on one machine during a job.
+8. A group lost mid-span: its corpus lease goes back whole and is trained (D25).
 
 Usage:
-    uv run scripts/ops/netns_chaos.py [--scenario 1..7|all]
+    uv run scripts/ops/netns_chaos.py [--scenario 1..8|all]
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import contextlib
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1051,9 +1053,116 @@ def run_scenario_7_clock_skew(run_dir: Path) -> dict[str, bool]:
     return results
 
 
+# ==============================================================================
+# Scenario 8: A group lost mid-span (D25, N6)
+# ==============================================================================
+
+def ledger_of(db: Path, job_id: str) -> tuple[dict[str, Any], list[int]]:
+    """The job's lease ledger and excused groups, as the orchestrator stored them."""
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        row = con.execute("SELECT ledger, excused_groups FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    finally:
+        con.close()
+    if row is None or not row[0]:
+        return {}, []
+    return json.loads(row[0]), json.loads(row[1] or "[]")
+
+
+def run_scenario_8_lost_group(run_dir: Path) -> dict[str, bool]:
+    """Two groups read leased spans; one machine dies part way through its span.
+
+    D25's trade is duplicate over gap: the lost group's span goes back whole and
+    the survivor trains it before the cursor moves on. Checked on the stored
+    ledger, not the log, because the ledger is what a restarted orchestrator
+    believes.
+    """
+    print("\n=== Scenario 8: A Group Lost Mid-Span (D25) ===", flush=True)
+    results: dict[str, bool] = {}
+    cluster = ChaosCluster(run_dir, ["c", "a"])
+    db = run_dir / "orchestrator.db"
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+        cluster.start_worker("c", tier=1)
+        cluster.start_worker("a", tier=1)
+        deadline = time.monotonic() + 60
+        while {w["node_id"] for w in cluster.api("/workers").get("workers", [])} != {"node-c", "node-a"}:
+            if time.monotonic() > deadline:
+                raise SystemExit("scenario 8: both workers did not register")
+            time.sleep(1)
+
+        model = "SmolLM2-135M"
+        # Long enough that the survivor reaches boundaries after the loss is
+        # noticed, which can take the dispatcher's stall clock (two minutes).
+        job = cluster.api("/jobs", {
+            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+            "recompute": "block", "loss_chunk": 128, "steps": 400, "sync_every": 10,
+            "eval_every": 10_000, "eval_batches": 1, "dataset": DATASET,
+            "config": json.loads((DATA / "dscp/models" / model / "config.json").read_text()),
+        })
+        jid = job["job_id"]
+        cluster.log(f"job {jid}: two groups, sync every 10 steps")
+
+        # Past the first outer sync, so both groups have renewed a lease at
+        # least once, and inside an interval, so node-a holds a span it has
+        # started and not finished.
+        lost: dict[str, Any] | None = None
+        deadline = time.monotonic() + 900
+        while lost is None:
+            if time.monotonic() > deadline:
+                raise SystemExit("scenario 8: node-a never got past its first interval")
+            j = cluster.api(f"/jobs/{jid}")
+            a = next((s for s in j["progress"]["stages"] if s["node_id"] == "node-a"), None)
+            if a and int(a.get("step") or 0) >= 15 and int(a["step"]) % 10 in (4, 5, 6):
+                led, _ = ledger_of(db, jid)
+                lost = next((x for x in led.get("outstanding", []) if x["node_id"] == "node-a"), None)
+            time.sleep(0.5)
+        cluster.log(f"node-a holds [{lost['start']}, {lost['end']}) of epoch {lost['epoch']}; it dies now")
+        # A machine that loses power: the agent and its trainer, without a word.
+        proc = cluster.procs.pop("a")
+        for pid in children_of(proc.pid):
+            safe_kill(pid, signal.SIGKILL)
+        proc.kill()
+        proc.wait(timeout=10)
+
+        span = (lost["epoch"], lost["start"], lost["end"])
+        excused = returned = retrained = False
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline and not retrained:
+            led, gone = ledger_of(db, jid)
+            excused = excused or int(lost["group_id"]) in gone
+            free = {(f["epoch"], f["start"], f["end"]) for f in led.get("free", [])}
+            held = [x for x in led.get("outstanding", []) if x["node_id"] == "node-c"]
+            returned = returned or span in free
+            # Re-issued from the front of the free list: the survivor's next
+            # lease starts where the lost one did.
+            retrained = any((x["epoch"], x["start"]) == span[:2] for x in held)
+            returned = returned or retrained
+            time.sleep(0.5)
+        cluster.log(f"excused {excused}, span returned {returned}, re-issued to node-c {retrained}")
+
+        deadline = time.monotonic() + 1800
+        while (j := cluster.api(f"/jobs/{jid}"))["state"] not in ("done", "failed", "rejected", "cancelled"):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(5)
+        led, _ = ledger_of(db, jid)
+        cluster.log(f"job {j['state']}; ledger free {led.get('free')}, cursor {led.get('cursor')}")
+
+        results["lost_group_excused"] = excused
+        results["lost_span_returned_whole"] = returned
+        results["lost_span_reissued_to_survivor"] = retrained
+        results["job_finished_on_the_survivor"] = j["state"] == "done"
+        results["no_span_left_unread"] = not led.get("free")
+    finally:
+        cluster.teardown()
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "all"), default="all")
+    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "all"), default="all")
     parser.add_argument("--run-dir", default=str(DATA / "dscp" / "tmp" / f"chaos-{int(time.time())}"))
     args = parser.parse_args()
 
@@ -1078,6 +1187,7 @@ def main() -> int:
         "5": ("Scenario 5 (Takeover & Reclaim D37)", run_scenario_5_takeover_reclaim),
         "6": ("Scenario 6 (Corrupt File Digest Refusal)", run_scenario_6_corrupt_file),
         "7": ("Scenario 7 (Clock Skew +1 Hour)", run_scenario_7_clock_skew),
+        "8": ("Scenario 8 (Group Lost Mid-Span D25)", run_scenario_8_lost_group),
     }
 
     to_run = scenarios.keys() if args.scenario == "all" else [args.scenario]
