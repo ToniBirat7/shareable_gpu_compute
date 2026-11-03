@@ -15,11 +15,20 @@ number, it is the absence of one, and every subsequent gradient it touches becom
 NaN as well. There is no warmup during which that is acceptable and no threshold
 it needs to clear.
 
-**A finite loss fires at `threshold` times the EMA**, and only after `warmup`
-steps. Early training legitimately moves fast - the first steps of a from-scratch
+**A finite loss fires at `threshold` times the EMA and `min_rise` above it**,
+and only after `warmup` steps. Early training legitimately moves fast - the first steps of a from-scratch
 run fall from `ln(vocab)` towards single digits - so a ratio test applied there
 fires on ordinary progress. Warmup is not a nicety; without it the detector is
 noise.
+
+**The ratio alone is not a spike at a small loss.** Measured on the pilot
+(job `15955223842d`, LoRA on SmolLM2-1.7B, 2026-11-03): with the loss near 0.005
+the ratio test rewound the job four times in 1,500 steps, on losses of 0.025 to
+0.085 against EMAs of 0.004 to 0.021. Each was three times its baseline and none
+was a twentieth of a nat above it: noise, and each cost a restart and 200 skipped
+steps. The spikes the published runs describe rise by nats, so a step must also
+rise `min_rise` above the EMA. At the losses pre-training sees, three times the
+EMA is already several nats above it, so this changes nothing there.
 
 ## What PaLM found, which shapes the response and not the detection
 
@@ -62,6 +71,10 @@ THRESHOLD = 3.0
 # hundred steps, and a ratio test applied to that fires on ordinary progress.
 WARMUP = 50
 
+# How far above the EMA, in nats, a step must also be. A ratio means nothing at a
+# loss near zero: 0.012 against 0.004 is three times and a rounding error.
+MIN_RISE = 1.0
+
 
 @dataclass(frozen=True)
 class Spike:
@@ -90,6 +103,7 @@ class SpikeDetector:
     threshold: float = THRESHOLD
     warmup: int = WARMUP
     alpha: float = ALPHA
+    min_rise: float = MIN_RISE
     ema: float = field(default=0.0)
     seen: int = field(default=0)
 
@@ -119,7 +133,7 @@ class SpikeDetector:
         if self.seen <= self.warmup:
             self._fold(loss)
             return None
-        if loss > self.threshold * self.ema:
+        if loss > self.threshold * self.ema and loss - self.ema > self.min_rise:
             return Spike(step=step, loss=loss, ema=self.ema, reason="above threshold")
         self._fold(loss)
         return None
@@ -142,7 +156,7 @@ class SpikeDetector:
     def as_json(self) -> dict[str, Any]:
         return {"ema": self.ema, "seen": self.seen,
                 "threshold": self.threshold, "warmup": self.warmup,
-                "alpha": self.alpha}
+                "alpha": self.alpha, "min_rise": self.min_rise}
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> SpikeDetector:
@@ -150,6 +164,7 @@ class SpikeDetector:
             threshold=float(raw.get("threshold", THRESHOLD)),
             warmup=int(raw.get("warmup", WARMUP)),
             alpha=float(raw.get("alpha", ALPHA)),
+            min_rise=float(raw.get("min_rise", MIN_RISE)),
         )
         d.ema = float(raw.get("ema", 0.0))
         d.seen = int(raw.get("seen", 0))
