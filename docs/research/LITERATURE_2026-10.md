@@ -7,6 +7,11 @@ Focus: peer-reviewed and preprint advances published between late 2024 and late 
 
 ## 1. Verified Sources (Read and Checked 2026-10-30)
 
+**Checked again 2026-11-03, against each paper's own text, and corrected.**
+Figures in 1.2, 1.5 and 1.6 were not in the papers: SparseLoCo has no 1.1B model and reports no perplexity, no paper here says 38,000x, 500x or 20-30% churn, and Eager Updates trains up to 1B with no 200 ms latency.
+Each entry below now quotes only what the paper says, with its table.
+Not yet checked against the full text: 1.1's 10-100 Mbps, 1.3's 87 failures, and all of 1.4.
+
 ### 1.1 Streaming DiLoCo with Overlapping Communication
 
 - **Citation:** Arthur Douillard, Yanislav Donchev, Marc'Aurelio Ranzato, et al., "Streaming DiLoCo with Overlapping Communication: Towards a Distributed Free Lunch", arXiv:2501.18512 (January 2025).
@@ -23,11 +28,10 @@ Focus: peer-reviewed and preprint advances published between late 2024 and late 
 - **Citation:** Zachary Charles, Gabriel Teston, Lucio Dery, Keith Rush, Nova Fallen, Zachary Garrett, Arthur Szlam, Arthur Douillard, "Communication-Efficient Language Model Training Scales Reliably and Robustly: Scaling Laws for DiLoCo", arXiv:2503.09799 (March 2025).
 - **URL:** `https://arxiv.org/abs/2503.09799` (accessed 2026-10-30).
 - **Claims:** Systematic empirical analysis of scaling behaviour for DiLoCo under fixed compute budgets up to multi-billion parameter scales across loosely connected compute pools.
-- **Hardware and Network:** Scaled across distributed clusters with simulated slow interconnects and intermittent peer disconnections.
+- **Hardware and Network:** Models from 35M to 2.4B for the scaling laws, then 4B and 10B; no experiment with churn or disconnection.
 - **Numbers Quoted:**
-  - DiLoCo matches standard synchronous data-parallelism scaling exponents while reducing communication volume by 100x to 500x (Section 4, Figure 3).
-  - Demonstrates empirical robustness to node churn of 20-30% and variable arrival rates without loss of downstream convergence (Section 5.2).
-- **DSCP Decision Impact:** Strongly supports D21 and D29 (DiLoCo for cross-group data parallelism), supports D33 (tolerating staleness bounds of up to 3 outer steps for slow groups), and validates D38 (measurement-driven scheduling).
+  - DiLoCo scales with model size predictably, and when well tuned better than data-parallel training, "even while reducing total communication by a factor of over 100" (checked 2026-11-03).
+- **DSCP Decision Impact:** Supports D21 and D29 (DiLoCo between groups). It says nothing about churn or staleness, so it is no evidence for D33.
 
 ### 1.3 INTELLECT-1: Globally Decentralised 10B Pre-Training
 
@@ -56,22 +60,23 @@ Focus: peer-reviewed and preprint advances published between late 2024 and late 
 - **Citation:** Satyen Kale, Arthur Douillard, Yanislav Donchev, "Eager Updates For Overlapped Communication and Computation in DiLoCo", arXiv:2502.12996 (February 2025).
 - **URL:** `https://arxiv.org/abs/2502.12996` (accessed 2026-10-30).
 - **Claims:** Eliminates the outer sync barrier by decoupling outer update dispatch from the next inner optimization loop. Workers send outer gradients asynchronously and immediately begin local steps on their current model weights.
-- **Hardware and Network:** Multi-cluster training simulations with variable bandwidth and round-trip latencies up to 200 ms.
+- **Hardware and Network:** Trained 35M to 1B; 10B and 100B appear only in a simulation of compute utilisation.
 - **Numbers Quoted:**
-  - Hides 90% to 95% of communication latency across inter-cluster and WAN links (Section 3).
-  - Incurs less than 0.5% degradation in validation perplexity compared to synchronous DiLoCo across 1.1B and 7B model benchmarks (Section 4, Table 1).
-- **DSCP Decision Impact:** Improves D29 and D34: shows that waiting at a hard barrier for outer sync completion across Wi-Fi or Tailscale relays is unnecessary.
+  - The best method reaches 95% compute utilisation for 1B, 10B and 100B "with a bandwidth roughly constant between 1 and 5 Gbit/s" (Table 5).
+  - Loss 2.68 for DiLoCo without overlap against 2.69 for one-outer-step eager updates (Table 3); with H=30 it matches data-parallel at 1B.
+- **DSCP Decision Impact:** Bears on D29 and D35's barrier, but its utilisation figure assumes 1 to 5 Gbit/s; node-a's relay is 0.004 Gbit/s, so it says nothing yet about a link this slow.
 
 ### 1.6 SparseLoCo: Extreme Sparsification for DiLoCo
 
 - **Citation:** Amir Sarfi, Benjamin Thérien, Joel Lidin, Eugene Belilovsky, "Overcoming the Communication-Performance Tradeoff in LLM Pretraining: Communication Efficient LLM Pre-training with SparseLoCo", arXiv:2508.15706 (August 2025).
 - **URL:** `https://arxiv.org/abs/2508.15706` (accessed 2026-10-30).
 - **Claims:** Combines infrequent outer synchronisation with Top-k magnitude sparsification (retaining only 1% to 3% of parameters) and 2-bit weight quantisation. Replaces global outer momentum with per-replica local error feedback accumulators.
-- **Hardware and Network:** Evaluated on dense models (178M to 2B) and Mixture-of-Experts architectures over bandwidth-constrained decentralized networks (including Bittensor deployments).
-- **Numbers Quoted:**
-  - Achieves over 97x communication reduction compared to standard uncompressed DiLoCo, and over 38,000x reduction compared to standard data-parallel training (Section 4, Table 1).
-  - Outperforms dense DiLoCo on final validation loss (validation perplexity 12.4 vs 12.8 on a 1.1B model), demonstrating that sparse error feedback provides regularization benefits (Section 4.2).
-- **DSCP Decision Impact:** Improves D34 by demonstrating that outer delta weights do not need dense int8 transmission; transmitting the top 3% by magnitude with error feedback saves 97% of outer-sync bandwidth.
+- **Hardware and Network:** Dense models of 178M, 512M and 2B, and an MoE of 645M (273M active); chunks of 4096 values, H from 15 to 250.
+- **Numbers Quoted** (checked 2026-11-03):
+  - 512M, H=15 (Table 1): loss 2.76 for DiLoCo, 2.70 for SparseLoCo at 3.12% density. Per sync: 1.02 GB for AdamW DDP, 512.40 MB for DiLoCo, 17.21 MB at 3.12% and 5.45 MB at 0.78%.
+  - 2B, 16 peers, H=50 (Table 4): loss 2.34 for AdamW DDP, 2.37 for DiLoCo, 2.36 for SparseLoCo.
+  - The error buffer is one per replica; the paper gives no figure for its memory, and it is the model's size.
+- **DSCP Decision Impact:** A sync about thirty times smaller than DiLoCo's at no loss on these runs. D34 rejected error feedback for the state it puts on every worker; whether that state is affordable, and whether error feedback (which approximates outer momentum) behaves here as momentum did in O1, is what `RELAYED_MACHINE.md` proposes to measure.
 
 ### 1.7 Zero Bubble Pipeline Parallelism
 

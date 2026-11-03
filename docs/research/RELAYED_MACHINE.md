@@ -1,0 +1,89 @@
+# A machine that reaches the pool only through a relay
+
+Written 2026-11-03, from the pilot week's first night and a reading of node-a's and node-c's NAT that day.
+The question: what does a machine behind a relay cost a job, which of those costs this project can remove, and which are the network's to fix.
+Register entry: O16 in [`RESEARCH_REGISTER.md`](RESEARCH_REGISTER.md).
+
+## 1. What was measured
+
+On 2026-11-01 node-a (home, RTX 3060 6 GB laptop) and node-c (office, RTX 5070 12 GB) ran the pilot's LoRA job on SmolLM2-1.7B, nf4, one group each, `sync_every 20`.
+node-a reaches node-c through Tailscale's DERP relay in Bengaluru: about 0.5 MB/s and 127 ms round trip (`reference/INCIDENTS.md`).
+node-a trained 30 s an interval and waited 80 to 136 s at the barrier; `barrier_idle.py` put the floor at 37% and node-a 36 points beyond it, where D35's criterion is 10.
+
+Read on 2026-11-03 with `tailscale netcheck` on each machine:
+
+| | node-a | node-c |
+|---|---|---|
+| Tailscale | 1.104.2 | 1.104.1 |
+| `MappingVariesByDestIP` | **true** (a hard NAT) | false |
+| `PortMapping` (UPnP, NAT-PMP, PCP) | none | none |
+| Nearest DERP | Bengaluru | Bengaluru |
+| `tailscale status` for the other | | `relay "blr"` |
+
+A hard NAT gives each destination its own outside port, so node-c cannot guess where to send.
+node-c's NAT keeps one port, and since the path is still relayed it presumably drops what it did not ask for, so node-a's packets are dropped too (an inference; the routers were not read).
+Neither router offers port mapping, which is the one thing Tailscale would use by itself to get around both.
+
+## 2. What crosses the link, per outer interval
+
+D34's int8 layout is about 1.06 bytes a value (143 MB for SmolLM2-135M's upload).
+
+| Workload | Sync, each way | At 0.5 MB/s (relay) | At 9 MB/s (node-a's Wi-Fi to node-c in the office, D34) |
+|---|---|---|---|
+| The pilot's LoRA on 1.7B (adapter about 18 MB in fp32, 4.5M values) | about 5 MB | about 10 s | under 1 s |
+| Its checkpoint with Adam's moments, before A8 | 54 MB every 20 steps | about 108 s | 6 s |
+| Pre-training 1B (D21) | about 1.06 GB | about 35 min | about 2 min |
+| Pre-training 2B (D21) | about 2.1 GB | about 70 min | about 4 min |
+
+Three readings of the table:
+
+- **The pilot's wait was the checkpoint, not the sync.** 108 s of checkpoint against 10 s of sync each way is the 80 to 136 s measured. Lane A8 (`claude/sync-uplink-2`) sends a checkpoint after a successful sync at most every ten minutes, because a recovery resumes from that sync's global weights and the checkpoint adds only the moments. It is measured on a link shaped like this relay by `scripts/ops/netns_uplink.py` before it is merged.
+- **LoRA over a relay is workable.** Ten seconds each way against 30 s of training is a cost, not a wall.
+- **Pre-training over a relay is not.** A 1B sync takes longer than any interval this pool runs; D35's rates cannot hide a fixed cost larger than the interval. Today nothing stops the planner from giving such a machine a pre-training group: it weighs the links between a group's stages (`topology.py`, `slowest_link_mb_s`), not a machine's link to the coordinator, which every outer sync crosses.
+
+## 3. What would remove the cost, by who can do it
+
+### 3.1 The network: a direct path (the owner's)
+
+Tailscale tries a direct path first, then a peer relay, then DERP ([Connection types](https://tailscale.com/docs/reference/connection-types), [Peer relays](https://tailscale.com/docs/features/peer-relay)).
+Any one of these gives node-a and node-c a direct or near-direct path:
+
+1. **Port mapping on node-a's home router** (UPnP or NAT-PMP switched on). Tailscale maps its own port and node-c can reach it; nothing is configured on either machine.
+2. **One UDP port forwarded to node-c in the office** (41641 by default, [firewall ports](https://tailscale.com/docs/reference/faq/firewall-ports)). Then node-a's outbound packets meet a port that answers. This is the office network's administrator's decision.
+3. **A peer relay** on any machine of the tailnet that can expose one UDP port to both: `tailscale set --relay-server-port=<port>` and a grant with `tailscale.com/cap/relay`; version 1.86 or later on the relay and on both ends, which both already are. A small VPS in the region would do, and is what `design/NETWORKING.md` already names for an institution (a self-hosted DERP); a peer relay carries UDP rather than DERP's TCP 443.
+
+Each changes something outside this project, so each is the owner's word; RESUME already lists "a direct Tailscale path, after the week".
+None changes the code, and a department deployment will meet the same hard NATs on student laptops, so section 3.2 and 3.3 stand regardless.
+
+### 3.2 The project: placement that knows the link (this project's)
+
+Machines measure each other (the probe on 47599, reported to `POST /workers/link`; the pilot's workers read 0.5 and 0.2 MB/s), and the planner uses that for the boundaries inside a group.
+Nothing measures a machine's link to the coordinator, which is the one every outer sync crosses.
+The sync itself is the cheapest measurement: the orchestrator already stamps when each upload is asked for and when it lands (D35's fixed part), so bytes over that time is the machine's uplink from its first interval on, with no probe.
+What the planner should do with it, by workload:
+
+- **LoRA**: place it, and let D35's fixed part absorb the sync, as today.
+- **Pre-training**: do not make a group of a machine whose sync, at its measured throughput, takes longer than the interval; say so with a problem code a person can act on (the link, and what a direct path would change).
+
+This is small, testable on namespaces (`netns_uplink.py` already shapes a link like the relay), and is the next build in this lane after A8.
+
+### 3.3 The algorithm: a smaller sync (research)
+
+SparseLoCo ([arXiv:2508.15706](https://arxiv.org/abs/2508.15706), read 2026-11-03) sends each replica's top-k values per chunk of 4096, at 2 bits, with an error-feedback buffer per replica.
+At 512M and H=15 its sync is 17.21 MB at 3.12% density against 512.40 MB for DiLoCo, with loss 2.70 against 2.76; at 2B with 16 peers and H=50, 2.36 against 2.37 (its Tables 1 and 4).
+Scaled to D21: a 1B sync near 35 MB, about 70 s over this relay instead of 35 minutes.
+
+It is not adopted on that, for three reasons that are this project's own:
+
+- **D34 rejected error feedback** for the state it puts on every worker. The buffer is the model's size; at 1B in fp32 it is 4 GB, on the host rather than the card, which a 16 GB laptop may or may not spare.
+- **Error feedback approximates outer momentum** (the paper's own reading), and O1 measured momentum making this pool's pre-training worse. Whether the sparse form behaves like momentum here is a measurement, not an inference.
+- **The download is not sparse at G groups**: the union of G sparse uploads is up to G times denser. At this pool's two to four groups that is still small.
+
+**The experiment** (O16): O1's harness, SmolLM2-360M from scratch on FineWeb-Edu, two groups, `sync_every 50`: int8 (D34) against top-k at 3.12% and 2 bits with error feedback, held-out loss against O1's noise floor (0.0186), bytes per sync from the orchestrator's account, on namespaces with node-a's side shaped like the relay. About three hours of node-a's card in a claimed night.
+
+## 4. Order
+
+1. A8, measured tonight (2026-11-03) on `netns_uplink.py`; merged only if node-a's wait beyond the floor falls by more than two runs of one binary differ.
+2. The owner's choice of 3.1 after the pilot, which turns the rest from necessary into insurance on this pool.
+3. 3.2, placement by measured uplink, because a department's laptops will be behind hard NATs whatever this pool does.
+4. 3.3's experiment, only after 3.2, because it is the expensive one and only pre-training needs it.

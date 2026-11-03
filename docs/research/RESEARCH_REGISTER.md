@@ -526,6 +526,21 @@ Record tokens per second, step time and the account's four numbers for each.
 
 **Needs first:** a card selector that the probe, the guard and the trainer all honour, since `nvidia-smi` does not read `CUDA_VISIBLE_DEVICES`.
 
+### O16. What does a machine behind a relay cost, and what removes it?
+
+Opened 2026-11-03 by the pilot week; the full reading is [`RELAYED_MACHINE.md`](RELAYED_MACHINE.md).
+
+**Blocks:** pre-training (D21) on any machine with a hard NAT, which is most student laptops; and node-a's share of the pilot's own job.
+
+**What we know.** node-a has a hard NAT (`MappingVariesByDestIP: true`), neither router maps ports, and node-a reaches node-c through DERP at about 0.5 MB/s and 127 ms.
+At that rate a LoRA sync of the pilot's job is about 10 s each way, its checkpoint 108 s, and a 1B pre-training sync about 35 minutes.
+The planner weighs links inside a group, never a machine's link to the coordinator.
+SparseLoCo reports a sync about thirty times smaller than DiLoCo's at no loss (17.21 MB against 512.40 MB at 512M), with an error-feedback buffer the size of the model.
+
+**The experiments.** (1) A8: `netns_uplink.py`, master against `claude/sync-uplink-2`, two runs each, on a link shaped like the relay. (2) Placement by the uplink the sync itself measures, on namespaces. (3) O1's harness at 360M: int8 against top-k at 3.12% and 2 bits with error feedback, held-out loss against O1's noise floor.
+
+**It is answered when** (1) has a verdict, (2) refuses a pre-training group to a machine whose sync would outlast its interval and says why, and (3) has either stayed inside the noise floor at a thirtieth of the bytes or been shown not to.
+
 ---
 
 ## 4. Closed by the 2026-09-07 review
