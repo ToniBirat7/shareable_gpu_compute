@@ -57,7 +57,7 @@ from daemon.evals.evaluator import MicroEvalReport, evaluate_problem
 from daemon.models import diloco, manifest
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.models.diloco import OUTER_MOMENTUM
-from daemon.models.merger import MergeError, merge_to, plan
+from daemon.models.merger import MergeError, merge_to, plan, read_header
 from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
 from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
 from daemon.scheduler import peer_sync, rates
@@ -4572,6 +4572,11 @@ class JobQueue:
             # The weights are saved at the precision the job trained in, which
             # need not be what the config was published with.
             cfg["torch_dtype"] = job.dtype
+            # A split run untied the head (T3) and the artefact carries it as
+            # `lm_head.weight`; said to be tied, a loader would drop it and
+            # point the head at the embedding again.
+            if cfg.get("tie_word_embeddings", True) and self._artefact_has_head(job):
+                cfg["tie_word_embeddings"] = False
             return cfg
         rows = self.store.adapter_meta(job.job_id) if self.store else []
         if not rows:
@@ -4579,6 +4584,18 @@ class JobQueue:
         first = rows[0]
         targets = tuple(t for t in str(first["targets"]).split(",") if t)
         return peft_config(job.model_name, int(first["rank"]), int(first["alpha"]), targets)
+
+    @guarded
+    def _artefact_has_head(self, job: Job) -> bool:
+        """Whether the shards the artefact is merged from hold an LM head of
+        their own. Headers only."""
+        try:
+            sources, _, _ = self.artefact_sources(job)
+        except (AdapterError, _NotOnDisk):
+            return False
+        return any(
+            e.name.endswith("lm_head.weight") for p in sources.values() for e in read_header(p)[0]
+        )
 
     @guarded
     def get(self, job_id: str) -> Job | None:

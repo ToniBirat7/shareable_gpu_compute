@@ -460,11 +460,36 @@ def load_weights(model: Any, path: Path) -> int:
     with torch.no_grad():
         for name, prm in model.named_parameters(recurse=True):
             got = saved.get(name)
-            if got is None:
+            # Empty is a tensor this stage let go of (`untie_head`) and never reads.
+            if got is None or prm.numel() == 0:
                 continue
             prm.copy_(got.to(prm.device, prm.dtype))
             loaded += 1
     return loaded
+
+
+def untie_head(model: Any) -> bool:
+    """Give the last stage of a split full-weight run its own LM head.
+
+    A tied head is the embedding by another name, and `named_parameters`
+    lists a shared tensor once, under the embedding's name. So a stage holding
+    the head but not the embedding trained nothing at that end: its copy of the
+    head stayed at initialisation while stage 0 trained the embedding, and the
+    artefact tied the head to stage 0's embedding, which is not the model whose
+    loss was reported (T3). Keeping them tied across machines would mean
+    exchanging an embedding-sized gradient every step.
+
+    The head becomes a copy of its own, and the input embedding on this stage,
+    which it never reads, is let go of, so the stage holds one such tensor as
+    the planner charges it. Returns whether anything was tied.
+    """
+    out, inp = model.get_output_embeddings(), model.get_input_embeddings()
+    if out is None or inp is None or out.weight is not inp.weight:
+        return False
+    out.weight = nn.Parameter(inp.weight.detach().clone())
+    inp.weight = nn.Parameter(inp.weight.new_empty(0), requires_grad=False)
+    model.config.tie_word_embeddings = False
+    return True
 
 
 def layers_of(model: Any) -> Any:
@@ -2591,6 +2616,9 @@ def train(args, device: torch.device) -> int:
                 f"weight has no gradient to take. nf4 exists so a frozen base "
                 f"fits (D2); full-weight training needs bfloat16 or float32."
             )
+        if (getattr(args, "holds_head", False) and not getattr(args, "holds_embedding", False)
+                and untie_head(model)):
+            note("untied the LM head: this stage trains its own (the embedding is stage 0's)")
         trainable = unfreeze_stage(
             model, layers, args.layer_start, args.layer_end,
             embedding=bool(getattr(args, "holds_embedding", False)),

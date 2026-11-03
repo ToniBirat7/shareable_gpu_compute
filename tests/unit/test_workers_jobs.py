@@ -896,3 +896,34 @@ def test_one_group_still_needs_every_stage(tmp_path):
 
     with pytest.raises(AdapterError, match="still waiting on s1"):
         queue.merged_adapter(job)
+
+
+def test_a_split_pretraining_artefact_is_described_as_untied(tmp_path, monkeypatch):
+    """The last stage of a split run trains a head of its own (T3), and the
+    artefact carries it as `lm_head.weight`. Served with the submitted
+    `tie_word_embeddings: true`, a loader drops that tensor and ties the head
+    to the embedding again."""
+    import json as _json
+    from array import array as _array
+    from types import SimpleNamespace
+
+    from daemon.models.adapter import Tensor, write
+    from daemon.models.diloco import from_floats
+
+    def shard(names):
+        data = from_floats(_array("f", [1.0, 1.0]), "F32")
+        path = tmp_path / f"{len(names)}-{names[0].replace('.', '_')}.safetensors"
+        path.write_bytes(write([Tensor(name=n, dtype="F32", shape=(1, 2), data=data) for n in names]))
+        return path
+
+    q = JobQueue(WorkerRegistry())
+    job = SimpleNamespace(job_id="j", mode="pretrain", dtype="bfloat16",
+                          model_config=_json.dumps({"model_type": "llama", "tie_word_embeddings": True}))
+
+    split = {"a": shard(["model.embed_tokens.weight"]), "b": shard(["model.norm.weight", "lm_head.weight"])}
+    monkeypatch.setattr(JobQueue, "artefact_sources", lambda self, job: (split, 0, []))
+    assert q.adapter_config(job)["tie_word_embeddings"] is False
+
+    whole = {"a": shard(["model.embed_tokens.weight", "model.norm.weight"])}
+    monkeypatch.setattr(JobQueue, "artefact_sources", lambda self, job: (whole, None, []))
+    assert q.adapter_config(job)["tie_word_embeddings"] is True

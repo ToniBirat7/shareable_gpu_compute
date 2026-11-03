@@ -1509,6 +1509,32 @@ def test_the_chunked_loss_produces_the_same_gradients(model):
     torch.testing.assert_close(grads[0], grads[1], rtol=1e-4, atol=1e-6)
 
 
+def test_the_last_stage_of_a_split_tied_model_trains_a_head_of_its_own(tmp_path):
+    """A tied head is listed once, under the embedding's name, so the stage that
+    holds the head but not the embedding trained nothing at that end (T3)."""
+    from safetensors.torch import save_file
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    m = LlamaForCausalLM(LlamaConfig(
+        vocab_size=64, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=2, num_key_value_heads=2, tie_word_embeddings=True))
+    assert "lm_head.weight" not in dict(m.named_parameters())
+    before = m.get_input_embeddings().weight.detach().clone()
+
+    assert trainer.untie_head(m)
+    params = dict(m.named_parameters())
+    assert torch.equal(params["lm_head.weight"], before)      # starts where it was
+    assert params["model.embed_tokens.weight"].numel() == 0   # let go of on this stage
+    assert m.config.tie_word_embeddings is False
+    assert not trainer.untie_head(m)
+
+    saved = tmp_path / "resume.safetensors"
+    save_file({"model.embed_tokens.weight": torch.zeros(64, 16),
+               "lm_head.weight": torch.full((64, 16), 3.0)}, str(saved))
+    assert trainer.load_weights(m, saved) >= 1
+    assert bool((m.lm_head.weight == 3.0).all())
+
+
 def test_every_stage_refuses_a_non_finite_update():
     """Only the last stage used to skip a step with a NaN loss; the stages
     before it received the NaN gradient and applied it (T1)."""
