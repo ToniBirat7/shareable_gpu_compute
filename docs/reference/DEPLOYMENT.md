@@ -641,7 +641,7 @@ on, and a peer told to dial `127.0.0.1` dials itself.
 grandparent, so the `worker/` level has to be there.
 
 **4. Submit.** The model directory name must equal `model_name`, because the worker resolves
-weights as `<home>/models/<model_name>` unless `DSCP_MODEL_DIR` overrides it.
+weights as `<models>/<model_name>`, where `<models>` is the cache root: `DSCP_MODEL_DIR` if set, else `<home>/models`.
 
     POST /api/v1/jobs
     {"model_name": "Qwen3-4B", "config": <config.json verbatim>,

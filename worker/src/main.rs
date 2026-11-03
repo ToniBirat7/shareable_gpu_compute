@@ -871,6 +871,11 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
 }
 
 /// Where cached base models live. One directory, so D15's cap means something.
+///
+/// `DSCP_MODEL_DIR` is that directory, never one model's folder (W7): read as
+/// one model's by the trainer and the eval and as the cache by everything else,
+/// set as the docs say it made every job load the cache root as a model, and
+/// set to one model it made every job of any model train on that one.
 fn models_dir() -> PathBuf {
     std::env::var("DSCP_MODEL_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join("models"))
 }
@@ -2830,9 +2835,7 @@ fn launch_eval(
             script.display()
         ));
     }
-    let model_dir = std::env::var("DSCP_MODEL_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home().join("models").join(&e.model_name));
+    let model_dir = models_dir().join(&e.model_name);
     if !model_dir.exists() {
         eprintln!("  no weights at {}; fetching", model_dir.display());
         fetch_model(&e.model_name, &model_dir)?;
@@ -3002,9 +3005,7 @@ fn trainer_command(
             script.display()
         ));
     }
-    let model_dir = std::env::var("DSCP_MODEL_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home().join("models").join(&a.model_name));
+    let model_dir = models_dir().join(&a.model_name);
     if !model_dir.exists() {
         // Fetch rather than refuse. D17 admits a new group by transferring the
         // whole model to each of its nodes, and until now that was a person
