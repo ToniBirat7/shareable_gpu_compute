@@ -33,6 +33,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from daemon import problems
 from daemon.scheduler.topology import Group, ModelProfile, Plan, Stage
 from daemon.utils.logging import get_logger
 
@@ -593,6 +594,67 @@ def plan_from_json(s: str | None) -> Plan | None:
     )
 
 
+class StoreDamaged(RuntimeError):
+    """The database file fails SQLite's own check; `said` is what to do."""
+
+    def __init__(self, said: dict[str, str]) -> None:
+        super().__init__(f"{said['sentence']} {said['remedy']}")
+        self.said = said
+
+
+def _checked(db: sqlite3.Connection, path: str) -> None:
+    """Refuse a damaged file at open, saying what to restore.
+
+    A malformed file (a volume dirty after a crash) raised wherever it was
+    first read, which is inside the coordinator's start, and its unit
+    restarted on a traceback forever (D16).
+    """
+    try:
+        verdict = str(db.execute("PRAGMA quick_check").fetchone()[0])
+    except sqlite3.DatabaseError as exc:
+        verdict = str(exc)
+    if verdict == "ok":
+        return
+    db.close()
+    copies = sorted(Path(path).parent.glob("replica-out/*.db"), key=lambda f: f.stat().st_mtime)
+    copy = str(copies[-1]) if copies else (
+        "a copy made by scripts/ops/backup_db.py, or the newest data/replica copy "
+        "on another machine of the pool")
+    raise StoreDamaged(problems.say(
+        "store-damaged", path=path, error=verdict.splitlines()[0][:200], copy=copy))
+
+
+class _Held:
+    """The store's lock, and a rollback of what a block that raised left.
+
+    Every writer is a block under this lock that ends in `commit`. One that
+    raised part of the way left its rows in an open transaction on the one
+    shared connection, and the next writer's `commit`, about something else
+    entirely, committed them (D16).
+    """
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self._lock = threading.Lock()
+
+    def __enter__(self) -> _Held:
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, kind: object, exc: object, tb: object) -> None:
+        try:
+            try:
+                open_ = self._store._db.in_transaction
+            except sqlite3.ProgrammingError:
+                open_ = False          # `close` was the block
+            # Every block commits what it wrote (checked over the whole suite
+            # once), so what is open here is only what the raising one left.
+            if kind is not None and open_:
+                self._store._db.rollback()
+        finally:
+            self._lock.release()
+
+
 class Store:
     """Everything the orchestrator must not forget."""
 
@@ -600,12 +662,14 @@ class Store:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = _Held(self)
         # What `save_progress` has written, so that it writes only what is new:
         # each curve's last step and stride, and each job's answers.
         self._curves: dict[tuple[str, str, int], tuple[int, int]] = {}
         self._outputs: dict[str, set[int]] = {}
         self._db = sqlite3.connect(self.path, check_same_thread=False)
+        if self.path != ":memory:":
+            _checked(self._db, self.path)
         self._db.row_factory = sqlite3.Row
         # WAL so a reader (the API) never blocks behind a writer (the
         # dispatcher). Harmless on :memory:, where it is simply ignored.

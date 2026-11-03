@@ -118,5 +118,10 @@
     "kind": "one-action",
     "sentence": "The finished model's evaluation accuracy fell significantly below chance expectation on benchmark tasks.",
     "remedy": "Submit it with more training steps, or check the model architecture."
+  },
+  "store-damaged": {
+    "kind": "one-action",
+    "sentence": "The coordinator's database at {path} is damaged ({error}), and it cannot start on it.",
+    "remedy": "Move {path} and the files beside it named -wal and -shm aside, put the newest good copy in its place ({copy}), and start the coordinator again."
   }
 }
