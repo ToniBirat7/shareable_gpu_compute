@@ -42,7 +42,10 @@ async def test_a_route_waiting_on_the_lock_does_not_stop_the_others(method, path
 
     app = create_app()
     held = threading.Event()
-    hold_s = 1.5
+    # Long beside a stall that is no lock's: a full suite on a loaded machine
+    # stalled the page 1.1 s with nothing held, against a limit of 0.75 s. A
+    # route blocking the loop still waits all of it.
+    hold_s = 3.0
 
     def hold() -> None:
         with orchestrator._jobs.lock:
