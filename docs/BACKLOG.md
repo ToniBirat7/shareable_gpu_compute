@@ -85,9 +85,9 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| I3 | `daemon/scheduler/jobs.py:1147` | A serving job is never re-placed: any stage error or departure ends the service | Open, traced |
+| I3 | `daemon/scheduler/jobs.py:1147` | A serving job is never re-placed: any stage error or departure ends the service | Fixed f884df6 |
 | I4 | `daemon/models/generate.py:292` | Unbounded stop strings cost quadratic time per token and freeze the whole batch | Fixed 29aaeed |
-| I5 | `worker/trainer.py:3185` | An adapter that fails to load on a later stage kills the served model; the serial fetch stalls every conversation | Open, traced |
+| I5 | `worker/trainer.py:3185` | An adapter that fails to load on a later stage kills the served model; the serial fetch stalls every conversation | Fixed bb2833a |
 | I6 | `daemon/models/attach.py:141` | Attaching an adapter to an nf4 base fails a shape check on the packed weights | Fixed b03cf20 |
 | I7 | `daemon/api/openai.py:77,143` | `response_format`, `logit_bias` and image parts are silently ignored | Fixed 3cec31e |
 | I8 | `worker/trainer.py:3279` | A long prompt's prefill is one frame; above 256 MB it raises `FrameTooLarge` and fails the job | Fixed 8ac2563 (refused at submission) |
@@ -97,7 +97,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| U4, D11 | `daemon/api/orchestrator.py` | Many changes are never published on the event stream (a yield, submit, evict, eval, adapter ready) and wait for the 30 s poll | Open, traced |
+| U4, D11 | `daemon/api/orchestrator.py` | Many changes are never published on the event stream (a yield, submit, evict, eval, adapter ready) and wait for the 30 s poll | Fixed 3a76fc4 |
 | U5 | `dashboard/lib/live.ts:63` | The event throttle drops the last event of a burst; a job's `done` can wait 30 s | Open, traced |
 | U6 | `dashboard/components/live.tsx:17` | One event stream per tab over HTTP/1.1: six tabs hold every connection and freeze every page | Open, traced |
 | U7 | `dashboard/components/jobs.tsx:159` | After Submit, the detail panel shows a different job | Open, traced |
