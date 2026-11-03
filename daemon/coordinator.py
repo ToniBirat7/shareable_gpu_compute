@@ -428,6 +428,7 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
     app.include_router(router, prefix="/api/v1", tags=["orchestrator"])
     # OpenAI's paths, at the root where every client expects them (Q2).
     from daemon.api.openai import router as openai_router
+    from daemon.api.openai import unreadable
 
     app.include_router(openai_router, tags=["openai"])
     # The campus model mirror (#34). A worker fetches every model from
@@ -440,8 +441,11 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
 
     @app.exception_handler(RequestValidationError)
     async def _validation_exception_handler(
-        _request: Request, exc: RequestValidationError
+        request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        if request.url.path.startswith("/v1/"):
+            return unreadable(exc.errors())
+
         def _clean(obj: Any) -> Any:
             if isinstance(obj, float) and (math.isinf(obj) or math.isnan(obj)):
                 return str(obj)

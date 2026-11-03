@@ -113,6 +113,27 @@ async def test_a_model_nobody_serves_is_refused_in_openais_own_shape():
         assert r.json()["error"]["code"] == "model_not_found"
 
 
+async def test_a_request_the_shipped_coordinator_cannot_read_is_refused_in_openais_shape():
+    """FastAPI's own 422 `{"detail": ...}` is not what an OpenAI client parses,
+    so the chat page said only "The coordinator answered 422." to someone who
+    asked for 16384 tokens (I20). The app the binary runs, not the test one;
+    the rest of the API keeps its `detail`."""
+    from daemon.coordinator import create_app
+
+    app = create_app(db_path=None)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://test") as c:
+        r = await c.post("/v1/chat/completions", json={**ASK, "max_tokens": 16384})
+        assert r.status_code == 400, r.text
+        error = r.json()["error"]
+        assert (error["type"], error["param"]) == ("invalid_request_error", "max_tokens")
+        assert "max_tokens" in error["message"] and "8192" in error["message"]
+        r = await c.post("/v1/chat/completions", json={"model": MODEL})
+        assert r.status_code == 400 and r.json()["error"]["param"] == "messages"
+        r = await c.post("/api/v1/jobs", json={"model_name": MODEL, "seq_len": "long"})
+        assert r.status_code == 422 and "detail" in r.json()
+
+
 async def test_a_seed_the_trainer_cannot_take_is_refused_at_the_door():
     """A seed outside 64 bits reached the first stage's `manual_seed`, which
     raised and failed the served model for everyone (I1). Bounded so it never
