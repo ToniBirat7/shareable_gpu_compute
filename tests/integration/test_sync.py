@@ -974,6 +974,47 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
     }, "provenance is a file name, not the machine that trained it"
 
 
+async def test_a_frozen_checkpoint_holds_the_weights_of_the_step_it_is_labelled(client, tmp_path):
+    """Group 0 has a checkpoint at 39 only; the other groups at 39 and 59. The
+    freeze labelled its file 59 (the best any group reached) and filled it from
+    group 0's newest shards, at 39: weights from one step under another's name,
+    resumed as if they were 59 (T5). It takes one group's shards all at the
+    step on the label."""
+    from daemon.api.orchestrator import get_queue
+    from daemon.models.adapter import read
+    from daemon.models.diloco import to_floats
+    from daemon.scheduler.jobs import settle_freezes
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    if len(groups) < 2:
+        pytest.skip("this pool planned one group")
+    q = get_queue()
+    live = q.get(job["job_id"])
+    assert live is not None
+    first = min(groups)
+    for gid, stages in groups.items():
+        for node, layers in stages:
+            q.record_progress(live, node, [
+                {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+                {"event": "step", "step": 59, "loss": 1.5},
+            ])
+            for step in ((39,) if gid == first else (39, 59)):
+                r = await client.post(
+                    f"/api/v1/jobs/{job['job_id']}/adapter",
+                    params={"node_id": node, "step": step},
+                    content=weights(layers, float(step)),
+                )
+                assert r.status_code == 200, r.text
+
+    assert q.freeze_checkpoint(live, at=5.0) == 59
+    settle_freezes(q)
+    held = q.store.resume_path(job["job_id"])
+    assert held is not None and held[1] == 59
+    tensors, _ = read(Path(held[0]).read_bytes())
+    assert {v for t in tensors for v in to_floats(t.data, t.dtype)} == {59.0}
+
+
 async def test_a_freeze_merges_with_the_lock_free_and_survives_its_shards_going(
     client, tmp_path, monkeypatch
 ):

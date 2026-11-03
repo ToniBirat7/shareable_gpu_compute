@@ -2594,37 +2594,63 @@ class JobQueue:
         out = self.store.scratch(job.job_id, "resume.safetensors")
         if out is None:
             return None
-        paths = {n: Path(p) for n, p in self.store.adapter_paths(job.job_id).items()}
-        by_group = self.groups(job)
-        if len(by_group) > 1:
-            shards = self.store.adapter_shards(job.job_id)
-            if not shards:
-                return None
-            chosen, _ = self.assemble_from(job, shards)
-            wanted = set(by_group[chosen])
-        else:
-            wanted = set(job.progress.stages)
-        if not wanted or not wanted.issubset(paths):
+        # One group, and every one of its stages at the *same* step: the file
+        # is labelled with that step, and a stage resuming from it takes its
+        # layers from it. Each stage's newest shard used to be taken instead,
+        # so with stage 0's step-79 checkpoint landed and stage 1's still in
+        # flight, a file labelled 59 held stage 0 at 79: a model that never
+        # existed (T5). History holds each stage's current and previous rows,
+        # which is what a common step is found among.
+        history = self.store.adapter_history(job.job_id)
+        by_group = self.groups(job) or {0: sorted(job.progress.stages)}
+        best, chosen = -1, 0
+        for gid, nodes in sorted(by_group.items()):
+            if not nodes:
+                continue
+            common = set.intersection(*(
+                {int(r["step"]) for r in history.get(n, []) if int(r["step"]) <= step}
+                for n in nodes
+            ))
+            if common and max(common) > best:
+                best, chosen = max(common), gid
+        if best < 0:
+            # No group has a whole model at one step. On a job whose last outer
+            # sync is `step`, `/resume` serves the global weights there and
+            # nothing needs freezing; otherwise this is not a checkpoint.
+            if self._sync_is(job, step):
+                return step
+            log.warning("cannot freeze a checkpoint: no group has every stage at one step",
+                        job_id=job.job_id, at_most=step)
+            return -1
+        rows = {
+            n: next(r for r in history[n] if int(r["step"]) == best)
+            for n in by_group[chosen]
+        }
+        if not all(r["path"] for r in rows.values()):
             return None
+        paths = {n: Path(r["path"]) for n, r in rows.items()}
 
         # Only the headers are read here: whether these shards make a whole
         # model is decided now, and the merge itself, which at 1-2B is tens of
         # seconds of disk, waits for `settle_freezes` with no lock held.
         try:
-            plan({n: paths[n] for n in wanted}, job.profile.num_layers)
+            plan(paths, job.profile.num_layers)
         except (MergeError, OSError) as exc:
             # Incomplete or overlapping. Not a checkpoint, and pretending it is
             # would resume some layers from a point they never reached.
             log.warning("cannot freeze a checkpoint", job_id=job.job_id, why=str(exc))
             return -1
-        kinds = {"adapter": {n: paths[n] for n in wanted}}
+        kinds = {"adapter": paths}
 
-        moment_paths = {
-            n: Path(p)
-            for n, p in self.store.adapter_paths(job.job_id, "optimizer").items()
+        # The moments of the same step, or none: another step's moments with
+        # these weights is the same mismatch one level down.
+        optim = self.store.adapter_history(job.job_id, "optimizer")
+        same = {
+            n: next((r for r in optim.get(n, []) if int(r["step"]) == best and r["path"]), None)
+            for n in paths
         }
-        if wanted.issubset(moment_paths):
-            moments = {n: moment_paths[n] for n in wanted}
+        if all(same.values()):
+            moments = {n: Path(r["path"]) for n, r in same.items() if r is not None}
             try:
                 plan(moments, job.profile.num_layers)
             except (MergeError, OSError) as exc:
@@ -2634,13 +2660,19 @@ class JobQueue:
                 )
             else:
                 kinds["optimizer"] = moments
-        chosen = 0
-        if len(by_group) > 1:
-            chosen = next(
-                (g for g, nodes in by_group.items() if set(nodes) == wanted), 0
-            )
-        self._pend(job, step, when, kinds, chosen=chosen)
-        return step
+        self._pend(job, best, when, kinds, chosen=chosen)
+        # A sync boundary newer than the shards is still the resume point:
+        # `/resume` serves the global weights there, and this file stands
+        # behind them under its own step.
+        return step if best < step and self._sync_is(job, step) else best
+
+    @guarded
+    def _sync_is(self, job: Job, step: int) -> bool:
+        """Whether `step` is the boundary of the job's last stored outer sync."""
+        if self.store is None or job.sync_every <= 0:
+            return False
+        meta = self.store.sync_meta(job.job_id)
+        return meta is not None and int(meta["outer_step"]) * job.sync_every == step
 
     @guarded
     def _pend(self, job: Job, step: int, when: float,
