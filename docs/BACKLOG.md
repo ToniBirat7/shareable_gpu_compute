@@ -158,7 +158,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I9 | `daemon/api/openai.py:287` | A client hanging up before its first token is ignored; the request generates for nobody | Fixed `c823562`, red in its test |
 | I10 | `daemon/api/openai.py:218` | Concurrent requests overrun a key's daily quota | Fixed `feb6539`, red in its test |
 | I11 | `daemon/scheduler/serving.py:90` | One person can hold every row until newcomers time out | Open, traced; the owner's call: reserve a row for newcomers (a lone heavy user loses 1 of 8) or lower `max_tokens` |
-| I12 | `daemon/models/generate.py:282` | The streamed text is re-decoded from the start on every token | Open, traced |
+| I12 | `daemon/models/generate.py:282` | The streamed text is re-decoded from the start on every token | Fixed `6db581f`, red in its test (2,003,000 ids decoded for 2,000 tokens) and compared on a real tokenizer |
 | I13 | `daemon/models/generate.py:163` | Decoding forces a GPU-to-host sync in every attention layer | Open, traced |
 | I15 | `worker/src/main.rs:4240` | One progress POST per token can hit the machine rate limit, and tokens are then dropped | Open, suspected |
 | U13 | `desktop/src/parts.tsx:57` | The desktop's poll timers multiply with every event that arrives during a fetch | Open, traced |
