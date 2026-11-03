@@ -14,6 +14,11 @@ Each cost the group a restart from its checkpoint and 200 steps of windows skipp
 Found while reading why both stages showed `ready` mid-afternoon.
 Now a step must also be `MIN_RISE` (1 nat) above the EMA (`daemon/scheduler/spike.py`), which at pre-training's losses three times the EMA already is; `tests/unit/test_spike.py` holds the pilot's numbers.
 
+**And each rollback ran seven times.** node-a's journal: after the rewind to 2920 its agent was told "rewinding to step 2920" again at 17:01, 17:04 and every two to three minutes, and after earlier spikes at 14:14 to 14:30 and 14:55 to 15:10, 18 rewinds for 4 spikes.
+`restart_at` is derived from the stage's last step being past the resume point, and nothing moved that step back, so every relaunched trainer was stopped at its first report; its steps from 2920 to the old 2927 were dropped as resends.
+Each spike cost about 15 to 20 minutes of node-a's card, and every rewind also restarted Adam from zero (`job ... has no optimizer checkpoint to resume from`), which is still open.
+Now a stage handed its rewound start has its step set back to just before it, and the group's resume point is spent once every stage has it (`JobQueue._serve_rewind`; `test_a_rewound_stage_that_restarts_is_not_told_to_restart_again`, which fails without it).
+
 ## A cancelled job held the agent past its stop (2026-10-30)
 
 **The short run's cancel at 16:34 stopped node-a's trainer at once, and its agent then spent two minutes uploading what the job no longer needed.**

@@ -1549,6 +1549,7 @@ class JobQueue:
                         and (done.state == "done" or done.step + 1 >= job.steps)
                     ):
                         continue
+                    self._serve_rewind(job, a)
                     # **And a stage whose trainer died resumes where its group
                     # got to.** The same poll, the same silence: a trainer that
                     # exits without an `error` event - `SystemExit` with a
@@ -1927,6 +1928,33 @@ class JobQueue:
             job_id=job.job_id, group=group_id, positions=[lo, hi],
             retired=sched.done(),
         )
+
+    @guarded
+    def _serve_rewind(self, job: Job, a: Assignment) -> None:
+        """A rewound stage asking again is the restart `restart_at` asked for.
+
+        `restart_at` reads "past the resume point" from the stage's last step,
+        and nothing moved that step back: the relaunched trainer's first report
+        still found the pre-rollback step, was told to restart, and was stopped
+        before it trained. The pilot's job did that seven times a spike
+        (2026-11-03), and its steps from the resume point up to the old one were
+        dropped as resends. So the stage's step goes back to just before the
+        resume point here, and once every stage of the group has been handed the
+        rewound start the group's resume point is spent: left in place, the
+        stage would be told to restart again as soon as it trained past it, and
+        a later death would rejoin at the rewind instead of what it can fetch.
+        """
+        resume = job.group_resume.get(a.group_id, -1)
+        if resume < 0 or a.group_id not in job.group_spiked_at or a.resume_step != resume:
+            return
+        sp = job.progress.stages.get(a.node_id)
+        if sp is not None and sp.step >= resume:
+            sp.step = resume - 1
+            sp.state = "assigned"
+        group = [s for s in job.progress.stages.values() if s.group_id == a.group_id]
+        if all(s.step < resume for s in group):
+            job.group_resume.pop(a.group_id, None)
+        self._persist(job, progress=True)
 
     @guarded
     def restart_at(self, job: Job, node_id: str) -> int:
