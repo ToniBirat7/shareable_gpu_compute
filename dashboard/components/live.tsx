@@ -34,10 +34,12 @@ export function Live() {
       window.clearTimeout(quiet);
       window.clearTimeout(retry);
       source?.close();
+      source = undefined;
       setLive(false);
       if (!stopped) retry = window.setTimeout(connect, RETRY_MS);
     }
     function connect() {
+      if (document.visibilityState === "hidden") return;
       source = new EventSource(`${V1}/events`);
       source.onopen = () => {
         setLive(true);
@@ -61,9 +63,27 @@ export function Live() {
         });
       }
     }
+    // A stream holds one of the six connections a browser gives a host over
+    // HTTP/1.1, across every tab, and the coordinator speaks nothing newer:
+    // six open tabs left no connection for any page's requests and froze them
+    // all (U6). A hidden tab lets its stream go, and asks everything once when
+    // it is shown again and the stream reopens.
+    const shown = () => {
+      if (document.visibilityState === "hidden") {
+        window.clearTimeout(quiet);
+        window.clearTimeout(retry);
+        source?.close();
+        source = undefined;
+        setLive(false);
+      } else if (source === undefined && !stopped) {
+        connect();
+      }
+    };
+    document.addEventListener("visibilitychange", shown);
     connect();
     return () => {
       stopped = true;
+      document.removeEventListener("visibilitychange", shown);
       window.clearTimeout(quiet);
       window.clearTimeout(retry);
       source?.close();
