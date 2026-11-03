@@ -127,7 +127,9 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | W12 | `worker/src/client.rs:2306` | `fetch_once` recurses without a limit on 416 and can overflow the stack | Fixed `e9b7300`, pinned by a test |
 | W13 | `worker/src/release.rs:225` | Downloads have no size cap (`SHA256SUMS` is read whole into memory) | Fixed `baea3fb`, pinned by a test |
 | W14 | `worker/src/main.rs:3692` | A refused sync upload is re-hashed and re-sent every 500 ms for 8 minutes | Fixed `e9b7300`, pinned by a test |
-| W15, T12 | `worker/src/main.rs:3157`, `daemon/api/orchestrator.py:2640` | `adapters/` and resume files grow without bound; a resume sends the whole model and its moments to every stage | Open, traced |
+| W15 | `worker/src/main.rs:3157` | `adapters/` grows without bound: resume copies, unsent checkpoint copies, timed-out sync uploads and delivered stage weights are never removed | Fixed `3fabd2a`, pinned by a test |
+| W15b | `worker/src/main.rs` `clear_stage_files`, `worker/src/storage.rs:67` | A cancelled job's newest `.global-N` (stage-sized) and `.rng.json` stay for good; `adapters/` is `Kept`, so `dscp storage clear` refuses it | Open, traced |
+| T12 | `daemon/api/orchestrator.py:2640` | A resume sends every stage the whole model and its moments, and hashes the file again on every request (the `.sync-N` left by a timed-out sync: fixed in `3fabd2a`, red in its test) | Open, traced |
 | W16 | `worker/src/main.rs:2439` | One failed re-registration after "unregistered" ends the agent | Fixed `e9b7300`, pinned by a test |
 | W17 | `worker/src/main.rs:866` | A stop request is ignored while a model fetch, verifier or eval runs | Fixed `e9b7300`, pinned by a test |
 | W18 | `worker/src/main.rs:2423` | The verifier runs GPU work with no guard commit and no deadline | Fixed `e9b7300`, pinned by a test |
