@@ -2534,3 +2534,25 @@ def test_a_generate_spec_is_read_from_its_file(tmp_path):
         "prompts": ["hi"],
     }
     assert trainer.generate_spec(SimpleNamespace(generate_file="", generate="")) == {}
+
+
+def test_a_sync_that_timed_out_leaves_no_upload_behind_at_the_next(tmp_path, monkeypatch):
+    """Only a sync that completed removed its upload, so every one that timed
+    out over the relay left a stage-sized `.sync-N` beside the adapter until
+    the run ended (T12)."""
+    def save(model, path, model_dir):
+        Path(path).write_bytes(b"w" * 64)
+        return 1, 64
+
+    monkeypatch.setattr(trainer, "save_adapter", save)
+    monkeypatch.setattr(trainer, "emit", lambda **_: None)
+    args = SimpleNamespace(
+        adapter_out=str(tmp_path / "j-stage0.safetensors"), job_id="j", stage_idx=0, mode="lora",
+        model_dir="m", sync_codec="none", sync_timeout=0.05, layer_start=0, layer_end=2,
+    )
+    (tmp_path / "k-stage0.sync-3.safetensors").write_bytes(b"another job's")
+    assert trainer.outer_sync(args, None, None, 3) is False
+    assert (tmp_path / "j-stage0.sync-3.safetensors").exists()
+    assert trainer.outer_sync(args, None, None, 4) is False
+    left = sorted(p.name for p in tmp_path.iterdir())
+    assert left == ["j-stage0.sync-4.safetensors", "k-stage0.sync-3.safetensors"]

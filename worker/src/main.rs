@@ -2766,6 +2766,9 @@ fn answer_challenge(
     // The weights that produced the claim. Named by the challenge rather than
     // taken from whatever is current, because the adapter moves every step.
     let adapter = home().join("adapters").join(format!("{}-verify-{}.safetensors", ch.job_id, ch.weights_at));
+    // Gone however the check ends: removed only on success, every failed
+    // check left a copy of the weights behind (W15).
+    let _discard = Discard(adapter.clone());
     c.fetch_adapter_at(&ch.job_id, &adapter, ch.weights_at)?;
 
     let mut cmd = Command::new(&py);
@@ -2879,8 +2882,48 @@ fn answer_challenge(
         ),
         Err(e) => return Err(e),
     }
-    let _ = std::fs::remove_file(&adapter);
     Ok(())
+}
+
+/// A file removed when this goes out of scope, on every path out.
+struct Discard(PathBuf);
+
+impl Drop for Discard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Remove what one stage's run left in `adapters/` and nothing reads again.
+///
+/// The resume copies were loaded at the start; a later resume fetches its own
+/// step. A checkpoint copy still here is one that was not sent, and the pool
+/// recovers from what it holds, never from it. A `.sync-N` is an upload a
+/// timed-out sync left. Once the finished weights were delivered the job is
+/// over for this stage, and its weights, moments, randomness and the global
+/// weights it was last served go too. Before that they stay: the randomness is
+/// what a resume on this machine restores, and the newest global weights are
+/// what a coordinator that takes over collects (D39). Nothing removed any of
+/// these, and a 1B pre-train's are gigabytes a stage (W15).
+fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, delivered: bool) {
+    let stem = format!("{job_id}-stage{stage}");
+    let mut gone =
+        vec![dir.join(format!("{job_id}-resume.safetensors")), dir.join(format!("{job_id}-resume.optim.safetensors"))];
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix(&stem).and_then(|r| r.strip_prefix('.')) else { continue };
+            let stale = rest.starts_with("ckpt-") || rest.starts_with("sync-");
+            let finished =
+                ["safetensors", "optim.safetensors", "rng.json"].contains(&rest) || rest.starts_with("global-");
+            if stale || (delivered && finished) {
+                gone.push(entry.path());
+            }
+        }
+    }
+    for path in gone {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Run post-training evaluation on a finished model.
@@ -3383,6 +3426,7 @@ fn launch_trainer(
     // from inside the read loop would stop draining the pipe, and a pipe that
     // is not drained blocks the trainer inside `print`.
     let mut saved: Option<serde_json::Value> = None;
+    let mut delivered = false;
     // Checkpoints, uploaded off this thread and behind the sync they come just
     // before (see `Checkpoints`).
     let mut checkpoints = Checkpoints::new(base, node_id, tier, &a.job_id, Arc::clone(&ended));
@@ -3422,7 +3466,7 @@ fn launch_trainer(
                         // still queued: one landing after them would replace
                         // the job's result with an older step.
                         checkpoints.finish();
-                        upload(base, node_id, tier, &a.job_id, &v, &ended);
+                        delivered = upload(base, node_id, tier, &a.job_id, &v, &ended);
                     }
                     saved = Some(v.clone());
                 }
@@ -3497,6 +3541,7 @@ fn launch_trainer(
     }
 
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
+    clear_stage_files(&home().join("adapters"), &a.job_id, a.stage_index, delivered);
     let _ = std::fs::remove_file(generate_file(&a.job_id));
     // A served model's inbox goes with it: the adapters it fetched are copies
     // of what the coordinator holds, and a folder a job is left for every
@@ -5086,6 +5131,64 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(100), "waited {:?}", started.elapsed());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stage_leaves_behind_only_what_a_later_run_reads() {
+        let dir = std::env::temp_dir().join(format!("dscp-stage-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [
+            "j-resume.safetensors",
+            "j-resume.optim.safetensors",
+            "j-stage1.ckpt-40.safetensors",
+            "j-stage1.ckpt-40.optim.safetensors",
+            "j-stage1.sync-3.safetensors",
+            "j-stage1.global-4.safetensors",
+            "j-stage1.rng.json",
+            "j-stage1.safetensors",
+            "j-stage1.optim.safetensors",
+            "j-stage10.ckpt-40.safetensors",
+            "j-stage0.ckpt-40.safetensors",
+            "k-stage1.ckpt-40.safetensors",
+            "j-eval.json",
+        ];
+        for n in names {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let left = || {
+            let mut v: Vec<String> =
+                std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+            v.sort();
+            v
+        };
+        // A run that stopped short: hibernated, yielded, cancelled.
+        clear_stage_files(&dir, "j", 1, false);
+        assert_eq!(
+            left(),
+            [
+                "j-eval.json",
+                "j-stage0.ckpt-40.safetensors",
+                "j-stage1.global-4.safetensors",
+                "j-stage1.optim.safetensors",
+                "j-stage1.rng.json",
+                "j-stage1.safetensors",
+                "j-stage10.ckpt-40.safetensors",
+                "k-stage1.ckpt-40.safetensors",
+            ]
+        );
+        // And one whose finished weights were delivered.
+        clear_stage_files(&dir, "j", 1, true);
+        assert_eq!(
+            left(),
+            [
+                "j-eval.json",
+                "j-stage0.ckpt-40.safetensors",
+                "j-stage10.ckpt-40.safetensors",
+                "k-stage1.ckpt-40.safetensors"
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
