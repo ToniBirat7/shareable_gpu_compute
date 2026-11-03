@@ -44,7 +44,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| W2 | `worker/src/main.rs:3064` | The job's data-plane secret is on the trainer's command line, readable by any local user | Open, traced |
+| W2 | `worker/src/main.rs:3064` | The job's data-plane secret is on the trainer's command line, readable by any local user | Fixed c2c88ef |
 | D4 | `daemon/api/auth.py:144,232,256` | `node_id` is never validated: a dot breaks the token (FQDN and `*.local` hosts re-register forever), and `..` reaches file names | Open, traced |
 | D9, M2 | `daemon/api/server.py` | The documented Docker deployment serves about 60 legacy routes with no credential (`PATCH /config`, `/node/stop`, `/inference`) | Open, traced |
 
