@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -121,13 +122,19 @@ def cache_root() -> Path:
     return Path(os.environ.get("DSCP_MIRROR_DIR", default)).expanduser()
 
 
+# What the Hub allows in each half of a repository id. Anything else is refused
+# before it touches a path: a NUL or a 3,000-character name raised in the file
+# system and answered 500.
+REPO_PART = re.compile(r"[A-Za-z0-9._-]{1,96}")
+
+
 def _model_dir(repo: str) -> Path:
     # `org/model` becomes `org/model` on disk. Flattening to the last component
     # would collide two organisations publishing the same model name, which is
     # common enough on the Hub to be worth two directories.
     org, _, name = repo.partition("/")
-    if not org or not name or ".." in repo:
-        raise MirrorError(f"{repo!r} is not a usable repository id")
+    if not all(REPO_PART.fullmatch(p) and p not in (".", "..") for p in (org, name)):
+        raise MirrorError(f"{repo[:200]!r} is not a usable repository id")
     return cache_root() / org / name
 
 
@@ -187,8 +194,10 @@ def listing(repo: str) -> dict[str, Any]:
 
 def local_file(repo: str, name: str) -> Path:
     """Where one file of one model sits, refusing anything that escapes the cache."""
-    if not name or name.startswith("/") or ".." in name.split("/"):
-        raise MirrorError(f"{name!r} is not a file this mirror will serve")
+    parts = name.split("/")
+    if (not name or name.startswith("/") or ".." in parts or "\x00" in name
+            or any(len(p.encode()) > 255 for p in parts)):
+        raise MirrorError(f"{name[:200]!r} is not a file this mirror will serve")
     path = (_model_dir(repo) / name).resolve()
     root = cache_root().resolve()
     if root not in path.parents:

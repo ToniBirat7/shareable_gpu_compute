@@ -32,11 +32,20 @@ BAD = [None, -1, 2**63, 2**200, 1e308, "x" * 5000, "../../../etc/passwd", "\x00"
 WHOLE = [None, [], "text", 0, [1, 2, 3]]
 
 
+def _crashed(path: str, status: int) -> bool:
+    """A 5xx, except the mirror's own two: 502 (it lacks the model and its
+    upstream did not answer) and 503 (it is fetching it), both by design."""
+    return status >= 500 and not (path.startswith("/mirror/") and status in (502, 503))
+
+
 @pytest.fixture(autouse=True)
 def _secured(monkeypatch, tmp_path):
     monkeypatch.setenv("DSCP_LOAD_MODEL", "0")
     monkeypatch.setenv("DSCP_HOME", str(tmp_path))
     monkeypatch.delenv("DSCP_POOL_VERSION", raising=False)
+    # The mirror fetches what it lacks from upstream; here nothing answers, so
+    # no test reaches the Hub.
+    monkeypatch.setenv("DSCP_MIRROR_UPSTREAM", "http://127.0.0.1:9/nowhere")
     from daemon.api import auth
     from daemon.api.orchestrator import reset_state
     from daemon.config import get_settings
@@ -96,7 +105,7 @@ async def test_a_hostile_body_never_crashes_a_route():
                         )
                         asked += 1
                         reached += r.status_code not in (401, 403, 422)
-                        if r.status_code >= 500:
+                        if _crashed(path, r.status_code):
                             crashed.append(f"{method.upper()} {path} {str(body)[:80]!r} -> {r.status_code}")
         assert asked > 500
         # Most are turned away by validation (a dummy body is type-correct, not
@@ -139,7 +148,7 @@ async def test_a_hostile_path_query_or_raw_body_never_crashes_a_route():
                     for token in credentials:
                         r = await client.request(method, url, headers={"authorization": f"Bearer {token}"})
                         asked += 1
-                        if r.status_code >= 500:
+                        if _crashed(path, r.status_code):
                             crashed.append(f"{method.upper()} {path} as {odd[:20]!r} -> {r.status_code}")
                 base = re.sub(r"\{(\w+)\}", "1", path)
                 for q in ODD_QUERIES if queries else ():
@@ -149,7 +158,7 @@ async def test_a_hostile_path_query_or_raw_body_never_crashes_a_route():
                             headers={"authorization": f"Bearer {token}"},
                         )
                         asked += 1
-                        if r.status_code >= 500:
+                        if _crashed(path, r.status_code):
                             crashed.append(f"{method.upper()} {path} ?{q[:20]!r} -> {r.status_code}")
                 for blob in RAW if raw else ():
                     for token in credentials:
@@ -158,7 +167,7 @@ async def test_a_hostile_path_query_or_raw_body_never_crashes_a_route():
                             headers={"authorization": f"Bearer {token}"},
                         )
                         asked += 1
-                        if r.status_code >= 500:
+                        if _crashed(path, r.status_code):
                             crashed.append(f"{method.upper()} {path} raw {len(blob)} bytes -> {r.status_code}")
         assert asked > 500
     assert not crashed, "\n".join(sorted(set(crashed))[:40])
@@ -206,7 +215,7 @@ async def test_a_hostile_header_never_crashes_a_route():
                         except httpx.InvalidURL:
                             continue
                         asked += 1
-                        if r.status_code >= 500:
+                        if _crashed(path, r.status_code):
                             crashed.append(f"{method.upper()} {path} {name}: {value[:30]!r} -> {r.status_code}")
         assert asked > 500
     assert not crashed, "\n".join(sorted(set(crashed))[:40])
