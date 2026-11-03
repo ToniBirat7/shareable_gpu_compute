@@ -581,7 +581,7 @@ Where the coordinator holds the corpus, a machine is sent the windows it is leas
                                                                    then the first k of the next pass
         &job_id=<job>[&wrap=<k>]                                   the lease my group holds in this job,
                                                                    issued now if it has none
-        &held=<n>&holdout=<fraction>                               the first n held-out windows
+        &held=<n>&holdout=<fraction>                               n held-out windows, spread over the corpus
       -> 200  a span, with x-dscp-sha256: <digest of it>
       -> 202  {"state": "absent"}   the corpus is not here: ask for the corpus, which says who builds
       -> 202  {"state": "whole"}    fetch the corpus: there is no lease to cut, or the lease is more
@@ -642,7 +642,10 @@ holds.
 
 `eval_every` is 0 by default, which is off. With a dataset attached and a non-zero value, the
 pipeline runs a **forward-only pass over the held-out split** every N steps and at the last step,
-and the last stage reports it:
+and the last stage reports it.
+The windows scored are up to 256 of the held-out split, spread over the corpus by a fixed permutation
+of the ids (`held_ids`), so a corpus in document order is not scored on its first documents only.
+
 
     {"event": "eval", "step": 19, "loss": 0.974, "batches": 4, "windows": 120}
 

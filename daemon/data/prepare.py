@@ -197,6 +197,35 @@ def held_out(window_id: int, fraction: float, seed: int) -> bool:
     return int.from_bytes(digest, "big") < int(fraction * HOLDOUT_SPACE)
 
 
+# The order the held-out windows are taken in: a permutation of the ids under an
+# epoch no training pass has.
+HELD_ORDER = -1
+
+
+def held_ids(total: int, fraction: float, seed: int, want: int) -> list[int]:
+    """The held-out windows a job is scored on: `want` of them, spread over the corpus.
+
+    Taken in a permuted order of the ids, then sorted, and not scanned from id 0:
+    ids are in document order, so the first few hundred held out were the first
+    few thousand documents, and a dataset sorted by source or by date was scored
+    on one slice of itself (T16). One function for the coordinator's span and
+    the trainer's own scan, so a stage fed by spans and one holding the corpus
+    whole score the same windows.
+    """
+    from daemon.data.schedule import permute
+
+    if total <= 0 or want <= 0 or fraction <= 0.0:
+        return []
+    ids: list[int] = []
+    for position in range(total):
+        wid = permute(position, total, seed, HELD_ORDER)
+        if held_out(wid, fraction, seed):
+            ids.append(wid)
+            if len(ids) >= want:
+                break
+    return sorted(ids)
+
+
 def prepare(
     spec: DatasetSpec, tokenizer: Any, uploads: Path, cache: Path, width: int
 ) -> tuple[Path, dict[str, int]]:

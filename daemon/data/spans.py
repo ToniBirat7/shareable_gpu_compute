@@ -22,7 +22,7 @@ import math
 from collections.abc import Callable
 from pathlib import Path
 
-from daemon.data.prepare import held_out
+from daemon.data.prepare import held_ids
 from daemon.data.schedule import permute
 from daemon.data.store import Corpus, Span, cut
 
@@ -58,16 +58,10 @@ def leased(
 
 
 def held(corpus: Corpus, width: int, seed: int, holdout: float, want: int) -> bytes:
-    """The first `want` held-out windows, by id: the set every group evaluates on."""
+    """`want` held-out windows (`held_ids`): the set every group evaluates on."""
     want = max(0, min(want, MAX_HELD))
     _bounded(corpus, want, width)
-    ids: list[int] = []
-    for wid in range(corpus.windows(width)):
-        if len(ids) >= want:
-            break
-        if held_out(wid, holdout, seed):
-            ids.append(wid)
-    return cut(corpus, ids, width)
+    return cut(corpus, held_ids(corpus.windows(width), holdout, seed, want), width)
 
 
 def wrap_for(positions: int, holdout: float, guard: int) -> int:

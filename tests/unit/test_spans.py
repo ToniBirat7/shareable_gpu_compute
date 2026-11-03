@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from daemon.data import spans
-from daemon.data.prepare import held_out
+from daemon.data.prepare import held_ids, held_out
 from daemon.data.schedule import permute
 from daemon.data.store import Corpus, CorpusError, Span, cut, write
 
@@ -86,10 +86,11 @@ def test_a_stage_reading_spans_reads_what_it_would_have_read_from_the_corpus(tmp
     assert sorted(f.name for f in tmp_path.glob("*.span")) == ["2.160-220.span"]
 
 
-def test_the_held_out_set_is_the_one_a_scan_of_the_corpus_finds(tmp_path):
+def test_the_held_out_set_is_the_one_held_ids_names(tmp_path):
     corpus = corpus_at(tmp_path, mask=True)
     total = corpus.windows(WIDTH)
-    want = [w for w in range(total) if held_out(w, 0.1, SEED)][:20]
+    want = held_ids(total, 0.1, SEED, 20)
+    assert all(held_out(w, 0.1, SEED) for w in want)
     span = span_at(tmp_path, spans.held(corpus, WIDTH, SEED, 0.1, 20))
     assert span.windows == len(want) == 20
     assert [span.window(i) for i in range(20)] == [corpus.window(w, WIDTH) for w in want]
@@ -110,3 +111,18 @@ def test_the_wrap_covers_what_a_stage_steps_over():
     assert spans.wrap_for(200, 0.1, 48) == 23 + 48
     # Never more than the lease itself: a wrap is the same positions again.
     assert spans.wrap_for(10, 0.5, 48) == 10
+
+
+def test_the_held_out_set_is_spread_over_the_corpus_not_its_first_documents():
+    """Scanned from id 0, the 256 held out were the first few thousand windows
+    of a corpus in document order, so a dataset sorted by source or by date was
+    scored on one slice of itself (T16)."""
+    total = 200_000
+    ids = held_ids(total, 0.05, SEED, 256)
+    assert len(ids) == 256 == len(set(ids)) and ids == sorted(ids)
+    assert all(held_out(w, 0.05, SEED) for w in ids)
+    tenths = {w * 10 // total for w in ids}
+    assert tenths == set(range(10)), f"every tenth of the corpus is scored, got {sorted(tenths)}"
+    assert held_ids(total, 0.05, SEED, 256) == ids, "the same windows every time"
+    assert held_ids(total, 0.0, SEED, 256) == [] and held_ids(0, 0.05, SEED, 256) == []
+

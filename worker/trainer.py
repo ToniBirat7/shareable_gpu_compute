@@ -1137,24 +1137,20 @@ def build_optimizer(trainable: list[Any], args: Any) -> Any:
 
 
 def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> list[Any]:
-    """The held-out windows for a corpus, scanned in id order from 0.
+    """The held-out windows for a corpus, as `held_ids` picks them.
 
     Shared by training and post-training evaluation so both score the exact same windows.
     Empty when spec.holdout <= 0: no held-out windows exist, and training data must
     never be passed off as held-out.
     """
     from daemon.data.corpus import IGNORE_INDEX, Window
-    from daemon.data.prepare import held_out
+    from daemon.data.prepare import held_ids
 
     if not getattr(spec, "holdout", 0) or spec.holdout <= 0:
         return []
     held: list[Any] = []
     want_held = min(EVAL_WINDOWS, max(1, total_windows // 8))
-    for wid in range(total_windows):
-        if len(held) >= want_held:
-            break
-        if not held_out(wid, spec.holdout, spec.seed):
-            continue
+    for wid in held_ids(total_windows, spec.holdout, spec.seed, want_held):
         ids, mask = corpus.window(wid, width)
         labels = ids if mask is None else [
             t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
