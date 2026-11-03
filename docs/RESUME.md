@@ -88,7 +88,12 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   D13 (a progress report writes what it changed: a keepalive 15.8 ms to 0 under the lock, a step 14.3 ms to 1.5 ms), D14 (refused and abandoned uploads leave nothing behind) and D15 (the maps keyed by what callers choose are bounded).
   D16 (a failed write is rolled back; a damaged database is said once with the copy to restore, where the coordinator used to restart on a traceback), D17 and D18 (two races, each reproduced), and T11 (a wake to fewer groups no longer leaves a hole in the corpus; the lease timeout is now of the group's silence, since on the right clock the old rule would have taken back every interval longer than fifteen minutes).
   `test_event_loop.py` no longer measures seconds: on a machine at load 18 it failed with nothing waiting on the lock.
-  Validating `3f8542e` on its release binary from 03:35.
+  The third merge (`2bc5a14`, the branch at `3f8542e`, D10 to T11): netns_pilot 11 of 11, chaos scenario 8 5 of 5, scenario 4 2 of 2 on its release binary; then on the merge, pytest 2285 and cargo 203.
+  On the branch since, not merged yet (`baea3fb` to `65817bb`): the worker's own audit rows W11 to W24.
+  A trainer line that is not UTF-8 no longer abandons a running trainer (W11); a 416 to a request with no range is an answer (W12); small answers and downloads are read to a cap (W13); a refused sync upload is final (W14); a run leaves behind only what a later run reads (W15), with W15b open for a cancelled job's newest global weights; a coordinator restart no longer ends the agent (W16).
+  A fetch, an eval and a verifier stop with the agent (W17); the verifier is held by the guard and stopped after 30 minutes (W18); the election floor answers each request on its own thread with 5 s in all, 4 at once from one address (W19); probes stop at 10 s (W20); `agent.log` repeats one step line every 30 s and no tokens (W21); a device key is written by rename (W22); the peer-sync listener reads at most two connections a plan member (W23); a Wi-Fi rate that moves is not a changed interface (W24).
+  T12's `.sync-N` part is in `3fabd2a`; its server half (a resume sends every stage the whole model) is open.
+  Validating `65817bb` on its release binary from 04:12.
   `tests/unit/test_serve.py` is the first test of the serve loop without a GPU: two stages of a tiny model on the CPU over a socket pair, the test playing both supervisors.
   The first netns_pilot from a worktree failed in two seconds because the harness looked for binaries under the worktree's parent (`reference/GOTCHAS.md`).
 
