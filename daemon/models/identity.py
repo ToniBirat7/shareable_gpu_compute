@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hmac
 import secrets
+import threading
 import time
 from dataclasses import dataclass
 from hashlib import blake2b
@@ -183,12 +184,17 @@ class Challenges:
     def __init__(self, ttl: float = NONCE_TTL_S) -> None:
         self.ttl = ttl
         self._live: dict[str, Challenge] = {}
+        # `issue` and `take` run on the threadpool, and each sweeps: two sweeps
+        # deleting one expired nonce raised KeyError, a 500 on an open route,
+        # most likely when a room of laptops starts together (D18).
+        self._lock = threading.Lock()
 
     def issue(self, device: str, at: float | None = None) -> Challenge:
         now = time.time() if at is None else at
-        self._sweep(now)
-        got = Challenge(secrets.token_hex(16), device, now)
-        self._live[got.nonce] = got
+        with self._lock:
+            self._sweep(now)
+            got = Challenge(secrets.token_hex(16), device, now)
+            self._live[got.nonce] = got
         return got
 
     def take(self, nonce: str, device: str, at: float | None = None) -> bool:
@@ -197,15 +203,17 @@ class Challenges:
 
         `hmac.compare_digest` on the device id: this runs before any signature
         has been checked, so it is reachable by anyone who can reach the port.
+        As bytes, because on a str that is not ASCII it raises (D10).
         """
         now = time.time() if at is None else at
-        self._sweep(now)
-        got = self._live.pop(nonce, None)
+        with self._lock:
+            self._sweep(now)
+            got = self._live.pop(nonce, None)
         if got is None:
             return False
         if now - got.issued_at > self.ttl:
             return False
-        return hmac.compare_digest(got.device_id, device)
+        return hmac.compare_digest(got.device_id.encode(), device.encode())
 
     def _sweep(self, now: float) -> None:
         for nonce, got in list(self._live.items()):
@@ -233,9 +241,15 @@ class RateLimit:
         self.limit = limit
         self.window_s = window_s
         self._seen: dict[str, tuple[float, int]] = {}
+        self._swept = 0.0
 
     def allow(self, key: str, at: float | None = None) -> bool:
         now = time.time() if at is None else at
+        # Once a window: nothing else called `sweep`, so every address that
+        # ever asked stayed, and an IPv6 client picks its address (D15).
+        if now - self._swept > self.window_s:
+            self.sweep(now)
+            self._swept = now
         started, count = self._seen.get(key, (now, 0))
         if now - started > self.window_s:
             started, count = now, 0

@@ -731,6 +731,17 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
     }
 
 
+def _known_peer(node_id: str) -> None:
+    """A link or a port is to a machine that is here.
+
+    Any name was taken, at a worker's request rate, and nothing took one
+    away: about 100 entries a second into the registry and the store (D15).
+    A probe that finished as its peer left is told so and records nothing.
+    """
+    if _registry.report(node_id) is None:
+        raise HTTPException(status_code=404, detail=f"no worker {node_id}")
+
+
 @router.post("/workers/link")
 def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
     # Bound to `src`: a fabricated measurement feeds `_order_by_link` and
@@ -739,6 +750,7 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
     auth.verify_worker(request, body.src)
     if body.via_kind and body.via_kind not in LINK_KINDS:
         raise HTTPException(status_code=422, detail=f"via_kind must be one of {LINK_KINDS}")
+    _known_peer(body.dst)
     _registry.record_link(
         body.src, body.dst, body.mb_s, body.port,
         via_addr=body.via_addr, via_kind=body.via_kind,
@@ -914,6 +926,7 @@ def record_port(body: PortBody, request: Request) -> dict[str, Any]:
     # other pair blocked and have the solver route every boundary through
     # itself.
     auth.verify_worker(request, body.src)
+    _known_peer(body.dst)
     _registry.record_port(body.src, body.dst, body.port, body.ok)
     return {"src": body.src, "dst": body.dst, "port": body.port, "ok": body.ok}
 
@@ -1273,6 +1286,37 @@ def _job_json(job: Job) -> dict[str, Any]:
     """
     with _registry.lock:
         return _job_json_locked(job)
+
+
+# Points of each curve a listed job carries: what a row's sparkline draws.
+LIST_CURVE_POINTS = 48
+
+
+def _sketch(curve: dict[str, Any]) -> dict[str, Any]:
+    """A curve thinned to `LIST_CURVE_POINTS`, its first and last points kept."""
+    points = curve["points"]
+    if len(points) <= LIST_CURVE_POINTS:
+        return curve
+    every = -(-(len(points) - 1) // (LIST_CURVE_POINTS - 1))
+    kept = points[:-1:every] + [points[-1]]
+    return {**curve, "stride": curve["stride"] * every, "points": kept}
+
+
+def _listed_json_locked(job: Job) -> dict[str, Any]:
+    """A job as `GET /jobs` lists it: everything but the detail.
+
+    The list is every job ever, read whole by every viewer at every job's
+    change of state. With each job's full curves and up to 256 answers of
+    32,000 characters in it, one page cost megabytes a refresh (D12). A row
+    draws a sketch of each curve; the curve and the answers are on the job.
+    """
+    out = _job_json_locked(job)
+    progress = out["progress"]
+    progress.pop("outputs", None)
+    for key in ("losses", "eval_losses"):
+        progress[key] = {g: _sketch(c) for g, c in progress.get(key, {}).items()}
+    out["listed"] = True
+    return out
 
 
 def _job_json_locked(job: Job) -> dict[str, Any]:
@@ -1729,7 +1773,12 @@ def job_credits(job_id: str) -> dict[str, Any]:
 @router.get("/jobs")
 def list_jobs() -> dict[str, Any]:
     jobs = _jobs.all()
-    return {"count": len(jobs), "jobs": [_job_json(j) for j in jobs]}
+    listed = []
+    for j in jobs:
+        # A job at a time, as `_job_json`: the dispatcher waits on one, not all.
+        with _registry.lock:
+            listed.append(_listed_json_locked(j))
+    return {"count": len(jobs), "jobs": listed}
 
 
 @router.get("/jobs/{job_id}")
@@ -2004,10 +2053,15 @@ async def _stream_to_file(request: Request, dest: Path, limit: int) -> int:
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _CONTENT_RANGE = re.compile(r"bytes (\d+)-\d+/\d+")
-# Which request owns each part. A connection that was cut can outlive the retry
-# that replaces it, and two handlers appending to one file is a damaged file.
+# Which request is writing each part. A connection that was cut can outlive the
+# retry that replaces it, and two handlers appending to one file is a damaged
+# file. Only while it writes: a probe or an upload that ended left its entry
+# behind for good (D14).
 _part_owner: dict[str, int] = {}
 _part_seq = itertools.count(1)
+# A part nobody has written to for this long is one its sender gave up on. A
+# cut sender asks again within minutes, and gives up after a few tries.
+PART_TTL_S = 3600.0
 
 
 def _upload_digest(request: Request) -> str | None:
@@ -2040,7 +2094,7 @@ def _held(request: Request, dest: Path) -> int | None:
             status_code=422, detail="a resumed upload names its file by x-dscp-sha256"
         )
     part = _part_of(dest, want)
-    _part_owner[str(part)] = next(_part_seq)
+    _part_owner.pop(str(part), None)
     return part.stat().st_size if part.exists() else 0
 
 
@@ -2079,10 +2133,27 @@ async def _stream_verified(request: Request, dest: Path, limit: int, want: str) 
     """
     part = _part_of(dest, want)
     mine = _part_owner[str(part)] = next(_part_seq)
-    # One part per destination: a part for other bytes is a file nobody will finish.
+    now = time.time()
     for other in dest.parent.iterdir():
-        if other != part and other.name.startswith(dest.name + ".") and other.suffix == ".part":
-            other.unlink(missing_ok=True)
+        if other == part or other.suffix != ".part":
+            continue
+        # One part per destination: a part for other bytes is a file nobody
+        # will finish. And names carry the step, so a part its sender gave up
+        # on was never replaced by the next step's upload: up to 4 GB each (D14).
+        with contextlib.suppress(FileNotFoundError):
+            if (other.name.startswith(dest.name + ".")
+                    or now - other.stat().st_mtime > PART_TTL_S):
+                other.unlink(missing_ok=True)
+    try:
+        return await _receive_part(request, dest, part, mine, limit, want)
+    finally:
+        if _part_owner.get(str(part)) == mine:
+            del _part_owner[str(part)]
+
+
+async def _receive_part(
+    request: Request, dest: Path, part: Path, mine: int, limit: int, want: str,
+) -> int:
     start = _resumed_from(request)
     held = part.stat().st_size if part.exists() else 0
     if start and start != held:
@@ -2120,7 +2191,6 @@ async def _stream_verified(request: Request, dest: Path, limit: int, want: str) 
             detail=f"the body's SHA-256 is not the one declared ({size} bytes); nothing was kept",
         )
     os.replace(part, dest)
-    _part_owner.pop(str(part), None)
     log.info("upload checked", file=dest.name, bytes=size, resumed_from=start)
     return size
 
@@ -2406,6 +2476,10 @@ async def upload_sync(
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if outer_step < 0:
         raise HTTPException(status_code=422, detail="outer_step cannot be negative")
+    # Before a byte is read: a group let go in the evening uploads anyway, and
+    # the refusal used to leave the file where it landed (D14, as `464e9ad`).
+    if node_id not in job.progress.stages:
+        raise HTTPException(status_code=409, detail=f"{node_id} is not a stage of job {job_id}")
     # Streamed to disk, exactly as the adapter upload is, and it matters more
     # here: a sync shard is the same size and *three arrive at once*, and the
     # streamed outer step can only be used if there are files to stream. Leaving
@@ -2451,6 +2525,10 @@ async def upload_sync(
             _jobs, job, node_id, b"", outer_step, path=str(dest), size=size,
         )
     except AdapterError as exc:
+        if node_id not in job.progress.stages:
+            # Let go while it was sending: nothing will read the file.
+            with contextlib.suppress(OSError):
+                dest.unlink()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"job_id": job_id, "node_id": node_id, "bytes": size, **result}
 
@@ -2481,7 +2559,11 @@ def download_sync(
     # barrier's deadline once the last upload has landed, and an open step is
     # what forbids condemning the machine that owes it - see `close_stalled_sync`.
     close_stalled_sync(_jobs, job, outer_step)
-    slice_path = _shard_dir(job_id) / f"slice-{node_id}-{outer_step}.safetensors"
+    # One file a request, as `_stream_adapter`'s: each response removes its own
+    # when it ends, and a fetch of the same slice resuming by range while the
+    # cut one was still being sent lost its file to it (D17).
+    slice_path = (_shard_dir(job_id)
+                  / f"slice-{node_id}-{outer_step}-{uuid.uuid4().hex[:8]}.safetensors")
     try:
         streamed, served = sync_fetch_to(_jobs, job, node_id, outer_step, slice_path)
     except (SyncError, MergeError) as exc:
@@ -3392,6 +3474,11 @@ def fetch_corpus(
         )
     now = time.monotonic()
     with _corpus_lock:
+        # A lapsed claim is one nobody holds; kept, there was one per name
+        # ever asked for (D15). The coordinator's own build never lapses.
+        for other, (_, at) in list(_corpus_claims.items()):
+            if now - at > CORPUS_CLAIM_S:
+                del _corpus_claims[other]
         holder, since = _corpus_claims.get(name, ("", 0.0))
         if not holder and _corpus_pending:
             # A build started here may be this corpus; it says within seconds.

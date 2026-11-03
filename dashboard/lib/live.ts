@@ -42,6 +42,9 @@ export function every(ms: number): () => number {
   return () => (open ? Math.max(ms, SLOW_MS) : ms);
 }
 
+const LIST_MS = 10_000;
+let listAt = 0;
+
 /** The queries an event makes stale, as tests on an SWR key. */
 export function staleBy(kind: string, data: { job_id?: string }): ((key: string) => boolean)[] {
   const under = (prefix: string) => (key: string) => key === prefix || key.startsWith(`${prefix}/`) || key.startsWith(`${prefix}?`);
@@ -51,11 +54,18 @@ export function staleBy(kind: string, data: { job_id?: string }): ((key: string)
     case "job_state":
       // `/devices` too: a job settling pays the devices that took part (U4).
       return [under(`${V1}/jobs`), under(`${V1}/credits`), under(`${V1}/dispatcher`), under(`${V1}/devices`)];
-    case "job_progress":
+    case "job_progress": {
+      // The list is every job, and progress arrives from every stage of every
+      // group: it is asked again at most every `LIST_MS`, and the job's own
+      // record at once (D12).
+      const now = Date.now();
+      const list = now - listAt >= LIST_MS;
+      if (list) listAt = now;
       return [
-        (key: string) => key === `${V1}/jobs`,
+        ...(list ? [(key: string) => key === `${V1}/jobs`] : []),
         ...(data.job_id ? [under(`${V1}/jobs/${data.job_id}`)] : []),
       ];
+    }
     default:
       return [];
   }

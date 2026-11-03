@@ -201,6 +201,19 @@ async def test_a_nonce_issued_for_one_device_cannot_resume_another(client):
     assert r.status_code == 401
 
 
+async def test_a_device_id_that_is_not_ascii_is_refused_not_a_crash(client):
+    """The nonce is spent by comparing device ids before any signature is
+    checked, and `hmac.compare_digest` raised on a str that is not ASCII, so
+    anyone who could reach the port got a 500 (D10)."""
+    _, _, a = await enrol_device(client, "lab0")
+    ch = (await client.post("/api/v1/devices/challenge",
+                            json={"device_id": a["device_id"]})).json()
+    r = await client.post("/api/v1/devices/resume", json={
+        "device_id": "\xe9" * 32, "nonce": ch["nonce"], "signature": "00" * 64,
+    })
+    assert r.status_code in (401, 422), r.status_code
+
+
 async def test_challenging_an_unknown_device_says_nothing_about_it(client):
     """Whether a given `device_id` is enrolled is not something an
     unauthenticated caller gets to learn by asking."""

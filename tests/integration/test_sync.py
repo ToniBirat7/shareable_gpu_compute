@@ -1605,3 +1605,146 @@ async def test_an_adapter_upload_is_checked_and_asked_about_the_same_way(client,
     good = await client.post(url, params=params, content=blob,
                              headers={"x-dscp-sha256": sha(blob)})
     assert good.status_code == 200 and good.json()["bytes"] == len(blob)
+
+
+async def test_a_refused_sync_upload_leaves_no_file(client, tmp_path):
+    """The body was streamed to disk before anything asked whether the machine
+    held a stage, and the refusal left it there with no row to rotate it away:
+    a group let go in the evening uploads anyway (D14, the sibling of
+    `464e9ad`)."""
+    from daemon.api import orchestrator as api
+
+    job = await planned_job(client, tmp_path)
+    await enrol(client, "outsider", tier=2)
+    r = await upload(client, job["job_id"], "outsider", 0, 1.0, range(2))
+    assert r.status_code == 409 and "not a stage" in r.text
+    assert not (api._shard_dir(job["job_id"]) / "sync-outsider.safetensors").exists()
+
+
+async def test_an_abandoned_part_is_swept_and_nothing_is_owned_after(client, tmp_path):
+    """A cut upload's part is kept for the sender to continue. Names carry the
+    step, so when the sender gave up, the next step's upload never replaced
+    it: up to 4 GB each, for good. And every probe and every failed upload
+    added an owner entry that only a success took away (D14)."""
+    import os
+    import time
+
+    from fastapi import HTTPException
+    from starlette.requests import ClientDisconnect
+
+    from daemon.api import orchestrator as api
+
+    api._part_owner.clear()
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    node, layers = by_group[sorted(by_group)[0]][0]
+    blob = weights(layers, 1.0)
+    shards = api._shard_dir(job["job_id"])
+    shards.mkdir(parents=True, exist_ok=True)
+    stale = shards / f"adapter-{node}-20.safetensors.{'a' * 32}.part"
+    stale.write_bytes(b"x" * 1000)
+    hours_ago = time.time() - 2 * 3600
+    os.utime(stale, (hours_ago, hours_ago))
+    fresh = shards / f"adapter-{node}-40.safetensors.{'b' * 32}.part"
+    fresh.write_bytes(b"x" * 1000)
+
+    dest = shards / f"sync-{node}.safetensors"
+    named = {"x-dscp-sha256": sha(blob)}
+
+    class Cut:
+        headers = {**named, "content-length": str(len(blob))}
+
+        async def stream(self):
+            yield blob[:10]
+            raise ClientDisconnect()
+
+    with pytest.raises(HTTPException):
+        await api._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
+    assert not stale.exists(), "a part nobody has written to for hours"
+    assert fresh.exists(), "a part its sender may still continue"
+    assert api._part_owner == {}, "a cut upload owns nothing once it has ended"
+
+    asked = await client.post(
+        f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": node},
+        headers={**named, "content-range": f"bytes */{len(blob)}"},
+    )
+    assert asked.json() == {"held": 10}
+    assert api._part_owner == {}, "asking how much is held owns nothing"
+
+
+async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, monkeypatch):
+    """Each fetch wrote `slice-<node>-<step>` and removed it when its response
+    ended. A cut fetch resumes by range while uvicorn is still sending the
+    first to a client that has gone, and when the first ended between the
+    second writing the slice and opening it, the second lost its file (D17)."""
+    import asyncio
+    import threading
+
+    from daemon.api import orchestrator as api
+    from daemon.api.server import create_app
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    for g in sorted(by_group):
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, 1.0 if g == 0 else 3.0, layers)
+    node, _ = by_group[sorted(by_group)[0]][0]
+
+    second_wrote, first_ended = threading.Event(), threading.Event()
+    real = api.sync_fetch_to
+    calls: list[Path] = []
+
+    def fetch(*args, **kwargs):
+        out = real(*args, **kwargs)
+        calls.append(args[-1])
+        if len(calls) == 2:
+            second_wrote.set()
+            first_ended.wait(10)
+        return out
+
+    monkeypatch.setattr(api, "sync_fetch_to", fetch)
+    app = create_app()
+    path = f"/api/v1/jobs/{job['job_id']}/sync/0"
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+        "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
+        "query_string": f"node_id={node}".encode(), "headers": [(b"host", b"test")],
+        "client": ("127.0.0.1", 1), "server": ("test", 80),
+    }
+
+    def receiver():
+        asked = []
+
+        async def receive():
+            if not asked:
+                asked.append(1)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.Event().wait()   # the client neither sends nor leaves
+
+        return receive
+
+    said: dict[int, list[dict]] = {0: [], 1: []}
+
+    def sender(i):
+        async def send(message):
+            if i == 0 and message["type"] == "http.response.body":
+                while not second_wrote.is_set():
+                    await asyncio.sleep(0.01)
+            said[i].append(message)
+        return send
+
+    first = asyncio.create_task(app(dict(scope), receiver(), sender(0)))
+    while not calls:
+        await asyncio.sleep(0.01)
+    second = asyncio.create_task(app(dict(scope), receiver(), sender(1)))
+    await first
+    first_ended.set()
+    try:
+        await asyncio.wait_for(second, timeout=20)
+    except RuntimeError as exc:
+        pytest.fail(f"the second fetch lost its file: {exc}")
+    starts = [m for i in (0, 1) for m in said[i] if m["type"] == "http.response.start"]
+    assert [m["status"] for m in starts] == [200, 200]
+    body = b"".join(m.get("body", b"") for m in said[1] if m["type"] == "http.response.body")
+    assert sha(body) == dict(starts[1]["headers"])[b"x-dscp-sha256"].decode()
+    assert not list(api._shard_dir(job["job_id"]).glob("slice-*")), "each fetch removes its own"

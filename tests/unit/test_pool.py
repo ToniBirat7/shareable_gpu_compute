@@ -116,6 +116,9 @@ def test_an_invitation_cannot_be_edited_or_borrowed():
     assert Pool(bytes(32)).invite_tier(token, at=1001.0) is None
     for junk in ("", "inv1", "inv1.x.2.y", "lab0.0.abc", "inv2." + token[5:]):
         assert pool.invite_tier(junk, at=1001.0) is None
+    # What a header can carry that is not ASCII raised instead of refusing (D10).
+    for odd in (f"{prefix}.{expires}.{tier}.\xe9", f"{prefix}.\xb2.{tier}.{mac}"):
+        assert pool.invite_tier(odd, at=1001.0) is None
 
 
 def test_an_invitation_has_a_bounded_life():

@@ -561,3 +561,127 @@ def test_one_bad_number_from_a_worker_never_stops_the_job_being_saved(db, bad):
     back = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
     assert back is not None
     assert back.progress.stages[last].step == 5
+
+
+def _writes(store: Store) -> list[str]:
+    """Every row-writing statement the store's connection runs from now on."""
+    seen: list[str] = []
+    store._db.set_trace_callback(
+        lambda sql: seen.append(sql) if sql.lstrip().split()[0].upper()
+        in ("INSERT", "UPDATE", "DELETE", "REPLACE") else None)
+    return seen
+
+
+def test_a_report_writes_what_it_changed_and_no_more(db):
+    """Every progress POST, keepalives included, rewrote every stage row, every
+    point of every curve and every answer, then committed, under the shared
+    lock (D13). At 300 steps a keepalive was more than 300 rows."""
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    last = nodes[-1]
+    for step in range(1, 301):
+        q.record_progress(job, last, [{"event": "step", "step": step, "loss": 1.0}])
+    q.record_progress(job, nodes[0], [
+        {"event": "generated", "index": i, "prompt": "p", "text": "x" * 1000}
+        for i in range(8)])
+
+    seen = _writes(store)
+    q.record_progress(job, last, [])
+    assert seen == [], "a keepalive changes nothing"
+
+    q.record_progress(job, last, [{"event": "step", "step": 301, "loss": 0.9}])
+    stages = [s for s in seen if "INTO stages" in s]
+    points = [s for s in seen if "INTO losses" in s]
+    answers = [s for s in seen if "INTO outputs" in s]
+    assert len(stages) == 1 and f"'{last}'" in stages[0], stages
+    assert len(points) == 1 and answers == [], (points, answers)
+
+    seen.clear()
+    q.record_progress(job, nodes[0], [
+        {"event": "generated", "index": 8, "prompt": "p", "text": "y"}])
+    assert len([s for s in seen if "INTO outputs" in s]) == 1
+
+    # And what was written is the whole of it.
+    store._db.set_trace_callback(None)
+    back = {r["row"]["job_id"]: r for r in Store(db).load_jobs()}[job.job_id]
+    assert [s for s, _ in back["losses"][job.progress.stages[last].group_id]][-1] == 301
+    assert len(back["outputs"]) == 9
+
+
+def test_a_writer_that_fails_part_way_leaves_nothing_for_the_next(db, monkeypatch):
+    """Nothing rolled back. A writer that raised part of the way (a full disk)
+    left its rows in an open transaction on the one shared connection, and the
+    next writer's commit, about something else, committed them (D16)."""
+    import json as real_json
+
+    import daemon.store.sqlite as sqlite_store
+
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    job.progress.stages[nodes[0]].step = 999
+    job.progress.stages[nodes[1]].step = 999
+    calls = {"n": 0}
+    dumps = real_json.dumps
+
+    def failing(*args, **kwargs):
+        # The first stage's row is written; the second's fails.
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise OSError(28, "No space left on device")
+        return dumps(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite_store.json, "dumps", failing)
+    with pytest.raises(OSError):
+        store.save_progress(job)
+    monkeypatch.undo()
+    store.open_session("lab9", at=1.0)          # another writer, which commits
+    store.close()
+    back = {r["row"]["job_id"]: r for r in Store(db).load_jobs()}[job.job_id]
+    steps = {s["node_id"]: s["step"] for s in back["stages"]}
+    assert steps[nodes[0]] != 999, "half a write was committed by somebody else's"
+
+
+def _damaged(tmp_path: Path) -> Path:
+    """A database with every page after the first overwritten."""
+    path = tmp_path / "orch.db"
+    store = Store(path)
+    running_job(store)
+    store.close()
+    raw = bytearray(path.read_bytes())
+    raw[4096:] = b"\xff" * (len(raw) - 4096)
+    path.write_bytes(bytes(raw))
+    return path
+
+
+def test_a_damaged_file_is_refused_with_what_to_do(tmp_path):
+    """A malformed database (the volume dirty after a crash) raised wherever it
+    was first read, inside the coordinator's start, and the unit restarted on
+    a traceback forever (D16). It is said once, with the copy to restore."""
+    from daemon.store.sqlite import StoreDamaged
+
+    path = _damaged(tmp_path)
+    copy = tmp_path / "replica-out" / "1-7.db"
+    copy.parent.mkdir()
+    copy.write_bytes(b"a copy")
+    with pytest.raises(StoreDamaged) as said:
+        Store(path)
+    assert said.value.said["code"] == "store-damaged"
+    assert str(path) in said.value.said["sentence"]
+    assert str(copy) in said.value.said["remedy"]
+
+
+def test_the_coordinator_says_so_once_and_stops(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    path = _damaged(tmp_path)
+    r = subprocess.run(
+        [sys.executable, "-m", "daemon.coordinator", "--db", str(path), "--port", "18999"],
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "DSCP_HOME": str(tmp_path / "home"), "DSCP_LOAD_MODEL": "0"},
+    )
+    assert r.returncode == 1, r.stderr[-2000:]
+    assert "Traceback" not in r.stderr, r.stderr[-2000:]
+    assert "is damaged" in r.stderr and str(path) in r.stderr
+

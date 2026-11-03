@@ -7,7 +7,7 @@ import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
 import { useNodeColor } from "@/components/fleet";
 import {
-  OWNER_ONLY, V1, ago, authHeaders, compact, download, fetcher, jobTone, stepsDone,
+  OWNER_ONLY, V1, ago, authHeaders, compact, download, fetcher, isGone, jobTone, stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -957,11 +957,20 @@ export function JobQueue({
  *  job so the page is never empty when there is something to look at. A job
  *  picked that the list does not hold yet (just submitted) is shown as
  *  nothing rather than as another job, which the form beside it contradicted
- *  (U7). */
+ *  (U7).
+ *
+ *  The list carries a sketch of each curve and none of the answers (D12), so
+ *  the job shown is its own record, which progress refreshes at once; the
+ *  listed one stands in until that arrives. */
 export function useSelectedJob(): [Job | undefined, string | null, (id: string) => void] {
   const [picked, setPicked] = useState<string | null>(null);
   const { data } = useSWR<{ jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: every(2000) });
   const jobs = [...(data?.jobs ?? [])].reverse();
-  const job = picked === null ? jobs[0] : jobs.find((j) => j.job_id === picked);
-  return [job, picked ?? job?.job_id ?? null, setPicked];
+  const id = picked ?? jobs[0]?.job_id ?? null;
+  const { data: whole, error } = useSWR<Job>(id ? `${V1}/jobs/${id}` : null, fetcher, {
+    refreshInterval: every(2000),
+  });
+  const job = isGone(error) ? undefined
+    : whole?.job_id === id ? whole : jobs.find((j) => j.job_id === id);
+  return [job, id, setPicked];
 }

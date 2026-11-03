@@ -196,3 +196,14 @@ def test_the_training_runtime_is_used_when_this_python_cannot_tokenise(tmp_path,
     assert api._python_with_transformers(tmp_path) == str(
         tmp_path / "runtime" / "py312" / "bin" / "python3"
     )
+
+
+async def test_a_claim_that_has_lapsed_is_forgotten(client, monkeypatch):
+    """One entry per name a worker asked for, kept after it lapsed (D15)."""
+    from daemon.api import orchestrator as api
+
+    monkeypatch.setattr(api, "CORPUS_CLAIM_S", 0.0)
+    for i in range(50):
+        r = await client.get(URL.replace(KEY, f"{i:032x}"), params={"node_id": "lab0"})
+        assert r.json()["state"] == "build"
+    assert len(api._corpus_claims) <= 1

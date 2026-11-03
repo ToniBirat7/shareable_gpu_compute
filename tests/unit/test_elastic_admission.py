@@ -254,13 +254,15 @@ def test_a_whole_job_plan_forgets_the_old_plans_group_resume_points(running_two_
 
 
 def test_reclaim_leases_on_timeout(running_two_groups):
-    """Silent/expired group leases are reclaimed back to free."""
+    """Leases whose groups have been silent past the timeout go back to free."""
     q, job, reg, spares, _ = running_two_groups
 
     led = q.ledger_for(job)
     assert len(led.outstanding) == 2
 
-    # Advance clock past lease timeout
+    # Past the timeout, and every stage silent since the leases were issued.
+    for s in job.progress.stages.values():
+        s.heard_at = CLOCK + 120.0
     now = CLOCK + 120.0 + DEFAULT_LEASE_TIMEOUT_S + 10.0
     reclaimed = q.reclaim_leases(job, at=now)
     assert len(reclaimed) == 2
@@ -563,3 +565,46 @@ def test_admission_clears_obsolete_tier1_group_limit_warning(tmp_path):
     restored = JobQueue(reg, store).get(job.job_id)
     assert restored is not None
     assert not any("limited to 1 group(s)" in warning for warning in restored.warnings)
+
+
+def test_the_dispatcher_takes_back_the_lease_of_a_group_a_new_plan_does_not_have(
+    running_two_groups,
+):
+    """Leases are stamped on the wall clock and the dispatcher passed its
+    monotonic one, so `at - issued_at` was hugely negative and nothing was ever
+    taken back. A plan with fewer groups left the vanished group's span
+    outstanding for good: a hole of one interval in the corpus at every such
+    wake (T11)."""
+    from daemon.scheduler.dispatch import Dispatcher
+
+    q, job, reg, spares, _ = running_two_groups
+    led = q.ledger_for(job)
+    assert {x.group_id for x in led.outstanding.values()} == {0, 1}
+    lost = next(x for x in led.outstanding.values() if x.group_id == 1)
+    # Overnight the job sleeps, and by morning group 1's machines are gone.
+    job.state = JobState.HIBERNATING
+    for node in [s.node_id for s in job.plan.groups[1].stages] + spares:
+        reg.drop(node)
+    woke = q.plan(job, now=CLOCK + 120.0, soft=True)
+    assert woke.plan is not None and woke.plan.num_groups == 1, woke.reason
+    for node in list(job.progress.stages):
+        q.record_progress(job, node, [{"event": "step", "step": 21, "loss": 1.4}])
+    assert job.state is JobState.RUNNING
+    Dispatcher(reg, q).tick(now=CLOCK + 120.0)
+    led = q.ledger_for(job)
+    assert {x.group_id for x in led.outstanding.values()} == {0}
+    assert (lost.epoch, lost.start, lost.end) in set(led.free)
+
+
+def test_a_lease_whose_group_still_reports_is_kept_past_the_timeout(running_two_groups):
+    """The timeout is of the holder's silence, as the ledger says, not of the
+    lease's age: an interval longer than fifteen minutes is ordinary for a 1B
+    model, and taking its span back mid-interval reads it twice."""
+    q, job, reg, spares, _ = running_two_groups
+    led = q.ledger_for(job)
+    oldest = min(x.issued_at for x in led.outstanding.values())
+    later = oldest + DEFAULT_LEASE_TIMEOUT_S + 10.0
+    for s in job.progress.stages.values():
+        s.heard_at = later - 5.0
+    assert q.reclaim_leases(job, at=later) == []
+    assert len(q.ledger_for(job).outstanding) == 2

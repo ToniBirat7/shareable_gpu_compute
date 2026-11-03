@@ -669,7 +669,8 @@ class Dispatcher:
         # and kept the divergence.
         # Reclaim any leases that timed out while their holder was silent (D25).
         # Gives the positions back to `free` before the cursor moves on.
-        self.queue.reclaim_leases(job, at=t)
+        # On the wall clock, as the leases are stamped; `t` is monotonic (T11).
+        self.queue.reclaim_leases(job)
 
         if self._roll_back_spikes(job, t, report):
             return

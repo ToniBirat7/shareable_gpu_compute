@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import math
 import statistics
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -141,6 +142,10 @@ class StageProgress:
     node_id: str
     group_id: int
     stage_index: int
+    # When this stage last said anything, on the wall clock its group's lease
+    # is stamped on. From when it was placed or restored until it speaks: a
+    # coordinator just started has heard nobody, and has not stopped hearing.
+    heard_at: float = field(default_factory=time.time)
     # "assigned" until the stage says otherwise. The trainer's own vocabulary
     # from there: ready, connected, running, done, error.
     state: str = "assigned"

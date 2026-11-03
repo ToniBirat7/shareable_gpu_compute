@@ -55,7 +55,7 @@ from daemon.api.orchestrator import router
 from daemon.config import get_settings
 from daemon.models import election
 from daemon.models.pool import Pool, PoolError
-from daemon.store.sqlite import Store
+from daemon.store.sqlite import Store, StoreDamaged
 from daemon.utils.logging import audit, configure
 from daemon.utils.memory import one_malloc_arena
 
@@ -696,6 +696,13 @@ def main() -> int:
     one_malloc_arena()
     print(f"orchestrator on http://{args.host}:{args.port}/api/v1", flush=True)
     print(f"  jobs and credits: {args.db}", flush=True)
+    if args.db != ":memory:" and Path(args.db).is_file():
+        try:
+            Store(args.db).close()
+        except StoreDamaged as exc:
+            # Said once, with what to restore: raised inside the start it was
+            # a traceback the unit restarted on forever (D16).
+            raise SystemExit(str(exc)) from None
     try:
         pool = pool_for(args.db, args.pool_key, args.pool_name, args.port, args.host,
                         args.successor, args.device_key, args.held_roster)

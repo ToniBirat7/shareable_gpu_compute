@@ -313,6 +313,8 @@ export interface Job {
   excused_groups?: number[];
   group_missed_syncs?: Record<string, number>;
   max_missed_syncs?: number;
+  /** True in `GET /jobs`: each curve is a sketch, and there are no answers. */
+  listed?: boolean;
   progress: {
     stages: StageProgress[];
     groups?: Record<string, { throughput: GroupThroughput | null }>;
