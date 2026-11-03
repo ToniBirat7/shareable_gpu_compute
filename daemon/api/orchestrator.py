@@ -1786,6 +1786,17 @@ def credits() -> dict[str, Any]:
     Summing them would hide the one number that matters in a dispute.
     """
     rows = _jobs.balances()
+    entries = _jobs.credit_entries()
+    # A job nobody submitted pays the pool and bills no one (`settle` writes a
+    # `spent` entry only against a submitter), so its credit has no counterpart
+    # by design. Counted apart: in the net it read as a lost entry, in red, on
+    # every pool whose jobs were all anonymous, the pilot's among them. A job
+    # the queue no longer holds counts as billed, so its entries still have to
+    # balance.
+    unbilled = {
+        job_id for job_id in {e.job_id for e in entries}
+        if (job := _jobs.get(job_id)) is not None and not job.submitter_id
+    }
     return {
         # Stated because the process serves a second, older credit system at
         # `/credits` in GPU-seconds. Two quantities in two units, and a client
@@ -1797,7 +1808,8 @@ def credits() -> dict[str, Any]:
         # reading, and summing them produced a net of 1e-06 on a ledger that
         # balanced exactly. The claim this number makes is that every job debited
         # its submitter what it credited the pool, so it has to be the real sum.
-        "net": round(sum(e.credits for e in _jobs.credit_entries()), 9),
+        "net": round(sum(e.credits for e in entries if e.job_id not in unbilled), 9),
+        "unbilled": round(sum(e.credits for e in entries if e.job_id in unbilled), 9),
         "balances": rows,
     }
 

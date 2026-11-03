@@ -217,6 +217,8 @@ def _pool_credits(args: argparse.Namespace) -> None:
     print(f"unit      : {data.get('unit', 'flops')}   surface: {data.get('surface')}")
     print(f"nodes     : {data['nodes']}")
     print(f"net       : {data['net']:.9f}")
+    if data.get("unbilled"):
+        print(f"unbilled  : {data['unbilled']:.9f}   (jobs with no submitter bill no one)")
     rows = data.get("balances") or []
     if rows:
         print(f"\n{'node':<22}{'balance':>14}{'verified':>14}")

@@ -9,6 +9,8 @@ import { every } from "@/lib/live";
 interface Credits {
   nodes: number;
   net: number;
+  /** Earned on jobs nobody submitted, which bill no one: not part of `net`. */
+  unbilled?: number;
   balances: Balance[];
 }
 
@@ -46,7 +48,14 @@ export default function LedgerPage() {
           tone={data && data.net !== 0 ? "crit" : "good"}
           delay={180}
           // Every job debits its submitter exactly what it credited the pool.
-          sub={data && data.net !== 0 ? `net ${data.net}, an entry lost its counterpart` : "every debit has its credit"}
+          // One nobody submitted bills no one, and is said apart.
+          sub={
+            data && data.net !== 0
+              ? `net ${data.net}, an entry lost its counterpart`
+              : data?.unbilled
+                ? `every debit has its credit; ${data.unbilled.toFixed(2)} earned on jobs nobody submitted bills no one`
+                : "every debit has its credit"
+          }
         />
       </div>
 

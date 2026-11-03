@@ -50,6 +50,9 @@ a node that joins a group and leaves mid-step has negative value. Both responses
 they are in a `unit` field, because a number that means one thing and reads like another is worse
 than a missing one.
 
+In `GET /api/v1/credits`, `net` sums the entries of jobs with a submitter, and anything but zero means an entry lost its counterpart.
+A job nobody submitted pays the pool and bills no one (D22), so its credit is `unbilled`, apart from the net.
+
 From the command line: `dscp jobs`, `dscp job <id>`, `dscp workers`, `dscp pool-credits`.
 
 ## Cancelling a job

@@ -1028,7 +1028,7 @@ async def test_the_fleet_view_says_what_a_machine_is_and_where_it_is(client):
 # ───────────────────────── credits and the dispatcher ─────────────────────────
 
 
-async def finished(client, submitter: str = "lab0", steps: int = 24):
+async def finished(client, submitter: str | None = "lab0", steps: int = 24):
     """A job every stage has reported done, so it has settled."""
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
@@ -1123,6 +1123,18 @@ async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
     assert body["progress"]["stages"][0]["step"] == 2
     curve = body["progress"]["losses"]["0"]["points"]
     assert [p["step"] for p in curve] == [2], "a null loss reached the curve"
+
+
+async def test_a_job_nobody_submitted_is_unbilled_not_unbalanced(client):
+    """An anonymous job pays the pool and bills no one, by design. Counted in the
+    net, it read as an entry that lost its counterpart on every pool whose jobs
+    were all anonymous, which on the pilot was all of them."""
+    await finished(client, submitter=None)
+    body = (await client.get("/api/v1/credits")).json()
+    assert body["net"] == 0.0
+    earned = sum(r["balance"] for r in body["balances"])
+    assert earned > 0
+    assert body["unbilled"] == pytest.approx(earned)
 
 
 async def test_the_net_is_summed_from_entries_not_from_rounded_rows(client):
