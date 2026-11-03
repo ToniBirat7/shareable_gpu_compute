@@ -167,7 +167,7 @@ def test_an_adapter_attaches_over_a_quantised_base(tmp_path):
     model = _model()
     merged = _adapter(model, 0, tmp_path / "one.safetensors")
     served = copy.deepcopy(model)
-    for name, mod in list(served.named_modules()):
+    for mod in list(served.modules()):
         for leaf in ("q_proj", "v_proj"):
             if isinstance(getattr(mod, leaf, None), torch.nn.Linear):
                 setattr(mod, leaf, _Packed(getattr(mod, leaf)))
