@@ -31,7 +31,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | T1 | `worker/trainer.py:2902` | Only the last stage skips a non-finite step; earlier stages apply the NaN gradient, and rollback picks the newest spike, not the first | Fixed `24308f9` (rollback bound, red in a test) and `74f357a` (every stage skips; the rule is tested, the loop is not) |
 | T2 | `daemon/models/diloco.py:795,947` | The first outer close averages with no finiteness check; later closes raise in a loop, and the diverged group is never excluded | Open, traced |
 | T3 | `worker/trainer.py:573` | Multi-stage pre-training of a tied-embedding model (SmolLM2, Llama-3.2, Qwen3-small): the last stage's head is frozen and never synced | Open, traced |
-| T4 | `daemon/scheduler/jobs.py:5293` | `group_resume` is never cleared on recovery or wake: a group restarts at a stale step with no weights, reported as trained | Open, traced |
+| T4 | `daemon/scheduler/jobs.py:5293` | `group_resume` is never cleared on recovery or wake: a group restarts at a stale step with no weights, reported as trained | Fixed `750d4d0`, red in a test of the wake |
 | T5 | `daemon/scheduler/jobs.py:2587` | The streaming freeze labels a resume file with one step and fills it with shards from other steps | Open, traced |
 | I1 | `daemon/api/openai.py:87` | An out-of-range `seed` raises in the first stage and fails the served model for everyone | Fixed `2b80efd`, red in a test at the door; the trainer's catch is untested |
 | U1 | `dashboard/components/theme.tsx:19` | Unguarded `localStorage` in every page's header and no error boundary: a browser with site data blocked gets a blank page | Fixed `f6b084e` (reproduced in headless Chromium) and `2a3b13a` (desktop boundary) |
