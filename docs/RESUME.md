@@ -63,13 +63,18 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Found the same evening (lane A8, branch `claude/sync-uplink`, not merged until measured under a rate limit): node-a trains 30 s an interval and waits 80 to 136, because it reaches node-c through Tailscale's relay (`blr`, a hard NAT on node-a, about 5 Mbit/s) and a checkpoint with its moments, 54 MB every 20 steps, shares that link with the sync. `barrier_idle`: floor 37%, node-a 36 points beyond (D35's criterion is 10). A direct Tailscale path is the owner's call, after the week.
   `91746bf` (Codex C6): a group admitted at a boundary clears the one-group limit warning.
 
+- **2026-11-03**: Monday's and Tuesday's 07:00 mornings never ran (nobody at node-a), so the job hibernated at step 1426 from Sunday 21:07 until Tuesday 13:06, when the morning was made (node-c at once, node-a 30 minutes later).
+  The nights row counts hibernate/wake pairs, so by Thursday 16:00 the week can show three (Sunday, Tuesday, Wednesday), not four; judging with `--nights 3` is the owner's word.
+  `1a1cf05`, Antigravity's AG-3 walkthrough, Category A: `dscp` everywhere a person types it, `dscp provision` in doctor's remedies, `service install --coordinator` waits for the coordinator to answer before it says `dscp coordinator invite`, and a session with no user manager is told to run in the foreground. Category B (one-shot refusals as problem codes) was not taken: the catalogue is for conditions that stand, shown alike in `status.json`, the app and the page.
+  `99ad8a2`, N8's bar: `status.json` `runtime_build` and the step on *This machine*; the agent rewrites its status during the build (the app had called it dead after 75 s), and a stop during the PyTorch download ends pip in a second and reads as stopped.
+
 ### Phase 2: after the verdict
 
 1. ~~A release (0.12.5)~~ published 2026-10-30 (tag at `f02012c`, desktop 0.4.5): rung 3 end to end, the QR code, the Windows stop and firewall, `rustls` 0.23.46, Tracks B and C, and the fixes `audit.sh` asked for that day (Next 16.4.1, `rustls-webpki` 0.103.16, `webpki-roots` 1.0.11).
    `a6f0ab4` came after it: a cancelled job's checkpoint uploads held node-a's agent past systemd's 90 s stop on 2026-10-30 (`reference/INCIDENTS.md`).
    ~~0.12.6~~ published 2026-10-31 on the owner's word (tag at `8f7e967`, desktop 0.4.6): `a6f0ab4` and `baa7ff5`; `test_install` 17, `test_upgrade` 5, `test_align` 14, a namespace sync job done on the release binary; downloaded, sha256 and signature checked, latest.
    The pilot pool runs it, upgraded together the same day on the owner's word: the coordinator's binary by plain `upgrade` (not `coordinator upgrade`, which restarts `dscp-coordinator.service`, node-c's other pool), then `dscp-pilot-coordinator` restarted; node-c's agent restarted and aligned; node-a's binary upgraded in place. Read after, node-a's agent started by hand and stopped again: `count` 2, `dispatchable` 2, both 0.12.6.
-2. The full dry run, running on 0.12.7 from 2026-11-01 18:16 to Thursday 2026-11-05 16:00 (job `15955223842d`), by `design/PILOT.md`; every night both pilot workers stop by hand (`pilot_night.sh`, about 22:00 and 07:00), judged with `--nights 4`.
+2. The full dry run, running on 0.12.7 from 2026-11-01 18:16 to Thursday 2026-11-05 16:00 (job `15955223842d`), by `design/PILOT.md`; every night both pilot workers stop by hand (`pilot_night.sh`, about 22:00 and 07:00), judged with `--nights 4` as planned (three are possible after Monday was lost; see 2026-11-03).
    node-c's crontab, read 2026-10-31: no nepali watchdog line at all, so nothing brings nepali back; it is its owner's to restore after Friday.
 3. T's capture between two real machines during a job (`tcpdump` on node-a needs root: the owner's).
 
