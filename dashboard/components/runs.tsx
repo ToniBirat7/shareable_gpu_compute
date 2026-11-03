@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Chip } from "@/components/ui";
 import {
-  ago, compact, nodeColors, yieldText, type Fleet, type Job, type Worker,
+  ago, compact, nodeColors, runRank, yieldText, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 
 /** What to assume when nothing has been measured yet.
@@ -371,12 +371,7 @@ export function RunBoard({
 }: { jobs: Job[]; fleet?: Fleet; hoursPerDay?: number | null }) {
   // Live first, then resting, then everything that has ended. Somebody opening
   // this wants to know what is happening, not what happened in July.
-  const rank = (j: Job) =>
-    j.state === "running" ? 0
-      : j.state === "hibernating" || j.state === "draining" ? 1
-        : j.state === "planned" || j.state === "queued" || j.state === "admitted" ? 2
-          : 3;
-  const sorted = [...jobs].sort((a, b) => rank(a) - rank(b));
+  const sorted = [...jobs].sort((a, b) => runRank(a) - runRank(b));
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">

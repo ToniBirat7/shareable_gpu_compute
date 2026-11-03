@@ -65,6 +65,26 @@ export function authHeaders(): Record<string, string> {
 export const OWNER_ONLY =
   "Only the pool's owner can do this. On the coordinating machine run `dscp coordinator link` and open the link it prints in this browser.";
 
+/** Where a job stands, as one order every surface sorts and counts by: 0 is
+ *  training, 1 resting or draining, 2 waiting to start, 3 over. The desktop
+ *  counted queued, planned and draining jobs as running, and lost a resting
+ *  one among the four most recent (U11). */
+export function runRank(job: Pick<Job, "state">): number {
+  switch (job.state) {
+    case "running":
+      return 0;
+    case "hibernating":
+    case "draining":
+      return 1;
+    case "planned":
+    case "queued":
+    case "admitted":
+      return 2;
+    default:
+      return 3;
+  }
+}
+
 /** Whether a fetcher's error says the thing is not there (404), rather than
  *  that the coordinator did not answer. Only the first is a verdict: a relay
  *  blip read as "no run with that id" and offered to forget a pairing (U9). */
