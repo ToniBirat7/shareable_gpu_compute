@@ -4214,18 +4214,15 @@ def get_device(device_id: str) -> dict[str, Any]:
     row = _store.device(device_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"no device {device_id}")
-    history = _store.sessions_for_device(device_id)
+    sessions, attached = _store.session_totals(device_id, time.time())
     earned = [
         e for e in _store.credits_for_device(device_id) if e["kind"] == "earned"
     ]
-    attached = sum(
-        (s["ended_at"] or time.time()) - s["started_at"] for s in history
-    )
     out = identity.device_json(
         row,
         session=_store.open_session_for(device_id),
         totals={
-            "sessions": len(history),
+            "sessions": sessions,
             "attached_seconds": round(attached, 1),
             "credits": round(sum(e["credits"] for e in earned), 9),
             "verified_credits": round(

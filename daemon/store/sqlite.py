@@ -1318,6 +1318,21 @@ class Store:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def session_totals(self, device_id: str, now: float) -> tuple[int, float]:
+        """Every session this device has had, counted and summed by the database.
+
+        Not from `sessions_for_device`, which is the latest 200 for a history to
+        draw: summed over that, a machine's "all time" shrank as its old sessions
+        fell out of the window (node-a, 154 hours to 129 in half an hour on the
+        pilot, 2026-11-03). An open session counts up to `now`.
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(COALESCE(ended_at, ?) - started_at), 0) "
+                "FROM sessions WHERE device_id = ?", (now, device_id),
+            ).fetchone()
+        return int(row[0]), float(row[1])
+
     def open_session_for(self, device_id: str) -> dict[str, Any] | None:
         """This device's live session, if it is attached right now."""
         with self._lock:

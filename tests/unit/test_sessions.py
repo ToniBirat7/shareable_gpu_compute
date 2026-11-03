@@ -111,3 +111,20 @@ def test_the_duty_cycle_is_per_machine_and_not_per_pool(store):
     attached = store.attached_seconds(0.0, DAY)
     per_node = {n: s / DAY * 24.0 for n, s in attached.items()}
     assert sum(per_node.values()) / len(per_node) == pytest.approx(5.0)
+
+
+def test_a_devices_totals_count_every_session_not_the_latest_200(store):
+    """The pilot's node-a went from 154 hours shared to 129 in half an hour: the
+    total was summed over the history the page draws, which is the latest 200."""
+    for i in range(250):
+        sid = store.open_session("lab0", i * HOUR)
+        store.bind_session(sid, "dev-a")
+        store.close_session("lab0", i * HOUR + 600.0, "detached")
+    assert len(store.sessions_for_device("dev-a")) == 200
+    count, attached = store.session_totals("dev-a", 300 * HOUR)
+    assert count == 250
+    assert attached == pytest.approx(250 * 600.0)
+    open_id = store.open_session("lab0", 400 * HOUR)
+    store.bind_session(open_id, "dev-a")
+    assert store.session_totals("dev-a", 400 * HOUR + 60.0) == (251, pytest.approx(250 * 600.0 + 60.0))
+
