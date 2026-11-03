@@ -58,7 +58,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | T8 | `worker/trainer.py:759,857` | With transformers 5.8.1 the streaming loader cannot load `mixtral`, `qwen2_moe` or `qwen3_moe` (fused expert keys) | Open, traced against the installed library |
 | T9 | `worker/src/main.rs:3040` | No job can set lr, weight decay, LoRA rank, alpha or dropout: every run is lr 1e-3, no warmup, no decay | Open, traced |
 | T10, D3 | `daemon/scheduler/jobs.py:2590,2985` | The freeze and artefact assembly read every group's shard bytes under the lock only to test which nodes have one | Fixed `e673fce` (freeze) and `f21c629` (artefact), both red with the bytes forbidden |
-| W3 | `worker/src/main.rs:2716` | The spot-check verifier fetches the newest checkpoint, not the `weights_at` the challenge names, so honest machines fail | Open, traced |
+| W3 | `worker/src/main.rs:2716` | The spot-check verifier fetches the newest checkpoint, not the `weights_at` the challenge names, so honest machines fail | Fixed a88ec23 |
 
 ### Worker supervisor
 
