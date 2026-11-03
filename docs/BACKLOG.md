@@ -162,7 +162,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I13 | `daemon/models/generate.py:163` | Decoding forces a GPU-to-host sync in every attention layer | Fixed `6e009e0`, pinned by a test (reads counted: 8 a pass on six layers, now 0); the speed on a card not measured |
 | I15 | `worker/src/main.rs:4240` | One progress POST per token can hit the machine rate limit, and tokens are then dropped | Fixed `7c0446a`, pinned by a test; the 429s themselves not reproduced (no GPU tonight) |
 | U13 | `desktop/src/parts.tsx:57` | The desktop's poll timers multiply with every event that arrives during a fetch | Fixed `f3ffd79`, reproduced against the old pattern in Node (6 fetches at once, 4 loops left; now 1 and 1) |
-| U15 | `desktop/src-tauri/src/main.rs:101` | Save and Leave block the window for up to 20 s | Open, traced |
+| U15 | `desktop/src-tauri/src/main.rs:101` | Save and Leave block the window for up to 20 s | Fixed `99e2051`, red in its test (a status asked during a stop waited 19.8 s; now 0) |
 | U16 | `desktop/src/pages/Machine.tsx:34` | Desktop actions fail without saying so | Open, traced |
 | U17 | `dashboard/app/chat/page.tsx:69` | The chat's model list is never refreshed by the stream, and errors are mislabelled | Open, traced |
 | U18 | `dashboard/app/me/page.tsx:36` | Blank pages while loading, or with no `?id` | Open, traced |
