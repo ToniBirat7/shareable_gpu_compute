@@ -2492,3 +2492,28 @@ def test_a_resumed_stage_starts_where_its_lease_had_got_to():
     # a wake at step 300 is 300 steps into it.
     assert into(300, 0, 1.0, 4) == 1200
     assert into(-1, 0, 1.0, 4) == 0
+
+
+def test_a_window_that_is_all_prompt_is_never_trained_on():
+    """An instruction record whose prompt fills the window scores nothing, so a
+    micro-batch of such windows has a NaN loss by design, which the detector
+    reads as a divergence and rolls the job back (T7)."""
+    from types import SimpleNamespace
+
+    from daemon.data.corpus import IGNORE_INDEX, Window
+
+    def window(k: int) -> Window:
+        ids = tuple(range(k, k + 9))
+        if k % 3:
+            # All prompt. Position 0 is dropped by the causal shift, so a label
+            # there scores nothing either.
+            return Window(ids=ids, labels=(ids[0],) + (IGNORE_INDEX,) * 8)
+        return Window(ids=ids, labels=ids)
+
+    stream = trainer.Batches(
+        lambda k: (window(k), k), count=6, batch=2, held_out=lambda *_: False,
+        spec=SimpleNamespace(holdout=0.0, seed=0),
+    )
+    rows = [stream[i] for i in range(len(stream))]
+    assert all(any(x != IGNORE_INDEX for x in w.labels[1:]) for row in rows for w in row)
+    assert [w.ids[0] for w in rows[0]] == [0, 3]

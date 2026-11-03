@@ -1325,6 +1325,9 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
         kept.close()
     elif spec.holdout:
         held = select_held_out(corpus, total, width, spec)
+    # A held-out batch that scores nothing is a NaN evaluation, for the reason
+    # it is a NaN step (T7). The same windows on every stage: it is a filter.
+    held = [w for w in held if teaches(w)]
 
     note(f"corpus: {stats['windows']} windows in {path.name} "
          f"({width_of_span} "
@@ -1555,6 +1558,19 @@ class _LazyTensors:
             self._batches.update_lease(start, end, epoch)
 
 
+def teaches(win: Any) -> bool:
+    """Whether a window scores any token once shifted (T7).
+
+    One that is all prompt - an instruction record whose prompt fills the
+    window - does not: a micro-batch of them has a NaN loss by design, which the
+    detector reads as a divergence and answers with a rollback. Position 0 is
+    dropped by the causal shift, so a label there scores nothing either.
+    """
+    from daemon.data.corpus import IGNORE_INDEX
+
+    return any(x != IGNORE_INDEX for x in win.labels[1:])
+
+
 def scan_guard(batch: int, holdout: float) -> int:
     """How many windows a batch may scan past to step over held-out ones.
 
@@ -1658,13 +1674,14 @@ class Batches:
             win, wid = self._window_at(self._read)
             self._read += 1
             scanned += 1
-            if self._held_out(wid, self._spec.holdout, self._spec.seed):
+            if self._held_out(wid, self._spec.holdout, self._spec.seed) or not teaches(win):
                 continue
             row.append(win)
         if len(row) < self._batch:
             raise SystemExit(
                 f"could not fill a batch of {self._batch} in {self._guard} windows; "
-                "the corpus is too small or almost all of it is held out"
+                "the corpus is too small, almost all of it is held out, or its "
+                "windows are prompt with nothing scored (prompts longer than --seq)"
             )
         self._recent[self._produced] = row
         self._recent.pop(self._produced - self._keep, None)
