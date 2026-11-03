@@ -2475,3 +2475,20 @@ def test_a_stage_given_only_its_leased_windows_trains_on_the_same_batches(tmp_pa
     assert sorted(f.name.split(".", 1)[1] for f in elsewhere.glob("*.span")) == [
         "1.34-58.span", "held.span",
     ]
+
+
+def test_a_resumed_stage_starts_where_its_lease_had_got_to():
+    """A lease is one outer interval from its first step, or the whole run from
+    step 0 with no outer sync, and a stage resumed inside it read its head again
+    and never reached its end (T6)."""
+    into = trainer.into_lease
+    # Twenty steps an interval, four positions a step.
+    assert into(0, 20, 1.0, 4) == 0
+    assert into(40, 20, 1.0, 4) == 0
+    assert into(45, 20, 1.0, 4) == 5 * 4
+    # At 1.5 updates a step, seven steps into the interval took ten updates (D35).
+    assert into(47, 20, 1.5, 4) == 10 * 4
+    # A one-group run with no outer sync holds one lease for the whole run, so
+    # a wake at step 300 is 300 steps into it.
+    assert into(300, 0, 1.0, 4) == 1200
+    assert into(-1, 0, 1.0, 4) == 0

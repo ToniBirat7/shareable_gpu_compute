@@ -1163,6 +1163,19 @@ def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> l
     return held
 
 
+def into_lease(start_step: int, sync_every: int, rate: float, per_step: int) -> int:
+    """How many of its lease's positions a stage resuming at `start_step` has read.
+
+    A lease is one outer interval, issued at its first step, a multiple of
+    `sync_every`; with no outer sync it is the whole run, from step 0 (D25). So
+    the answer is the steps since that boundary, at `rate` updates a step (D35).
+    """
+    step = max(0, int(start_step))
+    if sync_every > 0:
+        return rates.updates_before(step % sync_every, rate) * per_step
+    return step * per_step
+
+
 def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: int):
     """The batches this job trains on, from its dataset. First stage only.
 
@@ -1263,11 +1276,15 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     # has to be baked into the batches. Without this a job recovered at step 400
     # retrains the first 400 steps' data, which is not a resume.
     #
-    # When `leased` is True (D25), the lease bounds [lo, hi) are handed out for
-    # this specific interval, so position starts at 0 within the lease (+ rollback).
-    # Adding start_step would skip past the leased interval.
+    # Leased (D25), the position is how far into its lease the resume falls,
+    # not 0: a stage woken mid-interval, or a one-group run woken at all, read
+    # the head of its lease again and never reached its end (T6).
     if leased:
-        offset = int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
+        offset = into_lease(
+            args.start_step, int(getattr(args, "sync_every", 0) or 0),
+            float(getattr(args, "rate", 1.0) or 1.0), args.microbatches * batch,
+        )
+        offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
     else:
         offset = args.start_step * args.microbatches * batch
         offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
@@ -2837,7 +2854,7 @@ def train(args, device: torch.device) -> int:
             group["lr"] = lr
         # Where this step sits in its outer interval, counted as `_sync_due`
         # counts it, so every stage of the group takes the same updates here.
-        position = step % args.sync_every if args.sync_every > 0 else 0
+        position = absolute % args.sync_every if args.sync_every > 0 else 0
         updates = rates.updates_at(position, args.rate) if args.sync_every > 0 else 1
         # A commitment is only checkable against weights nothing has moved since
         # the last boundary, so a step that already had extra updates this
