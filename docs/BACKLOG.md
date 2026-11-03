@@ -36,7 +36,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I1 | `daemon/api/openai.py:87` | An out-of-range `seed` raises in the first stage and fails the served model for everyone | Fixed `2b80efd`, red in a test at the door; the trainer's catch is untested |
 | U1 | `dashboard/components/theme.tsx:19` | Unguarded `localStorage` in every page's header and no error boundary: a browser with site data blocked gets a blank page | Fixed `f6b084e` (reproduced in headless Chromium) and `2a3b13a` (desktop boundary) |
 | U2 | `desktop/src-tauri/src/agent.rs:108` | A `status.json` that is JSON but not an object panics, and the desktop is built `panic = "abort"` | Fixed `1495d75`, red in a test (the GUI was not launched) |
-| S2 | `worker/src/release.rs:54` | The self-update asset is hard-coded to Linux: a Windows or macOS build would replace itself with a Linux binary | Open, latent until a non-Linux build ships |
+| S2 | `worker/src/release.rs:54` | The self-update asset is hard-coded to Linux: a Windows or macOS build would replace itself with a Linux binary | Fixed ff049a3 |
 
 ## P1
 
