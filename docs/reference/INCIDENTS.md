@@ -5,6 +5,23 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The verdict, read two days early: checkpoints left behind, and a row that could not tell (2026-11-03)
+
+**Thursday's table, run on Tuesday evening against the live record, failed "nothing grows without bound".**
+`pilot_verdict.py` read shards 0.35 GB at the end of the first day and 0.51 at the end, memory 101 MB and 130 MB.
+Both halves of that were wrong in different ways.
+
+**The shards were growing, for a reason.** tonibirat had five optimizer checkpoints on node-c (steps 1937, 2519, 2599, 3479, 3519) and an old adapter, where the store keeps two per machine and kind.
+Four files had no row in `adapters`, 127 MB: the optimizer at 1937, 2519 and 2599 and the adapter at 2599.
+All four the same way: at 08:46 UTC its group was excused while its trainer restarted for a rollback, and its checkpoint at 1937 then arrived over the relay, 36 MB read to the end and refused (`holds no stage`, 409), with the file left where it landed.
+The 2519 optimizer had been recorded at 10:13; the group was dropped at 10:16:59, which removed the row and the file, and the resumed upload of the same file finished at 10:17:16 and was refused, putting it back with no row. 2599 followed at 10:22.
+Every group excused mid-upload left one; the week excuses groups every evening and on every relay outage.
+Now an upload from a machine with no stage is refused before its body is read, and one refused after it landed is deleted unless a row points at it (`Store.discard_unrecorded`; `test_a_checkpoint_from_a_machine_with_no_stage_is_refused_and_not_kept`, `test_a_checkpoint_whose_group_left_mid_upload_is_not_kept`, both failing without it).
+The pool keeps 0.12.8 until Thursday, so its orphans keep landing; they are counted in the row, and each one is 18 or 36 MB named `<kind>-<node>-<step>.safetensors` with no row in `adapters`.
+
+**The memory was not.** The first day was a night asleep (the job hibernated from its first evening until the third afternoon), so the reference was an idle coordinator at 101 MB; the end was one hourly sample that caught an outer step at 130 MB, with the process at 102 a minute later.
+Now the row compares the median of the first quarter of the snapshots taken while the job trained with the median of the last quarter, and prints the peaks beside them; halves let a week-long climb from 80 to 120 MB through at 1.23 (`test_a_first_day_asleep_and_one_sample_on_an_outer_step_is_not_growth`, which the old row fails).
+
 ## A stage resumed at a point it had trained past (2026-10-29, read 2026-11-03)
 
 **The pilot's rate job ended at step 260 of 200, and its record said so.**

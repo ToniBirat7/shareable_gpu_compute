@@ -1252,6 +1252,48 @@ async def test_the_stages_shards_become_one_downloadable_adapter(client, tmp_pat
     assert {t.layer for t in tensors} == set(range(SPLIT_LAYERS))
 
 
+async def test_a_checkpoint_from_a_machine_with_no_stage_is_refused_and_not_kept(client, tmp_path):
+    """2026-11-03: a group excused while its optimizer checkpoint crossed the
+    relay had the 36 MB refused after it landed, and the file stayed, one for
+    every excusal: the shard directory grew by the week's own rule."""
+    from daemon.api import orchestrator as api
+
+    job_id, spans = await planned_with_store(client, tmp_path)
+    r = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter",
+        params={"node_id": "stranger", "step": 9, "kind": "optimizer"},
+        content=lora_shard(range(2)),
+    )
+    assert r.status_code == 409
+    assert list(api._shard_dir(job_id).glob("optimizer-stranger-*")) == []
+
+
+async def test_a_checkpoint_whose_group_left_mid_upload_is_not_kept(client, tmp_path, monkeypatch):
+    """The group can be excused while the body is still arriving, so the check
+    before it is read is not the only one."""
+    from daemon.api import orchestrator as api
+
+    job_id, spans = await planned_with_store(client, tmp_path)
+    node, layers = next(iter(spans.items()))
+    kept = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter", params={"node_id": node, "step": 19},
+        content=lora_shard(layers),
+    )
+    assert kept.status_code == 200
+
+    def excused(*a, **kw):
+        raise KeyError(f"{node} holds no stage of this job")
+
+    monkeypatch.setattr(api._jobs, "record_adapter", excused)
+    gone = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter", params={"node_id": node, "step": 39},
+        content=lora_shard(layers),
+    )
+    assert gone.status_code == 409
+    names = sorted(p.name for p in api._shard_dir(job_id).glob(f"adapter-{node}-*"))
+    assert names == [f"adapter-{node}-19.safetensors"], "the recorded one stays, the refused one goes"
+
+
 async def test_a_partial_adapter_is_refused_rather_than_served(client, tmp_path):
     """The dangerous case. A gap loads as the untouched base for those layers,
     so the file works, produces different output, and says nothing."""

@@ -1675,6 +1675,17 @@ class Store:
                 (job_id, node_id, prev_kind),
             )
 
+    def discard_unrecorded(self, path: str) -> None:
+        """Delete an uploaded file no shard row points at: one refused after it
+        landed. A re-upload of a recorded step lands on the recorded file's own
+        name, so that one is kept."""
+        with self._lock:
+            held = self._db.execute(
+                "SELECT 1 FROM adapters WHERE path = ? LIMIT 1", (path,)
+            ).fetchone()
+        if held is None:
+            self._unlink_unless(path)
+
     @staticmethod
     def _unlink_unless(path: str, *keep: str) -> None:
         """Delete a shard file nothing still points at."""

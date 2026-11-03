@@ -2120,6 +2120,11 @@ async def upload_adapter(
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    # Asked before the body is read as well as after: a group excused while its
+    # checkpoint was on the way sent 36 MB over the relay to be refused
+    # (2026-11-03). After, too, because the group can be excused mid-stream.
+    if node_id not in job.progress.stages:
+        raise HTTPException(status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
     # Streamed straight to disk. A full-weight shard is hundreds of megabytes and
     # three groups upload at once, so buffering it here was the orchestrator's
     # memory ceiling on a machine with 7 GB of RAM.
@@ -2146,12 +2151,19 @@ async def upload_adapter(
             kind=kind, path=str(dest), size=size,
         )
     except KeyError as exc:
+        # Refused after it landed, so nothing will ever point at the file: on
+        # the pilot each such checkpoint stayed, 36 MB a time, and the job's
+        # shard directory grew with every group excused mid-upload.
+        if _store is not None:
+            _store.discard_unrecorded(str(dest))
         raise HTTPException(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}"
         ) from exc
     except RuntimeError as exc:
         # No store. Refusing beats accepting an upload that vanishes and leaving
         # someone waiting for a download that will never work.
+        with contextlib.suppress(OSError):
+            dest.unlink()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     status = _jobs.adapter_status(job)
