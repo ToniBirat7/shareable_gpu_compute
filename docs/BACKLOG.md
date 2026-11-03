@@ -202,7 +202,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I17 | `daemon/api/openai.py:129` | `/v1/models` lists placements that cannot answer yet | Open, traced |
 | I18 | `daemon/models/generate.py:49` | Sliding-window models are refused only after every stage has loaded | Open, traced |
 | I19 | `dashboard/app/chat/page.tsx:146` | The length-limit note is overwritten; failed turns poison the conversation | Open, traced |
-| I20 | `daemon/coordinator.py:395` | Validation errors on `/v1` are not in OpenAI's error shape | Open, traced |
+| I20 | `daemon/coordinator.py:395` | Validation errors on `/v1` are not in OpenAI's error shape | Fixed 756e252 (red in its test: 422 `detail` for `max_tokens: 16384`; now 400 `invalid_request_error` naming the param, in the shipped app) |
 | U21 | `dashboard/components/jobs.tsx:180` | Accessibility: unlabelled inputs, no `aria-current`, chart with no text alternative | Open, traced |
 | U22 | `dashboard/components/runs.tsx:274` | Step counts and loss precision differ between views | Open, traced |
 | U23 | `desktop/src/parts.tsx:13` | The desktop re-declares the dashboard's refresh rules and copy; no frontend tests | Open, traced |
