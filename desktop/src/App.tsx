@@ -11,7 +11,7 @@ import { Settings } from "./pages/Settings";
 import { Dot, describe, usePoll } from "./parts";
 
 const NAV = [
-  { id: "machine", label: "This machine", hint: "sharing, and what it did", icon: LaptopMinimal },
+  { id: "machine", label: "This machine", hint: "sharing, what it did", icon: LaptopMinimal },
   { id: "network", label: "Network", hint: "cable and Wi-Fi", icon: NetIcon },
   { id: "pool", label: "Pool", hint: "everyone, together", icon: Cpu },
   { id: "settings", label: "Settings", hint: "pool, limits, web", icon: SlidersHorizontal },

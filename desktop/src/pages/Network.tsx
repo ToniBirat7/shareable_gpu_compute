@@ -33,11 +33,11 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
         <Path icon={<Cable size={18} strokeWidth={1.9} />} title="Cable" tone={cable ? "good" : "neutral"}
               state={cable ? `${cable.iface}${cable.mbps ? `, ${cable.mbps >= 1000 ? `${cable.mbps / 1000} Gb/s` : `${cable.mbps} Mb/s`}` : ""}` : "not plugged in"}
               carries="training activations, sync shards, checkpoints, inference hops"
-              measured={best ? `${best.mb_s.toFixed(0)} MB/s to ${best.dst}` : cable ? "not measured yet" : undefined} />
+              measured={best ? `${rate(best.mb_s)} to ${best.dst}` : cable ? "not measured yet" : undefined} />
         <Path icon={<Wifi size={18} strokeWidth={1.9} />} title="Wi-Fi" tone={air ? "signal" : "neutral"}
               state={air ? air.iface : "not connected"}
               carries={cable ? "heartbeats, job assignments, progress" : "everything, until a cable appears"}
-              measured={mine.find((l) => l.kind === "wireless") ? `${mine.find((l) => l.kind === "wireless")!.mb_s.toFixed(0)} MB/s` : undefined} />
+              measured={mine.find((l) => l.kind === "wireless") ? rate(mine.find((l) => l.kind === "wireless")!.mb_s) : undefined} />
       </div>
 
       <div className="mt-4 grid grid-cols-5 gap-3">
@@ -76,7 +76,7 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
               {mine.map((l) => (
                 <Row key={l.dst + l.via_addr}
                      label={<span className="flex items-center gap-2"><KindChip kind={l.kind} /> {l.dst}</span>}
-                     value={`${l.mb_s >= 1000 ? `${(l.mb_s / 1000).toFixed(1)} GB/s` : `${l.mb_s.toFixed(0)} MB/s`}`} />
+                     value={rate(l.mb_s)} />
               ))}
               {island && island.length > 1 && (
                 <p className="mt-3 text-[11.5px] leading-relaxed text-[var(--ink-2)]">
@@ -130,4 +130,11 @@ function Path({
       </div>
     </section>
   );
+}
+
+/** A link's throughput, with a decimal where whole megabytes would say 0:
+ *  a relay measures 0.2 MB/s, and "0 MB/s" reads as no link at all. */
+function rate(mb: number): string {
+  if (mb >= 1000) return `${(mb / 1000).toFixed(1)} GB/s`;
+  return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)} MB/s`;
 }

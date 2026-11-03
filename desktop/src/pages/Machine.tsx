@@ -110,7 +110,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
       </section>
 
       <div className="mt-4 grid grid-cols-3 gap-3">
-        <Stat label="GPU memory free" delay={60}
+        <Stat label="GPU memory free at start" delay={60}
               value={live ? status.vram_free_gb.toFixed(1) : "-"} unit={live ? `of ${status.vram_total_gb.toFixed(1)} GB` : undefined}
               sub={live ? <div className="mt-2"><Gauge free={status.vram_free_gb} total={status.vram_total_gb} /></div> : "No worker running."} />
         <Stat label="Time shared" delay={120} tone="signal"

@@ -52,8 +52,10 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : fleet ? (
             <Empty title="No machines yet" body="Machines appear here as their workers register." />
+          ) : (
+            <Empty title="Asking the pool..." body="The coordinator's list of machines." />
           )}
         </Card>
 
@@ -62,8 +64,10 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
             <ul>
               {[...active, ...recent].map((j) => <JobRow key={j.job_id} job={j} me={me} />)}
             </ul>
-          ) : (
+          ) : jobs ? (
             <Empty title="No jobs yet" body="Jobs are submitted from the web dashboard or the API." />
+          ) : (
+            <Empty title="Asking the pool..." body="The coordinator's list of jobs; over a relay it can take a few seconds." />
           )}
         </Card>
       </div>
@@ -75,8 +79,15 @@ function JobRow({ job, me }: { job: Job; me?: string }) {
   const stages = job.plan?.assignments[0]?.stages ?? [];
   const curve = Object.values(job.progress.losses)[0]?.points ?? [];
   const last = curve[curve.length - 1];
-  const step = Math.max(0, ...job.progress.stages.map((s) => s.step));
-  const mine = stages.some((s) => s.node_id === me);
+  // Steps done, counted as the dashboard counts them (a stage's step is the
+  // last it finished, from 0). Not past the job's own total: a stage's record
+  // can read beyond it, and a summary row is not where that is diagnosed.
+  const total = job.steps ?? 0;
+  const ran = Math.max(0, ...job.progress.stages.map((s) => s.step + 1));
+  const done = !total ? ran : job.state === "done" ? total : Math.min(ran, total);
+  const steps = job.mode !== "generate" && total > 0;
+  // Any group's stage, not only the first group's: the pilot's node-a holds group 1.
+  const mine = (job.plan?.assignments ?? []).some((g) => g.stages.some((s) => s.node_id === me));
   return (
     <li className="border-b border-[var(--line)] px-4 py-3 last:border-0">
       <div className="flex items-center justify-between gap-3">
@@ -87,8 +98,15 @@ function JobRow({ job, me }: { job: Job; me?: string }) {
         </div>
         <Chip tone={jobTone(job.state)}>{job.state}</Chip>
       </div>
-      {stages.length > 0 && (
+      {steps && (
         <div className="mt-2">
+          <Span total={total} parts={[{ key: "done", size: done, color: "var(--signal)", title: `${done} of ${total} steps` }]} />
+        </div>
+      )}
+      {/* The layer split only where there is one: with one stage a group it is
+          a single full bar, which beside a step count reads as finished. */}
+      {stages.length > 1 && (
+        <div className="mt-1.5">
           <Span total={job.layers} parts={stages.map((s) => ({
             key: s.node_id + s.layers[0], size: s.layers[1] - s.layers[0], color: nodeColor(s.node_id),
             title: `${s.node_id}: layers ${s.layers[0]}-${s.layers[1]}`,
@@ -96,8 +114,8 @@ function JobRow({ job, me }: { job: Job; me?: string }) {
         </div>
       )}
       <div className="num mt-1.5 flex justify-between text-[10.5px] text-[var(--ink-muted)]">
-        <span>{job.job_id}{job.plan && ` - ${job.plan.groups} group${job.plan.groups === 1 ? "" : "s"} x ${job.plan.stages_per_group} stages`}</span>
-        <span>{step ? `step ${step}${job.steps ? ` of ${job.steps}` : ""}` : ""}{last ? ` - loss ${last.loss.toFixed(3)}` : ""}</span>
+        <span>{job.job_id}{job.plan && ` - ${job.plan.groups} group${job.plan.groups === 1 ? "" : "s"} x ${job.plan.stages_per_group} stage${job.plan.stages_per_group === 1 ? "" : "s"}`}</span>
+        <span>{steps && done ? `step ${done} of ${total}` : ""}{last ? ` - loss ${last.loss.toFixed(3)}` : ""}</span>
       </div>
     </li>
   );
