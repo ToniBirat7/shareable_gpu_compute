@@ -143,7 +143,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | D13 | `daemon/scheduler/jobs.py:1184` | Every progress POST, keepalives included, rewrites all of the job's progress rows | Fixed `8416f1d`, red counting the writes; a keepalive 15.8 ms to 0, a step 14.3 ms to 1.5 ms |
 | D14 | `daemon/api/orchestrator.py:2014,2330` | Cut uploads leave `.part` files; a refused sync upload leaves its file (the sibling of `464e9ad`) | Fixed `07ab558`, red through the route and the receiver |
 | D15 | `daemon/models/identity.py:235`, `daemon/node/workers.py:551` | Maps keyed by values clients choose are never pruned | Fixed `9771bfc`, red for the limiter, the link and port routes, the corpus claims and the turn order |
-| D16 | `daemon/store/sqlite.py:581` | The store never rolls back, and does nothing about a corrupt file at start | Open, traced |
+| D16 | `daemon/store/sqlite.py:581` | The store never rolls back, and does nothing about a corrupt file at start | Fixed `6e2ce1b`, red for the half write and the damaged file; the coordinator on a damaged file says so once and exits |
 | D17 | `daemon/api/orchestrator.py:2421` | Two fetches of one sync slice can delete each other's file | Open, suspected |
 | D18 | `daemon/models/identity.py:187` | The challenge store is not thread-safe | Open, suspected |
 | T11 | `daemon/scheduler/dispatch.py:664` | Lease reclaim compares monotonic time with wall-clock stamps and never fires | Open, traced |
