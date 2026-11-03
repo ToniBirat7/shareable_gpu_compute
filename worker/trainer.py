@@ -3287,10 +3287,12 @@ def serve(
         live = [slot] if slot is not None else [i for i, a in enumerate(at.tolist()) if a >= 0]
         attached.routing.rows = [uses.get(slot)] if slot is not None else [
             uses.get(i) if i in live else None for i in range(at.shape[0])]
+        pos = None if at is None else at.clamp(min=0)
         with acct.spend("compute", settle=True):
             h = slots_forward(
                 model, layers, args.layer_start, args.layer_end, h, cache,
-                slot=slot, at=None if at is None else at.clamp(min=0).to(device))
+                slot=slot, at=None if pos is None else pos.to(device),
+                top=None if pos is None else int(pos.max()))
         report()
         if not last:
             assert down is not None

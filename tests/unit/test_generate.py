@@ -222,3 +222,27 @@ def test_a_conversation_past_its_context_is_refused_not_wrapped():
     with pytest.raises(GenerateError):
         slots_forward(model, layers, 0, 1, embed(model, torch.tensor([[5]])), cache,
                       at=torch.tensor([4]))
+
+
+def test_a_step_reads_its_positions_back_from_the_card_once_at_most(monkeypatch):
+    """`int(at.max())` ran twice a pass and once in every attention layer, and
+    with `at` on the card each is a sync that stops the host queuing kernels
+    ahead, on a step bound by kernel launches already (I13). Given the highest
+    position from the host, a step reads none back."""
+    model = _model()
+    _, layers = find_decoder_layers(model)
+    cache = SlotCache(2, 64)
+    with torch.no_grad():
+        for slot, prompt in enumerate(PROMPTS[:2]):
+            slots_forward(model, layers, 0, len(layers), embed(model, torch.tensor([prompt])),
+                          cache, slot=slot)
+        at = torch.tensor([len(PROMPTS[0]), len(PROMPTS[1])])
+        step = embed(model, torch.tensor([[5], [6]]))
+        reads = []
+        real = torch.Tensor.max
+        monkeypatch.setattr(torch.Tensor, "max", lambda t, *a, **k: (reads.append(1), real(t, *a, **k))[1])
+        told = slots_forward(model, layers, 0, len(layers), step, cache, at=at, top=int(real(at)))
+        assert reads == [], f"{len(reads)} reads of the positions"
+        found = slots_forward(model, layers, 0, len(layers), step, cache, at=at)
+        assert len(reads) == 1
+        assert torch.equal(told, found)
