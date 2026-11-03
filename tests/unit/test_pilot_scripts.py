@@ -159,11 +159,16 @@ def verdict():
 
 
 def _week(state="running", restarts=0, curve=(3.0, 2.8, 2.6, 2.5), nights=4, excused=True, rss_end=90.0):
-    """Five days of hourly snapshots and the audit lines a passing week writes."""
+    """Five days of snapshots and the audit lines a passing week writes.
+
+    The coordinator's memory climbs steadily from 80 MB to `rss_end`, which is
+    what a leak looks like; one high sample is not (see the pilot's below).
+    """
     job = "j1"
     stages = [{"group": 0, "node_id": "gpu-vm", "step": 9}, {"group": 1, "node_id": "tonibirat", "step": 9}]
     snaps = []
-    for h in range(0, 5 * 24, 6):
+    hours = range(0, 5 * 24, 6)
+    for h in hours:
         end = h >= 5 * 24 - 6
         rec = {
             "summary": {"state": state if end else "running", "restarts": restarts},
@@ -171,7 +176,7 @@ def _week(state="running", restarts=0, curve=(3.0, 2.8, 2.6, 2.5), nights=4, exc
                                  "eval_losses": {"0": {"points": [{"loss": v} for v in curve]}}}},
             "shard_bytes": 400_000_000,
         }
-        snaps.append({"at": h * 3600.0, "rec": rec, "rss": rss_end if end else 80.0})
+        snaps.append({"at": h * 3600.0, "rec": rec, "rss": 80.0 + (rss_end - 80.0) * h / hours[-1]})
     snaps.append({"at": snaps[-1]["at"] + 600, "rss": 80.0,
                   "rec": {**snaps[-1]["rec"], "summary": {"state": "cancelled", "restarts": restarts}}})
 
@@ -207,6 +212,22 @@ def test_each_clause_fails_on_its_own(verdict):
     assert _failed(verdict.judge(*_week(nights=3), nights=4)) == {"4 nights of an empty pool"}
     assert _failed(verdict.judge(*_week(excused=False), nights=4)) == {"arrivals and departures"}
     assert _failed(verdict.judge(*_week(rss_end=120.0), nights=4)) == {"nothing grows without bound"}
+
+
+def test_a_first_day_asleep_and_one_sample_on_an_outer_step_is_not_growth(verdict):
+    """The pilot's own record (2026-11-03): the job slept from its first
+    evening until the third afternoon, the coordinator idle at 101 MB, then
+    trained at 98 to 111 MB, and one hourly sample caught an outer step at 130
+    with the process at 102 a minute later. Judged as the end of the first
+    day against the last sample, that was a leak."""
+    snaps, events = _week()
+    for i, s in enumerate(snaps[:-1]):
+        asleep = 1 <= i <= 6
+        s["rec"] = {**s["rec"], "summary": {**s["rec"]["summary"], "state": "hibernating" if asleep else "running"}}
+        s["rss"] = 101.0 if asleep else 104.0
+    snaps[-2]["rss"] = 130.0
+    rows = verdict.judge(snaps, events, nights=4)
+    assert rows["nothing grows without bound"][0] is True, rows["nothing grows without bound"]
 
 
 def test_a_run_whose_pool_never_empties_leaves_the_nights_row_unchecked(verdict):

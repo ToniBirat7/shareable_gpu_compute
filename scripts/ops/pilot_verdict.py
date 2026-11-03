@@ -115,24 +115,47 @@ def judge(snaps: list[dict[str, Any]], events: list[dict[str, Any]], nights: int
         settled and took_part <= paid,
         f"took part {sorted(took_part)}, settled {sorted(paid)}" + ("" if settled else "; the job is not settled yet"))
 
-    # Flat from the second day: compared with the end of the first, and read
-    # while the job was live, since a cancel frees what the week held.
+    # Flat from the second day, read while it trained: the typical level of the
+    # first quarter of the training snapshots against the last quarter's (halves
+    # let a week-long climb from 80 to 120 MB through at 1.23). The first
+    # form compared the end of the first wall-clock day with the last sample,
+    # and on the pilot that was an idle coordinator against a training one
+    # (the job slept from its first evening until the third afternoon) and one
+    # hourly sample that caught an outer step at 130 MB, with the process at
+    # 102 a minute later (2026-11-03). A median ignores a sample that lands on
+    # an outer step or an upload; a leak moves it. Hibernating snapshots are
+    # left out as a cancel's are: the job holds nothing then. The peaks are
+    # printed for whoever reads the row.
     week = live or snaps
-    start = week[0]["at"]
-    day1 = [s for s in week if s["at"] - start <= DAY_S]
-    after = [s for s in week if s["at"] - start > DAY_S]
-    if not after:
-        rows["nothing grows without bound"] = (None, "under a day of snapshots")
+    trained = [s for s in week if s["rec"]["summary"].get("state") in ("running", "draining")]
+    if not week or week[-1]["at"] - week[0]["at"] <= DAY_S or len(trained) < 4:
+        rows["nothing grows without bound"] = (None, f"under a day of snapshots, or {len(trained)} while it trained")
     else:
-        shard_ref = max(s["rec"].get("shard_bytes", 0) for s in day1)
-        shard_end = after[-1]["rec"].get("shard_bytes", 0)
-        rss_ref = next((s["rss"] for s in reversed(day1) if s["rss"] is not None), None)
-        rss_end = next((s["rss"] for s in reversed(after) if s["rss"] is not None), None)
+        quarter = len(trained) // 4
+        early, late = trained[:quarter], trained[-quarter:]
+
+        def level(snaps_: list[dict[str, Any]], read: Any) -> tuple[float | None, float | None]:
+            seen = sorted(v for v in (read(x) for x in snaps_) if v is not None)
+            return (seen[len(seen) // 2], seen[-1]) if seen else (None, None)
+
+        def shards(x: dict[str, Any]) -> float:
+            return float(x["rec"].get("shard_bytes", 0)) / 1e9
+
+        def rss(x: dict[str, Any]) -> float | None:
+            return x["rss"]
+
+        def mb(v: float | None) -> str:
+            return "unknown" if v is None else f"{v:.0f}"
+
+        (shard_ref, shard_ref_peak), (shard_end, shard_end_peak) = level(early, shards), level(late, shards)
+        (rss_ref, rss_ref_peak), (rss_end, rss_end_peak) = level(early, rss), level(late, rss)
+        shard_ok = shard_ref is not None and shard_end is not None and shard_end <= 1.5 * shard_ref
         rss_ok = rss_ref is not None and rss_end is not None and rss_end <= 1.25 * rss_ref
         rows["nothing grows without bound"] = (
-            shard_end <= 1.5 * shard_ref and rss_ok,
-            f"shards {shard_ref / 1e9:.2f} GB on day 1, {shard_end / 1e9:.2f} at the end; "
-            f"memory {rss_ref} MB at the end of day 1, {rss_end} MB at the end")
+            shard_ok and rss_ok,
+            f"over {len(trained)} snapshots while training, first quarter then last: "
+            f"shards {shard_ref:.2f} then {shard_end:.2f} GB (peaks {shard_ref_peak:.2f}, {shard_end_peak:.2f}); "
+            f"memory {mb(rss_ref)} then {mb(rss_end)} MB (peaks {mb(rss_ref_peak)}, {mb(rss_end_peak)})")
     return rows
 
 

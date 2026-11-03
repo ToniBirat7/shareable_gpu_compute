@@ -105,6 +105,7 @@ Planned offline that day with both machines' free memory, the job starts on node
 
 On Thursday 2026-11-05 at 16:00 (the week as run): cancel the job, the one planned intervention besides the nights and the 0.12.8 hotfix, and then read the table from the record: `python3 scripts/ops/pilot_verdict.py <job> --snapshots ~/.dscp-office-pool/snapshots --audit ~/.dscp-office-pool/logs/audit.jsonl --nights 3 --json verdict.json` on node-c, from a checkout or a copy (it is standard library only).
 It is after the cancel because the cancel settles the credit; the state, the curve, the shards and the memory are read from the last snapshots with the job live.
+"Flat" is read as the median of the first quarter of the snapshots taken while the job trained against the median of the last quarter, not the end of the first wall-clock day against the last sample: this week's first day was a night asleep (`../reference/INCIDENTS.md`, 2026-11-03).
 Every row but the intervention log is decided there, with its numbers.
 Then, on both machines `systemctl --user stop dscp-pilot-worker.service` and `systemctl --user start dscp-worker.service`, which gives the standing pool its port back.
 
