@@ -94,7 +94,7 @@ Each command runs on the machine named, as its user; `op` is `python3 ~/.dscp-of
 6. **Every night, an empty pool, by hand** (the owner's word 2026-11-01; it replaces 2026-10-31's one night).
    Each evening at about 22:00 NPT `bash scripts/ops/pilot_night.sh evening` on node-a: node-a's pilot worker stops (its group is excused), then node-c's, so the pool empties and the job hibernates.
    Each morning at about 07:00 `bash scripts/ops/pilot_night.sh morning`: node-c's worker starts and the job is planned on it, and node-a's starts 30 minutes later and is admitted at an outer sync, which is the *arrivals and departures* row.
-   Only the workers go; the coordinator stays up on node-c, since it is what records the job hibernating and planned again. The script writes each act into the intervention log, and the verdict runs with `--nights 4`.
+   Only the workers go; the coordinator stays up on node-c, since it is what records the job hibernating and planned again. The script writes each act into the intervention log, and the verdict runs with `--nights 3` (the owner's word 2026-11-03: Monday's morning never ran, so three nights are possible, Sunday, Tuesday and Wednesday).
    Nothing schedules it: node-a runs nothing of the project on a timer, so whoever is at node-a runs it, and a missed evening is a night fewer, written in the log, not made up later.
    Load shedding is not an intervention: a machine that loses power has left, as a closed lid would. Starting its pilot worker again when the power is back is its owner's act; it is a line in the log all the same.
 **node-a is Tier 2 in the pilot pool**, the owner's word 2026-10-14, as Stage 0 has it: rejoined with a contributor invitation (`coordinator invite` without `--anchor`, then `join <code> --at 100.110.244.74`), keeping its key, its name and the pool's term.
@@ -103,7 +103,7 @@ Planned offline that day with both machines' free memory, the job starts on node
 7. **The intervention log** is `~/.dscp-office-pool/interventions.log` on node-c, one line per act: when, who, what, why. Everything before the week's job is submitted is not an intervention.
    It starts empty for the week: before step 5, `mv interventions.log interventions-2026-10-30.log` (the short run's, whose verdict is already in `research/`), so the week's job id is really its first line.
 
-On Friday: cancel the job, the one planned intervention, and then read the table from the record: `python3 scripts/ops/pilot_verdict.py <job> --snapshots ~/.dscp-office-pool/snapshots --audit ~/.dscp-office-pool/logs/audit.jsonl --nights 4 --json verdict.json` on node-c, from a checkout or a copy (it is standard library only).
+On Thursday 2026-11-05 at 16:00 (the week as run): cancel the job, the one planned intervention besides the nights and the 0.12.8 hotfix, and then read the table from the record: `python3 scripts/ops/pilot_verdict.py <job> --snapshots ~/.dscp-office-pool/snapshots --audit ~/.dscp-office-pool/logs/audit.jsonl --nights 3 --json verdict.json` on node-c, from a checkout or a copy (it is standard library only).
 It is after the cancel because the cancel settles the credit; the state, the curve, the shards and the memory are read from the last snapshots with the job live.
 Every row but the intervention log is decided there, with its numbers.
 Then, on both machines `systemctl --user stop dscp-pilot-worker.service` and `systemctl --user start dscp-worker.service`, which gives the standing pool its port back.
