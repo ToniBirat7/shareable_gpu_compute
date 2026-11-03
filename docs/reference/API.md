@@ -963,8 +963,9 @@ The base stays loaded as it is; the adapter is an addition made **per row** of t
 That is what lets one placement serve everybody's adapters: merged into the weights, each would need a loaded model of its own.
 
 A stage fetches an adapter the first time a request names it: the whole model's adapter, of which it takes the keys for its own layers, checked by digest like every transfer (N3).
-The pass waits for that fetch once, a few megabytes; each stage keeps 16 adapters and drops the one unused longest.
-A name that is not a finished adapter over that base is 404 before anything is queued; one that cannot be fetched or does not fit the model is refused by the first stage with 502.
+Every stage starts its fetch when the first stage takes the request, not when the request reaches it, and the request waits on its own (up to 120 s) while every other conversation goes on; each stage keeps 16 adapters and drops the one unused longest.
+A name that is not a finished adapter over that base is 404 before anything is queued; one that cannot be fetched or does not fit the model is refused with 502, by whichever stage found out.
+A later stage still fetching 10 s after the first stage had its copy refuses that one request with 502 and goes on fetching, so asking again works (I5).
 
 The chat page (`/chat` on the coordinator) lists the same models, takes a person's key, and streams; its Stop hangs up, which is what ends the answer on the stages.
 The Jobs page's form has *Serve it* beside *Fine-tune it*, with how many conversations at once and the context, so serving a model needs no `curl`.

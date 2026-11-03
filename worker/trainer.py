@@ -3107,6 +3107,12 @@ SERVE_POLL_S = 0.01
 # How long a stage waits for an adapter a request named. A whole adapter is
 # megabytes; past this the link or the coordinator is the problem.
 ADAPTER_WAIT_S = 120.0
+# How long a stage after the first waits for an adapter when a request opens.
+# Its fetch started when the first stage's did (the `fetch` op), so this is
+# only the difference between two fetches; past it the row is refused rather
+# than every conversation held up behind it (I5). The fetch carries on, so the
+# client's next attempt finds the adapter there.
+ADAPTER_LATE_WAIT_S = 10.0
 
 
 def end_tokens(model_dir: Path, tok: Any) -> set[int]:
@@ -3182,27 +3188,53 @@ def serve(
     (inbox / "adapters").mkdir(parents=True, exist_ok=True)
     attached = Attached(model, args.layer_start, args.layer_end, device, model.dtype)
     uses: dict[int, str] = {}
+    # Adapters this stage's supervisor is fetching: asked for once, until the
+    # file or its `.failed` arrives, which the supervisor always writes.
+    asking: set[str] = set()
+    # Rows a later stage could not open, and why: their prefill answers -1 up
+    # the pipe, and the first stage ends that one request (I5).
+    refused: dict[int, str] = {}
 
-    def attach(meta: dict[str, Any]) -> str:
-        """Have the adapter a request names, fetching it if this is the first."""
+    def want(meta: dict[str, Any]) -> str:
+        """Start fetching the adapter a request names, unless it is here or coming."""
         name = str(meta.get("id", ""))
         if not name or not all(c.isalnum() or c in "-_" for c in name) or len(name) > 64:
             raise AttachError(f"{name!r} is not an adapter's name")
+        into = inbox / "adapters" / f"{name}.safetensors"
+        if attached.has(name) or into.exists() or name in asking:
+            return name
+        into.with_suffix(".failed").unlink(missing_ok=True)
+        asking.add(name)
+        emit(event="adapter_want", job_id=args.job_id, stage=args.stage_idx,
+             adapter=name, into=str(into))
+        return name
+
+    def have(name: str) -> bool | None:
+        """Whether the adapter is here: yes, not yet, or None when its fetch failed."""
+        into = inbox / "adapters" / f"{name}.safetensors"
+        if attached.has(name) or into.exists():
+            asking.discard(name)
+            return True
+        if into.with_suffix(".failed").exists():
+            asking.discard(name)
+            return None
+        return False
+
+    def attach(meta: dict[str, Any], wait: float) -> str:
+        """Have the adapter a request names, waiting up to `wait` for its fetch."""
+        name = want(meta)
         if attached.has(name):
             return name
         into = inbox / "adapters" / f"{name}.safetensors"
-        failed = into.with_suffix(".failed")
-        if not into.exists():
-            failed.unlink(missing_ok=True)
-            emit(event="adapter_want", job_id=args.job_id, stage=args.stage_idx,
-                 adapter=name, into=str(into))
-            deadline = time.monotonic() + ADAPTER_WAIT_S
-            while not into.exists():
-                if failed.exists():
-                    raise AttachError(f"adapter {name}: {failed.read_text()[:200]}")
-                if time.monotonic() > deadline:
-                    raise AttachError(f"adapter {name} did not arrive in {ADAPTER_WAIT_S:.0f} s")
-                time.sleep(SERVE_POLL_S)
+        deadline = time.monotonic() + wait
+        while (got := have(name)) is False:
+            if time.monotonic() > deadline:
+                raise AttachError(f"adapter {name} is still arriving on stage "
+                                  f"{args.stage_idx}; ask again shortly")
+            time.sleep(SERVE_POLL_S)
+        if got is None:
+            raise AttachError(
+                f"adapter {name}: {into.with_suffix('.failed').read_text()[:200]}")
         took = attached.load(name, into, float(meta.get("alpha", 16)), set(uses.values()))
         note(f"adapter {name}: {took} projections on layers "
              f"{args.layer_start}-{args.layer_end}")
@@ -3211,8 +3243,11 @@ def serve(
     def begin(op: dict[str, Any]) -> None:
         slot = int(op.get("slot", 0))
         uses.pop(slot, None)
+        refused.pop(slot, None)
         if op.get("adapter"):
-            uses[slot] = attach(dict(op["adapter"]))
+            # The first stage holds a request until its own copy is here, so
+            # it never waits; a later one waits only for the difference.
+            uses[slot] = attach(dict(op["adapter"]), 0.0 if first else ADAPTER_LATE_WAIT_S)
         draws[slot] = {
             "temperature": float(op.get("temperature", 0.0)),
             "top_p": float(op.get("top_p", 1.0)),
@@ -3225,6 +3260,10 @@ def serve(
         `at` stays on the host: it is a handful of integers that this reads,
         sends on, and only then gives the card a copy of.
         """
+        if slot is not None and slot in refused:
+            # Not computed and not sent on: the row was never opened here, and
+            # the stages after this one have nothing to do for it.
+            return [-1]
         live = [slot] if slot is not None else [i for i, a in enumerate(at.tolist()) if a >= 0]
         attached.routing.rows = [uses.get(slot)] if slot is not None else [
             uses.get(i) if i in live else None for i in range(at.shape[0])]
@@ -3258,8 +3297,18 @@ def serve(
                     down.send_json(value)
                 if value.get("op") == "end":
                     return
+                if value.get("op") == "fetch":
+                    # Bad names are refused by the first stage, which sends this.
+                    with contextlib.suppress(AttachError):
+                        want(dict(value.get("adapter") or {}))
                 if value.get("op") == "begin":
-                    begin(value)
+                    try:
+                        begin(value)
+                    except AttachError as exc:
+                        # This one conversation's, not the model everyone uses:
+                        # it was uncaught here, and ended the trainer (I5).
+                        refused[int(value.get("slot", 0))] = str(exc)
+                        note(f"row {value.get('slot', 0)} refused: {exc}")
                 continue
             with acct.spend("codec", settle=True):
                 h = value["h"].to(device)
@@ -3294,6 +3343,16 @@ def serve(
     def took(b: int, token: int) -> None:
         """Row `b` drew `token`: show it, and end the conversation if that was it."""
         t = talks[b]
+        if token < 0:
+            # A later stage could not open the row: its adapter failed there
+            # or is still arriving. That request's answer, nobody else's.
+            talks.pop(b)
+            name = uses.pop(b, None)
+            t.gone.unlink(missing_ok=True)
+            emit(event="answered", job_id=args.job_id, request=t.rid, status=502,
+                 error=f"adapter {name} could not be loaded on every stage of this "
+                       f"model; ask again shortly")
+            return
         if not t.out:
             t.ttft = time.perf_counter() - t.started
         t.out.append(token)
@@ -3361,21 +3420,55 @@ def serve(
             x = embed(model, ids)
         took(b, run(x, slot=b)[0])
 
+    # Requests whose adapter is still being fetched, each with a row promised
+    # to it. Held here rather than waited for inside `admit`, which stopped
+    # every other conversation for up to two minutes (I5).
+    held: list[tuple[dict[str, Any], str, float]] = []
+
     while True:
         free = [b for b in range(slots) if b not in talks]
+        for item in list(held):
+            req, name, deadline = item
+            got = have(name)
+            if got is False and time.monotonic() < deadline:
+                continue
+            held.remove(item)
+            if got:
+                admit(req, free.pop(0))
+                continue
+            failed = inbox / "adapters" / f"{name}.failed"
+            why = failed.read_text()[:200] if got is None else (
+                f"did not arrive in {ADAPTER_WAIT_S:.0f} s")
+            emit(event="answered", job_id=args.job_id, request=str(req.get("id", "")),
+                 status=502, error=f"adapter {name}: {why}")
+        room = len(free) - len(held)
         # Asked for only while there is a row to put it in, and one at a time:
         # two groups serving one model then share the queue between them rather
         # than one of them holding requests it cannot start.
-        if free and waiting.exists():
+        if room > 0 and waiting.exists():
             try:
                 req = json.loads(waiting.read_text())
             finally:
                 waiting.unlink(missing_ok=True)
             asked_for_more = False
+            if req.get("adapter"):
+                try:
+                    name = want(dict(req["adapter"]))
+                except AttachError as exc:
+                    emit(event="answered", job_id=args.job_id, request=str(req.get("id", "")),
+                         status=502, error=str(exc)[:300])
+                    continue
+                if have(name) is not True:
+                    # Every stage starts its own fetch now, not when the
+                    # request reaches it, one after another.
+                    if down is not None:
+                        down.send_json({"op": "fetch", "adapter": dict(req["adapter"])})
+                    held.append((req, name, time.monotonic() + ADAPTER_WAIT_S))
+                    continue
             # The lowest free row, so the rows in use stay a prefix.
             admit(req, free[0])
             continue
-        if free and not asked_for_more:
+        if room > 0 and not asked_for_more:
             emit(event="serve_want", job_id=args.job_id, stage=args.stage_idx)
             asked_for_more = True
         if not talks:
