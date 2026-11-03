@@ -290,9 +290,12 @@ impl Agent {
     /// Stop the agent this app started. SIGTERM on Unix or a file on Windows
     /// lets it stop its trainer and tell the orchestrator it is going.
     /// On Windows, kill only if it has not exited after 20 seconds.
+    ///
+    /// Taken out of its slot and the lock let go before the wait: held through
+    /// it, every status poll's `managed` waited too, on the main thread, and the
+    /// window and the tray froze for as long as the agent took to go (U15).
     pub fn stop(&self) {
-        let Ok(mut slot) = self.child.lock() else { return };
-        let Some(mut child) = slot.take() else { return };
+        let Some(mut child) = self.child.lock().ok().and_then(|mut slot| slot.take()) else { return };
         #[cfg(unix)]
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
@@ -398,6 +401,32 @@ pub fn api_path(path: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn asking_about_the_agent_while_it_stops_does_not_wait_for_it() {
+        // `stop` held the child's lock through its 20 s wait, and every status
+        // poll asks `managed`, from the main thread: Save or Leave while the
+        // agent was slow to go froze the window and the tray (U15).
+        let child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).spawn().unwrap();
+        let pid = child.id();
+        let agent = std::sync::Arc::new(Agent { child: Mutex::new(Some(child)) });
+        std::thread::sleep(Duration::from_millis(200));
+        let stopping = {
+            let agent = std::sync::Arc::clone(&agent);
+            std::thread::spawn(move || agent.stop())
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = Instant::now();
+        let managed = agent.managed();
+        let waited = asked.elapsed();
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+        stopping.join().unwrap();
+        assert!(waited < Duration::from_secs(1), "waited {waited:?} for the stop");
+        assert!(!managed, "an agent being stopped is not one to start beside");
+    }
 
     #[test]
     fn a_status_that_is_not_an_object_is_no_status() {

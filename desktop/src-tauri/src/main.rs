@@ -98,7 +98,8 @@ fn get_settings() -> Settings {
     agent::load_settings()
 }
 
-#[tauri::command]
+/// Off the main thread, as `leave_pool` is: stopping the agent can take 20 s.
+#[tauri::command(async)]
 fn save_settings(settings: Settings, agent: State<Agent>) -> Result<(), String> {
     let before = agent::load_settings();
     agent::save_settings(&settings)?;
@@ -136,7 +137,7 @@ fn join_pool(link: String, at: String, agent: State<Agent>) -> Result<Value, Str
     Ok(pool)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn leave_pool(agent: State<Agent>) -> Result<(), String> {
     if agent.managed() {
         agent.stop();
