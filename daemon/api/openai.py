@@ -25,7 +25,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -54,6 +54,11 @@ DEFAULT_TEMPERATURE = 0.8
 DEFAULT_TOP_P = 0.95
 DEFAULT_MAX_TOKENS = 512
 MAX_PROMPT_CHARS = 400_000
+# Each stop string is looked for at the end of the answer after every token,
+# at a cost that grows with the square of its length, on the first stage's loop
+# that every conversation shares (I4). Real stop strings are a few characters.
+STOP_MAX_CHARS = 256
+Stop = Annotated[str, Field(max_length=STOP_MAX_CHARS)]
 # A job keeps no submission time, and `created` is required: when this
 # coordinator started is the one honest thing to put there.
 _STARTED = int(time.time())
@@ -84,7 +89,8 @@ class ChatBody(BaseModel):
     top_p: float | None = Field(None, gt=0.0, le=1.0)
     stream: bool = False
     stream_options: StreamOptions | None = None
-    stop: str | list[str] | None = None
+    # OpenAI's limit of four. A fifth used to be dropped without a word.
+    stop: Stop | Annotated[list[Stop], Field(max_length=4)] | None = None
     # What `torch.Generator.manual_seed` takes, and what passes through the
     # supervisor's JSON as an integer: one outside it ended the served model.
     seed: int | None = Field(None, ge=-(2**63), le=2**63 - 1)
@@ -271,7 +277,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
             left if left is not None else 1 << 30),
         "temperature": DEFAULT_TEMPERATURE if body.temperature is None else body.temperature,
         "top_p": DEFAULT_TOP_P if body.top_p is None else body.top_p,
-        "stop": [s for s in stop if s][:4],
+        "stop": [s for s in stop if s],
         "seed": body.seed,
         # What the placement was sized for (the key-value cache is part of the
         # plan), so the stage refuses a prompt the plan never budgeted.

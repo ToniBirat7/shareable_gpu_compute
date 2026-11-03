@@ -916,7 +916,7 @@ Point a client at it by changing the base URL:
 | prompt | the model's own chat template; a model without one gets a plain `role: content` transcript |
 | defaults | `temperature` 0.8, `top_p` 0.95 (llama.cpp's, not OpenAI's 1 and 1), `max_tokens` 512 |
 | `temperature: 0` | greedy; with a `seed`, any temperature repeats |
-| `stop` | up to four strings; neither a stop string nor the first half of one is ever sent |
+| `stop` | up to four strings of at most 256 characters each, more is refused; neither a stop string nor the first half of one is ever sent |
 | `finish_reason` | `stop` or `length` |
 | `stream_options.include_usage` | a last chunk with `usage` |
 | refused with 400 | `n` above 1, `tools`, `logprobs`: an answer that silently ignored them would be a client waiting for something that never comes |

@@ -125,6 +125,30 @@ async def test_a_seed_the_trainer_cannot_take_is_refused_at_the_door():
             assert r.status_code in (400, 422), seed
 
 
+async def test_stop_strings_are_bounded_at_the_door():
+    """The first stage looks for a stop string's start at the end of the
+    answer after every token, at a cost that grows with the square of its
+    length, on the loop every conversation shares. Four of 100k characters
+    froze them all (I4). A fifth used to be dropped without a word, which is
+    an answer the client did not ask for."""
+    from daemon.api.openai import STOP_MAX_CHARS
+
+    long = "x" * (STOP_MAX_CHARS + 1)
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        for stop in (long, [long], ["a", "b", "c", "d", "e"]):
+            r = await asyncio.wait_for(
+                c.post("/v1/chat/completions", json={**ASK, "stop": stop}), timeout=5)
+            assert r.status_code in (400, 422), stop
+        at_cap = ["y" * STOP_MAX_CHARS, "a", "b", "c"]
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "stop": at_cap}),
+            _stage(c, job_id, first, TOKENS),
+        )
+        assert answer.status_code == 200, answer.text
+        assert req["stop"] == at_cap
+
+
 async def test_what_would_be_silently_ignored_is_refused():
     async with _app() as c:
         await _serve(c)
