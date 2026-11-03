@@ -72,13 +72,30 @@ pub fn load_settings() -> Settings {
     std::fs::read(settings_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// Readable by this user only: it holds the enrolment secret, and written with
+/// the default mode any other user of a lab machine could read it (S20).
 pub fn save_settings(s: &Settings) -> Result<(), String> {
-    let path = settings_file();
-    std::fs::create_dir_all(home()).map_err(|e| e.to_string())?;
+    save_settings_at(&settings_file(), s)
+}
+
+fn save_settings_at(path: &Path, s: &Settings) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
     let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut f, &body).map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 #[cfg(unix)]
@@ -401,6 +418,23 @@ pub fn api_path(path: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_holding_the_secret_are_this_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dscp-desktop-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("desktop.json");
+        save_settings_at(&path, &Settings { enrolment_secret: "s3cret".into(), ..Settings::default() }).unwrap();
+        // And again, over the file the first one left.
+        save_settings_at(&path, &Settings { enrolment_secret: "s3cret".into(), ..Settings::default() }).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        let back: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(back.enrolment_secret, "s3cret");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[cfg(unix)]
     #[test]
