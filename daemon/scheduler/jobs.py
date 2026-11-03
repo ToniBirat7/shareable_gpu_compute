@@ -1169,6 +1169,7 @@ class JobQueue:
         applied = sum(1 for e in events if self._apply(job, node_id, e))
         if applied:
             job.last_report_at = time.monotonic() if at is None else at
+            job.progress.stages[node_id].heard_at = time.time()
         if job.state in TERMINAL:
             return applied
         was = job.state
@@ -2189,12 +2190,32 @@ class JobQueue:
 
         Reclaimed positions are returned to the free list and will be re-issued
         before the cursor advances, preventing gaps in corpus coverage.
+
+        Two kinds, on the wall clock the leases are stamped on (T11: the
+        dispatcher passed its monotonic one, and nothing was ever taken back):
+
+        - a lease of a group no stage of this plan belongs to. A wake to fewer
+          groups left the vanished group's span out for good, a hole of one
+          interval in the corpus at every such morning;
+        - a lease older than `timeout` whose every stage has been silent that
+          long. Of the silence, not of the lease's age, as the ledger says: an
+          interval longer than fifteen minutes is ordinary for a 1B model, and
+          its span taken back mid-interval is read twice.
         """
         led = self.ledger_for(job)
         if led is None:
             return []
         now = at if at is not None else time.time()
-        reclaimed = led.reclaim(now, timeout=timeout)
+        heard: dict[int, float] = {}
+        for s in job.progress.stages.values():
+            heard[s.group_id] = max(heard.get(s.group_id, 0.0), s.heard_at)
+        reclaimed = [
+            lease for lease in list(led.outstanding.values())
+            if lease.group_id not in heard
+            or (now - lease.issued_at > timeout and now - heard[lease.group_id] > timeout)
+        ]
+        for lease in reclaimed:
+            led.release(lease)
         if not reclaimed:
             return []
         self._save_ledger(job, led)
