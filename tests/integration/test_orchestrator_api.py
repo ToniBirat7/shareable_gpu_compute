@@ -2290,3 +2290,23 @@ async def test_the_list_of_jobs_carries_a_sketch_and_a_job_carries_the_detail(cl
     assert sketch["points"][0] == curve["points"][0]
     assert sketch["points"][-1] == curve["points"][-1], "a row shows the latest loss"
     assert len(json.dumps(listed)) < len(json.dumps(whole)) / 4
+
+
+async def test_a_link_or_port_to_a_machine_that_is_not_here_is_refused(client):
+    """Any enrolled worker could report a link or a port to any name, at its
+    request rate, and nothing ever took one away: about 100 entries a second
+    into the registry and the store (D15)."""
+    from daemon.api import orchestrator
+
+    await enrol(client, "lab0", 1)
+    await enrol(client, "lab1", 1)
+    r = await client.post("/api/v1/workers/link", json={
+        "src": "lab0", "dst": "nobody-" + "x" * 50, "mb_s": 50.0})
+    assert r.status_code == 404, r.text
+    r = await client.post("/api/v1/workers/port", json={
+        "src": "lab0", "dst": "nobody", "port": 47600, "ok": True})
+    assert r.status_code == 404, r.text
+    assert not any("nobody" in pair[1] for pair in orchestrator._registry.links())
+    assert ("lab0", "nobody") not in orchestrator._registry.ports()
+    ok = await client.post("/api/v1/workers/link", json={"src": "lab0", "dst": "lab1", "mb_s": 50.0})
+    assert ok.status_code == 200, ok.text

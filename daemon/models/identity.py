@@ -234,9 +234,15 @@ class RateLimit:
         self.limit = limit
         self.window_s = window_s
         self._seen: dict[str, tuple[float, int]] = {}
+        self._swept = 0.0
 
     def allow(self, key: str, at: float | None = None) -> bool:
         now = time.time() if at is None else at
+        # Once a window: nothing else called `sweep`, so every address that
+        # ever asked stayed, and an IPv6 client picks its address (D15).
+        if now - self._swept > self.window_s:
+            self.sweep(now)
+            self._swept = now
         started, count = self._seen.get(key, (now, 0))
         if now - started > self.window_s:
             started, count = now, 0

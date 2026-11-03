@@ -731,6 +731,17 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
     }
 
 
+def _known_peer(node_id: str) -> None:
+    """A link or a port is to a machine that is here.
+
+    Any name was taken, at a worker's request rate, and nothing took one
+    away: about 100 entries a second into the registry and the store (D15).
+    A probe that finished as its peer left is told so and records nothing.
+    """
+    if _registry.report(node_id) is None:
+        raise HTTPException(status_code=404, detail=f"no worker {node_id}")
+
+
 @router.post("/workers/link")
 def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
     # Bound to `src`: a fabricated measurement feeds `_order_by_link` and
@@ -739,6 +750,7 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
     auth.verify_worker(request, body.src)
     if body.via_kind and body.via_kind not in LINK_KINDS:
         raise HTTPException(status_code=422, detail=f"via_kind must be one of {LINK_KINDS}")
+    _known_peer(body.dst)
     _registry.record_link(
         body.src, body.dst, body.mb_s, body.port,
         via_addr=body.via_addr, via_kind=body.via_kind,
@@ -914,6 +926,7 @@ def record_port(body: PortBody, request: Request) -> dict[str, Any]:
     # other pair blocked and have the solver route every boundary through
     # itself.
     auth.verify_worker(request, body.src)
+    _known_peer(body.dst)
     _registry.record_port(body.src, body.dst, body.port, body.ok)
     return {"src": body.src, "dst": body.dst, "port": body.port, "ok": body.ok}
 
@@ -3457,6 +3470,11 @@ def fetch_corpus(
         )
     now = time.monotonic()
     with _corpus_lock:
+        # A lapsed claim is one nobody holds; kept, there was one per name
+        # ever asked for (D15). The coordinator's own build never lapses.
+        for other, (_, at) in list(_corpus_claims.items()):
+            if now - at > CORPUS_CLAIM_S:
+                del _corpus_claims[other]
         holder, since = _corpus_claims.get(name, ("", 0.0))
         if not holder and _corpus_pending:
             # A build started here may be this corpus; it says within seconds.

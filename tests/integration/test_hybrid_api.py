@@ -173,6 +173,7 @@ async def test_a_probe_over_the_registered_route_is_recorded(client):
     # `route` is the kind `dial_candidates` gives a registered address that is
     # not among the worker's endpoints; a probe that reached it reports it back.
     await register(client, "a", A_CABLE, A_AIR)
+    await register(client, "b", B_CABLE, B_AIR)
     r = await client.post("/api/v1/workers/link", json={
         "src": "a", "dst": "b", "mb_s": 10, "via_addr": "127.0.0.1", "via_kind": "route",
     })

@@ -56,6 +56,10 @@ class Ask:
     taken_by: str = ""
 
 
+# People whose last turn is remembered, for the order of the next.
+SERVED_KEPT = 4096
+
+
 class Serving:
     def __init__(self, answered: Callable[[Ask, dict[str, Any]], None] | None = None) -> None:
         self._lock = threading.Lock()
@@ -110,6 +114,13 @@ class Serving:
             ask.taken_by = node_id
             self._turn += 1
             self._served[ask.person] = self._turn
+            if len(self._served) > SERVED_KEPT:
+                # The oldest half: a person not answered for that many turns
+                # is ordered as one never answered, which is what they are
+                # for the people waiting now. One entry per caller otherwise,
+                # and on an open pool a caller is an address (D15).
+                kept = sorted(self._served.items(), key=lambda kv: kv[1])
+                self._served = dict(kept[len(kept) // 2:])
             return {"id": ask.id, **ask.payload}
 
     def deliver(self, node_id: str, events: list[dict[str, Any]]) -> list[str]:

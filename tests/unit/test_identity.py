@@ -215,3 +215,14 @@ def test_the_limit_forgets_callers_that_stopped():
     limit.allow("a", at=0)
     limit.sweep(at=100)
     assert limit.allow("a", at=100)
+
+
+def test_the_limit_forgets_callers_by_itself():
+    """`sweep` existed and nothing called it, so every address that ever asked
+    on an open route stayed for good, and an IPv6 client rotates its address
+    at will (D15)."""
+    limit = identity.RateLimit(limit=1, window_s=10.0)
+    for i in range(1000):
+        limit.allow(f"2001:db8::{i:x}", at=float(i % 5))
+    limit.allow("late", at=100.0)
+    assert len(limit._seen) == 1
