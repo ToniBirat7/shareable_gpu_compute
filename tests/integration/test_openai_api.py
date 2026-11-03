@@ -659,3 +659,47 @@ async def test_an_adapter_that_is_not_one_is_refused_before_it_is_queued(tmp_pat
             assert "not a finished adapter" in r.json()["error"]["message"]
         r = await c.post("/v1/chat/completions", json={**ASK, "model": "other:nope"})
         assert "not being served" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
+    """Nothing listened for the client before its first token, so a request
+    an SDK gave up on at 60 s stayed in the line, counted against its
+    person's sixteen, and was then generated for nobody (I9)."""
+    import time
+
+    from daemon.api.orchestrator import get_serving
+    from daemon.api.server import create_app
+
+    async with _app() as c:
+        job_id, _ = await _serve(c)
+    body = json.dumps({**ASK, "stream": stream}).encode()
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+        "root_path": "", "query_string": b"",
+        "headers": [(b"host", b"test"), (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode())],
+        "client": ("127.0.0.1", 1), "server": ("test", 80),
+    }
+    asked = False
+    gone_at = time.monotonic() + 0.5
+
+    async def receive():
+        nonlocal asked
+        if not asked:
+            asked = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await asyncio.sleep(max(0.0, gone_at - time.monotonic()))
+        return {"type": "http.disconnect"}
+
+    said: list[dict] = []
+
+    async def send(message):
+        said.append(message)
+
+    call = asyncio.create_task(create_app()(scope, receive, send))
+    while not get_serving().waiting(job_id):
+        await asyncio.sleep(0.01)
+    await asyncio.wait_for(call, timeout=10)
+    assert get_serving().waiting(job_id) == 0, "the request left the line with its client"
