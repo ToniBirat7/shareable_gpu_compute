@@ -19,6 +19,11 @@
     "sentence": "The pool refused this machine: {why}",
     "remedy": "dscp doctor"
   },
+  "job-start-failed": {
+    "kind": "one-action",
+    "sentence": "This machine could not start its part of job {job}, and the pool is planning it without this machine: {why}",
+    "remedy": "dscp doctor"
+  },
   "machine-name": {
     "kind": "one-action",
     "sentence": "A machine called {name} cannot be in a pool under that name: a name is letters, digits, dots, dashes and underscores, at most 200 of them, and starts with a letter or a digit.",

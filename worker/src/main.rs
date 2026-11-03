@@ -2978,13 +2978,15 @@ fn hand_data_plane_key(cmd: &mut Command, secret: &str) {
 /// The arguments mirror the plan exactly. The layer range in particular has to
 /// match: a stage that disagrees about which layers it owns computes the wrong
 /// ones and produces wrong gradients without failing.
-fn launch_trainer(
+/// Everything a stage's trainer is started with: its command, and where a
+/// served one is left its requests. Fetches the model and the checkpoint it
+/// resumes from on the way, which is most of what can go wrong before it runs.
+fn trainer_command(
     a: &client::Assignment,
     base: &str,
     node_id: &str,
     tier: u8,
-    guards: Option<&Arc<guard::Guard>>,
-) -> Result<(), String> {
+) -> Result<(Command, Option<PathBuf>), String> {
     let py = python_path();
     if !py.exists() {
         return Err(format!("no runtime at {}; run `dscp provision` first", py.display()));
@@ -3229,7 +3231,48 @@ fn launch_trainer(
     // One left by a trainer that had to be ended would stop this one at once.
     let _ = std::fs::remove_file(stop_file(&a.job_id));
     cmd.env("DSCP_STOP_FILE", stop_file(&a.job_id));
-    let mut child = cmd.spawn().map_err(|e| format!("could not start the trainer: {e}"))?;
+    Ok((cmd, inbox))
+}
+
+/// Say that this machine could not start its stage, where it is acted on (W6).
+///
+/// Only this machine knows: the trainer that would have reported it never ran.
+/// Logged and nothing else, the same assignment came back every few seconds
+/// and failed the same way, the page showed nothing, and the job waited out its
+/// start budget to fail as "no stage reported". Reported as the stage's error,
+/// the dispatcher plans the job without this machine, and the reason is on the
+/// page; and on this machine's own, with what to do about it.
+fn not_started(a: &client::Assignment, base: &str, node_id: &str, tier: u8, why: &str) {
+    status::raise(problems::say("job-start-failed", &[("job", &a.job_id), ("why", why)]));
+    let event = serde_json::json!({
+        "event": "error", "job_id": a.job_id, "stage": a.stage_index,
+        "error": format!("could not start on {node_id}: {why}"),
+    });
+    let said =
+        client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.report_progress(&a.job_id, &[event]));
+    if let Err(e) = said {
+        warn!("  could not tell the pool this job did not start: {e}");
+    }
+}
+
+fn launch_trainer(
+    a: &client::Assignment,
+    base: &str,
+    node_id: &str,
+    tier: u8,
+    guards: Option<&Arc<guard::Guard>>,
+) -> Result<(), String> {
+    let started = trainer_command(a, base, node_id, tier).and_then(|(mut cmd, inbox)| {
+        Ok((cmd.spawn().map_err(|e| format!("could not start the trainer: {e}"))?, inbox))
+    });
+    let (mut child, inbox) = match started {
+        Ok(started) => started,
+        Err(e) => {
+            not_started(a, base, node_id, tier, &e);
+            return Err(e);
+        }
+    };
+    status::clear("job-start-failed");
     let stdout = child.stdout.take().ok_or("the trainer has no stdout")?;
 
     let (tx, rx) = mpsc::channel::<serde_json::Value>();
