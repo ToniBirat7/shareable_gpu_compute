@@ -79,18 +79,19 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | D5 | `daemon/scheduler/progress.py:370` | One `Infinity`, `NaN` or huge number in a progress event makes every later save of the job fail | Fixed 5ce75b9 |
 | D6, I14 | `daemon/api/orchestrator.py:2102,2330`, `daemon/api/openai.py:213` | Async routes take the shared lock and run SQLite on the event loop: one slow lock holder stalls every request | Fixed 9415ae3 |
 | D7 | `daemon/scheduler/jobs.py:2751` | The int8 sync slice is quantised while holding the shared lock | Fixed 14230a9 |
-| D8, U3 | `daemon/api/events.py:158` | A dropped event subscriber's stream never ends; the page believes it is live and polls at 30 s | Open, traced |
+| D8, U3 | `daemon/api/events.py:158` | A dropped event subscriber's stream never ends; the page believes it is live and polls at 30 s | Fixed ca25942 |
 
 ### Inference
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
 | I3 | `daemon/scheduler/jobs.py:1147` | A serving job is never re-placed: any stage error or departure ends the service | Open, traced |
-| I4 | `daemon/models/generate.py:292` | Unbounded stop strings cost quadratic time per token and freeze the whole batch | Open, traced |
+| I4 | `daemon/models/generate.py:292` | Unbounded stop strings cost quadratic time per token and freeze the whole batch | Fixed 29aaeed |
 | I5 | `worker/trainer.py:3185` | An adapter that fails to load on a later stage kills the served model; the serial fetch stalls every conversation | Open, traced |
-| I6 | `daemon/models/attach.py:141` | Attaching an adapter to an nf4 base fails a shape check on the packed weights | Open, traced |
-| I7 | `daemon/api/openai.py:77,143` | `response_format`, `logit_bias` and image parts are silently ignored | Open, traced |
-| I8 | `worker/trainer.py:3279` | A long prompt's prefill is one frame; above 256 MB it raises `FrameTooLarge` and fails the job | Open, traced |
+| I6 | `daemon/models/attach.py:141` | Attaching an adapter to an nf4 base fails a shape check on the packed weights | Fixed b03cf20 |
+| I7 | `daemon/api/openai.py:77,143` | `response_format`, `logit_bias` and image parts are silently ignored | Fixed 3cec31e |
+| I8 | `worker/trainer.py:3279` | A long prompt's prefill is one frame; above 256 MB it raises `FrameTooLarge` and fails the job | Fixed 8ac2563 (refused at submission) |
+| I8b | `worker/trainer.py:3279` | Prefill is one frame, so a served model's context is capped by the wire (16,384 tokens at hidden 8192); chunked prefill would lift it | Open |
 
 ### Web and desktop
 
