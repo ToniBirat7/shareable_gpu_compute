@@ -5,6 +5,15 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## Four rollbacks for noise on the pilot's LoRA job (2026-11-03)
+
+**The pilot's job rewound itself four times in 1,500 steps, and none of the four was a spike.**
+Job `15955223842d` (LoRA on SmolLM2-1.7B) sat at a training loss near 0.005; the last stage's detector fired at steps 1950, 2297, 2900 and 2920 on losses of 0.065, 0.060, 0.025 and 0.085 against EMAs of 0.012, 0.020, 0.0045 and 0.021.
+Each was three times its baseline, which is the whole of the rule, and none was a tenth of a nat above it.
+Each cost the group a restart from its checkpoint and 200 steps of windows skipped; the pilot runs 0.12.7 and keeps doing it until the week ends.
+Found while reading why both stages showed `ready` mid-afternoon.
+Now a step must also be `MIN_RISE` (1 nat) above the EMA (`daemon/scheduler/spike.py`), which at pre-training's losses three times the EMA already is; `tests/unit/test_spike.py` holds the pilot's numbers.
+
 ## A cancelled job held the agent past its stop (2026-10-30)
 
 **The short run's cancel at 16:34 stopped node-a's trainer at once, and its agent then spent two minutes uploading what the job no longer needed.**

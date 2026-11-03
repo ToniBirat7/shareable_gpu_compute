@@ -43,6 +43,22 @@ def test_just_under_the_threshold_does_not_fire():
     assert over.observe(20, 6.01) is not None
 
 
+def test_a_tripled_loss_near_zero_is_not_a_spike():
+    """The pilot's four false rollbacks (job 15955223842d): a LoRA run at a loss
+    near 0.005 tripled its EMA on noise. Three times, and not a twentieth of a nat."""
+    d = SpikeDetector(warmup=5)
+    _run(d, [0.004, 0.005, 0.0045] * 20)
+    for loss in (0.025, 0.065, 0.085):
+        assert d.observe(100, loss) is None
+
+
+def test_a_small_loss_that_jumps_by_nats_still_fires():
+    d = SpikeDetector(warmup=5)
+    _run(d, [0.01] * 20)
+    got = d.observe(20, 1.2)
+    assert got is not None and got.reason == "above threshold"
+
+
 def test_nan_and_inf_fire_immediately_at_any_step():
     """A NaN is not a large number, it is the absence of one, and it propagates
     to every gradient it touches. No warmup applies."""
