@@ -1153,6 +1153,12 @@ def run_scenario_8_lost_group(run_dir: Path) -> dict[str, bool]:
             time.sleep(5)
         led, _ = ledger_of(db, jid)
         cluster.log(f"job {j['state']}; ledger free {led.get('free')}, cursor {led.get('cursor')}")
+        # Which machine read spans rather than the corpus depends on which one
+        # built it, so this is said, not judged.
+        access = (run_dir / "orchestrator.log").read_text(errors="replace")
+        for node in ("node-c", "node-a"):
+            asked = len(re.findall(rf"GET /api/v1/corpora/\S+\.bin/span\?\S*node_id={node}[&\s]", access))
+            cluster.log(f"{node} asked for {asked} spans")
 
         results["lost_group_excused"] = excused
         results["lost_span_returned_whole"] = returned
