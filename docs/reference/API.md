@@ -39,6 +39,9 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /health`, `GET /metrics`, `/metrics/prometheus` | 503 when wedged; training counters |
 | `GET /dispatcher`, `POST /dispatcher/tick` | the watching loop |
 
+`GET /api/v1/jobs` lists every job with `listed: true`: each curve in `progress.losses` and `progress.eval_losses` is thinned to at most 48 points, its first and last kept, and `progress.outputs` is left out (D12).
+The whole curve and the answers are on `GET /api/v1/jobs/{id}`.
+
 `GET /api/v1/jobs/{id}` includes `progress.groups[<id>].throughput` with `steps_s`, `samples_s`, and `tokens_s`, or `null` until every stage in that group has reported the same step.
 `job_progress` events carry that group's same `throughput` beside `group_id`.
 Each rate is the median, over the last nine steps every stage of the group reported, of that step's own rate: its slowest stage's time, and for samples and tokens the updates it made (D35). A rate that would not be finite is `null`.

@@ -1275,6 +1275,37 @@ def _job_json(job: Job) -> dict[str, Any]:
         return _job_json_locked(job)
 
 
+# Points of each curve a listed job carries: what a row's sparkline draws.
+LIST_CURVE_POINTS = 48
+
+
+def _sketch(curve: dict[str, Any]) -> dict[str, Any]:
+    """A curve thinned to `LIST_CURVE_POINTS`, its first and last points kept."""
+    points = curve["points"]
+    if len(points) <= LIST_CURVE_POINTS:
+        return curve
+    every = -(-(len(points) - 1) // (LIST_CURVE_POINTS - 1))
+    kept = points[:-1:every] + [points[-1]]
+    return {**curve, "stride": curve["stride"] * every, "points": kept}
+
+
+def _listed_json_locked(job: Job) -> dict[str, Any]:
+    """A job as `GET /jobs` lists it: everything but the detail.
+
+    The list is every job ever, read whole by every viewer at every job's
+    change of state. With each job's full curves and up to 256 answers of
+    32,000 characters in it, one page cost megabytes a refresh (D12). A row
+    draws a sketch of each curve; the curve and the answers are on the job.
+    """
+    out = _job_json_locked(job)
+    progress = out["progress"]
+    progress.pop("outputs", None)
+    for key in ("losses", "eval_losses"):
+        progress[key] = {g: _sketch(c) for g, c in progress.get(key, {}).items()}
+    out["listed"] = True
+    return out
+
+
 def _job_json_locked(job: Job) -> dict[str, Any]:
     out: dict[str, Any] = {
         "job_id": job.job_id,
@@ -1729,7 +1760,12 @@ def job_credits(job_id: str) -> dict[str, Any]:
 @router.get("/jobs")
 def list_jobs() -> dict[str, Any]:
     jobs = _jobs.all()
-    return {"count": len(jobs), "jobs": [_job_json(j) for j in jobs]}
+    listed = []
+    for j in jobs:
+        # A job at a time, as `_job_json`: the dispatcher waits on one, not all.
+        with _registry.lock:
+            listed.append(_listed_json_locked(j))
+    return {"count": len(jobs), "jobs": listed}
 
 
 @router.get("/jobs/{job_id}")

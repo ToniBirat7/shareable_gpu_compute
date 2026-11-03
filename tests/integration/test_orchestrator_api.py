@@ -2246,3 +2246,47 @@ async def test_a_submitter_past_the_overdraft_floor_gets_402_not_409(client):
     anon = dict(body)
     anon.pop("submitter_id")
     assert (await client.post("/api/v1/jobs", json=anon)).status_code == 200
+
+
+async def test_the_list_of_jobs_carries_a_sketch_and_a_job_carries_the_detail(client):
+    """Every viewer reads the list whole, and every job's state change asks for
+    it again: with each job's full curves and up to 256 answers of 32,000
+    characters in it, one page cost megabytes a refresh (D12). The list says
+    what a row draws; the curve and the answers are on the job."""
+    from daemon.api import orchestrator
+
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1, vram=8.0)
+    await mesh(client, ids)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16", "steps": 400,
+    })).json()
+    job_id = job["job_id"]
+    last = next(s for g in job["plan"]["assignments"] for s in g["stages"] if s["holds_head"])
+    for first in range(0, 300, 100):
+        r = await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+            "node_id": last["node_id"],
+            "events": [{"event": "step", "step": i, "loss": 5.0 - i / 100}
+                       for i in range(first, first + 100)],
+        })
+        assert r.status_code == 200, r.text
+    r = await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": last["node_id"],
+        "events": [{"event": "generated", "index": 0, "prompt": "p", "text": "x" * 30_000}],
+    })
+    assert r.status_code == 200, r.text
+
+    whole = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+    [curve] = whole["progress"]["losses"].values()
+    assert len(curve["points"]) == 300 and len(whole["progress"]["outputs"]) == 1
+
+    listed = (await client.get("/api/v1/jobs")).json()["jobs"][0]
+    assert listed["listed"] is True and "listed" not in whole
+    assert "outputs" not in listed["progress"]
+    [sketch] = listed["progress"]["losses"].values()
+    assert 0 < len(sketch["points"]) <= orchestrator.LIST_CURVE_POINTS
+    assert sketch["points"][0] == curve["points"][0]
+    assert sketch["points"][-1] == curve["points"][-1], "a row shows the latest loss"
+    assert len(json.dumps(listed)) < len(json.dumps(whole)) / 4
