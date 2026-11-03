@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from daemon.models.cache import CacheError, index_shards, make_room, touch
+from daemon.problems import say
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -73,7 +74,14 @@ TIMEOUT_S = 60
 
 
 class FetchError(RuntimeError):
-    """The weights could not be obtained, or could not be trusted."""
+    """The weights could not be obtained, or could not be trusted.
+
+    `status` is the HTTP answer that refused it, 0 when there was none.
+    """
+
+    def __init__(self, message: str, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -101,16 +109,39 @@ def base_url() -> str:
 # call that runs on a background thread.
 
 
-def _auth() -> dict[str, str]:
-    """A bearer token for the mirror, when one is configured (#34).
+def _request(url: str) -> urllib.request.Request:
+    """A request carrying the one token meant for where it goes (T13).
 
-    The Hub needs none for a public model, and a mirror on the campus LAN does:
-    an unauthenticated file server there is a bandwidth amplifier pointed at the
-    department's own uplink. Absent means unauthenticated, which is right for
-    the Hub and for a pool with no secret set.
+    The Hub gets `HF_TOKEN`, which a gated model needs and a public one does
+    not. Anything else is a mirror and gets the pool's (#34): an
+    unauthenticated file server on the campus LAN is a bandwidth amplifier
+    pointed at the department's own uplink. The pool's went to the Hub when no
+    mirror was set. Neither follows a redirect: the Hub sends a file's bytes
+    from a CDN by a signed URL, and `urllib` carries an ordinary header there.
     """
-    token = os.environ.get("DSCP_MIRROR_TOKEN", "")
-    return {"authorization": f"Bearer {token}"} if token else {}
+    request = urllib.request.Request(url)  # noqa: S310
+    if url.startswith(HUB + "/"):
+        token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN", "")
+    else:
+        token = os.environ.get("DSCP_MIRROR_TOKEN", "")
+    if token:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
+
+def _said(exc: urllib.error.HTTPError) -> str:
+    """What a refusal said about itself: a mirror relays why the Hub refused."""
+    try:
+        raw = exc.read(4096)
+    except OSError:
+        return ""
+    try:
+        got = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return raw.decode("utf-8", "replace").strip()[:400]
+    if isinstance(got, dict):
+        return str(got.get("detail") or got.get("error") or "")[:400]
+    return ""
 
 
 def _wait_for(resp_headers: Any, default: int = MIRROR_RETRY_S) -> int:
@@ -148,9 +179,12 @@ def _open(request: urllib.request.Request, timeout: int = TIMEOUT_S) -> Any:
 
 def _get(url: str, timeout: int = TIMEOUT_S) -> bytes:
     try:
-        with _open(urllib.request.Request(url, headers=_auth()), timeout) as resp:  # noqa: S310
+        with _open(_request(url), timeout) as resp:
             body: bytes = resp.read()
             return body
+    except urllib.error.HTTPError as exc:
+        why = _said(exc)
+        raise FetchError(f"{url} answered {exc.code}" + (f": {why}" if why else ""), exc.code) from exc
     except (urllib.error.URLError, OSError) as exc:
         raise FetchError(f"cannot reach {url}: {exc}") from exc
 
@@ -161,7 +195,14 @@ def manifest(repo: str, base: str = "") -> list[File]:
     `?blobs=true` is what makes the digests appear at all: without it the API
     lists filenames and nothing to check them against.
     """
-    raw = _get(f"{base or base_url()}/api/models/{repo}?blobs=true")
+    url = f"{base or base_url()}/api/models/{repo}?blobs=true"
+    try:
+        raw = _get(url)
+    except FetchError as exc:
+        if exc.status in (401, 403) and url.startswith(HUB + "/"):
+            gated = say("model-gated", repo=repo, status=exc.status)
+            raise FetchError(f"{gated['sentence']} {gated['remedy']}", exc.status) from exc
+        raise
     try:
         got = json.loads(raw)
         siblings = got["siblings"]
@@ -249,7 +290,7 @@ def _download(url: str, target: Path, expect: int, sha256: str) -> int:
         part.unlink()
         have = 0
 
-    request = urllib.request.Request(url, headers=_auth())  # noqa: S310
+    request = _request(url)
     if have:
         request.add_header("Range", f"bytes={have}-")
         log.info("resuming a download", file=target.name, have_bytes=have, want=expect)

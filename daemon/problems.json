@@ -119,6 +119,11 @@
     "sentence": "The finished model's evaluation accuracy fell significantly below chance expectation on benchmark tasks.",
     "remedy": "Submit it with more training steps, or check the model architecture."
   },
+  "model-gated": {
+    "kind": "one-action",
+    "sentence": "{repo} is gated on Hugging Face, and the Hub refused it ({status}) without a token it accepts.",
+    "remedy": "Accept the model's terms at https://huggingface.co/{repo} with a Hugging Face account, make a read token, and set HF_TOKEN to it where models are fetched: on the coordinator when the pool runs its mirror, otherwise on each machine."
+  },
   "store-damaged": {
     "kind": "one-action",
     "sentence": "The coordinator's database at {path} is damaged ({error}), and it cannot start on it.",

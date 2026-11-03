@@ -349,3 +349,18 @@ def test_an_enrolled_worker_may_pull_with_its_token(served, tmp_path, monkeypatc
         assert got["verified"] is True
     finally:
         auth.configure("", "")
+
+
+def test_a_worker_behind_the_mirror_hears_why_the_hub_refused(served, tmp_path, monkeypatch):
+    """The mirror says why in its 502, and the worker read only the status, so a
+    gated model behind a mirror was "HTTP Error 502: Bad Gateway" (T13)."""
+    from daemon.models import mirror
+
+    def gated(repo, base=""):
+        raise fetch.FetchError(f"{repo} is gated on Hugging Face; set HF_TOKEN on the coordinator", 401)
+
+    monkeypatch.setattr(mirror, "manifest", gated)
+    with pytest.raises(fetch.FetchError) as caught:
+        fetch.fetch("org/gated", tmp_path / "models", name="gated")
+    said = str(caught.value)
+    assert "502" in said and "HF_TOKEN" in said, said
