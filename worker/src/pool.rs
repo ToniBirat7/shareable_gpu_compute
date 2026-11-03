@@ -259,6 +259,14 @@ fn pinned(pool_id: &str) -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
 }
 
+/// A machine's JSON answer, read to at most `release::SMALL_MAX`. Asked of any
+/// machine on the network while looking for a pool, and `.json()` read
+/// whatever it sent into memory (W13).
+fn small_json<T: serde::de::DeserializeOwned>(resp: reqwest::blocking::Response) -> Option<T> {
+    let body = crate::release::read_capped(resp, crate::release::SMALL_MAX, "a reply").ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
 /// `http://host:port` as the same host over TLS on `port`.
 fn sealed_base(base: &str, port: u16) -> Option<String> {
     let (host, _) = base.strip_prefix("http://")?.rsplit_once(':')?;
@@ -267,7 +275,7 @@ fn sealed_base(base: &str, port: u16) -> Option<String> {
 
 /// The port a pool says it answers on over TLS, if it says so.
 fn sealed_port(http: &reqwest::blocking::Client, base: &str) -> Option<u16> {
-    let v: serde_json::Value = http.get(format!("{base}/api/v1/pool")).send().ok()?.json().ok()?;
+    let v: serde_json::Value = small_json(http.get(format!("{base}/api/v1/pool")).send().ok()?)?;
     v["sealed_port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0)
 }
 
@@ -310,13 +318,13 @@ fn prove(http: &reqwest::blocking::Client, base: &str, pool_id: &str) -> Result<
     if !resp.status().is_success() {
         return Err(format!("it answered {}", resp.status()));
     }
-    let proof: Proof = resp.json().map_err(|_| "it did not answer as a coordinator".to_string())?;
+    let proof: Proof = small_json(resp).ok_or_else(|| "it did not answer as a coordinator".to_string())?;
     verify_proof(pool_id, &proof.public_key, &nonce, &proof.signature)?;
     let name = http
         .get(format!("{base}/api/v1/pool"))
         .send()
         .ok()
-        .and_then(|r| r.json::<Info>().ok())
+        .and_then(small_json::<Info>)
         .map(|i| i.name)
         .unwrap_or_default();
     Ok(name)
@@ -400,7 +408,7 @@ fn term_of(http: &reqwest::blocking::Client, base: &str) -> u64 {
     http.get(format!("{base}/api/v1/pool"))
         .send()
         .ok()
-        .and_then(|r| r.json::<serde_json::Value>().ok())
+        .and_then(small_json::<serde_json::Value>)
         .and_then(|v| v["term"].as_u64())
         .unwrap_or(1)
 }
@@ -483,7 +491,7 @@ fn stand_in(home: &Path, joined: &Joined, tried: &mut Vec<String>) -> Option<Str
                 .get(format!("{base}/api/v1/pool/claim"))
                 .send()
                 .ok()
-                .and_then(|r| r.json::<serde_json::Value>().ok())
+                .and_then(small_json::<serde_json::Value>)
                 .filter(|v| !v["claim"].is_null())
             else {
                 continue;
@@ -571,7 +579,7 @@ fn claim(code: &str, at: &str) -> Result<String, String> {
         .send()
         .map_err(|e| format!("no coordinator answered at {base} ({})", root_cause(&e)))?;
     match resp.status().as_u16() {
-        200 => Ok(resp.json::<Claimed>().map_err(|e| format!("bad answer from {base}: {e}"))?.link),
+        200 => Ok(small_json::<Claimed>(resp).ok_or_else(|| format!("bad answer from {base}"))?.link),
         429 => Err("too many tries from this network; wait a minute and go again".into()),
         _ => Err("that code is not usable: it may have expired, or been mistyped. Ask for a fresh one.".into()),
     }
@@ -643,8 +651,10 @@ fn found_by_network(at: &str, source: &str) -> Result<(), String> {
     let pool: Pool = http
         .get(format!("{base}/api/v1/pool"))
         .send()
-        .and_then(|r| r.json())
-        .map_err(|e| format!("the coordinator found by {source} ({at}) did not answer ({})", root_cause(&e)))?;
+        .map_err(|e| format!("the coordinator found by {source} ({at}) did not answer ({})", root_cause(&e)))
+        .and_then(|r| {
+            small_json(r).ok_or_else(|| format!("the coordinator found by {source} ({at}) did not answer as one"))
+        })?;
     let name = prove(&http, &base, &pool.pool_id)?;
     let words = words(&pool.pool_id);
     use std::io::IsTerminal;
@@ -786,7 +796,7 @@ pub fn join(args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("{base} stopped answering ({})", root_cause(&e)))?;
         match resp.status().as_u16() {
             200 => {
-                let v: serde_json::Value = resp.json().map_err(|e| format!("bad answer: {e}"))?;
+                let v: serde_json::Value = small_json(resp).ok_or_else(|| "bad answer".to_string())?;
                 let tier = v["tier"].as_u64().unwrap_or(2) as u8;
                 enrolled = Some((node_id.clone(), tier));
                 break;
