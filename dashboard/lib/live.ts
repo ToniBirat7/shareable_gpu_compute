@@ -47,7 +47,8 @@ export function staleBy(kind: string, data: { job_id?: string }): ((key: string)
     case "cluster":
       return [under(`${V1}/workers`), under(`${V1}/devices`), under(`${V1}/dispatcher`), under(`${V1}/credits`)];
     case "job_state":
-      return [under(`${V1}/jobs`), under(`${V1}/credits`), under(`${V1}/dispatcher`)];
+      // `/devices` too: a job settling pays the devices that took part (U4).
+      return [under(`${V1}/jobs`), under(`${V1}/credits`), under(`${V1}/dispatcher`), under(`${V1}/devices`)];
     case "job_progress":
       return [
         (key: string) => key === `${V1}/jobs`,
