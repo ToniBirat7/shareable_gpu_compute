@@ -32,7 +32,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | T2 | `daemon/models/diloco.py:795,947` | The first outer close averages with no finiteness check; later closes raise in a loop, and the diverged group is never excluded | Fixed `dc53f18`, red in a close of three groups with one NaN |
 | T3 | `worker/trainer.py:573` | Multi-stage pre-training of a tied-embedding model (SmolLM2, Llama-3.2, Qwen3-small): the last stage's head is frozen and never synced | Open, traced |
 | T4 | `daemon/scheduler/jobs.py:5293` | `group_resume` is never cleared on recovery or wake: a group restarts at a stale step with no weights, reported as trained | Fixed `750d4d0`, red in a test of the wake |
-| T5 | `daemon/scheduler/jobs.py:2587` | The streaming freeze labels a resume file with one step and fills it with shards from other steps | Open, traced |
+| T5 | `daemon/scheduler/jobs.py:2587` | The streaming freeze labels a resume file with one step and fills it with shards from other steps | Fixed `e673fce`, red through the upload route |
 | I1 | `daemon/api/openai.py:87` | An out-of-range `seed` raises in the first stage and fails the served model for everyone | Fixed `2b80efd`, red in a test at the door; the trainer's catch is untested |
 | U1 | `dashboard/components/theme.tsx:19` | Unguarded `localStorage` in every page's header and no error boundary: a browser with site data blocked gets a blank page | Fixed `f6b084e` (reproduced in headless Chromium) and `2a3b13a` (desktop boundary) |
 | U2 | `desktop/src-tauri/src/agent.rs:108` | A `status.json` that is JSON but not an object panics, and the desktop is built `panic = "abort"` | Fixed `1495d75`, red in a test (the GUI was not launched) |
@@ -56,7 +56,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | T7 | `worker/trainer.py:1612` | A microbatch whose windows are all prompt has a NaN loss by design, which triggers a rollback (and T1) | Open, traced |
 | T8 | `worker/trainer.py:759,857` | With transformers 5.8.1 the streaming loader cannot load `mixtral`, `qwen2_moe` or `qwen3_moe` (fused expert keys) | Open, traced against the installed library |
 | T9 | `worker/src/main.rs:3040` | No job can set lr, weight decay, LoRA rank, alpha or dropout: every run is lr 1e-3, no warmup, no decay | Open, traced |
-| T10, D3 | `daemon/scheduler/jobs.py:2590,2985` | The freeze and artefact assembly read every group's shard bytes under the lock only to test which nodes have one | Open, traced |
+| T10, D3 | `daemon/scheduler/jobs.py:2590,2985` | The freeze and artefact assembly read every group's shard bytes under the lock only to test which nodes have one | Freeze half fixed `e673fce`; `artefact_sources` still reads them |
 | W3 | `worker/src/main.rs:2716` | The spot-check verifier fetches the newest checkpoint, not the `weights_at` the challenge names, so honest machines fail | Open, traced |
 
 ### Worker supervisor
