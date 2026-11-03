@@ -160,7 +160,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I11 | `daemon/scheduler/serving.py:90` | One person can hold every row until newcomers time out | Open, traced; the owner's call: reserve a row for newcomers (a lone heavy user loses 1 of 8) or lower `max_tokens` |
 | I12 | `daemon/models/generate.py:282` | The streamed text is re-decoded from the start on every token | Fixed `6db581f`, red in its test (2,003,000 ids decoded for 2,000 tokens) and compared on a real tokenizer |
 | I13 | `daemon/models/generate.py:163` | Decoding forces a GPU-to-host sync in every attention layer | Fixed `6e009e0`, pinned by a test (reads counted: 8 a pass on six layers, now 0); the speed on a card not measured |
-| I15 | `worker/src/main.rs:4240` | One progress POST per token can hit the machine rate limit, and tokens are then dropped | Open, suspected |
+| I15 | `worker/src/main.rs:4240` | One progress POST per token can hit the machine rate limit, and tokens are then dropped | Fixed `7c0446a`, pinned by a test; the 429s themselves not reproduced (no GPU tonight) |
 | U13 | `desktop/src/parts.tsx:57` | The desktop's poll timers multiply with every event that arrives during a fetch | Open, traced |
 | U15 | `desktop/src-tauri/src/main.rs:101` | Save and Leave block the window for up to 20 s | Open, traced |
 | U16 | `desktop/src/pages/Machine.tsx:34` | Desktop actions fail without saying so | Open, traced |
