@@ -601,6 +601,10 @@ class Store:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        # What `save_progress` has written, so that it writes only what is new:
+        # each curve's last step and stride, and each job's answers.
+        self._curves: dict[tuple[str, str, int], tuple[int, int]] = {}
+        self._outputs: dict[str, set[int]] = {}
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         # WAL so a reader (the API) never blocks behind a writer (the
@@ -1038,10 +1042,18 @@ class Store:
             )
             self._db.commit()
 
-    def save_progress(self, job: Any) -> None:
-        """Persist the stage rows and any new curve points for one job."""
+    def save_progress(self, job: Any, nodes: tuple[str, ...] | None = None) -> None:
+        """Persist one job's stage rows, and what is new of its curves and answers.
+
+        `nodes` are the stages that changed, every stage without it. Writing
+        everything was what every progress POST did, keepalives included: at
+        300 steps a keepalive was more than 300 rows and a commit (D13). The
+        first save after a start writes everything once, which is the same.
+        """
         with self._lock:
-            for s in job.progress.stages.values():
+            stages = [s for s in job.progress.stages.values()
+                      if nodes is None or s.node_id in nodes]
+            for s in stages:
                 self._db.execute(
                     """
                     INSERT INTO stages (job_id, node_id, group_id, stage_index, state,
@@ -1080,30 +1092,38 @@ class Store:
                         json.dumps(s.account),
                     ),
                 )
+            kept = self._outputs.setdefault(job.job_id, set())
+            fresh = [o for o in getattr(job.progress, "outputs", [])
+                     if int(o["index"]) not in kept]
             self._db.executemany(
                 "INSERT OR IGNORE INTO outputs (job_id, idx, body) VALUES (?,?,?)",
-                [(job.job_id, int(o["index"]), json.dumps(o))
-                 for o in getattr(job.progress, "outputs", [])],
+                [(job.job_id, int(o["index"]), json.dumps(o)) for o in fresh],
             )
+            kept.update(int(o["index"]) for o in fresh)
             curves = [("train", job.progress.losses), ("eval", job.progress.eval_losses)]
             for kind, series_by_group in curves:
                 for gid, series in series_by_group.items():
+                    key = (job.job_id, kind, gid)
+                    # A curve only grows at its end, or thins.
+                    last, stride = self._curves.get(key, (-1, 0))
                     self._db.executemany(
                         "INSERT OR REPLACE INTO losses "
                         "(job_id, group_id, step, loss, kind) VALUES (?,?,?,?,?)",
                         [(job.job_id, gid, step, loss, kind)
-                         for step, loss in series.points],
+                         for step, loss in series.points if step > last],
                     )
                     # Drop what the live series has since thinned away. Without
                     # this the table grows past the curve and becomes the one
                     # place that disagrees with the chart everyone is reading: a
                     # 4000-step run stored 1250 rows for a curve of 500.
-                    if series.stride > 1:
+                    if series.stride > 1 and series.stride != stride:
                         self._db.execute(
                             "DELETE FROM losses WHERE job_id = ? AND group_id = ? "
                             "AND kind = ? AND step % ? != 0",
                             (job.job_id, gid, kind, series.stride),
                         )
+                    if series.points:
+                        self._curves[key] = (max(last, series.points[-1][0]), series.stride)
             self._db.commit()
 
     def load_jobs(self) -> list[dict[str, Any]]:

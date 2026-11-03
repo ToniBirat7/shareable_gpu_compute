@@ -561,3 +561,48 @@ def test_one_bad_number_from_a_worker_never_stops_the_job_being_saved(db, bad):
     back = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
     assert back is not None
     assert back.progress.stages[last].step == 5
+
+
+def _writes(store: Store) -> list[str]:
+    """Every row-writing statement the store's connection runs from now on."""
+    seen: list[str] = []
+    store._db.set_trace_callback(
+        lambda sql: seen.append(sql) if sql.lstrip().split()[0].upper()
+        in ("INSERT", "UPDATE", "DELETE", "REPLACE") else None)
+    return seen
+
+
+def test_a_report_writes_what_it_changed_and_no_more(db):
+    """Every progress POST, keepalives included, rewrote every stage row, every
+    point of every curve and every answer, then committed, under the shared
+    lock (D13). At 300 steps a keepalive was more than 300 rows."""
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    last = nodes[-1]
+    for step in range(1, 301):
+        q.record_progress(job, last, [{"event": "step", "step": step, "loss": 1.0}])
+    q.record_progress(job, nodes[0], [
+        {"event": "generated", "index": i, "prompt": "p", "text": "x" * 1000}
+        for i in range(8)])
+
+    seen = _writes(store)
+    q.record_progress(job, last, [])
+    assert seen == [], "a keepalive changes nothing"
+
+    q.record_progress(job, last, [{"event": "step", "step": 301, "loss": 0.9}])
+    stages = [s for s in seen if "INTO stages" in s]
+    points = [s for s in seen if "INTO losses" in s]
+    answers = [s for s in seen if "INTO outputs" in s]
+    assert len(stages) == 1 and f"'{last}'" in stages[0], stages
+    assert len(points) == 1 and answers == [], (points, answers)
+
+    seen.clear()
+    q.record_progress(job, nodes[0], [
+        {"event": "generated", "index": 8, "prompt": "p", "text": "y"}])
+    assert len([s for s in seen if "INTO outputs" in s]) == 1
+
+    # And what was written is the whole of it.
+    store._db.set_trace_callback(None)
+    back = {r["row"]["job_id"]: r for r in Store(db).load_jobs()}[job.job_id]
+    assert [s for s, _ in back["losses"][job.progress.stages[last].group_id]][-1] == 301
+    assert len(back["outputs"]) == 9

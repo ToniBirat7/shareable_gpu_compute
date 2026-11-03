@@ -747,7 +747,9 @@ class JobQueue:
         )
 
     @guarded
-    def _persist(self, job: Job, progress: bool = False) -> None:
+    def _persist(
+        self, job: Job, progress: bool = False, nodes: tuple[str, ...] | None = None,
+    ) -> None:
         # Before the early return: a run with no store still has a history, and
         # the audit channel is where it lives. Every state change in this module
         # ends here, and so does the dispatcher's own - `_recover` sets the state
@@ -760,7 +762,7 @@ class JobQueue:
             return
         self.store.save_job(job)
         if progress:
-            self.store.save_progress(job)
+            self.store.save_progress(job, nodes)
         # Whoever was in it has left. A no-op after the first time.
         if job.state in TERMINAL:
             self.store.leave_job(job.job_id, time.time())
@@ -1208,7 +1210,11 @@ class JobQueue:
         if job.state in TERMINAL:
             self._audit_transition(job)
             self.settle(job)
-        self._persist(job, progress=True)
+        # What a report changed and nothing else: a keepalive rewrote every
+        # stage row, every curve point and every answer, under the lock (D13).
+        if applied or job.state is not was:
+            self._persist(job, progress=bool(applied),
+                          nodes=None if job.state is not was else (node_id,))
         return applied
 
     @guarded
