@@ -5,8 +5,9 @@ import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
+import { useNodeColor } from "@/components/fleet";
 import {
-  OWNER_ONLY, V1, authHeaders, compact, download, fetcher, jobTone, nodeColor, stepsDone,
+  OWNER_ONLY, V1, authHeaders, compact, download, fetcher, jobTone, stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -35,6 +36,7 @@ const PRESETS = [
  *  same numbers and none of the shape, and the shape is what shows an uneven
  *  split at a glance. */
 export function PlanBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
+  const nodeColor = useNodeColor();
   return (
     <div className="space-y-1.5">
       <Span
@@ -406,6 +408,7 @@ function stageLink(job: Job, nodeId: string): { cable: boolean; sealed: boolean;
 }
 
 export function StageTable({ job }: { job: Job }) {
+  const nodeColor = useNodeColor();
   const planned = new Map(
     (job.plan?.assignments ?? []).flatMap((g) => g.stages).map((s) => [s.node_id, s]),
   );
@@ -537,6 +540,7 @@ function Answers({ job }: { job: Job }) {
  *  offered with a caveat, because an adapter with a hole in it loads perfectly
  *  and behaves as the untouched base for the missing layers. */
 function AdapterCard({ job }: { job: Job }) {
+  const nodeColor = useNodeColor();
   const a = job.adapter;
   if (!a || a.expected.length === 0) return null;
 
@@ -688,6 +692,7 @@ function SaveButton({ url, name, primary }: { url: string; name: string; primary
 }
 
 export function JobDetail({ job }: { job: Job | undefined }) {
+  const nodeColor = useNodeColor();
   const { data: credits } = useSWR<{ settled: boolean; entries: { node_id: string; credits: number; verified: boolean; kind: string }[] }>(
     job ? `${V1}/jobs/${job.job_id}/credits` : null,
     fetcher,

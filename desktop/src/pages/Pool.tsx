@@ -1,6 +1,6 @@
 import { Card, Chip, Empty, Span, Stat } from "@dash/components/ui";
 import type { Fleet, Job } from "@dash/lib/orchestrator";
-import { healthTone, jobTone, nodeColor, poolable, shortGpu, stepsDone, yieldText } from "@dash/lib/orchestrator";
+import { healthTone, jobTone, nodeColors, poolable, shortGpu, stepsDone, yieldText } from "@dash/lib/orchestrator";
 
 import { api, type LocalStatus } from "../api";
 import { Frame, usePoll } from "../parts";
@@ -12,6 +12,7 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
   const { data: jobs } = usePoll<{ jobs: Job[] }>(() => api<{ jobs: Job[] }>("jobs"), 8_000, "", (e) => e.kind !== "cluster");
   const me = status?.node_id;
   const workers = fleet?.workers ?? [];
+  const nodeColor = nodeColors(workers.map((w) => w.node_id));
   const active = (jobs?.jobs ?? []).filter((j) => ["running", "planned", "admitted", "queued", "draining"].includes(j.state));
   const recent = (jobs?.jobs ?? []).filter((j) => !active.includes(j)).slice(-4).reverse();
 
@@ -62,7 +63,7 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
         <Card className="col-span-3" delay={240} title="Jobs" bodyClass="p-0">
           {active.length + recent.length ? (
             <ul>
-              {[...active, ...recent].map((j) => <JobRow key={j.job_id} job={j} me={me} />)}
+              {[...active, ...recent].map((j) => <JobRow key={j.job_id} job={j} me={me} nodeColor={nodeColor} />)}
             </ul>
           ) : jobs ? (
             <Empty title="No jobs yet" body="Jobs are submitted from the web dashboard or the API." />
@@ -75,7 +76,7 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
   );
 }
 
-function JobRow({ job, me }: { job: Job; me?: string }) {
+function JobRow({ job, me, nodeColor }: { job: Job; me?: string; nodeColor: (nodeId: string) => string }) {
   const stages = job.plan?.assignments[0]?.stages ?? [];
   const curve = Object.values(job.progress.losses)[0]?.points ?? [];
   const last = curve[curve.length - 1];

@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Chip } from "@/components/ui";
 import {
-  ago, compact, nodeColor, yieldText, type Fleet, type Job, type Worker,
+  ago, compact, nodeColors, yieldText, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 
 /** What to assume when nothing has been measured yet.
@@ -235,6 +235,7 @@ export function Evaluation({ job }: { job: Job }) {
 
 export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
   const byId = new Map((fleet?.workers ?? []).map((w) => [w.node_id, w]));
+  const nodeColor = nodeColors(Array.from(byId.keys()));
   // Everyone the plan expects, plus anyone who has reported - a machine that
   // contributed and was then replaced still contributed, and dropping it from
   // the picture is how a run's history quietly becomes only its present.

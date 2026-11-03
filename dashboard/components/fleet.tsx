@@ -1,14 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Gauge } from "@/components/ui";
 import { ProblemList } from "@/components/problems";
 import {
-  OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColor, shortGpu, yieldText,
+  OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColors, shortGpu, yieldText,
   type DeviceList, type Fleet, type Worker,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
+
+/** `nodeColors` for the fleet the rail keeps asking for on every page, so every
+ *  view of a page colours a machine alike from one query. */
+export function useNodeColor(): (nodeId: string) => string {
+  const { data } = useSWR<Fleet>(`${V1}/workers`, fetcher);
+  const ids = (data?.workers ?? []).map((w) => w.node_id).join("\n");
+  return useMemo(() => nodeColors(ids ? ids.split("\n") : []), [ids]);
+}
 
 /** Make a machine an anchor, or stop it being one (D16, D36).
  *
@@ -80,6 +88,7 @@ function TierControl({ deviceId, tier }: { deviceId: string; tier: number }) {
 /** One machine. Free VRAM before anything else, because that is the figure the
  *  planner sizes against and the one D18's guard depends on being honest. */
 export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: string; tier: number } }) {
+  const nodeColor = useNodeColor();
   return (
     <div className="rounded-[5px] border border-[var(--line)] bg-[var(--surface-2)] p-3">
       {/* Wraps the state under the name rather than cutting both: "yielded ·

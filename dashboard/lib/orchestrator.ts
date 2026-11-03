@@ -374,12 +374,6 @@ export const CAT = [
   "var(--cat-5)", "var(--cat-6)", "var(--cat-7)", "var(--cat-8)",
 ];
 
-/** One colour per node, stable across every view.
- *
- *  Stable because the same machine appears on the fleet page, in a plan bar and
- *  in the ledger, and a colour that means `lab-b` in one place and `lab-d` in
- *  another is worse than no colour at all. Derived from the id rather than from
- *  position for the same reason: position changes when someone joins. */
 /** Steps a job has done, out of its total: a stage's `step` is the last it
  *  finished, from 0. A finished job has done its total, and a running one is
  *  never shown past it (a stage's record can read beyond it; the job page is
@@ -391,10 +385,36 @@ export function stepsDone(job: Job): { done: number; total: number } {
   return { done: job.state === "done" ? total : Math.min(ran, total), total };
 }
 
-export function nodeColor(nodeId: string): string {
+function slotOf(nodeId: string): number {
   let h = 0;
   for (let i = 0; i < nodeId.length; i++) h = (h * 31 + nodeId.charCodeAt(i)) >>> 0;
-  return CAT[h % CAT.length];
+  return h % CAT.length;
+}
+
+/** One colour per node, stable across every view, given the pool's machines.
+ *
+ *  Stable because the same machine appears on the fleet page, in a plan bar and
+ *  in the ledger, and a colour that means `lab-b` in one place and `lab-d` in
+ *  another is worse than no colour at all. Derived from the id rather than from
+ *  position for the same reason: position changes when someone joins.
+ *
+ *  Chosen for the pool together, not for each id alone: hashing eight colours
+ *  gives two machines the same one time in eight, and the pilot's two did, so
+ *  its ledger drew both shares as one bar. Each takes the slot its id hashes
+ *  to, or the next free one, in the order of the ids; up to eight machines
+ *  never share a colour, and one joining moves another only when both want the
+ *  same slot. An id outside the pool (a departed machine in the ledger) keeps
+ *  its own slot. Every view passes the same list: the fleet. */
+export function nodeColors(pool: string[]): (nodeId: string) => string {
+  const slots = new Map<string, number>();
+  const taken = new Set<number>();
+  for (const id of Array.from(new Set(pool)).sort()) {
+    let s = slotOf(id);
+    for (let i = 0; i < CAT.length && taken.has(s); i++) s = (s + 1) % CAT.length;
+    slots.set(id, s);
+    taken.add(s);
+  }
+  return (nodeId) => CAT[slots.get(nodeId) ?? slotOf(nodeId)];
 }
 
 type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";

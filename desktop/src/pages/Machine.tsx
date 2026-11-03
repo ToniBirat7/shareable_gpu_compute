@@ -5,8 +5,8 @@ import { Timeline } from "@dash/components/devices";
 import { ProblemList } from "@dash/components/problems";
 import { StorageCard } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
-import type { Device, DeviceSessions, Job } from "@dash/lib/orchestrator";
-import { duration, jobTone, nodeColor, shortGpu } from "@dash/lib/orchestrator";
+import type { Device, DeviceSessions, Fleet, Job } from "@dash/lib/orchestrator";
+import { duration, jobTone, nodeColors, shortGpu } from "@dash/lib/orchestrator";
 
 import { api, inApp, setPaused, startAgent, type LocalStatus } from "../api";
 import { Dot, Frame, Sparkline, clock, describe, usePoll } from "../parts";
@@ -169,6 +169,10 @@ function Meta({ label, value }: { label: string; value: string }) {
 }
 
 function Work({ local, job }: { local: LocalStatus; job?: Job }) {
+  // The fleet only for its colours, which are chosen for the pool together and
+  // so must be chosen from the list the Pool page draws.
+  const { data: fleet } = usePoll<Fleet>(() => api<Fleet>("workers"), 15_000, "", (e) => e.kind === "cluster");
+  const nodeColor = nodeColors((fleet?.workers ?? []).map((w) => w.node_id));
   const j = local.job!;
   const stages = job?.plan?.assignments.find((a) => a.group === j.group)?.stages ?? [];
   const total = job?.layers ?? j.layers[1];

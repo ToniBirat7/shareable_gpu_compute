@@ -2,7 +2,8 @@
 
 import useSWR from "swr";
 import { Card, Chip, Empty, Page, Row, Span, Stat } from "@/components/ui";
-import { V1, compact, fetcher, nodeColor, type Balance } from "@/lib/orchestrator";
+import { useNodeColor } from "@/components/fleet";
+import { V1, compact, fetcher, type Balance } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 interface Credits {
@@ -12,6 +13,7 @@ interface Credits {
 }
 
 export default function LedgerPage() {
+  const nodeColor = useNodeColor();
   const { data, error } = useSWR<Credits>(`${V1}/credits`, fetcher, { refreshInterval: every(5000) });
   const rows = data?.balances ?? [];
   const earners = rows.filter((r) => r.balance > 0);

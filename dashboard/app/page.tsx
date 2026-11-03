@@ -3,15 +3,16 @@
 import useSWR from "swr";
 import { Card, Chip, Empty, Page, Row, Span, Stat } from "@/components/ui";
 import { LossChart } from "@/components/charts";
-import { FleetGrid } from "@/components/fleet";
+import { FleetGrid, useNodeColor } from "@/components/fleet";
 import { JobQueue, PlanBar, useSelectedJob } from "@/components/jobs";
 import {
-  V1, compact, fetcher, jobTone, nodeColor, poolable,
+  V1, compact, fetcher, jobTone, poolable,
   type DispatcherStatus, type Fleet, type Job,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 export default function Desk() {
+  const nodeColor = useNodeColor();
   const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
   const { data: jobs } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
     refreshInterval: every(2000),
